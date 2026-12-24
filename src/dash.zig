@@ -659,13 +659,10 @@ fn submit() ?Action {
             rescan();
         },
         .confirm_delete => if (r) |x| {
-            const t = short(x.title(), 40);
-            var tb: [160]u8 = undefined;
-            @memcpy(tb[0..t.len], t);
+            flash(false, "deleted “{s}”", .{short(x.title(), 40)});
             agents.remove(x.path(&pb));
             move(1);
             rescan();
-            flash(false, "deleted “{s}”", .{tb[0..t.len]});
         },
     }
     return null;
@@ -1892,6 +1889,40 @@ test "a status file seen before its first line is read again once it has one" {
     try sys.writeAll(f, "{\"pid\":1,\"kind\":\"sub\",\"state\":\"running\",\"step\":1,\"doing\":\"\"}\n");
     refresh();
     try t.expect(rows[0].has_live and watchable(&rows[0]));
+}
+
+test "a deleted session's title is said whole when its tabs and accents show as more bytes than a title has" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-del-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    session.setMeta("m", session.start_cwd);
+    session.create(session.start_meta);
+    var pb: [600]u8 = undefined;
+    const p = try std.fmt.bufPrint(&pb, "{s}", .{session.path});
+    session.close();
+    defer {
+        var zb: [600]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&eb, "{s}{s}", .{ root, sub }) catch ""));
+    }
+    const title = "a\tb\tc\td\te" ++ "\u{301}" ** 70;
+    _ = agents.putSidecar(p, ".title", title);
+    const name = std.fs.path.basename(p);
+    @memcpy(sel_name_b[0..name.len], name);
+    sel_name_n = name.len;
+    sel_job = 0;
+    rescan();
+    defer rows_mem.free();
+    try t.expectEqual(@as(usize, 1), rows.len);
+    try t.expectEqualStrings(title, selected().?.title());
+    startInput(.confirm_delete, "");
+    _ = inputKey(.{ .char = 'y' });
+    try t.expect(!sys.exists(p));
+    try t.expectEqualStrings("deleted “a       b       c       d       e" ++ "\u{301}" ** 70 ++ "”", flash_b[0..flash_n]);
 }
 
 test "wrap breaks at spaces and keeps prefixes" {

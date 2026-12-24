@@ -7,6 +7,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 ## Unreleased
 
 - The agents view no longer crashes on a session that names no folder and has a tool call with a path or a command.
+- Deleting a session whose title has tabs or many accents no longer writes past the title's room in memory.
 
 ## v0.7.0 (2026-12-24)
 
