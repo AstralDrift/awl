@@ -16,6 +16,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - When a request is too long and the summary request fails too, the error shown is the first one.
 - `AWL_SWITCH_REASONING=drop`: a resumed session with a large image no longer sends the old model's reasoning.
 - `/usage` no longer hangs on a prompt that is not UTF-8, and wide characters keep its columns.
+- A file with a name of more than 242 bytes can be written. A write refused for a longer name than 255, or for want of
+  random bytes, leaves no new folder behind.
 
 ## v0.7.0 (2026-12-24)
 

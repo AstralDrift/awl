@@ -4677,6 +4677,36 @@ assert json.loads(sent.splitlines()[0])["messages"][3]["content"].startswith("AW
 EOF
 stop
 
+# What a refused or failed write says, and that it leaves no folder behind.
+mkdir -p "$W/wr/dir"
+printf 'a\nb\n' >"$W/wr/f"
+python3 - "$W/wr.json" <<'EOF'
+import json, sys
+call = lambda name, **a: {"tool_calls": [{"name": name, "arguments": a}]}
+json.dump([call("write", path="f/x", content="1"), call("write", path="new/" + "n" * 300 + "/x", content="1"), call("write", path="n" * 300, content="1"),
+           call("write", path="m" * 255, content="1"),
+           {"content": "ok"}], open(sys.argv[1], "w"))
+EOF
+for sb in on off; do
+  serve "$W/wr.json"
+  (cd "$W/wr" && AWL_SANDBOX=$sb "$AWL" -p go >/dev/null 2>"$W/wr.err")
+  python3 - "$LOG" <<'EOF' && [ "$(cd "$W/wr" && echo [!m]*)" = "dir f" ] && ok "a write that fails says why and leaves no folder (sandbox $sb)" || bad "failed writes (sandbox $sb)" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"].split("\n")[0] for x in m if x["role"] == "tool"]
+long = "a name in it is over 255 bytes; use a shorter one"
+want = ["write f/x: NOTDIR", "not written: new/" + "n" * 300 + "/x: " + long, "not written: " + "n" * 300 + ": " + long,
+        "wrote 1 bytes to " + "m" * 255]
+assert got == want, [g for g, w in zip(got, want) if g != w]
+EOF
+  stop
+done
+echo '[{"tool_calls":[{"name":"write","arguments":{"path":"new/x","content":"1"}}]},{"content":"ok"}]' >"$W/wr2.json"
+serve "$W/wr2.json"
+(cd "$W/wr" && AWL_SANDBOX=off python3 "$HERE/kernel.py" norandom "$AWL" -p go >/dev/null 2>"$W/wr.err")
+grep -q "not written: new/x: the kernel gave no random bytes" "$LOG" && [ ! -e "$W/wr/new" ] && ok "no random bytes for a temporary name: nothing is written, no folder is left" || bad "a write without getrandom" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
+stop
+
 # 8z. fetch: a redirect is followed, HTML comes back as text, the text is saved in the named file;
 # AWL_NETWORK=off refuses it before any connection
 mkdir -p "$W/web"

@@ -2504,10 +2504,20 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     const real = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &rb);
     const slash = std.mem.lastIndexOfScalar(u8, real, '/') orelse return errMsg(out, "write", path, error.Sys);
     const leaf = real[slash + 1 ..];
-    if (leaf.len == 0 or leaf.len > 255) return errMsg(out, "write", path, error.Sys);
+    if (leaf.len == 0) return errMsg(out, "write", path, error.IsDir);
+    var names = std.mem.tokenizeScalar(u8, real, '/');
+    while (names.next()) |name| if (name.len > 255) {
+        out.print("not written: {s}: a name in it is over 255 bytes; use a shorter one", .{path});
+        return false;
+    };
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
     if (sandbox.unlockable()) |why| return notLocked(out, "written", why);
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
+    var rnd: [4]u8 = undefined;
+    sys.random(&rnd) catch {
+        out.print("not written: {s}: " ++ sys.no_random, .{path});
+        return false;
+    };
     mkdirs(real, if (was) |w| w.folders | 0o700 else 0o755);
     const dir = if (slash == 0) "/" else real[0..slash];
     const dfd = sys.open(dir, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch |e| return errMsg(out, "write", path, e);
@@ -2525,13 +2535,8 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
         refuse(.sandbox);
         return false;
     }
-    var rnd: [4]u8 = undefined;
-    sys.random(&rnd) catch {
-        out.print("not written: {s}: " ++ sys.no_random, .{path});
-        return false;
-    };
     var tb: [300]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&tb, "{s}.awl-{x}", .{ leaf, std.mem.readInt(u32, &rnd, .little) }) catch return errMsg(out, "write", path, error.Sys);
+    const tmp = std.fmt.bufPrint(&tb, "{s}.awl-{x}", .{ leaf[0..@min(leaf.len, 200)], std.mem.readInt(u32, &rnd, .little) }) catch return errMsg(out, "write", path, error.Sys);
     var fmode: linux.mode_t = if (was) |w| w.file else 0o644;
     var zl: [256]u8 = undefined;
     var st: linux.Statx = undefined;
