@@ -6443,6 +6443,20 @@ def session_prefixes():
 session_prefixes()
 
 
+def diff_without_a_commit():
+    """/diff in a repository with no commit yet: what is staged, as it is now, once."""
+    s = Drive([{"content": "ok"}], setup="git init -q && echo staged line >a.txt && echo first >b.txt && git add . && echo then changed >b.txt && echo not added >c.txt")
+    s.until("\0", 0.3)
+    s.say("/diff", " changed")
+    s.until("\0", 0.3)
+    got = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", s.out.decode("utf-8", "replace"))
+    check("/diff before the first commit shows what is staged and what is not", all(x in got for x in ("+staged line", "+then changed", "+not added", "3 files changed")) and "first" not in got, got[-900:])
+    s.end("kill")
+
+
+diff_without_a_commit()
+
+
 def diff_in_sandbox():
     """/diff runs git where the model's commands run: no program a repository's config names gets out."""
     cache = os.path.join(HERE, "..", ".zig-cache")  # not /tmp: commands may write there

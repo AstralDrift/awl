@@ -14,6 +14,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A background job whose command starts with hundreds of spaces has a readable title in the agents view.
 - Under `NO_COLOR` the details in the agents view's list are dim again.
 - Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
+- `/diff` shows what is staged in a repository with no commit yet.
 
 ## v0.7.0 (2026-12-24)
 

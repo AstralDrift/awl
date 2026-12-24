@@ -1463,7 +1463,7 @@ fn showDiff() void {
     _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const w = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, 0o600) catch return; // not CLOEXEC: the command writes to it
     var cb: [500]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "{{ git rev-parse --git-dir >/dev/null || exit 0; git --no-pager diff --ignore-submodules=all HEAD 2>/dev/null || git --no-pager diff --ignore-submodules=all; git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
+    const cmd = std.fmt.bufPrintZ(&cb, "{{ git rev-parse --git-dir >/dev/null || exit 0; git --no-pager diff --ignore-submodules=all $(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null); git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
     var o = Buf.init(64 << 10);
     defer o.free();
     _ = tools.ownGit(cmd, &o) catch {};
