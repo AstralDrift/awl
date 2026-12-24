@@ -1384,7 +1384,7 @@ fn showDiff() void {
     sys.close(f);
     _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const text = std.mem.trimEnd(u8, d.items(), "\n");
-    if (text.len == 0) return if (std.mem.startsWith(u8, o.items(), "awl: ")) ui.note("/diff: {s}", .{o.items()}) else ui.note("no changes", .{}); // "awl: the sandbox did not start: …"
+    if (text.len == 0) return if (std.mem.startsWith(u8, o.items(), "awl: ")) ui.note("/diff: {s}", .{ui.eachLine(o.items())}) else ui.note("no changes", .{}); // "awl: the sandbox did not start: …"
     if (std.mem.startsWith(u8, text, "fatal: not a git repository")) return ui.note("no git repository here: /diff has nothing to compare with", .{});
     if (std.mem.startsWith(u8, text, "fatal:")) return ui.note("{s}", .{text[0..@min(text.len, 200)]});
     // Reserved, not resident: short colored lines can grow many times over.

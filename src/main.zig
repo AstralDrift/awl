@@ -618,7 +618,7 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
 noinline fn sandboxGate(json: bool) void {
     const sandbox = @import("sandbox.zig");
     if (sandbox.unlockable()) |why| {
-        ui.err("awl -p stopped before its first request: {s}", .{why});
+        ui.err("awl -p stopped before its first request: {s}", .{ui.eachLine(why)});
     } else if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) {
         return; // the others refuse every command under -p
     } else ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{sandbox.unusable() orelse return});
