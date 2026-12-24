@@ -1902,7 +1902,7 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
         out.print("invalid arguments for {s}: not valid JSON (was the call cut off?)", .{name});
         return r.*;
     }
-    const need: []const []const u8 = if (eql(u8, name, "write")) &.{ "path", "content" } else if (eql(u8, name, "edit") or eql(u8, name, "read")) &.{"path"} else if (eql(u8, name, "bash")) &.{"command"} else if (eql(u8, name, "todo")) &.{"items"} else &.{};
+    const need: []const []const u8 = if (eql(u8, name, "write")) &.{ "path", "content" } else if (eql(u8, name, "edit") or eql(u8, name, "read")) &.{"path"} else if (eql(u8, name, "bash")) &.{"command"} else if (eql(u8, name, "todo")) &.{"items"} else if (eql(u8, name, "fetch")) &.{"url"} else if (eql(u8, name, "advisor")) &.{"question"} else if (eql(u8, name, "agy")) &.{"prompt"} else &.{};
     var mb: [96]u8 = undefined;
     var m = std.ArrayListUnmanaged(u8).initBuffer(&mb);
     for (need) |k| {

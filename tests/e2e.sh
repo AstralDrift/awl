@@ -4713,6 +4713,20 @@ serve "$W/wr2.json"
 grep -q "not written: new/x: the kernel gave no random bytes" "$LOG" && [ ! -e "$W/wr/new" ] && ok "no random bytes for a temporary name: nothing is written, no folder is left" || bad "a write without getrandom" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
 stop
 
+# a call without its required field is told which one
+echo '[{"tool_calls":[{"name":"fetch","arguments":{"uri":"x"}}]},{"tool_calls":[{"name":"advisor","arguments":{}}]},{"tool_calls":[{"name":"agy","arguments":{"model":"m"}}]},{"content":"ok"}]' >"$W/args.json"
+serve "$W/args.json"
+(cd "$W/wr" && AWL_SANDBOX=off AWL_ADVISOR=m AWL_AGY=$W/agybin/agy "$AWL" -p go >/dev/null 2>"$W/wr.err")
+python3 - "$LOG" <<'EOF' && ok "a missing field of fetch, advisor or agy is named" || bad "missing fields" "$(tail -3 "$W/wr.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"].split("\n")[0] for x in m if x["role"] == "tool"]
+assert got[0].startswith("invalid arguments for fetch: missing url. fetch takes url (required); this call also had uri"), got
+assert got[1].startswith("invalid arguments for advisor: missing question. "), got
+assert got[2].startswith("invalid arguments for agy: missing prompt. "), got
+EOF
+stop
+
 # 8z. fetch: a redirect is followed, HTML comes back as text, the text is saved in the named file;
 # AWL_NETWORK=off refuses it before any connection
 mkdir -p "$W/web"
