@@ -7498,7 +7498,10 @@ def paste_items():
 
     big = "".join("row %05d of a very large paste\n" % i for i in range(1200))
     told = r"\[pasted text \u00b7 1,200 lines \u00b7 38,400 characters \u00b7 in the file (/tmp/awl-\d+-\d+\.txt), read it in parts\]"
+    other = "/tmp/awl-%d-1.txt" % os.getpid()  # as another run's awl leaves it: no awl of this run has this pid
+    open(other, "w").write(big)
     t = Prompt(AWL_CTX="20000")
+    pids = [t.pid]
     t.type(pasted(log))
     s = t.rows_()[0]
     t.type("\x15", "sum up ", pasted(big))
@@ -7510,14 +7513,17 @@ def paste_items():
     check("... Ctrl-F writes it to a file only you can read, and the prompt names that", m and open(m[1]).read() == big and os.stat(m[1]).st_mode & 0o777 == 0o600, u[:300])
     t.close()
     t = Prompt([{"delay": 1.2, "content": "SLOW"}, {"content": "NEXT"}])
+    pids.append(t.pid)
     t.type("go", ENTER, wait=0.2)
     t.type(pasted(big), "\x06", ENTER, wait=0.1)
     t.until("NEXT")
     m = re.fullmatch(told, t.users()[-1])
     check("... while awl works too", m and open(m[1]).read() == big, t.users()[-1][:300])
-    for x in glob.glob("/tmp/awl-*-*.txt"):
-        if open(x, "rb").read() == big.encode():
-            os.unlink(x)
+    kept = [x for pid in pids for x in glob.glob("/tmp/awl-%d-*.txt" % pid)]
+    for x in kept:
+        os.unlink(x)
+    check("... and this run took away its own two files, not another's", len(kept) == 2 and os.path.exists(other), kept)
+    os.unlink(other)
     t.close()
 
     for size in ((12, 44), (12, 24), (30, 90)):
