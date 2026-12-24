@@ -1446,6 +1446,14 @@ fn loadPreview(r: *Row) void {
     var it = std.mem.splitScalar(u8, text, '\n');
     var cb: [8192]u8 = undefined;
     while (it.next()) |line| {
+        if (pv.len == 0 and std.mem.startsWith(u8, line, "{\"awl\":\"typed\",")) {
+            const typed = agents.field(line, "typed", &cb);
+            marked.fromFile(cb[0..typed.len]);
+            var said = Buf.init(2 * cb.len);
+            defer said.free();
+            (marked.Text{ .bytes = cb[0..typed.len] }).addPlain(&said);
+            entry('u', said.items());
+        }
         if (line.len < 10 or std.mem.startsWith(u8, line, "{\"awl\"")) continue;
         var rb: [16]u8 = undefined;
         const role = agents.field(line, "role", &rb);

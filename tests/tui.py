@@ -7752,7 +7752,7 @@ def kept_apart():
         path = glob.glob(os.path.join(t.sess, "*.jsonl"))[0]
         t.close()
         lines = open(path).read().splitlines(True)
-        kept = [re.sub(r',"typed":".*"}$', "}", x.rstrip("\n")) + "\n" if x.startswith('{"awl":"prompt"') else x for x in lines]
+        kept = [x for x in lines if not x.startswith('{"awl":"typed"')]
         open(path, "w").write("".join(kept))
         t = Prompt(args=("-r", path))
         rewind(t)
@@ -7770,6 +7770,94 @@ def kept_apart():
 
 
 kept_apart()
+
+
+def long_first_prompt():
+    """A conversation that starts with a long prompt is found and named by whatever reads the start of its file."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    text = "a line of the build log, 41 characters..\n" * 1000
+
+    def again(t, *args, turns=None):
+        return Prompt(turns, args=args, run=("sh", "-c", "cd '%s' && exec \"$0\" \"$@\"" % t.d, AWL), XDG_STATE_HOME=os.path.join(t.d, "state"))
+
+    def rewound(t):
+        t.type("\x1b", "\x1b", wait=0.3)
+        t.type(ENTER)
+        t.until("rewound ")
+        time.sleep(0.3)
+
+    def one(case):
+        name, keys = case
+        got = []
+        t = Prompt()
+        t.type("small one")
+        t.enter()
+        t.close()
+        time.sleep(1.1)  # file names are ordered by the second
+        t2 = again(t)
+        t2.type("why ", *keys)
+        sent = t2.enter()
+        t2.close()
+        newest = sorted(glob.glob(os.path.join(t.sess, "*.jsonl")))[-1]
+        whole = open(newest, "rb").read()
+        lines = whole.splitlines(True)
+        k = next(i for i, x in enumerate(lines) if x.startswith(b'{"role":"user"'))
+        got.append(("the record of what was typed follows its message", lines[k - 1].startswith(b'{"awl":"prompt"') and len(lines[k - 1]) < 200 and lines[k + 1].startswith(b'{"awl":"typed"'), [x[:60] for x in lines]))
+        t2 = again(t, "-c")
+        told = re.findall("resumed .*", t2.plain())
+        got.append(("awl -c opens it", len(told) == 1 and " why a line" in told[0], told))
+        t2.type("/resume", ENTER, wait=0.4)
+        rows = [x for x in t2.plain().splitlines() if "just now  " in x or "min ago  " in x]
+        got.append(("/resume lists it first", len(rows) == 2 and "why a line" in rows[0] and "small one" in rows[1], rows))
+        t2.type("\x1b", "\x15", LEFT, wait=0.4)
+        got.append(("the agents view names it", t2.seen("why a line.*\u2502") and t2.seen("small one.*\u2502"), t2.view()[:8]))
+        t2.type("\x1b", wait=0.4)
+        rewound(t2)
+        got.append(("a rewind names what it keeps", "\u201cwhy a line" in t2.plain(), t2.plain()[-300:]))
+        u = t2.enter()
+        got.append(("... and brings it back as it was", (u if isinstance(u, str) else u[0]["text"]).endswith(sent if isinstance(sent, str) else sent[0]["text"]), (len(u), len(sent))))
+        t2.close()
+        listed = subprocess.run([AWL, "log"], env=dict(env, XDG_STATE_HOME=os.path.join(t.d, "state")), capture_output=True, text=True).stdout
+        got.append(("awl log names it", listed.count("why a line") == 2 and "small one" in listed, listed[:600]))
+        for x in glob.glob(os.path.join(t.sess, "*")):
+            if x != newest:
+                os.unlink(x)
+        for cut, end in (("before", 0), ("in", len(lines[k + 1]) // 2)):
+            open(newest, "wb").write(b"".join(lines[:k + 1]) + lines[k + 1][:end])
+            t2 = again(t, "-c")
+            named = " why a line" in t2.plain()
+            rewound(t2)
+            u = t2.enter()
+            got.append(("killed %s the second record: awl -c opens it, and a rewind has the whole prompt" % cut, named and str(u if isinstance(u, str) else u[0]["text"]).split("\n\n<file ")[0].endswith("why " + (typed if name.startswith("typed") else pasted_text[name]).rstrip("\n")), (named, len(u), str(u)[-200:])))
+            t2.close()
+            for x in glob.glob(os.path.join(t.sess, "*")):
+                if x != newest:
+                    os.unlink(x)
+        return [("a long first prompt, %s: %s" % (name, x[0]), *x[1:]) for x in got]
+
+    typed = ("a line of typed words " * 1900).strip()
+    huge = text * 102
+    pasted_text = {"pasted, 40 KB": text, "pasted, 40 KB, with a file": text + "@" + at("plain.txt") + " ", "pasted, 4 MB": huge}
+    cases = (("typed, 40 KB", (typed,)), ("pasted, 40 KB", (pasted(text),)), ("pasted, 40 KB, with a file", (pasted(text), pasted(at("plain.txt")))), ("pasted, 4 MB", (pasted(huge),)))
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for got in pool.map(one, cases):
+            for name, good, why in got:
+                check(name, good, why)
+
+    t = Prompt([{"delay": 4, "content": "LATE"}], rows=40)
+    t.type("why ", pasted(text * 8), ENTER, wait=0.3)
+    t.type(LEFT)
+    check("the agents view shows a prompt of 320 KB before its reply comes", t.seen("\u203a why a line"), t.view()[:10])
+    t.close()
+    t = Prompt()
+    t.type("/bg why ", pasted(text), ENTER, wait=0.4)
+    t.type(LEFT)
+    check("a background agent with a long task is named by it", t.seen("why a line of the build.*\u2502"), t.view()[:10])
+    t.close()
+    close()
+
+
+long_first_prompt()
 
 
 def edited_beside_paste():

@@ -138,8 +138,13 @@ pub fn keepPrompt(text: marked.Text) []const u8 {
 
 const typed_key = ",\"typed\":";
 
-pub fn eventPrompt(text: marked.Text) void {
-    if (text.bytes.len == 0) return;
+pub fn typedRecord(text: marked.Text) void {
+    if (text.bytes.len == 0 or event("typed", sys.wallMs()) == null) return;
+    addTyped(text);
+    eventEnd();
+}
+
+fn addTyped(text: marked.Text) void {
     var b = Buf.init(2 * text.bytes.len);
     defer b.free();
     text.addForFile(&b);
@@ -150,7 +155,7 @@ pub fn eventPrompt(text: marked.Text) void {
 }
 
 fn promptIn(line: []const u8) []const u8 {
-    if (!std.mem.startsWith(u8, line, "{\"awl\":\"prompt\",")) return "";
+    if (!std.mem.startsWith(u8, line, "{\"awl\":\"typed\",") or !endsWhole(line)) return "";
     const at = std.mem.indexOf(u8, line, typed_key ++ "\"") orelse return "";
     const text = line[at + typed_key.len + 1 ..];
     var b = Buf.init(text.len);
@@ -158,6 +163,11 @@ fn promptIn(line: []const u8) []const u8 {
     const typed = @import("agents.zig").unquote(text, b.extend(text.len));
     marked.fromFile(@constCast(typed));
     return keepPrompt(.{ .bytes = typed });
+}
+
+fn endsWhole(line: []const u8) bool {
+    const text = std.mem.cutSuffix(u8, line, "\"}") orelse return false;
+    return (text.len - std.mem.trimEnd(u8, text, "\\").len) % 2 == 0;
 }
 
 /// "2026-12-12T18:03:11.482Z" for `ms` (milliseconds since 1970, UTC).
@@ -775,13 +785,14 @@ test "a prompt's record gives back what was typed and what was pasted" {
     marked.addMessage(&whole, marked.enter(&typed, .typed));
     whole.add(marked.enter(&pasted, .pasted).bytes);
     rec.reset();
-    rec.add("{\"awl\":\"prompt\",\"by\":\"user\"");
-    eventPrompt(.{ .bytes = whole.items() });
+    rec.add("{\"awl\":\"typed\",\"t\":\"\"");
+    addTyped(.{ .bytes = whole.items() });
     rec.byte('}');
     try t.expect(std.mem.indexOfAny(u8, rec.items(), "\xfc\xfd\xfe\xff\n") == null);
     try t.expectEqualStrings(whole.items(), promptIn(rec.items()));
     try t.expectEqualStrings("", promptIn("{\"role\":\"user\",\"content\":\",\\\"typed\\\":\"}"));
     try t.expectEqualStrings("", promptIn("{\"awl\":\"prompt\",\"by\":\"awl\"}"));
+    for (0..rec.len) |cut_at| try t.expectEqualStrings("", promptIn(rec.items()[0..cut_at]));
 }
 
 test "slurp: a file that fits is read whole; one that does not is reported cut" {
@@ -835,13 +846,10 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     var rewritten = false;
     var request: []const u8 = "";
     var by_awl = false; // the line before is the `prompt` record of a message awl wrote
-    var before: []const u8 = "";
     while (it.next()) |line| {
         if (text.len == 0) break;
         lines += 1;
         const awl = by_awl;
-        const record_line = before;
-        before = line;
         if (std.mem.startsWith(u8, line, "{\"awl\":\"context\",")) rewritten = true;
         if (std.mem.startsWith(u8, line, "{\"awl\":\"request\",")) request = if (rewritten) "" else line;
         by_awl = std.mem.startsWith(u8, line, "{\"awl\":\"prompt\",") and std.mem.endsWith(u8, line, ",\"by\":\"awl\"}");
@@ -859,7 +867,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         r.n = lines;
         r.todo = isTodo(m);
         r.awl = awl;
-        r.prompt = promptIn(record_line);
+        r.prompt = promptIn(it.peek() orelse "");
         if (std.mem.eql(u8, m.role, "assistant") and counted(request)) {
             r.in = field(request, ",\"in\":");
             r.out = field(request, ",\"out\":");
