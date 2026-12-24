@@ -270,6 +270,7 @@ fn setup(state: []const u8) void {
     shadow = std.fmt.bufPrint(&dir_b, "{s}/undo/{x:0>16}", .{ state, std.hash.Wyhash.hash(0, work) }) catch return;
     var pb: [700]u8 = undefined;
     var qb: [700]u8 = undefined;
+    var xb: [700]u8 = undefined;
     session.mkdirs(inShadow(&pb, "empty"));
     var st: linux.Statx = undefined;
     if (linux.errno(linux.statx(linux.AT.FDCWD, inShadow(&pb, "too-big"), 0, .{ .MTIME = true }, &st)) == .SUCCESS and sys.wallSec() - st.mtime.sec < day)
@@ -285,7 +286,7 @@ fn setup(state: []const u8) void {
         .{ "GIT_INDEX_FILE", own(&qb, "index") },
         .{ "GIT_EXEC_PATH", inShadow(&pb, "empty") },
         .{ "PATH", inShadow(&pb, "empty") },
-        .{ "GIT_CONFIG_VALUE_0", own(&qb, "exclude") },
+        .{ "GIT_CONFIG_VALUE_0", own(&xb, "exclude") },
     };
     for (vars, 0..) |v, i| env[i] = (std.fmt.bufPrintZ(&env_b[i], "{s}={s}", .{ v[0], v[1] }) catch return).ptr;
     const fixed = [_][*:0]const u8{ "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.excludesFile", "LC_ALL=C" };
@@ -1690,6 +1691,27 @@ test "what a first tree leaves out is kept in the shadow repository, not in the 
     newTurn();
     shellBefore();
     try t.expectEqual(@as(usize, 11 + 84), log.len);
+}
+
+test "a session hands its index to the next one, and leftovers of a session that is gone are removed" {
+    var f = Fix{};
+    try f.init("handover");
+    defer f.deinit();
+    f.sh("echo one >a.txt; echo two >b.txt");
+    var tb: [40]u8 = undefined;
+    try t.expect(tree(&tb));
+    var pb: [700]u8 = undefined;
+    try t.expect(sys.exists(inShadow(&pb, "index")) and sys.exists(own(&pb, "index")));
+    try t.expect(writeFile(inShadow(&pb, "s-1-exclu"), "x", false) and writeFile(inShadow(&pb, "s-1-index"), "x", false));
+    _ = linux.unlink(own(&pb, "index"));
+    sys.close(lock_fd);
+    var sb: [128]u8 = undefined;
+    setup(try std.fmt.bufPrint(&sb, "{s}.state", .{f.d}));
+    try t.expect(shell == .on and !sys.exists(inShadow(&pb, "s-1-exclu")) and !sys.exists(inShadow(&pb, "s-1-index")));
+    var o = Buf.init(4096);
+    defer o.free();
+    try t.expectEqual(@as(?u8, 0), runGit(&.{ "ls-files", "-z" }, null, &o, sys.nowNs() + std.time.ns_per_s));
+    try t.expectEqualStrings("a.txt\x00b.txt\x00", o.items());
 }
 
 test "a snapshot over its time limit stops tracking for this session only" {
