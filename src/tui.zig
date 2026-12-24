@@ -1015,7 +1015,7 @@ fn askUser() tools.Answer {
             quiet_until = sys.nowNs() + quiet_ns;
             continue;
         }
-        if (b[0] == 27 and n == 1 and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
+        if (std.mem.allEqual(u8, b[0..n], 27) and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
             return .cancel;
         }
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,

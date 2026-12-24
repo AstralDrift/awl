@@ -15,6 +15,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Under `NO_COLOR` the details in the agents view's list are dim again.
 - Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
 - `/diff` shows what is staged in a repository with no commit yet.
+- Escape pressed twice very fast at a question stops the task, as one Escape does.
 
 ## v0.7.0 (2026-12-24)
 

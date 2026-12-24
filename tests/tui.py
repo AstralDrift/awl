@@ -2989,6 +2989,25 @@ def view_paste():
 view_paste()
 
 
+def esc_esc():
+    """Escape pressed twice so fast that awl reads both at once stops the turn, and at a question too."""
+    x = Tui([{"delay": 6, "content": "too late"}])
+    x.send("go\r", 0.6)
+    x.send("\x1b\x1b")
+    check("Esc Esc in one read interrupts the turn", x.until("STOPPED", 3), x.plain()[-300:])
+    x.close()
+    x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "went on"}], AWL_MODE="ask")
+    x.send("go\r")
+    x.until(ASKS)
+    time.sleep(READ)
+    x.send("\x1b\x1b")
+    check("Esc Esc in one read at a question stops the task", x.until("STOPPED", 3) and not os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
+    x.close()
+
+
+esc_esc()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):
