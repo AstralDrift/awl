@@ -834,6 +834,7 @@ const Paste = struct {
     m: u8 = 0, // bytes of the end marker seen so far (it may arrive split across reads)
     cr: bool = false, // the last byte was '\r': "\r\n" is one newline
     b: [8]u8 = undefined,
+    left: []const u8 = "",
 
     /// One pasted byte in; the text to add (often nothing) out, or null when the paste ended.
     fn feed(p: *Paste, c: u8) ?[]const u8 {
@@ -2201,17 +2202,18 @@ fn dashWait(ms: i32) sys.Error!bool {
 /// The dashboard reads keys through the editor's input buffer.
 fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
+    if (paste.left.len > 0) return pastedKey();
     if (ed.in_i == ed.in_n) {
         const ready = if (dash.waitFd() < 0) http.wait(terminal.fd, ms) catch return .eof else dashWait(ms) catch return .eof;
         if (!ready) return .none;
     }
     const c = ed.byte() orelse return .eof;
     if (ed.pasting) {
-        const t = paste.feed(c) orelse {
+        paste.left = paste.feed(c) orelse {
             ed.pasting = false;
             return .paste_end;
         };
-        return if (t.len == 0) .none else if (t[0] == '\n') .enter else .{ .char = t[0] };
+        return if (paste.left.len == 0) .none else pastedKey();
     }
     switch (c) {
         27 => {
@@ -2255,6 +2257,12 @@ fn dashKey(ms: i32) dash.Key {
         127, 8 => return .back,
         else => return if (c < 32) .{ .ctrl = c } else .{ .char = c },
     }
+}
+
+fn pastedKey() dash.Key {
+    const c = paste.left[0];
+    paste.left = paste.left[1..];
+    return if (c == '\n') .enter else .{ .char = c };
 }
 
 // ---- pickers: a filtered list chosen with the arrow keys ----

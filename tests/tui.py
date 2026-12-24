@@ -2976,6 +2976,19 @@ def dim_details():
 dim_details()
 
 
+def view_paste():
+    """What only starts like a paste's end is text of the paste, all of it: in the agents view as at the prompt."""
+    x = Tui([{"content": "ok"}])
+    x.send("\x1b[D", 0.3)
+    x.send("/", 0.2)
+    x.send("\x1b[200~a\x1b[20xb\x1b[201~", 0.3)
+    check("\u2190 view: a paste keeps every byte of what looked like its end", x.seen(r"search \u203a a\[20xb$", 2), x.view()[-2:])
+    x.close()
+
+
+view_paste()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):
