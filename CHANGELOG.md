@@ -4,7 +4,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
-## Unreleased
+## v0.7.0
 
 - A new owl, drawn as a picture in terminals that say they can show one (Ghostty, Kitty), above a prompt that is ready
   before it. awl sends the next picture only after the terminal has answered the last, so a slow or stopped terminal

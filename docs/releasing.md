@@ -24,7 +24,7 @@ Releases (tags `vX.Y.Z`) attach `awl-linux-x86_64`, `awl-linux-aarch64` and `SHA
 (`sha256sum` format). These names and that format stay as they are. The bytes depend only on the
 source and the Zig version, so you can rebuild a release and compare:
 
-    git checkout v0.6.0
+    git checkout v0.7.0
     scripts/release.sh    # fetches Zig 0.16.0 from ziglang.org, checks its sha256, runs `zig build release`
     cat zig-out/release/SHA256SUMS
 
