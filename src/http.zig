@@ -30,7 +30,7 @@ var base_b: [1024]u8 = undefined; // a base that needs /v1 added (one URL per ru
 pub fn parseUrl(s0: []const u8) Error!Url {
     var s = s0;
     var u = Url{};
-    if (std.mem.startsWith(u8, s, "http://")) s = s[7..] else if (std.mem.startsWith(u8, s, "https://")) {
+    if (std.ascii.startsWithIgnoreCase(s, "http://")) s = s[7..] else if (std.ascii.startsWithIgnoreCase(s, "https://")) {
         s = s[8..];
         u.tls = true;
         u.port = 443;

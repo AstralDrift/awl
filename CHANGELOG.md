@@ -21,6 +21,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Writing through a link that leads nowhere is refused by name. With the sandbox off awl said it worked and made the file
   `/nonexistent`; with it on the message named that path.
 - A plan-mode or `network: true` command no longer ends with a note about a background process it did not leave.
+- `fetch` follows a redirect to `HTTP://…` in capitals, by the same rules, and refuses one to another scheme (`ftp:`,
+  `mailto:`) by its name; it was asked for as a path on the first site.
 
 ## v0.7.0 (2026-12-24)
 

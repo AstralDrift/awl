@@ -4763,6 +4763,9 @@ class H(http.server.SimpleHTTPRequestHandler):
         if self.path == "/away":
             port = self.server.server_port
             self.send_response(301); self.send_header("Location", "http://awl-e2e.invalid:%d/spec.html" % port); self.send_header("Content-Length", "0"); self.end_headers(); return
+        to = {"/capitals": "HTTP://127.0.0.1:%d/spec.html" % self.server.server_port, "/ftp": "ftp://127.0.0.1/x", "/mailto": "mailto:a@b", "/AWAY": "HTTP://awl-e2e.invalid/"}.get(self.path)
+        if to:
+            self.send_response(301); self.send_header("Location", to); self.send_header("Content-Length", "0"); self.end_headers(); return
         open("hits", "a").write(self.path + "\n")
         super().do_GET()
     def log_message(self, *a): pass
@@ -4796,6 +4799,28 @@ m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
 out = [x["content"] for x in m if x["role"] == "tool"][0]
 assert out.startswith("not fetched: http://127.0.0.1:") and "/away redirects (HTTP 301) to another site: http://awl-e2e.invalid:" in out, out
 EOF
+# the scheme of a redirect: in capitals it is the same one; another one is refused, by its own name, also where the
+# network runs without asking. In capitals the rule on another site holds as well.
+rm -f "$W/web/hits"
+python3 - "$(cat "$W/web.port")" "$W/fetchscheme.json" <<'EOF'
+import json, sys
+site = "http://127.0.0.1:%s/" % sys.argv[1]
+json.dump([{"tool_calls": [{"name": "fetch", "arguments": {"url": site + p}}]} for p in ("capitals", "ftp", "mailto", "AWAY")] + [{"content": "ok"}], open(sys.argv[2], "w"))
+EOF
+for mode in full plan; do
+  serve "$W/fetchscheme.json"
+  (cd "$W" && AWL_SANDBOX=off AWL_MODE=$mode "$AWL" -p "read the spec" >/dev/null 2>"$W/fetch.err")
+  python3 - "$LOG" $mode <<'EOF' && ok "fetch: a redirect to HTTP:// is followed, one to ftp: or mailto: is refused (AWL_MODE=$mode)" || bad "fetch redirect schemes ($mode)" "$(cat "$W/web/hits") $(tail -3 "$W/fetch.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"] for x in m if x["role"] == "tool"]
+assert got[0].startswith("[HTTP 200 from HTTP://127.0.0.1:"), got
+assert "/ftp redirects (HTTP 301) to ftp://127.0.0.1/x, which is not an http:// or https:// URL" in got[1], got
+assert "/mailto redirects (HTTP 301) to mailto:a@b, which is not an http:// or https:// URL" in got[2], got
+assert sys.argv[2] == "full" or "to another site: HTTP://awl-e2e.invalid/" in got[3], got
+EOF
+done
+stop
 # an image fetched goes to the model as read shows an image file (the saved file is read)
 printf 'GIF89a\001\000\001\000\000\000\000;' >"$W/web/dot.gif"
 printf '[{"tool_calls":[{"name":"fetch","arguments":{"url":"http://127.0.0.1:%s/dot.gif"}}]},{"content":"ok"}]' "$(cat "$W/web.port")" >"$W/fetchimg.json"

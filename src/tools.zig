@@ -1669,9 +1669,14 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         if (status >= 300 and status < 400 and loc.len > 0) {
             if (hops == 5) return fetchErr(out, url, "more than 5 redirects");
             const nb = &ub[hops % 2]; // url may live in the other one
+            const web = std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://");
+            if (!web and hasScheme(loc)) {
+                out.print("not fetched: {s} redirects (HTTP {d}) to {s}, which is not an http:// or https:// URL", .{ url, status, loc });
+                return false;
+            }
             // absolute only by its scheme (a query such as /login?next=https://x stays relative);
             // "//host/path" keeps the scheme and goes to that host
-            const dest = if (std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://"))
+            const dest = if (web)
                 std.fmt.bufPrint(nb, "{s}", .{loc}) catch return fetchErr(out, url, "redirect URL too long")
             else if (std.mem.startsWith(u8, loc, "//"))
                 std.fmt.bufPrint(nb, "{s}:{s}", .{ u_s[0 .. host_at - 3], loc }) catch return fetchErr(out, url, "redirect URL too long")
@@ -1711,6 +1716,12 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}]\n", .{ status, url, text.len, if (html) " as text" else "", path });
     _ = try read(path, 1, null, out, true); // an image or a PDF fetched is shown as read shows the file
     return status < 400;
+}
+
+fn hasScheme(s: []const u8) bool {
+    if (s.len == 0 or !std.ascii.isAlphabetic(s[0])) return false;
+    for (s) |c| if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-' and c != '.') return c == ':';
+    return false;
 }
 
 /// "scheme://host[:port]" of an absolute URL, or "" when it has none.
