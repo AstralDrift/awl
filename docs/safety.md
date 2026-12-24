@@ -81,6 +81,8 @@
   setting lets one through (`AWL_SANDBOX_SOCKETS` names paths). awl, MCP servers, the clipboard's tool and your
   `!commands` are not limited. The scope takes Linux 6.12 or later with Landlock. Without it commands run as before,
   **these sockets stay reachable** to a command with the network, and awl says so once, after the first such command.
+  Where the kernel has it and awl cannot take it just then (a process limit, no memory), that command is refused, as when
+  a fork fails, and the next one tries again.
   With `AWL_SANDBOX=docker` the container's network has none of the host's.
 - **tmux's and Herdr's control sockets.** Whoever connects to one runs programs in your terminals, outside the
   sandbox. awl makes tmux's folder (`/tmp/tmux-UID`, or the one in `TMUX_TMPDIR`) if it is not there and puts an

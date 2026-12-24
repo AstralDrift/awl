@@ -33,6 +33,9 @@ tests/sandbox.sh | ESCAPED-abstract, network: true | nor can one command with ne
 tests/sandbox.sh | ESCAPED-abstract, plan mode | nor a plan-mode command with AWL_SANDBOX_NET=on
 tests/sandbox.sh | INSIDE-abstract | commands and background jobs of one sandbox reach each other's abstract sockets
 tests/sandbox.sh | a kernel without the scope: commands run as before | without the Landlock scope commands run, the host's abstract sockets stay reachable with the network on, and awl says so once
+tests/sandbox.sh | ESCAPED-abstract, $what fails once, network: true | when the scope cannot be taken just then, a command with network: true is refused, never run without it, and the next one has it
+tests/sandbox.sh | ESCAPED-abstract, $what fails once, AWL_SANDBOX_NET=on | the same with AWL_SANDBOX_NET=on, with no note about the kernel
+tests/sandbox.sh | ESCAPED-abstract, channel breaks, AWL_SANDBOX_NET=on | the same when what holds the scope breaks later in the session
 tests/sandbox.sh | with the network off the network namespace alone hides them | with no network no abstract socket of the host is reachable, whatever the kernel
 tests/sandbox.sh | still reaches them (AWL_ADVISOR_CMD) | what awl starts outside the sandbox is not under the scope: AWL_ADVISOR_CMD
 tests/tui.py | def abstract_sockets | nor are an MCP server, the clipboard's tool and a !command

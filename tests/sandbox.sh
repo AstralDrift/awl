@@ -463,12 +463,38 @@ if python3 "$HERE/abstract.py" kernel; then
   grep -qx 'host refused refused' <<<"$got" && ok "nor a plan-mode command with AWL_SANDBOX_NET=on" || bad "ESCAPED-abstract, plan mode" "$got"
   got=$(ab_run "$(bash_call "$try"),{\"name\":\"advisor\",\"arguments\":{\"question\":\"q\"}}" AWL_SANDBOX_NET=on AWL_ADVISOR_CMD="python3 '$HERE/abstract.py' try advisor $AB-host")
   grep -qx 'host refused refused' <<<"$got" && grep -q 'advisor open open' <<<"$got" && ok "a program awl starts outside the sandbox after such a command still reaches them (AWL_ADVISOR_CMD)" || bad "abstract sockets outside the sandbox" "$got"
+  # What starts them under the scope fails once: that command is refused as when a fork fails, never run without the
+  # scope, the next one has it, and no note blames the kernel. (reached, in order, what each command came to)
+  failing_awl() {
+    printf '#!/bin/sh\nexec python3 %s failing %s %s %s "$@"\n' "$HERE/abstract.py" "$1" "$2" "$AWL" >"$W/failing-awl"
+    chmod +x "$W/failing-awl"
+  }
+  reached() { grep -o '^host [a-z]* [a-z]*$\|spawn fork:\|not run: fork failed\|could not enter the sandbox.*\|job open open' <<<"$got" | tr '\n' ','; }
+  net_try="{\"name\":\"bash\",\"arguments\":{\"command\":\"$try\",\"network\":true}}"
+  for what in thread scope; do
+    failing_awl $what 1
+    got=$(AWL=$W/failing-awl ab_run "$(bash_call 'echo INSIDE-offline'),$net_try,$net_try,$net_try" AWL_MODE=full)
+    [ "$(reached)" = "spawn fork:,host refused refused,host refused refused," ] && grep -q INSIDE-offline <<<"$got" && ! grep -q "$ab_note" "$W/terr" && ok "$what fails once: the command with network: true is refused, the next ones run, out of reach of the host's" || bad "ESCAPED-abstract, $what fails once, network: true" "$got; $(cat "$W/terr")"
+    got=$(AWL=$W/failing-awl ab_run "$(bash_call "$try"),$(bash_call "$try"),$(bash_call "$try")" AWL_SANDBOX_NET=on)
+    [ "$(reached)" = "not run: fork failed,host refused refused,host refused refused," ] && ! grep -q "$ab_note" "$W/terr" && ok "$what fails once with AWL_SANDBOX_NET=on: the same" || bad "ESCAPED-abstract, $what fails once, AWL_SANDBOX_NET=on" "$got; $(cat "$W/terr")"
+  done
+  # The same when it breaks later. The session's sandbox is under the old scope, where a command under a new one may not
+  # enter: it starts again. One with no network is under none, and goes on with its background job.
+  job_last="$(up "$AB-job"); python3 a.py try job $AB-job; kill -- -\$(ps -eo pgid=,args= | awk '/listen $AB-job/{print \$1; exit}')"
+  failing_awl channel 3
+  got=$(AWL=$W/failing-awl ab_run "$(bash_call "$try"),$(bash_call "$try"),$(bash_call "$try"),$job,$(bash_call "$job_last")" AWL_SANDBOX_NET=on)
+  [ "$(reached)" = "host refused refused,spawn fork:,host refused refused,job open open," ] && ! grep -q "$ab_note" "$W/terr" && ok "the thread's channel breaks with AWL_SANDBOX_NET=on: one command is refused, the next ones run in a new sandbox" || bad "ESCAPED-abstract, channel breaks, AWL_SANDBOX_NET=on" "$got; $(cat "$W/terr")"
+  failing_awl channel 2
+  got=$(AWL=$W/failing-awl ab_run "$job,$net_try,$net_try,$net_try,$(bash_call "$job_last")" AWL_MODE=full)
+  [ "$(reached)" = "host refused refused,spawn fork:,host refused refused,job open open," ] && ! grep -q "$ab_note" "$W/terr" && ok "the thread's channel breaks before a command with network: true: the same, and the offline background job goes on" || bad "ESCAPED-abstract, channel breaks, network: true" "$got; $(cat "$W/terr")"
   if [ $nest = 1 ]; then
     printf '#!/bin/sh\nexec bwrap --dev-bind / / --unshare-user %s "$@"\n' "$AWL" >"$W/nested-awl"
     chmod +x "$W/nested-awl"
     got=$(AWL=$W/nested-awl ab_run "$(bash_call "$try")" AWL_SANDBOX_NET=on)
     grep -qx 'host refused refused' <<<"$got" && ok "nor from an awl inside another bubblewrap" || bad "ESCAPED-abstract, nested" "$got"
   else unnested "abstract sockets from an awl inside another bubblewrap"; fi
+elif [ "${CI:-}" = true ] && [ "$(printf '6.12\n%s\n' "$(uname -r)" | sort -V | head -n 1)" = 6.12 ]; then
+  bad "the Landlock scope for abstract sockets" "this kernel ($(uname -r)) is 6.12 or newer and has none: Landlock is off on this runner"
 else
   echo "n/a  the Landlock scope for abstract sockets: this kernel ($(uname -r)) has none (Linux 6.12 with Landlock has)"
 fi
