@@ -250,6 +250,7 @@ pub fn toEnd() void {
 }
 
 pub fn cells(c: []const u8) usize {
+    if (c.len != std.unicode.utf8ByteSequenceLength(c[0]) catch 1) return 1;
     const cp = std.unicode.utf8Decode(c) catch return 1;
     if (cp < 0x300) return 1;
     const joins = [_][2]u21{
@@ -282,6 +283,7 @@ pub fn cells(c: []const u8) usize {
 test "cells: the signs models put in tables, as tmux, kitty, foot and Ghostty draw them" {
     for ([_][]const u8{ "✅", "❌", "🚀", "🟢", "⭐", "⏳", "中", "가", "🎉" }) |c| try std.testing.expectEqual(@as(usize, 2), cells(c));
     for ([_][]const u8{ "a", "é", "ж", "✓", "•", "─", "…", "⚠", "→", "█" }) |c| try std.testing.expectEqual(@as(usize, 1), cells(c));
+    for ([_][]const u8{ "\xe6\xbc", "\xf0", "\xf0\x9f\x98", "\xc3", "\xff", "\x80" }) |c| try std.testing.expectEqual(@as(usize, 1), cells(c));
     for ([_][]const u8{ "\u{301}", "\u{200d}", "\u{1f3fd}" }) |c| try std.testing.expectEqual(@as(usize, 0), cells(c));
     try std.testing.expectEqual(@as(usize, 2), cells("⚠") + cells("\u{fe0f}"));
 }

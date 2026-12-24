@@ -70,7 +70,7 @@ pub const Wrap = struct {
             if (c == '\t') while ((x.col + x.gap) % 8 != 0) : (x.gap += 1) {};
             return;
         }
-        if (x.n == x.word.len) x.flush();
+        if (x.n == x.word.len or (x.esc == .none and c >= 0xC0 and x.n + 4 > x.word.len)) x.flush();
         if (x.esc == .none and c >= 0x20 and c < 0x80 and x.wide and std.ascii.isAlphanumeric(c)) x.flush();
         x.word[x.n] = c;
         x.n += 1;
@@ -240,4 +240,14 @@ test "Wrap: a color sequence longer than the kept style stays out of it" {
         try t.expectEqualStrings("a" ++ long ++ "b two three four\nfive\n", Test.wrapped("a" ++ long ++ "b two three four five", 20, p));
         try t.expectEqualStrings("\x1b[1ma" ++ long ++ "b two three four\x1b[0m\n\x1b[1mfive\n", Test.wrapped("\x1b[1ma" ++ long ++ "b two three four five", 20, p));
     }
+}
+
+test "Wrap: a word longer than its buffer is cut between characters" {
+    for ([_][]const u8{ "", "a", "ab" }) |first| for ([_][]const u8{ "\u{200d}" ** 500, "\u{301}" ** 700 }) |joined| {
+        var b: [2048]u8 = undefined;
+        const s = try std.fmt.bufPrint(&b, "{s}{s}\u{1f600} end", .{ first, joined });
+        const got = Test.wrapped(s, 20, 5);
+        try std.testing.expectEqualStrings(s, got[0 .. got.len - 1]);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(got));
+    };
 }
