@@ -520,7 +520,8 @@ other effort names.
 
 - **System prompt: the shared one.** Meta advises an outline: a role, an objective, priority rules, the output format and
   when to stop. On 7 coding tasks run twice each, a prompt of awl's with that outline solved as many as the shared prompt
-  (10 of 14 each) and took 37% more time and 36% more output tokens, so awl keeps the shared one.
+  (10 of 14 each) and took 37% more time and 36% more output tokens, so awl keeps the shared one. The shared prompt then
+  still asked for short reasoning.
 - **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `--effort` wins,
   then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
   (`minimal`, `none`) awl uses `high` and says so once; nothing stops, and a model you switch to gets your value as

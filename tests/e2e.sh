@@ -112,7 +112,7 @@ bash = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"][
 assert "search files too (ls, grep, rg, find)" in bash, bash
 # the system prompt says what awl is and where it runs; how to work is left to the model
 lines = m[0]["content"].split("\n")
-assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command." and lines[1].startswith("Working directory: "), m[0]["content"]
+assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command." and lines[1].startswith("Working directory: "), m[0]["content"]
 assert lines[2] == "Model: " + reqs[0]["model"], lines[2]
 assert "advisor" not in m[0]["content"], m[0]["content"]  # no AWL_ADVISOR: no advisor line, no advisor tool
 assert not any(l.startswith("- ") for l in lines[:5]), m[0]["content"]  # awl's own lines (skills and AGENTS.md may follow)
@@ -1016,8 +1016,7 @@ import json, sys
 g = sys.argv[1]
 raw = open(g + "/raw", "rb").read().split(b"\0")[:-1]
 assert len(raw) == 9, len(raw)
-shared = ("You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your "
-          "reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved "
+shared = ("You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. For transformations and optimizations, test a boundary case and compare the output that must be preserved "
           "directly with the original in the same command.")
 def start(model, effort):
     return ('{"model":"%s","stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"%s","max_tokens":     65536,"tools":[{"type":"function",' % (model, effort)).encode()
