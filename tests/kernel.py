@@ -77,7 +77,7 @@ def orphan(which, argv):
         sig = struct.unpack_from("Q", note.raw, 40)[0]
         name = pathlib.Path(f"/proc/{pid}/comm").read_text().strip()
         parent = (ids(pid) or (0,))[0]
-        hit = parent == awl and name == os.path.basename(argv[0]) and which == ("agent" if sig == signal.SIGINT else "watcher")
+        hit = parent == awl and name == os.path.basename(argv[0])[:15] and which == ("agent" if sig == signal.SIGINT else "watcher")
         if hit:
             os.kill(awl, signal.SIGKILL)
             os.waitpid(awl, 0)

@@ -52,6 +52,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   one could be cut in the middle.
 - A stray first byte of a character at the prompt no longer takes the next Ctrl keys, Enter or Backspace as text.
 - An editor (Ctrl-G) that a signal ended leaves the prompt as it was, and awl says so when it could not start one.
+- The system prompt no longer says "Be concise: keep your reasoning short and act.": how much a model thinks is set by
+  its effort alone. In 12 pairs of runs with Muse Glimmer 1.5 at `xhigh`, both prompts solved every task. Without the
+  sentence 11 of the 12 cost more, 1.8 times as much by the geometric mean, while the average cost was the same, because
+  one long task cost much less ([#230](https://github.com/AstralDrift/awl/issues/230)).
 
 ## v0.7.0 (2026-12-24)
 
