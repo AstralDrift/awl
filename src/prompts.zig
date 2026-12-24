@@ -889,7 +889,7 @@ pub fn setsEffort(text: []const u8) bool {
     return std.ascii.indexOfIgnoreCase(text, "reasoning strength:") != null or std.ascii.indexOfIgnoreCase(text, "reasoning effort:") != null;
 }
 
-fn names(model: []const u8, match: []const u8) bool {
+fn servesModel(model: []const u8, match: []const u8) bool {
     if (match.len == 0) return false;
     var at: usize = 0;
     while (at + match.len <= model.len) : (at += 1) {
@@ -907,7 +907,7 @@ fn names(model: []const u8, match: []const u8) bool {
 pub fn pick(table: []const Profile, model: []const u8) ?*const Profile {
     var best: ?*const Profile = null;
     for (table) |*p| {
-        if (!names(model, p.match)) continue;
+        if (!servesModel(model, p.match)) continue;
         if (best == null or p.match.len > best.?.match.len) best = p;
     }
     return best;
