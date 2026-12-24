@@ -303,7 +303,8 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: 
     }
     const pid: linux.pid_t = @intCast(pid_rc);
     sys.close(p[1]);
-    defer sys.close(p[0]);
+    var fd = p[0];
+    defer sys.close(fd);
     const deadline = sys.nowNs() + ms * std.time.ns_per_ms;
     var ok = true;
     var cancelled = false;
@@ -315,7 +316,7 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: 
             break;
         }
         var fds = [2]linux.pollfd{
-            .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = fd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (int) sys.sigfd else -1, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
         };
         const n_ready = sys.check(sys.poll(&fds, 2, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
@@ -330,8 +331,15 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: 
             cancelled = true;
             break;
         }
-        const n = sys.read(p[0], &chunk) catch 0;
-        if (n == 0) break;
+        if (fd != p[0]) break;
+        const n = sys.read(fd, &chunk) catch 0;
+        if (n == 0) {
+            const rc = linux.pidfd_open(pid, 0);
+            if (linux.errno(rc) != .SUCCESS) break;
+            fd = @intCast(rc);
+            sys.close(p[0]);
+            continue;
+        }
         if (out.len + n > cap) {
             ok = false;
             break;
@@ -464,4 +472,17 @@ test "images: one named in a message still waiting outlives the message sent bef
     waiting = false;
     try t.expectEqual(1, writeParts("[image 2]", &o));
     try t.expectEqual(0, count());
+}
+
+test "capture: a tool that closes its output and goes on ends at the time limit" {
+    var out = Buf.init(4096);
+    defer out.free();
+    const a = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "echo x; exec >&-; sleep 3" };
+    const t0 = sys.nowNs();
+    try t.expect(!try capture(&a, -1, false, false, &out, 100, 200));
+    try t.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
+    const b = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "echo y; exec >&-; sleep 0.1" };
+    out.reset();
+    try t.expect(try capture(&b, -1, false, false, &out, 100, 5000));
+    try t.expectEqualStrings("y\n", out.items());
 }

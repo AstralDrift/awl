@@ -177,10 +177,12 @@ pub fn said() []const u8 {
     var m: [detail.len]u8 = undefined;
     const text = std.mem.trim(u8, @import("agents.zig").unquote(d[i + 1 ..], &m), " \r\n");
     if (text.len == 0) return d;
+    var shown = Buf.init(4096);
+    defer shown.free();
+    _ = fit.addRow(&shown, d[0..body], std.math.maxInt(usize));
+    _ = fit.addRow(&shown, text, std.math.maxInt(usize));
     S.b.reset();
-    _ = fit.addRow(&S.b, d[0..body], std.math.maxInt(usize));
-    _ = fit.addRow(&S.b, text, std.math.maxInt(usize));
-    if (redact.on) S.b.truncate(redact.scan(S.b.items()).len);
+    redact.addWithheld(&S.b, shown.items(), key, false);
     return S.b.items();
 }
 
@@ -199,28 +201,43 @@ test "said: the message out of the server's JSON; other text as it is; a key an 
         .{ "HTTP 400: {\"message\": {\"a\": 1}}", "HTTP 400: {\"message\": {\"a\": 1}}" },
         .{ "HTTP 401: {\"message\": \"bad key ghp\\u005fabcdefghijklmnopqrstuvwxyz0123456789\"}", "HTTP 401: bad key " ++ redact.marker },
     }) |c| {
-        setDetail(c[0]);
+        setDetail(c[0], false);
         try t.expectEqualStrings(c[1], said());
     }
+}
+
+test "the key of the request: no part of it in the detail, cut by the server, by the limit or split by an escape" {
+    const t = std.testing;
+    const was = redact.on;
+    defer redact.on = was;
+    defer detail_len = 0;
+    defer key = "";
+    redact.on = true;
+    key = "plain/key-of-no-shape";
+    var turn = Turn{};
+    try t.expectError(error.Server, event("{\"error\":{\"message\":\"bad key plain/key-of", &turn));
+    try t.expectEqualStrings("{\"error\":{\"message\":\"bad key [REDACTED]", detail[0..detail_len]);
+    try t.expectError(error.Server, event("{\"error\":{\"message\":\"bad key sk" ++ "-proj-Q7d9KfL2", &turn));
+    try t.expectEqualStrings("{\"error\":{\"message\":\"bad key ", detail[0..detail_len]);
+    try t.expectError(error.Server, event("oops", &turn));
+    try t.expectEqualStrings("oops", detail[0..detail_len]);
+    setDetail("HTTP 401: {\"message\":\"bad key plain\\/key-of-no-shape, plain\\/key", false);
+    try t.expectEqualStrings("HTTP 401: bad key [REDACTED], [REDACTED]", said());
+    setDetail("x" ** (detail.len - 3) ++ "plain/key-of-no-shape refused", false);
+    try t.expectEqualStrings("x" ** (detail.len - 3), detail[0..detail_len]);
 }
 var key: []const u8 = ""; // the key of the request in progress
 
 /// Keep `s`, what the server said, for the screen and the session's records. Servers quote the key
 /// they refuse: it is withheld whatever its shape (8 bytes or more: a stand-in such as "none" is no
 /// secret), and so are the shapes redact.zig knows, before the text is cut.
-fn setDetail(s: []const u8) void {
+fn setDetail(s: []const u8, cut: bool) void {
     var b = Buf.init(s.len * 2);
     defer b.free();
-    var rest = s;
-    if (key.len >= 8) while (std.mem.indexOf(u8, rest, key)) |i| {
-        b.add(rest[0..i]);
-        b.add(redact.marker);
-        rest = rest[i + key.len ..];
-    };
-    b.add(rest);
-    if (redact.on) b.len = redact.scan(b.items()).len;
-    detail_len = @min(b.len, detail.len);
-    @memcpy(detail[0..detail_len], b.items()[0..detail_len]);
+    redact.addWithheld(&b, s, key, cut);
+    const kept = redact.wholeMarkers(b.items(), detail.len);
+    detail_len = kept.len;
+    @memcpy(detail[0..kept.len], kept);
 }
 
 // The model server's connection, kept open between requests (HTTP/1.1 keep-alive): a turn then costs
@@ -335,7 +352,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
             eb.add(b);
             if (eb.full()) break;
         }
-        setDetail(eb.items());
+        setDetail(eb.items(), eb.full());
         last_status = r.status;
         retry_ms = r.retry_ms orelse hintMs(eb.items());
         spent = quotaGone(eb.items()); // the whole body read: detail keeps 512 bytes, the code may come after
@@ -345,10 +362,12 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     var events: usize = 0;
     var first: [200]u8 = undefined;
     var first_n: usize = 0;
+    var first_cut = false;
     while (try r.nextLine()) |line| {
         if (first_n == 0 and line.len > 0) {
             first_n = @min(line.len, first.len);
             @memcpy(first[0..first_n], line[0..first_n]);
+            first_cut = line.len > first.len;
         }
         if (!std.mem.startsWith(u8, line, "data:")) continue;
         events += 1;
@@ -374,7 +393,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     }
     if (events == 0) { // a 200 that is not an event stream (stream: true ignored, a proxy's page): not an empty reply
         var tmp: [300]u8 = undefined;
-        setDetail(std.fmt.bufPrint(&tmp, "the server sent no event stream (not SSE): {s}", .{first[0..first_n]}) catch "no event stream");
+        setDetail(std.fmt.bufPrint(&tmp, "the server sent no event stream (not SSE): {s}", .{first[0..first_n]}) catch "no event stream", first_cut);
         return error.Server;
     }
 }
@@ -394,11 +413,11 @@ fn event(data: []const u8, t: *Turn) Error!void {
     defer arena.deinit();
     const alloc = if (data.len * 4 > scratch.len) arena.allocator() else fba.allocator();
     const c = std.json.parseFromSliceLeaky(Chunk, alloc, data, .{ .ignore_unknown_fields = true }) catch {
-        setDetail(data);
+        setDetail(data, std.mem.startsWith(u8, data, "{") and !std.mem.endsWith(u8, data, "}"));
         return error.Server;
     };
     if (c.@"error") |e| {
-        setDetail(if (e.message) |x| x.v else data);
+        setDetail(if (e.message) |x| x.v else data, false);
         err_event = true;
         retry_ms = hintMs(data);
         spent = quotaGone(data);
@@ -468,7 +487,7 @@ fn event(data: []const u8, t: *Turn) Error!void {
                 ui.forming(call.name.get(), call.args.len);
             }
             if (!fits) { // nothing a tool call needs is this long: a broken or hostile server
-                setDetail("a tool call id or name longer than 1 MB");
+                setDetail("a tool call id or name longer than 1 MB", false);
                 lasting = true;
                 return error.Server;
             }
@@ -664,10 +683,14 @@ const Says = struct {
         _ = try src.next();
         var r: ?bool = false;
         while (try src.peekNextTokenType() != .array_end) {
-            if (try src.peekNextTokenType() != .string) {
-                try src.skipValue();
-                r = null;
-                continue;
+            switch (try src.peekNextTokenType()) {
+                .string => {},
+                .object_end, .end_of_document => return error.SyntaxError,
+                else => {
+                    try src.skipValue();
+                    r = null;
+                    continue;
+                },
             }
             const x = (try Str.jsonParse(a, src, o)).v;
             for ([_][]const u8{ "image", "multimodal", "vision" }) |y| {
@@ -1081,6 +1104,9 @@ test "parseModels: whether a model takes images, when the listing says" {
     try std.testing.expectEqual(@as(?bool, null), l[0].vision);
     l = try parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[1,2]}],\"data\":[{\"id\":\"q\"}]}", &ids, &out);
     try std.testing.expectEqual(@as(?bool, null), l[0].vision);
+    try std.testing.expectError(error.Server, parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[\"a\"}],\"data\":[{\"id\":\"q\"}]}", &ids, &out));
+    try std.testing.expectError(error.Server, parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[}],\"data\":[{\"id\":\"q\"}]}", &ids, &out));
+    try std.testing.expectError(error.Server, parseModels("{\"models\":[{\"name\":\"q\",\"capabilities\":[\"a\"", &ids, &out));
 }
 
 /// The plan's quota, credit or usage limit is spent, read from the error's code or type as a JSON string

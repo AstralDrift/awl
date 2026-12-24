@@ -214,13 +214,13 @@ fn busyRows(b: *Buf, w: usize) usize {
     b.print("{s}{s}{s}", .{ if (ui.asking()) ui.sty(.quiet) else ui.accent(), prompt, ui.plain() });
     const d = ui.draft.bytes;
     var st = d.len -| (w * 4);
-    while (st < d.len and ((d[st] & 0xC0) == 0x80 or colsOf(d[st..]) > w -| 4)) st += 1;
+    while (st < d.len and ((d[st] & 0xC0) == 0x80 or fit.typedCols(d[st..]) > w -| 4)) st += 1;
     ui.draftRow(b, st, "");
     if (statusOn()) {
         b.byte('\n');
         footer(b, w);
     }
-    return indent.len + colsOf(d[st..]);
+    return indent.len + fit.typedCols(d[st..]);
 }
 
 /// PgUp/PgDn and the mouse wheel scroll the full-screen view; End, scrolled up, returns to the newest output. `s` is a CSI sequence's
@@ -446,7 +446,7 @@ fn welcome() void {
     defer b.free();
     const art = vector.mode();
     if (art == .off) {
-        b.print("awl · {s} · /help", .{agent.cfg.model});
+        b.print("awl · {s} · /help", .{fit.row(agent.cfg.model, 512)});
         return ui.raw(b.items());
     }
     const fresh = !agent.resumed and agent.n_msgs <= 1;
@@ -463,7 +463,7 @@ fn welcome() void {
         play = .{ .vector = true, .rows = 0 };
         ui.row_log = &play.?.under;
     }
-    b.print("{s}{s}\x1b[1mawl{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), if (sys.termCols() >= 32 + colsOf(agent.cfg.model)) "coding agent · " else "", agent.cfg.model });
+    b.print("{s}{s}\x1b[1mawl{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), if (sys.termCols() >= 32 + colsOf(agent.cfg.model)) "coding agent · " else "", fit.row(agent.cfg.model, 512) });
     ui.raw(b.items());
     b.reset();
     var one: [1]session.Entry = undefined;
@@ -472,7 +472,7 @@ fn welcome() void {
         const pr = l[0].prompt();
         const pc = cutCols(pr, @as(usize, sys.termCols()) -| 40);
         var ab: [32]u8 = undefined;
-        b.print("{s}/resume 1 continues “{s}{s}” ({s})", .{ ind, pc, if (pc.len < pr.len) "…" else "", l[0].age(&ab) });
+        b.print("{s}/resume 1 continues “{s}{s}” ({s})", .{ ind, fit.row(pc, pc.len), if (pc.len < pr.len) "…" else "", l[0].age(&ab) });
     } else {
         b.print("{s}/help for commands", .{ind});
         if (sys.termCols() > 45) b.add(" · Shift-Tab changes mode");
@@ -493,7 +493,7 @@ fn welcome() void {
     if (sandbox.missing) {
         ui.note("{s}", .{if (sandbox.backend == .docker) "no docker CLI: the model's commands are refused (install Docker, or AWL_SANDBOX=off)" else "no bwrap: the model's commands are refused (install bubblewrap, or AWL_SANDBOX=off)"});
     } else if (!sandbox.on) ui.note("no sandbox: commands run unconfined", .{});
-    if (sandbox.unlockable()) |why| ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{why});
+    if (sandbox.unlockable()) |why| ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{ui.eachLine(why)});
     const hp = sandbox.hiddenPaths();
     if (hp.len == 0) return;
     // each as resolved: started in a subfolder, `.env` is the project's (git root's) .env
@@ -701,7 +701,7 @@ fn footer(b: *Buf, w: usize) void {
             } else "";
         if (text.len == 0) continue;
         const sep: usize = if (first) 0 else 3;
-        const tw = std.unicode.utf8CountCodepoints(text) catch text.len;
+        const tw = fit.cols(text);
         if (cols + sep + tw > w) continue;
         if (eq(u8, name, "ctx") and it.peek() == null and cols + 3 + tw <= right) {
             for (0..right - tw - cols) |_| b.byte(' ');
@@ -710,8 +710,7 @@ fn footer(b: *Buf, w: usize) void {
         }
         if (!first) b.print("{s} · ", .{m});
         b.add(color);
-        b.add(text);
-        cols += sep + tw;
+        cols += sep + fit.addRow(b, text, tw);
         first = false;
     }
     if (b.len > start) b.add(ui.plain());
@@ -930,7 +929,7 @@ fn askUser() tools.Answer {
         closeBusyDash();
         _ = dropKeys();
         quiet_until = sys.nowNs() + quiet_ns;
-        ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.yellow(), ui.plain() });
+        ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.asIs(ui.yellow()), ui.asIs(ui.plain()) });
     }
     const first = if (tools.asking_once) "" else tools.sessionPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else "";
@@ -1459,7 +1458,7 @@ fn showDiff() void {
     sys.close(f);
     _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const text = std.mem.trimEnd(u8, d.items(), "\n");
-    if (text.len == 0) return if (std.mem.startsWith(u8, o.items(), "awl: ")) ui.note("/diff: {s}", .{o.items()}) else ui.note("no changes", .{}); // "awl: the sandbox did not start: …"
+    if (text.len == 0) return if (std.mem.startsWith(u8, o.items(), "awl: ")) ui.note("/diff: {s}", .{ui.eachLine(o.items())}) else ui.note("no changes", .{}); // "awl: the sandbox did not start: …"
     if (std.mem.startsWith(u8, text, "fatal: not a git repository")) return ui.note("no git repository here: /diff has nothing to compare with", .{});
     if (std.mem.startsWith(u8, text, "fatal:")) return ui.note("{s}", .{text[0..@min(text.len, 200)]});
     // Reserved, not resident: short colored lines can grow many times over.
@@ -1499,7 +1498,7 @@ fn showDiff() void {
     }
     b.truncate(b.len - 1);
     ui.raw(b.items());
-    ui.note("{d} file{s} changed · {s}+{d}{s} {s}-{d}{s}", .{ files, if (files == 1) "" else "s", ui.sty(.ok), added, ui.muted(), ui.sty(.bad), removed, ui.muted() });
+    ui.note("{d} file{s} changed · {s}+{d}{s} {s}-{d}{s}", .{ files, if (files == 1) "" else "s", ui.asIs(ui.sty(.ok)), added, ui.asIs(ui.muted()), ui.asIs(ui.sty(.bad)), removed, ui.asIs(ui.muted()) });
 }
 
 const DiffKind = enum { file, meta, hunk, add, del, context };
@@ -1538,7 +1537,13 @@ fn shownLine(b: *Buf, l: []const u8) void {
             b.byte('^'); // a C1 control (U+0080..U+009F), e.g. the one-byte CSI
             b.byte('?');
             i += 1;
-        } else b.byte(c);
+        } else if (c < 0x80) b.byte(c) else {
+            const k = std.unicode.utf8ByteSequenceLength(c) catch 1;
+            if (i + k <= l.len and std.unicode.utf8ValidateSlice(l[i .. i + k])) {
+                b.add(l[i .. i + k]);
+                i += k - 1;
+            } else b.byte('?');
+        }
     }
 }
 
@@ -1554,6 +1559,9 @@ test "shownLine makes control bytes visible" {
     defer b.free();
     shownLine(&b, "a\x1b[2Jb\tc\x7f\xc2\x9b2J\xc2\xa0");
     try std.testing.expectEqualStrings("a^[[2Jb\tc^?^?2J\xc2\xa0", b.items());
+    b.reset();
+    shownLine(&b, "a\xffb\x9b2J\u{1f600}\xe6");
+    try std.testing.expectEqualStrings("a?b?2J\u{1f600}?", b.items());
 }
 
 fn noteRefused() void {
@@ -1820,9 +1828,9 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         const n = tools.undoLast(&o);
         const list = std.mem.trimEnd(u8, o.items(), "\n");
         if (n == 0) {
-            ui.note("nothing to undo{s}{s}", .{ if (list.len > 0) "\n" else "", list });
+            ui.note("nothing to undo{s}{s}", .{ ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
         } else {
-            ui.note("{s}", .{list});
+            ui.note("{s}", .{ui.eachLine(list)});
             filesBack(n);
             agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nThe files are back to how they were before that turn.]", .{list});
         }
@@ -1849,7 +1857,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         var o = Buf.init(16 << 10);
         defer o.free();
         tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
-        ui.note("{s}", .{o.items()});
+        ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/compact")) {
         if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
     } else if (eq(u8, text, "/usage")) {
@@ -1857,7 +1865,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         defer o.free();
         agent.usagePanel(&o, sys.termCols());
         bgUsage(&o);
-        ui.note("{s}", .{o.items()});
+        ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/context")) {
         var o = Buf.init(64 << 10);
         defer o.free();
@@ -1869,13 +1877,13 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         agent.usageReport(&o);
         if (tools.files_changed.n > 0) {
             o.add("\nchanged: ");
-            for (0..tools.files_changed.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", tools.files_changed.buf[i][0..tools.files_changed.len[i]] });
+            for (0..tools.files_changed.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", fit.row(tools.files_changed.buf[i][0..tools.files_changed.len[i]], 512) });
         }
         if (tools.files_read.n > 0) {
             o.add("\nread: ");
-            for (0..tools.files_read.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", tools.files_read.buf[i][0..tools.files_read.len[i]] });
+            for (0..tools.files_read.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", fit.row(tools.files_read.buf[i][0..tools.files_read.len[i]], 512) });
         }
-        ui.note("{s}", .{o.items()});
+        ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/diff")) {
         showDiff();
     } else if (eq(u8, text, "/rewind")) {
@@ -1894,7 +1902,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         } else if (eq(u8, arg, "model") or std.mem.startsWith(u8, arg, "model ") or std.mem.startsWith(u8, arg, "model\t")) {
             tools.agyModel(std.mem.trim(u8, arg[5..], " \t"), &o);
         } else o.print("unknown: /agy {s} (/agy, or /agy model [NAME])", .{arg});
-        ui.note("{s}", .{std.mem.trimEnd(u8, o.items(), "\n")});
+        ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, o.items(), "\n"))});
     } else if (eq(u8, text, "/quota") or std.mem.startsWith(u8, text, "/quota ")) {
         const quota = @import("quota.zig");
         const arg = std.mem.trim(u8, text[6..], " \t");
@@ -1905,14 +1913,14 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         } else if (std.meta.stringToEnum(quota.Window, if (arg.len == 0) "7d" else arg)) |w| {
             _ = quota.panel(w, &o) catch o.add("[interrupted]");
         } else o.print("unknown: /quota {s} (/quota [24h|7d|30d], or /quota doctor)", .{arg});
-        ui.note("{s}", .{std.mem.trimEnd(u8, o.items(), "\n")});
+        ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, o.items(), "\n"))});
     } else if (eq(u8, text, "/mcp")) {
         const mcp = @import("mcp.zig");
         mcp.ready();
         var o = Buf.init(64 << 10);
         defer o.free();
         mcp.info(&o);
-        ui.note("{s}", .{o.items()});
+        ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/agents")) {
         if (editor) |e| e.dashboard() else ui.note("/agents needs a terminal", .{});
     } else if (eq(u8, text, "/bg") or std.mem.startsWith(u8, text, "/bg ")) {
@@ -2006,7 +2014,7 @@ fn modeList() void {
     defer o.free();
     o.add("modes (/mode NAME; Shift-Tab cycles all but Full access):");
     for (std.enums.values(tools.Mode)) |md| o.print("\n  {s} ({s}): {s}", .{ tools.modeName(md), @tagName(md), tools.modeDesc(md) });
-    ui.note("{s}", .{o.items()});
+    ui.note("{s}", .{ui.eachLine(o.items())});
 }
 
 /// /network [on|off] (and /online, /offline): the host network for the session's commands. The user
@@ -2119,12 +2127,12 @@ fn pollAgentsAs(quiet: bool) bool {
         var sb: [16384]u8 = undefined;
         const t = fit.row(agents.titleOf(p, &tb, &sb), 50);
         switch (e.state) {
-            .waiting => ui.note("{s}? agent “{s}” needs your approval · ← to answer{s}", .{ ui.yellow(), t, ui.plain() }),
-            .done => ui.note("{s}✓ agent “{s}” finished · ← to see it{s}", .{ ui.green(), t, ui.plain() }),
+            .waiting => ui.note("{s}? agent “{s}” needs your approval · ← to answer{s}", .{ ui.asIs(ui.yellow()), t, ui.asIs(ui.plain()) }),
+            .done => ui.note("{s}✓ agent “{s}” finished · ← to see it{s}", .{ ui.asIs(ui.green()), t, ui.asIs(ui.plain()) }),
             .failed, .timed_out => {
                 const fin = agents.finalOf(p, true);
                 const what = if (fin.state == .timed_out) "timed out" else if (fin.why_n > 0) "failed" else "ended unexpectedly";
-                ui.note("{s}✗ agent “{s}” {s}{s}{s} · ← to see it{s}", .{ ui.red(), t, what, if (fin.why_n > 0) ": " else "", fit.row(fin.why(), 100), ui.plain() });
+                ui.note("{s}✗ agent “{s}” {s}{s}{s} · ← to see it{s}", .{ ui.asIs(ui.red()), t, what, if (fin.why_n > 0) ": " else "", fit.row(fin.why(), 100), ui.asIs(ui.plain()) });
             },
             .stopped => ui.note("■ agent “{s}” stopped", .{t}),
             else => {},
@@ -2319,7 +2327,8 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         var head = std.fmt.bufPrint(&tb, "{s} · {d} of {d} · ↑↓ Enter · Esc{s}", .{ title, n, items.len, more }) catch title;
         if (colsOf(head) > w + 2) head = std.fmt.bufPrint(&tb, "{s} · {d} of {d}{s}", .{ title, n, items.len, more }) catch title; // narrow: the count before the keys
         b.print("{s}{s}{s}\r\n", .{ ui.muted(), fit.row(head, w + 2), ui.plain() });
-        b.print("{s}› {s}{s}", .{ ui.accent(), ui.plain(), q[0..qn] });
+        b.print("{s}› {s}", .{ ui.accent(), ui.plain() });
+        const q_cols = fit.addTyped(&b, q[0..qn]);
         var row: usize = 1;
         for (shown[top..@min(n, top + vis)], top..) |ix, k| {
             const it = fit.row(items[ix], w);
@@ -2332,7 +2341,7 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         }
         // park the cursor after the query
         if (row > 1) b.print("\x1b[{d}A", .{row - 1});
-        b.print("\r\x1b[{d}C", .{2 + qn});
+        b.print("\r\x1b[{d}C", .{2 + q_cols});
         cur_row = 1;
         drawn = true;
         out(b.items());
@@ -3188,7 +3197,7 @@ const Editor = struct {
             defer o.free();
             const n = tools.undoFrom(turn, &o);
             if (n > 0) filesBack(n);
-            ui.note("{s}put back {d} file{s}", .{ o.items(), n, if (n == 1) "" else "s" });
+            ui.note("{s}put back {d} file{s}", .{ ui.eachLine(o.items()), n, if (n == 1) "" else "s" });
         } else if (turn > 0) {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
         }
@@ -3445,7 +3454,7 @@ const Editor = struct {
                 break;
             }
             const e = names[from..end];
-            list.add(if (e[e.len - 1] == '/') e else e[0 .. e.len - 1]); // keep '/' on directories
+            list.add(fit.row(if (e[e.len - 1] == '/') e else e[0 .. e.len - 1], 512)); // keep '/' on directories
             list.add("  ");
             from = end;
         }
@@ -3767,11 +3776,10 @@ const Editor = struct {
         var n: usize = 0;
         var i: usize = 0;
         while (i < s.len and n < max and s[i] != ' ' and s[i] != '\n' and s[i] != '\t') {
-            const k = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
-            const cw = screen.cells(s[i .. i + k]);
-            if (cw == 2) return @max(n, cw);
-            n += cw;
-            i += k;
+            const p = fit.typed(s, i);
+            if (p.cols == 2) return @max(n, p.cols);
+            n += p.cols;
+            i += p.len;
         }
         return n;
     }
@@ -3813,8 +3821,9 @@ const Editor = struct {
                 i += 1;
                 continue;
             }
-            const n = @min(std.unicode.utf8ByteSequenceLength(c) catch 1, self.len - i);
-            const cw = if (c == '\t') 1 else screen.cells(self.text[i .. i + n]);
+            const p = fit.typed(text, i);
+            const n = p.len;
+            const cw = p.cols;
             const from = if (i > 0 and c != ' ' and self.text[i - 1] == ' ') wordCols(self.text[i..self.len], w) else cw;
             if (c == ' ' and col + 1 >= w) {
                 i += 1;
@@ -3829,7 +3838,7 @@ const Editor = struct {
                     res.cur_col = col;
                 }
             }
-            if (b) |o| if (show(row, lo, hi)) o.add(if (c == '\t') " " else if (marked.isPasted(c)) "/" else self.text[i .. i + n]);
+            if (b) |o| if (show(row, lo, hi)) o.add(p.show orelse text[i .. i + n]);
             i += n;
             col += cw;
         }

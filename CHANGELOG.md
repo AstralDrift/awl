@@ -4,7 +4,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
-## Unreleased
+## v0.7.0 (2026-12-24)
 
 - A new owl, drawn as a picture in terminals that say they can show one (Ghostty, Kitty), above a prompt that is ready
   before it. awl sends the next picture only after the terminal has answered the last, so a slow or stopped terminal
@@ -100,6 +100,45 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   record how many lines of the message are awl's own note (`note_lines`) (#237).
 - `awl log`: a prompt that is the last line of a session file, its text not written, is shown (#237).
 - Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
+- When `AWL_KEY_CMD` fails to renew the key, the key in use stays as it was.
+- What `AWL_KEY_CMD` or `agy` says when it fails is shown without keys of a known shape; for `AWL_KEY_CMD` also without the key in use and the one it just printed.
+- A sandbox that had to be started again, as a file changed meanwhile, leaves no process and no open file behind.
+- Credentials are withheld in the short command or prompt that a notice about a background job or agent quotes.
+- An MCP server's error messages, and the names and addresses in its results, have a size limit too, not only its text.
+- A clipboard or PDF tool that closes its output and goes on is stopped at its time limit.
+- Ctrl-C ends the command of `AWL_KEY_CMD` also when it comes as that command starts.
+- `AWL_KEY_CMD`: the limit of a minute and Ctrl-C hold until the command has ended, also when it closed its output.
+- A table of mounts too large to read no longer holds awl up: the sandbox is refused.
+- A malformed list in an MCP server's answer no longer ends awl.
+- A subagent that could not start leaves no empty session file.
+- An MCP server stopped as it starts gets SIGTERM like any other, not SIGKILL a second later.
+- A DNS reply counts only when it comes from the server that was asked and answers the question.
+- A CA file whose certificates have all expired is said to be no CA bundle.
+- A model listing with a broken list in it is refused as broken JSON.
+- A session's first line stays readable JSON for a very long model name or folder.
+- The session view a resume writes is the same as the one written live.
+- A title made from a prompt that starts with spaces keeps its end.
+- What an agent is doing, and a title, never end in half a character.
+- Sessions of a folder with a path over 300 bytes are listed for it.
+- A message for a background agent whose inbox is full is refused, not cut; one that finished is told once, past 256 too.
+- Token counts and windows too large to be real no longer wrap a limit or a budget.
+- `/quota` and `awl quota` show zeros when nothing was used in the period; awl crashed.
+- More error messages withhold your key: those of the model server, and those of `/quota` and `awl quota`.
+- `/undo` and `/rewind` give a file or folder that a command deleted its permissions back. If they are not known, only you can read the file, and `/undo` says so.
+- The first command of a session in a large folder starts sooner: what the last session recorded there for `/undo` is used again (50,000 files: 0.5 s, it was 2.2 s).
+- Names and text from elsewhere (paths, branches, models, tools, server errors, file names) print as plain text in every
+  notice, list and status row, in the prompt and the pickers, in `awl quota` and `/quota`, and in what awl says before it
+  exits. A byte that is not UTF-8 shows as `?`. What is sent, and the JSON's values, stay as they are; only `error` in
+  `--output-format json` and `AWL_SUMMARY` is the message as awl prints it.
+- Fixes for very small windows, very long names and words, and tables with broken text.
+- A `*` before a `[` in a reply keeps its place.
+- Full screen: a click or drag just after lines were cut away selects nothing.
+- Diffs: "only spaces and tabs differ" is no longer said of a line in another change.
+- `awl log --approvals`: approvals of calls that name nothing are one row.
+- In tmux, a window that changes width at the moment awl draws no longer costs the last printed line
+  ([#272](https://github.com/AstralDrift/awl/issues/272)). tmux can read a frame at another width than the one it was
+  drawn for; awl then moved up too far. It now moves over a wrapped row only where tmux did wrap it. An old copy of the
+  live rows may stay.
 
 ## v0.6.0 (2026-12-23)
 

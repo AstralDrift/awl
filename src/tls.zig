@@ -159,7 +159,6 @@ fn loadBundle() error{ NoBundle, Decode, OutOfMemory }!void {
     const now = sys.wallSec();
     const decoder = std.base64.standard.decoderWithIgnore(" \t\r\n");
     var text = pem.items();
-    var count: usize = 0;
     while (std.mem.indexOf(u8, text, "-----BEGIN CERTIFICATE-----")) |b| {
         const body_start = b + "-----BEGIN CERTIFICATE-----".len;
         const e = std.mem.indexOfPos(u8, text, body_start, "-----END CERTIFICATE-----") orelse break;
@@ -171,11 +170,9 @@ fn loadBundle() error{ NoBundle, Decode, OutOfMemory }!void {
         bundle.bytes.items.len += n;
         bundle.parseCert(gpa, @intCast(start), now) catch {
             bundle.bytes.items.len = start; // one unparsable certificate does not spoil the bundle
-            continue;
         };
-        count += 1;
     }
-    if (count == 0) return error.NoBundle;
+    if (bundle.map.count() == 0) return error.NoBundle;
     bundle_loaded = true;
 }
 
@@ -183,4 +180,38 @@ test "tls: the system bundle loads when present" {
     if (!sys.exists(bundle_paths[0]) and sys.getenv("AWL_CA_FILE") == null) return;
     try loadBundle();
     try std.testing.expect(bundle.map.count() > 0);
+}
+
+test "tls: a CA file that holds only expired roots is no bundle" {
+    const saved = .{ sys.envp, bundle, bundle_loaded };
+    defer {
+        sys.envp = saved[0];
+        bundle = saved[1];
+        bundle_loaded = saved[2];
+    }
+    bundle = .empty;
+    bundle_loaded = false;
+    const pem =
+        \\-----BEGIN CERTIFICATE-----
+        \\MIIBTjCB9qADAgECAhQLnJ3u0TktVnS13T13sTktn1QdBjAKBggqhkjOPQQDAjAO
+        \\MQwwCgYDVQQDDANvbGQwHhcNMjAwMTAxMDAwMDAwWhcNMjAwMTAyMDAwMDAwWjAO
+        \\MQwwCgYDVQQDDANvbGQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATj2R4bqoN3
+        \\a+UD6Cr0tbfuyJuoaWHDrAvo/ujus9XREq6Kdw9qXqo4CJyQ+1RcQ/2qarFOOipH
+        \\9wD9SyTSAPY5ozIwMDAdBgNVHQ4EFgQUS3uVfn+Fvo+mhFui4u/qXe3e4s8wDwYD
+        \\VR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBAAOUJ7cDyJtBTQwET2ASI
+        \\eAFzFApBqsa5vh6YBZTAfgIgE207ZrLlt19rDmWqQUcOJ9nq2Ph/WiIpirAgTxlN
+        \\mZY=
+        \\-----END CERTIFICATE-----
+    ;
+    var pb: [64]u8 = undefined;
+    const p = try std.fmt.bufPrint(&pb, "/tmp/awl-ca-{d}.pem", .{linux.getpid()});
+    const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, 0o600);
+    var zb: [80]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    try sys.writeAll(f, pem);
+    sys.close(f);
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "AWL_CA_FILE={s}", .{p})};
+    sys.envp = &e;
+    try std.testing.expectError(error.NoBundle, loadBundle());
 }

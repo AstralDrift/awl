@@ -1126,9 +1126,9 @@ var new_offs: [max_index]usize = undefined; // elide()'s offsets, kept only if i
 fn elide() void {
     if (!elide_on or ctx_limit == 0 or n_msgs > max_index) return;
     const used = ctxTokens();
-    if (used * 10 < ctx_limit * 6) return;
+    if (used *| 10 < ctx_limit *| 6) return;
     const before = estBytes(msgs.len); // images as their estimate (msgEst), not their base64
-    const target = ctx_limit * 4 / 10;
+    const target = ctx_limit *| 4 / 10;
     var nb = Buf.init(msgs.cap);
     const items = msgs.items();
     var saved: usize = 0;
@@ -1171,7 +1171,7 @@ fn elide() void {
     const freed = used * saved / before;
     if (count == 0 or (freed * 10 < ctx_limit and !mustReset(0))) {
         nb.free();
-        if (used * 10 > ctx_limit * 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ used / 1000, ctx_limit / 1000 });
+        if (used *| 10 > ctx_limit *| 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ used / 1000, ctx_limit / 1000 });
         return;
     }
     const covered = weight(plus(sizeOf(head.items()), tally.base));
@@ -1670,7 +1670,7 @@ fn runSteps() Outcome {
                 error.Connect => ui.err("cannot reach the model server at {s}. Is it running?", .{cfg.url.host}),
                 error.Timeout => ui.err("no data from the model at {s} for {d} s (AWL_TIMEOUT); giving up", .{ cfg.url.host, @divTrunc(http.idle_ms, 1000) }),
                 error.Tls => ui.err("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ cfg.url.host, @import("tls.zig").detail }),
-                error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "" }),
+                error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), ui.asIs(if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "") }),
                 error.Closed => ui.err("the model server at {s} closed the connection", .{cfg.url.host}),
                 else => ui.err("stream failed: {s}", .{@errorName(e)}),
             }
@@ -2499,7 +2499,7 @@ fn shrinkCap() bool {
         while (e < d.len and std.ascii.isDigit(d[e])) e += 1;
         break :blk std.fmt.parseInt(u64, d[m + 18 .. e], 10) catch return false;
     };
-    if (input + 64 >= lim) return false; // the prompt itself is too long: compaction's job
+    if (input +| 64 >= lim) return false; // the prompt itself is too long: compaction's job
     setCap(lim - input - 64);
     return true;
 }
@@ -3277,7 +3277,7 @@ fn leastReply(w: u64) u64 {
 
 fn mustReset(more: u64) bool {
     const w = window();
-    return w > 0 and (tally.tokens *| 100 >= w * reset_at or ctxTokens() +| more +| @max(w / 20, margin(w) + leastReply(w)) > w);
+    return w > 0 and (tally.tokens *| 100 >= w *| reset_at or ctxTokens() +| more +| @max(w / 20, margin(w) + leastReply(w)) > w);
 }
 
 const tight_note = "\n[awl: the context is nearly full. At {s} of {s} awl starts a fresh one: it has the task, the checklist, the names of the changed files and the newest messages, and the rest only in the session log. Note now what you would need there: progress in the checklist, findings in your next reply.]";
@@ -3286,7 +3286,7 @@ var tight_said = false;
 fn tightNote(o: *Buf) void {
     const w = window();
     const more = textTokens(o.items());
-    if (tight_said or w == 0 or (ctxTokens() +| more) *| 100 < w * (reset_at - 10) or mustReset(more)) return;
+    if (tight_said or w == 0 or (ctxTokens() +| more) *| 100 < w *| (reset_at - 10) or mustReset(more)) return;
     tight_said = true;
     var ab: [24]u8 = undefined;
     var lb: [24]u8 = undefined;
@@ -3319,7 +3319,7 @@ fn makeRoom(force: bool, drop: bool) bool {
 }
 
 fn resetPoint() u64 {
-    return if (window() > 0) window() * reset_at / 100 else std.math.maxInt(u64);
+    return if (window() > 0) window() *| reset_at / 100 else std.math.maxInt(u64);
 }
 
 const Named = struct { model: u64 = 0, window: u64 = 0, sure: bool = false, trial: bool = false };
@@ -3848,7 +3848,7 @@ fn compact(most: u64) bool {
     var summary: []const u8 = "";
     if (!retrieve) {
         // Transcript: message 0 (the task), then as many of the newest messages as fit.
-        const budget_c: usize = if (ctx_limit > 0) @intCast(ctx_limit * 2) else msgs.len / 3; // ~half the window in chars
+        const budget_c: usize = if (ctx_limit > 0) @intCast(ctx_limit *| 2) else msgs.len / 3; // ~half the window in chars
         var tr = Buf.init(1 << 30);
         defer tr.free();
         var parts = Buf.init(1 << 30); // serialized messages 1.., newest first, sizes in `sizes`
@@ -4743,4 +4743,29 @@ test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not U
         msgs.truncate(len);
     }
     try std.testing.expect(std.mem.endsWith(u8, message(n), "see \u{FFFD}tmp \u{FFFD}\"}"));
+}
+
+test "a window or a token count too large for any model wraps no limit" {
+    const t = std.testing;
+    const saved = .{ tally, ctx_limit, cap_max, cap_now, llm.detail, llm.detail_len };
+    defer {
+        tally = saved[0];
+        ctx_limit = saved[1];
+        cap_max = saved[2];
+        cap_now = saved[3];
+        llm.detail = saved[4];
+        llm.detail_len = saved[5];
+    }
+    tally = .{ .tokens = 1000, .base = history, .upto = n_msgs };
+    ctx_limit = std.math.maxInt(u64) / 85 + 2;
+    try t.expect(!mustReset(0));
+    try t.expect(resetPoint() > 1 << 50);
+    cap_max = 65536;
+    cap_now = 65536;
+    ctx_limit = 100_000;
+    const said = "a total of 1 tokens: 18446744073709551600 tokens from the input messages";
+    @memcpy(llm.detail[0..said.len], said);
+    llm.detail_len = said.len;
+    try t.expect(!shrinkCap());
+    try t.expectEqual(@as(u64, 65536), cap_now);
 }

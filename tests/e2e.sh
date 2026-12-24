@@ -4408,6 +4408,34 @@ EF=$(ls "$W"/echo/state/awl/sessions/*.jsonl)
 grep -q 'Incorrect API key provided: \[REDACTED\] aaa' "$EF" && ! grep -q 'hunter2\|Q7d9' "$EF" "$W/echo/out" && ok "a key echoed in a server's error is [REDACTED] on screen and in the records" || bad "key in an error" "$(grep -h 'hunter2\|Q7d9' "$EF" "$W/echo/out" | cut -c1-400)"
 stop
 
+# nor a part of one, where awl cut the text it quotes: the first line of a reply that is no event stream
+key=plain-hunter2-key-of-forty-bytes-in-all
+cuts=
+for k in $key sk""-proj-Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k; do
+  python3 -c 'import json, sys; print(json.dumps([{"page": "x " * 90 + sys.argv[1] + " refused"}]))' $k >"$W/echo.json"
+  serve "$W/echo.json"
+  (cd "$W/echo/proj" && XDG_STATE_HOME=$W/echo/state-cut AWL_KEY=$key "$AWL" -p hi >"$W/echo/out" 2>&1)
+  grep -q 'no event stream' "$W/echo/out" || cuts+=" no error shown"
+  cuts+=$(grep -ho 'plain-hun.\{0,20\}\|proj-Q.\{0,20\}' "$W"/echo/state-cut/awl/sessions/*.jsonl "$W/echo/out")
+done
+[ -z "$cuts" ] && ok "a key that awl's own cut goes through is not shown in part" || bad "part of a key in an error" "$cuts"
+stop
+
+# nor when the server writes it with JSON's escapes, under any name in its reply
+key=ab/cd-plain-hunter2+77
+cuts=
+for esc in 's#/#\\/#g' 's#/#\\u002f#g; s#+#\\u002B#g'; do
+  for name in detail message; do
+    python3 -c 'import json, sys; print(json.dumps([{"status": 400, "body": "{\"%s\":\"bad key %s\"}" % (sys.argv[1], sys.argv[2])}]))' $name "$(sed "$esc" <<<"$key")" >"$W/echo.json"
+    serve "$W/echo.json"
+    (cd "$W/echo/proj" && XDG_STATE_HOME=$W/echo/state-esc AWL_KEY=$key "$AWL" -p hi >"$W/echo/out" 2>&1)
+    grep -q 'bad key \[REDACTED\]' "$W/echo/out" || cuts+=" $name: $(cat "$W/echo/out")"
+    cuts+=$(grep -ho '.\{0,12\}hunter2.\{0,8\}' "$W"/echo/state-esc/awl/sessions/*.jsonl)
+  done
+done
+[ -z "$cuts" ] && ok "a key a server's error writes with escapes is [REDACTED] on screen and in the records" || bad "an escaped key in an error" "$cuts"
+stop
+
 # 8e5j. a resumed session file that cannot be appended to: awl says the conversation is not saved
 printf '%s\n' '{"awl":"0","model":"fake-model","cwd":"/x"}' '{"role":"user","content":"before"}' '{"role":"assistant","content":"first"}' >"$W/rofile.jsonl"
 chmod 400 "$W/rofile.jsonl"
@@ -5829,10 +5857,10 @@ Q=$W/quota
 # the config outside /tmp: a file the model's commands can write is not read (its token_cmd runs as you)
 QC=$D/quota-cfg
 mkdir -p "$Q" "$QC/awl"
-gcp_serve() { # gcp_serve MODE: sets GPORT, GLOG, GPID
+gcp_serve() { # gcp_serve MODE [TOKEN]: sets GPORT, GLOG, GPID
   [ -n "${GPID:-}" ] && { kill "$GPID" 2>/dev/null; wait "$GPID" 2>/dev/null; }
   GLOG=$(mktemp "$W/gcp.XXXXXX")
-  python3 "$HERE/fake_gcp.py" --log "$GLOG" --mode "$1" >"$Q/port" &
+  python3 "$HERE/fake_gcp.py" --log "$GLOG" --mode "$1" --token "${2:-tok-gcp}" >"$Q/port" &
   GPID=$!
   for _ in $(seq 250); do [ -s "$Q/port" ] && break; sleep 0.02; done
   GPORT=$(cat "$Q/port")
@@ -5860,7 +5888,7 @@ bq = [json.loads(r["body"]) for r in reqs if r["path"] == "/bigquery/v2/projects
 assert len(bq) == 1 and "`proj-1.ds.usage`" in bq[0]["query"] and not bq[0]["useLegacySql"], bq
 assert {p["name"]: p["parameterValue"]["value"] for p in bq[0]["queryParameters"]}["hours"] == "168", bq
 pages = [r for r in reqs if r["path"].endswith("/consumerQuotaMetrics")]
-assert len(pages) == 2 and pages[1]["query"]["pageToken"] == ["page2"] and pages[0]["query"]["view"] == ["FULL"], pages
+assert len(pages) == 2 and pages[1]["query"]["pageToken"] == ["page+2/&x=#%41"] and pages[0]["query"]["view"] == ["FULL"], pages
 EOF2
 out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota 2>&1)
 { grep -q "Google Cloud: proj-1, us-east4, last 7d" <<<"$out" && grep -q "throttled (HTTP 429): 3 in 24h, 17 in 7d" <<<"$out" && grep -qE "input tokens per minute +gemini-3-pro +41.0k of 2.00M +2%" <<<"$out"; } && ok "quota: the panel" || bad "quota panel" "$out"
@@ -5892,6 +5920,54 @@ EOF2
 serve "$W/quota.json"
 (cd "$W" && AWL_MODE=plan "$AWL" -p "how much is left" >/dev/null 2>&1)
 python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).readline()); assert "quota" not in [t["function"]["name"] for t in r["tools"]]' "$LOG" && ok "quota tool: not offered without an account" || bad "quota tool offered" "$(head -c 300 "$LOG")"
+# no use in the period: zeros, whatever shape BigQuery's empty reply has, in every window, as JSON and for the model
+unused=
+for mode in norows emptyrows nullrows; do
+  gcp_serve $mode
+  sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
+  for win in 24h 7d 30d; do
+    out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota --window $win 2>&1); rc=$?
+    { [ $rc = 0 ] && grep -q "last $win" <<<"$out" && grep -q "^your tokens: 0 in, 0 out, 0 thinking; 0 requests" <<<"$out" && grep -q "0 in 24h, 0 in 7d" <<<"$out"; } || unused+=" $mode $win: rc=$rc $out"
+  done
+  out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota --json 2>&1) && python3 -c 'import json,sys; g=json.loads(sys.argv[1])["gcp"]; assert set(g["tokens"].values()) == {0} and g["quotas"] == g["errors"] == [] and g["throttled"] == {"24h": 0, "7d": 0}, g' "$out" || unused+=" $mode json: $out"
+  serve "$W/quota.json"
+  (cd "$W" && XDG_CONFIG_HOME=$QC AWL_MODE=plan "$AWL" -p "how much is left" >/dev/null 2>"$Q/err")
+  tail -n 1 "$LOG" | grep -q "your tokens: 0 in, 0 out" || unused+=" $mode tool: $(cat "$Q/err")"
+done
+[ -z "$unused" ] && ok "quota: no use in the period shows zeros" || bad "quota without use" "$unused"
+# names and messages from the server neither drive the terminal nor make rows, in the panel, doctor and JSON, also on a terminal
+qctl=
+for mode in ctl ctlerr; do
+  gcp_serve $mode
+  sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
+  for args in "" doctor --json; do
+    # shellcheck disable=SC2086
+    (cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota $args >"$Q/plain" 2>&1; XDG_CONFIG_HOME=$QC script -qec "'$AWL' quota $args" /dev/null </dev/null >"$Q/tty" 2>&1)
+    python3 - "$Q/plain" "$Q/tty" "$mode" "$args" <<'EOF2' || qctl+=" $mode $args: $(cat -v "$Q/plain")"
+import json, re, sys
+for p in sys.argv[1:3]:
+    b = open(p, "rb").read().decode()
+    assert not re.search("[\x00-\x08\x0b-\x1f\x7f-\x9f]", b.replace("\r\n", "\n")), b
+    assert "ok   token: forged" not in b.splitlines(), b
+    if sys.argv[4] == "--json":
+        g = json.loads(b)["gcp"]
+        assert "\u009b31m\x7f\r\nok" in g["models"][0]["model"] if sys.argv[3] == "ctl" else len(g["errors"]) >= 2, g
+    elif sys.argv[3] == "ctlerr" or sys.argv[4] == "":
+        assert "]52;c;aGk=" in b, b
+EOF2
+  done
+done
+[ -z "$qctl" ] && ok "quota: names and messages from the server are text on their own row, and the JSON holds" || bad "quota control bytes" "$qctl"
+# the token stays out of what awl prints: quoted by the server, cut in two by awl, and printed by a token_cmd that fails
+tok=plain-hunter2-token-of-no-shape
+gcp_serve echo $tok
+printf '%s' $tok >"$QC/tok"
+printf '{"gcp":{"project":"proj-1","usage_table":"ds.usage","token_cmd":"cat %s","endpoint":"http://127.0.0.1:%s"}}\n' "$QC/tok" "$GPORT" >"$QC/awl/accounts.json"
+out=$(cd "$W" && { XDG_CONFIG_HOME=$QC "$AWL" quota; XDG_CONFIG_HOME=$QC "$AWL" quota --json; XDG_CONFIG_HOME=$QC "$AWL" quota doctor; } 2>&1)
+printf '{"gcp":{"project":"proj-1","token_cmd":"tee /dev/stderr <%s; false"}}\n' "$QC/tok" >"$QC/awl/accounts.json"
+out+=$(cd "$W" && { XDG_CONFIG_HOME=$QC "$AWL" quota; XDG_CONFIG_HOME=$QC "$AWL" quota doctor; } 2>&1)
+{ ! grep -q "plain-h" <<<"$out" && [ "$(grep -c "HTTP 401: \[REDACTED\] is refused" <<<"$out")" = 3 ] && [ "$(grep -c "failed: \[REDACTED\]" <<<"$out")" = 3 ]; } && ok "quota: the token is not shown, whole or in part" || bad "quota shows the token" "$out"
+sed -i 's#.*#{"gcp":{"project":"proj-1","region":"us-east4","token_cmd":"echo tok-gcp","endpoint":"http://127.0.0.1:1"}}#' "$QC/awl/accounts.json"
 # AWL_URL=gcp: Vertex AI in the account's project and location, with token_cmd's token
 serve "$W/hi.json"
 sed -i "s#http://127.0.0.1:[0-9]*#http://127.0.0.1:$PORT#" "$QC/awl/accounts.json"
@@ -5908,6 +5984,21 @@ out=$(cd "$W" && AWL_URL=gcp "$AWL" -p hi 2>&1); rc=$?
 { [ $rc != 0 ] && grep -q "accounts.json" <<<"$out"; } && ok "AWL_URL=gcp without an account: says where it goes" || bad "AWL_URL=gcp none" "rc=$rc $out"
 kill "$GPID" 2>/dev/null
 rm -rf "${D:?}/quota-cfg"
+stop
+
+# 8zy. what awl prints before it exits: a path, a session's name and a reply in JSON hold no control characters or false rows
+odd=$'no\e]52;c;aGk=\a\u009b31m\x7f\nforged'
+printf '%s' '[{"content":"a \u009b31m\u007f b"}]' >"$W/c1.json"
+serve "$W/c1.json"
+mkdir -p "$W/oddp"
+printed=$(cd "$W/oddp" && { AWL_SANDBOX_HIDE=$odd "$AWL" -p x; "$AWL" log "$odd"; "$AWL" -p x --output-format json; } 2>&1)
+python3 - "$printed" <<'EOF2' && ok "messages before awl exits, and a reply in JSON, are text on their own row" || bad "control bytes before the exit" "$(cat -v <<<"$printed")"
+import json, re, sys
+rows = sys.argv[1].split("\n")
+assert not re.search("[\x00-\x1f\x7f-\x9f]", "".join(rows)), rows
+assert len(rows) == 3 and all("]52;c;aGk=" in r for r in rows[:2]), rows
+assert json.loads(rows[2])["response"] == "a \u009b31m\x7f b", rows[2]
+EOF2
 stop
 
 # 8zz. a burst of tool results never overfills the context (windows of 32K, 128K and 512K, counted by the server)

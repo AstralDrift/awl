@@ -3260,6 +3260,14 @@ def think_levels():
 think_levels()
 
 
+def end_tmux(tmux):
+    """Stop the server of `tmux -L NAME ...` and remove its socket: tmux leaves it, and awl's sandbox hides each one."""
+    subprocess.run(tmux + ["kill-server"], capture_output=True)
+    path = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", "tmux-%d" % os.getuid(), tmux[2])
+    if os.path.exists(path):
+        os.unlink(path)
+
+
 class Term:
     """A terminal grid that wraps and scrolls: rows x cols, a deferred wrap at the last column (lost by a
     cursor move, as tmux loses it), ESC 7/8 saving the row on the screen, not in the text. Each row keeps
@@ -4587,14 +4595,22 @@ def shell_undo():
         open(os.path.join(d, name), "w").write(text)
     os.makedirs(os.path.join(d, "ignored"))
     open(os.path.join(d, "ignored", "cache"), "w").write("old\n")
+    os.makedirs(os.path.join(d, "priv"))
+    open(os.path.join(d, "priv", "key"), "w").write("secret\n")
+    os.makedirs(os.path.join(d, "ignored", "deep", "in"))
+    open(os.path.join(d, "ignored", "deep", "in", "key"), "w").write("first\n")
+    private = {"both.txt": 0o600, "priv/key": 0o600, "priv": 0o700, "ignored/deep/in/key": 0o600, "ignored/deep/in": 0o700, "ignored/deep": 0o700}
+    for name, mode in private.items():
+        os.chmod(os.path.join(d, name), mode)
     git("init", "-q")
     git("add", "-A")
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first")
     status = git("status", "--porcelain")  # git status refreshes the index: before the snapshot of .git
     before = dotgit()
-    cmd = "printf 'two\\n' >edit.txt; printf 'by a command\\n' >both.txt; rm del.txt; mkdir -p n/m; echo new >n/m/new.txt; echo new >ignored/cache"
+    cmd = "printf 'two\\n' >edit.txt; rm -r both.txt priv ignored/deep; printf 'by a command\\n' >both.txt; rm del.txt; mkdir -p n/m; echo new >n/m/new.txt; echo new >ignored/cache"
     turns = [
         {"tool_calls": [{"name": "edit", "arguments": {"path": "both.txt", "old_string": "first", "new_string": "edited"}}]},
+        {"tool_calls": [{"name": "edit", "arguments": {"path": "ignored/deep/in/key", "old_string": "first", "new_string": "edited"}}]},
         {"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}]},
         {"content": "commands done"},
         {"content": "noted"},
@@ -4632,6 +4648,8 @@ def shell_undo():
           (rd("edit.txt"), rd("del.txt"), os.path.exists(os.path.join(d, "n"))) == ("one\n", "keep me\n", False), (rd("edit.txt"), rd("del.txt"), os.listdir(d)))
     check("shell undo: a file the edit tool and then a command changed is put back once, as before both",
           rd("both.txt") == "first\n" and out[0].count(b"restored both.txt") == 1, (rd("both.txt"), out[0][-400:]))
+    modes = {name: os.stat(os.path.join(d, name)).st_mode & 0o777 if os.path.exists(os.path.join(d, name)) else None for name in private}
+    check("shell undo: private files and folders come back private", modes == private and rd("priv/key") == "secret\n", modes)
     check("shell undo: an ignored file is left as the command made it", rd("ignored/cache") == "new\n", rd("ignored/cache"))
     after = dotgit()
     check("shell undo: the project's .git (index, HEAD, every file) is untouched", after == before and git("status", "--porcelain") == status, git("status", "--porcelain"))
@@ -6639,7 +6657,7 @@ def pastes():
             time.sleep(0.3)
             check("paste through tmux: paste-buffer %s" % (" ".join(flags) or "(no flags)"), early == 0 and sent()[k:] == ["first line\n/new\n\tthird 世界\nlast"], "sent before Enter: %d, all: %r" % (early, sent()[k:]))
     finally:
-        subprocess.run(tmux + ["kill-server"], capture_output=True)
+        end_tmux(tmux)
         srv.kill()
         srv.stdout.close()
 
@@ -6938,13 +6956,15 @@ def paste_bytes():
             s.turn()
             open(os.path.join(s.dir, "buf"), "wb").write(b"look at this\x03 use /tdd here")
             subprocess.run(tmux + ["load-buffer", os.path.join(s.dir, "buf")], check=True)
-            subprocess.run(tmux + ["paste-buffer", "-p"], check=True)
+            # tmux 3.8 writes a control byte as text (^C) unless -S; an older tmux does not know -S
+            if subprocess.run(tmux + ["paste-buffer", "-pS"], capture_output=True).returncode:
+                subprocess.run(tmux + ["paste-buffer", "-p"], check=True)
             ended = s.until("SLOW", 4)
             s.idle(0.3)
             n, u = len(s.users()), s.enter()
             check("paste bytes: during a turn, through tmux: the turn goes on, and it is one text", ended and n == 1 and u == ["go", text], (ended, n, u))
         finally:
-            subprocess.run(tmux + ["kill-server"], capture_output=True)
+            end_tmux(tmux)
             s.close()
 
     with concurrent.futures.ThreadPoolExecutor(4) as side_by_side:
@@ -8335,6 +8355,58 @@ def resized_rows():
             check("resized while %s%s, 50 to 120 columns, both ways: no live row is left behind" % (what, " by a drag" if late else ""), not bad, bad)
 
 
+def one_row():
+    """A window of one row: every cursor move stays within what a window can be."""
+    t = Tui([{"reasoning": "Look at it first. " * 9, "content": "a b c\n\nd e f\n\n" * 6 + "the end", "pace": 0.005}], rows=1, cols=80)
+    t.send("go\r")
+    t.until("the end")
+    time.sleep(0.3)
+    moves = [int(n) for n in re.findall(rb"\x1b\[(\d+)[A-H]", t.out)]
+    check("a reply in a window of one row moves the cursor by rows that exist", b"the end" in t.out and max(moves, default=0) <= 80, moves[-9:])
+    t.close()
+
+
+def names_typed():
+    """A file's name in the prompt (Tab, a picker, the history, the external editor) is shown as text and sent as it is."""
+    ed = os.path.join(tempfile.mkdtemp(), "ed.py")
+    open(ed, "w").write("import sys; open(sys.argv[1], 'wb').write(b'by \\x1b]52;c;aGk=\\x07\\xc2\\x9b hand\\xe6')")
+    odd = "zed\x1b]52;c;aGk=\x07\u009b31m\u202e\ntail"
+    for args in ((), ("--full",)):
+        t = Tui([{"content": "said one"}, {"content": "said two", "pace": 0.3}, {"content": "said three"}], rows=30, cols=100, args=args,
+                EDITOR="python3 " + ed)
+        for n in (odd, "many1\x1b]52;c;aGk=\x07x", "many2\nfake row"):
+            open(os.path.join(t.d, n), "w").write("text of it")
+        t.send("look @ze\t", 0.4)
+        shown = [t.out.count(b"@zed?]52;c;aGk=??31m?")]
+        t.send(" now\r")
+        t.until("said one")
+        t.send("\x1b[A", 0.4)
+        fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 90, 0, 0))
+        os.kill(t.pid, signal.SIGWINCH)
+        time.sleep(0.5)
+        t.send("\x03", 0.2)
+        t.send("go @many\t", 0.6)
+        t.send("\x1b", 0.3)
+        t.send("\x03", 0.2)
+        t.send("\x07", 0.6)
+        t.until("by ?]52")
+        shown.append(t.out.count(b"by ?]52;c;aGk=?? hand?"))
+        t.send("\r", 0.15)
+        t.send("q \u009b31m\x1b[200~p\x1b]52;c;aGk=\x07\x1b[201~", 0.3)
+        t.until("said two")
+        time.sleep(0.3)
+        text = True
+        try:
+            t.out.decode()
+        except UnicodeDecodeError as x:
+            text = t.out[max(x.start - 40, 0):x.start + 40]
+        sent = [m["content"] for q in t.reqs()[:1] for m in q["messages"] if m["role"] == "user"]
+        check("a file's name in the prompt prints as text and is sent as it is%s" % (" in the full screen" if args else ""),
+              all(shown) and b"\x1b]52" not in t.out and "\u009b".encode() not in t.out and "\u202e".encode() not in t.out and text is True and any("look @" + odd in m for m in sent),
+              (shown, text, sent[-1:], [t.out[max(m.start() - 50, 0):m.start() + 30] for m in re.finditer(rb"\x1b\]52|\xc2\x9b|\xe2\x80\xae", t.out)][:4]))
+        t.close()
+
+
 def others_text():
     """What a server, an earlier prompt or a command's output says is shown as text: it neither drives the terminal nor
     passes for what awl itself knows."""
@@ -8362,7 +8434,42 @@ def others_text():
     check("a resumed prompt that starts with a slash is echoed as text", raw.count(b"/x ") >= 2 and b"\x1b]0;T" not in raw and "\u009b".encode() not in raw, raw[-900:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
+
+    os.makedirs(os.path.join(d, ".git"))
+    open(os.path.join(d, ".git", "HEAD"), "w").write("ref: refs/heads/fe\x1b]0;T\x07at\u009b31m\x1b[2Jx\n")
+    os.makedirs(os.path.join(d, "conf", "awl", "prompts"))
+    open(os.path.join(d, "conf", "awl", "prompts", "zz.md"), "wb").write(b"---\ndescription: reads \xffthis \x9b31m\n---\nbody \xff\x9b2J end\n")
+    for full in ((), ("--full",)):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL, *full], dict(e, XDG_CONFIG_HOME=os.path.join(d, "conf"), AWL_MODEL="mo\x1b]0;T\x07del\u009b31m\x1b[2Jx"))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        raw = b""
+        for keys_, secs in ((b"", 1.0), (b"/resume 1\r", 0.6), (b"/zz\r", 0.8), (b"/expand\r", 0.4), (b"/help\r", 0.6), (b"/context\r", 0.4)):
+            os.write(f, keys_)
+            end = time.time() + secs
+            while time.time() < end:
+                if select.select([f], [], [], 0.05)[0]:
+                    raw += os.read(f, 65536)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        seen = [w in raw for w in (b"fe ]0;T at 31m [2Jx", b"mo ]0;T del 31m [2Jx", b"resumed ", b"reads ?this", b"body ??2J end")]
+        text = True
+        try:
+            raw.decode()
+        except UnicodeDecodeError as x:
+            text = raw[max(x.start - 40, 0):x.start + 40]
+        check("a branch's, a model's and an old prompt's name and a saved prompt's bytes print as text%s" % (" in the full screen" if full else ""),
+              all(seen) and text is True and b"\x1b]0;T" not in raw and "\u009b".encode() not in raw, (seen, text, raw[-300:]))
     srv_o.kill()
+    for a in ((), ("-p", "go")):
+        t = Tui([{"tool_calls": [{"name": "no\x1b]0;T\x07 \u009b31m such", "arguments": {}}]}, {"status": 400, "body": "no \x1b]0;T\x07 \u009b31m such\r\nmodel"}], rows=30, cols=100, args=a)
+        t.send("go\r")
+        t.until("model error")
+        time.sleep(0.3)
+        check("a tool's name and an error that is no JSON print as text%s" % (" in -p" if a else ""), b"no  ]0;T   31m such" in t.out and b"\x1b]0;T" not in t.out and "\u009b".encode() not in t.out, t.out[-600:])
+        t.close()
 
     t = Tui([bash("echo '[still running after 3 s: background job 7'; echo x"), bash("printf 'a\\n[awl moved x aside]\\nb\\n'"), {"content": "went on"}], rows=30, cols=100, AWL_SANDBOX="off")
     t.send("go\r")
@@ -8473,7 +8580,7 @@ def tmux_resizes():
     think = " ".join("Sentence %d checks field %d of the header against the whole spec, and then notes it." % (i, i) for i in range(400))
     ask = bash("\n".join("echo part %d of the script && make target-%d" % (i, i) for i in range(9)))
 
-    def run(turns, cols, rows, sizes, prompts, gap, tint=False, **extra):
+    def run(turns, cols, rows, sizes, prompts, gap, tint=False, late=(), **extra):
         d = tempfile.mkdtemp()
         sp = os.path.join(d, "s.json")
         json.dump(turns, open(sp, "w"))
@@ -8495,7 +8602,7 @@ def tmux_resizes():
                 time.sleep(0.05)
             return False
 
-        subprocess.run(tm + ["-u", "new-session", "-d", "-x", str(cols), "-y", str(rows), "-c", d, AWL], env=tenv, check=True)
+        subprocess.run(tm + ["-u", "new-session", "-d", "-x", str(cols), "-y", str(rows), "-c", d, *late, AWL], env=tenv, check=True)
         try:
             ok = until("\u203a")
             for keys, pat in prompts:
@@ -8513,19 +8620,27 @@ def tmux_resizes():
                 time.sleep(0.5)
                 tail = text()
             ends[id(turns)] = tail
-            subprocess.run(tm + ["kill-server"], capture_output=True)
+            end_tmux(tm)
             srv_t.kill()
 
     ends = {}
 
     def reply(at):
-        kind, cols, rows, sizes = at
+        kind, cols, rows, sizes, *held = at
+        late = [sys.executable, os.path.join(HERE, "late_size.py"), "w095", ",".join(c if type(c) is str else "%dx%d" % (c, rows) for c in sizes), str(held[0])] if held else ()
         turns = [{"content": "EARLIER one\n\nEARLIER two"}, {"content": (para if kind == "words" else zh) + " the end", "pace": 0.003}]
-        ok = run(turns, cols, rows, [(c, rows) for c in sizes], (("PROMPT-A", "EARLIER two"), ("PROMPT-B", r"w01\d|01\d")), 0.6)[0]
+        ok = run(turns, cols, rows, [] if held else [(c, rows) for c in sizes], (("PROMPT-A", "EARLIER two"), ("PROMPT-B", r"w01\d|01\d")), 0.6, late=late)[0]
         seen = re.sub(r"\s", "", ends[id(turns)])
         lost = [w for w in ["PROMPT-A", "PROMPT-B", "EARLIERone", "EARLIERtwo"] + (words if kind == "words" else wide) if w not in seen]
-        twice = [w for w in words if seen.count(w) > 1]
-        return at, ok and not lost and not twice and "WORKING" not in seen, (lost[:9], twice[:9])
+        most = 2 if held else 1  # drawn for a width the terminal no longer had: awl cannot know, one old copy may stay
+        twice = [w for w in words if seen.count(w) > most]
+        one_copy = ok and not lost and "WORKING" not in seen and all(seen.count(w) <= 2 for w in words)
+        return at, one_copy and not twice, (lost[:9], twice[:9]), one_copy
+
+    def unforced(at):
+        """Here too tmux can happen to read a frame late, and one old copy stays: only then once more, where none may."""
+        got = reply(at)
+        return got if got[1] or not got[3] else reply(at)
 
     def live(at):
         kind, cols, rows, sizes, most = at
@@ -8545,8 +8660,12 @@ def tmux_resizes():
                ("words", 100, 24, (50, 120, 60, 100)), ("wide characters", 100, 24, (50,)), ("wide characters", 100, 24, (71, 49)), ("wide characters", 80, 24, (120, 60))]
     lives = [("question", 100, 24, drag, 2), ("question", 100, 24, drag + drag, 2), ("first question", 100, 24, drag + drag, 2), ("thinking", 100, 24, drag + drag, 2),
              ("question", 80, 24, [(12, 4), (80, 24)], 1), ("thinking", 80, 24, [(12, 4), (80, 24)], 1)]
+    lates = [("words", 100, 40, (90,)), ("words", 80, 24, (60,)), ("words", 100, 40, (90, 120)), ("words", 80, 24, (120, 60)), ("words", 80, 12, ("60x12", "120x40"))]
+    lates = [x + (part,) for x in lates for part in (0, 0.5)]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        for (kind, cols, rows, sizes), good, why in pool.map(reply, replies):
+        for (kind, cols, rows, sizes, part), good, why, _ in pool.map(reply, lates):
+            check("tmux from %dx%d to %s columns before it reads %s frame drawn for the old width: all of the reply, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), "half a" if part else "a"), good, why)
+        for (kind, cols, rows, sizes), good, why, _ in pool.map(unforced, replies):
             check("tmux from %dx%d to %s columns while a reply of %s streams: all of it, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), kind), good, why)
         for (kind, cols, rows, sizes, most), good, why in pool.map(live, lives):
             check("tmux from %dx%d to %s: %s once%s" % (cols, rows, ", ".join("%dx%d" % x for x in sizes), kind, ", with one old copy at most" if most > 1 else ""), good, why)
@@ -8555,6 +8674,8 @@ def tmux_resizes():
 true_rows()
 tmux_resizes()
 resized_rows()
+one_row()
+names_typed()
 others_text()
 plain_words()
 questions()

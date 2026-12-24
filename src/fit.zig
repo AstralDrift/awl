@@ -3,6 +3,7 @@
 //! what they hold stays readable, so none can hide a part of what is about to run.
 const std = @import("std");
 const screen = @import("screen.zig");
+const marked = @import("marked.zig");
 const Buf = @import("buf.zig").Buf;
 
 /// One piece of `s` at `i`: how many bytes, how many columns, and what to show for it (null: as it is).
@@ -29,6 +30,51 @@ pub fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
         // C1 controls some terminals obey, and what shows nothing or turns the text around it
         else => if (@import("ui.zig").invisible(cp)) (if (drop) .{ .len = len, .cols = 0, .show = "" } else .{ .len = len, .cols = 1, .show = " " }) else .{ .len = len, .cols = screen.cells(s[i .. i + len]) },
     };
+}
+
+pub fn typed(s: []const u8, i: usize) Piece {
+    const c = s[i];
+    if (marked.isPasted(c)) return .{ .len = 1, .cols = 1, .show = "/" };
+    if (c == '\t') return .{ .len = 1, .cols = 1, .show = " " };
+    if (c >= 0x20 and c < 0x7f) return .{ .len = 1, .cols = 1 };
+    const len = std.unicode.utf8ByteSequenceLength(c) catch s.len + 1;
+    const cp = if (i + len > s.len) 0 else std.unicode.utf8Decode(s[i .. i + len]) catch 0;
+    return switch (cp) {
+        0 => .{ .len = 1, .cols = 1, .show = "?" },
+        1...0x1f, 0x7f...0x9f, 0x202a...0x202e, 0x2066...0x2069 => .{ .len = len, .cols = 1, .show = "?" },
+        else => .{ .len = len, .cols = screen.cells(s[i .. i + len]) },
+    };
+}
+
+pub fn addTyped(b: *Buf, s: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const p = typed(s, i);
+        b.add(p.show orelse s[i .. i + p.len]);
+        n += p.cols;
+        i += p.len;
+    }
+    return n;
+}
+
+pub fn typedCols(s: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const p = typed(s, i);
+        n += p.cols;
+        i += p.len;
+    }
+    return n;
+}
+
+test "typed: what is in the prompt keeps its characters, a control or a broken byte is one ?" {
+    var b = Buf.init(4096);
+    defer b.free();
+    try t.expectEqual(@as(usize, 23), addTyped(&b, "a\xffb\t\x1b]52\x07\u{9b}m\u{202e}\xe6\xbc 漢\u{1f468}\u{200d}\u{1f4bb} \xf8"));
+    try t.expectEqualStrings("a/b ?]52??m??? 漢\u{1f468}\u{200d}\u{1f4bb} ?", b.items());
+    try t.expectEqual(typedCols("漢\x1b\xf0\x9f"), 5);
 }
 
 pub fn spelled(s: []const u8, i: usize, b: *[16]u8) ?Piece {
@@ -109,6 +155,31 @@ pub fn row(s: []const u8, w: usize) []const u8 {
     return S.b[S.i].items();
 }
 
+pub fn oneRow(b: *Buf, from: usize) void {
+    const s = row(b.items()[from..], std.math.maxInt(usize));
+    b.truncate(from);
+    b.add(s);
+}
+
+pub fn addJson(b: *Buf, json: []const u8) void {
+    var from: usize = 0;
+    for (json, 0..) |c, i| {
+        const c1 = c >= 0x80 and c < 0xa0 and i > 0 and json[i - 1] == 0xc2;
+        if (!c1 and c != 0x7f) continue;
+        b.add(json[from .. i - @intFromBool(c1)]);
+        b.print("\\u{x:0>4}", .{c});
+        from = i + 1;
+    }
+    b.add(json[from..]);
+}
+
+test "addJson: the same value, with no control character a terminal obeys" {
+    var b = Buf.init(4096);
+    defer b.free();
+    addJson(&b, "{\"a\":\"\u{9b}31m \u{e9}\u{69b}\x7f\u{80}\"}");
+    try t.expectEqualStrings("{\"a\":\"\\u009b31m \u{e9}\u{69b}\\u007f\\u0080\"}", b.items());
+}
+
 fn put(b: *Buf, s: []const u8, w: usize, drop: bool) usize {
     if (w == 0) return 0;
     var c: usize = 0;
@@ -155,6 +226,44 @@ pub fn plain(s: []u8) usize {
     }
     return w;
 }
+
+pub const Stream = struct {
+    b: [4]u8 = undefined,
+    n: usize = 0,
+
+    pub fn next(x: *Stream, c: u8, out: *[5]u8) []const u8 {
+        var k: usize = 0;
+        if (x.n > 0 and c & 0xC0 == 0x80) {
+            x.b[x.n] = c;
+            x.n += 1;
+            if (x.n < std.unicode.utf8ByteSequenceLength(x.b[0]) catch unreachable) return "";
+            const s = x.b[0..x.n];
+            x.n = 0;
+            const cp = std.unicode.utf8Decode(s) catch return "?";
+            if (cp < 0xA0) return "";
+            @memcpy(out[0..s.len], s);
+            return out[0..s.len];
+        }
+        if (x.n > 0) {
+            x.n = 0;
+            out[0] = '?';
+            k = 1;
+        }
+        if (c >= 0x80) {
+            if (std.unicode.utf8ByteSequenceLength(c)) |_| {
+                x.b[0] = c;
+                x.n = 1;
+                return out[0..k];
+            } else |_| out[k] = '?';
+        } else if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) return out[0..k] else out[k] = c;
+        return out[0 .. k + 1];
+    }
+
+    pub fn end(x: *Stream) []const u8 {
+        defer x.n = 0;
+        return if (x.n > 0) "?" else "";
+    }
+};
 
 const t = std.testing;
 fn expectFit(want: []const u8, want_cols: usize, s: []const u8, w: usize) !void {

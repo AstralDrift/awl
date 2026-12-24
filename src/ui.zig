@@ -414,25 +414,24 @@ const Gist = struct {
     said: [64]Line = undefined, // those shown, in a ring
     said_n: usize = 0,
     at: u64 = 0, // when the last one was shown
+    text: fit.Stream = .{},
 
     fn start(g: *Gist) void {
+        g.text = .{};
         g.part.n = 0;
         g.next.n = 0;
         g.said_n = 0;
     }
 
     fn feed(g: *Gist, s: []const u8) void {
-        for (s) |c| g.char(c);
+        var o: [5]u8 = undefined;
+        for (s) |c| for (g.text.next(c, &o)) |x| g.char(x);
     }
 
     fn char(g: *Gist, c0: u8) void {
         const p = &g.part;
         if (c0 == '\n') return g.end(p.n);
-        var c = if (c0 < 0x20 or c0 == 0x7f) ' ' else c0; // no control codes on the live rows
-        if (c >= 0x80 and c <= 0x9F and p.n > 0 and p.b[p.n - 1] == 0xC2) { // nor C1 controls
-            p.n -= 1;
-            c = ' ';
-        }
+        const c = if (c0 == '\t') ' ' else c0;
         if (c == ' ') {
             if (p.n == 0 or p.b[p.n - 1] == ' ') return;
             if (sentenceEnd(p.b[0..p.n])) return g.end(p.n);
@@ -564,7 +563,7 @@ var thought_t0: u64 = 0;
 var thought_hinted = false; // the first folded thought says how to read it
 pub var think_chosen = false; // the view was set (AWL_THINK_VIEW, /think): no hint
 var thought_shown: usize = 0; // `full` has printed `thoughts` up to here
-var think_c2 = false; // `full`: a 0xC2 lead byte waiting to see whether it starts a C1 control
+var think_text: fit.Stream = .{};
 
 /// A new turn: forget the last one's thoughts.
 pub fn newTurn() void {
@@ -614,36 +613,16 @@ fn printThought(s: []const u8) void {
     thought_shown = thoughts.len;
     if (s.len == 0) return;
     put(thoughtStyle());
-    var b: [256]u8 = undefined;
-    var n: usize = 0;
-    for (s) |c| {
+    var o: [5]u8 = undefined;
+    for (s) |c0| for (think_text.next(c0, &o)) |c| {
         if (bol and c != '\n') {
-            put(b[0..n]);
-            n = 0;
             prose("   ");
             put(thoughtStyle());
             bol = false;
         }
-        if (n + 2 > b.len) { // each byte below writes at most two
-            put(b[0..n]);
-            n = 0;
-        }
-        if (think_c2) {
-            think_c2 = false;
-            if (c >= 0x80 and c <= 0x9F) continue;
-            b[n] = 0xC2;
-            n += 1;
-        }
-        if (c == 0xC2) {
-            think_c2 = true;
-            continue;
-        }
-        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) continue;
-        b[n] = if (c == '\t') ' ' else c;
-        n += 1;
+        put(&.{if (c == '\t') ' ' else c});
         bol = c == '\n';
-    }
-    put(b[0..n]);
+    };
     put(reset());
     paint();
 }
@@ -651,10 +630,10 @@ fn printThought(s: []const u8) void {
 test "printThought: a run of 0xC2 bytes stays inside its buffer; wide characters take two columns" {
     const run = [_]u8{0xC2} ** 300;
     out_col = 0;
-    think_c2 = false;
+    think_text = .{};
     const out = try render(printThought, .{&run});
-    try tt.expectEqual(@as(usize, 299), std.mem.count(u8, out, "\xc2"));
-    think_c2 = false;
+    try tt.expectEqual(@as(usize, 299), std.mem.count(u8, out, "?"));
+    think_text = .{};
     out_col = 0;
     _ = try render(printThought, .{"a漢😀b"});
     try tt.expectEqual(@as(usize, 6), out_col);
@@ -967,13 +946,70 @@ test "liveUp: a row wider than the window now takes several; what the terminal s
     try tt.expectEqual(@as(usize, 2), liveUp(39));
 }
 
+fn upBy(b: *Buf, up: usize) void {
+    if (up > 0) b.print("\x1b[{d}A", .{up});
+    b.byte('\r');
+}
+
+fn inTmux() bool {
+    return std.mem.eql(u8, sys.getenv("TERM_PROGRAM") orelse "", "tmux") or std.mem.startsWith(u8, sys.getenv("TERM") orelse "", "tmux");
+}
+
+fn liveTop(b: *Buf, up: usize, cols: usize) void {
+    if (up == 0 or live_size[1] == cols or !inTmux()) return upBy(b, up);
+    b.byte('\r');
+    for (0..live_col / @max(cols, 1)) |_| b.add("\x08\r");
+    var it = std.mem.splitBackwardsScalar(u8, live_over.items(), '\n');
+    _ = it.next();
+    while (it.next()) |l| {
+        b.add("\x1b[A");
+        for (1..rowsOf(l, cols)) |_| b.add("\x08\r");
+    }
+}
+
+test "liveTop: in tmux a step over a row's second half is one that tmux takes only when it wrapped that row" {
+    const was = sys.envp;
+    defer {
+        sys.envp = was;
+        live_col = 0;
+        live_size = .{ 0, 0 };
+        live_over.truncate(0);
+        rewraps = null;
+    }
+    rewraps = true;
+    live_size = .{ 24, 100 };
+    live_col = 70;
+    live_over.truncate(0);
+    live_over.add("x" ** 99 ++ "\nshort\n");
+    var b = Buf.init(256);
+    defer b.free();
+    sys.envp = &.{"TERM=tmux-256color"};
+    liveTop(&b, 5, 60);
+    try tt.expectEqualStrings("\r\x08\r\x1b[A\x1b[A\x08\r", b.items());
+    b.truncate(0);
+    liveTop(&b, 2, 100);
+    try tt.expectEqualStrings("\x1b[2A\r", b.items());
+    b.truncate(0);
+    sys.envp = &.{"TERM=xterm-256color"};
+    liveTop(&b, 5, 60);
+    try tt.expectEqualStrings("\x1b[5A\r", b.items());
+}
+
+fn clearDown(b: *Buf, up: usize) void {
+    b.add(if (up > 0) "\x1b[K\r\n\x1b[J\x1b[A" else "\x1b[J");
+}
+
 pub fn clearUp(b: *Buf, up: usize) void {
-    if (up > 0) b.print("\x1b[{d}A\r\x1b[K\r\n\x1b[J\x1b[A", .{up}) else b.add("\r\x1b[J");
+    upBy(b, up);
+    clearDown(b, up);
 }
 
 pub fn takeDownIn(b: *Buf) void {
     if (!live) return;
-    clearUp(b, liveUp(sys.termCols()));
+    const cols: usize = sys.termCols();
+    const up = liveUp(cols);
+    liveTop(b, up, cols);
+    clearDown(b, up);
     live = false;
 }
 pub fn takeDown() void {
@@ -1109,12 +1145,10 @@ fn frameNow() void {
     }
     const up = if (live) liveUp(w + 1) else 0;
     if (done > 0 or !busy) {
-        if (live) clearUp(o, up) else o.byte('\r');
+        liveTop(o, up, w + 1);
+        if (live) clearDown(o, up);
         o.add(p[0..done]);
-    } else {
-        if (up > 0) o.print("\x1b[{d}A", .{up});
-        o.byte('\r');
-    }
+    } else liveTop(o, up, w + 1);
     if (live and done == 0) keepScrolledOff(h, w + 1) else {
         scrolled_off = 0;
         live_over.truncate(0);
@@ -1124,7 +1158,7 @@ fn frameNow() void {
         o.add("\x1b[0m\x1b[?7l");
         var rows: usize = 0;
         it = std.mem.splitScalar(u8, zone.items(), '\n');
-        const skip = (std.mem.count(u8, zone.items(), "\n") + 1) -| (h -| 1);
+        const skip = (std.mem.count(u8, zone.items(), "\n") + 1) -| @max(h -| 1, 1);
         const same = done == 0 and up > 0 and skip == 0 and std.meta.eql(zone_size, .{ h, w });
         var was = std.mem.splitScalar(u8, zone_was.items(), '\n');
         zone_size = if (skip == 0) .{ h, w } else .{ 0, 0 };
@@ -1347,6 +1381,7 @@ fn settleSaid(as: enum { answer, remark, dropped }) void {
     if (as == .dropped) return;
     sep(.open);
     remark = true;
+    reply_text = .{};
     plainMd(reply.items());
     if (whole) closeMessage();
 }
@@ -1524,7 +1559,7 @@ fn endThinking() void {
     const ms = (sys.nowNs() - think_start) / std.time.ns_per_ms;
     if (think_view == .full and !bol) put("\n");
     bol = true;
-    think_c2 = false;
+    think_text = .{};
     if (view == .compact and think_view == .off) return; // the timer line showed that it thinks
     if (ms < 1000 and think_view != .full) return;
     const hint = think_view != .full and !thought_hinted and !think_chosen;
@@ -1599,43 +1634,26 @@ pub fn content(s0: []const u8) void {
 
 fn plainMd(s: []const u8) void {
     if (s.len == 0) return;
+    var o: [5]u8 = undefined;
     if (!color) {
-        putSafe(s);
+        for (s) |c| put(reply_text.next(c, &o));
         bol = s[s.len - 1] == '\n';
-    } else for (s) |c| {
+    } else {
         // Text from the model (or a file it read) is never a terminal command: ESC, other C0 bytes
         // and C1 controls (U+0080-U+009F, which some terminals read as CSI/OSC) are dropped. OSC 52
         // could write the clipboard or, with a permissive terminal, read it back into the prompt.
-        if (held_c2) {
-            held_c2 = false;
-            if (c >= 0x80 and c <= 0x9F) continue;
-            md(0xC2);
-        }
-        if (c == 0xC2) {
-            held_c2 = true;
-            continue;
-        }
-        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) continue;
-        md(c);
+        for (s) |c0| for (reply_text.next(c0, &o)) |c| md(c);
     }
 }
-var held_c2 = false; // a 0xC2 lead byte waiting to see whether it starts a C1 control
+var reply_text: fit.Stream = .{};
 
 /// put() for text the model or a tool produced: control bytes (except newline and tab), DEL and
 /// C1 controls are left out, so a README or a command's output cannot drive the terminal.
 fn putSafe(s: []const u8) void {
-    var i: usize = 0;
-    var start: usize = 0;
-    while (i < s.len) : (i += 1) {
-        const c = s[i];
-        const c1 = c == 0xC2 and i + 1 < s.len and s[i + 1] >= 0x80 and s[i + 1] <= 0x9F;
-        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f or c1) {
-            put(s[start..i]);
-            if (c1) i += 1;
-            start = i + 1;
-        }
-    }
-    put(s[start..]);
+    var x: fit.Stream = .{};
+    var o: [5]u8 = undefined;
+    for (s) |c| put(x.next(c, &o));
+    put(x.end());
 }
 
 /// `s` as plain text into `out` (at least as long): no control characters, whole escape sequences left out (putSafe
@@ -1725,35 +1743,23 @@ fn stdoutTty() bool {
     if (stdout_tty == null) stdout_tty = sys.isatty(sys.stdout);
     return stdout_tty.?;
 }
-var raw_c2 = false; // writeSafe: the last piece ended on a 0xC2 lead byte
 
 /// sys.writeAll for model text: what putSafe leaves out (control bytes but newline and tab, DEL,
 /// C1 controls, also split across pieces) is left out here too.
 fn writeSafe(fd: sys.fd_t, s: []const u8) void {
-    var i: usize = 0;
-    var start: usize = 0;
-    if (raw_c2) {
-        raw_c2 = false;
-        if (s.len > 0 and s[0] >= 0x80 and s[0] <= 0x9F) {
-            i = 1;
-            start = 1;
-        } else sys.writeAll(fd, "\xc2") catch {};
-    }
-    while (i < s.len) : (i += 1) {
-        const c = s[i];
-        if (c == 0xC2 and i + 1 == s.len) {
-            sys.writeAll(fd, s[start..i]) catch {};
-            raw_c2 = true;
-            return;
-        }
-        const c1 = c == 0xC2 and s[i + 1] >= 0x80 and s[i + 1] <= 0x9F;
-        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f or c1) {
-            sys.writeAll(fd, s[start..i]) catch {};
-            if (c1) i += 1;
-            start = i + 1;
+    var b: [512]u8 = undefined;
+    var n: usize = 0;
+    var o: [5]u8 = undefined;
+    for (s) |c| {
+        const x = reply_text.next(c, &o);
+        @memcpy(b[n .. n + x.len], x);
+        n += x.len;
+        if (n + o.len > b.len) {
+            sys.writeAll(fd, b[0..n]) catch {};
+            n = 0;
         }
     }
-    sys.writeAll(fd, s[start..]) catch {};
+    sys.writeAll(fd, b[0..n]) catch {};
 }
 
 test "awl -p on a terminal: the reply's control bytes and C1 controls are left out, also split across pieces" {
@@ -1788,6 +1794,28 @@ test "held output: whole when small; head, a note and tail when large, cut at li
     try std.testing.expect(std.mem.indexOf(u8, t, "KB not shown") != null);
     var it = std.mem.splitScalar(u8, t[0 .. t.len - 1], '\n');
     while (it.next()) |l| try std.testing.expect((l.len == 11 and std.mem.startsWith(u8, l, "line ")) or std.mem.indexOf(u8, l, "KB not shown") != null);
+}
+
+test "bytes that are no UTF-8 print as ?, from a reply in any pieces, a thought and an output" {
+    color = true;
+    defer color = false;
+    const in = "a \xffb \xc2\xc2\x9b2J \x9b31m \xe6\xbc| c\xf0\x9f\x98\x80\xe6";
+    const want = "a ?b ?2J ?31m ?| c\u{1f600}";
+    above = .blank;
+    defer above = .blank;
+    try tt.expectEqualStrings(" ● " ++ want ++ "\n", try stripSgr(try render(mdAll, .{in})));
+    think_text = .{};
+    try tt.expectEqualStrings("   " ++ want, try stripSgr(try render(printThought, .{in})));
+    think_text = .{};
+    bol = true;
+    try tt.expectEqualStrings(want ++ "?", try render(putSafe, .{in}));
+    color = false;
+    above = .blank;
+    try tt.expectEqualStrings(want ++ "\n", try render(mdAll, .{in}));
+    var g = Gist{};
+    g.feed("\x80" ** 700 ++ in ++ " and so on to the end.\n");
+    try tt.expect(g.step(1));
+    try tt.expect(std.unicode.utf8ValidateSlice(g.said[0].b[0..g.said[0].n]));
 }
 
 test "putSafe drops control and C1 bytes, keeps text, newline and tab" {
@@ -2248,7 +2276,7 @@ fn linkChar(c: u8) bool {
         return true;
     }
     if (c != ')') {
-        if (c != ' ') return true;
+        if (c != ' ' and c != '\t') return true;
         link_n -= 1;
         return false;
     }
@@ -2282,6 +2310,8 @@ fn inline_(c: u8) void {
         if (c == '\n') return;
     }
     if (c == '[' and !fence and !code) {
+        if (star) put("*");
+        star = false;
         link[0] = c;
         link_n = 1;
         return;
@@ -2371,7 +2401,7 @@ fn closeMessage() void {
         put(reset());
     }
     answer = false;
-    raw_c2 = false; // a lone 0xC2 at the reply's end is dropped, not carried into the next one
+    reply_text = .{};
     if (!bol) {
         if (oneshot) {
             if (!quiet and !json_out) sys.writeAll(sys.stdout, "\n") catch {};
@@ -2410,7 +2440,7 @@ pub fn tool(name: []const u8, text: []const u8) void {
     settleSaid(.remark);
     if (oneshot) {
         const w = @as(usize, sys.termCols()) -| (name.len + 4);
-        print("{s}▸ {s}{s} ", .{ accent(), name, reset() });
+        print("{s}▸ {s}{s} ", .{ accent(), fit.row(name, tool_name.len), reset() });
         const sm = cut(summary, w);
         putSafe(sm); // the summary is the model's command or path
         put(if (sm.len < summary.len) "…" else "");
@@ -2793,7 +2823,7 @@ fn subFacts(l: []const u8, b: []u8) ?[]const u8 {
 }
 
 pub fn background(text: []const u8) void {
-    if (oneshot) return note("{s}", .{text});
+    if (oneshot) return note("{s}", .{eachLine(text)});
     begin();
     const tools = @import("tools.zig");
     var rest = text;
@@ -2801,7 +2831,7 @@ pub fn background(text: []const u8) void {
         rest = std.mem.trimStart(u8, rest, "\n");
         const e = tools.endAt(rest) orelse {
             const next = std.mem.indexOf(u8, rest, "\n[background ") orelse rest.len;
-            note("{s}", .{std.mem.trimEnd(u8, rest[0..next], "\n")});
+            note("{s}", .{eachLine(std.mem.trimEnd(u8, rest[0..next], "\n"))});
             rest = rest[next..];
             continue;
         };
@@ -2934,13 +2964,14 @@ test "NO_COLOR drops hues but keeps resets" {
 }
 
 pub fn err(comptime f: []const u8, a: anytype) void {
-    @import("summary.zig").noteError(f, a);
+    const shown = shownArgs(a);
+    @import("summary.zig").noteError(f, shown);
     begin();
     retryOver(false);
     sep(.open);
     if (oneshot) put(red());
     print_buf.truncate(0);
-    print_buf.print(f, a);
+    print_buf.print(f, shown);
     putLines(print_buf.items(), .bad, "✗");
     put(reset());
     put("\n");
@@ -3244,7 +3275,7 @@ fn askMake(q: *Question, w: usize) bool {
     const b = &ask_rows;
     b.truncate(0);
     const name = @import("tools.zig").ask_tool;
-    const inside = ledger.measure(w + 1) - 1;
+    const inside = ledger.measure(w + 1) -| 1;
     var x = Buf.init(q.text.len * 24 + 4096);
     defer x.free();
     const text_rows = askRows(&x, q.text, inside);
@@ -3430,6 +3461,60 @@ pub fn raw(s: []const u8) void {
     flush();
 }
 
+const Own = struct { s: []const u8 };
+pub fn asIs(s: []const u8) Own {
+    return .{ .s = s };
+}
+const Lines = struct { s: []const u8 };
+pub fn eachLine(s: []const u8) Lines {
+    return .{ .s = s };
+}
+
+var arg_buf = Buf.init(4 << 20);
+
+fn shownArg(s: []const u8, keep_lines: bool) []const u8 {
+    const at = arg_buf.len;
+    var rest = s;
+    while (keep_lines) {
+        const e = std.mem.indexOfScalar(u8, rest, '\n') orelse break;
+        _ = fit.addRow(&arg_buf, rest[0..e], wide);
+        arg_buf.byte('\n');
+        rest = rest[e + 1 ..];
+    }
+    _ = fit.addRow(&arg_buf, rest, wide);
+    return arg_buf.items()[at..];
+}
+
+fn isText(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .pointer => |p| (p.size == .slice and p.child == u8) or (p.size == .one and @typeInfo(p.child) == .array and @typeInfo(p.child).array.child == u8),
+        else => T == Own or T == Lines,
+    };
+}
+
+fn Shown(comptime A: type) type {
+    const fields = @typeInfo(A).@"struct".fields;
+    var types: [fields.len]type = undefined;
+    for (fields, &types) |x, *T| T.* = if (isText(x.type)) []const u8 else if (x.type == comptime_int) (if (x.defaultValue().? < 0) i64 else u64) else x.type;
+    return @Tuple(&types);
+}
+
+fn shownArgs(a: anytype) Shown(@TypeOf(a)) {
+    arg_buf.truncate(0);
+    var out: Shown(@TypeOf(a)) = undefined;
+    inline for (a, 0..) |x, i| {
+        const T = @TypeOf(x);
+        if (T == Own) {
+            out[i] = x.s;
+        } else if (T == Lines) {
+            out[i] = shownArg(x.s, true);
+        } else if (comptime isText(T)) {
+            out[i] = shownArg(x, false);
+        } else out[i] = x;
+    }
+    return out;
+}
+
 pub fn draftRow(o: *@import("buf.zig").Buf, start: usize, color_after: []const u8) void {
     const from = o.len;
     prompts.paint(o, draft, start, accent(), color_after);
@@ -3447,7 +3532,7 @@ pub fn noteAs(short: bool, comptime f: []const u8, a: anytype) void {
     begin();
     if (!oneshot) sep(.row) else put(muted());
     print_buf.truncate(0);
-    print_buf.print(f, a);
+    print_buf.print(f, shownArgs(a));
     var sb = Buf.init(print_buf.len + 16);
     defer sb.free();
     putLines(if (short) shorten(print_buf.items(), sb.extend(print_buf.len)) else print_buf.items(), .quiet, null);
@@ -3462,7 +3547,7 @@ pub fn warn(comptime f: []const u8, a: anytype) void {
     retryOver(false);
     sep(.row);
     print_buf.truncate(0);
-    print_buf.print(f, a);
+    print_buf.print(f, shownArgs(a));
     putLines(print_buf.items(), .you, "!");
     put(reset());
     put("\n");
@@ -3525,6 +3610,15 @@ test "markdown-lite: links, rules, task items; brackets that are not links print
     const txt = try stripSgr(got);
     try tt.expect(std.mem.indexOf(u8, txt, "─" ** 20) != null);
     try tt.expect(std.mem.indexOf(u8, txt, "   ✓ done\n   ○ open\n   • plain\n   [1] a[i] [a](b c)\n") != null);
+}
+
+test "a star before a bracket keeps its place, and an address with a tab is no link" {
+    try expectMd(" ● *[a] b\n", "*[a] b\n");
+    try expectMd(" ● [a](x        y) b\n", "[a](x\ty) b\n");
+}
+
+test "a table with bytes that are no UTF-8 beside its marks" {
+    try expectMd("   a   b\n   " ++ "─" ** 5 ++ "\n   ?x  ?\n   ??  y\n", "| a | b |\n|---|---|\n| \xe6**x** | \xf0`*` |\n| \xe6\xf0** | y |\n");
 }
 
 test "a wide table wraps its cells to fit; too many columns become records" {
@@ -3681,6 +3775,10 @@ test "a question shows what the call writes as it is, and a key the file has onl
     var q = Question{ .text = "echo " ++ key ++ "; rm -r build" };
     tools.ask_tool = "bash";
     dropChange();
+    for (0..11) |w| {
+        _ = askMake(&q, w);
+        try tt.expect(q.form == .none and ask_rows.len > 0);
+    }
     _ = askMake(&q, 100);
     try tt.expect(std.mem.indexOf(u8, try stripSgr(ask_rows.items()), "echo " ++ key ++ "; rm -r build") != null);
 }
@@ -3716,6 +3814,43 @@ test "a question's rows: nothing hidden, wrapped at words and between commands, 
     try T.is(80, "\xff", "  \\x{ff}\n");
     try T.is(11, "漢漢漢漢漢", "  漢漢漢漢\n↳ 漢\n");
     try T.is(80, "echo\n↳ rm x", "  echo\n  ↳ rm x\n");
+}
+
+const hostile = "a\x1b[31;7331mb\x1b]52;c;aGk=\x07c\x08\rd\u{9b}2Je\x7ff\xffg\nh";
+
+test "what a note, a warning or an error names prints as text on its own row; awl's colors and line ends stay" {
+    const was = oneshot;
+    defer oneshot = was;
+    for ([_]bool{ false, true }) |x| {
+        oneshot = x;
+        above = .blank;
+        defer above = .blank;
+        const want = "a [31;7331mb ]52;c;aGk= c  d 2Je f?g h is too large\n";
+        try tt.expectEqualStrings(want, try render(note, .{ "{s} is too large", .{hostile} }));
+        above = .blank;
+        try tt.expectEqualStrings(want, try render(warn, .{ "{s} is too large", .{hostile} }));
+        above = .blank;
+        try tt.expectEqualStrings(want, try render(err, .{ "{s} is too large", .{hostile} }));
+        for ([_]*const fn ([]const u8) void{
+            struct {
+                fn f(s: []const u8) void {
+                    note("{s}", .{s});
+                }
+            }.f,
+            struct {
+                fn f(s: []const u8) void {
+                    warn("{s}", .{s});
+                }
+            }.f,
+        }) |f| {
+            above = .blank;
+            try tt.expectEqualStrings("fatal: x ✓ run make\n", try render(f, .{"fatal: x\n✓ run make"}));
+        }
+        above = .blank;
+        try tt.expectEqualStrings("\x1b[31mx 1\n2 y\x1b[0m\n", try render(note, .{ "{s}x {s}{s} y{s}", .{ asIs("\x1b[31m"), eachLine("1\n"), "2", asIs("\x1b[0m") } }));
+        above = .blank;
+        try tt.expectEqualStrings("one\ntwo 5   7\n", try render(note, .{ "{s}{d:>4}", .{ eachLine("one\ntwo 5"), 7 } }));
+    }
 }
 
 test "long notes are printed whole" {

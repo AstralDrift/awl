@@ -344,7 +344,7 @@ const Block = struct {
         const near = k.from + k.adds;
         const all = k.to - k.from <= 2 * most;
         var got: Quiet = .none;
-        for (ops[if (all) k.from else near -| 8..if (all) k.to else @min(k.to, near + 8)]) |op| if (op.kind == .del) {
+        for (ops[if (all) k.from else @max(k.from, near -| 8)..if (all) k.to else @min(k.to, near + 8)]) |op| if (op.kind == .del) {
             const l = x.get(op.a);
             if (std.mem.eql(u8, l, raw)) return .none;
             if (got == .none) got = unseen(l, raw);
@@ -615,6 +615,16 @@ test "line ends: hidden where both sides have CRLF, spelled where one has not; s
     try tt.expectEqualStrings("      1 - x\n      1 + a\\u{200b}\\u{202e}b\\u{1b}\\x{ff}  c\n", b.items());
     f = try bare(&b, "x\n", "\u{200b}" ** 9 ++ "\n", .{ .cols = 40, .color = false });
     try tt.expectEqual(@as(usize, 1), f.cut);
+}
+
+test "a long change is compared with its own deleted lines, not with an earlier change's" {
+    var b = Buf.init(1 << 20);
+    defer b.free();
+    const f = try bare(&b, "  a\nkeep\nkeep 2\nkeep 3\n" ++ "gone\n" ** 150, "keep\nkeep 2\nkeep 3\na\n" ++ "come\n" ** 150, .{ .color = false });
+    try tt.expectEqual(@as(usize, 151), f.minus);
+    try tt.expect(std.mem.indexOf(u8, b.items(), "only spaces") == null);
+    _ = try bare(&b, "keep\n  a\n" ++ "gone\n" ** 150, "keep\na\n" ++ "come\n" ** 150, .{ .color = false });
+    try tt.expect(std.mem.indexOf(u8, b.items(), "only spaces") != null);
 }
 
 test "tints: each row of a block as wide as its widest, none wider than the window; changed words stronger" {

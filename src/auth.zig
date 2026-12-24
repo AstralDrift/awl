@@ -7,6 +7,8 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
 const http = @import("http.zig");
+const redact = @import("redact.zig");
+const Buf = @import("buf.zig").Buf;
 
 /// The server is Google's (any *.googleapis.com): Gemini thought signatures are checked.
 pub var google = false;
@@ -21,8 +23,18 @@ pub var default_cmd: ?[]const u8 = null;
 pub var detail: []const u8 = "";
 var detail_b: [600]u8 = undefined;
 
-fn fail(comptime f: []const u8, a: anytype) bool {
-    detail = std.fmt.bufPrint(&detail_b, f, a) catch "could not get a token";
+fn fail(cut: bool, printed: []const u8, comptime f: []const u8, a: anytype) bool {
+    var said = Buf.init(16 << 10);
+    defer said.free();
+    said.print(f, a);
+    var shown = Buf.init(32 << 10);
+    defer shown.free();
+    redact.addWithheld(&shown, said.items(), tok_b[0..tok_n], false);
+    said.reset();
+    redact.addWithheld(&said, shown.items(), printed, cut);
+    const whole = redact.wholeMarkers(said.items(), detail_b.len);
+    @memcpy(detail_b[0..whole.len], whole);
+    detail = detail_b[0..whole.len];
     return false;
 }
 
@@ -69,15 +81,25 @@ fn fetch() bool {
     };
 }
 
+fn firstText(b: []const u8) []const u8 {
+    var it = std.mem.tokenizeAny(u8, std.mem.sliceTo(b, 0), "\r\n");
+    while (it.next()) |l| {
+        const line = std.mem.trim(u8, l, " \t");
+        if (line.len > 0) return line;
+    }
+    return "";
+}
+
 /// A token printed by a command: its first line. Taken to last 30 minutes (a 401 sooner fetches it
 /// again).
 fn fromCmd(cmd: []const u8) bool {
     var err_out: [400]u8 = undefined;
     var err_n: usize = 0;
-    const n = run(cmd, &tok_b, &err_out, &err_n) orelse return fail("`{s}` failed: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
-    const line = std.mem.trim(u8, tok_b[0 .. std.mem.indexOfScalar(u8, tok_b[0..n], '\n') orelse n], " \r\t");
-    if (line.len == 0) return fail("`{s}` printed no token: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
-    std.mem.copyForwards(u8, &tok_b, line);
+    var b: [tok_b.len]u8 = @splat(0);
+    const n = run(cmd, &b, &err_out, &err_n) orelse return fail(err_n == err_out.len, firstText(&b), "`{s}` failed: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
+    const line = std.mem.trim(u8, b[0 .. std.mem.indexOfScalar(u8, b[0..n], '\n') orelse n], " \r\t");
+    if (line.len == 0) return fail(err_n == err_out.len, firstText(&b), "`{s}` printed no token: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
+    @memcpy(tok_b[0..line.len], line);
     tok_n = line.len;
     expires = sys.wallSec() + 30 * 60;
     return true;
@@ -123,31 +145,36 @@ pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
     defer sys.close(po[0]);
     defer sys.close(pe[0]);
     var n: usize = 0;
-    var fds = [2]i32{ po[0], pe[0] }; // -1 once at end of file (poll skips it)
+    const pfd_rc = linux.pidfd_open(pid, 0);
+    const pfd: i32 = if (linux.errno(pfd_rc) == .SUCCESS) @intCast(pfd_rc) else -1;
+    defer if (pfd >= 0) sys.close(pfd);
+    var fds = [3]i32{ po[0], pe[0], pfd }; // -1 once at end of file (poll skips it)
     var ok = true;
     const t0 = sys.nowNs();
-    while (fds[0] >= 0 or fds[1] >= 0) {
+    while (fds[0] >= 0 or fds[1] >= 0 or fds[2] >= 0) {
         const left: i64 = 60_000 - @as(i64, @intCast((sys.nowNs() - t0) / std.time.ns_per_ms));
         if (left <= 0) {
             ok = false;
             break;
         }
-        var p = [3]linux.pollfd{
+        var p = [4]linux.pollfd{
             .{ .fd = fds[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = fds[1], .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = fds[2], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
         };
-        const rc = sys.check(sys.poll(&p, if (sys.sigfd >= 0) 3 else 2, @intCast(left))) catch |e| {
+        const rc = sys.check(sys.poll(&p, p.len, @intCast(left))) catch |e| {
             if (e == error.Interrupted) continue;
             ok = false;
             break;
         };
         if (rc == 0) continue;
-        if (sys.sigfd >= 0 and p[2].revents != 0) {
+        if (p[3].revents != 0) {
             sys.drainSignals();
             ok = false;
             break;
         }
+        if (p[2].revents != 0) fds[2] = -1;
         var junk: [512]u8 = undefined;
         if (fds[0] >= 0 and p[0].revents != 0) {
             const k = sys.read(fds[0], if (n < out.len) out[n..] else &junk) catch 0;
@@ -159,7 +186,10 @@ pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
             if (k == 0) fds[1] = -1 else if (room > 0) err_n.* += k;
         }
     }
-    if (!ok) _ = linux.kill(-pid, .KILL);
+    if (!ok) {
+        _ = linux.kill(pid, .KILL);
+        _ = linux.kill(-pid, .KILL);
+    }
     var status: u32 = 0;
     _ = linux.wait4(pid, &status, 0, null);
     if (!ok or status != 0) return null;
@@ -218,4 +248,96 @@ test "AWL_KEY_CMD: the first line, fetched again on force" {
     try std.testing.expect(!fresh(&key, true));
     try std.testing.expect(std.mem.indexOf(u8, detail, "oops") != null);
     source = .fixed;
+}
+
+test "AWL_KEY_CMD: a refetch that prints and then fails leaves the key in use as it was" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    defer source = .fixed;
+    var key: ?[]const u8 = null;
+    sys.envp = &.{ "AWL_KEY_CMD=echo first-token", "PATH=/usr/bin:/bin" };
+    try std.testing.expect(init(try http.parseUrl("http://127.0.0.1:9"), &key, null));
+    for ([_][*:0]const u8{ "AWL_KEY_CMD=echo damaged; exit 1", "AWL_KEY_CMD=echo; echo damaged" }) |c| {
+        sys.envp = &.{ c, "PATH=/usr/bin:/bin" };
+        try std.testing.expect(!fresh(&key, true));
+        try std.testing.expectEqualStrings("first-token", key.?);
+    }
+}
+
+test "run: Ctrl-C right after the start ends the command" {
+    const saved = sys.sigfd;
+    var old: linux.sigset_t = undefined;
+    _ = linux.sigprocmask(linux.SIG.SETMASK, null, &old);
+    sys.setupSignals();
+    defer {
+        sys.close(sys.sigfd);
+        sys.sigfd = saved;
+        _ = linux.sigprocmask(linux.SIG.SETMASK, &old, null);
+    }
+    var o: [64]u8 = undefined;
+    var e: [64]u8 = undefined;
+    var en: usize = 0;
+    for (0..50) |_| {
+        _ = linux.kill(linux.getpid(), .INT);
+        const t0 = sys.nowNs();
+        try std.testing.expectEqual(null, run("sleep 3", &o, &e, &en));
+        try std.testing.expect(sys.nowNs() - t0 < std.time.ns_per_s);
+    }
+}
+
+test "run: Ctrl-C ends a command that closed its output and goes on" {
+    const saved = sys.sigfd;
+    var old: linux.sigset_t = undefined;
+    _ = linux.sigprocmask(linux.SIG.SETMASK, null, &old);
+    sys.setupSignals();
+    defer {
+        sys.close(sys.sigfd);
+        sys.sigfd = saved;
+        _ = linux.sigprocmask(linux.SIG.SETMASK, &old, null);
+    }
+    var cb: [96]u8 = undefined;
+    const cmd = try std.fmt.bufPrint(&cb, "exec >&- 2>&-; sleep 0.2; kill -INT {d}; sleep 3", .{linux.getpid()});
+    var o: [64]u8 = undefined;
+    var e: [64]u8 = undefined;
+    var en: usize = 0;
+    const t0 = sys.nowNs();
+    try std.testing.expectEqual(null, run(cmd, &o, &e, &en));
+    try std.testing.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
+    const saved_detail = detail;
+    defer detail = saved_detail;
+    try std.testing.expect(!fromCmd(try std.fmt.bufPrint(&cb, "echo nw52/plain-token | tee /dev/stderr; sleep 0.2; kill -INT {d}; sleep 3", .{linux.getpid()})));
+    try std.testing.expect(std.mem.endsWith(u8, detail, "failed: [REDACTED]"));
+}
+
+test "what a key command writes to stderr is shown without the key in use or any other key" {
+    const saved = .{ tok_n, expires, detail };
+    defer {
+        tok_n = saved[0];
+        expires = saved[1];
+        detail = saved[2];
+    }
+    const key = "zq81-plain-token-in-use-77";
+    @memcpy(tok_b[0..key.len], key);
+    tok_n = key.len;
+    try std.testing.expect(!fromCmd("echo permission denied >&2; exit 1"));
+    try std.testing.expectEqualStrings("`echo permission denied >&2; exit 1` failed: permission denied", detail);
+    const new = "nw52/plain-token-just-made-31";
+    for ([_][]const u8{
+        "echo '" ++ new ++ "' | tee /dev/stderr; false",
+        "printf '\\n" ++ new ++ "\\n'; echo '" ++ new ++ "' >&2",
+        "echo '" ++ new ++ "'; printf '%0380d" ++ new ++ new ++ "' 0 >&2; exit 1",
+        "echo '" ++ new ++ "'; echo 'bad nw52\\/plain-token-just-made-31' >&2; kill -9 $$",
+    }) |cmd| {
+        try std.testing.expect(!fromCmd(cmd));
+        const said = detail[std.mem.lastIndexOf(u8, detail, "` ").?..];
+        std.testing.expect(std.mem.indexOf(u8, said, "nw52") == null and std.mem.indexOf(u8, said, "[RED") != null) catch |e| {
+            std.debug.print("{s}\n", .{detail});
+            return e;
+        };
+    }
+    const gh = "gh" ++ "p_" ++ "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+    for ([_][]const u8{ "echo 'refused " ++ key ++ " and " ++ gh ++ "' >&2; exit 1", "echo 'refused " ++ key ++ " and " ++ gh ++ "' >&2", "printf '%0380d" ++ key ++ key ++ "' 0 >&2; exit 1" }) |cmd| {
+        try std.testing.expect(!fromCmd(cmd));
+        try std.testing.expect(std.mem.indexOf(u8, detail, key[0..8]) == null and std.mem.indexOf(u8, detail, gh[0..12]) == null);
+    }
 }

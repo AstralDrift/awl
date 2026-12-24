@@ -14,7 +14,9 @@ const auth = @import("auth.zig");
 const agy = @import("agy.zig");
 const session = @import("session.zig");
 const bufm = @import("buf.zig");
+const fit = @import("fit.zig");
 const Buf = bufm.Buf;
+const redact = @import("redact.zig");
 const mcp = @import("mcp.zig");
 const J = mcp.J;
 const jget = mcp.get;
@@ -121,6 +123,8 @@ fn name(s: []const u8, dots: bool) bool {
 
 /// Where the accounts file goes, for a message when there is none.
 pub fn setupHint(out: *Buf) void {
+    const from = out.len;
+    defer fit.oneRow(out, from);
     if (why.len > 0) {
         out.print("no account: {s}", .{why});
         return;
@@ -161,8 +165,14 @@ fn token(c: Gcp) ?[]const u8 {
     if (tok_n > 0 and sys.wallSec() - tok_at < 30 * 60) return tok_b[0..tok_n];
     var eb: [400]u8 = undefined;
     var en: usize = 0;
+    tok_n = 0;
+    @memset(&tok_b, 0);
     const n = auth.run(c.token_cmd, &tok_b, &eb, &en) orelse {
-        tok_why = std.fmt.bufPrint(&tok_why_b, "`{s}` failed: {s}", .{ c.token_cmd, std.mem.trim(u8, eb[0..en], " \r\n") }) catch "token_cmd failed";
+        var said = Buf.init(4096);
+        defer said.free();
+        const printed = std.mem.sliceTo(&tok_b, 0);
+        redact.addWithheld(&said, std.mem.trim(u8, eb[0..en], " \r\n"), std.mem.trim(u8, std.mem.sliceTo(printed, '\n'), " \r\t"), en == eb.len);
+        tok_why = std.fmt.bufPrint(&tok_why_b, "`{s}` failed: {s}", .{ c.token_cmd, said.items() }) catch "token_cmd failed";
         return null;
     };
     const line = std.mem.trim(u8, tok_b[0 .. std.mem.indexOfScalar(u8, tok_b[0..n], '\n') orelse n], " \r\t");
@@ -229,15 +239,17 @@ fn api(c: Gcp, svc: Svc, method: []const u8, target: []const u8, req: []const u8
         if (body.len + b.len > 32 << 20) break;
         body.add(b);
     }
-    if (r.status == 401) tok_n = 0; // fetched again next time
+    if (r.status == 401) tok_at = 0; // fetched again next time
     return r.status;
 }
 
 /// Why a request failed, one line: Google's error message, with what to do for the common ones.
 fn failure(what: []const u8, status: u16, body: []const u8, out: *Buf) void {
+    const from = out.len;
+    defer fit.oneRow(out, from);
     out.print("{s}: ", .{what});
     if (status == 0) {
-        out.add(body);
+        redact.addWithheld(out, body, tok_b[0..tok_n], false);
         return;
     }
     var fb: [8 << 10]u8 = undefined;
@@ -249,7 +261,8 @@ fn failure(what: []const u8, status: u16, body: []const u8, out: *Buf) void {
         return;
     }
     const m = std.mem.trim(u8, msg[0..@min(msg.len, 400)], " \r\n");
-    out.print("HTTP {d}{s}{s}", .{ status, if (m.len > 0) ": " else "", m });
+    out.print("HTTP {d}{s}", .{ status, if (m.len > 0) ": " else "" });
+    redact.addWithheld(out, m, tok_b[0..tok_n], msg.len > 400);
     if (status == 401) out.add(" (the token was refused: sign in again, for example `gcloud auth login`)");
     if (status == 403 and std.mem.indexOf(u8, msg, "quota project") == null) out.add(" (your account needs read access in the project: docs/quota.md lists the roles)");
 }
@@ -312,7 +325,7 @@ pub const Report = struct {
     }
     fn keep(r: *Report, s: []const u8) []const u8 {
         const at = r.strs.len;
-        r.strs.add(s[0..@min(s.len, 120)]);
+        r.strs.add(s);
         return r.strs.items()[at..];
     }
     fn fail(r: *Report, what: []const u8, status: u16) void {
@@ -363,6 +376,10 @@ fn readUsage(c: Gcp, w: Window, user: []const u8, r: *Report) error{Cancel}!void
     const target = std.fmt.bufPrint(&tb, "/bigquery/v2/projects/{s}/queries", .{c.project}) catch return;
     const st = try api(c, .bigquery, "POST", target, req.items(), &r.reply);
     if (st != 200) return r.fail("BigQuery", st);
+    addUsage(r);
+}
+
+fn addUsage(r: *Report) void {
     var sb = Scratch{};
     defer sb.deinit();
     const al = sb.get();
@@ -390,13 +407,18 @@ fn readUsage(c: Gcp, w: Window, user: []const u8, r: *Report) error{Cancel}!void
         into(r, &r.days, &r.n_days, if (f[0].len > 0) f[0] else "?", one);
         into(r, &r.models, &r.n_models, if (f[1].len > 0) f[1] else "unknown", one);
     }
-    for (1..r.n_models) |i| { // the biggest first (at most 64)
+    for (1..@max(1, r.n_models)) |i| { // the biggest first (at most 64)
         var j = i;
         while (j > 0 and r.models[j - 1].total < r.models[j].total) : (j -= 1) std.mem.swap(Row, &r.models[j - 1], &r.models[j]);
     }
 }
 
-fn into(r: *Report, rows: *[max_rows]Row, n: *usize, key: []const u8, one: Row) void {
+fn shortName(s: []const u8) []const u8 {
+    return s[0..@min(s.len, 120)];
+}
+
+fn into(r: *Report, rows: *[max_rows]Row, n: *usize, full: []const u8, one: Row) void {
+    const key = shortName(full);
     for (rows[0..n.*]) |*x| if (std.mem.eql(u8, x.key, key)) {
         x.add(one);
         return;
@@ -414,9 +436,11 @@ fn readQuotas(c: Gcp, r: *Report) error{Cancel}!void {
     var sb = Scratch{};
     defer sb.deinit();
     while (pages < 30) : (pages += 1) {
-        var tb: [1024]u8 = undefined;
-        const target = std.fmt.bufPrint(&tb, "/v1beta1/projects/{s}/services/aiplatform.googleapis.com/consumerQuotaMetrics?view=FULL&pageSize=100{s}{s}", .{ c.project, if (page_tok.len > 0) "&pageToken=" else "", page_tok }) catch return;
-        const st = try api(c, .serviceusage, "GET", target, "", &r.reply);
+        var target = Buf.init(4096);
+        defer target.free();
+        target.print("/v1beta1/projects/{s}/services/aiplatform.googleapis.com/consumerQuotaMetrics?view=FULL&pageSize=100{s}", .{ c.project, if (page_tok.len > 0) "&pageToken=" else "" });
+        pct(&target, page_tok);
+        const st = try api(c, .serviceusage, "GET", target.items(), "", &r.reply);
         if (st != 200) return r.fail("Service Usage (quota limits)", st);
         const al = sb.get();
         const body = r.reply.items();
@@ -453,7 +477,8 @@ fn readQuotas(c: Gcp, r: *Report) error{Cancel}!void {
 }
 
 /// One limit per kind and model: the smallest is the one that binds.
-fn addQuota(r: *Report, kind: []const u8, model: []const u8, lim: u64) void {
+fn addQuota(r: *Report, kind: []const u8, base_model: []const u8, lim: u64) void {
+    const model = shortName(base_model);
     for (r.quotas[0..r.n_quotas]) |*q| if (std.mem.eql(u8, q.kind, kind) and std.mem.eql(u8, q.model, model)) {
         q.limit = @min(q.limit, lim);
         return;
@@ -536,6 +561,18 @@ const Scratch = struct {
     }
 };
 
+const Peaks = struct {
+    r: *Report,
+    kind: []const u8,
+    all: u64 = 0,
+    fn add(x: *Peaks, model: []const u8, peak: u64, _: u64) void {
+        x.all = @max(x.all, peak);
+        for (x.r.quotas[0..x.r.n_quotas]) |*q| if (std.mem.eql(u8, q.kind, x.kind) and std.mem.eql(u8, q.model, shortName(model))) {
+            q.peak = @max(q.peak orelse 0, peak);
+        };
+    }
+};
+
 /// The busiest minute of the last 24 h, by model: tokens (token_count) and requests (model_invocation_count).
 fn readPeaks(c: Gcp, r: *Report) error{Cancel}!void {
     if (r.n_quotas == 0) return;
@@ -552,16 +589,8 @@ fn readPeaks(c: Gcp, r: *Report) error{Cancel}!void {
         const filter = std.fmt.bufPrint(&fbuf, "metric.type=\"aiplatform.googleapis.com/publisher/online_serving/{s}\" AND resource.type=\"aiplatform.googleapis.com/PublisherModel\" AND resource.label.location=\"{s}\"{s}", .{ k.metric, c.region, k.label }) catch return;
         var tb: [16 << 10]u8 = undefined;
         const target = tsTarget(c, filter, 24 * 3600, 60, true, &tb) orelse return;
-        const Ctx = struct { r: *Report, kind: []const u8, all: u64 = 0 };
-        var ctx = Ctx{ .r = r, .kind = k.kind };
-        if (!try timeSeries(c, target, r, &ctx, struct {
-            fn f(x: *Ctx, model: []const u8, peak: u64, _: u64) void {
-                x.all = @max(x.all, peak);
-                for (x.r.quotas[0..x.r.n_quotas]) |*q| if (std.mem.eql(u8, q.kind, x.kind) and std.mem.eql(u8, q.model, model)) {
-                    q.peak = @max(q.peak orelse 0, peak);
-                };
-            }
-        }.f)) return;
+        var ctx = Peaks{ .r = r, .kind = k.kind };
+        if (!try timeSeries(c, target, r, &ctx, Peaks.add)) return;
         // a limit seen, no traffic for its model: a peak of 0; a limit for all models: the busiest model's
         for (r.quotas[0..r.n_quotas]) |*q| if (std.mem.eql(u8, q.kind, k.kind) and q.peak == null) {
             q.peak = if (std.mem.eql(u8, q.model, "all models")) ctx.all else 0;
@@ -650,7 +679,8 @@ pub fn render(c: Gcp, r: *Report, out: *Buf) void {
 }
 
 /// `s` padded with spaces to `w` columns (on the left when `right`).
-fn pad(out: *Buf, s: []const u8, w: usize, right: bool) void {
+fn pad(out: *Buf, text: []const u8, w: usize, right: bool) void {
+    const s = fit.row(text, std.math.maxInt(usize));
     const n = std.unicode.utf8CountCodepoints(s) catch s.len;
     if (!right) out.add(s);
     for (n..@max(n, w)) |_| out.byte(' ');
@@ -678,7 +708,7 @@ pub fn brief(out: *Buf) error{Cancel}!void {
     };
     var b: [2][16]u8 = undefined;
     out.print("project {s} ({s}):", .{ c.project, c.region });
-    if (top) |q| out.print(" busiest limit {s} per minute for {s}, peak {s} of {s} ({d}%) in the last 24h;", .{ q.kind, q.model, tk(q.peak.?, &b[0]), tk(q.limit, &b[1]), q.peak.? * 100 / q.limit });
+    if (top) |q| out.print(" busiest limit {s} per minute for {s}, peak {s} of {s} ({d}%) in the last 24h;", .{ q.kind, fit.row(q.model, 200), tk(q.peak.?, &b[0]), tk(q.limit, &b[1]), q.peak.? * 100 / q.limit });
     if (r.thr[0]) |n| out.print(" throttled (HTTP 429) {d} times in 24h", .{n});
     if (r.thr[1]) |n| out.print(", {d} in 7d", .{n});
     if (r.errs.len > 0) {
@@ -767,7 +797,9 @@ pub fn doctor(out: *Buf) error{Cancel}!bool {
     const step = struct {
         fn f(o: *Buf, ok: *bool, pass: bool, what: []const u8, comptime fmt: []const u8, a: anytype) void {
             o.print("{s} {s}: ", .{ if (pass) "ok  " else "FAIL", what });
+            const from = o.len;
             o.print(fmt, a);
+            fit.oneRow(o, from);
             o.byte('\n');
             ok.* = ok.* and pass;
         }
@@ -816,7 +848,7 @@ pub fn doctor(out: *Buf) error{Cancel}!bool {
         }
     }
     if (agy.path.len == 0) agy.find();
-    if (agy.path.len == 0) out.print("skip agy: {s}\n", .{if (agy.why_not.len > 0) agy.why_not else "Antigravity's agy CLI is not installed"}) else {
+    if (agy.path.len == 0) out.print("skip agy: {s}\n", .{if (agy.why_not.len > 0) fit.row(agy.why_not, 400) else "Antigravity's agy CLI is not installed"}) else {
         var cb: [4200]u8 = undefined;
         var o: [4096]u8 = undefined;
         var eb: [400]u8 = undefined;
@@ -886,7 +918,12 @@ pub fn main(args: []const [*:0]const u8) u8 {
     var r = Report{};
     defer r.deinit();
     read(c, w, user, false, &r) catch return 130;
-    if (as_json) json(c, &r, &out) else render(c, &r, &out);
+    if (as_json) {
+        var plain = Buf.init(64 << 20);
+        defer plain.free();
+        json(c, &r, &plain);
+        fit.addJson(&out, plain.items());
+    } else render(c, &r, &out);
     sys.writeAll(sys.stdout, out.items()) catch {};
     return if (r.errs.len == 0) 0 else 1;
 }
@@ -933,4 +970,68 @@ test "a Google error: VPC Service Controls named, the message otherwise" {
     b.reset();
     failure("BigQuery", 404, "{\"error\":{\"code\":404,\"message\":\"Not found: Table p:ds.v\"}}", &b);
     try std.testing.expectEqualStrings("BigQuery: HTTP 404: Not found: Table p:ds.v", b.items());
+}
+
+test "a Google error: no part of the access token or of a key, also where the message is cut" {
+    const t = std.testing;
+    const was = redact.on;
+    defer redact.on = was;
+    defer tok_n = 0;
+    redact.on = true;
+    const tok = "plain/token-of-no-shape";
+    @memcpy(tok_b[0..tok.len], tok);
+    tok_n = tok.len;
+    var b = Buf.init(4096);
+    defer b.free();
+    failure("BigQuery", 400, "{\"error\":{\"message\":\"bad token plain/token-of-no-shape, ghp" ++ "_abcdefghijklmnopqrstuvwxyz0123456789 too\"}}", &b);
+    try t.expectEqualStrings("BigQuery: HTTP 400: bad token [REDACTED], [REDACTED] too", b.items());
+    b.reset();
+    failure("BigQuery", 400, "{\"error\":{\"message\":\"" ++ "x " ** 195 ++ "plain/token-of-no-shape\"}}", &b);
+    try t.expectEqualStrings("BigQuery: HTTP 400: " ++ "x " ** 195 ++ "[REDACTED]", b.items());
+    b.reset();
+    failure("BigQuery", 400, "{\"error\":{\"message\":\"" ++ "x " ** 195 ++ "sk" ++ "-proj-Q7d9KfL2mN4p\"}}", &b);
+    try t.expectEqualStrings("BigQuery: HTTP 400: " ++ "x " ** 195, b.items());
+    b.reset();
+    failure("BigQuery", 400, "{\"error\":{\"message\":\"{\\\"detail\\\":\\\"bad token plain\\\\/token\\\\u002Dof-no-shape\\\"}\"}}", &b);
+    try t.expectEqualStrings("BigQuery: HTTP 400: {\"detail\":\"bad token [REDACTED]\"}", b.items());
+    b.reset();
+    failure("BigQuery", 0, "cannot connect: plain/token-of-no-shape", &b);
+    try t.expectEqualStrings("BigQuery: cannot connect: [REDACTED]", b.items());
+}
+
+test "a name over 120 bytes is one row, one limit, and finds its peak" {
+    const t = std.testing;
+    var r = Report{};
+    defer r.deinit();
+    const long = "m" ** 200;
+    for (0..2) |_| into(&r, &r.models, &r.n_models, long, .{ .requests = 1, .total = 5 });
+    try t.expectEqual(@as(usize, 1), r.n_models);
+    try t.expectEqual(@as(u64, 10), r.models[0].total);
+    addQuota(&r, "tokens", long, 9);
+    addQuota(&r, "tokens", long, 7);
+    try t.expectEqual(@as(usize, 1), r.n_quotas);
+    try t.expectEqual(@as(u64, 7), r.quotas[0].limit);
+    var ctx = Peaks{ .r = &r, .kind = "tokens" };
+    ctx.add(long, 3, 0);
+    try t.expectEqual(@as(?u64, 3), r.quotas[0].peak);
+}
+
+test "no use in the period: zeros, whatever shape BigQuery's empty reply has; else the biggest model first" {
+    const t = std.testing;
+    const nulls = "{\"f\":[" ++ "{\"v\":null}," ** 5 ++ "{\"v\":null}]}";
+    for ([_][]const u8{ "", ",\"rows\":null", ",\"rows\":[]", ",\"rows\":[" ++ nulls ++ "]" }) |rows| {
+        var r = Report{};
+        defer r.deinit();
+        r.reply.print("{{\"jobComplete\":true{s}}}", .{rows});
+        addUsage(&r);
+        try t.expect(r.usage and r.errs.len == 0);
+        try t.expectEqual(Row{}, r.sum);
+    }
+    var r = Report{};
+    defer r.deinit();
+    r.reply.add("{\"jobComplete\":true,\"rows\":[");
+    for ([_][]const u8{ "1", "3", "2" }, 0..) |n, i| r.reply.print("{s}{{\"f\":[{{\"v\":\"d\"}},{{\"v\":\"m{s}\"}},{{\"v\":\"1\"}},{{\"v\":\"0\"}},{{\"v\":\"0\"}},{{\"v\":\"{s}\"}}]}}", .{ if (i > 0) "," else "", n, n });
+    r.reply.add("]}");
+    addUsage(&r);
+    for ([_][]const u8{ "m3", "m2", "m1" }, r.models[0..r.n_models]) |want, m| try t.expectEqualStrings(want, m.key);
 }

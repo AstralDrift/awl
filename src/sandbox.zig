@@ -590,7 +590,11 @@ fn mount(path: []const u8, how: enum { ro, rw, named }) void {
 fn ignored(name: []const u8, e: []const u8, why: []const u8) void {
     if (@import("builtin").is_test) return; // (the test runner fails a test that writes to stderr)
     var wb: [4400]u8 = undefined;
-    sys.writeAll(sys.stderr, std.fmt.bufPrint(&wb, "awl: {s}: {s} {s}; ignored\n", .{ name, e, why }) catch return) catch {};
+    tell(std.fmt.bufPrint(&wb, "{s}: {s} {s}; ignored", .{ name, e, why }) catch return);
+}
+
+noinline fn tell(why: []const u8) void {
+    for ([_][]const u8{ "awl: ", @import("fit.zig").row(why, std.math.maxInt(usize)), "\n" }) |s| sys.show(sys.stderr, s);
 }
 
 /// AWL_SANDBOX_HIDE=path:path: paths in the project, kept as named (the links on the way signed and
@@ -1232,9 +1236,7 @@ fn wslMasked(p: []const u8) bool {
 noinline fn hideStart() void {
     var wb: [4400]u8 = undefined;
     if (findHidden(&wb)) |why| { // the tools refuse these with or without the sandbox
-        sys.writeAll(sys.stderr, "awl: ") catch {};
-        sys.writeAll(sys.stderr, why) catch {};
-        sys.writeAll(sys.stderr, "\n") catch {};
+        tell(why);
         linux.exit_group(2);
     }
 }
@@ -1243,13 +1245,10 @@ noinline fn hideStart() void {
 noinline fn hideNotes(repo: bool) void {
     hide_git = if (repo) gitKnows() else "";
     for ([_][]const u8{ hideLinks(), hide_git }) |m| if (m.len > 0) {
-        var gb: [4400]u8 = undefined;
-        sys.writeAll(sys.stderr, std.fmt.bufPrint(&gb, "awl: {s}\n", .{m}) catch "") catch {};
+        tell(m);
     };
     if (on) if (hideProblem()) |why| {
-        sys.writeAll(sys.stderr, "awl: ") catch {};
-        sys.writeAll(sys.stderr, why) catch {};
-        sys.writeAll(sys.stderr, "\n") catch {};
+        tell(why);
     };
 }
 
@@ -1317,9 +1316,7 @@ pub fn setup(project_root: []const u8) void {
 /// inlined into main, whose whole frame awl needs before it can panic in 4 MB (tests/check.sh).
 noinline fn dockerSetup() void {
     if (docker.setup()) |why| {
-        sys.writeAll(sys.stderr, "awl: ") catch {};
-        sys.writeAll(sys.stderr, why) catch {};
-        sys.writeAll(sys.stderr, "\n") catch {};
+        tell(why);
         linux.exit_group(2);
     }
 }
@@ -2561,14 +2558,25 @@ fn termWatch(ino: i32, d0: []const u8) void {
 
 /// Start the session sandbox unless it is running. null: ready; else why it failed.
 pub fn ready() ?[]const u8 {
-    unstarted = false;
-    const why = build() orelse return null;
-    // A socket or file to mask that went away after awl listed it needs no mask: listed again, once.
-    return if (unstarted) build() else why;
+    var again = false;
+    var moved: u8 = 0;
+    while (true) {
+        unstarted = false;
+        unsettled = false;
+        const why = build() orelse return null;
+        if (unsettled and moved < 3) {
+            moved += 1;
+            continue;
+        }
+        // A socket or file to mask that went away after awl listed it needs no mask: listed again, once.
+        if (!unstarted or again) return why;
+        again = true;
+    }
 }
 
 /// bubblewrap ended before the sandbox was there: no command ran.
 var unstarted = false;
+var unsettled = false;
 
 fn build() ?[]const u8 {
     if (extra_rw.len == 0) { // (not /undo's git sandbox)
@@ -2821,6 +2829,7 @@ fn readTable(b: *@import("buf.zig").Buf) void {
         const n = linux.pread(table, &rb, rb.len, @intCast(b.len));
         if (linux.errno(n) != .SUCCESS or n == 0) return;
         b.add(rb[0..n]);
+        if (b.full()) return b.reset();
     }
 }
 
@@ -2937,9 +2946,6 @@ fn boundSum(a: *const Args) u64 {
 /// The sandbox runs: remember its mounts. One lost before that would not be missed later, so a file replaced
 /// since `files` was taken means another start.
 fn settle(a: *const Args, files: u64) ?[]const u8 {
-    const S = struct {
-        var again: u8 = 0;
-    };
     var ib: [1024]u8 = undefined;
     var pb: [64]u8 = undefined;
     const info = sys.readFile(std.fmt.bufPrint(&pb, "/proc/self/fdinfo/{d}", .{pidfd}) catch unreachable, &ib) catch "";
@@ -2962,14 +2968,9 @@ fn settle(a: *const Args, files: u64) ?[]const u8 {
             if (linux.errno(m) == .SUCCESS) shared = @ptrFromInt(m);
         }
     }
-    if (table >= 0 and table_sum != 0 and files == boundSum(a)) {
-        S.again = 0;
-        return null;
-    }
+    if (table >= 0 and table_sum != 0 and files == boundSum(a)) return null;
     stop();
-    S.again += 1;
-    if (S.again < 4) return build();
-    S.again = 0;
+    unsettled = true;
     return "the sandbox did not start: awl cannot tell which of its files are read-only (/proc, or a file that changes all the time)";
 }
 
@@ -4369,4 +4370,111 @@ test "sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once; ~
         try t.expect(std.mem.indexOf(u8, why, x) != null and std.mem.endsWith(u8, why, "awl does not start with part of the list"));
         try t.expectEqual(@as(usize, 0), hide_n);
     }
+}
+
+fn childCount() !usize {
+    var pb: [64]u8 = undefined;
+    var b: [4096]u8 = undefined;
+    const pid = linux.getpid();
+    var it = std.mem.tokenizeScalar(u8, try sys.readFile(try std.fmt.bufPrint(&pb, "/proc/{d}/task/{d}/children", .{ pid, pid }), &b), ' ');
+    var n: usize = 0;
+    while (it.next()) |_| n += 1;
+    return n;
+}
+
+fn fdCount() !usize {
+    var n: usize = 0;
+    for (0..1024) |fd| n += @intFromBool(linux.errno(linux.fcntl(@intCast(fd), linux.F.GETFD, 0)) == .SUCCESS);
+    return n;
+}
+
+test "sandbox: a guarded file replaced while it starts: started again with one watcher, and stop leaves no process and no descriptor" {
+    var wb: [200]u8 = undefined;
+    if (linux.errno(linux.getcwd(&wb, wb.len)) != .SUCCESS) return error.SkipZigTest;
+    var db: [240]u8 = undefined;
+    const d = try std.fmt.bufPrintZ(&db, "{s}/.awl-settle-{d}", .{ std.mem.sliceTo(&wb, 0), linux.getpid() });
+    var cb: [2000]u8 = undefined;
+    testRun(&.{ "/bin/sh", "-c", try std.fmt.bufPrintZ(&cb, "rm -rf {s}; mkdir -p {s}/h {s}/p; echo a >{s}/p/AGENTS.md; echo b >{s}/p/new; printf '[user]\\n\\tname = u\\n' >{s}/h/.gitconfig", .{ d, d, d, d, d, d }) }, false);
+    defer testRun(&.{ "/bin/rm", "-rf", d }, false);
+    var eb: [2][300]u8 = undefined;
+    sys.envp = &.{ (try std.fmt.bufPrintZ(&eb[0], "HOME={s}/h", .{d})).ptr, (try std.fmt.bufPrintZ(&eb[1], "XDG_STATE_HOME={s}/st", .{d})).ptr, "PATH=/usr/bin:/bin" };
+    defer {
+        sys.envp = &.{};
+        testHome("", "", &.{});
+        enforce = false;
+        on = false;
+    }
+    var pb: [300]u8 = undefined;
+    setup(try std.fmt.bufPrint(&pb, "{s}/p", .{d}));
+    if (!on) return error.SkipZigTest;
+    defer stop();
+    if (ready()) |why| {
+        std.debug.print("ready: {s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+    stop();
+    const kids_before = try childCount();
+    const fds_before = try fdCount();
+    var fb: [2][300]u8 = undefined;
+    const new = try std.fmt.bufPrintZ(&fb[0], "{s}/p/new", .{d});
+    const file = try std.fmt.bufPrintZ(&fb[1], "{s}/p/AGENTS.md", .{d});
+    for (0..20) |_| {
+        sys.close(try sys.open(new, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600));
+        const parent = linux.getpid();
+        const helper = linux.fork();
+        if (helper == 0) while (true) {
+            var hb: [64]u8 = undefined;
+            var kb: [4096]u8 = undefined;
+            var it = std.mem.tokenizeScalar(u8, sys.readFile(std.fmt.bufPrint(&hb, "/proc/{d}/task/{d}/children", .{ parent, parent }) catch unreachable, &kb) catch "", ' ');
+            while (it.next()) |p| {
+                var nb: [32]u8 = undefined;
+                if (!std.mem.eql(u8, sys.readFile(std.fmt.bufPrint(&hb, "/proc/{s}/comm", .{p}) catch unreachable, &nb) catch "", "bwrap\n")) continue;
+                const pid = std.fmt.parseInt(linux.pid_t, p, 10) catch unreachable;
+                _ = linux.kill(pid, .STOP);
+                _ = linux.rename(new, file);
+                _ = linux.kill(pid, .CONT);
+                linux.exit_group(0);
+            }
+        };
+        const gen_was = gen;
+        const why = ready();
+        _ = linux.kill(@intCast(helper), .KILL);
+        var st: u32 = 0;
+        _ = linux.wait4(@intCast(helper), &st, 0, null);
+        const twice = gen -% gen_was > 1;
+        if (twice) {
+            try t.expect(why == null);
+            try t.expectEqual(kids_before + 2, try childCount());
+        }
+        stop();
+        try t.expectEqual(kids_before, try childCount());
+        try t.expectEqual(fds_before, try fdCount());
+        if (twice) return;
+    }
+    return error.NeverReplacedInTime;
+}
+
+test "sandbox: a table of mounts larger than awl reads counts as unknown" {
+    const saved = .{ table, table_sum };
+    defer table, table_sum = saved;
+    table = @intCast(linux.memfd_create("mounts", linux.MFD.CLOEXEC));
+    defer sys.close(table);
+    _ = linux.ftruncate(table, 17 << 20);
+    table_sum = 1;
+    const pid = linux.fork();
+    if (pid == 0) {
+        var b: @import("buf.zig").Buf = .init(16 << 20);
+        readTable(&b);
+        linux.exit_group(if (b.len == 0 and lost()) 0 else 1);
+    }
+    var st: u32 = 0;
+    for (0..1000) |_| {
+        if (linux.wait4(@intCast(pid), &st, linux.W.NOHANG, null) == pid) break;
+        sys.nap(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms });
+    } else {
+        _ = linux.kill(@intCast(pid), .KILL);
+        _ = linux.wait4(@intCast(pid), &st, 0, null);
+        return error.StillReading;
+    }
+    try t.expectEqual(@as(u32, 0), st);
 }

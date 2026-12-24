@@ -125,10 +125,10 @@ pub fn progress(n: usize) void {
 }
 
 /// A tool call started (from ui.tool).
-pub fn activity(name: []const u8, summary: []const u8) void {
+pub fn activity(name0: []const u8, summary: []const u8) void {
     if (live_fd < 0) return;
-    now_doing = std.fmt.bufPrint(&doing_b, "{s} {s}", .{ name, summary[0..@min(summary.len, doing_b.len - name.len - 1)] }) catch name;
-    while (now_doing.len > 0 and (now_doing[now_doing.len - 1] & 0xC0) == 0x80) now_doing = now_doing[0 .. now_doing.len - 1];
+    const name = cutUtf8(name0, doing_b.len / 2);
+    now_doing = std.fmt.bufPrint(&doing_b, "{s} {s}", .{ name, cutUtf8(summary, doing_b.len - name.len - 1) }) catch name;
     writeSoon();
 }
 
@@ -434,6 +434,14 @@ pub fn cutUtf8(s: []const u8, max: usize) []const u8 {
     return s[0..n];
 }
 
+fn wholeUtf8(s: []const u8) []const u8 {
+    var k = s.len;
+    while (k > 0 and s.len - k < 3 and (s[k - 1] & 0xC0) == 0x80) k -= 1;
+    if (k == 0) return s;
+    const need = std.unicode.utf8ByteSequenceLength(s[k - 1]) catch return s;
+    return if (k - 1 + need > s.len) s[0 .. k - 1] else s;
+}
+
 test "notification text: one line, cut on a character boundary with an ellipsis" {
     var b: [12]u8 = undefined;
     try std.testing.expectEqualStrings("a b", oneLine("a\nb", &b));
@@ -642,8 +650,15 @@ pub fn unquote(s: []const u8, out: []u8) []const u8 {
             't' => out[n] = '\t',
             'r' => out[n] = '\r',
             'u' => {
-                const cp = if (i + 4 < s.len) std.fmt.parseInt(u21, s[i + 1 .. i + 5], 16) catch '?' else '?';
+                var cp = if (i + 4 < s.len) std.fmt.parseInt(u21, s[i + 1 .. i + 5], 16) catch '?' else '?';
                 i += 4;
+                if (cp >> 10 == 0x36 and i + 7 <= s.len and s[i + 1] == '\\' and s[i + 2] == 'u') {
+                    const low = std.fmt.parseInt(u21, s[i + 3 .. i + 7], 16) catch 0;
+                    if (low >> 10 == 0x37) {
+                        cp = 0x10000 + (((cp & 0x3ff) << 10) | (low & 0x3ff));
+                        i += 6;
+                    }
+                }
                 var eb: [4]u8 = undefined;
                 const len = std.unicode.utf8Encode(if (cp >= 0xD800 and cp <= 0xDFFF) 0xFFFD else cp, &eb) catch 1;
                 if (n + len > out.len) break;
@@ -655,9 +670,7 @@ pub fn unquote(s: []const u8, out: []u8) []const u8 {
         }
         n += 1;
     }
-    while (n > 0 and n == out.len and (out[n - 1] & 0xC0) == 0x80) n -= 1; // whole UTF-8 characters
-    if (n > 0 and n == out.len and (out[n - 1] & 0xC0) == 0xC0) n -= 1;
-    return out[0..n];
+    return wholeUtf8(out[0..n]);
 }
 
 test "a session's title: the first prompt, found behind the start and prompt records" {
@@ -741,13 +754,13 @@ pub fn firstPrompt(text: []const u8, out: []u8) []const u8 {
         var whole: [1024]u8 = undefined; // more than a title holds: a key that the title's end cuts is seen too
         const head = cutUtf8(typed, whole.len);
         @memcpy(whole[0..head.len], head);
-        const s0 = withheld(&whole, whole[0..head.len]);
+        const s0 = std.mem.trim(u8, withheld(&whole, whole[0..head.len]), " \n\t\r");
         const s = out[0..cutUtf8(s0, out.len).len];
         @memcpy(s, s0[0..s.len]);
         for (s) |*c| if (c.* == '\n' or c.* == '\t' or c.* == '\r') {
             c.* = ' ';
         };
-        return std.mem.trim(u8, s, " ");
+        return std.mem.trimEnd(u8, s, " ");
     }
     return out[0..0];
 }
@@ -994,8 +1007,11 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         sys.close(f);
         const text = head.items();
         const meta = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
-        r.cwd_n = field(meta, "cwd", &r.cwd_b).len;
-        if (cwd) |c| if (!std.mem.eql(u8, r.cwd(), c)) continue;
+        var folder_b: [4096]u8 = undefined;
+        const folder = field(meta, "cwd", &folder_b);
+        if (cwd) |c| if (!std.mem.eql(u8, folder, c)) continue;
+        r.cwd_n = cutUtf8(folder, r.cwd_b.len).len;
+        @memcpy(r.cwd_b[0..r.cwd_n], folder[0..r.cwd_n]);
         var parent_b: [600]u8 = undefined; // a subagent's: listed under its parent
         const parent = field(meta, "parent", &parent_b);
         const pn = parent[if (std.mem.lastIndexOfScalar(u8, parent, '/')) |i| i + 1 else 0..];
@@ -1018,10 +1034,8 @@ pub const Summary = struct { running: usize = 0, waiting: usize = 0 };
 /// Background agents whose state changed since the last poll: finished, or waiting for an answer.
 pub const Event = struct { name_b: [72]u8 = undefined, name_n: usize = 0, state: State = .idle };
 
-var seen_names: [256][72]u8 = undefined;
-var seen_len: [256]usize = undefined;
-var seen_state: [256]State = undefined;
-var seen_n: usize = 0;
+const Seen = struct { name: u64, state: State };
+var seen = Buf.init(16 << 20);
 var baselined = false; // the first poll only records what is there
 
 /// Look at every status file: count what runs, and report background agents whose state
@@ -1060,24 +1074,17 @@ pub fn poll(events_: ?[]Event, each: ?*const fn (jsonl: []const u8, info: *const
             if (each) |f| f(jsonl, &info);
             if (events_ == null) continue;
             const base = nm[0 .. nm.len - 5];
-            var slot: ?usize = null;
-            for (0..seen_n) |i| if (std.mem.eql(u8, seen_names[i][0..seen_len[i]], base)) {
-                slot = i;
-            };
-            const changed = if (slot) |i| seen_state[i] != st else baselined;
+            const name = std.hash.Wyhash.hash(0, base);
+            const slot: ?*Seen = for (std.mem.bytesAsSlice(Seen, @as([]align(@alignOf(Seen)) u8, @alignCast(seen.items())))) |*x| {
+                if (x.name == name) break x;
+            } else null;
+            const changed = if (slot) |x| x.state != st else baselined;
             if (changed and st != .running and st != .idle and ne < events.len) {
                 events[ne] = .{ .state = st, .name_n = base.len };
                 @memcpy(events[ne].name_b[0..base.len], base);
                 ne += 1;
             }
-            const i = slot orelse blk: {
-                if (seen_n == seen_names.len) seen_n = 0; // full: start over (only notes are at stake)
-                seen_n += 1;
-                @memcpy(seen_names[seen_n - 1][0..base.len], base);
-                seen_len[seen_n - 1] = base.len;
-                break :blk seen_n - 1;
-            };
-            seen_state[i] = st;
+            if (slot) |x| x.state = st else if (seen.cap - seen.len >= @sizeOf(Seen)) seen.add(std.mem.asBytes(&Seen{ .name = name, .state = st }));
         }
     }
     return .{ .sum = s, .events = events[0..ne] };
@@ -1104,14 +1111,17 @@ pub fn putSidecar(jsonl: []const u8, ext: []const u8, text: []const u8) bool {
     // empty file as "no", so an O_TRUNC write could turn a y into a decline.
     var tb: [608]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tb, "{s}.tmp", .{p}) catch return false;
+    var zt: [616]u8 = undefined;
     const f = sys.open(tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600) catch return false;
     sys.writeAll(f, text) catch {
         sys.close(f);
+        _ = linux.unlink(sys.z(&zt, tmp));
         return false;
     };
     sys.close(f);
-    var zt: [616]u8 = undefined;
-    return linux.errno(linux.renameat(linux.AT.FDCWD, sys.z(&zt, tmp), linux.AT.FDCWD, sys.z(&zb, p))) == .SUCCESS;
+    if (linux.errno(linux.renameat(linux.AT.FDCWD, sys.z(&zt, tmp), linux.AT.FDCWD, sys.z(&zb, p))) == .SUCCESS) return true;
+    _ = linux.unlink(sys.z(&zt, tmp));
+    return false;
 }
 
 /// Queue a message for a background agent (it reads its inbox before each step).
@@ -1152,7 +1162,8 @@ fn inboxOpen(p: []const u8) ?sys.fd_t {
 fn inboxPut(f: sys.fd_t, text: []const u8) ?bool {
     if (!inboxLock(f)) return false;
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .NLINK = true }, &st)) != .SUCCESS or st.nlink == 0) return null;
+    if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .NLINK = true, .SIZE = true }, &st)) != .SUCCESS or st.nlink == 0) return null;
+    if (st.size + text.len + 2 > inbox_mem.cap) return false;
     sys.writeAll(f, text) catch return false;
     sys.writeAll(f, "\n\n") catch return false;
     return true;
@@ -1320,6 +1331,20 @@ const StatusDir = struct {
     }
 };
 
+test "the status line of a call whose name is longer than the line" {
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    const was = enabled;
+    enabled = true;
+    defer enabled = was;
+    begin();
+    defer end();
+    activity("n" ** 400, "what it does");
+    try std.testing.expect(now_doing.ptr == &doing_b);
+    try std.testing.expect(std.mem.endsWith(u8, now_doing, "n what it does"));
+}
+
 test "a status file read while its owner writes it is whole" {
     const t = std.testing;
     var d = StatusDir{};
@@ -1425,4 +1450,111 @@ test "a subagent's session: listed with its parent's name, live only while it ru
     try t.expect(readRowLive(child, &info));
     sys.close(l); // it ended (killed: the file stays) and nothing says running
     try t.expect(!readRowLive(child, &info));
+}
+
+test "a title loses the spaces before it, not its end" {
+    const t = std.testing;
+    var out: [160]u8 = undefined;
+    const got = firstPrompt("{\"role\":\"user\",\"content\":\"   \\n fix the parser\"}\n", &out);
+    try t.expectEqualStrings("fix the parser", got);
+    try t.expectEqualStrings("fix the parser", out[0..got.len]);
+    var small: [8]u8 = undefined;
+    try t.expectEqualStrings("fix the", firstPrompt("{\"role\":\"user\",\"content\":\"   fix the parser\"}\n", &small));
+}
+
+test "a text that ends inside a character loses that character, a whole one stays" {
+    const t = std.testing;
+    var b: [4]u8 = undefined;
+    try t.expectEqualStrings("ab", unquote("ab\xe2\x9c", &b));
+    try t.expectEqualStrings("a✓", unquote("a✓b\"", &b));
+    try t.expectEqualStrings("ab", unquote("ab✓\"", &b));
+    try t.expectEqualStrings("abé", unquote("ab\\u00e9\"", &b));
+    var wide: [16]u8 = undefined;
+    try t.expectEqualStrings("a🦉b", unquote("a\\ud83e\\udd89b\"", &wide));
+    try t.expectEqualStrings("a\u{FFFD}b", unquote("a\\ud83eb\"", &wide));
+    try t.expectEqualStrings("a\u{FFFD}é", unquote("a\\ud83e\\u00e9\"", &wide));
+    const saved = .{ live_fd, now_doing };
+    defer {
+        live_fd = saved[0];
+        now_doing = saved[1];
+    }
+    live_fd = @intCast(try sys.check(linux.memfd_create("awl-live", 0)));
+    defer sys.close(live_fd);
+    activity("read", "caf\u{e9}");
+    try t.expectEqualStrings("read caf\u{e9}", now_doing);
+    activity("read", "x" ** 153 ++ "\u{2713}");
+    try t.expectEqualStrings("read " ++ "x" ** 153, now_doing);
+}
+
+test "a session is found by its folder however long the path is" {
+    const t = std.testing;
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    const cwd = "/" ++ "deep/" ** 120 ++ "end";
+    session.setMeta("m", cwd);
+    var zb: [600]u8 = undefined;
+    _ = linux.unlink(sys.z(&zb, session.path));
+    session.create(session.start_meta);
+    session.append("{\"role\":\"user\",\"content\":\"deep\"}");
+    var rows: [2]Row = undefined;
+    try t.expectEqual(@as(usize, 1), scan(cwd, &rows).len);
+    try t.expectEqualStrings(cwd[0..300], rows[0].cwd());
+    try t.expectEqual(@as(usize, 0), scan(cwd[0..300], &rows).len);
+}
+
+test "inbox: a message it has no room for is refused, and what it holds is read whole" {
+    const t = std.testing;
+    var jb: [64]u8 = undefined;
+    const jsonl = try std.fmt.bufPrint(&jb, "/tmp/awl-inbox-full-{d}.jsonl", .{linux.getpid()});
+    const saved = session.path;
+    defer session.path = saved;
+    session.path = jsonl;
+    const half = try t.allocator.alloc(u8, inbox_mem.cap / 2);
+    defer t.allocator.free(half);
+    @memset(half, 'x');
+    try t.expect(sendInbox(jsonl, half));
+    try t.expect(!sendInbox(jsonl, half));
+    try t.expect(sendInbox(jsonl, "last"));
+    const got = bgSteer().?.bytes;
+    try t.expectEqual(half.len + 6, got.len);
+    try t.expectEqualStrings("last", got[got.len - 4 ..]);
+    try t.expect(bgSteer() == null);
+}
+
+test "poll: past 256 agents one that finished is told once" {
+    const t = std.testing;
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    var db: [400]u8 = undefined;
+    const dir = session.dirPath(&db).?;
+    var pb: [600]u8 = undefined;
+    var zb: [600]u8 = undefined;
+    defer for (0..300) |i| {
+        _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/a{d}.live", .{ dir, i }) catch unreachable));
+    };
+    var evb: [8]Event = undefined;
+    _ = poll(&evb, null);
+    for (0..300) |i| {
+        const f = try sys.open(try std.fmt.bufPrint(&pb, "{s}/a{d}.live", .{ dir, i }), .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o600);
+        try sys.writeAll(f, "{\"pid\":1,\"kind\":\"bg\",\"state\":\"done\",\"doing\":\"\"}\n");
+        sys.close(f);
+    }
+    try t.expectEqual(@as(usize, 8), poll(&evb, null).events.len);
+    try t.expectEqual(@as(usize, 0), poll(&evb, null).events.len);
+}
+
+test "putSidecar: a write that fails leaves no other file" {
+    const t = std.testing;
+    var jb: [64]u8 = undefined;
+    const jsonl = try std.fmt.bufPrint(&jb, "/tmp/awl-sidecar-{d}.jsonl", .{linux.getpid()});
+    var pb: [600]u8 = undefined;
+    var zb: [600]u8 = undefined;
+    const p = sidecar(jsonl, ".title", &pb);
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.mkdir(sys.z(&zb, p), 0o700)));
+    defer _ = linux.rmdir(sys.z(&zb, p));
+    try t.expect(!putSidecar(jsonl, ".title", "name"));
+    var tb: [600]u8 = undefined;
+    try t.expect(!sys.exists(try std.fmt.bufPrint(&tb, "{s}.tmp", .{p})));
 }

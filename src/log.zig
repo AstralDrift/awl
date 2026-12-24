@@ -1432,7 +1432,8 @@ fn flush(o: *Buf, force: bool) void {
 
 fn fail(comptime f: []const u8, a: anytype) u8 {
     var b: [1024]u8 = undefined;
-    sys.writeAll(sys.stderr, std.fmt.bufPrint(&b, "awl log: " ++ f ++ "\n", a) catch "awl log: error\n") catch {};
+    const said = std.fmt.bufPrint(&b, "awl log: " ++ f, a) catch "awl log: error";
+    for ([_][]const u8{ @import("fit.zig").row(said, b.len), "\n" }) |s| sys.show(sys.stderr, s);
     return 2;
 }
 
@@ -1493,9 +1494,10 @@ pub const Approvals = struct {
         return r.a.dupe(u8, s) catch "";
     }
 
-    fn group(r: *Approvals, kind: []const u8, key: []const u8) ?*Group {
+    fn group(r: *Approvals, kind: []const u8, key0: []const u8) ?*Group {
+        const key = if (key0.len > 0) key0 else "?";
         for (r.groups.items) |*g| if (std.mem.eql(u8, g.kind, kind) and std.mem.eql(u8, g.key, key)) return g;
-        r.groups.append(r.a, .{ .kind = r.dup(kind), .key = r.dup(if (key.len > 0) key else "?") }) catch return null;
+        r.groups.append(r.a, .{ .kind = r.dup(kind), .key = r.dup(key) }) catch return null;
         return &r.groups.items[r.groups.items.len - 1];
     }
 
@@ -2598,6 +2600,18 @@ const approvals_print =
     \\{"awl":"end","t":"2026-12-12T11:00:07.000Z","outcome":"done","ms":6000}
     \\
 ;
+
+test "approvals of calls that name nothing are one group" {
+    var region = Buf.init(1 << 20);
+    defer region.free();
+    _ = region.extend(0);
+    var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
+    var rep = Approvals{ .a = fba.allocator() };
+    rep.add("{\"awl\":\"approval\",\"t\":\"2026-12-12T10:00:02.000Z\",\"ms\":5,\"for\":\"command\",\"answer\":\"yes\",\"by\":\"user\"}\n" ** 3);
+    try tst.expectEqual(@as(usize, 1), rep.groups.items.len);
+    try tst.expectEqual(@as(usize, 3), rep.groups.items[0].n);
+    try tst.expectEqualStrings("?", rep.groups.items[0].key);
+}
 
 test "approvals report: groups, candidates, and -p refusals from fixture sessions" {
     var region = Buf.init(1 << 20);
