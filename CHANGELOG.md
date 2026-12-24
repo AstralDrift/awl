@@ -11,6 +11,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - The agents view opens beside a session file with a name over 72 bytes (`awl -r FILE`) without writing past its room.
 - A zero byte in the model's text no longer shows what follows it as your words in the agents view's preview.
 - An awl that was killed in the middle of a turn shows as ended unexpectedly in the agents view, not as running.
+- A background job whose command starts with hundreds of spaces has a readable title in the agents view.
 
 ## v0.7.0 (2026-12-24)
 

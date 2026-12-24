@@ -2943,6 +2943,24 @@ def killed_in_a_turn():
 killed_in_a_turn()
 
 
+def blank_job_title():
+    """A job whose command starts with more spaces than its title keeps."""
+    x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": " " * 320 + "sleep 3", "background": True}}]}, {"content": "started it"}])
+    x.send("go\r")
+    x.until("started it")
+    x.send("\x1b[D", 0.3)
+    x.seen("BACKGROUND JOBS")
+    x.send("\x1b[A\x1b[A", 0.3)
+    x.seen(r"\u2502 . running \d+s \u00b7 background job 1", 3)
+    v = [r.split("\u2502", 1)[-1] for r in x.view()]
+    at = next((i for i, r in enumerate(v) if "background job 1" in r), 0)
+    check("\u2190 view: a job's command that is all spaces has a title row of its own, a whole \u2026 in it", at == 3 and v[2].strip() == "\u2026", v[:6])
+    x.close()
+
+
+blank_job_title()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):

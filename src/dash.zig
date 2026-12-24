@@ -1180,9 +1180,7 @@ fn previewJob(j: *const JobView, x: usize, y: usize, w: usize, h: usize) void {
     var lb: [200]u8 = undefined;
     var mb: [400]u8 = undefined;
     const lk = jobLook(j, &lb);
-    wrap(&rb, 'T', j.cmd, w, "", "");
-    if (j.cmd.len >= 296) rb.truncate(rb.len - 1);
-    if (j.cmd.len >= 296) rb.add("…\n");
+    wrap(&rb, 'T', if (j.cmd.len >= 296) std.fmt.bufPrint(&mb, "{s}…", .{std.mem.trim(u8, j.cmd, " \n")}) catch j.cmd else j.cmd, w, "", "");
     wrap(&rb, 'S', std.fmt.bufPrint(&mb, "{s} {s} · background job {d}{s}", .{ lk.icon, lk.detail, j.id, if (j.held) " · left running by a command that ended" else "" }) catch "", w, "", "  ");
     wrap(&rb, 'S', std.fmt.bufPrint(&mb, "log: {s}", .{j.log}) catch "", w, "  ", "    ");
     rb.add("_\n");
