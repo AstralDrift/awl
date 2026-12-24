@@ -3542,6 +3542,10 @@ test "markdown-lite: links, rules, task items; brackets that are not links print
     try tt.expect(std.mem.indexOf(u8, txt, "   ✓ done\n   ○ open\n   • plain\n   [1] a[i] [a](b c)\n") != null);
 }
 
+test "a table with bytes that are no UTF-8 beside its marks" {
+    try expectMd("   a   b\n   " ++ "─" ** 5 ++ "\n   ?x  ?\n   ??  y\n", "| a | b |\n|---|---|\n| \xe6**x** | \xf0`*` |\n| \xe6\xf0** | y |\n");
+}
+
 test "a wide table wraps its cells to fit; too many columns become records" {
     color = true;
     defer color = false;
