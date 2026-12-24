@@ -377,10 +377,10 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     sys.settle_at = 0;
     if (want == null and info == null and llm.last_status == 401 and agent.cfg.key == null) die("{s}", .{llm.need_key});
     agent.cfg.model = want orelse if (info) |m| m.id else noModel(no_server);
-    if (info) |m| agent.ctx_limit = m.ctx;
+    if (info) |m| agent.setWindow(m.ctx);
     if (info) |m| agent.listed_vision = m.vision;
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
-    if (ctx_override > 0) agent.ctx_limit = ctx_override;
+    if (ctx_override > 0) agent.setWindow(ctx_override);
     agent.init(cwd);
     defer tools.killJobs(); // background jobs never outlive awl
     ui.cwd = cwd; // main's buffer lives as long as the program

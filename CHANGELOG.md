@@ -6,6 +6,30 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- A burst of large tool results no longer overfills the context
+  ([#246](https://github.com/AstralDrift/awl/issues/246)). awl counted new results only when the server answered
+  the next request, so one reply with many reads could send a request far over the window; the server refused it, and
+  the fresh context came without those results, or the run failed when awl did not know the refusal's words. Now
+  awl estimates results as they arrive and makes room before it sends. The fresh context keeps the newest
+  results; what does not fit is cut in the middle, and the result says where the rest is.
+  The estimate counts words, digits and signs, not bytes, so deeply indented JSON, padded logs and tables do not
+  start a fresh context early (docs/development.md, Token estimates).
+- The `context X of Y` after a tool result includes that result. It showed the count from before the step's calls.
+- One notice to the model when the context gets tight, 10 points below `AWL_RESET_AT`, once per context.
+- A resumed session starts from the server's last count, which its file has; it started from bytes / 4. A count that
+  another model made is not used. After `/model` in a session the last count stands as an estimate until the new
+  model answers, so a smaller window that it fills gets its fresh context before the first request.
+- A count under half of the one before is not used while the conversation grew. A server that leaves cached tokens out of
+  its count may refuse one request in each context; awl makes room and goes on.
+- A window that the server names only when it refuses a request is kept to, for the model that named it, until a longer
+  request goes through.
+- When images alone make a request too long for the server, they are left out with a note and the run goes on.
+- The final report (`AWL_MAX_STEPS`, `AWL_DEADLINE`) makes room for its request too, and again when the server refuses
+  it as too long.
+- `max_tokens` is the room that is really left in the window ([#249](https://github.com/AstralDrift/awl/issues/249)).
+  It was worked out from bytes / 3, so a reply got 1,024 tokens at most while a quarter of the window was free. It
+  now starts from the server's last count, and when there is too little room for a useful reply a fresh context
+  comes first.
 - awl is now under the [Open Together License 1.0](LICENSE) in place of the AstralDrift License v1.0: free for everyone,
   built for open models. Nobody has to credit AstralDrift in a product any more, and no closed lab is named. AI labs whose
   models are all open are welcome; one that keeps any model closed needs written permission. An open lab may train on

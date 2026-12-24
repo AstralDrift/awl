@@ -619,9 +619,9 @@ fn footer(b: *Buf, w: usize) void {
                 break :blk ui.runLabel(&item_b, "◆ ", 0, agent_sum.running);
             } //
             else if (eq(u8, name, "ctx")) blk: {
-                const k = @as(f64, @floatFromInt(agent.ctx_tokens)) / 1000;
-                if (agent.ctx_limit == 0) break :blk if (agent.ctx_tokens == 0) "" else std.fmt.bufPrint(&item_b, "context {d:.1}k, limit unknown", .{k}) catch "";
-                const pct = agent.ctx_tokens * 100 / agent.ctx_limit;
+                const k = @as(f64, @floatFromInt(agent.ctxTokens())) / 1000;
+                if (agent.ctx_limit == 0) break :blk if (agent.ctxTokens() == 0) "" else std.fmt.bufPrint(&item_b, "context {d:.1}k, limit unknown", .{k}) catch "";
+                const pct = agent.ctxTokens() * 100 / agent.ctx_limit;
                 // amber once old tool output starts being trimmed (60%), red near compaction (80%)
                 color = if (pct >= 80) ui.sty(.bad) else if (pct >= 60) ui.sty(.you) else m;
                 break :blk std.fmt.bufPrint(&item_b, "context {d}% of {d}k", .{ pct, agent.ctx_limit / 1000 }) catch "";
@@ -1787,8 +1787,8 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
     } else if (eq(u8, text, "/context")) {
         var o = Buf.init(64 << 10);
         defer o.free();
-        o.print("context: {d:.1}k", .{@as(f64, @floatFromInt(agent.ctx_tokens)) / 1000});
-        if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctx_tokens * 100 / agent.ctx_limit });
+        o.print("context: {d:.1}k", .{@as(f64, @floatFromInt(agent.ctxTokens())) / 1000});
+        if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctxTokens() * 100 / agent.ctx_limit });
         o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, tools.modeName(tools.mode) });
         if (!std.mem.eql(u8, agent.profile, "none")) o.print(" · profile {s}", .{agent.profile});
         agent.promptReport(&o);
@@ -2384,7 +2384,7 @@ fn modelPicker() void {
 fn switchModel(id: []const u8, ctx: u64, vision: ?bool) void {
     agent.setModel(id);
     if (ctx > 0) {
-        agent.ctx_limit = ctx;
+        agent.setWindow(ctx);
         agent.listedVision(vision);
     } else {
         var ids = Buf.init(1 << 20);
@@ -2392,7 +2392,7 @@ fn switchModel(id: []const u8, ctx: u64, vision: ?bool) void {
         var infos: [1024]llm.ModelInfo = undefined;
         const l = llm.models(agent.cfg, &ids, &infos) catch &.{};
         for (l) |m| if (std.mem.eql(u8, m.id, agent.cfg.model)) {
-            if (m.ctx > 0) agent.ctx_limit = m.ctx;
+            if (m.ctx > 0) agent.setWindow(m.ctx);
             agent.listedVision(m.vision);
         };
     }
