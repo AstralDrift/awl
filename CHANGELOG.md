@@ -69,6 +69,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A CA file whose certificates have all expired is said to be no CA bundle.
 - A model listing with a broken list in it is refused as broken JSON.
 - A session's first line stays readable JSON for a very long model name or folder.
+- The session view a resume writes is the same as the one written live.
 
 ## v0.6.0 (2026-12-23)
 

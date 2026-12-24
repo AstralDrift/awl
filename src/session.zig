@@ -444,7 +444,7 @@ fn totalArgs(calls: []const Call) usize {
 /// "name args" on one line, cut to fit `out` on a UTF-8 boundary.
 fn callLine(c: Call, out: []u8) []const u8 {
     var n: usize = 0;
-    for ([_][]const u8{ c.name, " ", c.args }) |part| for (part) |ch| {
+    for ([_][]const u8{ c.name, if (c.args.len > 0) " " else "", c.args }) |part| for (part) |ch| {
         if (n == out.len) break;
         out[n] = if (ch == '\n' or ch == '\r') ' ' else ch;
         n += 1;
@@ -1223,4 +1223,15 @@ test "newChild: without a first line to copy no file is made" {
     try std.testing.expect(newChild(&cb, "/p.jsonl") == null);
     var lb: [512]u8 = undefined;
     try std.testing.expect(latest(&lb) == null);
+}
+
+test "view: a call whose arguments are in its name, or that has none, ends without a space" {
+    var b: [320]u8 = undefined;
+    try std.testing.expectEqualStrings("todo {}", callLine(.{ .name = "todo {}", .args = "" }, &b));
+    var p = Parser.init();
+    defer p.deinit();
+    _ = p.msg("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"todo\",\"arguments\":\"{}\"}}]}").?;
+    const m = p.msg("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"x\"}").?;
+    try std.testing.expectEqualStrings(callLine(.{ .name = "todo", .args = "{}" }, &b), "todo {}");
+    try std.testing.expectEqualStrings("todo {}", callLine(m.of.?, &b));
 }
