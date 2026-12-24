@@ -150,7 +150,9 @@
   ([Running awl in a benchmark or CI container](#running-awl-in-a-benchmark-or-ci-container)); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
 - `/undo` puts back the files the last turn wrote or edited (and removes files it created);
-  repeat it to go further back. The model is told what was undone. What the turn's commands
+  repeat it to go further back. The model is told what was undone. Each conversation undoes its own
+  turns: after `/new`, `/resume` or `/fork` the others' are undone in them, and a file that another
+  conversation in this awl changed since is left alone. What the turn's commands
   changed in the working directory goes back too: before and after each command, awl records
   the working directory in a git
   repository of its own under `~/.local/state/awl/sessions/undo/` (hidden from commands, which can

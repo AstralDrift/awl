@@ -1254,15 +1254,16 @@ fn begin(text: []const u8, by: []const u8, prompt: marked.Text) void {
     named.trial = named.window > 0 and !named.sure;
     startTurnUse(text);
     undo.newTurn();
+    const first = n_msgs;
+    addTyped(text, by, prompt);
     if (n_starts < starts.len) {
-        starts[n_starts] = .{ .msg = n_msgs, .turn = undo.current() };
+        starts[n_starts] = .{ .msg = first, .line = session.lines, .turn = undo.current() };
         n_starts += 1;
     }
-    addTyped(text, by, prompt);
 }
 
 /// Where each turn of this run started: its first message and its /undo group (for rewind).
-const Start = struct { msg: usize, turn: u32 };
+const Start = struct { msg: usize, line: u32, turn: u32 };
 var starts: [512]Start = undefined;
 var n_starts: usize = 0;
 
@@ -1289,14 +1290,30 @@ pub fn message(i: usize) []const u8 {
 
 /// The /undo group of the first turn that started at or after message `i` (0: none this run).
 pub fn turnFrom(i: usize) u32 {
-    for (starts[0..n_starts]) |st| if (st.msg >= i) return st.turn;
+    for (starts[0..n_starts]) |st| if (undo.mine(st.turn) and reaches(st, i)) return st.turn;
     return 0;
+}
+
+fn reaches(st: Start, i: usize) bool {
+    const line = if (i < n_msgs and i < max_index) recs[i].n else 0;
+    return if (line > 0) st.line >= line else st.msg >= i;
+}
+
+fn forgetStarts(from: usize) void {
+    var k: usize = 0;
+    for (starts[0..n_starts]) |st| if (!undo.mine(st.turn) or (from > 0 and !reaches(st, from))) {
+        starts[k] = st;
+        k += 1;
+    };
+    n_starts = k;
 }
 
 /// Rewind: a new session file with the old one's lines before message `i`, so the file and its
 /// view keep their line numbers (elided outputs still point at the right lines). The old file stays.
 pub fn restartSessionAt(i: usize) void {
     const n = if (i < n_msgs and i < max_index) recs[i].n else 0;
+    const before = undo.conversation();
+    defer undo.goesOnHere(before);
     if (n > 0 and session.restartCopy(n)) return;
     session.restart();
     for (0..@min(i, n_msgs, max_index)) |j| {
@@ -1313,6 +1330,7 @@ pub fn restartSessionAt(i: usize) void {
 /// Drop message `i` and everything after it.
 pub fn rewind(i: usize) void {
     if (i >= n_msgs or i >= max_index) return;
+    forgetStarts(i);
     // A prompt that joined read's images (add): the images stay, for the tool results before them.
     var seen = Buf.init(message(i).len + 64);
     defer seen.free();
@@ -1327,9 +1345,6 @@ pub fn rewind(i: usize) void {
     if (seen.len > 0) add(seen.items(), .{});
     recountImages();
     image.dropSeen();
-    var k: usize = 0;
-    while (k < n_starts and starts[k].msg < i) k += 1;
-    n_starts = k;
     tight_said = false;
     recall();
 }
@@ -4029,7 +4044,7 @@ fn compact(most: u64) bool {
     n_msgs = noffs;
     recountImages();
     reads.clear();
-    n_starts = 0; // message numbers changed: rewind can no longer tie turns to file changes
+    forgetStarts(0); // message numbers changed: rewind can no longer tie turns to file changes
     tight_said = false;
     forgetCounts();
     estimate();

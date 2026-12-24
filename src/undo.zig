@@ -32,6 +32,74 @@ fn asText(path: []const u8) []const u8 {
 
 pub fn newTurn() void {
     turn += 1;
+    const here = conversation();
+    owners.add(std.mem.asBytes(&here));
+}
+
+var owners = Buf.init(64 << 20);
+
+fn owned() []u64 {
+    return @alignCast(std.mem.bytesAsSlice(u64, owners.items()));
+}
+
+pub fn conversation() u64 {
+    return std.hash.Wyhash.hash(0, std.fs.path.basename(session.path));
+}
+
+pub fn mine(tn: u32) bool {
+    const all = owned();
+    return tn == 0 or tn > all.len or all[tn - 1] == conversation();
+}
+
+pub fn goesOnHere(from: u64) void {
+    for (owned()) |*o| if (o.* == from) {
+        o.* = conversation();
+    };
+}
+
+pub fn elsewhere() bool {
+    var off: usize = 0;
+    while (off < log.len) {
+        const r = at(off);
+        if (live(r) and !mine(r.turn)) return true;
+        off = r.end;
+    }
+    return false;
+}
+
+const Paths = std.StringHashMap(void);
+
+fn changedElsewhere(a: std.mem.Allocator, first: usize, tn: u32, into: *Paths) !void {
+    var off = first;
+    while (off < log.len) {
+        const r = at(off);
+        off = r.end;
+        if (r.turn <= tn or mine(r.turn) or !live(r)) continue;
+        if (!r.shell) {
+            var rb: [4096]u8 = undefined;
+            try into.put(try a.dupe(u8, relPath(r.path, &rb)), {});
+            continue;
+        }
+        var d = Buf.init(64 << 20);
+        defer d.free();
+        if (!diffInto(&d, r.bytes[0..40], r.bytes[40..80], deadlineFor(60))) return error.Git;
+        var pos: usize = 0;
+        while (nextRaw(d.items(), &pos)) |e| try into.put(try a.dupe(u8, e.path), {});
+    }
+}
+
+fn drop(tn: u32, first: usize) void {
+    var off = first;
+    var kept = first;
+    while (off < log.len) {
+        const r = at(off);
+        if (r.turn != tn) {
+            std.mem.copyForwards(u8, log.items()[kept..], log.items()[off..r.end]);
+            kept += r.end - off;
+        }
+        off = r.end;
+    }
+    log.truncate(kept);
 }
 
 pub fn current() u32 {
@@ -44,7 +112,7 @@ pub fn newest() u32 {
     var last: u32 = 0;
     while (off < log.len) {
         const r = at(off);
-        if (live(r)) last = r.turn;
+        if (live(r) and mine(r.turn)) last = r.turn;
         off = r.end;
     }
     return last;
@@ -171,6 +239,11 @@ pub fn undo(write: Write, out: *Buf) usize {
     defer arena.deinit();
     var plan = Plan.init(arena.allocator());
     defer plan.d.free();
+    changedElsewhere(arena.allocator(), first.?, last, &plan.elsewhere) catch {
+        out.add("could not undo that turn: what another conversation changed since is not known (git failed); nothing was changed\n");
+        drop(last, first.?);
+        return 0;
+    };
     var n: usize = 0;
     if (live_sh) n = shellUndo(first.?, last, &plan, out) orelse return 0;
     var tmp = Buf.init(4096);
@@ -183,6 +256,11 @@ pub fn undo(write: Write, out: *Buf) usize {
         // saved after a command first changed the file: that command's tree is older
         var rb: [4096]u8 = undefined;
         const rel = relPath(r.path, &rb);
+        if (plan.elsewhere.contains(rel)) {
+            if (plan.paths.get(rel)) |e| if (e.rec != null and off > e.rec.?) continue;
+            out.print("left alone (changed since in another conversation): {s}\n", .{asText(r.path)});
+            continue;
+        }
         if (plan.paths.get(rel)) |e| if (e.rec) |c| {
             if (off > c) continue;
             if (r.existed and !guarded(rel)) if (openParent(rel, &modesOf(&plan, c))) |fd| sys.close(fd);
@@ -209,14 +287,14 @@ pub fn undo(write: Write, out: *Buf) usize {
     off = first.?;
     while (off < log.len) {
         const r = at(off);
-        if (r.shell) {
+        if (r.shell and r.turn == last) {
             var lb: [700]u8 = undefined;
             _ = linux.unlink(leftFile(&lb, r));
             _ = linux.unlink(modesFile(&lb, r));
         }
         off = r.end;
     }
-    log.truncate(first.?);
+    drop(last, first.?);
     return n;
 }
 
@@ -1046,10 +1124,11 @@ const Info = struct { rec: ?usize = null, ri: usize = 0, mode: []const u8 = "", 
 const Plan = struct {
     a: std.mem.Allocator,
     paths: std.StringHashMap(Info), // its keys and values point into d
+    elsewhere: Paths,
     d: Buf = Buf.init(256 << 20), // the trees' diffs
     modes: std.AutoHashMap(usize, Modes),
     fn init(a: std.mem.Allocator) Plan {
-        return .{ .a = a, .paths = std.StringHashMap(Info).init(a), .modes = .init(a) };
+        return .{ .a = a, .paths = std.StringHashMap(Info).init(a), .elsewhere = .init(a), .modes = .init(a) };
     }
     fn at(p: *Plan, path: []const u8) ?*Info {
         const g = p.paths.getOrPut(path) catch return null;
@@ -1058,7 +1137,7 @@ const Plan = struct {
     }
 };
 
-const Action = enum { restore, remove, changed, between, existed, big, unreadable, guarded, skip };
+const Action = enum { restore, remove, elsewhere, changed, between, existed, big, unreadable, guarded, skip };
 const Item = struct { path: []const u8, act: Action, mode: []const u8, sha: []const u8, ri: usize };
 
 /// `git diff-tree -r -z --raw` entries: ":<mode> <mode> <sha> <sha> <status>\0<path>\0".
@@ -1156,6 +1235,7 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
         const act: Action = blk: {
             if (e.write) |wo| if (wo < rec) break :blk .skip;
             if (std.mem.indexOf(u8, p, ".awl-refused") != null or guarded(p)) break :blk .guarded;
+            if (plan.elsewhere.contains(p)) break :blk .elsewhere;
             if (inList(skipped.items(), p)) break :blk .big;
             if (inList(unread.items(), p)) break :blk .unreadable;
             if (e.write == null and e.between) break :blk .between;
@@ -1244,6 +1324,7 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
                 if (covered(lefts[x.ri].?, dp) or !removeAt(dp, true)) break;
             }
         },
+        .elsewhere => out.print("left alone (changed since in another conversation): {s}\n", .{asText(x.path)}),
         .changed => out.print("left alone (changed since that turn): {s}\n", .{asText(x.path)}),
         .between => out.print("left alone (changed between that turn's commands, not by them): {s}\n", .{asText(x.path)}),
         .existed => out.print("left alone (it was there before that turn, untracked): {s}\n", .{asText(x.path)}),
@@ -1383,6 +1464,63 @@ test "undo restores the newest turn, then the one before" {
     try t.expect(std.mem.endsWith(u8, out.items(), "/a.txt: cannot write b restored c\n"));
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, a), 0);
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, dir), linux.AT.REMOVEDIR);
+}
+
+test "each conversation undoes its own turns, and leaves what another changed since" {
+    log.reset();
+    const saved = session.path;
+    defer session.path = saved;
+    var pb: [64]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&pb, "/tmp/awl-undo-two-{d}", .{linux.getpid()});
+    var zb: [80]u8 = undefined;
+    _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o755);
+    defer _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, dir), linux.AT.REMOVEDIR);
+    var ab: [96]u8 = undefined;
+    var bb: [96]u8 = undefined;
+    const a = try std.fmt.bufPrint(&ab, "{s}/a", .{dir});
+    const b = try std.fmt.bufPrint(&bb, "{s}/b", .{dir});
+    defer for ([_][]const u8{ a, b }) |p| {
+        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), 0);
+    };
+    var out = Buf.init(4096);
+    defer out.free();
+    const edit = struct {
+        fn f(p: []const u8, text: []const u8, o: *Buf) !void {
+            try t.expect(snapshot(p) and fakeWrite(p, &.{text}, null, o));
+        }
+    }.f;
+    session.path = "/s/one.jsonl";
+    newTurn();
+    try edit(a, "1", &out);
+    newTurn();
+    try edit(a, "2", &out);
+    try edit(b, "2", &out);
+    const one = newest();
+    session.path = "/s/two.jsonl";
+    try t.expect(newest() == 0 and elsewhere());
+    newTurn();
+    try edit(a, "3", &out);
+    session.path = "/s/one.jsonl";
+    try t.expectEqual(one, newest());
+    out.reset();
+    var rb: [64]u8 = undefined;
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expect(std.mem.indexOf(u8, out.items(), "left alone (changed since in another conversation): ") != null);
+    try t.expectEqualStrings("3", try sys.readFile(a, &rb));
+    try t.expectError(error.NotFound, sys.readFile(b, &rb));
+    session.path = "/s/two.jsonl";
+    try t.expectEqual(@as(usize, 1), undoFrom(1, &fakeWrite, &out));
+    try t.expectEqualStrings("2", try sys.readFile(a, &rb));
+    const was = conversation();
+    newTurn();
+    try edit(b, "4", &out);
+    session.path = "/s/two-rewound.jsonl";
+    goesOnHere(was);
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    session.path = "/s/one.jsonl";
+    try t.expect(!elsewhere());
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expectError(error.NotFound, sys.readFile(a, &rb));
 }
 
 test "skipDir: /, the home folder and a folder holding awl's state are not tracked" {

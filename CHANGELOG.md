@@ -6,6 +6,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- `/undo` and `/rewind` put back only what the conversation you are in changed, and leave alone a file that another one
+  changed since. After `f` in the agents view, `/undo` in the fork took back the original's last turn, and `/undo` in the original
+  then took back the fork's or a turn too many; after `/new` or `/resume` it took back a turn of the conversation before.
 - A long paste (over 10 lines or 1,000 characters) is one item in the prompt, `[pasted text 1 · 84 lines · 3,251 characters]`.
   The model gets the text byte for byte. The cursor steps over the item, one Backspace removes it, Tab opens it. The
   prompt stays as quick with a paste of 1 MB in it as without ([docs/paste.md](docs/paste.md), #239).
