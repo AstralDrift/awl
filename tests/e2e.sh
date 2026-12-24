@@ -4708,10 +4708,12 @@ EOF
   stop
 done
 echo '[{"tool_calls":[{"name":"write","arguments":{"path":"new/x","content":"1"}}]},{"content":"ok"}]' >"$W/wr2.json"
-serve "$W/wr2.json"
-(cd "$W/wr" && AWL_SANDBOX=off python3 "$HERE/kernel.py" norandom "$AWL" -p go >/dev/null 2>"$W/wr.err")
-grep -q "not written: new/x: the kernel gave no random bytes" "$LOG" && [ ! -e "$W/wr/new" ] && ok "no random bytes for a temporary name: nothing is written, no folder is left" || bad "a write without getrandom" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
-stop
+for e in 38 0 4; do # no such call; it answers with no bytes; interrupted every time
+  serve "$W/wr2.json"
+  (cd "$W/wr" && AWL_SANDBOX=off timeout 20 python3 "$HERE/kernel.py" norandom:$e "$AWL" -p go >/dev/null 2>"$W/wr.err")
+  grep -q "not written: new/x: the kernel gave no random bytes" "$LOG" && [ ! -e "$W/wr/new" ] && ok "no random bytes for a temporary name ($e): nothing is written, no folder is left" || bad "a write without getrandom ($e)" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
+  stop
+done
 
 # a call without its required field is told which one; read with limit 0 says what it did
 echo '[{"tool_calls":[{"name":"fetch","arguments":{"uri":"x"}}]},{"tool_calls":[{"name":"advisor","arguments":{}}]},{"tool_calls":[{"name":"agy","arguments":{"model":"m"}}]},{"tool_calls":[{"name":"read","arguments":{"path":"f","limit":0}}]},{"content":"ok"}]' >"$W/args.json"
@@ -4733,10 +4735,10 @@ stop
 python3 - "$W/ownsb.json" <<'EOF'
 import json, sys
 slow = """import mmap,os,time
-f=os.open("/tmp/m",66); os.ftruncate(f,64<<20)
+f=os.open("m",66); os.ftruncate(f,64<<20)
 m=[mmap.mmap(f,64<<20,flags=mmap.MAP_SHARED|mmap.MAP_POPULATE) for _ in range(900)]
-os.unlink("/tmp/m"); open("/tmp/held","w"); time.sleep(20)"""
-cmd = "python3 -c '%s' & until [ -e /tmp/held ]; do sleep 0.05; done; rm /tmp/held; echo done" % slow
+os.unlink("m"); open("held","w"); time.sleep(20)"""
+cmd = "cd $(mktemp -d) && { python3 -c '%s' & until [ -e held ]; do sleep 0.05; done; rm held; echo done; }" % slow
 json.dump([{"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}]}, {"content": "ok"}], open(sys.argv[1], "w"))
 EOF
 serve "$W/ownsb.json"

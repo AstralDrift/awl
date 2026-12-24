@@ -56,11 +56,14 @@ pub const no_random = "the kernel gave no random bytes";
 
 pub fn random(buf: []u8) error{NoRandom}!void {
     var b = buf;
+    var interrupted: usize = 0;
     while (b.len > 0) {
         const n = check(linux.getrandom(b.ptr, b.len, 0)) catch |e| {
-            if (e == error.Interrupted) continue;
+            interrupted += 1;
+            if (e == error.Interrupted and interrupted < 1000) continue;
             return error.NoRandom;
         };
+        if (n == 0) return error.NoRandom;
         b = b[n..];
     }
 }

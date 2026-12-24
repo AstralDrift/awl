@@ -2,6 +2,7 @@
 """Run awl under a kernel that fails, or that is slow at one call. No root: seccomp filters.
 
   kernel.py norandom AWL [ARG...]        getrandom fails with ENOSYS; exits as awl does
+  kernel.py norandom:ERRNO AWL [ARG...]  ... with that number; 0: it answers with no bytes
   kernel.py orphan WHICH AWL [ARG...]    awl's child WHICH loses its parent just before it asks to be killed with it;
                                          prints "gone" or "stays". WHICH: agent or watcher
 """
@@ -37,8 +38,8 @@ def confine(rules, flags):
     return fd
 
 
-def norandom(argv):
-    confine([(0x20, 0, 0, 0), (0x15, 0, 1, GETRANDOM), (6, 0, 0, ERRNO | 38), (6, 0, 0, ALLOW)], 0)
+def norandom(argv, errno):
+    confine([(0x20, 0, 0, 0), (0x15, 0, 1, GETRANDOM), (6, 0, 0, ERRNO | errno), (6, 0, 0, ALLOW)], 0)
     os.execv(argv[0], argv)
 
 
@@ -95,7 +96,7 @@ def orphan(which, argv):
     print(verdict)
 
 
-if sys.argv[1] == "norandom":
-    norandom(sys.argv[2:])
+if sys.argv[1].startswith("norandom"):
+    norandom(sys.argv[2:], int(sys.argv[1].partition(":")[2] or 38))
 else:
     orphan(sys.argv[2], sys.argv[3:])
