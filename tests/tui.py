@@ -5899,7 +5899,7 @@ def glimmer_profile():
 
     def seen(r):
         s = r["messages"][0]["content"]
-        kind = "shared" if "keep your reasoning short" in s else "?"
+        kind = "shared" if "You are awl, a coding agent" in s else "?"
         model = re.search(r"\nModel: (.*)\n", s).group(1)
         return r["model"], model, r.get("reasoning_effort"), kind
 
