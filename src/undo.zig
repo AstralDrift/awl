@@ -712,7 +712,10 @@ pub fn shellBefore() void {
 /// After a command: where the turn's stretch of commands has got to.
 pub fn shellAfter() void {
     if (shell != .on) return;
-    const o = shellRec(turn) orelse return;
+    const o = shellRec(turn) orelse {
+        last_tree_ok = false;
+        return;
+    };
     var tb: [40]u8 = undefined;
     if (tree(&tb)) @memcpy(log.items()[o + 11 + 40 ..][0..40], &tb);
 }

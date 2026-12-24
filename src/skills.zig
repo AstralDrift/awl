@@ -220,18 +220,21 @@ var dropped: usize = 0;
 /// fill the table all() returns. The first name wins; a later skill of that name is noted, unless
 /// it is the same file reached by another link. At most max_skills are listed for the model; the
 /// list says how many more there are, and so does a note.
-pub fn add(head: *Buf, dirs: []const []const u8) usize {
+pub fn add(head: *Buf, dirs: []const []const u8, each: ?*const fn (dir: []const u8, bytes: usize, found: []const Skill, listed: usize) void) void {
     known = 0;
     stored = 0;
     dropped = 0;
     var listed = [2]usize{ 0, 0 }; // listed, and left out of the list
-    for (dirs) |dir| if (dir.len > 0) scan(head, dir, &listed);
+    for (dirs) |dir| if (dir.len > 0) {
+        const at = .{ head.len, known, listed[0] };
+        scan(head, dir, &listed);
+        if (each) |f| f(dir, head.len - at[0], table[at[1]..known], listed[0] - at[2]);
+    };
     if (listed[1] > 0) {
         var lb: [200]u8 = undefined;
         bufm.escape(head, std.fmt.bufPrint(&lb, "\n({d} more skill{s} not listed here.)", .{ listed[1], if (listed[1] == 1) "" else "s" }) catch "");
         note("skills: {d} of {d} listed for the model (awl lists {d}); /skill:NAME runs any of them", .{ listed[0], listed[0] + listed[1], max_skills });
     }
-    return listed[0];
 }
 
 /// One folder of add(); with `head` null (count()) nothing is listed, noted or shown.

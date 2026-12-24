@@ -133,20 +133,49 @@ var more_b: [prompt_max + 1]u8 = undefined;
 var prompt_paths: [2][4200]u8 = undefined;
 var prompt_why: [4300]u8 = undefined;
 
+var given = Buf.init(1 << 16);
+fn gave(as: []const u8, path: []const u8, bytes: ?u64, text: ?[]const u8, why: []const u8) void {
+    if (given.len > 24 << 10) return;
+    if (given.len > 0) given.byte(',');
+    given.print("{{\"as\":\"{s}\",\"file\":", .{as});
+    bufm.str(&given, path);
+    if (bytes) |n| given.print(",\"bytes\":{d}", .{n});
+    given.print(",\"state\":\"{s}\"", .{if (why.len > 0) "out" else "sent"});
+    if (why.len > 0) {
+        given.add(",\"why\":");
+        bufm.str(&given, why);
+    } else if (text) |t| if (path.len > 0) given.print(",\"hash\":\"{x:0>16}\"", .{std.hash.Wyhash.hash(0, t)});
+    given.byte('}');
+}
+
+fn passedOver(as: []const u8, name: []const u8, by: []const u8) void {
+    var pb: [4200]u8 = undefined;
+    const p = sys.configPath(&pb, name);
+    if (p.len > 0 and sys.exists(p)) gave(as, p, session.size(p), null, by);
+}
+
 /// Read the prompt files. The result is why awl must stop (null: go on): a SYSTEM file that is
 /// named, or there, but cannot be used must not become a run on another prompt. An empty one is a
 /// prompt: no base prompt is sent. A file to add is left out with a note instead.
 pub noinline fn loadPrompt() ?[]const u8 {
     var why: []const u8 = undefined;
+    given.reset();
     const sv = sys.getenv("AWL_SYSTEM");
+    if (sv != null) passedOver("system", "awl/SYSTEM.md", "AWL_SYSTEM is set");
     const sp = sv orelse userPrompt("SYSTEM.md", 0); // set but empty: the built-in prompt, whatever files there are
     if (sp.len > 0) prompt_base = readPrompt(if (sv != null) "AWL_SYSTEM: " else "", sp, &base_b, &why) orelse return why;
+    gave("system", prompt_base.path, prompt_base.text.len, prompt_base.text, "");
     const pv = sys.getenv("AWL_PROFILE");
+    if (pv != null) passedOver("append", "awl/APPEND_SYSTEM.md", "AWL_PROFILE is set");
     if (pv) |v| if (v.len == 0 or std.mem.eql(u8, v, "auto") or std.mem.eql(u8, v, "off")) return null;
     const pp = pv orelse userPrompt("APPEND_SYSTEM.md", 1);
     if (pp.len > 0) if (readPrompt(if (pv != null) "AWL_PROFILE: " else "", pp, &more_b, &why)) |f| {
         prompt_more = f;
-    } else ui.note("{s}; {s}", .{ why, if (pv != null) "no profile" else "not added" });
+        gave("append", pp, f.text.len, f.text, "");
+    } else {
+        gave("append", pp, session.size(pp), null, if (session.size(pp) > prompt_max) "over 16 KB, the limit" else "cannot be read");
+        ui.note("{s}; {s}", .{ why, if (pv != null) "no profile" else "not added" });
+    };
     return null;
 }
 
@@ -169,6 +198,7 @@ fn userPrompt(name: []const u8, i: usize) []const u8 {
     if (sandbox.kindOf(p) == 0) return ""; // (a link that leads nowhere is there: it is said, not skipped)
     const why = if (sandbox.userHidden(p)) "AWL_SANDBOX_HIDE hides it" else @import("mcp.zig").replaceable(p) orelse return p;
     ui.note("{s} not used: {s}", .{ p, why });
+    gave(if (i == 0) "system" else "append", p, session.size(p), null, why);
     return "";
 }
 
@@ -263,8 +293,23 @@ pub fn init(cwd: []const u8) void {
     // text a stranger wrote, put in front of the model.
     const home_only = std.mem.eql(u8, user_dir, proj_dir) or !skills.project_trusted;
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
-        _ = skills.add(&head, if (home_only) &.{user_dir} else &.{ proj_dir, user_dir });
+        skills.add(&head, if (home_only) &.{user_dir} else &.{ proj_dir, user_dir }, &gaveSkills);
+    if (skills.untrusted > 0) gave("skills", proj_dir, null, null, "the folder is not trusted");
     head.add("\"}");
+}
+
+fn gaveSkills(dir: []const u8, bytes: usize, found: []const skills.Skill, listed: usize) void {
+    if (found.len == 0) return;
+    const at = given.len;
+    gave("skills", dir, bytes, null, "");
+    if (given.len == at) return;
+    given.truncate(given.len - 1);
+    given.print(",\"found\":{d},\"listed\":{d},\"names\":\"", .{ found.len, listed });
+    for (found[0..@min(found.len, 40)], 0..) |s, i| {
+        if (i > 0) given.byte(' ');
+        bufm.escape(&given, s.name);
+    }
+    given.add("\"}");
 }
 
 /// The OS as /etc/os-release names it (PRETTY_NAME, else NAME), so the model reaches for the right package
@@ -365,6 +410,8 @@ pub fn sessionStart(how: []const u8) void {
     // Scheme and host only: a proxy URL's path or query can carry a token.
     var eb: [300]u8 = undefined;
     bufm.str(w, std.fmt.bufPrint(&eb, "{s}://{s}", .{ if (cfg.url.tls) "https" else "http", cfg.url.host }) catch cfg.url.host);
+    w.add(",\"cwd\":");
+    bufm.str(w, session.start_cwd);
     w.add(",\"model\":");
     bufm.str(w, cfg.model);
     w.add(",\"profile\":");
@@ -386,6 +433,9 @@ pub fn sessionStart(how: []const u8) void {
         w.add(",\"git_commit\":");
         bufm.str(w, g.commit);
     }
+    w.add(",\"instructions\":[");
+    w.add(given.items());
+    w.byte(']');
     session.eventEnd();
 }
 
@@ -543,16 +593,16 @@ pub fn projectRoot(cwd: []const u8) []const u8 {
 pub var project_agents_md = false; // the project's own AGENTS.md (or GEMINI.md) was loaded: the welcome says so
 
 fn addAgentsMd(cwd: []const u8) void {
-    if (sys.getenv("AWL_AGENTS")) |v| if (std.mem.eql(u8, v, "off")) return;
+    const off: []const u8 = if (sys.getenv("AWL_AGENTS")) |v| (if (std.mem.eql(u8, v, "off")) "AWL_AGENTS=off" else "") else "";
     var used: usize = 0;
     var cb: [4200]u8 = undefined;
     const cfg_dir = sys.configPath(&cb, "awl");
-    if (cfg_dir.len > 0) addAgentsFile(cfg_dir, &used);
+    if (cfg_dir.len > 0) addAgentsFile(cfg_dir, &used, off);
     const user_bytes = used;
     defer project_agents_md = used > user_bytes;
     // The project's files are text whoever wrote the repository put in front of the model: they
     // load in a trusted folder only, as its skills and prompt files do (main.zig decides).
-    if (!skills.project_trusted) return;
+    const why = if (off.len > 0) off else if (!skills.project_trusted) "the folder is not trusted" else "";
     const root = projectRoot(cwd);
     var ends: [64]usize = undefined; // cwd[0..ends[i]] are the directories, innermost first
     var n: usize = 0;
@@ -567,7 +617,7 @@ fn addAgentsMd(cwd: []const u8) void {
     var k = n;
     while (k > 0) {
         k -= 1;
-        addAgentsFile(cwd[0..ends[k]], &used);
+        addAgentsFile(cwd[0..ends[k]], &used, why);
     }
 }
 
@@ -596,27 +646,41 @@ pub fn projectAgentsFiles(root: []const u8, cwd: []const u8) usize {
     return n;
 }
 
-fn addAgentsFile(dir: []const u8, used: *usize) void {
+fn leftOut(p: []const u8, why: []const u8) void {
+    gave("agents", p, session.size(p), null, why);
+    if (!tools.subagent) ui.note("{s} is not sent to the model: {s}", .{ p, why });
+}
+
+fn addAgentsFile(dir: []const u8, used: *usize, why: []const u8) void {
     var fb: [32768]u8 = undefined;
     var pb: [4200]u8 = undefined;
     const sep: []const u8 = if (dir.len > 0 and dir[dir.len - 1] == '/') "" else "/";
     // A folder without AGENTS.md may have Gemini CLI's / agy's GEMINI.md instead.
-    var name: []const u8 = "AGENTS.md";
-    // AWL_SANDBOX_HIDE: a hidden one is not read, as if it were not there (nor is GEMINI.md then)
-    const t = (if (sandbox.userHidden(std.fmt.bufPrint(&pb, "{s}{s}AGENTS.md", .{ dir, sep }) catch return)) error.Hidden else sys.readFile(pb[0 .. dir.len + sep.len + "AGENTS.md".len], &fb)) catch blk: {
-        name = "GEMINI.md";
-        const g = std.fmt.bufPrint(&pb, "{s}{s}GEMINI.md", .{ dir, sep }) catch return;
-        if (sandbox.userHidden(g)) return;
-        break :blk sys.readFile(g, &fb) catch return;
-    };
-    var hb: [4300]u8 = undefined;
-    if (used.* + t.len > 24 * 1024) {
-        bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s}{s}{s} skipped (over the 24 KB AGENTS.md budget)\n", .{ dir, sep, name }) catch "");
+    for ([_][]const u8{ "AGENTS.md", "GEMINI.md" }) |name| {
+        const p = std.fmt.bufPrint(&pb, "{s}{s}{s}", .{ dir, sep, name }) catch return;
+        const hidden = sandbox.userHidden(p);
+        if (why.len > 0 or hidden) {
+            if (!sys.exists(p)) continue;
+            gave("agents", p, session.size(p), null, if (hidden) "AWL_SANDBOX_HIDE hides it" else why);
+            if (hidden) continue;
+            return;
+        }
+        const t = sys.readFile(p, &fb) catch {
+            if (sys.exists(p)) leftOut(p, "cannot be read");
+            continue;
+        };
+        var hb: [4300]u8 = undefined;
+        if (used.* + t.len > 24 * 1024) {
+            leftOut(p, "over the 24 KB limit for all of them");
+            bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s}{s}{s} skipped (over the 24 KB AGENTS.md budget)\n", .{ dir, sep, name }) catch "");
+            return;
+        }
+        used.* += t.len;
+        gave("agents", p, t.len, t, "");
+        bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s} from {s}\n", .{ name, dir }) catch "\n\n# AGENTS.md\n");
+        bufm.escape(&head, t);
         return;
     }
-    used.* += t.len;
-    bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s} from {s}\n", .{ name, dir }) catch "\n\n# AGENTS.md\n");
-    bufm.escape(&head, t);
 }
 
 fn failure(e: anyerror) []const u8 {
@@ -969,8 +1033,10 @@ fn addUser(text: []const u8, by: []const u8) void {
         mode_note = "";
     }
     var shown = text;
+    var note_lines: usize = 0;
     if (pending_note.len > 0) {
         pending_note.add("\n\n");
+        note_lines = std.mem.count(u8, pending_note.items(), "\n");
         pending_note.add(text);
         bufm.str(&m, pending_note.items());
         shown = pending_note.items();
@@ -981,16 +1047,16 @@ fn addUser(text: []const u8, by: []const u8) void {
         m.byte(']');
     }
     m.byte('}');
-    promptRecord(by);
+    promptRecord(by, note_lines);
     var r = session.record(m.items(), .{ .role = "user", .text = shown });
     r.awl = std.mem.eql(u8, by, "awl");
     add(m.items(), r);
     pending_note.reset();
 }
 
-fn promptRecord(by: []const u8) void {
+fn promptRecord(by: []const u8, note_lines: usize) void {
     const w = session.event("prompt", sys.wallMs()) orelse return;
-    w.print(",\"by\":\"{s}\"", .{by});
+    w.print(",\"note_lines\":{d},\"by\":\"{s}\"", .{ note_lines, by });
     session.eventEnd();
 }
 
@@ -1706,7 +1772,7 @@ const Thens = struct {
             Summary.ran = th.ran[k];
             Summary.then_step = k + 1;
             Summary.call("bash", th.args[k], text[@min(th.at[k][0], text.len)..@min(th.at[k][1], text.len)]);
-            th.evs[k].write("bash");
+            th.evs[k].write("bash", "");
         }
     }
 };
@@ -3200,7 +3266,7 @@ fn compact(force: bool) bool {
     _ = image.strip(copy.items()[oo[0] + 1 .. if (n_msgs > 1) oo[1] else copy.len], image_gone, &nb); // the first message's images: markers
     offs[noffs] = nb.len;
     // the reset note is derived from the session file, so it is not added to it; a summary is
-    if (!retrieve) promptRecord("awl");
+    if (!retrieve) promptRecord("awl", 0);
     recs[noffs] = if (retrieve) .{} else session.recordJson(sm.items());
     recs[noffs].awl = true;
     noffs += 1;
@@ -3547,6 +3613,7 @@ const ToolEv = struct {
     network: bool = false,
     early: ?u64 = null,
     then: ?usize = null, // an AWL_PLAN step of the call before it: its number, from 1
+    trees: [2]?[40]u8 = .{ null, null },
 
     /// After tools.run: `ok` is its result, `cancelled` that it was interrupted.
     fn finish(e: *ToolEv, name: []const u8, t0: u64, ok: bool, cancelled: bool) void {
@@ -3555,6 +3622,8 @@ const ToolEv = struct {
         e.by = tools.verdict.by;
         e.network = tools.verdict.network;
         e.early = tools.verdict.early_ms;
+        e.trees = tools.verdict.trees;
+        e.job = tools.verdict.job;
         e.status = if (tools.verdict.status) |st| st else if (cancelled) .interrupted else if (ok) .ok else .failed;
         if (!std.mem.eql(u8, name, "bash")) return;
         switch (ran) {
@@ -3568,10 +3637,14 @@ const ToolEv = struct {
         }
     }
 
-    fn write(e: ToolEv, name: []const u8) void {
+    fn write(e: ToolEv, name: []const u8, id: []const u8) void {
         const w = session.event("tool", e.t) orelse return;
         w.print(",\"ms\":{d},\"tool\":", .{e.ms});
         bufm.str(w, name[0..@min(name.len, 64)]);
+        if (id.len > 0 and id.len <= 256) {
+            w.add(",\"id\":");
+            bufm.str(w, id);
+        }
         w.print(",\"status\":\"{s}\"", .{@tagName(e.status)});
         if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
@@ -3579,6 +3652,7 @@ const ToolEv = struct {
         if (e.early) |x| w.print(",\"early\":{d}", .{x});
         if (e.then) |k| w.print(",\"then\":{d}", .{k});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
+        for ([_][]const u8{ "tree_before", "tree_after" }, &e.trees) |k, *tree| if (tree.*) |*x| w.print(",\"{s}\":\"{s}\"", .{ k, @as([]const u8, x) });
         session.eventEnd();
     }
 };
@@ -3591,16 +3665,16 @@ fn pushSeen() void {
     defer v.free();
     image.seenText(&v);
     image.takeSeen(&m);
-    promptRecord("awl");
+    promptRecord("awl", 0);
     push(&m, .{ .role = "user", .text = v.items() });
 }
 
 fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: ToolEv) void {
     @import("summary.zig").call(c.name.get(), c.args.items(), text);
-    ev.write(c.name.get());
+    var ib: [64]u8 = undefined;
+    ev.write(c.name.get(), callId(c, step, i, &ib));
     var m = Buf.init((text.len + c.id.n) * 6 + 256);
     defer m.free();
-    var ib: [64]u8 = undefined;
     m.add("{\"role\":\"tool\",\"tool_call_id\":");
     bufm.str(&m, callId(c, step, i, &ib));
     m.add(",\"content\":");

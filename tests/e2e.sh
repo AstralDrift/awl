@@ -1334,7 +1334,7 @@ cat >"$W/subbgstop.json" <<EOF2
  {"content":"stopped it"}]
 EOF2
 serve "$W/subbgstop.json"
-out=$(cd "$W/sub" && "$AWL" -p go 2>"$W/err")
+out=$(cd "$W/sub" && XDG_STATE_HOME=$W/bgstate "$AWL" -p go 2>"$W/err")
 rc=$?
 sleep 0.2
 left=$(pgrep -fc "^sleep $stag3\$")
@@ -1346,6 +1346,8 @@ assert re.match(r"stopped background agent 1\n\[subagent: 1 requests, \d+ tokens
 assert t[1].startswith("no background agent 1 is running"), t[1]
 EOF2
 pkill -f "^sleep $stag3\$" 2>/dev/null
+pages=$(for n in 1 2; do XDG_STATE_HOME=$W/bgstate NO_COLOR=1 COLUMNS=100 "$AWL" log $n --calls 2>/dev/null; done)
+grep -qE ' 1 +[0-9.]+m?s +agent +background, job 1 +hang$' <<<"$pages" && grep -qE '! +agent 1 +stopped$' <<<"$pages" && ok "awl log: an agent that goes on in the background is not called ok" || bad "background agent in awl log" "$pages"
 stop
 # 2j. the advisor tool (AWL_ADVISOR): a child awl on another model at its own server and key. The
 # parent's key never reaches that server; the files named are attached; AWL_ADVISOR_MAX caps the calls.
@@ -3641,6 +3643,8 @@ HH:MM:SS  write notes.txt · ok · DUR · allowed by the user
 HH:MM:SS  fake-model · DUR · ↑102 ↓10
     All done.
 
+HH:MM:SS  background job 1 ended ok
+
 HH:MM:SS  awl (a note to the model)
     [background job 1 (echo begun; sleep 3) exited with code 0; output in /tmp/awl-P-N.log]
 
@@ -3663,7 +3667,7 @@ python3 - "$W/lg/events.json" "$W/lg/list.json" "$LG" <<'EOF' && ok "awl log --j
 import json, sys
 ev = [json.loads(l) for l in open(sys.argv[1])]
 assert [e["type"] for e in ev] == ["session", "start", "prompt", "reply", "approval", "tool", "approval", "tool", "approval", "tool", "tool",
-                                   "approval", "tool", "approval", "mode", "tool", "reply", "prompt", "reply", "end"], [e["type"] for e in ev]
+                                   "approval", "tool", "approval", "mode", "tool", "reply", "job", "prompt", "reply", "end"], [e["type"] for e in ev]
 tools = [e for e in ev if e["type"] == "tool"]
 assert [(e["tool"], e["status"], e.get("exit"), e.get("by")) for e in tools] == [
     ("bash", "ok", 0, "user"), ("bash", "failed", 3, "user"), ("bash", "declined", None, "user"),
@@ -3726,6 +3730,156 @@ EOF
 got=$(XDG_STATE_HOME=$W/lg/state "$AWL" log -g "$(head -c 257 /dev/zero | tr '\0' a)" 2>&1) # it searched for the first 256 bytes alone
 [ "$got" = "awl log: -g takes at most 256 bytes" ] || { u=1; echo "  awl log -g (257 bytes) -> $got"; }
 [ $u = 0 ] && ok "awl log, used wrongly: one line that says what is wrong, exit 2" || bad "awl log usage errors" "see above"
+
+# 8e5c2. `awl log SESSION --review | --calls | --files | --instructions`, over a run with git trees (AWL_CHANGES=on)
+# in a folder whose second AGENTS.md is past the 24 KB limit. The user is told of that file, and the request
+# holds what it held before: the first file, and the line that names the second.
+mkdir -p "$W/rv/proj/api/sub" "$W/rv/cfg/awl"
+(cd "$W/rv/proj" && git init -q . && { echo ROOT-RULE; head -c 7000 /dev/zero | tr '\0' a; } >AGENTS.md && head -c 19400 /dev/zero | tr '\0' b >api/AGENTS.md)
+cat >"$W/rv.json" <<'EOF'
+[{"content":"","reasoning":"look\nfirst","tool_calls":[{"name":"write","arguments":{"path":"src/a","content":"exit 3\n"}},{"name":"bash","arguments":{"command":"bash src/a"}},{"name":"write","arguments":{"path":"src//a","content":"exit 0"}}]},
+ {"content":"","tool_calls":[{"name":"edit","arguments":{"file_path":"sub/../src/a","old_string":"exit 0","new_string":"echo hi"}},{"name":"bash","arguments":{"command":"bash src/a | cat"}},{"name":"bash","arguments":{"command":"echo x >made.txt; nosuchtool-e2e"}},{"name":"edit","arguments":{"path":"nofile","old_string":"a","new_string":"b"}},{"name":"bash","arguments":{"command":"sleep 0.2; exit 3","background":true}},{"name":"bash","arguments":{"command":"sleep 0.6"}}]},
+ {"content":"done"}]
+EOF
+serve "$W/rv.json"
+(cd "$W/rv/proj/api" && AWL_SANDBOX=off AWL_CHANGES=on HOME=$W/rv XDG_CONFIG_HOME=$W/rv/cfg XDG_STATE_HOME=$W/rv/state "$AWL" --trust -p go >/dev/null 2>"$W/rv/err")
+err=$(cat "$W/rv/err")
+python3 - "$LOG" "$W/rv/state/awl/sessions" "$err" "$W/rv/proj" <<'EOF' && ok "instructions: the start record says what was sent and what was left out; the user is told; the request is as it was" || bad "instructions record" "$err"
+import glob, json, sys
+sysmsg = json.loads(open(sys.argv[1]).readline())["messages"][0]["content"]
+root = sys.argv[4]
+assert f"\n\n# AGENTS.md from {root}\nROOT-RULE\n" in sysmsg and f"\n\n# {root}/api/AGENTS.md skipped (over the 24 KB AGENTS.md budget)\n" in sysmsg and "bbbb" not in sysmsg, sysmsg[-300:]
+assert f"api/AGENTS.md is not sent to the model: over the 24 KB limit for all of them" in sys.argv[3], sys.argv[3]
+recs = [json.loads(l) for l in open(glob.glob(sys.argv[2] + "/*.jsonl")[0])]
+start = [r for r in recs if r.get("awl") == "start"][0]
+assert start["cwd"] == root + "/api", start
+got = [(i["as"], i["file"], i["bytes"], i["state"], i.get("why")) for i in start["instructions"]]
+assert got[0][0] == "system" and got[0][3] == "sent" and got[1:] == [("agents", root + "/AGENTS.md", 7010, "sent", None), ("agents", root + "/api/AGENTS.md", 19400, "out", "over the 24 KB limit for all of them")], got
+tools = [r for r in recs if r.get("awl") == "tool"]
+assert [r["id"] for r in tools] == [m["tool_call_id"] for m in recs if m.get("role") == "tool"], tools
+trees = [(r["tree_before"], r["tree_after"]) for r in tools if r["tool"] == "bash" and r["status"] != "background"]
+assert len(trees) == 4 and [a == b for a, b in trees] == [True, True, False, True] and trees[2][1] == trees[3][0], trees
+assert not any("tree_before" in r for r in tools if r["tool"] != "bash")
+EOF
+stop
+rv() { COLUMNS=${RVW:-100} XDG_STATE_HOME=$W/rv/state TZ=UTC NO_COLOR=1 "$AWL" log "$@" 2>&1; }
+norm() { sed -E "s#$W#W#g; s/[0-9]{4}-[0-9]{2}-[0-9]{2} //; s/[0-9]{2}:[0-9]{2}:[0-9]{2}/HH:MM:SS/; s/^(HH:MM:SS  .{6}) *[0-9.]+m?s /\1 TOOK /; s/, [0-9.]+m?s\$/, TOOK/; s/^(    sent ) *[0-9]+ B  \(built/\1     N B  (built/; s/^review of .*: /review of NAME: /; s/^(Tokens +).*/\1N/; s/awl [0-9.]+ in/awl V in/"; }
+want='review of NAME: what its file records
+
+Folder          W/rv/proj/api
+Model           fake-model
+First record    HH:MM:SS UTC, start
+Last record     HH:MM:SS UTC, end: done
+Prompts         1
+Model requests  4, TOOK
+Tool calls      9, TOOK
+Tokens          N
+
+time      ! call   took  tool    result             what
+HH:MM:SS                 start   new                awl V in W/rv/proj/api
+HH:MM:SS                 prompt  user               go
+HH:MM:SS       1 TOOK  write   ok                 src/a
+HH:MM:SS  !    2 TOOK  bash    exit 3             bash src/a
+HH:MM:SS       3 TOOK  write   ok                 src//a
+HH:MM:SS       4 TOOK  edit    ok                 sub/../src/a
+HH:MM:SS       5 TOOK  bash    exit 0             bash src/a | cat
+HH:MM:SS  !    6 TOOK  bash    exit 127           echo x >made.txt; nosuchtool-e2e
+HH:MM:SS  !    7 TOOK  edit    failed             nofile
+HH:MM:SS       8 TOOK  bash    background, job 1  sleep 0.2; exit 3
+HH:MM:SS       9 TOOK  bash    exit 0             sleep 0.6
+HH:MM:SS  !              job 1   exit 3
+HH:MM:SS         TOOK  end     done
+!  recorded as anything but ok, exit 0, done or background    ?  not recorded
+
+Paths that write and edit wrote, and the calls that did
+  W/rv/proj/api/src/a  #1 #3
+  W/rv/proj/api/sub/../src/a  #4
+  Commands, subagents, other tools and you can change files too: which ones is not recorded.
+
+Instructions given to the model
+  HH:MM:SS  start new
+    sent      N B  (built in)  system
+    sent       7010 B  W/rv/proj/AGENTS.md  agents
+    left out  19400 B  W/rv/proj/api/AGENTS.md  agents: over the 24 KB limit for all of them
+
+Not in the record
+  which part of a command failed, in a pipe or a list of commands: there is one exit code
+  how a background job ended, when awl did not see its end
+  what a subagent did, and its tokens: it has a session of its own
+  whether the model followed an instruction, and whether the work is right'
+got=$(rv 1 --review | norm)
+[ "$got" = "$want" ] && ok "awl log SESSION --review: what is recorded, in the order it was recorded" || bad "awl log --review" "$(diff <(echo "$want") <(echo "$got"))"
+got=$(rv 1 --review)
+[ "$(rv 1 --calls)" = "$(sed -n '/^time /p; /^[0-9:]\{8\} .\{7\} *[0-9]* .* \(write\|bash\|edit\) /p; /^[0-9:]\{8\}  . *job 1 /p; /^!  rec/p' <<<"$got")" ] &&
+  [ "$(rv 1 --files)" = "$(sed -n '/^Paths/,/^  Commands/p' <<<"$got")" ] &&
+  [ "$(rv 1 --instructions)" = "$(sed -n '/^Instructions/,/^$/p' <<<"$got")" ] &&
+  [ "$(rv 1 --thoughts | sed -E 's/[0-9:]{8}/T/')" = "time          #  tokens  thought
+T      1       -  look first" ] && ok "awl log SESSION --calls, --files, --instructions: those parts of the page; --thoughts: the model's" || bad "awl log: one part of the page" "$(rv 1 --calls; rv 1 --files; rv 1 --instructions; rv 1 --thoughts)"
+rv 1 --review --json >"$W/rv/review.json"
+python3 - "$W/rv/review.json" "$W/rv/proj/api" <<'EOF' && ok "awl log SESSION --review --json: an object a row, the same facts" || bad "awl log --review --json" "$(head -c 900 "$W/rv/review.json")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert [x["type"] for x in r] == ["session", "start", "prompt"] + ["call"] * 9 + ["job", "end"] + ["file"] * 2 + ["instruction"] * 3 + ["not_in_the_record"] * 4, r
+s = r[0]
+assert (s["last_record_is"], s["prompts"], s["requests"], s["calls"]) == ("end", 1, 4, 9), s
+calls = [x for x in r if x["type"] == "call"]
+assert [(x["n"], x["status"], x.get("exit"), x.get("job")) for x in calls][3:8] == [(4, "ok", None, None), (5, "ok", 0, None), (6, "failed", 127, None), (7, "failed", None, None), (8, "background", None, 1)], calls
+assert [(x["path"], x["calls"], x["not_recorded"]) for x in r if x["type"] == "file"] == [(sys.argv[2] + "/src/a", [1, 3], []), (sys.argv[2] + "/sub/../src/a", [4], [])], r
+EOF
+got=$(for w in 60 72 80 200; do RVW=$w rv 1 --calls | sed -n '2,/^!  rec/p' | sed '$d' | awk -v w=$w '{ gsub(/…/, "."); if (length($0) > w) print w, $0 }'; done)
+[ -z "$got" ] && [ "$(RVW=44 rv 1 --calls --full | grep -c '^    echo x >made.txt; nosuchtool-e2e$')" = 1 ] && ! rv 1 --review | grep -q $'\e' && ok "awl log: rows fit the width there is; no escapes in a pipe" || bad "awl log width" "$got"
+# one session from two folders: each start record names its own, and a path is not taken from one to the other
+mkdir -p "$W/rv/w" "$W/rv/w2"
+echo '[{"content":"","tool_calls":[{"name":"write","arguments":{"path":"a","content":"x"}}]},{"content":"done"}]' >"$W/rv2.json"
+serve "$W/rv2.json"
+(cd "$W/rv/w" && XDG_STATE_HOME=$W/rv/two "$AWL" -p one >/dev/null 2>&1)
+RVF=$(echo "$W"/rv/two/awl/sessions/*.jsonl)
+serve "$W/rv2.json"
+(cd "$W/rv/w2" && XDG_STATE_HOME=$W/rv/two "$AWL" -r "$RVF" -p two >/dev/null 2>&1)
+stop
+got=$("$AWL" log "$RVF" --files | sed -n 2,3p | sed "s#$W#W#")
+[ "$got" = "  W/rv/w/a  #1
+  W/rv/w2/a  #2" ] && ok "awl -r from another folder: \`a\` there and \`a\` here are two paths" || bad "review: one session, two folders" "$got"
+sed 's/,"cwd":"[^"]*","model"/,"model"/' "$RVF" >"$W/rv/older.jsonl"
+got=$("$AWL" log "$W/rv/older.jsonl" --files | sed -n 2,3p | sed "s#$W#W#")
+[ "$got" = "  W/rv/w/a  #1
+  a (as given: its folder is not recorded)  #2" ] && ok "awl log --files: a resume whose folder an older awl did not record leaves the path as it was given" || bad "review: a folder not recorded" "$got"
+# the file cut right after the second prompt's record
+python3 - "$RVF" "$W/rv/cut.jsonl" <<'EOF'
+import sys
+l = open(sys.argv[1]).read().split("\n")
+at = [i for i, x in enumerate(l) if x.startswith('{"awl":"prompt"')][1]
+open(sys.argv[2], "w").write("\n".join(l[: at + 1]) + "\n")
+EOF
+got=$("$AWL" log "$W/rv/cut.jsonl" --review)
+grep -q '^Last record .*, prompt$' <<<"$got" && grep -q '^Prompts  *2$' <<<"$got" && grep -q ' prompt  user  *(its text is not in the file)$' <<<"$got" && ! grep -q "Ended" <<<"$got" && ok "awl log --review: a prompt record at the end of the file is the last record, and a prompt" || bad "review: cut after a prompt's record" "$got"
+got=$(for a in "--review" "1 --calls --files" "1 --repeats"; do
+  # shellcheck disable=SC2086
+  rv $a
+  echo "$?"
+done)
+want='awl log: --review needs one SESSION (`awl log` lists them, 1 is the newest)
+2
+awl log: one list at a time: --calls, then --files
+2
+awl log: unknown option --repeats (awl log -h)
+2'
+[ "$got" = "$want" ] && ok "awl log: the new options, used wrongly: one line that says what is wrong, exit 2" || bad "awl log new options" "$(diff <(echo "$want") <(echo "$got"))"
+# awl killed while a command runs: the call has no result, and nothing is said about it but that
+mkdir -p "$W/rk/proj"
+echo '[{"content":"","tool_calls":[{"name":"bash","arguments":{"command":"echo ran >side.txt; sleep 3'$$'.5"}},{"name":"write","arguments":{"path":"never.txt","content":"x"}}]},{"content":"never"}]' >"$W/rk.json"
+serve "$W/rk.json"
+(cd "$W/rk/proj" && XDG_STATE_HOME=$W/rk/state AWL_SANDBOX=off exec "$AWL" -p go >/dev/null 2>&1 </dev/null) &
+rkpid=$!
+for _ in $(seq 100); do [ -s "$W/rk/proj/side.txt" ] && break; sleep 0.05; done
+kill -9 "$rkpid"
+wait "$rkpid" 2>/dev/null
+pkill -f "^sleep 3$$.5\$"
+stop
+got=$(XDG_STATE_HOME=$W/rk/state COLUMNS=200 "$AWL" log 1 --review)
+grep -q "^--:--:--  ?    1  *bash  *not recorded  *echo ran >side.txt; sleep 3$$.5\$" <<<"$got" && grep -q '^--:--:--  ?    2  *write  *not recorded  *never.txt$' <<<"$got" && grep -q '/rk/proj/never.txt  #2?$' <<<"$got" && grep -q '^Last record .*, request$' <<<"$got" && ok "awl log --review: calls whose end awl did not live to record are not recorded, no more" || bad "review after kill -9" "$got"
+[[ $(rv 2>&1) == *"go  [3 failed]" ]] && rv 1 | grep -q 'background job 1 FAILED exit 3$' && ok "awl log: a background job that failed is counted as failed, and its end is in the timeline" || bad "awl log: a failed background job" "$(rv 2>&1)"
+python3 "$HERE/log_oracle.py" "$AWL" 400 >"$W/oracle" 2>&1 && ok "awl log --review: $(tail -n 1 "$W/oracle")" || bad "awl log --review against tests/log_oracle.py" "$(tail -n 20 "$W/oracle")"
 
 # 8e5d. a session file from before records still lists, shows (times unknown) and resumes
 mkdir -p "$W/old/state/awl/sessions" "$W/old/proj"
@@ -3945,12 +4099,12 @@ call = lambda n, a: {"id": "c", "type": "function", "function": {"name": n, "arg
 lines = [
     {"awl": "0.1.0", "model": "m" + E, "cwd": "/p" + E},
     {"awl": "start", "t": "2026-12-12T10:00:00.000Z", "how": "new" + E, "version": E, "commit": E, "pid": 1, "ui": "tui" + E, "endpoint": "http://h" + E,
-     "model": "m" + E, "mode": E, "sandbox": E, "network": E, "git_branch": E, "git_commit": E},
+     "model": "m" + E, "mode": E, "sandbox": E, "network": E, "git_branch": E, "git_commit": E, "instructions": [{"as": "agents", "file": "/A" + E, "bytes": 1, "state": "out", "why": "w" + E}, {"as": "skills", "file": "/s" + E, "bytes": 1, "state": "sent", "found": 1, "listed": 1, "names": "n" + E}]},
     {"awl": "prompt", "t": "2026-12-12T10:00:01.000Z", "by": "user"},
     {"role": "user", "content": "go" + E},
     {"awl": "request", "t": "2026-12-12T10:00:01.000Z", "ms": 5, "model": "m" + E, "in": 1, "out": 1, "cached": 0},
     {"role": "assistant", "content": "say" + E, "reasoning_content": "think" + E,
-     "tool_calls": [call("bash", {"command": "echo" + E}), call("write" + E, {"path": "a" + E}), call("x" + E, {})]},
+     "tool_calls": [call("bash", {"command": "echo" + E}), call("write" + E, {"path": "a" + E}), call("x" + E, {}), call("write", {"path": "f" + E})]},
     {"awl": "approval", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "for": "command" + E, "answer": "prefix" + E, "by": "user", "prefix": "echo" + E},
     {"awl": "tool", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "tool": "bash", "status": "ok", "exit": 0, "by": "user" + E},
     {"role": "tool", "tool_call_id": "c", "content": "out" + E},
@@ -3966,7 +4120,7 @@ lines = [
 ]
 open(sys.argv[1], "w").write("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in lines) + "raw \x1b[2J \x9b line\n")
 EOF
-for a in "" "1" "1 --full" "-g forged" "-g pwned -n 0"; do
+for a in "" "1" "1 --full" "-g forged" "-g pwned -n 0" "1 --calls" "1 --calls --full" "1 --thoughts" "1 --thoughts --full" "1 --instructions" "1 --files" "1 --review" "1 --review --full"; do
   # shellcheck disable=SC2086
   XDG_STATE_HOME=$W/inj/state TZ=UTC "$AWL" log $a >"$W/inj/out" 2>&1
   python3 - "$W/inj/out" <<'EOF' && ok "awl log $a: no control bytes and no forged line from a session's text" || bad "awl log $a prints a session's control bytes" "$(head -c 300 "$W/inj/out" | od -c | head -5)"
@@ -4091,6 +4245,17 @@ with open(sys.argv[1], "w") as f:
         f.write(json.dumps(l, separators=(",", ":")) + "\n")
 EOF
 a=$("$AWL" log "$W/oldkey.jsonl"; "$AWL" log --json "$W/oldkey.jsonl")
+python3 - "$W/oldkey2.jsonl" <<'EOF'
+import json, sys
+k = "sk" + "-proj-Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k"
+call = lambda n, a: {"id": "c", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
+with open(sys.argv[1], "w") as f:
+    for l in ({"awl": "0", "model": "m", "cwd": "/x"}, {"role": "assistant", "content": "", "reasoning_content": "try " + k, "tool_calls": [call("bash", {"command": "curl -H " + k}), call("write", {"path": k, "content": "x"})]},
+              {"role": "tool", "tool_call_id": "c", "content": "[exit 1]"}, {"role": "tool", "tool_call_id": "c", "content": "wrote 1"}):
+        f.write(json.dumps(l, separators=(",", ":")) + "\n")
+EOF
+c=$(for v in calls thoughts files review; do for j in "" --json; do "$AWL" log "$W/oldkey2.jsonl" --$v $j; done; done)
+! grep -q Q7d9 <<<"$c" && [ "$(grep -c 'REDACTED' <<<"$c")" -ge 8 ] && ok "awl log --calls, --thoughts, --files and --review withhold a key an old session holds" || bad "the lists and an old key" "$c"
 b=$(AWL_REDACT=off "$AWL" log "$W/oldkey.jsonl")
 ! grep -q Q7d9 <<<"$a" && [ "$(grep -c 'key=\[REDACTED\]' <<<"$a")" = 2 ] && grep -q Q7d9 <<<"$b" && ok "awl log withholds a key an old session holds" || bad "awl log and an old key" "$a"
 touch "$W/hid/proj/1"
