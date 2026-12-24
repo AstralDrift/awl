@@ -2,6 +2,7 @@
 """Drive the awl TUI through a pseudo-terminal against fake_sse.py.
 Usage: tui.py path/to/awl"""
 import base64
+import concurrent.futures
 import glob
 import json
 import re
@@ -2568,9 +2569,9 @@ def sub_view():
 sub_view()
 class Tui:
     """awl's TUI on a pseudo-terminal against a fake server of its own, read all the time by a thread."""
-    def __init__(self, turns, rows=30, cols=160, args=(), **extra):
+    def __init__(self, turns, rows=30, cols=160, args=(), run=(AWL,), **extra):
         import threading
-        self.rows, self.cols, self.out = rows, cols, b""
+        self.rows, self.cols, self.out, self.reading = rows, cols, b"", True
         self.d = tempfile.mkdtemp()
         self.log = os.path.join(self.d, "req.jsonl")
         spx = os.path.join(self.d, "s.json")
@@ -2584,7 +2585,7 @@ class Tui:
             for f in glob.glob("/tmp/awl-%d-*" % os.getpid()):  # left by a killed awl that had this pid: jobs would be numbered after its
                 os.unlink(f)
             os.chdir(self.d)
-            os.execve(AWL, [AWL, *args], dict(env, AWL_URL=url, XDG_STATE_HOME=os.path.join(self.d, "state"), **{"AWL_MODE": "auto", **extra}))
+            os.execvpe(run[0], [*run, *args], dict(env, AWL_URL=url, **{"XDG_STATE_HOME": os.path.join(self.d, "state"), "AWL_MODE": "auto", **extra}))
         fcntl.ioctl(self.f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         threading.Thread(target=self.drain, daemon=True).start()
         self.until("\u203a ")
@@ -2592,7 +2593,9 @@ class Tui:
     def drain(self):
         while True:
             try:
-                if select.select([self.f], [], [], 0.05)[0]:
+                if not self.reading:
+                    time.sleep(0.01)
+                elif select.select([self.f], [], [], 0.05)[0]:
                     self.out += os.read(self.f, 1 << 20)
             except (OSError, ValueError):
                 return
@@ -4759,12 +4762,17 @@ def prompt_commands():
         n = len(log_lines(lg))
         out[0] = b""
         os.write(f, b"/tdd x\r")
-        check("/tdd: no request, the note names /skill:tdd", until("the skill runs as /skill:tdd") and len(log_lines(lg)) == n, out[0][-300:])
+        until("on it")
+        check("/tdd x: the same request as /skill:tdd x", len(log_lines(lg)) == n + 1 and last_user() == tdd_block + "\n\nx", last_user())
+        n = len(log_lines(lg))
+        out[0] = b""
+        os.write(f, b"/help me\r")
+        check("/help me: a built-in command's name is never the skill of that name", until("the skill runs as /skill:help") and len(log_lines(lg)) == n, out[0][-300:])
         out[0] = b""
         os.write(f, b"/skill:big\r")
         check("/skill:big: a SKILL.md over 1 MiB is refused, not cut", until("1 MiB or more; not sent") and len(log_lines(lg)) == n, out[0][-300:])
         out[0] = b""
-        os.write(f, b"/review focus on the parser\r")
+        os.write(f, b"\x15/review focus on the parser\r")
         until("on it")
         u = last_user()
         check("/review is built in; the words after it are added", u.startswith("Review the changes in this repository") and u.endswith("Do not change any files.\nfocus on the parser"), u[-200:])
@@ -4819,7 +4827,7 @@ def prompt_commands():
         os.write(f, b"/bg /skill:nope go\r")
         check("/bg /skill:nope: says so, starts nothing", until("/skill:nope: no such skill"), out[0][-300:])
         n = len(log_lines(lg))
-        os.write(f, b"/bg /skill:tdd in the background\r")
+        os.write(f, b"\x15/bg /skill:tdd in the background\r")
         end = time.time() + 10
         while time.time() < end and not any(l.startswith(tdd_block) for l in [json.loads(x)["messages"][1]["content"] for x in log_lines(lg)[n:]]):
             time.sleep(0.1)
@@ -4844,6 +4852,683 @@ def prompt_commands():
 
 
 prompt_commands()
+
+
+def skill_anywhere():
+    """A loaded skill's name works anywhere in the prompt; pasted and attached text never loads one."""
+    d = tempfile.mkdtemp()
+    home, cfg = os.path.join(d, "home"), os.path.join(d, "cfg")
+    block = {}
+    for name, body in (("tdd", "TDD BODY, not /tidy"), ("tidy", "TIDY BODY"), ("tags", "TAGS BODY"), ("test", "TEST BODY"), ("diff", "DIFF BODY")):
+        p = os.path.join(home, ".agents", "skills", name)
+        os.makedirs(p)
+        open(os.path.join(p, "SKILL.md"), "w").write(f"---\nname: {name}\ndescription: about {name}\ndisable-model-invocation: true\n---\n{body}\n")
+        block[name] = f'<skill name="{name}" location="{p}/SKILL.md">\nReferences are relative to {p}.\n\n{body}\n</skill>'
+    open(os.path.join(d, "note.txt"), "w").write("use /tdd here\n")
+    sp, lg = os.path.join(d, "s.json"), os.path.join(d, "req.jsonl")
+    slow = {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 2"}}]}
+    json.dump([{"content": "ANSWER-%d" % i} for i in range(40)] + [slow] + [{"content": "ANSWER-STEER"}] + [{"content": "ANSWER-END"}] * 9, open(sp, "w"))
+    srv_p = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv_p.stdout.readline().decode().strip()
+    kenv = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=cfg, AWL_SANDBOX="off", AWL_URL=url, HOME=home, AWL_WELCOME="off", VISUAL="sed -i s/log/LOG/")
+
+    def start(**more):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(kenv, **more))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+        return pid, f
+
+    pid, f = start()
+    out = [b""]
+
+    def until(pat, t=5.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 1 << 20)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+
+    def quiet(t=0.4):
+        until("\0never", t)
+
+    def users():
+        return [m["content"] for m in json.loads(log_lines(lg)[-1])["messages"] if m["role"] == "user"]
+
+    def count():
+        return len(log_lines(lg)) if os.path.exists(lg) else 0
+
+    def ask(keys, *more):
+        """The user message sent for `keys`, and what the screen got after the last Enter."""
+        for k in (keys, *more):
+            os.write(f, k.encode() if isinstance(k, str) else k)
+            quiet(0.25)
+        n = count()
+        out[0] = b""
+        os.write(f, b"\r")
+        until("ANSWER-")
+        until(" step", 2)
+        quiet(0.2)
+        return users()[-1] if count() == n + 1 else f"{count() - n} requests"
+
+    def shown():
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").replace("\r", "")
+
+    def pasted(s):
+        return "\x1b[200~" + s + "\x1b[201~"
+
+    try:
+        until("› ")
+        u = ask("fix the parser /tdd and see src/tdd, /etc/hosts")
+        check("a skill in the middle: its block first, the sentence as written", u == block["tdd"] + "\n\nfix the parser /tdd and see src/tdd, /etc/hosts", u)
+        check("... one line names it", shown().count("skills used: /tdd\n") == 1, shown()[-400:])
+        u = ask("one /tidy,\x1b\r/tdd two /tidy.")
+        check("several skills, any line, each sent once", u == block["tidy"] + "\n\n" + block["tdd"] + "\n\none /tidy,\n/tdd two /tidy.", u)
+        check("... named together", "skills used: /tidy, /tdd\n" in shown(), shown()[-400:])
+        for text in ("see /etc/hosts /tdd/file src/tdd", "https://x.dev/tdd or `/tdd` or /nope or (/tdd)"):
+            u = ask(text)
+            check("stays text: " + text, u == text and "skills used" not in shown(), u)
+        u = ask(pasted("log says /tdd and /skill:nope"), " ok")
+        check("a pasted name stays text, and a line says so", u == "log says /tdd and /skill:nope ok" and "pasted, so left as text: /tdd\n" in shown(), (u, shown()[-300:]))
+        u = ask(pasted("/skill:tdd go"))
+        check("a pasted /skill:tdd at the start stays text", u == "/skill:tdd go", u)
+        u = ask("\x1b[A")
+        check("the same from the history", u == "/skill:tdd go", u)
+        u = ask(pasted("log /tdd"), " use /tidy")
+        check("a typed name beside a pasted one: only the typed one", u == block["tidy"] + "\n\nlog /tdd use /tidy", u)
+        u = ask("@note.txt with /tidy")
+        check("an attached file's text loads nothing", u == block["tidy"] + '\n\n@note.txt with /tidy\n\n<file path="note.txt">\nuse /tdd here\n</file>', u)
+
+        n = count()
+        out[0] = b""
+        os.write(f, b"please /skill:nope now\r")
+        ok = until("/skill:nope: no such skill; not sent (/help lists the skills)")
+        quiet()
+        check("an unknown /skill:NAME in the middle: said, not sent, the text back in the prompt",
+              ok and count() == n and "› please /skill:nope now" in shown()[shown().find("no such skill"):], shown()[-400:])
+        os.write(f, b"\x15")
+        quiet()
+
+        out[0] = b""
+        os.write(f, b"go /tdd now")
+        quiet()
+        check("the name is painted in the prompt: bold and the accent", re.search(rb"\x1b\[1m\x1b\[(34|38;2;[0-9;]+)m/tdd\x1b\[0m now", out[0]), out[0][-300:])
+        out[0] = b""
+        os.write(f, b"\x15" + pasted("go /tdd now").encode())
+        quiet()
+        check("... a pasted one is not", b"\x1b[1m" not in out[0] and "go /tdd now" in shown(), out[0][-300:])
+
+        out[0] = b""
+        os.write(f, b"\x15first  last\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D")
+        quiet()
+        os.write(f, b"/")
+        quiet()
+        menu = shown()[shown().rfind("›"):]
+        check("/ in the middle offers the skills, and only them",
+              all(s in menu for s in ("/tdd", "about tdd", "/tidy", "/tags", "Tab fills in")) and "/skill:" not in menu and "/help" not in menu, menu)
+        out[0] = b""
+        os.write(f, b"ti")
+        quiet()
+        menu = shown()[shown().rfind("›"):]
+        check("... typing narrows them", "about tidy" in menu and "about tdd" not in menu, menu)
+        out[0] = b""
+        os.write(f, b"\t")
+        quiet()
+        check("... Tab fills the name in at the cursor, the rest kept", "› first /tidy last" in shown() and "about tidy" not in shown(), shown())
+        out[0] = b""
+        for k in (b"\x05", b" ", b"/", b"t"):
+            os.write(f, k)
+            quiet(0.1)
+        os.write(f, b"\x1b[B\x1b[B")
+        quiet()
+        os.write(f, b"\x1b[A")
+        quiet()
+        order = re.findall(r"▸ /(\w+)", shown())
+        out[0] = b""
+        os.write(f, b"\r")
+        quiet()
+        check("... ↑↓ choose, Enter fills in and does not send", len(order) == 4 and order[1] != order[3] and f"› first /tidy last /{order[-1]} " in shown() and count() == n, (order, shown()))
+        out[0] = b""
+        for k in (b"\x15", b"a ", b"/", b"t"):
+            os.write(f, k)
+            quiet(0.1)
+        out[0] = b""
+        os.write(f, b"\x1b")
+        quiet()
+        check("... Esc closes it, the text stays", "› a /t" in shown() and "about" not in shown(), shown())
+        for k in (b"\x15", b"ls ", b"/", b"t"):
+            os.write(f, k)
+            quiet(0.1)
+        out[0] = b""
+        os.write(f, b"mp/x")
+        quiet()
+        last = shown()[shown().rfind("›"):]
+        check("... a path closes it by itself", last.startswith("› ls /tmp/x") and "about" not in last, last)
+        u = ask("")
+        check("... and Enter then sends the path as typed", u == "ls /tmp/x", u)
+
+        out[0] = b""
+        os.write(f, b"\x1b\x1b")
+        quiet(0.2)
+        os.write(f, b"\x1b")
+        quiet(0.2)
+        os.write(f, b"\x1b")
+        until("rewind to before")
+        quiet()
+        check("/rewind lists prompts as typed", "fix the parser /tdd and see" in shown() and "<skill" not in shown(), shown()[-900:])
+        os.write(f, b"\x1b")
+        quiet()
+
+        raw = lambda: open(lg, "rb").read()
+        u = ask(pasted("look in /test"), "/unit.py")
+        check("a pasted skill's name typed on into a path: the path, no marker byte", u == "look in /test/unit.py" and b"\xff" not in raw() and "\ufffd" not in u, ascii(u))
+        u = ask(pasted("look in /test"), "\x7f")
+        check("... or cut with Backspace", u == "look in /tes" and b"\xff" not in raw(), ascii(u))
+        u = ask(pasted("/test x"), "\x01", "see ")
+        check("... or with words typed before it", u == "see /test x" and b"\xff" not in raw(), ascii(u))
+        files = [x for x in glob.glob(os.path.join(d, "state", "**"), recursive=True) if os.path.isfile(x)]
+        check("no marker byte in any file awl wrote", len(files) > 1 and not [x for x in files if b"\xff" in open(x, "rb").read()], files)
+
+        u = ask("what uses space on ", "/")
+        check("a prompt ending in / is sent as it stands", u == "what uses space on /", u)
+        u = ask("see /", "\t")
+        check("... and when Tab opened the list", u == "see /", u)
+        u = ask("look in /t")
+        check("a paste without marks that ends in /t is sent as it stands", u == "look in /t", u)
+        os.write(f, b"go ")
+        quiet()
+        os.write(f, b"/")
+        quiet()
+        out[0] = b""
+        os.write(f, b"\x1b[B")
+        quiet()
+        moved = re.search(r"▸ /(\w+)", shown())[1]
+        out[0] = b""
+        os.write(f, b"\r")
+        quiet()
+        check("after ↓ Enter fills in the chosen one", f"› go /{moved} " in shown(), shown())
+        os.write(f, b"\x15")
+        quiet()
+
+        n = count()
+        out[0] = b""
+        os.write(f, pasted("/diff").encode())
+        quiet()
+        os.write(f, b"\r")
+        quiet(1)
+        check("a pasted /diff runs the command, also with a skill of that name", count() == n and ("/diff: " in shown() or "no git repository here" in shown()), shown()[-300:])
+        u = ask(pasted("log /tdd"), " use /tdd", "\x07")
+        check("Ctrl-G changed a prompt that holds a pasted /: no name in it loads", u == "LOG /tdd use /tdd", u)
+        ask(pasted("needle /tdd here"))
+        os.write(f, b"needle /tdd")
+        quiet()
+        out[0] = b""
+        os.write(f, b"\x12")
+        quiet()
+        check("Ctrl-R finds a pasted prompt", "› needle /tdd here" in shown(), shown())
+        os.write(f, b"\x15")
+        quiet()
+
+        while count() < 40:
+            ask("fill")
+        out[0] = b""
+        os.write(f, b"run it\r")
+        until("sleep 2")
+        os.write(f, b"then /skill:nope\r")
+        ok = until("/skill:nope: no such skill; not sent")
+        os.write(f, b"\x15" + pasted("mid /test").encode() + b"/a.py")
+        quiet()
+        os.write(f, b"\r")
+        quiet()
+        os.write(f, b"/skill:tags one\r")
+        quiet()
+        os.write(f, b"/skill:tidy two\r")
+        quiet()
+        os.write(f, b"then /tdd it ")
+        quiet()
+        check("while it works: the name is painted in the draft too", re.search(rb"then \x1b\[1m\x1b\[(34|38;2;[0-9;]+)m/tdd\x1b\[0m", out[0]), out[0][-300:])
+        os.write(f, b"\r")
+        until("ANSWER-STEER", 8)
+        quiet()
+        check("a message typed while it works: the skill goes with it, an unknown one is refused",
+              ok and users()[-1].endswith("then /tdd it") and block["tdd"] in users()[-1] and "/tdd\n" in shown(), (ok, users()[-1]))
+        got = "\n\n".join(users())
+        check("... two /skill: lines beside it: neither is lost, no marker byte",
+              block["tags"] in got and block["tidy"] in got and "\n\n".join(["mid /test/a.py", "/skill:tags one", "/skill:tidy two"]) in got and b"\xff" not in raw(), got[-900:])
+
+        n = count()
+        os.write(f, b"/bg look at /tidy please\r")
+        end = time.time() + 10
+        while time.time() < end and count() == n:
+            time.sleep(0.1)
+        check("/bg: a skill in the middle of the task", users()[-1] == block["tidy"] + "\n\nlook at /tidy please", users()[-1])
+        quiet()
+        n = count()
+        out[0] = b""
+        os.write(f, b"\x1b[D")
+        quiet()
+        os.write(f, b"n")
+        quiet()
+        os.write(f, b"do /skill:nope\r")
+        ok = until("/skill:nope: no such skill; not sent")
+        quiet()
+        os.write(f, b"\x15" + pasted("log /tdd").encode())
+        quiet()
+        os.write(f, b" and /tidy")
+        quiet()
+        os.write(f, pasted(" /test").encode())
+        quiet()
+        os.write(f, b"/b.py")
+        quiet()
+        ok = ok and count() == n and b"\xff" not in out[0] and "log /tdd and /tidy /test/b.py" in shown()
+        os.write(f, b"\r")
+        end = time.time() + 10
+        while time.time() < end and count() == n:
+            time.sleep(0.1)
+        check("a message to a background agent: an unknown skill is refused, a pasted name stays text, a typed one goes",
+              ok and users()[-1] == block["tidy"] + "\n\nlog /tdd and /tidy /test/b.py" and b"\xff" not in raw(), (ok, users()[-1]))
+        os.write(f, b"\x1b")
+        quiet()
+        out[0] = b""
+        os.write(f, b"/resume\r")
+        until("resume a conversation")
+        quiet()
+        check("/resume: a conversation is named by its sentence, not the skill", "look at /tidy please" in shown() and "<skill" not in shown(), shown()[-600:])
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+
+    pid, f = start(NO_COLOR="1")
+    try:
+        out[0] = b""
+        until("› ")
+        os.write(f, b"go /tdd now")
+        quiet()
+        check("NO_COLOR: the name is bold", b"\x1b[1m/tdd\x1b[0m now" in out[0], out[0][-300:])
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        srv_p.kill()
+
+
+skill_anywhere()
+
+
+def typed_while_busy():
+    """What a person types during a turn is sent or run, in the order it was typed, whatever kind it is; a byte 0xFF
+    stays itself (U+FFFD in a request) and the mark of a pasted slash leaves awl nowhere; edited pasted text loads no skill."""
+    csi = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
+    d = tempfile.mkdtemp()
+    home = os.path.join(d, "home")
+    block = {}
+    for name in ("tdd", "tidy"):
+        p = os.path.join(home, ".agents", "skills", name)
+        os.makedirs(p)
+        open(os.path.join(p, "SKILL.md"), "w").write(f"---\nname: {name}\ndescription: about {name}\n---\n{name} body\n")
+        block[name] = f'<skill name="{name}" location="{p}/SKILL.md">\nReferences are relative to {p}.\n\n{name} body\n</skill>\n\n'
+    open(os.path.join(d, "raw.txt"), "wb").write(b"r\xffw /tdd\n")
+    ed = os.path.join(d, "ed")
+    open(ed, "w").write(f'#!/bin/sh\ncat "$1" >>{d}/edited; sed -i -f {d}/ed.sed "$1"\n')
+    os.chmod(ed, 0o755)
+
+    def edits(sed):
+        open(os.path.join(d, "ed.sed"), "w").write(sed + "\n")
+    edits("s/src//")
+    bindir = os.path.join(d, "bin")
+    os.makedirs(bindir)
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
+    open(os.path.join(d, "clip"), "wb").write(png)
+    open(os.path.join(bindir, "wl-paste"), "w").write(f'#!/bin/sh\nif [ "$1" = --list-types ]; then echo image/png; else cat {d}/clip; fi\n')
+    os.chmod(os.path.join(bindir, "wl-paste"), 0o755)
+    os.symlink(os.path.join(env["AWL_TOOL_DIR"], "notify-send"), os.path.join(bindir, "notify-send"))
+    busy = {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 2"}}]}
+    everything = [b""]
+    n_run = [0]
+
+    class Run:
+        def __init__(s, turns, **more):
+            n_run[0] += 1
+            s.state = os.path.join(d, "state%d" % n_run[0])
+            sp, s.log = s.state + ".json", s.state + ".jsonl"
+            json.dump(turns + [{"content": "ANSWER"}] * 20, open(sp, "w"))
+            s.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", s.log], stdout=subprocess.PIPE)
+            e = dict(env, XDG_STATE_HOME=s.state, XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_SANDBOX="off", HOME=home, AWL_WELCOME="off", VISUAL=ed, WAYLAND_DISPLAY="wayland-test", AWL_TOOL_DIR=bindir,
+                     AWL_URL="http://127.0.0.1:" + s.srv.stdout.readline().decode().strip(), **more)
+            s.pid, s.f = pty.fork()
+            if s.pid == 0:
+                os.chdir(d)
+                os.execve(AWL, [AWL], e)
+            fcntl.ioctl(s.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 160, 0, 0))
+            s.out = b""
+            s.until("\u203a ")
+
+        def until(s, pat, t=8.0):
+            end = time.time() + t
+            while pat.encode() not in s.out and time.time() < end:
+                if select.select([s.f], [], [], 0.05)[0]:
+                    try:
+                        got = os.read(s.f, 1 << 20)
+                    except OSError:
+                        break
+                    s.out += got
+                    everything[0] += got
+            return pat.encode() in s.out
+
+        def type(s, *keys):
+            for k in keys:
+                os.write(s.f, k if isinstance(k, bytes) else k.encode())
+                s.until("\0never", 0.08)
+
+        def go(s):
+            """Start a turn that runs a command for a second."""
+            s.out = b""
+            s.type("go", "\r")
+            s.until("sleep 2")
+
+        def requests(s, n, t=10.0):
+            end = time.time() + t
+            while time.time() < end and (not os.path.exists(s.log) or len(log_lines(s.log)) < n):
+                s.until("\0never", 0.05)
+            s.until("\0never", 0.4)
+            return [json.loads(l)["messages"] for l in open(s.log)] if os.path.exists(s.log) else []
+
+        def users(s, n):
+            r = s.requests(n)
+            return [m["content"] for m in r[-1] if m["role"] == "user"] if len(r) == n else ["%d requests" % len(r)]
+
+        def shown(s):
+            return csi.sub(b"", s.out).decode("utf-8", "replace").replace("\r", "")
+
+        def history(s):
+            p = glob.glob(os.path.join(s.state, "**", "*history*"), recursive=True)
+            return open(p[0], "rb").read() if p else b""
+
+        def close(s):
+            try:
+                os.kill(s.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(s.pid, 0)
+            os.close(s.f)
+            s.srv.kill()
+
+    def paste(b):
+        return b"\x1b[200~" + b + b"\x1b[201~"
+
+    s = Run([busy])
+    s.go()
+    s.type("/tdd one", "\r", "/tidy two", "\r")
+    u = s.users(2)
+    check("typed while busy: two skills by their short names both reach the model, in order", u == ["go", block["tdd"] + block["tidy"] + "one\n\n/tidy two"], u)
+    check("... and both are in the history", b"/tdd one" in s.history() and b"/tidy two" in s.history(), s.history())
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("text a", "\r", "!echo SHELL-RAN", "\r", "text b", "\r", "/context", "\r", "/skill:tdd c", "\r")
+    check("typed while busy: every waiting command is named", "then !echo SHELL-RAN, /context" in s.shown() and "3 queued" in s.shown(), s.shown()[-300:])
+    u = s.users(4)
+    check("typed while busy: text, a shell command, text, a command, a skill: each goes, in the order typed",
+          len(u) == 4 and u[1] == "text a" and "SHELL-RAN" in u[2] and u[2].endswith("\n\ntext b") and u[3] == block["tdd"] + "c", u)
+    seen = s.shown()
+    order = [seen.rfind(x) for x in ("\u258c  text a", "\u203a !echo SHELL-RAN", "\u258c  text b", "\u203a /context", "\u203a /skill:tdd c")]
+    check("... and the screen shows them in that order", -1 not in order and order == sorted(order) and "context: " in seen[order[3]:order[4]], order)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/mode plan", "\r", "/clear", "\r", "fresh start", "\r")
+    r = s.requests(3)
+    u = [m["content"] for m in r[-1] if m["role"] == "user"]
+    check("typed while busy: two built-in commands, then text: both run, and the text goes to the new conversation", len(r) == 3 and len(u) == 1 and u[0].endswith("fresh start") and "Plan mode is on" in u[0] and "new conversation" in s.shown(), (len(r), u))
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/review the parser", "\r", "half a draft")
+    s.requests(3)
+    s.out = b""
+    s.type("\r")
+    u = s.users(4)
+    check("typed while busy: the draft outlives a held command that starts a turn", u[-1] == "half a draft" and len(u) == 3, [x[-60:] for x in u])
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("keep one", "\r", "/context", "\r", "keep two", "\r", "and a draft", "\x03")
+    s.until("context: ")
+    s.requests(1)
+    s.out = b""
+    s.type("\r")
+    u = s.users(2)
+    check("typed while busy: Ctrl-C gives back every text, and the command runs", u[-1].endswith("keep one\n\nkeep two\nand a draft") and b"/context" in s.history(), u)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/quit", "\r", "too late", "\r")
+    s.until("not sent, awl quit first")
+    check("typed while busy: text behind /quit is named and kept in the history", "too late" in s.shown()[s.shown().find("not sent, awl quit first"):] and b"too late" in s.history(), s.shown()[-300:])
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/quit", "\r", "half a draft")
+    s.until("not sent, awl quit first")
+    check("typed while busy: a draft behind /quit is named and kept in the history", "half a draft" in s.shown()[s.shown().find("not sent, awl quit first"):] and b"half a draft\0" in s.history(), s.shown()[-300:])
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("a ``` b", "\r", "/skill:tdd the fix", "\r")
+    u = s.users(2)
+    check("typed while busy: an open ``` in one message does not make the next one code", u == ["go", block["tdd"] + "a ``` b\n\n/skill:tdd the fix"] and "skills used: /tdd\n" in s.shown(), u)
+    s.type(b"\x1b[A", "\r")
+    u = s.users(3)
+    check("... and the up arrow has each message by itself", u[-1] == block["tdd"] + "the fix", u)
+    s.close()
+
+    for name, task in (("over 1,024 bytes", "long " * 300 + "/tidy end"), ("of two lines", "one\x1b\rtwo /tidy")):
+        s = Run([busy])
+        s.go()
+        s.type("/bg " + task, "\r")
+        r = s.requests(3)
+        u = sorted([m["content"] for m in x if m["role"] == "user"] for x in r)
+        check(f"typed while busy: a /bg task {name} starts an agent and is not sent to the model here",
+              u == sorted([["go"], ["go"], [block["tidy"] + task.replace("\x1b\r", "\n")]]) and "background agent started" in s.shown(), [[y[-80:] for y in x] for x in u])
+        s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/tdd one", "\r", b"\x1b[D")
+    opened = s.until("agents & sessions", 2)
+    s.type("qafter the view", "\r")
+    u = s.users(2)
+    check("typed while busy: the agents view: what was queued before it and typed right behind its close both go", opened and u == ["go", block["tdd"] + "one\n\nafter the view"], u)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/context", "\r", "behind it", "\r", b"\x1b[D")
+    s.requests(2)
+    s.type("q")
+    u = s.users(3)
+    check("typed while busy: the turn ends under the agents view: the held command and the text behind it follow", u[-1] == "behind it" and "context: " in s.shown(), u)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type("/review it", "\r", b"\x16", "look at this", "\r")
+    c = s.users(4)[-1]
+    check("typed while busy: an image in a message behind a command goes with that message",
+          isinstance(c, list) and c[0]["text"] == "[image 1] look at this" and len(c) == 2 and c[1]["type"] == "image_url", str(c)[:200])
+    s.close()
+
+    s = Run([])
+    n = [0]
+
+    def ask(*keys):
+        s.type(*keys)
+        s.type("\r")
+        n[0] += 1
+        return s.users(n[0])[-1]
+    u = ask("@raw.txt with /tidy")
+    check("a byte 0xFF in an attached file is U+FFFD in the request, as without a skill", u == block["tidy"] + '@raw.txt with /tidy\n\n<file path="raw.txt">\nr\ufffdw /tdd\n</file>', ascii(u))
+    u = ask("@raw.txt alone")
+    check("... and without one", u == '@raw.txt alone\n\n<file path="raw.txt">\nr\ufffdw /tdd\n</file>', ascii(u))
+    u = ask(b"t\xffd /tidy ", paste(b"p\xffd /x"))
+    check("a byte 0xFF typed or pasted is U+FFFD, a pasted slash a slash", u == block["tidy"] + "t\ufffdd /tidy p\ufffdd /x", ascii(u))
+    left = b"\x1b[H" + b"\x1b[3~" * 3
+    u = ask(paste(b"src/tdd"), left)
+    check("a pasted path cut down to a skill's name stays text", u == "/tdd" and "pasted, so left as text: /tdd\n" in s.shown(), u)
+    u = ask(paste(b"see src/tdd now"), b"\x07")
+    check("... cut in the editor (Ctrl-G) too", u == "see /tdd now", u)
+    check("... whose file held a slash, no mark", b"see src/tdd now" in open(os.path.join(d, "edited"), "rb").read() and b"\xff" not in open(os.path.join(d, "edited"), "rb").read())
+    said = "edited with pasted text in it: no skill name in it loads"
+    log = paste(b"ci log: step /tdd failed")
+    for name, keys, sed, want in (
+        ("a typed name deleted, a word added", ("/tdd ", log), r"s/^.tdd //;s/$/ again/", "ci log: step /tdd failed again"),
+        ("a pasted path cut to a name", (paste(b"src/a-tdd"),), "s/src.a-/\\//", "/tdd"),
+        ("a pasted name moved to the front", (paste(b"see /tdd now"),), r"s/see \(.tdd\) now/\1 see/", "/tdd see"),
+        ("a pasted name doubled", ("use ", paste(b"/tdd")), r"s/.tdd/& &/", "use /tdd /tdd"),
+        ("a line above a typed name", ("/tdd fix", paste(b" a/b")), r"1i\top", "top\n/tdd fix a/b"),
+    ):
+        edits(sed)
+        s.out = b""
+        u = ask(*keys, b"\x07")
+        check("Ctrl-G: " + name + ": no name loads, a line says so", u == want and said in s.shown() and "skills used" not in s.shown(), (u, s.shown()[-300:]))
+    edits("s/log/LOG/")
+    u = ask(log, b"\x07", " use /tidy")
+    check("... and a name typed afterwards loads", u == block["tidy"] + "ci LOG: step /tdd failed use /tidy", u)
+    u = ask(log, b"\x07", " use ", "/", "ti", "\t")
+    check("... and one picked from the list", u == block["tidy"] + "ci LOG: step /tdd failed use /tidy", u)
+    u = ask(log, b"\x07", b"\x07", " x")
+    check("... and a second visit to the editor changes nothing of that", u == "ci LOG: step /tdd failed x", u)
+    s.out = b""
+    u = ask("log /tdd", b"\x07")
+    check("Ctrl-G on a prompt with nothing pasted: a typed name loads", u == block["tdd"] + "LOG /tdd" and said not in s.shown(), u)
+    s.out = b""
+    u = ask("use /tidy ", paste(b"step /tdd"), b"\x07")
+    check("Ctrl-G that changes nothing: what was typed and what was pasted stay so", u == block["tidy"] + "use /tidy step /tdd" and said not in s.shown(), u)
+    u = ask("use /", paste(b"tdd"))
+    check("a slash the user types makes the pasted word after it a name", u == block["tdd"] + "use /tdd", u)
+    ask(paste(b"src/tdd"))
+    u = ask(b"\x1b[A", left)
+    check("... recalled with the up arrow and cut", u == "/tdd", u)
+    s.out = b""
+    s.type(paste(b"/tddx"), "\r")
+    s.until("unknown command /tddx")
+    u = ask(b"\x1b[A", "\x7f")
+    check("... or an unknown command, recalled and cut", u == "/tdd", u)
+    u = ask(paste(b"see src/tdd"), "\x01", "/tidy ")
+    check("... and a typed name before it still loads its skill", u == block["tidy"] + "see src/tdd", u)
+
+    see_t = paste(b"see /t")
+    for name, keys, want in (
+        ("then Esc and a paste", (b"\x1b", paste(b"dd")), "see /tdd"),
+        ("then the rest of the name typed", ("dd",), "see /tdd"),
+        ("then Enter", (), "see /t"),
+        ("then a second Tab picks", ("\t",), block["tdd"] + "see /tdd "),
+        ("then an arrow and Enter pick", (b"\x1b[B", "\r"), block["tidy"] + "see /tidy "),
+    ):
+        s.out = b""
+        s.type(see_t, "\t")
+        opened = "about tidy" in s.shown()
+        u = ask(*keys)
+        check("Tab opens the list on a pasted /t, " + name, opened and u == want.rstrip(" "), (opened, u))
+    u = ask(paste(b"see /ti"), "\t")
+    check("Tab on a pasted /ti fills in the only skill it can be: picked", u == block["tidy"] + "see /tidy", u)
+    spaced = os.path.join(d, "odd ")
+    os.makedirs(spaced)
+    open(os.path.join(spaced, "tdd"), "w").write("x\n")
+    u = ask("@od", "\t", "tdd")
+    check("Tab fills in a folder whose name ends in a space: its slash names no skill", u == "@odd /tdd", u)
+
+    def cut_back():
+        """Refused: the text is back; cut it to its first word and send that."""
+        back = "\u203a /tdd/x.py /skill:nope" in s.shown()
+        s.type(*["\x7f"] * len("/x.py /skill:nope"))
+        return back
+    s.out = b""
+    s.type(paste(b"/tdd/x.py"), " /skill:nope", "\r")
+    said = s.until("/skill:nope: no such skill; not sent")
+    s.type("")
+    s.out = s.out[s.out.find(b"no such skill"):]
+    back = cut_back()
+    u = ask()
+    check("a pasted path refused for a name typed after it, then cut to a skill's name: stays text", said and back and u == "/tdd", (said, back, u))
+    for line in ("/skill:nope the text", "/bg go /skill:nope now", "/bg /skill:nope go"):
+        s.out = b""
+        s.type(line, "\r")
+        said = s.until("/skill:nope: no such skill; not sent")
+        s.type("")
+        s.out = s.out[s.out.find(b"no such skill"):]
+        check("refused, and the text is back in the prompt: " + line, said and "\u203a " + line in s.shown(), s.shown()[-300:])
+        s.type("\x15")
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type(paste(b"/tdd/x.py"), " /skill:nope", "\r")
+    said = s.until("/skill:nope: no such skill; not sent")
+    s.type("")
+    s.out = s.out[s.out.find(b"no such skill"):]
+    back = cut_back()
+    s.type("\r")
+    u = s.users(3)
+    check("... and the same queued during a turn", said and back and u[-1] == "/tdd", (said, back, u))
+    s.close()
+
+    s = Run([])
+    s.type(paste(b"/bg look at /tidy"), " and /tdd", "\r")
+    u = s.users(1)
+    check("a pasted /bg line runs, its names stay text beside a typed one", u == [block["tdd"] + "look at /tidy and /tdd"], u)
+    s.close()
+
+    s = Run([busy])
+    s.go()
+    s.type(paste(b"src/tdd"), "\x03")
+    s.until("STOPPED")
+    s.type(left, "\r")
+    u = s.users(2)
+    check("text pasted during a turn, given back by Ctrl-C and cut: stays text", u[-1].endswith("/tdd") and "tdd body" not in u[-1], u)
+    s.close()
+
+    # a background agent: the prompt and a message to it, with pasted names
+    s = Run([{"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 4"}}]}])
+    s.type("/bg wait /tidy ", paste(b"src/x /tdd"), "\r")
+    u = s.users(1)
+    check("/bg: the typed skill goes, the pasted name stays text", u == [block["tidy"] + "wait /tidy src/x /tdd"], u)
+    args = b""
+    for p in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            a = open(p, "rb").read()
+        except OSError:
+            continue
+        args += a if a.startswith(b"awl\0--bg") else b""
+    check("... with neither the prompt nor a mark in its command line", b"--typed" in args and b"tidy" not in args and b"\xff" not in args, args)
+    s.type(b"\x1b[D")
+    s.until("agents & sessions", 2)
+    s.type("k", "m", "more /tdd and ", paste(b"/tidy a/b"), "\r")
+    s.until("sent \u00b7")
+    box = [open(p, "rb").read() for p in glob.glob(os.path.join(s.state, "**", "*.inbox"), recursive=True)]
+    check("a message to a background agent: its file holds what the model gets, no mark", len(box) == 1 and (block["tdd"] + "more /tdd and /tidy a/b").encode() in box[0] and b"\xff" not in box[0], (box, s.shown()[-1500:]))
+    u = s.users(2)
+    check("... and the model gets that", u[-1] == block["tdd"] + "more /tdd and /tidy a/b", u[-1])
+    s.close()
+
+    files = [x for x in glob.glob(os.path.join(d, "state*", "**"), recursive=True) + glob.glob(os.path.join(d, "state*.jsonl")) if os.path.isfile(x)]
+    marks = [x for x in files if b"\xff" in open(x, "rb").read().replace(b"r\xffw /tdd", b"")]  # (raw.txt's own byte: the session view holds the file as it is)
+    at = everything[0].find(b"\xff")
+    check("no mark of a pasted slash on the screen, in a request or in a file awl wrote", at < 0 and len(everything[0]) > 10000 and len(files) > 10 and not marks,
+          (everything[0][max(at - 80, 0):at + 40], len(files), marks))
+
+
+typed_while_busy()
 
 
 def context_prompt():
@@ -5683,6 +6368,474 @@ def pastes():
 
 
 pastes()
+
+
+def paste_bytes():
+    """A paste is text to its last byte, a Ctrl-C (0x03) or Ctrl-Z (0x1a) in it too, in every state and wherever the
+    reads cut it; a Ctrl-C pressed after it is a key, and two pressed on their own end a paste whose end never comes."""
+    P0, P1 = b"\x1b[200~", b"\x1b[201~"
+    d = tempfile.mkdtemp()
+    skill = os.path.join(d, "home", ".agents", "skills", "tdd")
+    os.makedirs(skill)
+    open(os.path.join(skill, "SKILL.md"), "w").write("---\nname: tdd\ndescription: about tdd\n---\ntdd body\n")
+    slow = {"delay": 1.6, "content": "SLOW"}
+    asks = {"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}
+
+    class Run:
+        def __init__(s, *turns, tmux=None, **more):
+            s.dir = tempfile.mkdtemp(dir=d)
+            sp, s.log = s.dir + ".json", s.dir + ".jsonl"
+            json.dump([*turns, {"content": "ACK"}], open(sp, "w"))
+            s.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", s.log], stdout=subprocess.PIPE)
+            e = dict(env, HOME=os.path.join(d, "home"), XDG_STATE_HOME=s.dir + "-state", XDG_CONFIG_HOME=os.path.join(d, "cfg"), AWL_SANDBOX="off", AWL_WELCOME="off", AWL_MODE="auto",
+                     AWL_URL="http://127.0.0.1:" + s.srv.stdout.readline().decode().strip())
+            e.pop("TMUX", None)
+            e.update(more)
+            s.pid, s.f = pty.fork()
+            if s.pid == 0:
+                os.chdir(s.dir)
+                argv = [*tmux, "new-session", "-x", "100", "-y", "30", AWL] if tmux else [AWL]
+                os.execvpe(argv[0], argv, e)
+            fcntl.ioctl(s.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+            s.out = b""
+            s.until("\u203a ")
+            s.idle(0.2)
+
+        def until(s, pat, t=5.0):
+            end = time.time() + t
+            while pat.encode() not in s.out and time.time() < end:
+                if select.select([s.f], [], [], 0.02)[0]:
+                    try:
+                        s.out += os.read(s.f, 1 << 20)
+                    except OSError:
+                        break
+            return pat.encode() in s.out
+
+        def idle(s, t):
+            s.until("\0never", t)
+
+        def type(s, *parts, gap=0.25):
+            """Each part is its own write, and its own read of awl's."""
+            for part in parts:
+                os.write(s.f, part)
+                s.idle(gap)
+
+        def turn(s):
+            s.type(b"go", b"\r", gap=0.1)
+            s.idle(0.2)
+            s.out = b""
+
+        def users(s):
+            r = [json.loads(line)["messages"] for line in log_lines(s.log)] if os.path.exists(s.log) else []
+            return [m["content"] for m in r[-1] if m["role"] == "user"] if r else []
+
+        def enter(s):
+            """Press Enter; every message of the request that follows."""
+            s.idle(0.15)
+            n = len(log_lines(s.log)) if os.path.exists(s.log) else 0
+            os.write(s.f, b"\r")
+            end = time.time() + 5
+            while time.time() < end and (not os.path.exists(s.log) or len(log_lines(s.log)) == n):
+                s.idle(0.05)
+            s.idle(0.3)
+            return s.users()
+
+        def close(s):
+            for stop in (lambda: os.kill(s.pid, signal.SIGKILL), lambda: os.waitpid(s.pid, 0)):
+                try:
+                    stop()
+                except (ProcessLookupError, ChildProcessError):
+                    pass
+            os.close(s.f)
+            s.srv.kill()
+            s.srv.stdout.close()
+
+    text = "look at this use /tdd here"
+    whole = [P0 + b"look at this\x03 use /tdd here" + P1]
+    pieces = [P0 + b"look at this", b"\x03", b" use /tdd here", P1]
+    every = [P0 + b"look at this" + bytes(c for c in range(1, 32) if c not in (9, 10, 13, 27)) + b" use /tdd here" + P1]
+    ways = (("whole", whole), ("Ctrl-C in a read of its own", pieces), ("every control byte", every))
+
+    def in_turn(name, parts):
+        s = Run(slow)
+        s.turn()
+        s.type(*parts)
+        ended = s.until("SLOW", 4)
+        s.idle(0.3)
+        n, u = len(s.users()), s.enter()
+        check("paste bytes: during a turn, %s: the turn goes on, and it is one text" % name, ended and n == 1 and b"STOPPED" not in s.out and u == ["go", text], (ended, n, u))
+        s.close()
+
+    def at_prompt(name, parts):
+        s = Run()
+        s.type(*parts)
+        u = s.enter()
+        check("paste bytes: at the prompt, %s: one text" % name, u == [text], u)
+        s.close()
+
+    def at_question(name, parts):
+        s = Run(asks, AWL_MODE="ask")
+        s.type(b"go", b"\r", gap=0.1)
+        s.until(ASKS)
+        s.type(*parts)
+        s.type(P0 + b"\x03y", b"y", b"\r", P1)
+        still = not os.path.exists(os.path.join(s.dir, "ran-it")) and b"STOPPED" not in s.out
+        s.type(b"y")
+        s.until("ACK")
+        s.idle(0.2)
+        u = s.enter()
+        check("paste bytes: at a question, %s: no answer, and it is in the prompt after it" % name, still and os.path.exists(os.path.join(s.dir, "ran-it")) and u == ["go", text + "yy"], (still, u, s.out[-200:]))
+        s.close()
+
+    def in_command(name, parts):
+        s = Run()
+        s.type(b"!sleep 1.5; echo SHELL-$((40+2))", b"\r", gap=0.1)
+        s.type(*parts)
+        ended = s.until("SHELL-42", 4)
+        s.idle(0.3)
+        n, u = len(s.users()), s.enter()
+        check("paste bytes: during a !command, %s: the command goes on, and it is one text" % name, ended and n == 0 and len(u) == 1 and u[0].endswith("\n" + text) and "tdd body" not in u[0], (ended, n, u))
+        s.close()
+
+    def in_views():
+        s = Run()
+        s.type(b"/", b"\t")
+        s.until("commands")
+        s.out = b""
+        s.type(b"\x1b", gap=0.005)
+        s.type(P0[1:] + b"mo", b"\x03", b"del", P1)
+        check("paste bytes: in a picker it filters, and the picker stays", "\u203a \x1b[0m/model".encode() in s.out, s.out[-200:])
+        s.type(b"\x03", b"\x15")
+        s.type(b"\x1b[D")
+        s.until("\x1b[?1049h")
+        s.type(b"n")
+        s.type(b"\x1b", gap=0.005)
+        s.type(P0[1:] + b"new\x03 agent", b"\x03", b" text", P1)
+        check("paste bytes: in the agents view it fills the line, and the view stays", b"\x1b[?1049l" not in s.out and b"new agent text" in s.out, s.out[-300:])
+        s.type(b"\x03", b"\x03")
+        check("... and a Ctrl-C after it is a key there", s.until("\x1b[?1049l", 2), s.out[-200:])
+        s.close()
+
+    def over_a_turn():
+        s = Run(slow)
+        s.turn()
+        s.type(b"\x1b[D")
+        s.until("\x1b[?1049h")
+        s.type(b"n", P0 + b"new\x03 agent", b"\x03", b" text", P1)
+        seen = b"\x1b[?1049l" not in s.out and b"new agent text" in s.out
+        check("paste bytes: in the agents view over a turn: the view and the turn go on", seen and s.until("SLOW", 3) and b"STOPPED" not in s.out, s.out[-300:])
+        s.close()
+
+    def key_behind_a_paste():
+        s = Run({"delay": 20, "content": "late"})
+        s.turn()
+        s.type(P0 + b"some text" + P1 + b"\x03")
+        ended = s.until("STOPPED", 2)
+        u = s.enter()
+        check("a Ctrl-C right behind a paste, in one read, stops the turn; the text comes back", ended and u[-1].endswith("some text") and len(u) == 2, (ended, u))
+        s.close()
+
+    def key_before_a_paste():
+        """The read that has the Ctrl-C ends after the first byte of a paste's start marker, an Esc: it is not the key Esc."""
+        s = Run({"delay": 20, "content": "late"})
+        s.turn()
+        s.type(b"typed ", b"\x03\x1b", P0[1:] + b"pasted" + P1)
+        ended = s.until("STOPPED", 2)
+        u = s.enter()
+        check("a Ctrl-C right before a paste whose start marker is cut after its first byte: the typed text and the paste stay", ended and u[-1].endswith("typed pasted") and len(u) == 2, (ended, u))
+        s.close()
+
+    def esc_as_a_reply_ends():
+        """The Esc is read, or still waits for what may follow it, when the reply ends: the queued message is not sent."""
+        def queued(ms, key):
+            s = Run({"delay": 1.5, "content": "FIRST"}, {"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]})
+            s.type(b"go", gap=0.1)
+            os.write(s.f, b"\r")
+            end = time.time() + 5
+            while time.time() < end and not (os.path.exists(s.log) and log_lines(s.log)):
+                s.idle(0.002)
+            at = time.time() + 1.5 - ms / 1000
+            s.type(b"more", b"\r", gap=0.1)
+            s.idle(at - time.time())
+            os.write(s.f, key)
+            return s
+
+        for ms in (30, 80, 130, 180):
+            s = queued(ms, b"\x1b")
+            s.idle(0.8)
+            n, ran = len(log_lines(s.log)), os.path.exists(os.path.join(s.dir, "ran-it"))
+            u = s.enter()
+            check(f"Esc {ms} ms before a reply ends: the queued message waits at the prompt", n == 1 and not ran and u[-1:] == ["more"], (n, ran, u))
+            s.close()
+        s = queued(50, b"\x1b")
+        s.idle(0.1)
+        s.type(P0[1:] + b"pasted" + P1)
+        s.until("ACK")
+        u = s.enter()
+        check("a paste cut after its first byte as a reply ends is no Esc: the queued message goes, the paste stays", u[-2:] == ["more", "pasted"], u)
+        s.close()
+
+    def no_end_in_turn():
+        s = Run({"delay": 20, "content": "late"})
+        s.turn()
+        s.type(P0 + b"no end", b"\x03")
+        first = b"STOPPED" in s.out
+        s.type(b"\x03")
+        ended = s.until("STOPPED", 2)
+        s.type(b" typed on")
+        u = s.enter()
+        check("a paste with no end during a turn: Ctrl-C twice ends it and stops the turn", not first and ended and u[-1].endswith("no end typed on"), (first, ended, u))
+        s.close()
+
+    def no_end_at_prompt():
+        s = Run()
+        s.type(P0 + b"no end", b"\x03", b"\x03", b"typed")
+        u = s.enter()
+        check("a paste with no end at the prompt: Ctrl-C twice ends it and clears the line", u == ["typed"], u)
+        s.close()
+
+    def key_at_question():
+        s = Run(asks, AWL_MODE="ask")
+        s.type(b"go", b"\r", gap=0.1)
+        s.until(ASKS)
+        s.type(b"\x03")
+        check("Ctrl-C at a question stops the turn", s.until("STOPPED", 2) and not os.path.exists(os.path.join(s.dir, "ran-it")), s.out[-200:])
+        s.close()
+
+    def key_in_command():
+        s = Run()
+        t0 = time.time()
+        s.type(b"!sleep 30", b"\r", b"typed ahead", b"\x03", b"new")
+        u = s.enter()
+        check("Ctrl-C ends a !command and drops what was typed ahead of it", time.time() - t0 < 8 and len(u) == 1 and u[0].endswith("\nnew") and "ahead" not in u[0], u)
+        s.close()
+
+    def behind_enter():
+        s = Run(slow)
+        s.type(b"go", b"\r" + P0 + b"one\r", b"/tdd two" + P1)
+        s.until("SLOW", 4)
+        s.idle(0.3)
+        n, u = len(s.users()), s.enter()
+        check("a paste in the same read as the Enter before it is one text of the next prompt", n == 1 and u == ["go", "one\n/tdd two"], (n, u))
+        s.close()
+
+    def behind_esc():
+        s = Run()
+        s.type(b"\x1b" + P0 + b"/tdd\rtwo" + P1)
+        u = s.enter()
+        check("a paste right behind an Esc is text", u == ["/tdd\ntwo"], u)
+        s.close()
+
+    def behind_a_cut_letter():
+        s = Run()
+        s.type(b"\xe9" + P0 + b"/tdd\rtwo" + P1)
+        u = s.enter()
+        check("a paste right behind a letter cut short is text", len(u) == 1 and u[0].endswith("/tdd\ntwo") and "200~" not in u[0] and "tdd body" not in u[0], u)
+        s.close()
+
+    def saved_prompt():
+        s = Run()
+        saved = os.path.join(d, "cfg", "awl", "prompts")
+        os.makedirs(saved)
+        open(os.path.join(saved, "fix.md"), "w").write("Fix this: $ARGUMENTS\n")
+        s.type(b"/fix it with /tdd", b"\r")
+        s.until("ACK")
+        s.idle(0.3)
+        check("a saved prompt names the skills used once", s.out.count(b"skills used: /tdd") == 1 and s.users()[-1].endswith("Fix this: it with /tdd"), (s.out.count(b"skills used: /tdd"), s.users()))
+        s.close()
+
+    def late_marker():
+        s = Run()
+        s.type(b"a\x1b", b"[20", b"0~ /tdd\rtwo" + P1)
+        u = s.enter()
+        check("a start marker that comes in late pieces still starts a paste", len(u) == 1 and u[0].endswith(" /tdd\ntwo") and "tdd body" not in u[0], u)
+        s.close()
+
+    def through_tmux():
+        if not shutil.which("tmux"):
+            print("skip paste bytes through tmux (no tmux)")
+            return
+        tmux = ["tmux", "-L", "awl-bytes-%d" % os.getpid(), "-f", "/dev/null"]
+        s = Run(slow, tmux=tmux)
+        try:
+            s.turn()
+            open(os.path.join(s.dir, "buf"), "wb").write(b"look at this\x03 use /tdd here")
+            subprocess.run(tmux + ["load-buffer", os.path.join(s.dir, "buf")], check=True)
+            subprocess.run(tmux + ["paste-buffer", "-p"], check=True)
+            ended = s.until("SLOW", 4)
+            s.idle(0.3)
+            n, u = len(s.users()), s.enter()
+            check("paste bytes: during a turn, through tmux: the turn goes on, and it is one text", ended and n == 1 and u == ["go", text], (ended, n, u))
+        finally:
+            subprocess.run(tmux + ["kill-server"], capture_output=True)
+            s.close()
+
+    with concurrent.futures.ThreadPoolExecutor(4) as side_by_side:
+        runs = [side_by_side.submit(case, *way) for way in ways for case in (in_turn, at_prompt, at_question, in_command)]
+        runs += [side_by_side.submit(case) for case in (in_views, over_a_turn, key_behind_a_paste, key_before_a_paste, esc_as_a_reply_ends, no_end_in_turn, no_end_at_prompt, key_at_question, key_in_command, behind_enter, behind_esc, behind_a_cut_letter, saved_prompt, late_marker, through_tmux)]
+        for run in runs:
+            run.result()
+
+
+paste_bytes()
+
+
+def stop_at_once():
+    """Ctrl-C reacts within 100 ms wherever awl waits: while its own git, a clipboard tool or a PDF tool hangs, too.
+    What awl started for it ends, /undo that was stopped changes no file, and keys typed since then are the prompt's."""
+    d = tempfile.mkdtemp()
+    tag = "72%d" % os.getpid()
+    tools = os.path.join(d, "tools")
+    os.makedirs(tools)
+    slow = os.path.join(d, "slow")
+    for name in ("git", "wl-paste", "pdftotext", "pdftoppm", "pdfinfo"):
+        real = "exec %s \"$@\"" % shutil.which(name) if name == "git" else "exit 1"
+        with open(os.path.join(tools, name), "w") as f:
+            f.write(f"#!/bin/sh\n[ ! -e {slow} ] || exec {shutil.which("sleep")} {tag}\n{real}\n")
+        os.chmod(os.path.join(tools, name), 0o755)
+    os.symlink(os.path.join(os.environ.get("AWL_TOOL_DIR", "/nonexistent"), "notify-send"), os.path.join(tools, "notify-send"))
+    running = lambda: int(subprocess.run(["pgrep", "-fc", "/sleep %s$" % tag], capture_output=True, text=True).stdout)
+
+    def until(cond, t=6.0):
+        end = time.time() + t
+        while not cond() and time.time() < end:
+            time.sleep(0.002)
+        return cond()
+
+    def hang(on):
+        if on:
+            open(slow, "w").close()
+        elif os.path.exists(slow):
+            os.unlink(slow)
+
+    def stop(t, pat):
+        """From the key to what awl shows for it, in ms."""
+        t.out = b""
+        t0 = time.time()
+        os.write(t.f, b"\x03")
+        until(lambda: pat.encode() in t.out, 9)
+        return (time.time() - t0) * 1000
+
+    def start(turns):
+        hang(False)
+        return Tui(turns, AWL_TOOL_DIR=tools, AWL_SANDBOX="off", WAYLAND_DISPLAY="wayland-test", AWL_COPY_SELECT="off", XDG_STATE_HOME=tempfile.mkdtemp())  # not under the folder: /undo leaves such a folder alone
+
+    command = {"tool_calls": [{"name": "bash", "arguments": {"command": "echo two >a.txt"}}]}
+    t = start([command, {"content": "DONE"}, {"content": "NEXT"}])
+    open(os.path.join(t.d, "a.txt"), "w").write("one\n")
+    hang(True)
+    t.send("go\r")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while awl's own git runs: under 100 ms, and git ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+
+    t = start([command, {"content": "DONE"}, {"content": "NEXT"}])
+    open(os.path.join(t.d, "a.txt"), "w").write("one\n")
+    t.send("go\r")
+    t.until("DONE")
+    t.until("\u203a ")
+    time.sleep(0.3)
+    changed = open(os.path.join(t.d, "a.txt")).read()
+    hang(True)
+    t.send("/undo\r")
+    began = until(running)
+    ms = stop(t, "\u203a ")
+    kept = open(os.path.join(t.d, "a.txt")).read()
+    ended = until(lambda: not running(), 1)
+    hang(False)
+    check("Ctrl-C while /undo runs git: under 100 ms, and no file changes", began and ms < 100 and ended and (changed, kept) == ("two\n", "two\n"), (began, ms, ended, changed, kept))
+    t.send("still here\r")
+    check("Ctrl-C while /undo runs git: what is typed next is a prompt", t.until("NEXT") and t.reqs()[-1]["messages"][-1]["content"].endswith("still here"), t.reqs()[-1]["messages"][-1])
+    t.close()
+
+    t = start([{"content": "NEXT"}])
+    t.out = b""
+    t0 = time.time()
+    t.send("\x1b[200~" + "a line of a long paste\n" * 45000 + "\x1b[201~\x0c")  # Ctrl-L clears the screen once the paste is read
+    read = t.until("\x1b[2J", 20)
+    check("a paste of 1 MB at the prompt is read within a second", read and time.time() - t0 < 1, time.time() - t0)
+    t.close()
+
+    t = start([{"delay": 20, "content": "late"}, {"content": "NEXT"}])
+    t.send("go\r", 0.4)
+    hang(True)
+    t.send("\x16")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while a clipboard tool hangs in a turn: under 100 ms, and it ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+
+    t = start([{"tool_calls": [{"name": "read", "arguments": {"path": "a.pdf"}}]}, {"content": "NEXT"}])
+    open(os.path.join(t.d, "a.pdf"), "wb").write(b"%PDF-1.4\n%%EOF\n")
+    hang(True)
+    t.send("go\r")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while a PDF tool hangs: under 100 ms, and it ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+    hang(False)
+
+
+def key_drops_output():
+    """What a slow terminal has not taken yet is dropped at Ctrl-C and Ctrl-Z in a turn, as the kernel does for a
+    program that leaves the keys to it (not with stty noflsh). The terminal is not read at all until awl can write no
+    more: of what awl wrote before the key, part never arrives, whatever the machine's speed."""
+    reply = {"pace": 0.001, "content": " ".join("w%05d" % i for i in range(20000))}
+
+    def key(k, end, run=(AWL,)):
+        t = Tui([reply, {"content": "NEXT"}], run=run, AWL_SANDBOX="off")
+        t.send("go\r")
+        t.until("w00020")
+        awl = os.tcgetpgrp(t.f)  # awl's own process, also under a shell
+        wrote = lambda: int(re.search(r"wchar: (\d+)", open("/proc/%d/io" % awl).read()).group(1))
+        t.reading = False
+        time.sleep(0.1)
+        t.out = b""
+        start = last = wrote()
+        still, give_up = time.time(), time.time() + 30
+        while (last - start < 6000 or time.time() - still < 0.5) and time.time() < give_up:
+            time.sleep(0.02)
+            now = wrote()
+            if now != last:
+                last, still = now, time.time()
+        os.write(t.f, k)
+        time.sleep(0.3)
+        t.reading = True
+        ended = end(t)
+        return t, ended, last - start, len(t.out)
+
+    def stopped(t):
+        return t.until("STOPPED", 15)
+
+    t, ended, before, after = key(b"\x03", stopped)
+    check("Ctrl-C in a streaming reply: what the terminal has not taken is dropped", ended and before >= 6000 and after < before, (ended, before, after))
+    t.until("\u203a ")
+    time.sleep(0.3)
+    state = dict(re.findall(rb"\x1b\[\?(7|25|1049|2004|2026)([hl])", t.out))  # the last word on each
+    check("... and the terminal is as a prompt needs it: it wraps lines, marks pastes and holds no frame back", state == {b"7": b"h", b"2004": b"h", b"2026": b"l"}, state)
+    t.send("still here\r")
+    check("... and what is typed next is a prompt", t.until("NEXT") and t.reqs()[-1]["messages"][-1]["content"].endswith("still here"), t.reqs()[-1]["messages"][-1])
+    t.close()
+
+    t, ended, before, after = key(b"\x03", stopped, run=("sh", "-c", 'stty noflsh; exec "$0"', AWL))
+    check("Ctrl-C with stty noflsh: all of it arrives", ended and before >= 6000 and after >= before, (ended, before, after))
+    t.close()
+
+    def kid(t):
+        return int(subprocess.run(["pgrep", "-P", str(t.pid), "-x", "awl"], capture_output=True, text=True).stdout)
+
+    def quiet(t):
+        had = -1
+        while had != len(t.out):
+            had = len(t.out)
+            time.sleep(0.5)
+        return open("/proc/%d/stat" % kid(t)).read().rsplit(")", 1)[1].split()[0]
+
+    t, state, before, after = key(b"\x1a", quiet, run=("bash", "-mc", '"$0"; exec sleep 60', AWL))
+    check("Ctrl-Z in a streaming reply: awl stops, and what the terminal has not taken is dropped", state == "T" and before >= 6000 and after < before, (state, before, after))
+    os.kill(kid(t), signal.SIGKILL)
+    t.close()
 
 
 def interrupts():
@@ -7133,6 +8286,8 @@ asked_once()
 view_while_busy()
 log_on_a_terminal()
 interrupts()
+stop_at_once()
+key_drops_output()
 quit_signals()
 notifications()
 copy_on_select()

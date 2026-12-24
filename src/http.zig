@@ -97,7 +97,7 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
         const slice = sys.settleMs(slice0); // held-back output is due before then
         p[3] = sys.eventPoll();
         if (ev_off) p[3].fd = -1;
-        const n = sys.check(linux.poll(&p, p.len, slice)) catch |e| {
+        const n = sys.check(sys.poll(&p, p.len, slice)) catch |e| {
             if (e == error.Interrupted) continue;
             return e;
         };

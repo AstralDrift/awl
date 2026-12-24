@@ -17,7 +17,8 @@ pub const Meta = struct { name: []const u8, desc: []const u8, model: bool };
 /// `/skill:NAME` (prompts.zig) and the command picker read this, not the disk.
 /// `id`: the SKILL.md's (device, inode), so one file reached by two links is one skill.
 pub const Skill = struct { name: []const u8, desc: []const u8, path: []const u8, id: [2]u64 };
-var table: [512]Skill = undefined; // 32 KB of .bss: untouched pages cost no memory
+pub const capacity = 512;
+var table: [capacity]Skill = undefined; // 32 KB of .bss: untouched pages cost no memory
 var known: usize = 0;
 var store: [1 << 20]u8 = undefined; // the table's strings
 var stored: usize = 0;
@@ -240,8 +241,70 @@ pub fn add(head: *Buf, dirs: []const []const u8, each: ?*const fn (dir: []const 
 fn scan(head: ?*Buf, dir: []const u8, listed: ?*[2]usize) void {
     const dfd = sys.open(dir, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return;
     defer sys.close(dfd);
-    var b: [8192]u8 align(8) = undefined;
+    var names = Buf.init(64 << 20);
+    defer names.free();
+    folders(dfd, &names);
+    var order = Buf.init(8 * names.len);
+    defer order.free();
     var listed_dir = false;
+    for (byName(names.items(), &order)) |folder| {
+        var pb: [1024]u8 = undefined;
+        const path = std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ dir, folder }) catch continue;
+        if (@import("sandbox.zig").userHidden(path)) continue; // AWL_SANDBOX_HIDE: not listed, not read
+        var fb: [4096]u8 = undefined; // the frontmatter sits at the top
+        const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch continue;
+        var st: linux.Statx = undefined;
+        const id: [2]u64 = if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &st)) == .SUCCESS) .{ @as(u64, st.dev_major) << 32 | st.dev_minor, st.ino } else .{ 0, 0 };
+        const text = fb[0 .. sys.read(fd, &fb) catch 0];
+        sys.close(fd);
+        if (head != null) @import("sandbox.zig").showSkill(path[0 .. path.len - "/SKILL.md".len]);
+        var db: [1024]u8 = undefined;
+        var m = parse(text, &db) orelse continue;
+        if (m.name.len == 0) m.name = folder; // the Agent Skills layout: the folder names it
+        if (!validName(m.name)) {
+            // Still usable when it can be typed after /skill: (pi loads such names too).
+            const typable = m.name.len <= 64 and for (m.name) |c| (if (c <= ' ' or c >= 0x7f) break false) else true;
+            if (head != null) note("skill {s}: {s} is not a valid name (1-64 of a-z, 0-9, single inner hyphens){s}", .{ path, m.name[0..@min(m.name.len, 80)], if (typable) "" else "; not loaded" });
+            if (!typable) continue;
+        }
+        m.desc = clean(&db, m.desc); // in place: never longer
+        const won = for (table[0..known], 0..) |sk, i| (if (std.mem.eql(u8, sk.name, m.name)) break i) else null;
+        if (won) |i| { // the same file by another link is no clash
+            if (head != null and (id[1] == 0 or !std.mem.eql(u64, &table[i].id, &id))) note("skill {s}: {s} is used, {s} is hidden", .{ m.name, table[i].path, path });
+            continue;
+        }
+        const room = known < table.len and stored + m.name.len + m.desc.len + path.len <= store.len;
+        if (!room) {
+            dropped += 1;
+            if (head != null) note("skill {s}: not loaded, awl keeps {d} skills", .{ path, table.len });
+            continue;
+        }
+        table[known] = .{ .name = keep(m.name).?, .desc = keep(m.desc).?, .path = keep(path).?, .id = id };
+        known += 1;
+        const h = head orelse continue;
+        const l = listed.?;
+        if (!m.model) continue;
+        if (l[0] == max_skills) {
+            l[1] += 1;
+            continue;
+        }
+        if (l[0] == 0) bufm.escape(h, "\n\n# Skills\nWhen a task matches a skill below, read its SKILL.md with the read tool (limit 2000) before you start, then follow it.");
+        var lb: [1600]u8 = undefined;
+        if (!listed_dir) {
+            bufm.escape(h, std.fmt.bufPrint(&lb, "\nIn {s}/<name>/SKILL.md:", .{dir}) catch continue);
+            listed_dir = true;
+        }
+        const desc = cut(m.desc, max_desc);
+        // The model reads <dir>/<name>/SKILL.md: a folder named otherwise is given.
+        var fb2: [300]u8 = undefined;
+        const named = if (std.mem.eql(u8, folder, m.name)) "" else std.fmt.bufPrint(&fb2, " (folder {s})", .{folder}) catch "";
+        bufm.escape(h, std.fmt.bufPrint(&lb, "\n- {s}{s}: {s}{s}", .{ m.name, named, desc, if (desc.len < m.desc.len) "…" else "" }) catch continue);
+        l[0] += 1;
+    }
+}
+
+fn folders(dfd: sys.fd_t, names: *Buf) void {
+    var b: [8192]u8 align(8) = undefined;
     while (true) {
         const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch break;
         if (got == 0) break;
@@ -251,60 +314,23 @@ fn scan(head: ?*Buf, dir: []const u8, listed: ?*[2]usize) void {
             off += e.reclen;
             const folder = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
             if (folder.len == 0 or folder[0] == '.') continue;
-            var pb: [1024]u8 = undefined;
-            const path = std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ dir, folder }) catch continue;
-            if (@import("sandbox.zig").userHidden(path)) continue; // AWL_SANDBOX_HIDE: not listed, not read
-            var fb: [4096]u8 = undefined; // the frontmatter sits at the top
-            const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch continue;
-            var st: linux.Statx = undefined;
-            const id: [2]u64 = if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &st)) == .SUCCESS) .{ @as(u64, st.dev_major) << 32 | st.dev_minor, st.ino } else .{ 0, 0 };
-            const text = fb[0 .. sys.read(fd, &fb) catch 0];
-            sys.close(fd);
-            if (head != null) @import("sandbox.zig").showSkill(path[0 .. path.len - "/SKILL.md".len]);
-            var db: [1024]u8 = undefined;
-            var m = parse(text, &db) orelse continue;
-            if (m.name.len == 0) m.name = folder; // the Agent Skills layout: the folder names it
-            if (!validName(m.name)) {
-                // Still usable when it can be typed after /skill: (pi loads such names too).
-                const typable = m.name.len <= 64 and for (m.name) |c| (if (c <= ' ' or c >= 0x7f) break false) else true;
-                if (head != null) note("skill {s}: {s} is not a valid name (1-64 of a-z, 0-9, single inner hyphens){s}", .{ path, m.name[0..@min(m.name.len, 80)], if (typable) "" else "; not loaded" });
-                if (!typable) continue;
-            }
-            m.desc = clean(&db, m.desc); // in place: never longer
-            const won = for (table[0..known], 0..) |sk, i| (if (std.mem.eql(u8, sk.name, m.name)) break i) else null;
-            if (won) |i| { // the same file by another link is no clash
-                if (head != null and (id[1] == 0 or !std.mem.eql(u64, &table[i].id, &id))) note("skill {s}: {s} is used, {s} is hidden", .{ m.name, table[i].path, path });
-                continue;
-            }
-            const room = known < table.len and stored + m.name.len + m.desc.len + path.len <= store.len;
-            if (!room) {
-                dropped += 1;
-                if (head != null) note("skill {s}: not loaded, awl keeps {d} skills", .{ path, table.len });
-                continue;
-            }
-            table[known] = .{ .name = keep(m.name).?, .desc = keep(m.desc).?, .path = keep(path).?, .id = id };
-            known += 1;
-            const h = head orelse continue;
-            const l = listed.?;
-            if (!m.model) continue;
-            if (l[0] == max_skills) {
-                l[1] += 1;
-                continue;
-            }
-            if (l[0] == 0) bufm.escape(h, "\n\n# Skills\nWhen a task matches a skill below, read its SKILL.md with the read tool (limit 2000) before you start, then follow it.");
-            var lb: [1600]u8 = undefined;
-            if (!listed_dir) {
-                bufm.escape(h, std.fmt.bufPrint(&lb, "\nIn {s}/<name>/SKILL.md:", .{dir}) catch continue);
-                listed_dir = true;
-            }
-            const desc = cut(m.desc, max_desc);
-            // The model reads <dir>/<name>/SKILL.md: a folder named otherwise is given.
-            var fb2: [300]u8 = undefined;
-            const named = if (std.mem.eql(u8, folder, m.name)) "" else std.fmt.bufPrint(&fb2, " (folder {s})", .{folder}) catch "";
-            bufm.escape(h, std.fmt.bufPrint(&lb, "\n- {s}{s}: {s}{s}", .{ m.name, named, desc, if (desc.len < m.desc.len) "…" else "" }) catch continue);
-            l[0] += 1;
+            names.add(folder);
+            names.byte(0);
         }
     }
+}
+
+fn byName(names: []const u8, order: *Buf) []const []const u8 {
+    const n = std.mem.count(u8, names, &.{0});
+    const sorted = @as([*][]const u8, @ptrCast(@alignCast(order.extend(n * @sizeOf([]const u8)).ptr)))[0..n];
+    var it = std.mem.splitScalar(u8, names, 0);
+    for (sorted) |*name| name.* = it.next().?;
+    std.sort.pdq([]const u8, sorted, {}, struct {
+        fn before(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.before);
+    return sorted;
 }
 
 pub fn cut(s: []const u8, w: usize) []const u8 {
@@ -337,6 +363,16 @@ test "skill frontmatter: inline, quoted and folded descriptions" {
 test "skill names: the Agent Skills rule" {
     for ([_][]const u8{ "tdd", "a", "pdf-2-text", "x" ** 64 }) |n| try t.expect(validName(n));
     for ([_][]const u8{ "", "-a", "a-", "a--b", "Tdd", "a_b", "a b", "x" ** 65, "a\x1b" }) |n| try t.expect(!validName(n));
+}
+
+test "skills are read in the byte order of their folder names" {
+    var order = Buf.init(4096);
+    defer order.free();
+    const sorted = byName("tidy\x00Zed\x00a-b\x00tdd\x00a\x00\xc3\xa9t\x00tdd-2\x00", &order);
+    for ([_][]const u8{ "Zed", "a", "a-b", "tdd", "tdd-2", "tidy", "\xc3\xa9t" }, sorted) |want, got| try t.expectEqualStrings(want, got);
+    var none = Buf.init(4096);
+    defer none.free();
+    try t.expectEqual(0, byName("", &none).len);
 }
 
 test "clean: control bytes and C1 become ?, text stays" {
