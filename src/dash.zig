@@ -187,8 +187,7 @@ pub fn open() void {
     flash_n = 0;
     pv_name_n = 0;
     last_frame.reset();
-    @memcpy(sel_name_b[0..this_name.len], this_name);
-    sel_name_n = this_name.len;
+    selectName(this_name);
     sel_job = 0;
     tail_key = .{ 0, 0, 0, 0 };
     rescan();
@@ -262,8 +261,7 @@ fn rescan() void {
     rows = agents.scan(if (all_folders) null else session.start_cwd, all);
     if (pending_n > 0) {
         for (rows) |*r| if (std.mem.startsWith(u8, r.title(), pending_b[0..pending_n])) {
-            @memcpy(sel_name_b[0..r.name_n], r.name());
-            sel_name_n = r.name_n;
+            selectName(r.name());
             sel_job = 0;
             pending_n = 0;
             break;
@@ -371,8 +369,12 @@ fn selectedJob() ?*const JobView {
 fn remember() void {
     sel_job = if (selectedJob()) |j| j.id else 0;
     const r = selected() orelse return;
-    @memcpy(sel_name_b[0..r.name_n], r.name());
-    sel_name_n = r.name_n;
+    selectName(r.name());
+}
+
+fn selectName(name: []const u8) void {
+    sel_name_n = if (name.len <= sel_name_b.len) name.len else 0;
+    @memcpy(sel_name_b[0..sel_name_n], name[0..sel_name_n]);
 }
 
 /// Move the selection by `d` sessions (section titles are skipped).
@@ -659,13 +661,10 @@ fn submit() ?Action {
             rescan();
         },
         .confirm_delete => if (r) |x| {
-            const t = short(x.title(), 40);
-            var tb: [160]u8 = undefined;
-            @memcpy(tb[0..t.len], t);
+            flash(false, "deleted “{s}”", .{short(x.title(), 40)});
             agents.remove(x.path(&pb));
             move(1);
             rescan();
-            flash(false, "deleted “{s}”", .{tb[0..t.len]});
         },
     }
     return null;
@@ -739,7 +738,7 @@ fn dur(secs: u32, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d}h {d}m", .{ secs / 3600, secs / 60 % 60 }) catch "";
 }
 
-const Look = struct { icon: []const u8, color: []const u8, word: []const u8, detail: []const u8 = "" };
+const Look = struct { icon: []const u8, color: []const u8, word: []const u8, detail: []const u8 = "", loud: bool = false };
 
 /// How a session shows: icon, color, a state word and a detail line.
 fn look(r: *const Row, buf: []u8) Look {
@@ -750,7 +749,7 @@ fn look(r: *const Row, buf: []u8) Look {
     const l = &r.live;
     if (l.alive and l.kind == .tui) return .{ .icon = if (l.state == .running) spin else "◉", .color = ui.accent(), .word = "open in another terminal", .detail = if (l.state == .running) l.doing() else "idle" };
     return switch (agents.shownState(l)) {
-        .waiting => .{ .icon = "?", .color = ui.yellow(), .word = "needs you", .detail = std.fmt.bufPrint(buf, "wants to {s}", .{l.question()}) catch "" },
+        .waiting => .{ .icon = "?", .color = ui.yellow(), .word = "needs you", .loud = true, .detail = std.fmt.bufPrint(buf, "wants to {s}", .{l.question()}) catch "" },
         .running => .{ .icon = spin, .color = ui.accent(), .word = "running", .detail = std.fmt.bufPrint(buf, "step {d} · {s}", .{ l.step, l.doing() }) catch "" },
         .done, .failed, .stopped, .timed_out => ended(r, buf),
         .idle => .{ .icon = "○", .color = ui.muted(), .word = "saved" },
@@ -769,7 +768,7 @@ fn ended(r: *const Row, buf: []u8) Look {
         .done => .{ .icon = "✓", .color = ui.green(), .word = "done", .detail = std.fmt.bufPrint(buf, "done in {s}{s}", .{ took, if (changed > 0) (std.fmt.bufPrint(&cb, " · {d} file{s} changed", .{ changed, if (changed == 1) "" else "s" }) catch "") else "" }) catch "" },
         .failed => .{ .icon = "✗", .color = ui.red(), .word = "failed", .detail = if (f.why_n == 0) "ended unexpectedly" else std.fmt.bufPrint(buf, "failed{s}{s}", .{ why[0], why[1] }) catch "failed" },
         .timed_out => .{ .icon = "✗", .color = ui.red(), .word = "timed out", .detail = std.fmt.bufPrint(buf, "timed out after {s}{s}{s}", .{ took, why[0], why[1] }) catch "timed out" },
-        .stopped => .{ .icon = "■", .color = ui.yellow(), .word = "stopped", .detail = std.fmt.bufPrint(buf, "stopped after {s}{s}", .{ took, if (r.parent_n == 0) " · m continues it" else "" }) catch "stopped" },
+        .stopped => .{ .icon = "■", .color = ui.yellow(), .word = "stopped", .loud = true, .detail = std.fmt.bufPrint(buf, "stopped after {s}{s}", .{ took, if (r.parent_n == 0) " · m continues it" else "" }) catch "stopped" },
         else => .{ .icon = "○", .color = ui.muted(), .word = "saved" },
     };
 }
@@ -1007,7 +1006,7 @@ fn listLine(o: *Out, li: usize, w: usize, title_col: usize) void {
     o.sgr(ui.plain());
     o.pad(start + title_w);
     if (detail_w > 0) {
-        o.sgr(if (lk.color.ptr == ui.yellow().ptr) ui.yellow() else ui.muted());
+        o.sgr(if (lk.loud) ui.yellow() else ui.muted());
         o.text(detail, detail_w -| (1 + cols(quiet)));
         if (r.has_live and r.live.quiet() >= 60) o.sgr(ui.yellow());
         o.text(quiet, detail_w -| 1);
@@ -1181,9 +1180,7 @@ fn previewJob(j: *const JobView, x: usize, y: usize, w: usize, h: usize) void {
     var lb: [200]u8 = undefined;
     var mb: [400]u8 = undefined;
     const lk = jobLook(j, &lb);
-    wrap(&rb, 'T', j.cmd, w, "", "");
-    if (j.cmd.len >= 296) rb.truncate(rb.len - 1);
-    if (j.cmd.len >= 296) rb.add("…\n");
+    wrap(&rb, 'T', if (j.cmd.len >= 296) std.fmt.bufPrint(&mb, "{s}…", .{std.mem.trim(u8, j.cmd, " \n")}) catch j.cmd else j.cmd, w, "", "");
     wrap(&rb, 'S', std.fmt.bufPrint(&mb, "{s} {s} · background job {d}{s}", .{ lk.icon, lk.detail, j.id, if (j.held) " · left running by a command that ended" else "" }) catch "", w, "", "  ");
     wrap(&rb, 'S', std.fmt.bufPrint(&mb, "log: {s}", .{j.log}) catch "", w, "  ", "    ");
     rb.add("_\n");
@@ -1477,8 +1474,9 @@ fn loadPreview(r: *Row) void {
                 }
                 var eb: [700]u8 = undefined;
                 var rel: [600]u8 = undefined; // paths under the session's folder read as relative
-                const n_rel = std.mem.replace(u8, s[0..@min(s.len, 300)], r.cwd(), ".", &rel);
-                const shown = rel[0 .. @min(s.len, 300) - n_rel * r.cwd().len + n_rel];
+                const whole = s[0..@min(s.len, 300)];
+                const n_rel = if (r.cwd_n > 0) std.mem.replace(u8, whole, r.cwd(), ".", &rel) else 0;
+                const shown = if (n_rel > 0) rel[0 .. whole.len - n_rel * r.cwd_n + n_rel] else whole;
                 const tidy = if (std.mem.startsWith(u8, shown, "./")) shown[2..] else shown;
                 toolEntry(std.fmt.bufPrint(&eb, "{s} {s}", .{ name, tidy }) catch name);
             }
@@ -1514,7 +1512,9 @@ fn toolEntry(text: []const u8) void {
 fn entry(style: u8, text: []const u8) void {
     if (style != 't') last_tool_n = 0;
     pv.byte(style);
+    const from = pv.len;
     pv.add(text);
+    std.mem.replaceScalar(u8, pv.items()[from..], 0, ' ');
     pv.byte(0);
 }
 
@@ -1891,6 +1891,45 @@ test "a status file seen before its first line is read again once it has one" {
     try sys.writeAll(f, "{\"pid\":1,\"kind\":\"sub\",\"state\":\"running\",\"step\":1,\"doing\":\"\"}\n");
     refresh();
     try t.expect(rows[0].has_live and watchable(&rows[0]));
+}
+
+test "a session file with a name longer than any in the list is not selected in it" {
+    selectName("n" ** 72);
+    try std.testing.expectEqualStrings("n" ** 72, sel_name_b[0..sel_name_n]);
+    selectName("n" ** 100 ++ ".jsonl");
+    try std.testing.expectEqual(@as(usize, 0), sel_name_n);
+}
+
+test "a deleted session's title is said whole when its tabs and accents show as more bytes than a title has" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-del-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    session.setMeta("m", session.start_cwd);
+    session.create(session.start_meta);
+    var pb: [600]u8 = undefined;
+    const p = try std.fmt.bufPrint(&pb, "{s}", .{session.path});
+    session.close();
+    defer {
+        var zb: [600]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&eb, "{s}{s}", .{ root, sub }) catch ""));
+    }
+    const title = "a\tb\tc\td\te" ++ "\u{301}" ** 70;
+    _ = agents.putSidecar(p, ".title", title);
+    selectName(std.fs.path.basename(p));
+    sel_job = 0;
+    rescan();
+    defer rows_mem.free();
+    try t.expectEqual(@as(usize, 1), rows.len);
+    try t.expectEqualStrings(title, selected().?.title());
+    startInput(.confirm_delete, "");
+    _ = inputKey(.{ .char = 'y' });
+    try t.expect(!sys.exists(p));
+    try t.expectEqualStrings("deleted “a       b       c       d       e" ++ "\u{301}" ** 70 ++ "”", flash_b[0..flash_n]);
 }
 
 test "wrap breaks at spaces and keeps prefixes" {

@@ -6,6 +6,37 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- When the kernel gives no random bytes, awl opens no TLS connection, sends no DNS query and writes no file, and says so.
+  It went on with whatever was in memory.
+- A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
+- A prompt is sent whole whatever waits before it: with notices waiting (background work, `!` output, `/undo`) the end of
+  a long one was cut without a word. Notices too long for one message are cut with a note.
+- The output of a `!command` reaches the model with its end; past 16 KB the last lines were dropped without a word.
+- A refreshed token, a dropped image or a smaller reply limit no longer uses up one of the five retries.
+- When a request is too long and the summary request fails too, the error shown is the first one.
+- `AWL_SWITCH_REASONING=drop`: a resumed session with a large image no longer sends the old model's reasoning.
+- `/usage` no longer hangs on a prompt that is not UTF-8, and wide characters keep its columns.
+- A file with a name of more than 242 bytes can be written. A write refused for a longer name than 255, or for want of
+  random bytes, leaves no new folder behind.
+- Writing through a link that leads nowhere is refused by name. With the sandbox off awl said it worked and made the file
+  `/nonexistent`; with it on the message named that path.
+- A plan-mode or `network: true` command no longer ends with a note about a background process it did not leave.
+- `fetch` follows a redirect to `HTTP://…` in capitals, by the same rules, and refuses one to another scheme (`ftp:`,
+  `mailto:`) by its name; it was asked for as a path on the first site.
+- The agents view no longer crashes on a session that names no folder and has a tool call with a path or a command.
+- Deleting a session whose title has tabs or many accents no longer writes past the title's room in memory.
+- The agents view opens beside a session file with a name over 72 bytes (`awl -r FILE`) without writing past its room.
+- A zero byte in the model's text no longer shows what follows it as your words in the agents view's preview.
+- An awl that was killed in the middle of a turn shows as ended unexpectedly in the agents view, not as running.
+- A background job whose command starts with hundreds of spaces has a readable title in the agents view.
+- Under `NO_COLOR` the details in the agents view's list are dim again.
+- Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
+- `/diff` shows what is staged in a repository with no commit yet.
+- Escape pressed twice very fast at a question stops the task, as one Escape does.
+- Arrow and other keys pressed while awl works are all kept for the prompt; past 256 bytes they were lost, and the last
+  one could be cut in the middle.
+- A stray first byte of a character at the prompt no longer takes the next Ctrl keys, Enter or Backspace as text.
+- An editor (Ctrl-G) that a signal ended leaves the prompt as it was, and awl says so when it could not start one.
 - The system prompt no longer says "Be concise: keep your reasoning short and act.": how much a model thinks is set by
   its effort alone. In 12 pairs of runs with Muse Glimmer 1.5 at `xhigh`, both prompts solved every task. Without the
   sentence 11 of the 12 cost more, 1.8 times as much by the geometric mean, while the average cost was the same, because

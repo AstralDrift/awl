@@ -52,6 +52,22 @@ pub fn read(fd: fd_t, buf: []u8) Error!usize {
     };
 }
 
+pub const no_random = "the kernel gave no random bytes";
+
+pub fn random(buf: []u8) error{NoRandom}!void {
+    var b = buf;
+    var interrupted: usize = 0;
+    while (b.len > 0) {
+        const n = check(linux.getrandom(b.ptr, b.len, 0)) catch |e| {
+            interrupted += 1;
+            if (e == error.Interrupted and interrupted < 1000) continue;
+            return error.NoRandom;
+        };
+        if (n == 0) return error.NoRandom;
+        b = b[n..];
+    }
+}
+
 /// ACK what arrives on socket `fd` at once. A server without TCP_NODELAY that writes a response in
 /// pieces (Python's socket: tests/fake_sse.py) holds its second write until the first is ACKed, and
 /// Linux delays that ACK up to 40 ms on a kept connection. llama-server (cpp-httplib 0.64, measured

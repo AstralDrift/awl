@@ -1562,7 +1562,7 @@ fn moveAside(p: [:0]const u8) bool {
     var k: usize = 0;
     while (k < 4) : (k += 1) {
         var rnd: [8]u8 = undefined;
-        _ = linux.getrandom(&rnd, rnd.len, 0);
+        if (k > 0) sys.random(&rnd) catch return false;
         const q = sys.z(&qb, (if (k == 0) std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused", .{p}) else std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused-{x}", .{ p, std.mem.readInt(u64, &rnd, .little) })) catch return false);
         // RENAME_NOREPLACE: never over an earlier refused copy
         const e = linux.errno(linux.renameat2(linux.AT.FDCWD, p, linux.AT.FDCWD, q, .{ .NOREPLACE = true }));
@@ -2764,7 +2764,7 @@ fn dockerStart(a: *Args, sum: u64, files: u64) ?[]const u8 {
     };
     if (M.m.overflow) return "the sandbox did not start: too many paths to hide or pin (sockets, linked worktrees?); AWL_SANDBOX_SOCKETS names ones to keep, or clean /tmp";
     var nb: [48]u8 = undefined;
-    cname.set(docker.newName(&nb));
+    cname.set(docker.newName(&nb) catch return "the sandbox did not start: " ++ sys.no_random);
     M.d = .{};
     if (docker.runArgv(&M.d, &M.m, cname.s(), net, root)) |why| return why;
     if (M.d.overflow) return "the sandbox did not start: too many paths to mount in the container";
@@ -2990,6 +2990,7 @@ fn watchHidden(sum: u64) bool {
     watch_noted = false;
     if (hide_n == 0 and table < 0) return true;
     if (pidfd < 0) return false;
+    const parent = linux.getpid();
     const rc = linux.fork();
     if (linux.errno(rc) != .SUCCESS) return false;
     if (rc != 0) {
@@ -2997,6 +2998,7 @@ fn watchHidden(sum: u64) bool {
         return true;
     }
     _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
+    if (linux.getppid() != parent) linux.exit_group(0);
     _ = linux.setsid(); // out of the terminal's foreground group: Ctrl-C is awl's
     const own = table;
     const pfd = linux.fcntl(pidfd, linux.F.DUPFD, 5);
@@ -3361,6 +3363,25 @@ fn keyFilter(comptime cpu: std.Target.Cpu.Arch) []const SockFilter {
     f[deny] = I(ret, linux.SECCOMP.RET.ERRNO | @as(u32, @intFromEnum(linux.E.PERM)), 0, 0);
     const out = f;
     return &out;
+}
+
+pub fn withoutRandom(comptime f: fn () bool) !bool {
+    const pid = try sys.check(linux.fork());
+    if (pid == 0) {
+        const code = [_]SockFilter{
+            .{ .code = 0x20, .jt = 0, .jf = 0, .k = 0 },
+            .{ .code = 0x15, .jt = 0, .jf = 1, .k = @intFromEnum(linux.SYS.getrandom) },
+            .{ .code = 0x06, .jt = 0, .jf = 0, .k = linux.SECCOMP.RET.ERRNO | @as(u32, @intFromEnum(linux.E.NOSYS)) },
+            .{ .code = 0x06, .jt = 0, .jf = 0, .k = linux.SECCOMP.RET.ALLOW },
+        };
+        const prog = extern struct { len: u16, filter: [*]const SockFilter }{ .len = code.len, .filter = &code };
+        _ = linux.prctl(@intFromEnum(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0);
+        if (linux.errno(linux.seccomp(linux.SECCOMP.SET_MODE_FILTER, 0, &prog)) != .SUCCESS) linux.exit_group(2);
+        linux.exit_group(if (f()) 0 else 1);
+    }
+    var status: u32 = 0;
+    _ = try sys.check(linux.wait4(@intCast(pid), &status, 0, null));
+    return status == 0;
 }
 
 /// Inside a Docker sandbox (awl sandbox-hold, sandbox-exec): what execIn sets for every command
@@ -4096,6 +4117,25 @@ test "sandbox: symlinks resolve before the rule" {
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/out", .{dir}) catch unreachable));
     try t.expect(!writable(std.fmt.bufPrint(&pb, "{s}/dangling", .{dir}) catch unreachable));
     try t.expect(writable(std.fmt.bufPrint(&pb, "{s}/new/file", .{dir}) catch unreachable));
+}
+
+test "sandbox: a refused file is moved aside without random bytes, and never to a name made of none" {
+    const f = struct {
+        fn f() bool {
+            var tmp = t.tmpDir(.{});
+            defer tmp.cleanup();
+            var b: [4096]u8 = undefined;
+            const n = tmp.dir.realPath(t.io, &b) catch return false;
+            var pb: [4200]u8 = undefined;
+            const p = std.fmt.bufPrintZ(&pb, "{s}/g", .{b[0..n]}) catch return false;
+            for (0..2) |k| {
+                tmp.dir.writeFile(t.io, .{ .sub_path = "g", .data = "" }) catch return false;
+                if (moveAside(p) != (k == 0)) return false;
+            }
+            return sys.exists(p);
+        }
+    }.f;
+    try t.expect(try withoutRandom(f));
 }
 
 test "sandbox: the walk to a settings file: what commands could change on it is found, or it is refused" {

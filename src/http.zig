@@ -22,7 +22,7 @@ pub const Url = struct {
     named: bool = false, // ip comes from resolve(), not the URL
 };
 
-pub const Error = error{ BadUrl, Connect, Http, Closed, Cancel, Resolve, Tls } || sys.Error;
+pub const Error = error{ BadUrl, Connect, Http, Closed, Cancel, Resolve, Tls, NoRandom } || sys.Error;
 
 var base_b: [1024]u8 = undefined; // a base that needs /v1 added (one URL per run)
 
@@ -30,7 +30,7 @@ var base_b: [1024]u8 = undefined; // a base that needs /v1 added (one URL per ru
 pub fn parseUrl(s0: []const u8) Error!Url {
     var s = s0;
     var u = Url{};
-    if (std.mem.startsWith(u8, s, "http://")) s = s[7..] else if (std.mem.startsWith(u8, s, "https://")) {
+    if (std.ascii.startsWithIgnoreCase(s, "http://")) s = s[7..] else if (std.ascii.startsWithIgnoreCase(s, "https://")) {
         s = s[8..];
         u.tls = true;
         u.port = 443;
@@ -62,7 +62,11 @@ pub fn parseUrl(s0: []const u8) Error!Url {
 /// Look up a host name once (/etc/hosts, then the resolv.conf nameservers). Addresses pass through.
 pub fn resolve(u: *Url) Error!void {
     if (!u.named) return;
-    u.ip = dns.resolve(u.name) orelse return error.Resolve;
+    u.ip = try dns.resolve(u.name) orelse return error.Resolve;
+}
+
+pub fn unresolved(e: Error) []const u8 {
+    return if (e == error.NoRandom) sys.no_random else "checked /etc/hosts and the resolv.conf nameservers";
 }
 
 /// No byte from the model for this long ends the request (AWL_TIMEOUT; < 0: wait forever). A worker
