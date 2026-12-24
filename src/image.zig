@@ -67,10 +67,8 @@ pub fn partsLen() usize {
     return n;
 }
 
-/// The held images whose marker is in `text`, as `,{"type":"image_url",…}` parts appended to `out`;
-/// then forgets them all. Returns how many were written.
 pub fn writeParts(text: []const u8, out: *Buf) usize {
-    defer reset();
+    defer if (!waiting) reset();
     var k: usize = 0;
     for (pending[0..n_pending], 1..) |*p, i| {
         var mb: [16]u8 = undefined;
@@ -81,6 +79,16 @@ pub fn writeParts(text: []const u8, out: *Buf) usize {
         k += 1;
     }
     return k;
+}
+
+pub var waiting = false;
+
+pub fn named(text: []const u8) bool {
+    for (0..n_pending) |i| {
+        var mb: [16]u8 = undefined;
+        if (std.mem.indexOf(u8, text, marker(i + 1, &mb)) != null) return true;
+    }
+    return false;
 }
 
 const part_open = ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"";
@@ -310,7 +318,7 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: 
             .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (int) sys.sigfd else -1, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
         };
-        const n_ready = sys.check(linux.poll(&fds, 2, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
+        const n_ready = sys.check(sys.poll(&fds, 2, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
             if (e == error.Interrupted) continue;
             ok = false;
             break;
@@ -438,4 +446,22 @@ test "capture: Ctrl-C stops a poppler run (int), never a clipboard read" {
     try t.expectEqualStrings("hi\n", out.items());
     try t.expectError(error.Cancel, capture(&av, -1, false, true, &out, 4096, 5000));
     sys.close(p[0]);
+}
+
+test "images: one named in a message still waiting outlives the message sent before it" {
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    defer {
+        waiting = false;
+        reset();
+    }
+    _ = try add("\x89PNG\r\n\x1a\n1");
+    _ = try add("\x89PNG\r\n\x1a\n2");
+    try t.expect(named("see [image 2]") and !named("see [image 3]"));
+    waiting = true;
+    try t.expectEqual(1, writeParts("[image 1]", &o));
+    try t.expectEqual(2, count());
+    waiting = false;
+    try t.expectEqual(1, writeParts("[image 2]", &o));
+    try t.expectEqual(0, count());
 }

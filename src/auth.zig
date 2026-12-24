@@ -137,7 +137,7 @@ pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
             .{ .fd = fds[1], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
         };
-        const rc = sys.check(linux.poll(&p, if (sys.sigfd >= 0) 3 else 2, @intCast(left))) catch |e| {
+        const rc = sys.check(sys.poll(&p, if (sys.sigfd >= 0) 3 else 2, @intCast(left))) catch |e| {
             if (e == error.Interrupted) continue;
             ok = false;
             break;

@@ -186,7 +186,8 @@ pub var waiting = false;
 pub var cursor_row: ?usize = null;
 var cursor_asks: usize = 0;
 var asked = false;
-var part: [96]u8 = undefined;
+pub const part_max = 96;
+var part: [part_max]u8 = undefined;
 var part_n: usize = 0;
 
 pub fn question() []const u8 {

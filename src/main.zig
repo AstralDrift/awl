@@ -172,6 +172,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var cont = false;
     var idle = false;
     var bg = false;
+    var typed = false;
     var want_model: ?[]const u8 = null;
     var json = false;
     var skip_perms = false;
@@ -220,6 +221,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             tui.start_full = true;
         } else if (eq(u8, a, "--bg")) {
             bg = true;
+        } else if (eq(u8, a, "--typed")) {
+            typed = true;
         } else if (eq(u8, a, "--trust")) {
             trust = true;
         } else if (eq(u8, a, "--sub")) {
@@ -240,7 +243,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     }
 
     var stdin_b = Buf.init(1 << 30);
-    if (tools.subagent and prompt == null) { // the agent tool sends the prompt on stdin: no argv limit, not in /proc/PID/cmdline
+    if ((tools.subagent or typed) and prompt == null) { // the agent tool sends the prompt on stdin: no argv limit, not in /proc/PID/cmdline
         while (true) {
             const dst = stdin_b.extend(1 << 16);
             const n = sys.read(0, dst) catch 0;
@@ -248,6 +251,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             if (n == 0) break;
         }
         if (stdin_b.len > 0) prompt = stdin_b.items();
+        if (typed) _ = linux.ftruncate(0, 0);
     }
     if ((bg or json or tools.subagent) and prompt == null) {
         sys.writeAll(sys.stderr, usage) catch {};
@@ -417,21 +421,23 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         if (skills.untrusted + skills.untrusted_prompts + skills.untrusted_agents > 0) sys.writeAll(sys.stderr, std.fmt.bufPrint(&nb, "awl: {s} of this repository not loaded: the folder is not trusted (--trust loads them)\n", .{skills.offText(&ob, skills.untrusted, skills.untrusted_prompts, skills.untrusted_agents)}) catch "") catch {};
         if (skills.notes().len > 0) sys.writeAll(sys.stderr, skills.notes()) catch {};
     }
-    // `-p "/review"` or `-p "/skill:NAME args"` expands as at the TUI's prompt, in a background
-    // agent too; other text, /etc/hosts included, goes as typed. An unknown skill is exit 2 with
-    // no request.
     var ex = bufm.Buf.init(8 << 20);
     var desc = bufm.Buf.init(4096);
     const p = prompt orelse "";
-    const kind = if (p.len > 1 and p[0] == '/') (@import("prompts.zig").expandLine(agent.projectRoot(cwd), p, &ex, &desc) catch |e| die("{s}: {s}", .{ p[0 .. std.mem.indexOfScalar(u8, p, ' ') orelse p.len], switch (e) {
-        error.UnknownSkill => "no such skill",
-        error.TooBig => "SKILL.md is 1 MiB or more",
-        error.Unreadable => "cannot read its SKILL.md",
-    } })) else null;
-    const sent = if (kind != null) ex.items() else p;
+    const prompts = @import("prompts.zig");
+    var given = bufm.Buf.init(p.len);
+    given.add(p);
+    const text: @import("marked.zig").Text = if (typed) .{ .bytes = p } else @import("marked.zig").enter(given.items(), .typed);
+    if (prompt != null) prompts.writer = if (tools.subagent) .model else .argument;
+    const kind = if (p.len > 1 and p[0] == '/') (prompts.expandLine(agent.projectRoot(cwd), text, &ex, &desc) catch die("{s}", .{prompts.skill_refusal.items()})) else null;
+    const sent = if (kind != null) ex.items() else prompts.withSkills(text, &ex) catch die("{s}", .{prompts.skill_refusal.items()});
+    if (!bg and !json) agent.noteSkills();
     if (prompt != null and !bg and !tools.subagent) sandboxGate(json);
     agent.wait_jobs = prompt != null; // -p, --bg, --sub: nobody comes back for what still runs
-    if (bg) return background(sent);
+    if (bg) {
+        prompts.writer = .sent;
+        return background(sent);
+    }
     if (prompt != null) {
         defer agents.end(); // a subagent's status file goes when it does
         const t0 = sys.nowNs();
@@ -558,7 +564,7 @@ fn background(prompt: []const u8) u8 {
     var o = agent.run();
     while (o == .done) {
         const more = agents.bgSteer() orelse break;
-        agent.user(more);
+        agent.say(more, "user");
         o = agent.run();
     }
     const end: agents.State = switch (o) {
@@ -683,5 +689,7 @@ test {
     _ = @import("image.zig");
     _ = @import("owl.zig");
     _ = @import("selcopy.zig");
+    _ = @import("marked.zig");
+    _ = @import("terminal.zig");
     _ = @import("quota.zig");
 }
