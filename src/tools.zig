@@ -2594,9 +2594,11 @@ const log_flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .
 const log_cap: usize = 64 << 20;
 
 pub fn keepText(text: []const u8, name: *[64]u8) ?[]const u8 {
-    log_seq += 1;
-    const path = std.fmt.bufPrintZ(name, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch return null;
-    const f = sys.open(path, log_flags, 0o600) catch return null;
+    const f, const path = for (0..100) |_| {
+        log_seq += 1;
+        const path = std.fmt.bufPrintZ(name, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch return null;
+        break .{ sys.open(path, log_flags, 0o600) catch |e| if (e == error.Exists) continue else return null, path };
+    } else return null;
     defer sys.close(f);
     sys.writeAll(f, text) catch {
         _ = linux.unlinkat(linux.AT.FDCWD, path, 0);

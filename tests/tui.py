@@ -7743,6 +7743,18 @@ def dropped_files():
         u = t.enter()
         check("dropped: a file:// address with a byte no name has stays text, " + url[-4:], u == url + " now", u)
     t.close()
+    t = Prompt()
+    big = "a long line of a paste\n" * 20
+    taken = ["/tmp/awl-%d-%d.txt" % (t.pid, n) for n in range(1, 4)]
+    for x in taken:
+        open(x, "w").write("another program's")
+    t.type(pasted(big), "\x06")
+    u = t.enter()
+    m = re.search(r"in the file (/tmp/awl-\d+-\d+\.txt)", u)
+    check("Ctrl-F: files of that name in /tmp are left alone, and it takes the next", m and m[1] not in taken and open(m[1]).read() == big and all(open(x).read() == "another program's" for x in taken), u)
+    for x in [*taken, *([m[1]] if m else [])]:
+        os.unlink(x)
+    t.close()
     if subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
         t = Prompt(AWL_SANDBOX="on")
         t.type(drop(at(".ssh", "id_x")), " now")
