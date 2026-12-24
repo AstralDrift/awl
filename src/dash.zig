@@ -1441,7 +1441,7 @@ fn loadPreview(r: *Row) void {
         if (n == 0) break;
         got += n;
     }
-    var text = dst[0..if (redact.on) redact.scan(dst[0..got]).len else got]; // written before redaction, or with it off
+    var text = dst[0..session.masked(dst[0..got])]; // written before redaction, or with it off
     if (from > 0) text = text[(std.mem.indexOfScalar(u8, text, '\n') orelse text.len) -| 0..];
     var it = std.mem.splitScalar(u8, text, '\n');
     var cb: [8192]u8 = undefined;
@@ -1863,6 +1863,36 @@ test "the preview of a session written with a key in it withholds the key" {
     _ = agents.putSidecar(session.path, ".title", "a" ** 140 ++ " sk-" ++ "proj-" ++ "A1b2C3d4E5f6G7h8J9k0" ** 2);
     defer _ = agents.putSidecar(session.path, ".title", "");
     try t.expectEqualStrings("a" ** 140 ++ " [REDACTED]", agents.titleOf(session.path, &ob, &sb));
+}
+
+test "the preview of a prompt whose message is not in view withholds a key right behind a pasted slash" {
+    const t = std.testing;
+    const was = redact.on;
+    redact.on = true;
+    defer redact.on = was;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-pt-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    session.setMeta("m", "/w");
+    session.create(session.start_meta);
+    defer {
+        var zb: [600]u8 = undefined;
+        _ = linux.unlink(sys.z(&zb, session.path));
+        session.close();
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&eb, "{s}{s}", .{ root, sub }) catch ""));
+    }
+    session.append("{\"awl\":\"typed\",\"t\":\"\",\"typed\":\"see \\u001fgh" ++ "p_" ++ "Ab1" ** 12 ++ " \\u001fx\"}");
+    var r = Row{};
+    const name = std.fs.path.basename(session.path);
+    @memcpy(r.name_b[0..name.len], name);
+    r.name_n = name.len;
+    loadPreview(&r);
+    defer pv.reset();
+    try t.expectEqualStrings("usee /[REDACTED] /x\x00", pv.items());
 }
 
 test "a status file seen before its first line is read again once it has one" {

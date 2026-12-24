@@ -8007,6 +8007,33 @@ def long_first_prompt():
 long_first_prompt()
 
 
+def rewound_key():
+    """A key that was pasted into a prompt does not come back into the prompt of the session when it is opened again."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    secret = "wJalrXUtnFEMI" + "/K7MDENG/" + "bPxRfiCY" + "EXAMPLEKEY"
+    for name, text, want in (("an AWS secret key with a / in it", "/diff aws_secret_access_key=%s !x" % secret, "/diff aws_secret_access_key=[REDACTED] !x"),
+                             ("a token right behind a /", "!ls https://h/%s/x" % kit["token"], "!ls https://h/[REDACTED]/x"),
+                             ("a long paste that starts with a token", kit["token"] + "\n/b" * 12, "[REDACTED]" + "\n/b" * 12)):
+        t = Prompt()
+        t.type(pasted(text))
+        sent = t.enter()
+        t.close()
+        t2 = Prompt(args=("-c",), run=("sh", "-c", "cd '%s' && exec \"$0\" \"$@\"" % t.d, AWL), XDG_STATE_HOME=os.path.join(t.d, "state"))
+        t2.type("\x1b", "\x1b", wait=0.3)
+        t2.type(ENTER)
+        t2.until("rewound ")
+        time.sleep(0.3)
+        shown = t2.line()
+        u = t2.enter()
+        check("%s, pasted: masked after a rewind in the session opened again, and the rest is still pasted text" % name,
+              sent == text and u == want and secret[-20:] not in t2.plain() and kit["token"] not in t2.plain(), (sent, u, shown))
+        t2.close()
+    close()
+
+
+rewound_key()
+
+
 def edited_beside_paste():
     """Ctrl-G on a prompt that holds pasted text: the text is what the editor left, and what was pasted stays text."""
     Prompt, pasted, edits, at, kit, close = prompt_kit()

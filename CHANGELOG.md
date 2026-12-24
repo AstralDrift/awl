@@ -17,6 +17,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   paste is an item again. A pasted `!command` or `/quit` ran after a rewind once the text before it was deleted. The session file
   keeps this in a record after each prompt (`typed`), so a conversation that starts with a long prompt is found and
   named as before; a prompt from an older session comes back as pasted text ([docs/safety.md](docs/safety.md)).
+- A key that you pasted into a prompt is masked too when Esc Esc or `/rewind` brings that prompt back in a session you opened
+  again, and in the preview of the agents view. An AWS secret key or a private key with a `/` in it came back whole, and so did
+  any key pasted right behind a `/`, `@` or `!`, or at the start of a long paste.
 - A large paste in front of another large text takes no time that you notice; 128 KB before 128 KB took 6 to 11 seconds.
   A key beside 4 MB of opened plain ASCII text takes about 15 ms; it took about 80. Text with accents (about 130 ms) or in
   Chinese (200 to 250 ms) is as slow as it was.
