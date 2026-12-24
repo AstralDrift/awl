@@ -3588,8 +3588,10 @@ def resizes(moment, sizes):
         os.chdir(d)
         os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto"))
     term = Term(30, 100)
+    news, crossed = None, 0  # what awl wrote since the width changed; the frames for the old width among it
 
     def size(rows, cols):
+        nonlocal news
         while True:  # all awl wrote for the old size is on the screen before the new one, no frame half written
             os.kill(pid, signal.SIGSTOP)
             while select.select([f], [], [], 0.02)[0]:
@@ -3612,6 +3614,7 @@ def resizes(moment, sizes):
             traced = True
             while select.select([f], [], [], 0.02)[0]:
                 term.feed(os.read(f, 65536))
+        news = b"" if not moment and cols != term.cols else None
         if (rows, cols) != (term.rows, term.cols):
             term.resize(rows, cols)
         term.feed(held)
@@ -3621,10 +3624,18 @@ def resizes(moment, sizes):
         os.kill(pid, signal.SIGCONT)
 
     def pump(pat, secs):
+        nonlocal news, crossed
         end = time.time() + secs
         while term.drawing or time.time() < end and not (pat and pat in term.text()):
             if select.select([f], [], [], 0.05)[0]:
-                term.feed(os.read(f, 65536))
+                got = os.read(f, 65536)
+                term.feed(got)
+                if news is not None:  # awl asks for the cursor before it draws for a new width: a frame before that is an old one
+                    news += got
+                    first = re.search(rb"\x1b\[(6n|\?2026h)", news)
+                    if first:
+                        crossed += first.group(1) == b"?2026h"
+                        news = None
 
     live = lambda: [l for l in term.text().split("\n") if STATE.match(l) or re.match(r" ► thinking| {12}|     ○ item", l)]
     size(30, 100)
@@ -3641,9 +3652,11 @@ def resizes(moment, sizes):
         check(f"resize to {c}x{r} while thinking{how}: one state line, none left behind", n == 1, term.text()[-1500:])
     pump("resized ok", 25)
     pump("", 0.3)
-    # the 6-row window pushed the rows over it into the scrollback, where nothing can take them back: once, no more
+    # the 6-row window pushed the rows over it into the scrollback, where nothing can take them back: once, no more.
+    # And once for a frame that awl had finished for the old width when the terminal had wrapped its rows again: awl
+    # cannot know on which side of that the terminal read it, and one row too many to erase would be a printed one.
     text = term.text().split("\n")
-    left = [l for l in text if STATE.match(l)] + [l for l in text if l.startswith(" ► thinking")][1:]
+    left = [l for l in text if STATE.match(l)] + [l for l in text if l.startswith(" ► thinking")][1 + crossed:]
     check(f"resize{how}: no state line stays after the reply, thinking rows once at most, and what was printed before it is there", not left and len(re.findall("^▌  go$", term.text(), re.M)) == 1 and len(re.findall(r"^ · plan  ", term.text(), re.M)) == 1, term.text()[-2500:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
