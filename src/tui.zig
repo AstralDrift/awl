@@ -709,6 +709,10 @@ fn runAgent(ed: *Editor) void {
         secs += agent.run_secs;
         _ = pump();
         if (o != .done) break;
+        if (q_count > 0 and escEnds()) {
+            o = .cancelled;
+            break;
+        }
         const t = takeQueued() orelse break;
         ui.userEcho(t);
         agent.say(t, "user");
@@ -1006,11 +1010,23 @@ fn takeQueued() ?marked.Text {
 
 fn tick() void {
     if (pump() or esc != .esc) return;
+    if (escStops()) _ = linux.kill(linux.getpid(), .INT);
+}
+
+fn escStops() bool {
     // A lone Esc (nothing followed it within a tick) interrupts, like Ctrl-C.
     esc = .none;
     // the first one within 350 ms of the view closing was a second Esc meant for it (esc_at is read a tick late)
-    if (esc_at -| dash_closed_at > 350 * std.time.ns_per_ms) _ = linux.kill(linux.getpid(), .INT);
-    dash_closed_at = 0;
+    defer dash_closed_at = 0;
+    return esc_at -| dash_closed_at > 350 * std.time.ns_per_ms;
+}
+
+fn escEnds() bool {
+    while (esc == .esc and !dash_busy) {
+        if (!terminal.wait(sys.tick_ms)) return escStops();
+        if (!pump()) break;
+    }
+    return false;
 }
 
 fn pump() bool {

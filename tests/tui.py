@@ -5883,6 +5883,36 @@ def paste_bytes():
         check("a Ctrl-C right before a paste whose start marker is cut after its first byte: the typed text and the paste stay", ended and u[-1].endswith("typed pasted") and len(u) == 2, (ended, u))
         s.close()
 
+    def esc_as_a_reply_ends():
+        """The Esc is read, or still waits for what may follow it, when the reply ends: the queued message is not sent."""
+        def queued(ms, key):
+            s = Run({"delay": 1.5, "content": "FIRST"}, {"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]})
+            s.type(b"go", gap=0.1)
+            os.write(s.f, b"\r")
+            end = time.time() + 5
+            while time.time() < end and not (os.path.exists(s.log) and log_lines(s.log)):
+                s.idle(0.002)
+            at = time.time() + 1.5 - ms / 1000
+            s.type(b"more", b"\r", gap=0.1)
+            s.idle(at - time.time())
+            os.write(s.f, key)
+            return s
+
+        for ms in (30, 80, 130, 180):
+            s = queued(ms, b"\x1b")
+            s.idle(0.8)
+            n, ran = len(log_lines(s.log)), os.path.exists(os.path.join(s.dir, "ran-it"))
+            u = s.enter()
+            check(f"Esc {ms} ms before a reply ends: the queued message waits at the prompt", n == 1 and not ran and u[-1:] == ["more"], (n, ran, u))
+            s.close()
+        s = queued(50, b"\x1b")
+        s.idle(0.1)
+        s.type(P0[1:] + b"pasted" + P1)
+        s.until("ACK")
+        u = s.enter()
+        check("a paste cut after its first byte as a reply ends is no Esc: the queued message goes, the paste stays", u[-2:] == ["more", "pasted"], u)
+        s.close()
+
     def no_end_in_turn():
         s = Run({"delay": 20, "content": "late"})
         s.turn()
@@ -5980,7 +6010,7 @@ def paste_bytes():
 
     with concurrent.futures.ThreadPoolExecutor(4) as side_by_side:
         runs = [side_by_side.submit(case, *way) for way in ways for case in (in_turn, at_prompt, at_question, in_command)]
-        runs += [side_by_side.submit(case) for case in (in_views, over_a_turn, key_behind_a_paste, key_before_a_paste, no_end_in_turn, no_end_at_prompt, key_at_question, key_in_command, behind_enter, behind_esc, behind_a_cut_letter, saved_prompt, late_marker, through_tmux)]
+        runs += [side_by_side.submit(case) for case in (in_views, over_a_turn, key_behind_a_paste, key_before_a_paste, esc_as_a_reply_ends, no_end_in_turn, no_end_at_prompt, key_at_question, key_in_command, behind_enter, behind_esc, behind_a_cut_letter, saved_prompt, late_marker, through_tmux)]
         for run in runs:
             run.result()
 
