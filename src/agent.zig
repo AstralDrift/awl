@@ -3512,7 +3512,7 @@ test "a window a refusal names: the model's that said it, dropped once a longer 
         llm.detail_len = saved[5];
         ui.quiet = saved[6];
     }
-    const say = struct {
+    const refuse = struct {
         fn f(n: []const u8) void {
             const d = std.fmt.bufPrint(&llm.detail, "maximum context length is {s} tokens", .{n}) catch unreachable;
             llm.detail_len = d.len;
@@ -3524,7 +3524,7 @@ test "a window a refusal names: the model's that said it, dropped once a longer 
     most_taken = 0;
     cfg.model = "b";
     setWindow(131072);
-    say("8192");
+    refuse("8192");
     try std.testing.expectEqual(@as(u64, 8192), ctx_limit);
     cfg.model = "a";
     applyWindow();
@@ -3537,14 +3537,14 @@ test "a window a refusal names: the model's that said it, dropped once a longer 
     windowHeld(9000);
     try std.testing.expectEqual(@as(u64, 131072), ctx_limit);
     for ([_][]const u8{ "8192", "9000", "500", "0", "131072", "18446744073709551615", "99999999999999999999999" }) |n| {
-        say(n);
+        refuse(n);
         try std.testing.expectEqual(@as(u64, 131072), ctx_limit);
     }
-    say("16384");
+    refuse("16384");
     try std.testing.expectEqual(@as(u64, 16384), window());
     named.trial = true;
     try std.testing.expectEqual(@as(u64, 131072), window());
-    say("16384");
+    refuse("16384");
     try std.testing.expect(named.sure and window() == 16384);
 }
 
