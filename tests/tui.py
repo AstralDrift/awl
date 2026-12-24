@@ -3083,6 +3083,15 @@ def esc_esc():
     x.send("\x1b\x1b")
     check("Esc Esc in one read at a question stops the task", x.until("STOPPED", 3) and not os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
     x.close()
+    for ms in (5, 10, 20):
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "went on"}], AWL_MODE="ask")
+        x.send("go\r")
+        x.until(ASKS)
+        time.sleep(READ)
+        x.send("\x1b", ms / 1000)
+        x.send("\x1b")
+        check("Esc Esc %d ms apart at a question stops the task" % ms, x.until("STOPPED", 2) and not os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
+        x.close()
 
 
 esc_esc()

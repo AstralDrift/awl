@@ -1023,8 +1023,11 @@ fn askUser() tools.Answer {
             quiet_until = sys.nowNs() + quiet_ns;
             continue;
         }
-        if (std.mem.allEqual(u8, b[0..n], 27) and !ta_paste and !inBurst("", 30)) { // more behind it: a marker cut after its Esc
-            return .cancel;
+        while (std.mem.allEqual(u8, b[0..n], 27) and !ta_paste and n < 8) { // more behind it: a marker cut after its Esc
+            if (!inBurst("", 30)) return .cancel;
+            const more = terminal.read(b[n..]);
+            if (more == 0) return .cancel;
+            n += more;
         }
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
         // an arrow): pasted text is type-ahead for the draft, and no letter or newline in it allows anything.
