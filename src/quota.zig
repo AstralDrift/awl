@@ -15,6 +15,7 @@ const agy = @import("agy.zig");
 const session = @import("session.zig");
 const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
+const redact = @import("redact.zig");
 const mcp = @import("mcp.zig");
 const J = mcp.J;
 const jget = mcp.get;
@@ -161,8 +162,14 @@ fn token(c: Gcp) ?[]const u8 {
     if (tok_n > 0 and sys.wallSec() - tok_at < 30 * 60) return tok_b[0..tok_n];
     var eb: [400]u8 = undefined;
     var en: usize = 0;
+    tok_n = 0;
+    @memset(&tok_b, 0);
     const n = auth.run(c.token_cmd, &tok_b, &eb, &en) orelse {
-        tok_why = std.fmt.bufPrint(&tok_why_b, "`{s}` failed: {s}", .{ c.token_cmd, std.mem.trim(u8, eb[0..en], " \r\n") }) catch "token_cmd failed";
+        var said = Buf.init(4096);
+        defer said.free();
+        const printed = std.mem.sliceTo(&tok_b, 0);
+        redact.addWithheld(&said, std.mem.trim(u8, eb[0..en], " \r\n"), std.mem.trim(u8, std.mem.sliceTo(printed, '\n'), " \r\t"), en == eb.len);
+        tok_why = std.fmt.bufPrint(&tok_why_b, "`{s}` failed: {s}", .{ c.token_cmd, said.items() }) catch "token_cmd failed";
         return null;
     };
     const line = std.mem.trim(u8, tok_b[0 .. std.mem.indexOfScalar(u8, tok_b[0..n], '\n') orelse n], " \r\t");
@@ -229,7 +236,7 @@ fn api(c: Gcp, svc: Svc, method: []const u8, target: []const u8, req: []const u8
         if (body.len + b.len > 32 << 20) break;
         body.add(b);
     }
-    if (r.status == 401) tok_n = 0; // fetched again next time
+    if (r.status == 401) tok_at = 0; // fetched again next time
     return r.status;
 }
 
@@ -237,7 +244,7 @@ fn api(c: Gcp, svc: Svc, method: []const u8, target: []const u8, req: []const u8
 fn failure(what: []const u8, status: u16, body: []const u8, out: *Buf) void {
     out.print("{s}: ", .{what});
     if (status == 0) {
-        out.add(body);
+        redact.addWithheld(out, body, tok_b[0..tok_n], false);
         return;
     }
     var fb: [8 << 10]u8 = undefined;
@@ -249,7 +256,8 @@ fn failure(what: []const u8, status: u16, body: []const u8, out: *Buf) void {
         return;
     }
     const m = std.mem.trim(u8, msg[0..@min(msg.len, 400)], " \r\n");
-    out.print("HTTP {d}{s}{s}", .{ status, if (m.len > 0) ": " else "", m });
+    out.print("HTTP {d}{s}", .{ status, if (m.len > 0) ": " else "" });
+    redact.addWithheld(out, m, tok_b[0..tok_n], msg.len > 400);
     if (status == 401) out.add(" (the token was refused: sign in again, for example `gcloud auth login`)");
     if (status == 403 and std.mem.indexOf(u8, msg, "quota project") == null) out.add(" (your account needs read access in the project: docs/quota.md lists the roles)");
 }
@@ -933,4 +941,28 @@ test "a Google error: VPC Service Controls named, the message otherwise" {
     b.reset();
     failure("BigQuery", 404, "{\"error\":{\"code\":404,\"message\":\"Not found: Table p:ds.v\"}}", &b);
     try std.testing.expectEqualStrings("BigQuery: HTTP 404: Not found: Table p:ds.v", b.items());
+}
+
+test "a Google error: no part of the access token or of a key, also where the message is cut" {
+    const t = std.testing;
+    const was = redact.on;
+    defer redact.on = was;
+    defer tok_n = 0;
+    redact.on = true;
+    const tok = "plain/token-of-no-shape";
+    @memcpy(tok_b[0..tok.len], tok);
+    tok_n = tok.len;
+    var b = Buf.init(4096);
+    defer b.free();
+    failure("BigQuery", 400, "{\"error\":{\"message\":\"bad token plain/token-of-no-shape, ghp" ++ "_abcdefghijklmnopqrstuvwxyz0123456789 too\"}}", &b);
+    try t.expectEqualStrings("BigQuery: HTTP 400: bad token [REDACTED], [REDACTED] too", b.items());
+    b.reset();
+    failure("BigQuery", 400, "{\"error\":{\"message\":\"" ++ "x " ** 195 ++ "plain/token-of-no-shape\"}}", &b);
+    try t.expectEqualStrings("BigQuery: HTTP 400: " ++ "x " ** 195 ++ "[REDACTED]", b.items());
+    b.reset();
+    failure("BigQuery", 400, "{\"error\":{\"message\":\"" ++ "x " ** 195 ++ "sk" ++ "-proj-Q7d9KfL2mN4p\"}}", &b);
+    try t.expectEqualStrings("BigQuery: HTTP 400: " ++ "x " ** 195, b.items());
+    b.reset();
+    failure("BigQuery", 0, "cannot connect: plain/token-of-no-shape", &b);
+    try t.expectEqualStrings("BigQuery: cannot connect: [REDACTED]", b.items());
 }

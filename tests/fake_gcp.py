@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A fake of the three Google Cloud APIs `awl quota` reads (stdlib only), for tests.
 
-Usage: fake_gcp.py --log FILE [--mode ok|vpcsc|deny|norows|emptyrows|nullrows]
+Usage: fake_gcp.py --log FILE [--mode ok|vpcsc|deny|norows|emptyrows|nullrows|echo] [--token T]
 Prints its port, then serves until killed. Each request is appended to --log as one JSON line:
 {"method","path","query","auth","user_project","body"}.
   POST /bigquery/v2/projects/P/queries            rows by day and model (dryRun: statistics only)
@@ -11,13 +11,14 @@ Prints its port, then serves until killed. Each request is appended to --log as 
 --mode vpcsc refuses BigQuery with a VPC Service Controls error; deny refuses everything with 403.
 norows, emptyrows and nullrows: a project nobody used, no quota limits and no time series; BigQuery's reply has no
 "rows", an empty list, or a row of nulls.
+echo refuses everything with an error that quotes the token (401), or that a message cut at 400 bytes cuts in two.
 """
 import json
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-opt = {"--log": "", "--mode": "ok"}
+opt = {"--log": "", "--mode": "ok", "--token": "tok-gcp"}
 a = sys.argv[1:]
 for i in range(0, len(a), 2):
     opt[a[i]] = a[i + 1]
@@ -104,8 +105,11 @@ class H(BaseHTTPRequestHandler):
         if opt["--log"]:
             with open(opt["--log"], "a") as f:
                 f.write(json.dumps({"method": method, "path": u.path, "query": q, "auth": self.headers.get("Authorization", ""), "user_project": self.headers.get("X-Goog-User-Project", ""), "body": body.decode("utf-8", "replace")}) + "\n")
-        if self.headers.get("Authorization", "") != "Bearer tok-gcp":
+        if self.headers.get("Authorization", "") != "Bearer " + opt["--token"]:
             return self.reply(401, {"error": {"code": 401, "message": "Request had invalid authentication credentials.", "status": "UNAUTHENTICATED"}})
+        if opt["--mode"] == "echo":
+            whole = "/queries" in u.path
+            return self.reply(401 if whole else 400, {"error": {"code": 400, "message": ("" if whole else "x " * 195) + opt["--token"] + " is refused"}})
         if opt["--mode"] == "deny":
             return self.reply(403, {"error": {"code": 403, "message": "Permission denied on resource project p (or it may not exist).", "status": "PERMISSION_DENIED"}})
         p = u.path

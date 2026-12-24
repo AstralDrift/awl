@@ -10,6 +10,7 @@
 //! Shapes are matched on the text as a terminal shows it: `skip` steps over color codes, and every
 //! matcher reads through it (`lit`, `run`). A code inside a key goes with the key.
 const std = @import("std");
+const Buf = @import("buf.zig").Buf;
 
 pub const marker = "[REDACTED]";
 pub var on = true;
@@ -329,6 +330,32 @@ pub fn edge(s: []const u8) usize {
     if (!on) return 0;
     const h = held(s, keyByte);
     return if (h.n > 1024) 1024 else s.len - h.at;
+}
+fn secretStartAtEnd(s: []const u8, secret: []const u8) usize {
+    var n = @min(s.len, secret.len);
+    while (n >= 4) : (n -= 1) if (std.mem.endsWith(u8, s, secret[0..n])) return n;
+    return 0;
+}
+pub fn addWithheld(out: *Buf, s: []const u8, secret: []const u8, cut: bool) void {
+    const at = out.len;
+    var rest = s;
+    if (secret.len >= 8) {
+        while (std.mem.indexOf(u8, rest, secret)) |i| {
+            out.add(rest[0..i]);
+            out.add(marker);
+            rest = rest[i + secret.len ..];
+        }
+        const n = secretStartAtEnd(rest, secret);
+        out.add(rest[0 .. rest.len - n]);
+        if (n > 0) out.add(marker);
+    } else out.add(rest);
+    if (on) out.truncate(at + scan(out.items()[at..]).len);
+    if (cut) out.truncate(out.len - edge(out.items()[at..]));
+}
+pub fn wholeMarkers(s: []const u8, max: usize) []const u8 {
+    if (s.len <= max) return s;
+    const i = std.mem.lastIndexOf(u8, s[0..@min(s.len, max + marker.len - 1)], marker) orelse return s[0..max];
+    return s[0..if (i + marker.len > max) i else max];
 }
 /// The same for what is kept after a cut: the bytes at the start of `s` that may be the rest of a key.
 pub fn lead(s: []const u8) usize {
@@ -1153,4 +1180,34 @@ test "look-alikes pass unchanged" {
 test "names lists the kinds found" {
     var nb: [128]u8 = undefined;
     try t.expectEqualStrings("private key, GitHub token", names(0b101, &nb));
+}
+
+test "a secret in a text that was cut: no part of it stays, by its bytes or by its shape" {
+    const own = "plain/key+of=no~shape";
+    var out = Buf.init(4096);
+    defer out.free();
+    for (4..own.len) |n| {
+        out.reset();
+        addWithheld(&out, ("bad key " ++ own)[0 .. 8 + n], own, false);
+        try t.expectEqualStrings("bad key [REDACTED]", out.items());
+    }
+    for (1..ghp.len) |n| {
+        out.reset();
+        addWithheld(&out, ("bad key " ++ ghp)[0 .. 8 + n], "", true);
+        try t.expect(std.mem.eql(u8, out.items(), "bad key ") or std.mem.eql(u8, out.items(), "bad key [REDACTED]"));
+    }
+    out.reset();
+    addWithheld(&out, own ++ " and " ++ own ++ ", none left", own, false);
+    try t.expectEqualStrings("[REDACTED] and [REDACTED], none left", out.items());
+    out.reset();
+    addWithheld(&out, "the pla", own, false);
+    try t.expectEqualStrings("the pla", out.items());
+}
+
+test "wholeMarkers: a cut never goes through a marker" {
+    for (0..5) |n| try t.expectEqualStrings("abcde"[0..n], wholeMarkers("abcde[REDACTED]fg", n));
+    for (5..15) |n| try t.expectEqualStrings("abcde", wholeMarkers("abcde[REDACTED]fg", n));
+    try t.expectEqualStrings("abcde[REDACTED]", wholeMarkers("abcde[REDACTED]fg", 15));
+    try t.expectEqualStrings("abcde[REDACTED]f", wholeMarkers("abcde[REDACTED]fg", 16));
+    try t.expectEqualStrings("abcde[REDACTED]fg", wholeMarkers("abcde[REDACTED]fg", 17));
 }
