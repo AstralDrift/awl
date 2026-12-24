@@ -822,9 +822,9 @@ const elided_at = "[old tool output elided to save context; it is in {s} lines {
 var new_offs: [max_index]usize = undefined; // elide()'s offsets, kept only if it goes ahead
 fn elide() void {
     if (!elide_on or ctx_limit == 0 or n_msgs > max_index) return;
-    if (ctx_tokens * 10 < ctx_limit * 6) return;
+    if (ctx_tokens * 10 < ctx_limit *| 6) return;
     const before = estBytes(msgs.len); // images as their estimate (msgEst), not their base64
-    const target = ctx_limit * 4 / 10;
+    const target = ctx_limit *| 4 / 10;
     var nb = Buf.init(msgs.cap);
     const items = msgs.items();
     var saved: usize = 0;
@@ -867,7 +867,7 @@ fn elide() void {
     const freed = ctx_tokens * saved / before;
     if (count == 0 or (freed * 10 < ctx_limit and !overReset())) {
         nb.free();
-        if (ctx_tokens * 10 > ctx_limit * 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ ctx_tokens / 1000, ctx_limit / 1000 });
+        if (ctx_tokens * 10 > ctx_limit *| 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ ctx_tokens / 1000, ctx_limit / 1000 });
         return;
     }
     msgs.free();
@@ -2168,7 +2168,7 @@ fn shrinkCap() bool {
         while (e < d.len and std.ascii.isDigit(d[e])) e += 1;
         break :blk std.fmt.parseInt(u64, d[m + 18 .. e], 10) catch return false;
     };
-    if (input + 64 >= lim) return false; // the prompt itself is too long: compaction's job
+    if (input +| 64 >= lim) return false; // the prompt itself is too long: compaction's job
     setCap(lim - input - 64);
     return true;
 }
@@ -2944,7 +2944,7 @@ pub var reset_at: u64 = 85; // AWL_RESET_AT: percent of the window (main.zig: 50
 
 /// The prompt is at or past the reset point.
 fn overReset() bool {
-    return ctx_limit > 0 and ctx_tokens * 100 >= ctx_limit * reset_at;
+    return ctx_limit > 0 and ctx_tokens * 100 >= ctx_limit *| reset_at;
 }
 
 const reset_note =
@@ -3119,7 +3119,7 @@ fn compact(force: bool) bool {
     var summary: []const u8 = "";
     if (!retrieve) {
         // Transcript: message 0 (the task), then as many of the newest messages as fit.
-        const budget_c: usize = if (ctx_limit > 0) @intCast(ctx_limit * 2) else msgs.len / 3; // ~half the window in chars
+        const budget_c: usize = if (ctx_limit > 0) @intCast(ctx_limit *| 2) else msgs.len / 3; // ~half the window in chars
         var tr = Buf.init(1 << 30);
         defer tr.free();
         var parts = Buf.init(1 << 30); // serialized messages 1.., newest first, sizes in `sizes`
@@ -3812,4 +3812,28 @@ test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not U
         msgs.truncate(len);
     }
     try std.testing.expect(std.mem.endsWith(u8, message(n), "see \u{FFFD}tmp \u{FFFD}\"}"));
+}
+
+test "a window or a token count too large for any model wraps no limit" {
+    const t = std.testing;
+    const saved = .{ ctx_tokens, ctx_limit, cap_max, cap_now, llm.detail, llm.detail_len };
+    defer {
+        ctx_tokens = saved[0];
+        ctx_limit = saved[1];
+        cap_max = saved[2];
+        cap_now = saved[3];
+        llm.detail = saved[4];
+        llm.detail_len = saved[5];
+    }
+    ctx_tokens = 1000;
+    ctx_limit = std.math.maxInt(u64) / 85 + 2;
+    try t.expect(!overReset());
+    cap_max = 65536;
+    cap_now = 65536;
+    ctx_limit = 100_000;
+    const said = "a total of 1 tokens: 18446744073709551600 tokens from the input messages";
+    @memcpy(llm.detail[0..said.len], said);
+    llm.detail_len = said.len;
+    try t.expect(!shrinkCap());
+    try t.expectEqual(@as(u64, 65536), cap_now);
 }

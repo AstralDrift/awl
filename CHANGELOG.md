@@ -74,6 +74,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - What an agent is doing, and a title, never end in half a character.
 - Sessions of a folder with a path over 300 bytes are listed for it.
 - A message for a background agent whose inbox is full is refused, not cut; one that finished is told once, past 256 too.
+- Token counts and windows too large to be real no longer wrap a limit or a budget.
 
 ## v0.6.0 (2026-12-23)
 

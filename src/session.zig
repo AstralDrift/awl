@@ -280,7 +280,8 @@ fn field(line: []const u8, key: []const u8) u64 {
     const k = std.mem.indexOf(u8, line, key) orelse return 0;
     var e = k + key.len;
     while (e < line.len and std.ascii.isDigit(line[e])) e += 1;
-    return std.fmt.parseInt(u64, line[k + key.len .. e], 10) catch 0;
+    const n = std.fmt.parseInt(u64, line[k + key.len .. e], 10) catch |x| if (x == error.Overflow) @as(u64, std.math.maxInt(u32)) else 0;
+    return @min(n, std.math.maxInt(u32));
 }
 
 /// Lines in the session file: the next record is line `lines + 1`. A line's number never
@@ -1234,4 +1235,19 @@ test "view: a call whose arguments are in its name, or that has none, ends witho
     const m = p.msg("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"x\"}").?;
     try std.testing.expectEqualStrings(callLine(.{ .name = "todo", .args = "{}" }, &b), "todo {}");
     try std.testing.expectEqualStrings("todo {}", callLine(m.of.?, &b));
+}
+
+test "usageSince: a count too large for any model adds up to more, never to less" {
+    var pb: [64]u8 = undefined;
+    const p = try std.fmt.bufPrint(&pb, "/tmp/awl-usage-{d}.jsonl", .{linux.getpid()});
+    const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, 0o600);
+    var zb: [80]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    try sys.writeAll(f, "{\"awl\":\"request\",\"in\":18446744073709551615,\"out\":99999999999999999999999}\n" ++
+        "{\"awl\":\"request\",\"in\":5,\"out\":7}\n");
+    sys.close(f);
+    const u = usageSince(p, 0);
+    const most = std.math.maxInt(u32);
+    try std.testing.expectEqual(@as(u64, most + 5), u.in);
+    try std.testing.expectEqual(@as(u64, most + 7), u.out);
 }
