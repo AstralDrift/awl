@@ -124,31 +124,36 @@ pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
     defer sys.close(po[0]);
     defer sys.close(pe[0]);
     var n: usize = 0;
-    var fds = [2]i32{ po[0], pe[0] }; // -1 once at end of file (poll skips it)
+    const pfd_rc = linux.pidfd_open(pid, 0);
+    const pfd: i32 = if (linux.errno(pfd_rc) == .SUCCESS) @intCast(pfd_rc) else -1;
+    defer if (pfd >= 0) sys.close(pfd);
+    var fds = [3]i32{ po[0], pe[0], pfd }; // -1 once at end of file (poll skips it)
     var ok = true;
     const t0 = sys.nowNs();
-    while (fds[0] >= 0 or fds[1] >= 0) {
+    while (fds[0] >= 0 or fds[1] >= 0 or fds[2] >= 0) {
         const left: i64 = 60_000 - @as(i64, @intCast((sys.nowNs() - t0) / std.time.ns_per_ms));
         if (left <= 0) {
             ok = false;
             break;
         }
-        var p = [3]linux.pollfd{
+        var p = [4]linux.pollfd{
             .{ .fd = fds[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = fds[1], .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = fds[2], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
         };
-        const rc = sys.check(sys.poll(&p, if (sys.sigfd >= 0) 3 else 2, @intCast(left))) catch |e| {
+        const rc = sys.check(sys.poll(&p, p.len, @intCast(left))) catch |e| {
             if (e == error.Interrupted) continue;
             ok = false;
             break;
         };
         if (rc == 0) continue;
-        if (sys.sigfd >= 0 and p[2].revents != 0) {
+        if (p[3].revents != 0) {
             sys.drainSignals();
             ok = false;
             break;
         }
+        if (p[2].revents != 0) fds[2] = -1;
         var junk: [512]u8 = undefined;
         if (fds[0] >= 0 and p[0].revents != 0) {
             const k = sys.read(fds[0], if (n < out.len) out[n..] else &junk) catch 0;
@@ -257,4 +262,24 @@ test "run: Ctrl-C right after the start ends the command" {
         try std.testing.expectEqual(null, run("sleep 3", &o, &e, &en));
         try std.testing.expect(sys.nowNs() - t0 < std.time.ns_per_s);
     }
+}
+
+test "run: Ctrl-C ends a command that closed its output and goes on" {
+    const saved = sys.sigfd;
+    var old: linux.sigset_t = undefined;
+    _ = linux.sigprocmask(linux.SIG.SETMASK, null, &old);
+    sys.setupSignals();
+    defer {
+        sys.close(sys.sigfd);
+        sys.sigfd = saved;
+        _ = linux.sigprocmask(linux.SIG.SETMASK, &old, null);
+    }
+    var cb: [96]u8 = undefined;
+    const cmd = try std.fmt.bufPrint(&cb, "exec >&- 2>&-; sleep 0.2; kill -INT {d}; sleep 3", .{linux.getpid()});
+    var o: [64]u8 = undefined;
+    var e: [64]u8 = undefined;
+    var en: usize = 0;
+    const t0 = sys.nowNs();
+    try std.testing.expectEqual(null, run(cmd, &o, &e, &en));
+    try std.testing.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
 }

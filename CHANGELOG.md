@@ -71,6 +71,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - An MCP server's error messages, and the names and addresses in its results, have a size limit too, not only its text.
 - A clipboard or PDF tool that closes its output and goes on is stopped at its time limit.
 - Ctrl-C ends the command of `AWL_KEY_CMD` also when it comes as that command starts.
+- `AWL_KEY_CMD`: the limit of a minute and Ctrl-C hold until the command has ended, also when it closed its output.
 
 ## v0.6.0 (2026-12-23)
 
