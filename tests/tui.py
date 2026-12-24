@@ -3354,11 +3354,13 @@ class Term:
                         self.saved = (self.r, self.c)
                     else:
                         self.r, self.c = self.saved
-                elif seq[0] == "[" and seq[-1] in "AGJK" and "?" not in seq:
+                elif seq[0] == "[" and seq[-1] in "ABGJK" and "?" not in seq:
                     self.pend = False
-                    n = int(seq[1:-1]) if seq[1:-1].isdigit() else (1 if seq[-1] in "AG" else 0)
+                    n = int(seq[1:-1]) if seq[1:-1].isdigit() else (1 if seq[-1] in "ABG" else 0)
                     if seq[-1] == "A":
                         self.r = max(0, self.r - n)
+                    elif seq[-1] == "B":
+                        self.r = min(self.rows - 1, self.r + n)
                     elif seq[-1] == "G":
                         self.c = min(self.cols - 1, n - 1)
                     elif seq[-1] == "K":
@@ -3521,9 +3523,11 @@ def narrow_live_line():
 narrow_live_line()
 
 
-def resize_live():
+def resizes(late, sizes):
     """The window changes size while the live area is up: narrower (the terminal wraps its rows again), then too
-    short for them. No row of it stays behind, on the screen or in the scrollback, and nothing else is lost."""
+    short for them. No row of it stays behind, on the screen or in the scrollback, and nothing else is lost.
+    late: each time the terminal has its new size before it reads one more frame, which awl drew for the old one."""
+    how = ", a frame for the old size read after it" if late else ""
     d = tempfile.mkdtemp()
     says = " ".join(f"Sentence {i} checks field {i} of the header against the whole spec, and then notes the length it has." for i in range(200))
     sp = os.path.join(d, "s.json")
@@ -3546,8 +3550,16 @@ def resize_live():
                 break
             os.kill(pid, signal.SIGCONT)
             time.sleep(0.005)
+        held = b""
+        while late and "Sentence" in term.text() and not (b"\x1b[?2026l" in held and held.count(b"\x1b[?2026h") == held.count(b"\x1b[?2026l")):
+            os.kill(pid, signal.SIGCONT)
+            time.sleep(0.005)
+            os.kill(pid, signal.SIGSTOP)
+            while select.select([f], [], [], 0.02)[0]:
+                held += os.read(f, 65536)
         if (rows, cols) != (term.rows, term.cols):
             term.resize(rows, cols)
+        term.feed(held)
         fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         os.kill(pid, signal.SIGCONT)
 
@@ -3564,21 +3576,26 @@ def resize_live():
     pump("Sentence", 5)
     pump("", 2.5)
     rows = live()
-    check("resize: thinking rows, the checklist and one state line are up", sum(bool(STATE.match(l)) for l in rows) == 1 and sum("►" in l for l in rows) == 1 and sum("○" in l for l in rows) == 3, rows)
-    for r, c in ((30, 60), (30, 35), (30, 110), (6, 110), (6, 40), (20, 80)):
+    check(f"resize{how}: thinking rows, the checklist and one state line are up", sum(bool(STATE.match(l)) for l in rows) == 1 and sum("►" in l for l in rows) == 1 and sum("○" in l for l in rows) == 3, rows)
+    for r, c in sizes:
         size(r, c)
         pump("", 1.3)
         n = sum(bool(STATE.match(l)) for l in term.text().split("\n"))
-        check(f"resize to {c}x{r} while thinking: one state line, none left behind", n == 1, term.text()[-1500:])
+        check(f"resize to {c}x{r} while thinking{how}: one state line, none left behind", n == 1, term.text()[-1500:])
     pump("resized ok", 25)
     pump("", 0.3)
     # the 6-row window pushed the rows over it into the scrollback, where nothing can take them back: once, no more
     text = term.text().split("\n")
     left = [l for l in text if STATE.match(l)] + [l for l in text if l.startswith(" ► thinking")][1:]
-    check("resize: no state line stays after the reply, thinking rows once at most, and what was printed before it is there", not left and "go" in term.text() and len(re.findall(r"^ · plan  ", term.text(), re.M)) == 1, term.text()[-2500:])
+    check(f"resize{how}: no state line stays after the reply, thinking rows once at most, and what was printed before it is there", not left and "go" in term.text() and len(re.findall(r"^ · plan  ", term.text(), re.M)) == 1, term.text()[-2500:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_r.kill()
+
+
+def resize_live():
+    resizes(False, ((30, 60), (30, 35), (30, 110), (6, 110), (6, 40), (20, 80)))
+    resizes(True, ((30, 110), (6, 110), (6, 40), (20, 80)))
 
 
 resize_live()
