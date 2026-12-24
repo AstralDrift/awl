@@ -390,7 +390,7 @@ fn readUsage(c: Gcp, w: Window, user: []const u8, r: *Report) error{Cancel}!void
         into(r, &r.days, &r.n_days, if (f[0].len > 0) f[0] else "?", one);
         into(r, &r.models, &r.n_models, if (f[1].len > 0) f[1] else "unknown", one);
     }
-    for (1..r.n_models) |i| { // the biggest first (at most 64)
+    for (1..@max(1, r.n_models)) |i| { // the biggest first (at most 64)
         var j = i;
         while (j > 0 and r.models[j - 1].total < r.models[j].total) : (j -= 1) std.mem.swap(Row, &r.models[j - 1], &r.models[j]);
     }

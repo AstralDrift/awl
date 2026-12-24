@@ -5665,6 +5665,21 @@ EOF2
 serve "$W/quota.json"
 (cd "$W" && AWL_MODE=plan "$AWL" -p "how much is left" >/dev/null 2>&1)
 python3 -c 'import json,sys; r=json.loads(open(sys.argv[1]).readline()); assert "quota" not in [t["function"]["name"] for t in r["tools"]]' "$LOG" && ok "quota tool: not offered without an account" || bad "quota tool offered" "$(head -c 300 "$LOG")"
+# no use in the period: zeros, whatever shape BigQuery's empty reply has, in every window, as JSON and for the model
+unused=
+for mode in norows emptyrows nullrows; do
+  gcp_serve $mode
+  sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
+  for win in 24h 7d 30d; do
+    out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota --window $win 2>&1); rc=$?
+    { [ $rc = 0 ] && grep -q "last $win" <<<"$out" && grep -q "^your tokens: 0 in, 0 out, 0 thinking; 0 requests" <<<"$out" && grep -q "0 in 24h, 0 in 7d" <<<"$out"; } || unused+=" $mode $win: rc=$rc $out"
+  done
+  out=$(cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota --json 2>&1) && python3 -c 'import json,sys; g=json.loads(sys.argv[1])["gcp"]; assert set(g["tokens"].values()) == {0} and g["quotas"] == g["errors"] == [] and g["throttled"] == {"24h": 0, "7d": 0}, g' "$out" || unused+=" $mode json: $out"
+  serve "$W/quota.json"
+  (cd "$W" && XDG_CONFIG_HOME=$QC AWL_MODE=plan "$AWL" -p "how much is left" >/dev/null 2>"$Q/err")
+  tail -n 1 "$LOG" | grep -q "your tokens: 0 in, 0 out" || unused+=" $mode tool: $(cat "$Q/err")"
+done
+[ -z "$unused" ] && ok "quota: no use in the period shows zeros" || bad "quota without use" "$unused"
 # AWL_URL=gcp: Vertex AI in the account's project and location, with token_cmd's token
 serve "$W/hi.json"
 sed -i "s#http://127.0.0.1:[0-9]*#http://127.0.0.1:$PORT#" "$QC/awl/accounts.json"

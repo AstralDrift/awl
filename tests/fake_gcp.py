@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A fake of the three Google Cloud APIs `awl quota` reads (stdlib only), for tests.
 
-Usage: fake_gcp.py --log FILE [--mode ok|vpcsc|deny]
+Usage: fake_gcp.py --log FILE [--mode ok|vpcsc|deny|norows|emptyrows|nullrows]
 Prints its port, then serves until killed. Each request is appended to --log as one JSON line:
 {"method","path","query","auth","user_project","body"}.
   POST /bigquery/v2/projects/P/queries            rows by day and model (dryRun: statistics only)
@@ -9,6 +9,8 @@ Prints its port, then serves until killed. Each request is appended to --log as 
   GET  /v1beta1/projects/P/services/aiplatform.googleapis.com/consumerQuotaMetrics  two pages (view=FULL: region buckets)
   GET  /v1/projects/P/services/aiplatform.googleapis.com                            ENABLED
 --mode vpcsc refuses BigQuery with a VPC Service Controls error; deny refuses everything with 403.
+norows, emptyrows and nullrows: a project nobody used, no quota limits and no time series; BigQuery's reply has no
+"rows", an empty list, or a row of nulls.
 """
 import json
 import sys
@@ -25,6 +27,8 @@ ROWS = [  # day, model, requests, in, out, total (total - in - out = thinking)
     ("2026-12-16", "gemini-3-flash", "20", "9000", "1000", "10000"),
     ("2026-12-15", "gemini-3-pro", "60", "90000", "20000", "115000"),
 ]
+
+UNUSED = {"norows": {}, "emptyrows": {"rows": []}, "nullrows": {"rows": [{"f": [{"v": None}] * 6}]}}
 
 QUOTA_PAGES = [
     {
@@ -111,7 +115,11 @@ class H(BaseHTTPRequestHandler):
             req = json.loads(body)
             if req.get("dryRun"):
                 return self.reply(200, {"jobComplete": True, "statistics": {"totalBytesProcessed": "1024"}})
+            if opt["--mode"] in UNUSED:
+                return self.reply(200, {"jobComplete": True, "totalRows": "0", **UNUSED[opt["--mode"]]})
             return self.reply(200, {"jobComplete": True, "totalRows": str(len(ROWS)), "rows": [{"f": [{"v": x} for x in r]} for r in ROWS]})
+        if opt["--mode"] in UNUSED and p.endswith(("/timeSeries", "/consumerQuotaMetrics")):
+            return self.reply(200, {})
         if method == "GET" and p.endswith("/timeSeries"):
             f = q.get("filter", [""])[0]
             period = q.get("aggregation.alignmentPeriod", [""])[0]
