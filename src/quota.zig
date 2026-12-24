@@ -320,7 +320,7 @@ pub const Report = struct {
     }
     fn keep(r: *Report, s: []const u8) []const u8 {
         const at = r.strs.len;
-        r.strs.add(s[0..@min(s.len, 120)]);
+        r.strs.add(s);
         return r.strs.items()[at..];
     }
     fn fail(r: *Report, what: []const u8, status: u16) void {
@@ -404,7 +404,12 @@ fn readUsage(c: Gcp, w: Window, user: []const u8, r: *Report) error{Cancel}!void
     }
 }
 
-fn into(r: *Report, rows: *[max_rows]Row, n: *usize, key: []const u8, one: Row) void {
+fn shortName(s: []const u8) []const u8 {
+    return s[0..@min(s.len, 120)];
+}
+
+fn into(r: *Report, rows: *[max_rows]Row, n: *usize, full: []const u8, one: Row) void {
+    const key = shortName(full);
     for (rows[0..n.*]) |*x| if (std.mem.eql(u8, x.key, key)) {
         x.add(one);
         return;
@@ -461,7 +466,8 @@ fn readQuotas(c: Gcp, r: *Report) error{Cancel}!void {
 }
 
 /// One limit per kind and model: the smallest is the one that binds.
-fn addQuota(r: *Report, kind: []const u8, model: []const u8, lim: u64) void {
+fn addQuota(r: *Report, kind: []const u8, base_model: []const u8, lim: u64) void {
+    const model = shortName(base_model);
     for (r.quotas[0..r.n_quotas]) |*q| if (std.mem.eql(u8, q.kind, kind) and std.mem.eql(u8, q.model, model)) {
         q.limit = @min(q.limit, lim);
         return;
@@ -544,6 +550,18 @@ const Scratch = struct {
     }
 };
 
+const Peaks = struct {
+    r: *Report,
+    kind: []const u8,
+    all: u64 = 0,
+    fn add(x: *Peaks, model: []const u8, peak: u64, _: u64) void {
+        x.all = @max(x.all, peak);
+        for (x.r.quotas[0..x.r.n_quotas]) |*q| if (std.mem.eql(u8, q.kind, x.kind) and std.mem.eql(u8, q.model, shortName(model))) {
+            q.peak = @max(q.peak orelse 0, peak);
+        };
+    }
+};
+
 /// The busiest minute of the last 24 h, by model: tokens (token_count) and requests (model_invocation_count).
 fn readPeaks(c: Gcp, r: *Report) error{Cancel}!void {
     if (r.n_quotas == 0) return;
@@ -560,16 +578,8 @@ fn readPeaks(c: Gcp, r: *Report) error{Cancel}!void {
         const filter = std.fmt.bufPrint(&fbuf, "metric.type=\"aiplatform.googleapis.com/publisher/online_serving/{s}\" AND resource.type=\"aiplatform.googleapis.com/PublisherModel\" AND resource.label.location=\"{s}\"{s}", .{ k.metric, c.region, k.label }) catch return;
         var tb: [16 << 10]u8 = undefined;
         const target = tsTarget(c, filter, 24 * 3600, 60, true, &tb) orelse return;
-        const Ctx = struct { r: *Report, kind: []const u8, all: u64 = 0 };
-        var ctx = Ctx{ .r = r, .kind = k.kind };
-        if (!try timeSeries(c, target, r, &ctx, struct {
-            fn f(x: *Ctx, model: []const u8, peak: u64, _: u64) void {
-                x.all = @max(x.all, peak);
-                for (x.r.quotas[0..x.r.n_quotas]) |*q| if (std.mem.eql(u8, q.kind, x.kind) and std.mem.eql(u8, q.model, model)) {
-                    q.peak = @max(q.peak orelse 0, peak);
-                };
-            }
-        }.f)) return;
+        var ctx = Peaks{ .r = r, .kind = k.kind };
+        if (!try timeSeries(c, target, r, &ctx, Peaks.add)) return;
         // a limit seen, no traffic for its model: a peak of 0; a limit for all models: the busiest model's
         for (r.quotas[0..r.n_quotas]) |*q| if (std.mem.eql(u8, q.kind, k.kind) and q.peak == null) {
             q.peak = if (std.mem.eql(u8, q.model, "all models")) ctx.all else 0;
@@ -965,4 +975,21 @@ test "a Google error: no part of the access token or of a key, also where the me
     b.reset();
     failure("BigQuery", 0, "cannot connect: plain/token-of-no-shape", &b);
     try t.expectEqualStrings("BigQuery: cannot connect: [REDACTED]", b.items());
+}
+
+test "a name over 120 bytes is one row, one limit, and finds its peak" {
+    const t = std.testing;
+    var r = Report{};
+    defer r.deinit();
+    const long = "m" ** 200;
+    for (0..2) |_| into(&r, &r.models, &r.n_models, long, .{ .requests = 1, .total = 5 });
+    try t.expectEqual(@as(usize, 1), r.n_models);
+    try t.expectEqual(@as(u64, 10), r.models[0].total);
+    addQuota(&r, "tokens", long, 9);
+    addQuota(&r, "tokens", long, 7);
+    try t.expectEqual(@as(usize, 1), r.n_quotas);
+    try t.expectEqual(@as(u64, 7), r.quotas[0].limit);
+    var ctx = Peaks{ .r = &r, .kind = "tokens" };
+    ctx.add(long, 3, 0);
+    try t.expectEqual(@as(?u64, 3), r.quotas[0].peak);
 }
