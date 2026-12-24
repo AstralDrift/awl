@@ -72,6 +72,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - The session view a resume writes is the same as the one written live.
 - A title made from a prompt that starts with spaces keeps its end.
 - What an agent is doing, and a title, never end in half a character.
+- Sessions of a folder with a path over 300 bytes are listed for it.
 
 ## v0.6.0 (2026-12-23)
 

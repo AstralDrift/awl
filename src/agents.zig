@@ -999,8 +999,11 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         sys.close(f);
         const text = head.items();
         const meta = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
-        r.cwd_n = field(meta, "cwd", &r.cwd_b).len;
-        if (cwd) |c| if (!std.mem.eql(u8, r.cwd(), c)) continue;
+        var folder_b: [4096]u8 = undefined;
+        const folder = field(meta, "cwd", &folder_b);
+        if (cwd) |c| if (!std.mem.eql(u8, folder, c)) continue;
+        r.cwd_n = cutUtf8(folder, r.cwd_b.len).len;
+        @memcpy(r.cwd_b[0..r.cwd_n], folder[0..r.cwd_n]);
         var parent_b: [600]u8 = undefined; // a subagent's: listed under its parent
         const parent = field(meta, "parent", &parent_b);
         const pn = parent[if (std.mem.lastIndexOfScalar(u8, parent, '/')) |i| i + 1 else 0..];
@@ -1460,4 +1463,21 @@ test "a text that ends inside a character loses that character, a whole one stay
     try t.expectEqualStrings("read caf\u{e9}", now_doing);
     activity("read", "x" ** 153 ++ "\u{2713}");
     try t.expectEqualStrings("read " ++ "x" ** 153, now_doing);
+}
+
+test "a session is found by its folder however long the path is" {
+    const t = std.testing;
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    const cwd = "/" ++ "deep/" ** 120 ++ "end";
+    session.setMeta("m", cwd);
+    var zb: [600]u8 = undefined;
+    _ = linux.unlink(sys.z(&zb, session.path));
+    session.create(session.start_meta);
+    session.append("{\"role\":\"user\",\"content\":\"deep\"}");
+    var rows: [2]Row = undefined;
+    try t.expectEqual(@as(usize, 1), scan(cwd, &rows).len);
+    try t.expectEqualStrings(cwd[0..300], rows[0].cwd());
+    try t.expectEqual(@as(usize, 0), scan(cwd[0..300], &rows).len);
 }
