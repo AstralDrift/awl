@@ -111,8 +111,9 @@ def env_pairs(pairs):
 
 def base_prompt():
     src = open(os.path.join(REPO, "src", "agent.zig")).read()
-    body = src.split("const base_prompt =", 1)[1].split("\n;", 1)[0]
-    return "\n".join(l.strip()[2:] for l in body.splitlines() if l.strip().startswith("\\\\"))
+    # the arena runs awl -p, which adds the rule for a run where nobody answers
+    bodies = [src.split(f"const {name} =", 1)[1].split("\n;", 1)[0] for name in ("base_prompt", "unattended_rule")]
+    return "\n".join(l.strip()[2:] for b in bodies for l in b.splitlines() if l.strip().startswith("\\\\"))
 
 
 def state(name):

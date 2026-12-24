@@ -126,8 +126,33 @@ var effort_files = Buf.init(1 << 16);
 var effort_files_told = false;
 
 const base_prompt =
-    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
+    \\
+    \\## Rules
+    \\1. Before you change, delete or open for writing something that cannot be made again, copy it and work on the copy; change the original only where the task asks for it. What git has committed needs no copy.
+    \\2. Check the result the way the task says it will be used or checked. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
+    \\3. Clean up only what you made. Remove your own test keys, accounts and data, or name them in the final answer.
+    \\4. You are done when every requirement of the task has been checked in the final state: after the last change and the clean-up, with everything that was asked for still there. A change after a check means checking again. Keep this in proportion: a plain question needs no such check, a small edit needs one.
+    \\5. In the final answer, say plainly what you guessed and what you did not verify. Never call something verified that was not.
 ;
+
+const unattended_rule =
+    \\6. Nobody will answer questions in this run. Go on until the task is done or cannot be done. Where something is unclear, take the most sensible reading and say so in the final answer.
+;
+
+const subagent_prompt =
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
+    \\
+    \\## Rules
+    \\1. Before you answer, check your answer against every point of the task. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
+    \\2. In the final answer, say plainly what you guessed and what you did not verify. Never call something verified that was not.
+    \\3. Nobody will answer questions in this run. Go on until the task is done or cannot be done. Where something is unclear, take the most sensible reading and say so in the final answer.
+;
+
+fn builtInPrompt() []const u8 {
+    if (tools.subagent) return subagent_prompt;
+    return if (ui.oneshot) base_prompt ++ "\n" ++ unattended_rule else base_prompt;
+}
 
 /// A prompt file in use: its path ("" for none) and its text.
 pub const PromptFile = struct { path: []const u8 = "", text: []const u8 = "" };
@@ -168,6 +193,7 @@ fn passedOver(as: []const u8, name: []const u8, by: []const u8) void {
 pub noinline fn loadPrompt() ?[]const u8 {
     var why: []const u8 = undefined;
     given.reset();
+    prompt_base = .{ .text = builtInPrompt() };
     const sv = sys.getenv("AWL_SYSTEM");
     if (sv != null) passedOver("system", "awl/SYSTEM.md", "AWL_SYSTEM is set");
     const sp = sv orelse userPrompt("SYSTEM.md", 0); // set but empty: the built-in prompt, whatever files there are
@@ -4288,6 +4314,46 @@ const HeadTest = struct {
         sys.envp = h.env;
     }
 };
+
+test "the built-in prompt by who runs: only a run nobody watches is told so, a subagent has its own, SYSTEM.md replaces each" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    const shot = ui.oneshot;
+    defer ui.oneshot = shot;
+    defer tools.subagent = false;
+    const S = struct {
+        fn sent() []const u8 {
+            const from = std.mem.indexOf(u8, head.items(), "\"content\":\"").? + "\"content\":\"".len;
+            return head.items()[from..std.mem.indexOfPos(u8, head.items(), from, "\\nWorking directory: ").?];
+        }
+    };
+    const nobody = "Nobody will answer questions in this run.";
+    const boundary = "test a boundary case and compare the output that must be preserved directly with the original";
+    for ([_]struct { oneshot: bool, sub: bool, nobody: usize, copy: usize }{
+        .{ .oneshot = false, .sub = false, .nobody = 0, .copy = 1 },
+        .{ .oneshot = true, .sub = false, .nobody = 1, .copy = 1 },
+        .{ .oneshot = true, .sub = true, .nobody = 1, .copy = 0 },
+    }) |c| {
+        ui.oneshot = c.oneshot;
+        tools.subagent = c.sub;
+        try t.expectEqual(null, loadPrompt());
+        h.fresh("a", "");
+        try t.expect(std.mem.startsWith(u8, S.sent(), "You are awl, a coding agent in a terminal."));
+        try t.expectEqual(c.nobody, std.mem.count(u8, S.sent(), nobody));
+        try t.expectEqual(c.copy, std.mem.count(u8, S.sent(), "work on the copy"));
+        try t.expectEqual(1, std.mem.count(u8, S.sent(), boundary));
+        try t.expectEqual(1, std.mem.count(u8, S.sent(), "Never call something verified that was not."));
+        var own = Buf.init(1 << 16);
+        defer own.free();
+        own.add(S.sent());
+        setModel("Muse-Glimmer-1.5-30B");
+        try t.expectEqualStrings(own.items(), S.sent());
+        prompt_base = .{ .path = "/SYSTEM.md", .text = "Mine." };
+        h.fresh("a", "");
+        try t.expectEqualStrings("Mine.", S.sent());
+    }
+}
 
 test "an effort that is not sent: only a quote in it is called one, not a server that takes no effort" {
     const t = std.testing;

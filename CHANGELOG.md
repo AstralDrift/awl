@@ -6,6 +6,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- The built-in prompt has a short list of rules for finishing a task: copy what cannot be made again before changing it, check
+  the final state the way the task says it will be used, check again after a later change, clean up only what the model
+  made, and say what was guessed or not verified. With `-p` and in background agents it also says that nobody will answer
+  questions; a subagent gets the rules that fit it. `SYSTEM.md` and `AWL_SYSTEM` still replace all of it
+  ([docs/using.md](docs/using.md#your-own-system-prompt)).
 - A long paste (over 10 lines or 1,000 characters) is one item in the prompt, `[pasted text 1 · 84 lines · 3,251 characters]`.
   The model gets the text byte for byte. The cursor steps over the item, one Backspace removes it, Tab opens it. The
   prompt stays as quick with a paste of 1 MB in it as without ([docs/paste.md](docs/paste.md), #239).

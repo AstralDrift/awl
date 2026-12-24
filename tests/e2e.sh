@@ -93,8 +93,8 @@ rc=$?
 [ $rc -eq 0 ] && ok "loop exit 0" || bad "loop exit" "rc=$rc $(cat "$W/err")"
 [ "$(cat "$W/proj/hello.txt")" = "hello awl" ] && ok "edit applied" || bad "edit applied" "$(cat "$W/proj/hello.txt")"
 case "$out" in *Done.) ok "final reply" ;; *) bad "final reply" "$out" ;; esac
-python3 - "$LOG" <<'EOF' && ok "request history" || bad "request history" "see above"
-import json, re, sys
+PYTHONPATH=$HERE python3 - "$LOG" <<'EOF' && ok "request history" || bad "request history" "see above"
+import json, prompt_text, re, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
 assert len(reqs) == 3, len(reqs)
 m = reqs[-1]["messages"]
@@ -110,9 +110,9 @@ names = [t["function"]["name"] for t in reqs[0]["tools"]]
 assert names == ["read", "write", "edit", "bash", "fetch", "todo", "agent"], names  # no grep/find tools: the model searches through bash
 bash = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "bash"][0]
 assert "search files too (ls, grep, rg, find)" in bash, bash
-# the system prompt says what awl is and where it runs; how to work is left to the model
-lines = m[0]["content"].split("\n")
-assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command." and lines[1].startswith("Working directory: "), m[0]["content"]
+# the system prompt: what awl is, the rules that always hold, then where it runs
+assert m[0]["content"].startswith(prompt_text.PRINT + "\nWorking directory: "), m[0]["content"]
+lines = m[0]["content"][len(prompt_text.PRINT):].split("\n")
 assert lines[2] == "Model: " + reqs[0]["model"], lines[2]
 assert "advisor" not in m[0]["content"], m[0]["content"]  # no AWL_ADVISOR: no advisor line, no advisor tool
 assert not any(l.startswith("- ") for l in lines[:5]), m[0]["content"]  # awl's own lines (skills and AGENTS.md may follow)
@@ -912,14 +912,14 @@ serve "$W/pf.json"
 (cd "$W" && AWL_PROFILE=off "$AWL" -p hi >/dev/null 2>&1)
 (cd "$W" && XDG_STATE_HOME=$W/pstate AWL_PROFILE=$W/prof.txt "$AWL" -p hi >/dev/null 2>&1)
 (cd "$W" && AWL_PROFILE=$W/no-such-profile "$AWL" -p hi >/dev/null 2>"$W/o")
-python3 - "$LOG" "$W"/pstate/awl/sessions/*.jsonl <<'EOF' 2>"$W/pe" && grep -q "AWL_PROFILE: cannot read" "$W/o" && ok "AWL_PROFILE: auto sends what off sends; a file ends the system prompt; a missing file is said" || bad "AWL_PROFILE" "$(tail -1 "$W/pe") $(cat "$W/o")"
-import json, sys
+PYTHONPATH=$HERE python3 - "$LOG" "$W"/pstate/awl/sessions/*.jsonl <<'EOF' 2>"$W/pe" && grep -q "AWL_PROFILE: cannot read" "$W/o" && ok "AWL_PROFILE: auto sends what off sends; a file ends the system prompt; a missing file is said" || bad "AWL_PROFILE" "$(tail -1 "$W/pe") $(cat "$W/o")"
+import json, prompt_text, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 4, len(r)
 assert r[0] == r[1], "auto and off differ"
 assert r[3] == r[0], "an unreadable profile changed the request"
 s = r[2]["messages"][0]["content"]
-assert s.startswith("You are awl, a coding agent in a terminal.") and "same command.\nPROFILE-SUFFIX-LINE\nWorking directory: " in s, s[:400]
+assert s.startswith(prompt_text.PRINT + "\nPROFILE-SUFFIX-LINE\nWorking directory: "), s[:3000]
 start = [j for j in map(json.loads, open(sys.argv[2])) if j.get("awl") == "start"]
 assert len(start) == 1 and start[0]["profile"] == "file", start
 EOF
@@ -972,14 +972,14 @@ up XDG_CONFIG_HOME="$D/spc"
 up -u XDG_CONFIG_HOME
 up XDG_CONFIG_HOME="$D/spc" AWL_SYSTEM="$W/sys.txt" AWL_PROFILE="$W/prof.txt"
 up XDG_CONFIG_HOME="$D/spc" AWL_SYSTEM= AWL_PROFILE=auto
-python3 - "$LOG" <<'EOF2' && [ ! -s "$W/up.err" ] && ok "SYSTEM.md replaces the prompt and APPEND_SYSTEM.md adds to it (XDG_CONFIG_HOME, else ~/.config); a set variable wins; no project file is a prompt" || bad "user prompt files" "$(cat "$W/up.err")"
-import json, sys
+PYTHONPATH=$HERE python3 - "$LOG" <<'EOF2' && [ ! -s "$W/up.err" ] && ok "SYSTEM.md replaces the prompt and APPEND_SYSTEM.md adds to it (XDG_CONFIG_HOME, else ~/.config); a set variable wins; no project file is a prompt" || bad "user prompt files" "$(cat "$W/up.err")"
+import json, prompt_text, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 5, len(r)
 s = [x["messages"][0]["content"] for x in r]
-builtin = "You are awl, a coding agent in a terminal."
-assert s[0].startswith(builtin) and "same command.\nWorking directory: " in s[0], s[0][:500]
+assert s[0].startswith(prompt_text.PRINT + "\nWorking directory: "), s[0][:3000]
 assert s[1].startswith("USER-SYSTEM\n\nUSER-APPEND\nWorking directory: "), s[1][:300]
+assert not any("## Rules" in x or "Nobody will answer" in x for x in s[1:4]), "a rule of awl's own beside the user's prompt"
 assert s[2].startswith("HOME-SYSTEM\n\nWorking directory: "), s[2][:300]
 assert s[3].startswith("CUSTOM-SYSTEM-PROMPT\n\nPROFILE-SUFFIX-LINE\nWorking directory: ") and "USER-" not in s[3], s[3][:300]
 assert r[4] == r[0], "set but empty/auto variables: not the built-in prompt"
@@ -999,6 +999,17 @@ assert "go" in u and "look" in u and "in the background" in u, u
 assert all(x["messages"][0]["content"].startswith("USER-SYSTEM\n\nUSER-APPEND\nWorking directory: ") for x in r)
 EOF2
 stop
+# without prompt files: a subagent has rules of its own, -p and a background agent the same ones
+serve "$W/spa.json"
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$D/spn "$AWL" -p go >/dev/null 2>&1)
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$D/spn "$AWL" --bg -p "in the background" >/dev/null 2>&1 </dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" <<'EOF2' && ok "the built-in prompt: -p and a background agent are told that nobody answers, a subagent gets the rules that fit it" || bad "built-in prompt by who runs" "$(head -c 300 "$LOG")"
+import json, prompt_text, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+seen = {[m["content"] for m in x["messages"] if m["role"] == "user"][0]: x["messages"][0]["content"].split("\nWorking directory: ")[0] for x in r}
+assert seen == {"go": prompt_text.PRINT, "look": prompt_text.SUBAGENT, "in the background": prompt_text.PRINT}, seen
+EOF2
+stop
 
 # 2e5. the Muse Glimmer 1.5 profile: the shared system prompt and its own effort; every other model, Glimmer 1.0 and
 # AWL_PROFILE=off get the request without a profile, byte for byte
@@ -1011,13 +1022,12 @@ for m in fake-model qwen3.8-27b Muse-Glimmer-1.0-30B; do gl AWL_MODEL=$m "$AWL" 
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_SYSTEM="$W/sys.txt" "$AWL" -p hi
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi
-python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: the shared prompt and effort high, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
-import json, sys
+PYTHONPATH=$HERE python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: the shared prompt and effort high, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
+import json, prompt_text, sys
 g = sys.argv[1]
 raw = open(g + "/raw", "rb").read().split(b"\0")[:-1]
 assert len(raw) == 9, len(raw)
-shared = ("You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. For transformations and optimizations, test a boundary case and compare the output that must be preserved "
-          "directly with the original in the same command.")
+shared = prompt_text.PRINT
 def start(model, effort):
     return ('{"model":"%s","stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"%s","max_tokens":     65536,"tools":[{"type":"function",' % (model, effort)).encode()
 keys = ["model", "stream", "stream_options", "reasoning_effort", "max_tokens", "tools", "messages"]  # no stop, no sampling
