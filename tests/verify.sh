@@ -49,7 +49,7 @@ if touched '^(src/|build\.zig|mise\.toml)'; then
 elif touched '^tests/(check|peak)\.sh'; then
   run check zig build check -Doptimize=ReleaseSmall
 fi
-if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|tui_part|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh)'; then
+if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|tui_part|context|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh)'; then
   run e2e zig build e2e -Doptimize=ReleaseSmall
 fi
 if touched '^tests/(push_check|push_check_test|attribution)\.sh'; then

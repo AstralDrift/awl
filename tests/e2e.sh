@@ -435,19 +435,19 @@ python3 - "$W/rr.json" <<'EOF2'
 import json, sys
 def step(cmd, p, **k):
     return {"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}, **k}
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "a.py"}}], "usage": {"prompt_tokens": 300, "completion_tokens": 5}}]
-t += [step("seq 1 250", 400 + 20 * i) for i in range(12)]
-t.append(step("echo full", 1400))
-json.dump(t + [step("sh gen.sh", 700), {"content": "rr done"}], open(sys.argv[1], "w"))
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "a.py"}}], "usage": {"prompt_tokens": 1500, "completion_tokens": 5}}]
+t += [step("seq 1 250", 2000 + 100 * i) for i in range(12)]
+t.append(step("echo full", 7000))
+json.dump(t + [step("sh gen.sh", 3500), {"content": "rr done"}], open(sys.argv[1], "w"))
 # compact asks for a summary first: one more reply
-json.dump(t + [{"content": "a summary of the earlier work, long enough"}, step("sh gen.sh", 700), {"content": "rr done"}], open(sys.argv[1] + ".compact", "w"))
+json.dump(t + [{"content": "a summary of the earlier work, long enough"}, step("sh gen.sh", 3500), {"content": "rr done"}], open(sys.argv[1] + ".compact", "w"))
 EOF2
 printf 'date +%%N >a.py\n' >"$W/rc/gen.sh"
 for how in room fresh compact elide; do
   f=$W/rr.json
-  ctx=1500
+  ctx=7500
   set --
-  case $how in room) ctx=9000 ;; compact) f=$f.compact; set -- AWL_CTX_MODE=compact ;; elide) set -- AWL_ELIDE=on AWL_RESET_AT=95 ;; esac
+  case $how in room) ctx=45000 ;; compact) f=$f.compact; set -- AWL_CTX_MODE=compact ;; elide) set -- AWL_ELIDE=on AWL_RESET_AT=95 ;; esac
   serve "$f" --ctx "$ctx"
   out=$(cd "$W/rc" && env "$@" "$AWL" -p go 2>"$W/o")
   want=0; [ "$how" = room ] && want=1
@@ -2442,11 +2442,11 @@ stop
 # 8. AWL_ELIDE=on: old tool outputs are elided as the context fills; the newest stay
 seq 1 300 >"$W/big.txt"
 python3 "$HERE/ctx_script.py" "$W/ctx.json"
-serve "$W/ctx.json" --ctx 1500
+serve "$W/ctx.json" --ctx 7500
 (cd "$W" && AWL_ELIDE=on AWL_CTX_MODE=compact "$AWL" -p go >/dev/null 2>"$W/o")
 python3 "$HERE/ctx_check.py" "$LOG" compact 2>"$W/o2" && ok "context elision (compact: old marker, no view)" || bad "context elision (compact)" "$(tail -1 "$W/o2") $(cat "$W/o")"
 stop
-serve "$W/ctx.json" --ctx 1500
+serve "$W/ctx.json" --ctx 7500
 (cd "$W" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/o")
 python3 "$HERE/ctx_check.py" "$LOG" fresh 2>"$W/o2" && ok "context elision (fresh, the default: marker points into the view)" || bad "context elision (fresh)" "$(tail -1 "$W/o2") $(cat "$W/o")"
 stop
@@ -2455,13 +2455,13 @@ stop
 python3 - "$W/ctodo.json" <<'EOF'
 import json, sys
 items = [{"text": f"step {i}: " + "x" * 40, "status": "doing" if i == 0 else "pending"} for i in range(10)]
-t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 400, "completion_tokens": 5}}]
+t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 2000, "completion_tokens": 5}}]
 # under 80% of the window throughout: elision alone, no reset
-t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(500 + 100 * i, 1150), "completion_tokens": 5}} for i in range(12)]
+t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(2500 + 500 * i, 5750), "completion_tokens": 5}} for i in range(12)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-serve "$W/ctodo.json" --ctx 1500
+serve "$W/ctodo.json" --ctx 7500
 (cd "$W" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "checklist survives elision" || bad "checklist survives elision" "see above"
 import json, sys
@@ -2476,35 +2476,35 @@ stop
 # 8b2. a small saving (under 10% of the window) is not worth the re-prefill an elision costs
 # below 80%; from 80% on it goes ahead (the control: the same outputs, elided)
 seq -w 1 8 | sed 's/$/ abcdefghijklmnopqrstuvwxyz0123456789/' >"$W/mid.txt"
-for last in 1000 1250; do
+for last in 5000 6250; do
   python3 - "$W/small.json" "$last" <<'EOF'
 import json, sys
 t = [{"tool_calls": [{"name": "read", "arguments": {"path": "mid.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
-     for p in (300, 400, 500, 600, 700, 800, 850, int(sys.argv[2]))]
+     for p in (1500, 2000, 2500, 3000, 3500, 4000, 4250, int(sys.argv[2]))]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-  serve "$W/small.json" --ctx 1500
+  serve "$W/small.json" --ctx 7500
   (cd "$W" && AWL_ELIDE=on AWL_RESET_AT=80 "$AWL" -p go >/dev/null 2>"$W/o")
   n=$(python3 -c "
 import json, sys
 m = [json.loads(l) for l in open('$LOG')][-1]['messages']
 print(sum(x['content'].startswith('[old tool output elided') for x in m if x['role'] == 'tool'))")
   stop
-  want=0; [ "$last" = 1250 ] && want=3
-  [ "$n" = "$want" ] && ok "small elision at prompt $last of 1500: $want elided" || bad "small elision at prompt $last of 1500" "elided $n, want $want; $(cat "$W/o")"
+  want=0; [ "$last" = 6250 ] && want=3
+  [ "$n" = "$want" ] && ok "small elision at prompt $last of 7500: $want elided" || bad "small elision at prompt $last of 7500" "elided $n, want $want; $(cat "$W/o")"
 done
 
 # 8b3. AWL_ELIDE=off (and unset, the default): past 60% nothing old is edited, so each request's messages start with the
 # previous request's, byte for byte (the server's cached prefix holds)
 python3 - "$W/noel.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(500 + 100 * i, 1150), "completion_tokens": 5}} for i in range(12)]
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(2500 + 500 * i, 5000), "completion_tokens": 5}} for i in range(12)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 for el in on off ""; do
-  serve "$W/noel.json" --ctx 1500
+  serve "$W/noel.json" --ctx 7500
   (cd "$W" && env ${el:+AWL_ELIDE=$el} "$AWL" -p go >/dev/null 2>"$W/o")
   python3 - "$LOG" "$el" <<'EOF' && ok "AWL_ELIDE=${el:-unset} past 60%: $([ "$el" = on ] && echo 'old outputs elided (the control)' || echo 'nothing elided, every request extends the last')" || bad "AWL_ELIDE=${el:-unset}" "$(tail -3 "$W/o")"
 import json, sys
@@ -2520,16 +2520,16 @@ EOF
   stop
 done
 
-# 8b4. AWL_RESET_AT moves the reset: at 83% of the window 80 resets, the default (85) waits for 90%
+# 8b4. AWL_RESET_AT moves the reset: at 80% of the window 80 resets, the default (85) waits for 90%
 python3 - "$W/rat.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (500, 1000, 1500, 2000, 2500, 2700)]
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (25000, 50000, 75000, 100000, 120500, 135000)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 for at in "" 80; do
   want=6; [ "$at" = 80 ] && want=5
-  serve "$W/rat.json" --ctx 3000
+  serve "$W/rat.json" --ctx 150000
   (cd "$W" && env AWL_ELIDE=off ${at:+AWL_RESET_AT=$at} "$AWL" -p go >/dev/null 2>"$W/o")
   got=$(python3 -c "
 import json, sys
@@ -2548,13 +2548,13 @@ done
 python3 - "$W/cmp.json" <<'EOF'
 import json, sys
 items = [{"text": "port the parser", "status": "doing"}, {"text": "run tests", "status": "pending"}]
-t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 500, "completion_tokens": 5}}]
-t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (1000, 1500, 2000, 2700)]
-t.append({"content": "SUMMARY: goal is X; parser half ported in src/p.zig; next run zig build test.", "usage": {"prompt_tokens": 2700, "completion_tokens": 30}})
+t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 2500, "completion_tokens": 5}}]
+t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (5000, 7500, 10000, 13500)]
+t.append({"content": "SUMMARY: goal is X; parser half ported in src/p.zig; next run zig build test.", "usage": {"prompt_tokens": 13500, "completion_tokens": 30}})
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-serve "$W/cmp.json" --ctx 3000
+serve "$W/cmp.json" --ctx 15000
 out=$(cd "$W" && AWL_CTX_MODE=compact "$AWL" -p "go port it" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "compaction rebuilds history" || bad "compaction" "$out $(tail -3 "$W/o")"
 import json, sys
@@ -2582,8 +2582,7 @@ stop
 # 8c2. compaction with a bigger window keeps recent messages, starting at an assistant turn
 python3 - "$W/cmp2.json" <<'EOF'
 import json, sys
-# small outputs only, so elision cannot free room and compaction has to run
-t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 7000, 7600))]
+t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}; seq 1 250"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 6500, 7600))]
 t.append({"content": "SUMMARY: ran seven steps of echo commands; next: finish.", "usage": {"prompt_tokens": 7600, "completion_tokens": 30}})
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
@@ -3036,12 +3035,12 @@ stop
 python3 - "$W/rr.json" <<'EOF'
 import json, sys
 items = [{"text": "port the parser", "status": "doing"}, {"text": "run tests", "status": "pending"}]
-t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 500, "completion_tokens": 5}}]
-t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (1000, 1500, 2000, 2700)]
+t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 2500, "completion_tokens": 5}}]
+t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (5000, 7500, 10000, 13500)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-serve "$W/rr.json" --ctx 3000
+serve "$W/rr.json" --ctx 15000
 out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p "go port it" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "retrieval reset: no summary request, note names the view" || bad "retrieval reset" "$out $(tail -3 "$W/o")"
 import json, re, sys
@@ -3067,7 +3066,7 @@ stop
 # 8e2. retrieval with a bigger window keeps a valid recent tail (every result keeps its call)
 python3 - "$W/rr2.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 7000, 7600))]
+t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}; seq 1 250"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 7000, 7600))]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
@@ -3160,12 +3159,12 @@ json.dump(t, open(sys.argv[1], "w"))
 EOF
 mkdir -p "$W/rs"
 cp "$W/big.txt" "$W/rs/"
-serve "$W/rlong.json" --ctx 100000
+serve "$W/rlong.json" --ctx 100000 --window 100000 --bpt 4
 (cd "$W/rs" && AWL_CTX_MODE=fresh "$AWL" -p "first task" >/dev/null 2>&1)
 stop
 echo '[{"content":"second ok"}]' >"$W/rsec.json"
 serve "$W/rsec.json" --ctx 3000
-big_prompt="second task: $(printf 'y%.0s' $(seq 4000))"
+big_prompt="second task: yyyy $(seq 1500 | tr -d '\n')"
 out=$(cd "$W/rs" && AWL_CTX_MODE=fresh "$AWL" -c -p "$big_prompt" 2>"$W/o")
 python3 - "$LOG" "$out" <<'EOF' && ok "resume over the window resets at step 0; newest prompt kept" || bad "resume reset" "$out $(tail -3 "$W/o")"
 import json, sys
@@ -3209,7 +3208,7 @@ EOF
 serve "$W/fg2.json" --ctx 20000
 (cd "$W/fg" && "$AWL" -p "go" >/dev/null 2>"$W/o")
 forged && ok "a reset copies only a todo call's checklist, and a file name stays one line" || bad "forged reset note" "$(tail -3 "$W/o")"
-serve "$W/fg1.json"
+serve "$W/fg1.json" --usage 0
 (cd "$W/fg" && "$AWL" -p "go" >/dev/null 2>&1)
 serve "$W/rsec.json" --ctx 3000
 (cd "$W/fg" && "$AWL" -c -p "go on" >/dev/null 2>"$W/o")
@@ -3277,13 +3276,13 @@ mkdir -p "$W/again"
 python3 - "$W" <<'EOF'
 import json, sys
 W = sys.argv[1]
-call = lambda n, a, p=100: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
+call = lambda n, a, p=4000: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
 plan = lambda a, b: call("todo", {"items": [{"text": "port the parser", "status": a}, {"text": "run tests", "status": b}]})
 for mode in "fresh", "compact":
-    fill = [call("bash", {"command": "seq 1 3000"}, p) for p in (100, 100, 19000)]  # then a reset
+    fill = [call("bash", {"command": "seq 1 300"}, p) for p in (4000, 4000, 19000)]  # then a reset
     if mode == "compact":
         fill.append({"content": "SUMMARY: counted some numbers; go on counting."})
-    t = [plan("doing", "pending")] + fill + fill + [plan("done", "doing")] + fill + [{"reasoning": "hm", "finish": "length"}] + fill
+    t = [plan("doing", "pending")] + fill + fill + [plan("done", "doing")] + fill + [{"reasoning": "hm", "finish": "length", "usage": {"prompt_tokens": 4000, "completion_tokens": 5}}] + fill
     json.dump(t + [{"content": "done"}], open(f"{W}/again-{mode}.json", "w"))
 EOF
 echo '[{"content":"first done"}]' >"$W/again1.json"
@@ -3328,14 +3327,14 @@ for mode in fresh compact; do
   again $mode "$second" && ok "$mode: four resets in a resumed session keep the second task and the newest checklist" || bad "$mode: second task across resets" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
 done
 # a resumed file with awl's own note after the second task, reset with the new prompt still among the kept messages
-serve "$W/again1.json"
+serve "$W/again1.json" --window 100000 --bpt 4
 (cd "$W/again" && "$AWL" -p "first task" >/dev/null 2>&1)
 python3 - "$W/again2.json" <<'EOF'
 import json, sys
 seq = {"tool_calls": [{"name": "bash", "arguments": {"command": "seq 1 3000"}}]}
 json.dump([seq, {"reasoning": "hm", "finish": "length"}, seq, seq, seq, {"content": "second done"}], open(sys.argv[1], "w"))
 EOF
-serve "$W/again2.json"
+serve "$W/again2.json" --window 100000 --bpt 4
 (cd "$W/again" && "$AWL" -c -p "$second" >/dev/null 2>&1)
 serve "$W/again1.json" --ctx 20000
 (cd "$W/again" && "$AWL" -c -p "third task" >/dev/null 2>"$W/o")
@@ -4576,12 +4575,12 @@ EOF
 seq 1 300 >"$W/media/big.txt"
 python3 - "$W/mimg.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "dot.png"}}], "usage": {"prompt_tokens": 400, "completion_tokens": 5}}]
-t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(500 + 100 * i, 1150), "completion_tokens": 5}} for i in range(12)]
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "dot.png"}}], "usage": {"prompt_tokens": 2000, "completion_tokens": 5}}]
+t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(2500 + 500 * i, 5750), "completion_tokens": 5}} for i in range(12)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-serve "$W/mimg.json" --ctx 1500
+serve "$W/mimg.json" --ctx 7500
 (cd "$W/media" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/media.err")
 python3 - "$LOG" <<'EOF' && ok "AWL_ELIDE=on: an old image read is elided to a marker as the context fills" || bad "image elision" "$(tail -3 "$W/media.err")"
 import json, sys
@@ -5716,6 +5715,8 @@ kill "$GPID" 2>/dev/null
 rm -rf "${D:?}/quota-cfg"
 stop
 
+# 8zz. a burst of tool results never overfills the context (windows of 32K, 128K and 512K, counted by the server)
+python3 "$HERE/context.py" "$AWL" >"$W/context.out" 2>&1 && ok "context ($(grep -c '^ok' "$W/context.out") checks)" || bad "context" "$(grep FAIL "$W/context.out" || tail -n 15 "$W/context.out")"
 fi # core
 
 # 9. interactive TUI through a pty
