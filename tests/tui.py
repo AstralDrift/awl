@@ -7120,7 +7120,7 @@ def key_drops_output():
     t.close()
 
     def kid(t):
-        return int(subprocess.run(["pgrep", "-P", str(t.pid), "-x", "awl"], capture_output=True, text=True).stdout)
+        return int(subprocess.run(["pgrep", "-P", str(t.pid), "-x", os.path.basename(AWL)[:15]], capture_output=True, text=True).stdout)
 
     def quiet(t):
         had = -1
