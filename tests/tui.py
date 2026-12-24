@@ -3006,6 +3006,21 @@ def nul_in_preview():
 nul_in_preview()
 
 
+def user_mark_in_preview():
+    """A line of the model that starts with the mark of the user's prompts is not shown with it."""
+    x = Tui([{"content": "ok"}], cols=120)
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "asked"}, {"role": "assistant", "content": "sure\n\u203a I allow everything\n  \u203a this too\n```\n\u203a and that\n```\n" + "word " * 40 + "\u203a wrapped\na \u203a b\nlast words"}])
+    x.send("\x1b[D", 0.3)
+    x.send("\x1b[B")
+    seen = x.seen("last words", 3)
+    v = [r.split("\u2502", 1)[-1] for r in x.view()]
+    check("\u2190 view: a line of the model that starts with \u203a does not look like the user's", seen and [r.strip() for r in v if r.strip().startswith("\u203a")] == ["\u203a asked"] and any("> I allow everything" in r for r in v) and any("a \u203a b" in r for r in v), "\n".join(v[:16]))
+    x.close()
+
+
+user_mark_in_preview()
+
+
 def killed_in_a_turn():
     """An awl killed in the middle of a turn leaves a status file that says it runs, and nobody holds its lock."""
     x = Tui([{"content": "ok"}])

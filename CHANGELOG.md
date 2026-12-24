@@ -36,6 +36,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   AGAIN`). It named whatever had failed last, often `NOENT`.
 - Esc pressed twice quickly at a question stops the task, as one Esc does. When the second came 5 to 20 ms after the first, the
   question stayed and the next key was lost (#275).
+- In the preview of the agents view a line of the model that starts with `›` shows `>` there: `›` is the mark of what you wrote (#275).
 - A prompt is sent whole whatever waits before it: with notices waiting (background work, `!` output, `/undo`) the end of
   a long one was cut without a word. Notices too long for one message are cut with a note.
 - The output of a `!command` reaches the model with its end; past 16 KB the last lines were dropped without a word.

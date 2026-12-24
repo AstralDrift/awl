@@ -1526,6 +1526,8 @@ fn entry(style: u8, text: []const u8) void {
     pv.byte(0);
 }
 
+const user_mark = "›";
+
 /// Word-wrap `text` to `w` columns; each row goes to `rows_out` as style byte, text, '\n'.
 fn wrap(rows_out: *Buf, style: u8, text: []const u8, w: usize, first_prefix: []const u8, prefix: []const u8) void {
     if (w < 8) return;
@@ -1564,7 +1566,12 @@ fn wrap(rows_out: *Buf, style: u8, text: []const u8, w: usize, first_prefix: []c
             }
             rows_out.byte(style);
             rows_out.add(pre);
-            rows_out.add(take);
+            const text_at = std.mem.indexOfNone(u8, take, " ") orelse take.len;
+            if (style == 'a' and std.mem.startsWith(u8, take[text_at..], user_mark)) {
+                rows_out.add(take[0..text_at]);
+                rows_out.byte('>');
+                rows_out.add(take[text_at + user_mark.len ..]);
+            } else rows_out.add(take);
             rows_out.byte('\n');
             l = std.mem.trimStart(u8, l[take.len..], " ");
         }
@@ -1666,7 +1673,7 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
         const t = e[1..];
         if (st == 'u' and prev != 0) cv.add("_\n");
         switch (st) {
-            'u' => wrap(&cv, 'u', cutLines(t, 8), w, "› ", "  "),
+            'u' => wrap(&cv, 'u', cutLines(t, 8), w, user_mark ++ " ", "  "),
             'a' => wrap(&cv, 'a', t, w, "", ""),
             else => { // one row: the tool and what it worked on
                 cv.add("t  ▸ ");
@@ -1721,9 +1728,9 @@ fn pvRow(b: *Buf, x: usize, y: usize, w: usize, l: []const u8) void {
         'S', 't' => o.sgr(ui.muted()),
         'Q', 'q' => o.sgr(ui.yellow()),
         'u' => {
-            if (std.mem.startsWith(u8, t, "› ")) {
+            if (std.mem.startsWith(u8, t, user_mark ++ " ")) {
                 o.sgr(ui.accent());
-                o.text("› ", 2);
+                o.text(user_mark ++ " ", 2);
                 o.sgr(ui.fg());
                 o.sgr(bold());
                 o.text(t[4..], w -| 2);
