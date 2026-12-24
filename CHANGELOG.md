@@ -6,6 +6,24 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- A long paste (over 10 lines or 1,000 characters) is one item in the prompt, `[pasted text 1 · 84 lines · 3,251 characters]`.
+  The model gets the text byte for byte. The cursor steps over the item, one Backspace removes it, Tab opens it. The
+  prompt stays as quick with a paste of 1 MB in it as without ([docs/paste.md](docs/paste.md), #239).
+- Ctrl-F keeps a long paste as a file that the model reads in parts. The line under the prompt offers it when the paste
+  would take a quarter of the context or more.
+- A pasted `/name`, `!command` or `@file` is only text. A pasted `/diff` or `!ls` alone on the line ran when you pressed Enter, and
+  a pasted `@file` was attached; now you type the `/`, `!` or `@` yourself. Tab completes a pasted word and it stays text. This holds after a restart too: ↑ knows what was pasted.
+- Esc Esc and `/rewind` bring a prompt back as it was: what you typed counts as typed, what you pasted stays text, and a long
+  paste is an item again. A pasted `!command` or `/quit` ran after a rewind once the text before it was deleted. The session file
+  keeps this in a record after each prompt (`typed`), so a conversation that starts with a long prompt is found and
+  named as before; a prompt from an older session comes back as pasted text ([docs/safety.md](docs/safety.md)).
+- A large paste in front of another large text takes no time that you notice; 128 KB before 128 KB took 6 to 11 seconds.
+  A key beside 4 MB of opened plain ASCII text takes about 15 ms; it took about 80. Text with accents (about 130 ms) or in
+  Chinese (200 to 250 ms) is as slow as it was.
+- A file dropped on the terminal is attached as `@file` and Ctrl-V do: an image as `[image N]`, a small text file with its
+  content, a larger one as its path; awl's own config and session files stay a path, with `AWL_SANDBOX=off` too. `@"a name with spaces"` works, and an `@file` in a message typed while awl works is
+  attached too.
+- A prompt of over 256 KB no longer empties what ↑ finds after a restart; it is left out of the history file.
 - When the kernel gives no random bytes, awl opens no TLS connection, sends no DNS query and writes no file, and says so.
   It went on with whatever was in memory.
 - A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
@@ -29,6 +47,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A zero byte in the model's text no longer shows what follows it as your words in the agents view's preview.
 - An awl that was killed in the middle of a turn shows as ended unexpectedly in the agents view, not as running.
 - A background job whose command starts with hundreds of spaces has a readable title in the agents view.
+- A background job that ends just as awl looks is shown with the time it took; now and then the time was missing.
 - Under `NO_COLOR` the details in the agents view's list are dim again.
 - Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
 - `/diff` shows what is staged in a repository with no commit yet.

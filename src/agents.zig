@@ -367,7 +367,7 @@ pub fn bgSteer() ?marked.Text {
         if (got == 0) break;
     }
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&z1, tp), 0);
-    const t = marked.enter(inbox_mem.items(), .typed);
+    const t = marked.enter(inbox_mem.items(), .pasted);
     const sent = std.mem.trim(u8, t.bytes, " \n");
     return if (sent.len > 0) .{ .bytes = sent } else null;
 }

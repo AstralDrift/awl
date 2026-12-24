@@ -24,7 +24,7 @@ model calls and leave the answer and exit status unchanged.
 | Enter | send; while the model works, queue a message for its next step |
 | Alt-Enter, Ctrl-J | new line |
 | ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed |
-| Tab | complete; after `/` or `@`, pick a command or a file |
+| Tab | complete; after `/` or `@`, pick a command or a file; beside a [long paste](paste.md#a-long-paste-is-one-item), open it |
 | Shift-Tab | next mode: Supervised → Auto-accept edits → Auto → Plan → Supervised (never Full access: `/mode full`; from it, Supervised); works while the model works too (in a picker: the item above) |
 | Esc, Ctrl-C | stop the turn; what you typed or queued comes back |
 | Ctrl-C, Ctrl-D | Ctrl-C clears the line, twice quits; Ctrl-D quits |
@@ -33,10 +33,11 @@ model calls and leave the answer and exit status unchanged.
 | Ctrl-P | switch model |
 | Ctrl-O | next [view](#views): compact, normal, detailed, behind the scenes; at the prompt or while the model works. The status line names it for 3 seconds |
 | Ctrl-T | show or hide the task checklist |
+| Ctrl-F | beside a [long paste](paste.md#a-long-paste-is-one-item): keep it as a file the model reads in parts |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
 | Ctrl-L | clear the screen |
 | Ctrl-V | attach the image on the clipboard (a screenshot) as `[image N]`; needs `wl-paste` (Wayland) or `xclip` (X11) |
-| `@file` | attach a small text file to the message, or an image (`.png` `.jpg` `.jpeg` `.webp` `.gif`) |
+| `@file` | attach a small text file to the message, or an image (`.png` `.jpg` `.jpeg` `.webp` `.gif`); dropping the file on the terminal [does the same](paste.md#a-dropped-file) |
 | `!` + command, e.g. `!ls` | run that shell command yourself (one line; several lines are sent as text); the model sees its output with your next message |
 
 The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell does.
@@ -191,8 +192,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   the terminal's own copy on select setting still works there. `AWL_COPY_SELECT=off` turns it
   off.
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
-  (what holds when the terminal does not mark its pastes: [docs/paste.md](paste.md)). A paste
-  or dictation taller than the screen is shown as a window around the cursor; Ctrl-G opens all
+  (what holds when the terminal does not mark its pastes, and all limits: [docs/paste.md](paste.md)). A long
+  paste is one item in the prompt. Typed text or dictation taller than the screen is shown as a window around the cursor; Ctrl-G opens all
   of it in `$EDITOR`, and sending prints it once.
 - `/copy` goes through the terminal (OSC 52), so it works in kitty, foot, ghostty and alacritty,
   and over ssh.
@@ -260,13 +261,12 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   stay text. At the very start a command or saved prompt of that name wins; `/skill:NAME` is always
   the skill. An unknown `/skill:NAME` is not sent: awl says so and gives you the text back.
 - **Pasted text never loads a skill.** A name in a paste stays text and is not highlighted, also when
-  you edit it (a pasted path cut down to `/tdd`) or recall the prompt with ↑ before you leave awl (the history
-  file and `/rewind` do not know what was pasted), and a line says so after you send; type the name to use the skill. An
+  you edit it (a pasted path cut down to `/tdd`) or recall the prompt with ↑, and a line says so after you send; type the name to use the skill. An
   attached `@file` never loads one either. The slash decides: one you type yourself in front of a pasted
   word (`/`, then a pasted `tdd`) makes it a typed name, and so does a name you pick from the list; opening
-  the list with Tab changes nothing. When a prompt with a pasted `/` in it comes back
-  changed from the editor (Ctrl-G), awl cannot tell the parts apart: all of it counts as pasted, the names
-  you typed too, and a line says so. Type or pick a name after that to use it. This needs a terminal that marks its pastes
+  the list with Tab changes nothing, and a pasted name that Tab completes by itself stays text. When a prompt with a pasted `/` in it comes back
+  changed from the editor (Ctrl-G), awl cannot tell the parts apart: all of it counts as pasted but the word it
+  starts with, the names you typed too, and a line says so. Type or pick a name after that to use it. This needs a terminal that marks its pastes
   ([docs/paste.md](paste.md)); without the marks a paste counts as typed.
 - What is sent: the skill's text as written, `$1` and `$ARGUMENTS` included, without front matter, in a
   `<skill>` block that names its file, then your prompt as you wrote it. When the prompt starts with

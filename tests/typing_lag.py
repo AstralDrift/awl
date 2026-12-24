@@ -3,6 +3,7 @@
 Usage: typing_lag.py path/to/awl [--keys N] [--check]
 Types N single keys (one byte, then wait for it on the screen) in each case:
   idle    at the prompt, nothing running
+  paste   the same behind a pasted text of 1 MB
   stream  while a reply streams, after a message was queued (type-ahead)
   think   the same while the model streams reasoning
   tool    while a tool (a long sleep) runs
@@ -152,6 +153,14 @@ def idle(r):
     return True
 
 
+def paste(r):
+    left = b"\x1b[200~" + b"a line of a long paste\r" * 45000 + b"\x1b[201~"
+    while left:
+        left = left[os.write(r.fd, left[:4096]):]
+    r.drain(0.5, 5)
+    return b"45,000 lines" in r.buf
+
+
 def stream(r):
     r.send(b"go\r")
     if not r.until(b"lorem", 5):
@@ -185,6 +194,7 @@ def bg(r):
 paced = {"pace": 0.02, "content": LONG}
 res = dict([
     case("idle", [{"content": "x"}], idle),
+    case("paste", [{"content": "x"}], paste),
     case("stream", [paced], stream),
     case("think", [{"pace": 0.02, "reasoning": LONG.replace("lorem", "think")}], think),
     case("tool", [{"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 90"}}]}, {"content": "x"}], tool),

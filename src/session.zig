@@ -114,7 +114,61 @@ fn open_(meta: []const u8) bool {
 /// that opens no session writes nothing. `how`: new, resume or rewind.
 pub var on_start: ?*const fn (how: []const u8) void = null;
 
-var rec = Buf.init(1 << 16);
+var rec = Buf.init(32 << 20);
+const record_most = 1 << 16;
+var rec_most: usize = record_most;
+var prompts = Buf.init(1 << 30);
+
+pub fn forgetPrompts() void {
+    prompts.reset();
+}
+
+pub fn keepPrompt(text: marked.Text) []const u8 {
+    const from = prompts.len;
+    var messages = text.messages();
+    prompts.add(messages.first());
+    while (messages.next()) |message| {
+        prompts.add("\n\n");
+        prompts.add(message);
+    }
+    if (!prompts.full()) return prompts.items()[from..];
+    prompts.truncate(from);
+    return "";
+}
+
+const typed_key = ",\"typed\":";
+
+pub fn typedRecord(text: marked.Text) void {
+    if (text.bytes.len == 0 or event("typed", sys.wallMs()) == null) return;
+    addTyped(text);
+    eventEnd();
+}
+
+fn addTyped(text: marked.Text) void {
+    var b = Buf.init(2 * text.bytes.len);
+    defer b.free();
+    text.addForFile(&b);
+    rec.add(typed_key);
+    const from = rec.len;
+    bufm.str(&rec, b.items());
+    rec_most = @min(record_most + rec.len - from, rec.cap);
+}
+
+fn promptIn(line: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, line, "{\"awl\":\"typed\",") or !endsWhole(line)) return "";
+    const at = std.mem.indexOf(u8, line, typed_key ++ "\"") orelse return "";
+    const text = line[at + typed_key.len + 1 ..];
+    var b = Buf.init(text.len);
+    defer b.free();
+    const typed = @import("agents.zig").unquote(text, b.extend(text.len));
+    marked.fromFile(@constCast(typed));
+    return keepPrompt(.{ .bytes = typed });
+}
+
+fn endsWhole(line: []const u8) bool {
+    const text = std.mem.cutSuffix(u8, line, "\"}") orelse return false;
+    return (text.len - std.mem.trimEnd(u8, text, "\\").len) % 2 == 0;
+}
 
 /// "2026-12-12T18:03:11.482Z" for `ms` (milliseconds since 1970, UTC).
 pub fn stamp(ms: i64, out: *[24]u8) []const u8 {
@@ -130,6 +184,7 @@ pub fn stamp(ms: i64, out: *[24]u8) []const u8 {
 pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
     if (fd < 0) return null;
     rec.reset();
+    rec_most = record_most;
     var tb: [24]u8 = undefined;
     rec.print("{{\"awl\":\"{s}\",\"t\":\"{s}\"", .{ kind, stamp(t_ms, &tb) });
     return &rec;
@@ -140,7 +195,7 @@ pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
 /// the buffer (a model name of many kilobytes) is left out: a line cut short is not JSON.
 pub fn eventEnd() void {
     rec.byte('}');
-    if (rec.full()) return;
+    if (rec.len >= rec_most) return;
     if (redact.on) rec.truncate(redact.scan(rec.items()).len);
     append(rec.items());
 }
@@ -312,7 +367,7 @@ pub fn append(json: []const u8) void {
 /// Where a message is: its line in the session file, and its body in the view (first line, line count). 0 = none.
 /// `todo`: the result of a todo call, known from the call and not from the text, which any output can imitate.
 /// `awl`: a user message awl wrote itself (a cut-off reply, a reset's note), known from its `prompt` record.
-pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{} };
+pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{}, prompt: []const u8 = "" };
 pub const Cut = struct { at: usize = 0, note: usize = 0, gone: usize = 0 };
 
 /// What the view shows of a message: role, text, the calls an assistant made, the call a tool result answers.
@@ -720,6 +775,26 @@ fn slurp(f: sys.fd_t, mb: *Buf) !bool {
     }
 }
 
+test "a prompt's record gives back what was typed and what was pasted" {
+    const t = std.testing;
+    defer forgetPrompts();
+    var typed = "/a \"é\" !b".*;
+    var pasted = "\n@c /d \\".*;
+    var whole = Buf.init(4096);
+    defer whole.free();
+    marked.addMessage(&whole, marked.enter(&typed, .typed));
+    whole.add(marked.enter(&pasted, .pasted).bytes);
+    rec.reset();
+    rec.add("{\"awl\":\"typed\",\"t\":\"\"");
+    addTyped(.{ .bytes = whole.items() });
+    rec.byte('}');
+    try t.expect(std.mem.indexOfAny(u8, rec.items(), "\xfc\xfd\xfe\xff\n") == null);
+    try t.expectEqualStrings(whole.items(), promptIn(rec.items()));
+    try t.expectEqualStrings("", promptIn("{\"role\":\"user\",\"content\":\",\\\"typed\\\":\"}"));
+    try t.expectEqualStrings("", promptIn("{\"awl\":\"prompt\",\"by\":\"awl\"}"));
+    for (0..rec.len) |cut_at| try t.expectEqualStrings("", promptIn(rec.items()[0..cut_at]));
+}
+
 test "slurp: a file that fits is read whole; one that does not is reported cut" {
     var p: [2]i32 = undefined;
     try std.testing.expect(linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) == .SUCCESS);
@@ -792,6 +867,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         r.n = lines;
         r.todo = isTodo(m);
         r.awl = awl;
+        r.prompt = promptIn(it.peek() orelse "");
         if (std.mem.eql(u8, m.role, "assistant") and counted(request)) {
             r.in = field(request, ",\"in\":");
             r.out = field(request, ",\"out\":");
@@ -957,8 +1033,7 @@ pub fn loadHistory(out: *Buf) void {
     defer sys.close(f);
     var st: linux.Statx = undefined;
     if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) != .SUCCESS) return;
-    const keep: u64 = 256 << 10;
-    const from = st.size -| keep;
+    const from = st.size -| history_read;
     const dst = out.extend(@intCast(st.size - from));
     var got: usize = 0;
     while (got < dst.len) {
@@ -974,9 +1049,10 @@ pub fn loadHistory(out: *Buf) void {
         out.truncate(items.len - z - 1);
     }
     if (out.len > 0 and out.items()[out.len - 1] != 0) out.byte(0);
-    var at: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, out.items(), at, 0)) |end| : (at = end + 1) _ = marked.enter(out.items()[at..end], .typed);
+    marked.fromFile(out.items());
 }
+
+const history_read: u64 = 256 << 10;
 
 pub fn appendHistory(entry: marked.Text) void {
     var pb: [512]u8 = undefined;
@@ -985,9 +1061,9 @@ pub fn appendHistory(entry: marked.Text) void {
     defer sys.close(f);
     var b = Buf.init(entry.bytes.len + 1);
     defer b.free();
-    entry.addPlain(&b);
+    entry.addForFile(&b);
     b.byte(0);
-    sys.writeAll(f, b.items()) catch {};
+    if (b.len < history_read) sys.writeAll(f, b.items()) catch {};
 }
 
 /// Stop writing to the current session file.

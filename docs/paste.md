@@ -11,8 +11,12 @@ answers with the keys that paste text. awl asks for
 
 - Everything between the markers is text, to its last byte. A pasted newline (CR, LF or CRLF) is a newline of the
   prompt and never sends; a tab is a tab; other control bytes (Ctrl-C, Ctrl-D, backspace, …) are
-  dropped; an escape sequence in the text loses its Esc and stays as characters. A line that starts
-  with `/` or `!` is not run. Only Enter, pressed after the paste, sends.
+  dropped; an escape sequence in the text loses its Esc and stays as characters. Only Enter, pressed after
+  the paste, sends.
+- A pasted `/name`, `!command` or `@file` is text: it never runs, loads or attaches, also when you cut the
+  paste down to it, complete it with Tab, change it in the editor or bring it back with ↑ or Esc Esc, after a restart too ([safety.md](safety.md)). Type the `/`, `!` or
+  `@` yourself to use it.
+- A long paste is [one item](#a-long-paste-is-one-item), and a dropped file [is attached](#a-dropped-file).
 - The same holds while the model or a `!command` works (the text goes to the draft under the output, or to the next
   prompt), at an approval question (no pasted `y` answers it; the text waits in the draft, and awl says so), in a picker (the
   text filters, nothing is picked) and in the agents view (no letter of it is a key).
@@ -27,11 +31,50 @@ answers with the keys that paste text. awl asks for
   slow terminal has not taken yet, as the kernel does for other programs (not after `stty noflsh`).
   Where it cannot open the terminal a second time (a terminal of another user, not the session's own),
   the kernel makes Ctrl-C a signal as it does for other programs, and a pasted Ctrl-C byte then stops a turn.
-- Up to 4 MiB; more is dropped with a notice. A paste taller than the screen shows as a window
-  around the cursor; Ctrl-G opens it whole in `$EDITOR`.
+- Text taller than the screen shows as a window around the cursor; Ctrl-G opens it whole in `$EDITOR`.
 - Without markers (a terminal with no bracketed paste, tmux `paste-buffer` without `-p`): Enter or
   Tab with more input right behind it (same read, or within 8 ms) is taken as pasted, so the lines
   stay one text. The **last** newline of such a paste cannot be told from Enter and sends.
+
+## A long paste is one item
+
+    › why does this fail? [pasted text 1 · 84 lines · 3,251 characters]
+
+- The model gets the whole text where the item stands, byte for byte (but for the control bytes above).
+- The cursor steps over it as one character. One Backspace after it, or Delete before it, removes it.
+- Tab beside it opens it: its text is in the prompt, to read or change. It stays pasted text.
+- Ctrl-G opens the prompt with the whole text in it. An item you leave as it is there is an item again. When the prompt holds pasted text, only its first word
+  still counts as typed after a change in the editor.
+- ↑ and Ctrl-R bring it back as an item. So do `/rewind` and Esc Esc.
+- Ctrl-F beside it writes the text to a file in `/tmp` that only you can read, and the prompt names that file: the model
+  reads the parts it needs. When a paste would take a quarter of the context or more, the line under the prompt offers
+  this. The file stays until the system clears `/tmp`.
+- The agents view has a line of its own, and there a paste of any length is plain text.
+
+## A dropped file
+
+A terminal pastes the path of a file you drop on it. When the whole paste is the full path of a file that is there,
+awl attaches it as `@file` and Ctrl-V do: an image as `[image N]`; any other file as `@/its/path`, whose content goes with
+the message when it is small, and only the path when it is not. Quotes, backslashes and `file://` are undone, and a name with
+a space in it stands as `@"/its/path"`, which you can type too. A file dropped while awl works goes with the message
+you are typing.
+
+It stays a plain path when it is a folder, one of several, behind a word, or in a `!` line or a `/command`; also when
+`AWL_SANDBOX_HIDE` names it, the sandbox hides it (`~/.ssh`) or it is one of awl's own config and session files (with `AWL_SANDBOX=off` too), and a line says so. Known credentials in the content are masked, as in
+every `@file`. To send only the path of a file, delete the `@`.
+
+## Limits
+
+| What | Limit |
+|---|---|
+| A paste that stays plain text | 10 lines and 1,000 characters: about what fits on a small screen with the conversation still in sight |
+| Prompt, pastes included | 4 MB; what does not fit is dropped, and a line says how much |
+| Pastes in a prompt | any number |
+| Files with a message | 16, of them 8 images |
+| Text file sent with its content | under 32 KB; a larger or binary one goes as its path |
+| Image (PNG, JPEG, WebP, GIF) | 10 MB each |
+| Line in the agents view | 8 KB |
+| Prompts ↑ knows after a restart | the last 256 KB; a prompt that is larger is not kept |
 
 ## What it cannot do
 

@@ -2593,6 +2593,21 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
 /// sandbox, so a command could plant `/tmp/awl-PID-N.log -> ~/.bashrc` for the next command's output.
 const log_flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true };
 const log_cap: usize = 64 << 20;
+
+pub fn keepText(text: []const u8, name: *[64]u8) ?[]const u8 {
+    const f, const path = for (0..100) |_| {
+        log_seq += 1;
+        const path = std.fmt.bufPrintZ(name, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch return null;
+        break .{ sys.open(path, log_flags, 0o600) catch |e| if (e == error.Exists) continue else return null, path };
+    } else return null;
+    defer sys.close(f);
+    sys.writeAll(f, text) catch {
+        _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
+        return null;
+    };
+    return path;
+}
+
 const log_capped = "\n[awl: log capped at 64 MB; the command went on]\n";
 
 /// Results start with this; context elision keeps every message that carries it.
@@ -3214,7 +3229,7 @@ fn jobEnded(id: usize, in: u32, agent: bool, exit: ?u32) void {
 pub fn reapJobs(out: *Buf, held: bool) void {
     seeEnds();
     for (&jobs) |*j| {
-        if (j.pid == 0 or (!j.awaited() and !held)) continue;
+        if (j.pid == 0 or j.end == 0 or (!j.awaited() and !held)) continue;
         var status: u32 = 0;
         const rc = linux.wait4(j.pid, &status, 1, null); // WNOHANG
         if (linux.errno(rc) != .SUCCESS or rc == 0) continue;

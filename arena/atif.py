@@ -270,6 +270,8 @@ def convert_session(path, sessions_dir=None, embed_children=True):
                 pending = None
             elif kind == "prompt":
                 pending = obj
+            elif kind == "typed":
+                pass
             elif kind == "request":
                 if obj.get("error"):
                     failed_requests.append({k: obj[k] for k in obj if k != "awl"})

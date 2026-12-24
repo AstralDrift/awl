@@ -1079,6 +1079,7 @@ fn add(json: []const u8, rec: session.Rec) void {
 }
 
 pub fn clear() void {
+    session.forgetPrompts();
     msgs.reset();
     n_msgs = 0;
     recountImages();
@@ -1203,13 +1204,15 @@ pub var wait_jobs = false;
 const agent_wait_ms = 10 * std.time.ms_per_min;
 const job_wait_ms = 30 * std.time.ms_per_s;
 
-pub fn user(text: []const u8) void {
+pub const no_prompt = marked.Text{ .bytes = "" };
+
+pub fn user(text: []const u8, prompt: marked.Text) void {
     // what finished since the last run (the TUI does not wait) goes with the prompt
     var nb = Buf.init(pending_note.cap);
     defer nb.free();
     tools.reapJobs(&nb, true);
     if (nb.len > 0) pending_note.add(nb.items());
-    begin(text, "user");
+    begin(text, "user", prompt);
 }
 
 pub fn noteSkills() void {
@@ -1219,6 +1222,8 @@ pub fn noteSkills() void {
 pub fn noteText(b: *const Buf) void {
     if (b.len > 0) ui.note("{s}", .{b.items()});
 }
+
+pub var attach: ?*const fn (marked.Text, *Buf) void = null;
 
 pub fn say(text: marked.Text, by: []const u8) void {
     var full = Buf.init(16 << 20);
@@ -1231,17 +1236,21 @@ pub fn say(text: marked.Text, by: []const u8) void {
         text.addPlain(&full);
         break :blk full.items();
     };
-    if (std.mem.eql(u8, by, "steer")) addUser(sent, by) else user(sent);
+    var msg = Buf.init(sent.len + (1 << 20));
+    defer msg.free();
+    msg.add(sent);
+    if (attach) |f| f(text, &msg);
+    if (std.mem.eql(u8, by, "steer")) addTyped(msg.items(), by, text) else user(msg.items(), text);
     noteSkills();
 }
 
 /// A background job or agent finished while the TUI sat at an empty prompt: its notice (reapJobs's
 /// text) starts a turn of its own, as awl's message, and the model goes on.
 pub fn wake(note: []const u8) void {
-    begin(note, "awl");
+    begin(note, "awl", no_prompt);
 }
 
-fn begin(text: []const u8, by: []const u8) void {
+fn begin(text: []const u8, by: []const u8, prompt: marked.Text) void {
     named.trial = named.window > 0 and !named.sure;
     startTurnUse(text);
     undo.newTurn();
@@ -1249,7 +1258,7 @@ fn begin(text: []const u8, by: []const u8) void {
         starts[n_starts] = .{ .msg = n_msgs, .turn = undo.current() };
         n_starts += 1;
     }
-    addUser(text, by);
+    addTyped(text, by, prompt);
 }
 
 /// Where each turn of this run started: its first message and its /undo group (for rewind).
@@ -1328,7 +1337,7 @@ pub fn rewind(i: usize) void {
 /// A user message, with a `prompt` record before it saying when and from whom (`by`): "user" (a
 /// prompt), "steer" (typed while the agent worked: same /undo group as the turn it joins) or "awl"
 /// (a note awl wrote itself: a cut-off reply, the step limit, a summary of earlier work).
-fn addUser(text: []const u8, by: []const u8) void {
+fn addTyped(text: []const u8, by: []const u8, prompt: marked.Text) void {
     const cut = pending_note.full();
     withhold(&pending_note); // notices of what ended, from more than one place
     var said = Buf.init(mode_note.len + pending_note.len + notices_cut.len + text.len + 3);
@@ -1354,11 +1363,22 @@ fn addUser(text: []const u8, by: []const u8) void {
         m.byte(']');
     }
     m.byte('}');
+    const kept = session.keepPrompt(prompt);
     promptRecord(by, note_lines);
     var r = session.record(m.items(), .{ .role = "user", .text = said.items() });
     r.awl = std.mem.eql(u8, by, "awl");
+    r.prompt = kept;
+    session.typedRecord(.{ .bytes = kept });
     add(m.items(), r);
     pending_note.reset();
+}
+
+fn addUser(text: []const u8, by: []const u8) void {
+    addTyped(text, by, no_prompt);
+}
+
+pub fn promptOf(i: usize) marked.Text {
+    return if (i < n_msgs and i < max_index) .{ .bytes = recs[i].prompt } else no_prompt;
 }
 
 fn promptRecord(by: []const u8, note_lines: usize) void {

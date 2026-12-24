@@ -845,6 +845,12 @@ pub fn userHidden(abs: []const u8) bool {
     return inHide(resolve(absolute(abs, if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&cb, 0) else "/", &ab), &rb));
 }
 
+pub fn heldBack(abs: []const u8) bool {
+    var rb: [4096]u8 = undefined;
+    const p = resolve(abs, &rb);
+    return userHidden(abs) or ownFile(p) or (enforce and ownRule(p));
+}
+
 fn inHide(p: []const u8) bool {
     for (hide[0..hide_n]) |h| if (under(p, h)) return true;
     // and where a link at a hidden path, or on the way to it, leads (hideProblem stops commands then)
@@ -3902,11 +3908,18 @@ pub fn hidden(abs: []const u8) bool {
 
 /// hidden() but for AWL_SANDBOX_HIDE: `p` (resolved) is hidden from commands by the sandbox's own rules.
 fn ruleHidden(p: []const u8) bool {
-    if (under(p, "/proc") or under(p, "/run/user") or wslMasked(p)) return true;
+    return ownRule(p) or (closed and under(p, home) and !inSessions(p) and !shown(p));
+}
+
+fn ownRule(p: []const u8) bool {
+    return under(p, "/proc") or under(p, "/run/user") or wslMasked(p) or ownFile(p);
+}
+
+fn ownFile(p: []const u8) bool {
     var vb: [4096]u8 = undefined;
     if (inSessions(p) and (session.view_path.len == 0 or !std.mem.eql(u8, p, resolve(session.view_path, &vb)))) return true;
     if (under(p, wholeDir())) return true; // (backup and swap files of the config too)
-    return secret(p) or (closed and under(p, home) and !inSessions(p) and !shown(p));
+    return secret(p);
 }
 
 /// `p` (resolved) is one of `secrets` or in one, and AWL_SANDBOX_HOME does not name it.
