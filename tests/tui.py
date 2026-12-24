@@ -5930,7 +5930,7 @@ def typed_while_busy():
         u = ask(*keys)
         check("Tab opens the list on a pasted /t, " + name, opened and u == want.rstrip(" "), (opened, u))
     u = ask(paste(b"see /ti"), "\t")
-    check("Tab on a pasted /ti fills in the only skill it can be: picked", u == block["tidy"] + "see /tidy", u)
+    check("Tab on a pasted /ti fills in the only skill it can be: still pasted, so text", u == "see /tidy", u)
     spaced = os.path.join(d, "odd ")
     os.makedirs(spaced)
     open(os.path.join(spaced, "tdd"), "w").write("x\n")
@@ -7675,7 +7675,7 @@ pasted_names()
 
 
 def pasted_completed():
-    """Whatever an editor key does to a pasted word, it stays pasted: completed, picked from a list, searched for, cut."""
+    """Whatever an editor key does to a pasted word, it stays pasted: completed, searched for, cut. A name picked from a list is typed."""
     Prompt, pasted, edits, at, kit, close = prompt_kit()
     folder = at("dir")
     os.makedirs(folder)
@@ -7685,13 +7685,11 @@ def pasted_completed():
         ("/quit, Tab", (pasted("/quit"), "\t"), "/quit"),
         ("/qui, Tab", (pasted("/qui"), "\t"), "/quit"),
         ("/qui, one letter deleted, Tab", (pasted("/quix"), BACK, "\t"), "/quit"),
-        ("/re, picked from the list", (pasted("/re"), "\t", "sume", ENTER), "/resume"),
-        ("/, picked from the list", (pasted("/"), "\t", "quit", ENTER), "/quit"),
+        ("/re, the list closed with Esc", (pasted("/re"), "\t", "\x1b"), "/re"),
         ("a skill, Tab", ("see ", pasted("/td"), "\t"), "see /tdd"),
         ("a skill as /skill:, Tab", (pasted("/skill:td"), "\t"), None),
         ("@file, Tab", (pasted("@" + one[:-3]), "\t"), "@" + one),
         ("@folder, Tab, Tab", (pasted("@" + folder[:-1]), "\t", "\t"), "@" + one),
-        ("@file, picked from the list", (pasted("@s"), "\t", ENTER), None),
         ("@folder, Tab, cut down to its last / and typed on", (pasted("@" + folder), "\t", HOME, DEL * len("@" + folder), END, "quit"), "/quit"),
         ("/quit, keys that change words in other editors", (pasted("/quit"), "\x19", "\x1bt", "\x1bu", "\x1bl", "\x1bc", "\x1by", "\x1f"), "/quit"),
         ("/qui, the text before it deleted, Tab", ("x ", pasted("/qui"), HOME, DEL, DEL, END, "\t"), "/quit"),
@@ -7716,6 +7714,10 @@ def pasted_completed():
     t.type("qui", "\x12", "\t", wait=0.25)
     u = t.enter()
     check("a pasted /quit found with Ctrl-R, then Tab: stays text", u == "/quit", u)
+    t.type(pasted("/re"), "\t", "sume", ENTER, wait=0.25)
+    t.type(ENTER, wait=0.4)
+    check("a command picked from the list that Tab opens on a pasted /re runs", "resume a conversation" in t.plain(), t.plain()[-300:])
+    t.type("\x1b", "\x15", wait=0.25)
     t.type("@" + one[:-3], "\t", wait=0.25)
     u = t.enter()
     check("a typed @file still completes and attaches", u.endswith("ONE\n</file>"), u)

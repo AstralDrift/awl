@@ -3166,7 +3166,7 @@ const Editor = struct {
                         self.last_cr = true;
                         continue;
                     }
-                    if (self.enterFills() and self.takeOffer()) {
+                    if (self.enterFills() and self.takeOffer(.typed)) {
                         self.render();
                         continue;
                     }
@@ -3602,7 +3602,7 @@ const Editor = struct {
             if (self.offers() == 0) {
                 self.offering = was_open;
             } else {
-                if (was_open or self.offers() == 1) _ = self.takeOffer();
+                if (was_open or self.offers() == 1) _ = self.takeOffer(if (was_open) .typed else marked.sourceOf(self.text[s]));
                 return;
             }
         }
@@ -3700,10 +3700,9 @@ const Editor = struct {
         self.aside();
         const choice = pick("attach a file", al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
         const path = al[choice];
-        const source = marked.sourceOf(self.text[s]);
         self.cut(s, self.cur);
-        self.insertFrom(source, "@");
-        self.insertPath(path, source);
+        self.insert("@");
+        self.insertPath(path, .typed);
         self.insert(" ");
         return true;
     }
@@ -3754,7 +3753,7 @@ const Editor = struct {
             const k = pick("commands", labels[0..n], q[0..qn], .{ .match = names[0..n] }) orelse return;
             break :blk names[k];
         };
-        const source = marked.sourceOf(self.text[0]);
+        const source = if (count == 1) marked.sourceOf(self.text[0]) else .typed;
         self.cut(0, self.cur);
         self.insertFrom(source, choice);
         const takes_arg = for (commands) |c| {
@@ -3786,13 +3785,11 @@ const Editor = struct {
         return self.offer_moved or (self.offer_typed and self.cur > 0 and self.text[self.cur - 1] != '/');
     }
 
-    fn takeOffer(self: *Editor) bool {
+    fn takeOffer(self: *Editor, source: marked.Source) bool {
         var found: [skills.capacity]u16 = undefined;
         const list = self.offerList(&found);
         if (list.len == 0) return false;
-        const start = prompts.wordStart(self.text[0..self.cur]);
-        const source = marked.sourceOf(self.text[start]);
-        self.cut(start, self.cur);
+        self.cut(prompts.wordStart(self.text[0..self.cur]), self.cur);
         self.insertFrom(source, "/");
         self.insertFrom(source, skills.all()[list[@min(self.offer_at, list.len - 1)]].name);
         if (self.cur == self.len) self.insert(" ");
