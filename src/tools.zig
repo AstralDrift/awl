@@ -2322,7 +2322,9 @@ fn showLines(b: []const u8, offset: usize, limit: ?usize, out: *Buf) bool {
         out.print("offset {d} is past the end ({d} lines)", .{ start, ln });
         return false;
     }
-    if (last < ln and limit == null) {
+    if (max == 0) {
+        tell(out, "[no lines shown: limit is 0; the file has {d} lines. Leave limit out, or give 1 or more]", .{ln});
+    } else if (last < ln and limit == null) {
         tell(out, "[lines {d}-{d} of {d} ({d} bytes); grep for what you need, or read on with offset={d} limit=2000]", .{ start, last, ln, b.len, last + 1 });
     } else if (last < ln) tell(out, "[lines {d}-{d} of {d}; use offset={d} to continue]", .{ start, last, ln, last + 1 });
     return true;

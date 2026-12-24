@@ -4713,17 +4713,18 @@ serve "$W/wr2.json"
 grep -q "not written: new/x: the kernel gave no random bytes" "$LOG" && [ ! -e "$W/wr/new" ] && ok "no random bytes for a temporary name: nothing is written, no folder is left" || bad "a write without getrandom" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
 stop
 
-# a call without its required field is told which one
-echo '[{"tool_calls":[{"name":"fetch","arguments":{"uri":"x"}}]},{"tool_calls":[{"name":"advisor","arguments":{}}]},{"tool_calls":[{"name":"agy","arguments":{"model":"m"}}]},{"content":"ok"}]' >"$W/args.json"
+# a call without its required field is told which one; read with limit 0 says what it did
+echo '[{"tool_calls":[{"name":"fetch","arguments":{"uri":"x"}}]},{"tool_calls":[{"name":"advisor","arguments":{}}]},{"tool_calls":[{"name":"agy","arguments":{"model":"m"}}]},{"tool_calls":[{"name":"read","arguments":{"path":"f","limit":0}}]},{"content":"ok"}]' >"$W/args.json"
 serve "$W/args.json"
 (cd "$W/wr" && AWL_SANDBOX=off AWL_ADVISOR=m AWL_AGY=$W/agybin/agy "$AWL" -p go >/dev/null 2>"$W/wr.err")
-python3 - "$LOG" <<'EOF' && ok "a missing field of fetch, advisor or agy is named" || bad "missing fields" "$(tail -3 "$W/wr.err")"
+python3 - "$LOG" <<'EOF' && ok "a missing field of fetch, advisor or agy is named; read with limit 0 names no range" || bad "missing fields, limit 0" "$(tail -3 "$W/wr.err")"
 import json, sys
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
 got = [x["content"].split("\n")[0] for x in m if x["role"] == "tool"]
 assert got[0].startswith("invalid arguments for fetch: missing url. fetch takes url (required); this call also had uri"), got
 assert got[1].startswith("invalid arguments for advisor: missing question. "), got
 assert got[2].startswith("invalid arguments for agy: missing prompt. "), got
+assert got[3] == "[no lines shown: limit is 0; the file has 2 lines. Leave limit out, or give 1 or more]", got
 EOF
 stop
 
