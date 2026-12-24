@@ -136,8 +136,10 @@ pub const J = struct {
     }
     /// The next item as text; null at the end.
     pub fn item(j: *J) ?[]const u8 {
-        if ((j.sc.peekNextTokenType() catch return null) == .array_end) return null;
-        return j.value();
+        return switch (j.sc.peekNextTokenType() catch return null) {
+            .array_end, .object_end, .end_of_document => null,
+            else => j.value(),
+        };
     }
     fn value(j: *J) ?[]const u8 {
         const at = j.sc.cursor;
@@ -1700,4 +1702,20 @@ test "call: an error message of any length is cut at the size cap" {
     try tst.expect(std.mem.startsWith(u8, o.items(), "MCP error from s: e e "));
     try tst.expect(o.len < result_cap + 200);
     try tst.expect(std.mem.endsWith(u8, o.items(), " bytes of the result left out …]"));
+}
+
+test "J: a list closed by the wrong bracket, or not at all, ends there" {
+    var b: [8192]u8 = undefined;
+    var fb = std.heap.FixedBufferAllocator.init(&b);
+    for ([_][]const u8{ "[1}", "[1 }", "[{}}", "[1", "[1,}", "[1,]", "[1:2]" }) |x| {
+        var l = J.open(fb.allocator(), x, true).?;
+        try tst.expect(l.item() != null);
+        try tst.expect(l.item() == null);
+    }
+    for ([_][]const u8{ "{\"a\"]", "{\"a\":]", "{\"a\":}", "{\"a\"", "{]", "[}" }) |x| {
+        try tst.expect(get(fb.allocator(), x, "a") == null);
+    }
+    var o = Buf.init(4096);
+    defer o.free();
+    try tst.expect(render(fb.allocator(), "s__t", "{\"content\":[{\"type\":\"text\",\"text\":\"one\"}}", &o));
 }
