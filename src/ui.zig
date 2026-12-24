@@ -1006,6 +1006,8 @@ pub fn clearUp(b: *Buf, up: usize) void {
 
 pub fn takeDownIn(b: *Buf) void {
     if (!live) return;
+    const mine = sys.holdSize();
+    defer sys.letSize(mine);
     const cols: usize = sys.termCols();
     const up = liveUp(cols);
     liveTop(b, up, cols);
@@ -1083,6 +1085,8 @@ pub fn cursorDue() bool {
 }
 
 fn frame() void {
+    const mine = sys.holdSize();
+    defer sys.letSize(mine);
     const now = sys.nowNs();
     const size = [2]usize{ sys.termRows(), sys.termCols() };
     if (window[1] > 0 and !std.meta.eql(size, window)) {
@@ -1103,6 +1107,8 @@ fn frame() void {
 }
 
 fn frameNow() void {
+    const mine = sys.holdSize();
+    defer sys.letSize(mine);
     stash(sys.stdout);
     if (sys.settle == &frame) sys.settle_at = 0;
     draft_changed = false;

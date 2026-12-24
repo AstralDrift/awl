@@ -152,16 +152,31 @@ pub fn isatty(fd: fd_t) bool {
     return linux.errno(linux.ioctl(fd, linux.T.IOCGWINSZ, @intFromPtr(&ws))) == .SUCCESS;
 }
 
-pub fn termRows() u16 {
+var held_size: ?[2]u16 = null;
+
+pub fn holdSize() bool {
+    if (held_size != null) return false;
+    held_size = termSize();
+    return true;
+}
+
+pub fn letSize(mine: bool) void {
+    if (mine) held_size = null;
+}
+
+fn termSize() [2]u16 {
+    if (held_size) |s| return s;
     var ws: std.posix.winsize = undefined;
-    if (linux.errno(linux.ioctl(stdout, linux.T.IOCGWINSZ, @intFromPtr(&ws))) != .SUCCESS or ws.row == 0) return 24;
-    return ws.row;
+    if (linux.errno(linux.ioctl(stdout, linux.T.IOCGWINSZ, @intFromPtr(&ws))) != .SUCCESS) return .{ 24, 80 };
+    return .{ if (ws.row == 0) 24 else ws.row, if (ws.col == 0) 80 else ws.col };
+}
+
+pub fn termRows() u16 {
+    return termSize()[0];
 }
 
 pub fn termCols() u16 {
-    var ws: std.posix.winsize = undefined;
-    if (linux.errno(linux.ioctl(stdout, linux.T.IOCGWINSZ, @intFromPtr(&ws))) != .SUCCESS or ws.col == 0) return 80;
-    return ws.col;
+    return termSize()[1];
 }
 
 /// Environment, set once from main.
