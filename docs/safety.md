@@ -72,6 +72,18 @@
     ordinary project files, like a Makefile.
   - A linked worktree you add while awl is running is guarded from the next start of awl. In a folder with no `.git`, a repository the model
     creates with `git init` is its own, hooks and config included.
+- **The host's abstract Unix sockets** (names that start with a zero byte: an X server's `@/tmp/.X11-unix/X0`, a
+  D-Bus on an abstract address) are not files, so hiding files does not hide them. A command with no network has a
+  network namespace of its own, without them. A command with the network (`network: true`, `/network on`,
+  `AWL_SANDBOX_NET=on`) is in the host's: there a Landlock scope, on the commands' processes only, refuses to connect
+  or send to one made outside them (EPERM). Commands and background jobs of the same sandbox reach each other's. So
+  such a command cannot use the host's X display or another program that way, one you started with `!` included, and no
+  setting lets one through (`AWL_SANDBOX_SOCKETS` names paths). awl, MCP servers, the clipboard's tool and your
+  `!commands` are not limited. The scope takes Linux 6.12 or later with Landlock. Without it commands run as before,
+  **these sockets stay reachable** to a command with the network, and awl says so once, after the first such command.
+  Where the kernel has it and awl cannot take it just then (a process limit, no memory), that command is refused, as when
+  a fork fails, and the next one tries again.
+  With `AWL_SANDBOX=docker` the container's network has none of the host's.
 - **tmux's and Herdr's control sockets.** Whoever connects to one runs programs in your terminals, outside the
   sandbox. awl makes tmux's folder (`/tmp/tmux-UID`, or the one in `TMUX_TMPDIR`) if it is not there and puts an
   empty one over it for commands, so a tmux you start later is out of reach too. Herdr's sockets are among

@@ -2824,7 +2824,7 @@ import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "finished", sys.argv[2]
 assert r[0]["max_tokens"] == 65536, r[0].get("max_tokens")
-assert "output token limit" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
+assert r[1]["messages"][-1]["content"] == "[Your last reply hit the output token limit before it finished. Make the next tool call now, or give your answer.]", r[1]["messages"][-1]
 assert r[1].get("chat_template_kwargs") == {"enable_thinking": False} and "chat_template_kwargs" not in r[0], [x.get("chat_template_kwargs") for x in r]
 # the Qwen4 template raises on enable_thinking=false with an effort (fake_sse.py: a 500): sent again once without it
 assert len(r) == 3 and [x.get("reasoning_effort") for x in r] == ["medium", "medium", None], [x.get("reasoning_effort") for x in r]

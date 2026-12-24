@@ -284,22 +284,28 @@ fn hasLine(list: []const u8, want: []const u8) bool {
 pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: bool, out: *Buf, cap: usize, ms: u64) error{Cancel}!bool {
     var p: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return false;
-    const pid_rc = linux.fork();
+    const Child = struct {
+        argv: [*:null]const ?[*:0]const u8,
+        in_fd: i32,
+        out_fd: i32,
+        jail: bool,
+        pub fn run(c: *const @This()) noreturn {
+            const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+            _ = linux.dup2(if (c.in_fd >= 0) c.in_fd else @intCast(devnull), 0);
+            _ = linux.dup2(c.out_fd, 1);
+            _ = linux.dup2(@intCast(devnull), 2);
+            sys.unblockAll();
+            var env: [1024]?[*:0]const u8 = undefined;
+            if (c.jail) sandbox.execIn(c.argv, sandbox.envp(sys.envp, &env), "/", -1, false);
+            _ = linux.execve(c.argv[0].?, c.argv, sys.childEnvp(sys.envp, &env));
+            linux.exit_group(127);
+        }
+    };
+    const pid_rc = sandbox.forkCommand(jail and sandbox.net, &Child{ .argv = argv, .in_fd = in_fd, .out_fd = p[1], .jail = jail });
     if (linux.errno(pid_rc) != .SUCCESS) {
         sys.close(p[0]);
         sys.close(p[1]);
         return false;
-    }
-    if (pid_rc == 0) {
-        const devnull = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-        _ = linux.dup2(if (in_fd >= 0) in_fd else @intCast(devnull), 0);
-        _ = linux.dup2(p[1], 1);
-        _ = linux.dup2(@intCast(devnull), 2);
-        sys.unblockAll();
-        var env: [1024]?[*:0]const u8 = undefined;
-        if (jail) sandbox.execIn(argv, sandbox.envp(sys.envp, &env), "/", -1, false);
-        _ = linux.execve(argv[0].?, argv, sys.childEnvp(sys.envp, &env));
-        linux.exit_group(127);
     }
     const pid: linux.pid_t = @intCast(pid_rc);
     sys.close(p[1]);

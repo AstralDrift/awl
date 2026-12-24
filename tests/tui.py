@@ -704,7 +704,80 @@ def mcp_approval():
     shutil.rmtree(m, ignore_errors=True)
 
 
+def abstract_sockets():
+    """After a command with the network, what awl runs outside the sandbox still reaches the host's abstract Unix
+    sockets: an MCP server, the clipboard's tool, a !command. A subagent runs, its commands offline."""
+    d = tempfile.mkdtemp()
+    cache = os.path.join(HERE, "..", ".zig-cache")
+    os.makedirs(cache, exist_ok=True)
+    m = tempfile.mkdtemp(dir=cache)  # (as in mcp_approval)
+    helper = os.path.join(HERE, "abstract.py")
+    shutil.copy(helper, os.path.join(d, "a.py"))
+    name = f"awl-tui-{os.getpid()}"
+    host = subprocess.Popen([sys.executable, helper, "listen", name])
+
+    def tried(tag):
+        return f"python3 {helper} try {tag} {name}"
+    end = time.time() + 5
+    while subprocess.run(tried("x"), shell=True, capture_output=True, text=True).stdout != "x open open\n" and time.time() < end:
+        time.sleep(0.05)
+    json.dump({"mcpServers": {"fx": {"command": "python3", "args": [os.path.join(HERE, "fake_mcp.py")]}}}, open(os.path.join(m, "mcp.json"), "w"))
+    bindir = os.path.join(d, "bin")
+    os.makedirs(bindir)
+    clip = os.path.join(d, "clip")
+    open(os.path.join(bindir, "wl-paste"), "w").write(f'#!/bin/sh\n{tried("clip")} >{clip}\necho text/plain\n')
+    os.chmod(os.path.join(bindir, "wl-paste"), 0o755)
+    os.symlink(os.path.join(env["AWL_TOOL_DIR"], "notify-send"), os.path.join(bindir, "notify-send"))
+
+    def bash(tag):
+        return {"tool_calls": [{"name": "bash", "arguments": {"command": f"python3 a.py try {tag} {name}"}}]}
+    turns = [bash("command"), {"tool_calls": [{"name": "fx__run", "arguments": {"code": tried("server")}}]},
+             {"tool_calls": [{"name": "agent", "arguments": {"prompt": "look"}}]}, bash("sub"), {"content": "sub done"}, {"content": "all done"}, {"content": "told"}]
+    sp = os.path.join(d, "s.json")
+    json.dump(turns, open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+    p, f = pty.fork()
+    if p == 0:
+        os.chdir(d)
+        os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", AWL_MODE="full", AWL_SANDBOX_NET="on", AWL_MCP=os.path.join(m, "mcp.json"),
+                                   XDG_STATE_HOME=os.path.join(m, "state"), WAYLAND_DISPLAY="wayland-test", AWL_TOOL_DIR=bindir))
+    out = [b""]
+
+    def until(pat, t=10.0):
+        end = time.time() + t
+        while pat.encode() not in out[0] and time.time() < end:
+            r, _, _ = select.select([f], [], [], 0.05)
+            if r:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat.encode() in out[0]
+    until("\u203a ")
+    os.write(f, b"go\r")
+    until("all done")
+    seen = "\n".join(str(x["content"]) for l in log_lines(log) for x in json.loads(l)["messages"] if x["role"] == "tool")
+    held = "refused refused" if subprocess.run([sys.executable, helper, "kernel"]).returncode == 0 else "open open"
+    check("abstract sockets: a command with the network does not reach the host's, nor a subagent's, which has none", f"command {held}" in seen and "sub absent absent" in seen and "sub done" in seen, seen[-400:])
+    check("abstract sockets: an MCP server reaches them", "server open open" in seen, seen[-400:])
+    time.sleep(0.3)
+    os.write(f, b"\x16")
+    until("no image on the clipboard")
+    said = open(clip).read() if os.path.exists(clip) else ""
+    check("abstract sockets: the clipboard's tool reaches them", said == "clip open open\n", said)
+    os.write(f, f"!{tried('typed')}\r".encode())
+    check("abstract sockets: a !command reaches them", until("typed open open"), out[0][-200:])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv.kill()
+    host.kill()
+    shutil.rmtree(m, ignore_errors=True)
+
+
 mcp_approval()
+abstract_sockets()
 
 
 def permission_modes():
