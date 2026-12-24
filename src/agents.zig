@@ -127,8 +127,7 @@ pub fn progress(n: usize) void {
 /// A tool call started (from ui.tool).
 pub fn activity(name: []const u8, summary: []const u8) void {
     if (live_fd < 0) return;
-    now_doing = std.fmt.bufPrint(&doing_b, "{s} {s}", .{ name, summary[0..@min(summary.len, doing_b.len - name.len - 1)] }) catch name;
-    while (now_doing.len > 0 and (now_doing[now_doing.len - 1] & 0xC0) == 0x80) now_doing = now_doing[0 .. now_doing.len - 1];
+    now_doing = std.fmt.bufPrint(&doing_b, "{s} {s}", .{ name, cutUtf8(summary, doing_b.len -| name.len -| 1) }) catch name;
     writeSoon();
 }
 
@@ -434,6 +433,14 @@ pub fn cutUtf8(s: []const u8, max: usize) []const u8 {
     return s[0..n];
 }
 
+fn wholeUtf8(s: []const u8) []const u8 {
+    var k = s.len;
+    while (k > 0 and s.len - k < 3 and (s[k - 1] & 0xC0) == 0x80) k -= 1;
+    if (k == 0) return s;
+    const need = std.unicode.utf8ByteSequenceLength(s[k - 1]) catch return s;
+    return if (k - 1 + need > s.len) s[0 .. k - 1] else s;
+}
+
 test "notification text: one line, cut on a character boundary with an ellipsis" {
     var b: [12]u8 = undefined;
     try std.testing.expectEqualStrings("a b", oneLine("a\nb", &b));
@@ -655,9 +662,7 @@ pub fn unquote(s: []const u8, out: []u8) []const u8 {
         }
         n += 1;
     }
-    while (n > 0 and n == out.len and (out[n - 1] & 0xC0) == 0x80) n -= 1; // whole UTF-8 characters
-    if (n > 0 and n == out.len and (out[n - 1] & 0xC0) == 0xC0) n -= 1;
-    return out[0..n];
+    return wholeUtf8(out[0..n]);
 }
 
 test "a session's title: the first prompt, found behind the start and prompt records" {
@@ -1435,4 +1440,24 @@ test "a title loses the spaces before it, not its end" {
     try t.expectEqualStrings("fix the parser", out[0..got.len]);
     var small: [8]u8 = undefined;
     try t.expectEqualStrings("fix the", firstPrompt("{\"role\":\"user\",\"content\":\"   fix the parser\"}\n", &small));
+}
+
+test "a text that ends inside a character loses that character, a whole one stays" {
+    const t = std.testing;
+    var b: [4]u8 = undefined;
+    try t.expectEqualStrings("ab", unquote("ab\xe2\x9c", &b));
+    try t.expectEqualStrings("a✓", unquote("a✓b\"", &b));
+    try t.expectEqualStrings("ab", unquote("ab✓\"", &b));
+    try t.expectEqualStrings("abé", unquote("ab\\u00e9\"", &b));
+    const saved = .{ live_fd, now_doing };
+    defer {
+        live_fd = saved[0];
+        now_doing = saved[1];
+    }
+    live_fd = @intCast(try sys.check(linux.memfd_create("awl-live", 0)));
+    defer sys.close(live_fd);
+    activity("read", "caf\u{e9}");
+    try t.expectEqualStrings("read caf\u{e9}", now_doing);
+    activity("read", "x" ** 153 ++ "\u{2713}");
+    try t.expectEqualStrings("read " ++ "x" ** 153, now_doing);
 }
