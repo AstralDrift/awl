@@ -975,6 +975,9 @@ test "a Google error: no part of the access token or of a key, also where the me
     failure("BigQuery", 400, "{\"error\":{\"message\":\"" ++ "x " ** 195 ++ "sk" ++ "-proj-Q7d9KfL2mN4p\"}}", &b);
     try t.expectEqualStrings("BigQuery: HTTP 400: " ++ "x " ** 195, b.items());
     b.reset();
+    failure("BigQuery", 400, "{\"error\":{\"message\":\"{\\\"detail\\\":\\\"bad token plain\\\\/token\\\\u002Dof-no-shape\\\"}\"}}", &b);
+    try t.expectEqualStrings("BigQuery: HTTP 400: {\"detail\":\"bad token [REDACTED]\"}", b.items());
+    b.reset();
     failure("BigQuery", 0, "cannot connect: plain/token-of-no-shape", &b);
     try t.expectEqualStrings("BigQuery: cannot connect: [REDACTED]", b.items());
 }

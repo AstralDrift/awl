@@ -4421,6 +4421,21 @@ done
 [ -z "$cuts" ] && ok "a key that awl's own cut goes through is not shown in part" || bad "part of a key in an error" "$cuts"
 stop
 
+# nor when the server writes it with JSON's escapes, under any name in its reply
+key=ab/cd-plain-hunter2+77
+cuts=
+for esc in 's#/#\\/#g' 's#/#\\u002f#g; s#+#\\u002B#g'; do
+  for name in detail message; do
+    python3 -c 'import json, sys; print(json.dumps([{"status": 400, "body": "{\"%s\":\"bad key %s\"}" % (sys.argv[1], sys.argv[2])}]))' $name "$(sed "$esc" <<<"$key")" >"$W/echo.json"
+    serve "$W/echo.json"
+    (cd "$W/echo/proj" && XDG_STATE_HOME=$W/echo/state-esc AWL_KEY=$key "$AWL" -p hi >"$W/echo/out" 2>&1)
+    grep -q 'bad key \[REDACTED\]' "$W/echo/out" || cuts+=" $name: $(cat "$W/echo/out")"
+    cuts+=$(grep -ho '.\{0,12\}hunter2.\{0,8\}' "$W"/echo/state-esc/awl/sessions/*.jsonl)
+  done
+done
+[ -z "$cuts" ] && ok "a key a server's error writes with escapes is [REDACTED] on screen and in the records" || bad "an escaped key in an error" "$cuts"
+stop
+
 # 8e5j. a resumed session file that cannot be appended to: awl says the conversation is not saved
 printf '%s\n' '{"awl":"0","model":"fake-model","cwd":"/x"}' '{"role":"user","content":"before"}' '{"role":"assistant","content":"first"}' >"$W/rofile.jsonl"
 chmod 400 "$W/rofile.jsonl"
