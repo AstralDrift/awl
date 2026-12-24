@@ -650,8 +650,15 @@ pub fn unquote(s: []const u8, out: []u8) []const u8 {
             't' => out[n] = '\t',
             'r' => out[n] = '\r',
             'u' => {
-                const cp = if (i + 4 < s.len) std.fmt.parseInt(u21, s[i + 1 .. i + 5], 16) catch '?' else '?';
+                var cp = if (i + 4 < s.len) std.fmt.parseInt(u21, s[i + 1 .. i + 5], 16) catch '?' else '?';
                 i += 4;
+                if (cp >> 10 == 0x36 and i + 7 <= s.len and s[i + 1] == '\\' and s[i + 2] == 'u') {
+                    const low = std.fmt.parseInt(u21, s[i + 3 .. i + 7], 16) catch 0;
+                    if (low >> 10 == 0x37) {
+                        cp = 0x10000 + (((cp & 0x3ff) << 10) | (low & 0x3ff));
+                        i += 6;
+                    }
+                }
                 var eb: [4]u8 = undefined;
                 const len = std.unicode.utf8Encode(if (cp >= 0xD800 and cp <= 0xDFFF) 0xFFFD else cp, &eb) catch 1;
                 if (n + len > out.len) break;
@@ -1462,6 +1469,10 @@ test "a text that ends inside a character loses that character, a whole one stay
     try t.expectEqualStrings("a✓", unquote("a✓b\"", &b));
     try t.expectEqualStrings("ab", unquote("ab✓\"", &b));
     try t.expectEqualStrings("abé", unquote("ab\\u00e9\"", &b));
+    var wide: [16]u8 = undefined;
+    try t.expectEqualStrings("a🦉b", unquote("a\\ud83e\\udd89b\"", &wide));
+    try t.expectEqualStrings("a\u{FFFD}b", unquote("a\\ud83eb\"", &wide));
+    try t.expectEqualStrings("a\u{FFFD}é", unquote("a\\ud83e\\u00e9\"", &wide));
     const saved = .{ live_fd, now_doing };
     defer {
         live_fd = saved[0];
