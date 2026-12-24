@@ -2996,7 +2996,7 @@ job_wake()
 
 
 class Screen:
-    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/G/J/K, ESC D/7/8, SGR and DEC modes ignored."""
+    """Just enough of a terminal for awl's inline live area: text, CR, LF, CSI A/B/G/J/K, ESC D/7/8, SGR and DEC modes ignored."""
     def __init__(self, rows, cols):
         self.rows, self.cols, self.lines, self.y, self.x, self.saved = rows, cols, [""], 0, 0, (0, 0)
 
@@ -3029,6 +3029,8 @@ class Screen:
                 n = int(arg) if arg.isdigit() else 1
                 if op == "A":
                     self.y = max(0, self.y - n)
+                elif op == "B":  # the lines there are, no new one
+                    self.y = min(len(self.lines) - 1, self.y + n)
                 elif op == "J":
                     self.lines = self.lines[:self.y + 1]
                     self.lines[self.y] = self.lines[self.y][:self.x]
@@ -7431,7 +7433,7 @@ def approvals():
             """What is on the screen, as rows: each positioned row's newest text (--full, the agents view), or the stream's lines."""
             t = s.out.decode("utf-8", "replace")
             if not (s.full or "\x1b[?1049h" in t or "\x1b[1;1H" in t):
-                return [l.rstrip("\r") for l in sgr_re.sub("", t).split("\n")]
+                return [l.rstrip("\r") for l in sgr_re.sub("", t.replace("\x1b[B", "\n")).split("\n")]
             at = {}
             for r, c, x in re.findall(r"\x1b\[(\d+);(\d+)H(.*?)(?=\x1b\[\d+;\d+H|\Z)", t, re.S):
                 at[int(r), int(c)] = sgr_re.sub("", x)
@@ -8439,7 +8441,7 @@ def question_texts():
         t.until("stop the task")
         time.sleep(0.3)
         ends = {}
-        for l in t.out[t.out.rfind(b"\x1b[?2026h", 0, t.out.find(b"stop the task")):].decode("utf-8", "replace").split("\n"):
+        for l in t.out[t.out.rfind(b"\x1b[?2026h", 0, t.out.find(b"stop the task")):].decode("utf-8", "replace").replace("\x1b[B", "\n").split("\n"):
             if "\u258c" in l:
                 bare = re.sub(r"\x1b\[(\d+)X", lambda m: " " * int(m.group(1)), l)
                 ends[len(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", bare).rstrip("\r"))] = l
