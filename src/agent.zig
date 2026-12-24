@@ -5,6 +5,7 @@ const std = @import("std");
 const sys = @import("sys.zig");
 const llm = @import("llm.zig");
 const http = @import("http.zig");
+const fitm = @import("fit.zig");
 const tools = @import("tools.zig");
 const sandbox = @import("sandbox.zig");
 const ui = @import("ui.zig");
@@ -2992,12 +2993,10 @@ pub fn usagePanel(o: *Buf, cols: usize) void {
         const u = t.use;
         o.print("\n  {d: >3}  ", .{i + 1});
         const label = if (t.label_n == 0) "(before the first prompt)" else t.label_b[0..t.label_n];
-        const lw = 26;
-        const cut = cutCols(label, lw);
-        o.add(cut);
-        const used_cols = std.unicode.utf8CountCodepoints(cut) catch cut.len;
-        if (cut.len < label.len) o.add("…") else o.byte(' ');
-        for (used_cols..lw) |_| o.byte(' ');
+        const lw = 27;
+        const shown_label = fitm.row(label, lw);
+        o.add(shown_label);
+        for (fitm.cols(shown_label)..lw) |_| o.byte(' ');
         o.print(" {d: >3}  ", .{u.requests});
         padded(o, fmtTokens(u.input, &b), 6);
         o.add("  ");
@@ -3005,14 +3004,6 @@ pub fn usagePanel(o: *Buf, cols: usize) void {
         if (u.input > 0) o.print("  {d: >5}%  ", .{u.cached * 100 / u.input}) else o.add("          ");
         bar(o, u.input, u.cached, top, 16);
     }
-}
-
-/// `s` cut to at most `w` code points (each taken as one column).
-fn cutCols(s: []const u8, w: usize) []const u8 {
-    var cols: usize = 0;
-    var i: usize = 0;
-    while (i < s.len and cols < w) : (cols += 1) i += std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
-    return s[0..@min(i, s.len)];
 }
 
 fn padded(o: *Buf, s: []const u8, w: usize) void {
@@ -3072,6 +3063,28 @@ test "/usage panel: totals, a chart of input per request, a table by turn" {
         "\n    1  fix the parser                2    2.4k      50     33%  " ++ "▒" ** 5 ++ "█" ** 11 ++
         "\n    2  ünïcode label that is far …   1     400      10      0%  ██▋";
     try std.testing.expectEqualStrings(want, o.items());
+}
+
+test "/usage panel: a prompt that is not UTF-8, or wide, keeps the table's columns" {
+    const saved = .{ token_use, n_reqs, n_turns };
+    defer {
+        token_use, n_reqs, n_turns = saved;
+    }
+    token_use, n_reqs, n_turns = .{ .{}, 0, 0 };
+    for ([_][]const u8{ "\xff" ++ "\u{e9}" ** 23, "\u{6f22}" ** 16 }) |label| {
+        startTurnUse(label);
+        turn.reset();
+        turn.prompt_tokens = 400;
+        _ = countUsage(0);
+    }
+    turn.reset();
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    usagePanel(&o, 80);
+    const at = std.mem.indexOf(u8, o.items(), "\n    1  ").? + 1;
+    var rows = std.mem.splitScalar(u8, o.items()[at..], '\n');
+    const one, const two = .{ rows.next().?, rows.next().? };
+    for ([_][]const u8{ one, two }) |r| try std.testing.expectEqual(@as(usize, 34), fitm.cols(r[0..std.mem.indexOf(u8, r, "   1     400").?]));
 }
 
 test "a subagent's tokens count where the parent's do: status line, /usage, json usage" {

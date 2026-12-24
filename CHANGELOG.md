@@ -15,6 +15,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A refreshed token, a dropped image or a smaller reply limit no longer uses up one of the five retries.
 - When a request is too long and the summary request fails too, the error shown is the first one.
 - `AWL_SWITCH_REASONING=drop`: a resumed session with a large image no longer sends the old model's reasoning.
+- `/usage` no longer hangs on a prompt that is not UTF-8, and wide characters keep its columns.
 
 ## v0.7.0 (2026-12-24)
 
