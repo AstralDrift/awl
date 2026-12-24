@@ -3,6 +3,7 @@
 Usage: tui.py path/to/awl"""
 import base64
 import concurrent.futures
+import ctypes
 import glob
 import json
 import re
@@ -3523,11 +3524,58 @@ def narrow_live_line():
 narrow_live_line()
 
 
-def resizes(late, sizes):
+def in_a_frame(pid, f, term):
+    """awl runs until it is about to read the window's size for the last time in a frame, or has read it when it does so
+    once, and stops there: ptrace, which the caller ends. A key typed makes a frame that is drawn; the reads are
+    counted in the frame of a first key, and it stops in the frame of a second."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    trace = lambda what, arg=None, data=None: libc.ptrace(ctypes.c_long(what), ctypes.c_long(pid), ctypes.c_void_p(arg), data)
+    # read, write; what a frame calls between its reads and its write: ioctl, mmap, munmap, madvise, clock_gettime
+    read, write, within = (63, 64, (29, 222, 215, 233, 113)) if os.uname().machine == "aarch64" else (0, 1, (16, 9, 11, 28, 228))
+    if trace(0x4206, None, ctypes.c_void_p(1)) != 0:  # SEIZE, system calls told from signals
+        raise SystemExit("in_a_frame: no ptrace here: " + os.strerror(ctypes.get_errno()))
+    trace(0x4207)  # INTERRUPT
+    n, reads, came, typed, sizing = 0, 0, False, False, False
+    os.write(f, b"x")
+    end = time.time() + 10
+    while time.time() < end:
+        got, status = os.waitpid(pid, os.WNOHANG)
+        if not got:
+            if select.select([f], [], [], 0.001)[0]:
+                term.feed(os.read(f, 65536))
+            continue
+        sig = os.WSTOPSIG(status)
+        if sig == signal.SIGTRAP | 0x80:
+            info = ctypes.create_string_buffer(88)
+            trace(0x420E, 88, info)  # GET_SYSCALL_INFO: the same fields on every processor
+            entry = info.raw[0] == 1
+            nr, fd, what = struct.unpack_from("QQQ", info.raw, 24)
+            if entry and nr not in within:
+                if typed and reads and nr == write:
+                    n, typed, came = reads, False, False
+                    os.write(f, b"y")
+                reads = 0
+                if nr == read:  # awl reads the key from the terminal, then takes it from a file of its own
+                    of = os.readlink("/proc/%d/fd/%d" % (pid, fd))
+                    came = came or of.startswith("/dev/pts/")
+                    typed = typed or came and not of.startswith(("/dev/pts/", "socket:"))
+            if not entry and sizing:
+                reads += 1
+            sizing = entry and nr == within[0] and (fd, what & 0xFFFFFFFF) == (1, termios.TIOCGWINSZ)
+            if typed and (n > 1 and sizing and reads == n - 1 or n == 1 and not entry and reads == 1):
+                return
+        # a signal goes on to awl; a stop of ptrace's own does not
+        trace(24, None, ctypes.c_void_p(0 if sig & 0x7F == signal.SIGTRAP or status >> 16 else sig))
+    raise SystemExit("in_a_frame: awl drew no frame in 10 s")
+
+
+def resizes(moment, sizes):
     """The window changes size while the live area is up: narrower (the terminal wraps its rows again), then too
     short for them. No row of it stays behind, on the screen or in the scrollback, and nothing else is lost.
-    late: each time the terminal has its new size before it reads one more frame, which awl drew for the old one."""
-    how = ", a frame for the old size read after it" if late else ""
+    moment "late": each time the terminal has its new size before it reads one more frame, which awl drew for the old
+    one. "within": each time it grows, it does so while awl works out a frame, before awl's last look at the size."""
+    late = moment == "late"
+    how = {"late": ", a frame for the old size read after it", "within": ", in the middle of a frame"}.get(moment, "")
     d = tempfile.mkdtemp()
     says = " ".join(f"Sentence {i} checks field {i} of the header against the whole spec, and then notes the length it has." for i in range(200))
     sp = os.path.join(d, "s.json")
@@ -3557,10 +3605,19 @@ def resizes(late, sizes):
             os.kill(pid, signal.SIGSTOP)
             while select.select([f], [], [], 0.02)[0]:
                 held += os.read(f, 65536)
+        traced = False
+        if moment == "within" and rows > term.rows and "Sentence" in term.text():
+            os.kill(pid, signal.SIGCONT)
+            in_a_frame(pid, f, term)
+            traced = True
+            while select.select([f], [], [], 0.02)[0]:
+                term.feed(os.read(f, 65536))
         if (rows, cols) != (term.rows, term.cols):
             term.resize(rows, cols)
         term.feed(held)
         fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        if traced:
+            ctypes.CDLL(None).ptrace(ctypes.c_long(17), ctypes.c_long(pid), None, None)  # DETACH
         os.kill(pid, signal.SIGCONT)
 
     def pump(pat, secs):
@@ -3587,15 +3644,16 @@ def resizes(late, sizes):
     # the 6-row window pushed the rows over it into the scrollback, where nothing can take them back: once, no more
     text = term.text().split("\n")
     left = [l for l in text if STATE.match(l)] + [l for l in text if l.startswith(" ► thinking")][1:]
-    check(f"resize{how}: no state line stays after the reply, thinking rows once at most, and what was printed before it is there", not left and "go" in term.text() and len(re.findall(r"^ · plan  ", term.text(), re.M)) == 1, term.text()[-2500:])
+    check(f"resize{how}: no state line stays after the reply, thinking rows once at most, and what was printed before it is there", not left and len(re.findall("^▌  go$", term.text(), re.M)) == 1 and len(re.findall(r"^ · plan  ", term.text(), re.M)) == 1, term.text()[-2500:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_r.kill()
 
 
 def resize_live():
-    resizes(False, ((30, 60), (30, 35), (30, 110), (6, 110), (6, 40), (20, 80)))
-    resizes(True, ((30, 110), (6, 110), (6, 40), (20, 80)))
+    resizes("", ((30, 60), (30, 35), (30, 110), (6, 110), (6, 40), (20, 80)))
+    resizes("late", ((30, 110), (6, 110), (6, 40), (20, 80)))
+    resizes("within", ((6, 100), (20, 100)))
 
 
 resize_live()
