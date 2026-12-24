@@ -2219,7 +2219,7 @@ fn linkChar(c: u8) bool {
         return true;
     }
     if (c != ')') {
-        if (c != ' ') return true;
+        if (c != ' ' and c != '\t') return true;
         link_n -= 1;
         return false;
     }
@@ -2253,6 +2253,8 @@ fn inline_(c: u8) void {
         if (c == '\n') return;
     }
     if (c == '[' and !fence and !code) {
+        if (star) put("*");
+        star = false;
         link[0] = c;
         link_n = 1;
         return;
@@ -3540,6 +3542,11 @@ test "markdown-lite: links, rules, task items; brackets that are not links print
     const txt = try stripSgr(got);
     try tt.expect(std.mem.indexOf(u8, txt, "─" ** 20) != null);
     try tt.expect(std.mem.indexOf(u8, txt, "   ✓ done\n   ○ open\n   • plain\n   [1] a[i] [a](b c)\n") != null);
+}
+
+test "a star before a bracket keeps its place, and an address with a tab is no link" {
+    try expectMd(" ● *[a] b\n", "*[a] b\n");
+    try expectMd(" ● [a](x        y) b\n", "[a](x\ty) b\n");
 }
 
 test "a table with bytes that are no UTF-8 beside its marks" {
