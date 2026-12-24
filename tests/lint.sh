@@ -89,13 +89,13 @@ else ok "std lib only, no libc"; fi
 
 # Only the files named here connect, start programs or write (create, rename and delete too): a new one is a decision
 # for review. Tests and /dev/null do not count. Its limits are in docs/development.md. On `write`, `reads` is there only
-# for a helper of its tests and `sys` for its open(): a real write added to them needs a reader's eye.
+# for a helper of its tests, as `prompts` is, and `sys` for its open(): a real write added to them needs a reader's eye.
 effects=$(python3 - <<'PY'
 import glob, re
 LISTS = {
     "connect": "dns http llm quota tools",
     "run": "agents auth docker image mcp sandbox selcopy tools tui undo",
-    "write": "agents docker main mcp reads sandbox session summary sys tools tui undo",
+    "write": "agents docker main mcp prompts reads sandbox session summary sys tools tui undo",
 }
 WHAT = {"connect": "opens a network connection", "run": "starts a program", "write": "writes, creates, renames or deletes a file"}
 NAMES = {

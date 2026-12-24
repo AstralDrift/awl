@@ -582,7 +582,7 @@ fn testSkills(dir: []const u8, names: []const []const u8) !void {
         var tb: [200]u8 = undefined;
         try sys.writeAll(f, try std.fmt.bufPrint(&tb, "---\ndescription: d\n---\nBODY of {s}, not /b\n", .{n}));
     }
-    _ = skills.add(&head, &.{dir});
+    skills.add(&head, &.{dir}, null);
 }
 
 fn dropTestSkills(dir: []const u8, names: []const []const u8) void {
@@ -596,7 +596,7 @@ fn dropTestSkills(dir: []const u8, names: []const []const u8) void {
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), flag);
     };
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, dir), linux.AT.REMOVEDIR);
-    _ = skills.add(&head, &.{});
+    skills.add(&head, &.{}, null);
 }
 
 test "skills in a prompt: where a name counts, and where it stays text" {
