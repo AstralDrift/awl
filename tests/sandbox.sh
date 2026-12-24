@@ -482,8 +482,9 @@ if python3 "$HERE/abstract.py" kernel; then
   net_try="{\"name\":\"bash\",\"arguments\":{\"command\":\"$try\",\"network\":true}}"
   for what in thread scope; do
     failing_awl $what 1
+    why=$([ $what = thread ] && echo AGAIN || echo NOMEM)
     got=$(AWL=$W/failing-awl ab_run "$(bash_call 'echo INSIDE-offline'),$net_try,$net_try,$net_try" AWL_MODE=full)
-    [ "$(reached)" = "spawn fork:,host refused refused,host refused refused," ] && grep -q INSIDE-offline <<<"$got" && ! grep -q "$ab_note" "$W/terr" && ok "$what fails once: the command with network: true is refused, the next ones run, out of reach of the host's" || bad "ESCAPED-abstract, $what fails once, network: true" "$got; $(cat "$W/terr")"
+    [ "$(reached)" = "spawn fork:,host refused refused,host refused refused," ] && grep -q "spawn fork: $why\$" <<<"$got" && grep -q INSIDE-offline <<<"$got" && ! grep -q "$ab_note" "$W/terr" && ok "$what fails once: the command with network: true is refused, the next ones run, out of reach of the host's" || bad "ESCAPED-abstract, $what fails once, network: true" "$got; $(cat "$W/terr")"
     got=$(AWL=$W/failing-awl ab_run "$(bash_call "$try"),$(bash_call "$try"),$(bash_call "$try")" AWL_SANDBOX_NET=on)
     [ "$(reached)" = "not run: fork failed,host refused refused,host refused refused," ] && ! grep -q "$ab_note" "$W/terr" && ok "$what fails once with AWL_SANDBOX_NET=on: the same" || bad "ESCAPED-abstract, $what fails once, AWL_SANDBOX_NET=on" "$got; $(cat "$W/terr")"
   done
