@@ -462,6 +462,7 @@ fn at(x: usize, y: usize, clamp: bool) ?Point {
     const from_top = shown_view - @min(@max(y, 1), shown_view);
     if (from_top >= shown_fill) return null;
     const s = shown[from_top];
+    if (s.l >= lineCount()) return null;
     const l = line(s.l);
     const end = @min(s.r.b, l.len); // the line may have been rewritten since the frame
     var i = @min(s.r.a, end);
@@ -681,6 +682,24 @@ test "wrap: breaks after a space when the row has one, carrying colors" {
     try tt.expectEqualStrings("\x1b[31mworld ", l[rs[1].a..rs[1].b]);
     try tt.expectEqualStrings("foo", l[rs[2].a..rs[2].b]);
     try tt.expectEqualStrings("\x1b[31m", rs[2].sgr);
+}
+
+test "lines cut away since the last frame: a press or a drag over them selects nothing" {
+    reset();
+    defer reset();
+    feed("a\nb\nc\nd\n");
+    var rows: [8]Slot = undefined;
+    shown_fill = collect(4, 80, &rows);
+    @memcpy(shown[0..shown_fill], rows[0..shown_fill]);
+    shown_view = 4;
+    starts.reset();
+    text.reset();
+    feed("e\n");
+    press(1, 4);
+    try tt.expect(anchor == null);
+    press(1, 1);
+    drag(2, 4);
+    try tt.expectEqual(@as(usize, 0), head.l);
 }
 
 /// The text at the top of a view of `view` rows, `w` columns wide.
