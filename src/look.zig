@@ -206,6 +206,7 @@ pub fn question() []const u8 {
     const first = !asked;
     waiting = true;
     asked = true;
+    asked_at = sys.nowNs();
     if (first and vector.wanted()) {
         graphics_waits = 1;
         return ask_colors ++ vector.question ++ ask_end;
@@ -216,6 +217,7 @@ pub fn question() []const u8 {
 pub fn cursorQuestion() []const u8 {
     cursor_row = null;
     cursor_asks += 1;
+    asked_at = sys.nowNs();
     return "\x1b[6n";
 }
 
@@ -240,8 +242,15 @@ fn cursorAnswer(s: []const u8) ?usize {
 
 pub var lone_esc = false;
 
-fn awaited() bool {
-    return waiting or graphics_waits > 0 or cursor_asks > 0;
+var asked_at: u64 = 0;
+
+pub fn awaited() bool {
+    return (waiting or graphics_waits > 0 or cursor_asks > 0) and sys.nowNs() -| asked_at < std.time.ns_per_s;
+}
+
+pub fn pictureSent() void {
+    graphics_waits += 1;
+    asked_at = sys.nowNs();
 }
 
 pub fn escHeld() bool {
@@ -396,7 +405,8 @@ test "a picture's answer is taken out of the keys wherever it is cut, and only w
     var b: [256]u8 = undefined;
     asked = true;
     for (0..reply.len + 1) |cut| {
-        graphics_waits = 1;
+        graphics_waits = 0;
+        pictureSent();
         graphics = false;
         var got: [16]u8 = undefined;
         var n: usize = 0;
@@ -419,6 +429,11 @@ test "a picture's answer is taken out of the keys wherever it is cut, and only w
     @memcpy(b[0 .. reply.len - 1], reply[1..]);
     try t.expectEqual(@as(usize, 0), take(&b, reply.len - 1));
     try t.expect(graphics_waits == 0 and !lone_esc);
+    graphics_waits = 1;
+    asked_at -|= 2 * std.time.ns_per_s;
+    b[0] = 0x1b;
+    try t.expectEqual(@as(usize, 1), take(&b, 1));
+    pictureSent();
     graphics_waits = 1;
     const no = "x\x1b_Gi=6387564;ENOTSUPPORTED:no\x1b\\y";
     @memcpy(b[0..no.len], no);

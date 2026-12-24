@@ -63,7 +63,7 @@ fn settle(keep: bool) void {
     const end = sys.nowNs() + 300 * std.time.ns_per_ms;
     var b: [4096]u8 = undefined;
     var n: usize = 0;
-    while ((look.waiting or look.graphics_waits > 0) and n + look.part_max < b.len) {
+    while (look.awaited() and n + look.part_max < b.len) {
         const left = (end -| sys.nowNs()) / std.time.ns_per_ms;
         if (!terminal.wait(@intCast(if (look.graphics) left else @min(left, 100)))) break;
         const k = terminal.read(b[n..]);
@@ -552,7 +552,7 @@ fn owlPaint(t: usize) void {
     defer b.free();
     if (p.up(e, p.low)) |up| if (p.vector) {
         vector.paint(&b, t, up);
-        look.graphics_waits += 1;
+        look.pictureSent();
         p.flying = true;
     } else owl_.paint(&b, t, p.was, up);
     p.was = t;

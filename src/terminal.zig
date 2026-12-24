@@ -170,7 +170,7 @@ fn part(dst: []u8) usize {
 }
 
 pub fn suspendDue() void {
-    if (sorter.stop_at == 0 or look.graphics_waits > 0 and sys.nowNs() -| sorter.stop_at < 300 * std.time.ns_per_ms) return;
+    if (sorter.stop_at == 0 or look.graphics_waits > 0 and look.awaited() and sys.nowNs() -| sorter.stop_at < 300 * std.time.ns_per_ms) return;
     sorter.stop_at = 0;
     sorter.send(.TSTP);
 }
@@ -267,7 +267,7 @@ const Sorter = struct {
         }
         if (self.open or !self.signals or c == 0) return false;
         const signal: linux.SIG = if (c == self.stop_key) .INT else if (c == self.suspend_key) .TSTP else return false;
-        if (signal == .TSTP and look.graphics_waits > 0) self.stop_at = sys.nowNs() else self.send(signal);
+        if (signal == .TSTP and look.graphics_waits > 0 and look.awaited()) self.stop_at = sys.nowNs() else self.send(signal);
         return true;
     }
 
