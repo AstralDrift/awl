@@ -38,6 +38,21 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   ([using.md](docs/using.md#muse-glimmer-15), #259).
 - `/model` and Ctrl-P change only the `Model:` line awl wrote. One in your `SYSTEM.md` or `AGENTS.md`, or in an MCP
   tool's description, was renamed instead when it named the same model.
+- `awl log SESSION --review`: a page that answers "what did my agent do?" from the session file: the prompts, every call
+  with the result recorded for it, background jobs with their own end, `/undo`, the paths `write` and `edit` wrote and by
+  which call, the instructions the model was given. It shows what is recorded, in the order it was recorded, and works
+  nothing out; [docs/log.md](docs/log.md#a-review-of-one-session) names the record behind each line. `--calls`,
+  `--files`, `--instructions` and `--thoughts` print one part. All take `--json` (#237).
+- The session file records which `AGENTS.md`, prompt files and skills the model was given, and which were left out and
+  why. An `AGENTS.md` that is left out because all of them together pass 24 KB, or that cannot be read, is now said at
+  start; only the model was told. What the model is sent is unchanged (#237).
+- The session file records the end of each background job and agent, files put back by `/undo` or `/rewind`, and that you
+  ran a `!` command (never its text), when they happen, and `awl log` counts a background job that failed.
+  A job that ends after `/rewind` is recorded in the file the conversation goes on in. Each `start`
+  record names its folder (`cwd`), each `tool` record its call (`id`), a `prompt`
+  record how many lines of the message are awl's own note (`note_lines`) (#237).
+- `awl log`: a prompt that is the last line of a session file, its text not written, is shown (#237).
+- Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
 
 ## v0.6.0 (2026-12-23)
 
