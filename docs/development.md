@@ -42,7 +42,7 @@ branch. Do not run its own `tests/attribution.sh --install`, which would put the
 
 | Command | What it covers | Time here | Needs |
 |---|---|---|---|
-| `zig build lint` | `zig fmt`; project rules (`tests/lint.sh`): every `AWL_*` setting is in [settings.md](settings.md) and `awl -h`, [safety.md](safety.md) and `tests/claims.txt` change together, commit messages, no credentials tracked; shellcheck, ruff, actionlint | 2 s | the mise tools (a missing one is skipped, and fails under `CI=true`) |
+| `zig build lint` | `zig fmt`; project rules (`tests/lint.sh`): every `AWL_*` setting is in [settings.md](settings.md) and `awl -h`, [safety.md](safety.md) and `tests/claims.txt` change together, only listed files connect, start programs or write, commit messages, no credentials tracked; shellcheck, ruff, actionlint | 2 s | the mise tools (a missing one is skipped, and fails under `CI=true`) |
 | `zig build test` | the unit tests in `src/*.zig`, built in Debug so overflow and bounds checks are on | 3 s | |
 | `zig build check` | the binary is static, starts in under 3 ms and peaks under 8 MB over a scripted 50-turn session; a release (stripped) binary has no unwind tables and panics with one `awl: panic:` line and exit 134, and `zig build release`'s has its `.debug` file (the same link, for gdb) beside it and a build-id hashed from its bytes; reports size and idle memory (size is not a gate) | 1 s | `hyperfine` (startup is skipped without it), `readelf` |
 | `zig build e2e` | `tests/e2e.sh`: `awl -p` against the fake server (streaming, https, the tool loop, retries, Ctrl-C, sessions, context trimming, redaction), then `tests/context.py`: bursts of tool results at 80% of a 32K, 128K and 512K window, against a server that counts each request and refuses one over its window (15 s), then `tests/tui.py`: the TUI driven through a pseudo-terminal (57 s of it); then `tests/embed.sh`: the contract in [embedding.md](embedding.md) (68 s) | 141 s | `openssl`; one check needs the `/etc/hosts` line below |
@@ -55,6 +55,12 @@ branch. Do not run its own `tests/attribution.sh --install`, which would put the
 | `python3 arena/test_paths.py` | `arena/paths.py`: duplicate-tool bash, repeated command shapes, refusal workarounds, on fixture sessions | under 1 s | |
 | `python3 arena/test_guard.py` | evolve evidence scan, task canaries, per-run isolation, TB trial egress overlay | under 1 s (plus a Docker probe when an image is present) | Docker optional |
 | `python3 arena/test_atif.py` | `arena/atif.py`: session to ATIF, edge cases (missing results, invalid arguments, repeated call ids, rewinds) | under 1 s | Harbor, for the ATIF validator (CI installs it) |
+
+Which source files may open a network connection, start a program, or write, create, rename or delete a file is a list
+per kind in `tests/lint.sh`. The rule reads text, one file at a time: it does not see a call through a helper or an alias
+that another file defines (`http.connect` it does), `@field`, a system call number held in a variable, or inline assembly.
+It does not look for `chmod`, `mount` or `ftruncate`. An `open` counts as writing when its flags come from a parameter or a
+function, since the text does not say what they are.
 
 One suite alone, against any binary:
 
