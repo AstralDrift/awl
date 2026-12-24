@@ -46,6 +46,7 @@ def check(name, cond, detail=""):
     fails += 0 if cond else 1
 
 
+READ = 0.6  # a key sooner than half a second after a question is drawn does not answer it
 ASKS = " Esc \x1b"  # the key of a question, as it is sent: no other row has it
 
 
@@ -489,6 +490,7 @@ def safety():
     out[0] = b""
     os.write(fd3, b"change it\r")
     check("ask: diff shown before the question", until(ASKS) and out[0].find(b"- one") < out[0].find(ASKS.encode()), out[0][-200:])
+    time.sleep(READ)
     os.write(fd3, b"n")
     check("ask: declined", until("ok declined") and open(g).read() == "one\n", out[0][-200:])
     m = reqs()[-1]["messages"]
@@ -497,6 +499,7 @@ def safety():
     out[0] = b""
     os.write(fd3, b"again\r")
     until(ASKS)
+    time.sleep(READ)
     os.write(fd3, b"y")
     check("ask: allowed edit applied", until("applied") and open(g).read() == "ONE\n", out[0][-200:])
     time.sleep(0.3)
@@ -597,12 +600,14 @@ def lockdown():
     os.write(f8, b"fetch\r")
     asked = until(ASKS)
     check("network: asked in auto mode, y/n only", asked and b"allow every" not in out[0], out[0][-200:])
+    time.sleep(READ)
     os.write(f8, b"n")
     check("network: declined, nothing reached", until("net declined") and "REACHED" not in last_tool(), last_tool()[:200])
     time.sleep(0.3)
     out[0] = b""
     os.write(f8, b"again\r")
     until(ASKS)
+    time.sleep(READ)
     os.write(f8, b"y")
     until("net used")
     t = last_tool()
@@ -617,6 +622,7 @@ def lockdown():
     out[0] = b""
     os.write(f8, b"plant\r")
     check("AGENTS.md: asked in auto mode", until(ASKS), out[0][-200:])
+    time.sleep(READ)
     os.write(f8, b"a")  # "all" is not an answer here
     time.sleep(0.3)
     os.write(f8, b"n")
@@ -625,6 +631,7 @@ def lockdown():
     out[0] = b""
     os.write(f8, b"update\r")
     until(ASKS)
+    time.sleep(READ)
     os.write(f8, b"y")
     check("AGENTS.md: allowed, written", until("agents written") and open(agents).read() == "# rules v2\n", open(agents).read() + " | " + last_tool()[:200])
     os.kill(p8, signal.SIGKILL)
@@ -844,6 +851,7 @@ def mode_key_and_network():
     out[0] = b""
     os.write(f, b"run\r")
     check("Shift-Tab: the next bash call asks", until(ASKS), out[0][-300:])
+    time.sleep(READ)
     os.write(f, b"y")
     check("Shift-Tab: allowed, ran", until("asked ok") and "one" in last_tool(), last_tool()[:100])
     time.sleep(0.3)
@@ -854,6 +862,7 @@ def mode_key_and_network():
     until("sleep 1.5")
     os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: Plan, then Supervised
     check("Shift-Tab mid-turn: the following call asks", until(ASKS, 6) and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
+    time.sleep(READ)
     os.write(f, b"y")
     check("Shift-Tab mid-turn: the turn finishes", until("mid ok"), out[0][-200:])
     time.sleep(0.3)
@@ -877,6 +886,7 @@ def mode_key_and_network():
     out[0] = b""
     os.write(f, b"plan\r")
     until(ASKS)
+    time.sleep(READ)
     os.write(f, b"y")
     until("plan ok")
     t = last_tool()
@@ -2495,6 +2505,7 @@ def subagents():
     out[0] = b""
     os.write(fx, b"ask first\r")
     asked = until(ASKS)
+    time.sleep(READ)
     os.write(fx, b"n")
     done = until("agent declined")
     reqs = [json.loads(l) for l in log_lines(logx)]
@@ -3619,6 +3630,7 @@ def live_turn():
     os.write(f, b"go\r")
     asked = pump("Esc  stop", 6)
     question = seen[-1]
+    time.sleep(READ)
     os.write(f, b"y")
     ran, again = pump("tests-ran", 5), pump("RETRYING", 5)
     failed = seen[-1]
@@ -4227,6 +4239,7 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     check("view: groups, the waiting agent first, its question", until("NEEDS YOU") and until("wants to") and until("  run a command: bash sleep 1"), plain()[-600:])
     check("view: a killed agent shows as failed, not running", until("killed hard") and ("ended unexpectedly" in plain() or "✗ killed hard" in plain()), plain()[-800:])
     out[0] = b""
+    time.sleep(READ)
     os.write(f, b"y")
     check("y answers the waiting agent", until("allowed") and wait_state(b2, "running", 3), live(b2))
     # stop: select the running agent (the one that just got its answer stays selected)
@@ -6059,6 +6072,7 @@ def prefix_diff_title():
         check("ask mode offers the command's prefix", until("allow every `echo` command in this session"), out[0][-300:])
         check("title: ? while it waits for you", until("\x1b]2;? proj · awl\x07"), out[0][-300:])
         check("title: ⋯ while it works", "\x1b]2;⋯ proj · awl\x07".encode() in out[0], out[0][-200:])
+        time.sleep(READ)
         os.write(f, b"p")
         until("first ok")
         out[0] = b""
@@ -6068,6 +6082,7 @@ def prefix_diff_title():
         out[0] = b""
         os.write(f, b"chain\r")
         check("a chained command with that prefix still asks", until(ASKS), out[0][-300:])
+        time.sleep(READ)
         os.write(f, b"n")
         until("third ok")
         sdir = os.path.join(d, "state", "awl", "sessions")
@@ -6102,6 +6117,7 @@ def prefix_diff_title():
         out[0] = b""
         os.write(f, b"all\r")
         until(ASKS)
+        time.sleep(READ)
         os.write(f, b"a")
         until("fifth ok")
         time.sleep(1.1)  # sessions are named by the second
@@ -6166,6 +6182,7 @@ def session_prefixes():
         until(b"(Auto mode)")
         q = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out[0].decode(errors="replace"))
         out[0] = b""
+        time.sleep(READ)
         os.write(f, (key or "n").encode())
         until("\u2500\u2500 ".encode())
         return q[q.index("? Run this command line?"):]
@@ -6515,7 +6532,7 @@ def pastes():
     s.send(b"yes please\ra\r")  # unbracketed
     s.idle(0.4)
     s.send([P0 + b" split", b"\ry", b"\r" + P1], 0.1)
-    s.idle(0.4)
+    s.idle(READ)
     check("paste: at an approval question it allows nothing", not s.has("ran-it") and b"  ack" not in s.out, s.out[-200:])
     s.send(b"y")
     check("paste: a key pressed after it still answers", s.until("ack", 3) and s.has("ran-it"), s.out[-200:])
@@ -6586,6 +6603,7 @@ def pastes():
         s.send([b"\x1b", b"[200~, more" + P1], 0.01)
         s.idle(0.2)
         check(tag + "a start marker cut after its Esc does not stop the turn", b"STOPPED" not in s.out, s.out[-200:])
+        time.sleep(READ)
         s.send(b"y")
         s.until("ack", 3)
         s.idle(0.2)
@@ -6775,6 +6793,7 @@ def paste_bytes():
         s.type(*parts)
         s.type(P0 + b"\x03y", b"y", b"\r", P1)
         still = not os.path.exists(os.path.join(s.dir, "ran-it")) and b"STOPPED" not in s.out
+        s.idle(READ)
         s.type(b"y")
         s.until("ACK")
         s.idle(0.2)
@@ -7317,7 +7336,7 @@ def approvals():
             s.out = b""
             os.write(s.f, b"go\r")
             asked = s.until(ASKS)
-            s.until("\0never\0", 0.2)
+            s.until("\0never\0", READ)
             return asked
 
         def screen(s):
@@ -8175,6 +8194,7 @@ class Asked(Tui):
         self.wait(0.5)
 
     def key(self, k):
+        time.sleep(READ)
         self.send(k)
         self.wait(0.5)
 
@@ -8191,6 +8211,52 @@ class Asked(Tui):
         return any(m.get("role") == "tool" for r in self.reqs() for m in r["messages"])
 
 keys = lambda rows: all(any(re.search(r"\u258c.* %s  \w" % k, l) for l in rows) for k in ("y", "n"))
+
+
+def early_answers():
+    """A key that comes before a person can have read the question answers nothing, and awl says so; one pressed later answers."""
+    for args in ((), ("--full",)):
+        tag = "a question --full: " if args else "a question: "
+        for name, keys_, resize in (("y 20 ms after it appears", ((0.02, "y"),), False), ("y 300 ms after it", ((0.3, "y"),), False),
+                                    ("n 20 ms after it", ((0.02, "n"),), False), ("words typed on into it", ((0.02, "w"), (0.2, "h"), (0.2, "y"), (0.2, " "), (0.2, "y")), False),
+                                    ("y 20 ms behind a window resize", ((0.02, "y"),), True), ("y 400 ms behind a window resize", ((0.4, "y"),), True)):
+            t = Tui([bash("touch ran-it"), {"content": "over"}], rows=24, cols=100, args=args, AWL_MODE="ask", AWL_SANDBOX="off")
+            t.send("go\r")
+            t.until(ASKS)
+            if resize:
+                time.sleep(0.8)
+                fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 90, 0, 0))
+            for wait, k in keys_:
+                time.sleep(wait)
+                t.send(k)
+            time.sleep(0.25)
+            asks = len(t.reqs()) == 1 and not os.path.exists(os.path.join(t.d, "ran-it"))
+            check(tag + name + " does not answer it", asks, t.plain()[-300:])
+            check(tag + name + ": awl says so", t.until("too soon, ignored", 1), t.plain()[-300:])
+            time.sleep(0.6)
+            t.send("y")
+            check(tag + name + ": a y after that allows it", t.until("over", 3) and os.path.exists(os.path.join(t.d, "ran-it")), t.plain()[-300:])
+            t.close()
+
+    t = Tui([dict(bash("touch ran-it"), delay=1.5), {"content": "over"}], rows=30, cols=120, AWL_MODE="ask", AWL_SANDBOX="off")
+    t.send("/bg a task\r", 0.6)
+    t.send("\x1b[D", 0.3)
+    t.send("\x1b[A")
+    asked = t.seen("wants to", 6)
+    time.sleep(0.02)
+    t.send("y", 0.5)
+    check("a background agent's question: y 20 ms after it appears in the agents view does not answer it, and awl says so", asked and t.seen("read the question first", 1) and not os.path.exists(os.path.join(t.d, "ran-it")), t.view())
+    time.sleep(READ)
+    t.send("y", 1)
+    check("a background agent's question: a y after that allows it", os.path.exists(os.path.join(t.d, "ran-it")), t.view())
+    t.close()
+
+    t = Tui([bash("touch ran-it"), {"content": "over"}], rows=24, cols=100, AWL_MODE="ask", AWL_SANDBOX="off")
+    t.send("go\r")
+    t.until(ASKS)
+    t.send("\x1b")
+    check("a question: Esc stops at once, however early", t.until("STOPPED", 0.4) and not os.path.exists(os.path.join(t.d, "ran-it")), t.plain()[-300:])
+    t.close()
 
 
 def questions():
@@ -8672,6 +8738,7 @@ one_row()
 names_typed()
 others_text()
 plain_words()
+early_answers()
 questions()
 question_texts()
 asked_once()

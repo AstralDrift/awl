@@ -50,6 +50,7 @@ var scroll: usize = 0; // preview lines scrolled up from the end (zoom)
 var q_mem = Buf.init(64 << 20); // the selected agent's question, whole
 var q_drawn: u64 = 0; // a hash of the question the preview shows: y answers no other (0: none, or cut)
 var q_opened: u64 = 0; // when y last opened a question instead of allowing it
+var q_last: u64 = 0;
 var q_over = false; // it is taller than the zoomed preview: PgUp and PgDn move through it
 var q_top: usize = 0; // its first row shown then
 var frame = Buf.init(1 << 20);
@@ -1626,6 +1627,10 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
             rb.print("q  rows {d}–{d} of {d} · PgUp/PgDn\n", .{ q_top + 1, q_top + room, n });
         } else rb.print("q  … {d} more rows: space shows them\n", .{n - room});
         if (q.len > 0 and (fits or zoom)) q_drawn = std.hash.Wyhash.hash(1, q);
+        if (q_drawn != 0 and q_drawn != q_last) {
+            q_last = q_drawn;
+            q_opened = sys.nowNs();
+        }
     } else if (lk.detail.len > 0 and !isThis(r) and lk.color.ptr != ui.muted().ptr) {
         wrap(&rb, 'S', lk.detail, w, "  ", "  ");
         if (watchable(r) and r.live.quiet() > 0) {

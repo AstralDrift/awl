@@ -925,6 +925,7 @@ fn askUser() tools.Answer {
     // dropped (Esc too) until a second passes with none, and Enter does not answer here.
     const took_over = dash_busy;
     var quiet_until: u64 = 0;
+    var ready_at: u64 = 0;
     if (took_over) {
         closeBusyDash();
         _ = dropKeys();
@@ -962,8 +963,13 @@ fn askUser() tools.Answer {
                 var w = [1]linux.pollfd{.{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 }};
                 while (sys.check(sys.poll(&w, 1, 300)) catch 0 > 0) sys.drainResize();
                 ui.askCursor();
-                while (ui.cursorDue()) if (terminal.wait(20) and !dropKeys()) break;
-                _ = dropKeys();
+                var typed = false;
+                while (ui.cursorDue()) if (terminal.wait(20)) {
+                    const dropped = dropInput();
+                    typed = typed or dropped.typed;
+                    if (!dropped.any) break;
+                };
+                if (dropInput().typed or typed) ui.askHint(too_soon);
                 now = .{ sys.termRows(), sys.termCols() };
             }
             size = now;
@@ -974,6 +980,7 @@ fn askUser() tools.Answer {
                 if (dropKeys()) quiet_until = sys.nowNs() + quiet_ns;
             } else tick();
             ui.askKeys();
+            ready_at = sys.nowNs() + read_ns;
         }
         if (!told and (agents.focus == .out or agents.focus == .unknown and sys.nowNs() - asked_at >= 30 * std.time.ns_per_s)) {
             told = true;
@@ -1024,10 +1031,17 @@ fn askUser() tools.Answer {
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
                 ui.draft = .{ .bytes = draft_mem[0..draft_n] };
                 ui.askHint("text kept for the prompt · answer with one key");
+                ready_at = sys.nowNs() + read_ns;
             }
             continue;
         }
-        if (!std.mem.eql(u16, &.{ sys.termRows(), sys.termCols() }, &size.?) or !ui.offers(std.ascii.toLower(b[0]))) continue;
+        const answers = ui.offers(std.ascii.toLower(b[0]));
+        if (sys.nowNs() < ready_at or !answers) {
+            if (sys.nowNs() < ready_at) ui.askHint(too_soon);
+            ready_at = sys.nowNs() + read_ns;
+            continue;
+        }
+        if (!std.mem.eql(u16, &.{ sys.termRows(), sys.termCols() }, &size.?)) continue;
         switch (b[0]) {
             's', 'S' => {
                 ui.askWhole();
@@ -1056,13 +1070,19 @@ fn askUser() tools.Answer {
 }
 
 const quiet_ns = std.time.ns_per_s;
+const read_ns = 500 * std.time.ns_per_ms;
+const too_soon = "too soon, ignored · read it, then answer";
 
 /// Read and drop what is waiting on stdin; true when there was something.
 fn dropKeys() bool {
+    return dropInput().any;
+}
+
+fn dropInput() terminal.Dropped {
     const dropped = terminal.drop();
     ta_paste = dropped.open;
     paste = .{ .m = dropped.m };
-    return dropped.any;
+    return dropped;
 }
 
 fn takeQueued() ?marked.Text {
