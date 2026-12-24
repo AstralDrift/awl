@@ -3638,6 +3638,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     spawn_t0 = sys.nowNs();
     sub_now = sub;
     defer sub_now = null;
+    const own_sandbox = model and sandbox.on and (net_once or ro_once);
     if (kind == .agy) sandbox.acting() else if (model and !ro_once) sandbox.begin();
     sandbox.foreground(model);
     defer sandbox.foreground(false);
@@ -3663,7 +3664,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
         if (model) {
             const e = sandbox.envp(sys.envp, &env);
-            if (sandbox.on and (net_once or ro_once)) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or (sandbox.net and !(ro_once and net_by_user)), ro_once);
+            if (own_sandbox) sandbox.execOnce(argv, e, @ptrCast(workdir().ptr), net_once or (sandbox.net and !(ro_once and net_by_user)), ro_once);
             if (sandbox.on) sandbox.execIn(argv, e, @ptrCast(workdir().ptr), pp[1], false);
             _ = linux.execve(argv[0].?, argv, e);
         } else _ = linux.execve(argv[0].?, argv, sys.childEnvp(sys.envp, &env));
@@ -3724,7 +3725,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
         if (exited) wait_ms = 100; // after exit, drain what is already buffered, then stop
         if (exited and kind == .bash and now - exit_t > std.time.ns_per_s) { // still writing a second after the exit
-            held = true;
+            held = !own_sandbox;
             break;
         }
         var fds = [5]linux.pollfd{
@@ -3745,7 +3746,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         }
         if (n_ready == 0) {
             if (exited) { // quiet for 100 ms with no end of file: a writer is left
-                held = kind == .bash;
+                held = kind == .bash and !own_sandbox;
                 break;
             }
             sys.maybeTick();

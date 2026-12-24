@@ -4728,6 +4728,27 @@ assert got[3] == "[no lines shown: limit is 0; the file has 2 lines. Leave limit
 EOF
 stop
 
+# A plan-mode command has a sandbox of its own, and what it left running ends with it. That can take the kernel a
+# moment (here 900 mappings to take down), in which the output is still open: no background job is told of
+python3 - "$W/ownsb.json" <<'EOF'
+import json, sys
+slow = """import mmap,os,time
+f=os.open("/tmp/m",66); os.ftruncate(f,64<<20)
+m=[mmap.mmap(f,64<<20,flags=mmap.MAP_SHARED|mmap.MAP_POPULATE) for _ in range(900)]
+os.unlink("/tmp/m"); open("/tmp/held","w"); time.sleep(20)"""
+cmd = "python3 -c '%s' & until [ -e /tmp/held ]; do sleep 0.05; done; rm /tmp/held; echo done" % slow
+json.dump([{"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}]}, {"content": "ok"}], open(sys.argv[1], "w"))
+EOF
+serve "$W/ownsb.json"
+(cd "$W/wr" && AWL_MODE=plan "$AWL" -p go >/dev/null 2>"$W/wr.err")
+python3 - "$LOG" <<'EOF' && ok "a plan-mode command leaves no background job behind, and none is told of" || bad "a plan-mode command's leftovers" "$(tail -3 "$W/wr.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"] for x in m if x["role"] == "tool"][0]
+assert got.startswith("done\n") and "background" not in got, got
+EOF
+stop
+
 # 8z. fetch: a redirect is followed, HTML comes back as text, the text is saved in the named file;
 # AWL_NETWORK=off refuses it before any connection
 mkdir -p "$W/web"
