@@ -3030,7 +3030,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     if (sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) {
-        sys.close(lfd);
+        for ([_]i32{ lfd, pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
         return errMsg(out, "background", "fork", error.Sys);
     }
     const pid: linux.pid_t = @intCast(pid_rc);
@@ -3608,8 +3608,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (adoptable and sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = true });
         const pid_rc = linux.fork();
         if (linux.errno(pid_rc) != .SUCCESS) {
-            sys.close(p[0]);
-            sys.close(p[1]);
+            for ([_]i32{ p[0], p[1], pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
             return errMsg(out, "spawn", "fork", error.Sys);
         }
         break :blk @intCast(pid_rc);
@@ -5044,6 +5043,50 @@ test "a notice about a job or agent shows no part of a key its command or prompt
         try t.expect(std.mem.indexOf(u8, out.items(), "is done; its answer:") != null);
         try leaks(out.items(), key);
     }
+}
+fn openFds() !usize {
+    const fd = try sys.open("/proc/self/fd", .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
+    defer sys.close(fd);
+    var n: usize = 0;
+    var b: [4096]u8 align(8) = undefined;
+    while (true) {
+        const got = try sys.check(linux.getdents64(fd, &b, b.len));
+        if (got == 0) return n;
+        var off: usize = 0;
+        while (off < got) : (n += 1) off += @as(*align(1) linux.dirent64, @ptrCast(&b[off])).reclen;
+    }
+}
+
+fn noForks() !linux.rlimit {
+    var old: linux.rlimit = undefined;
+    _ = linux.getrlimit(.NPROC, &old);
+    _ = linux.setrlimit(.NPROC, &.{ .cur = 0, .max = old.max });
+    const rc = linux.fork();
+    if (rc == 0) linux.exit_group(0);
+    if (linux.errno(rc) != .SUCCESS) return old;
+    _ = linux.setrlimit(.NPROC, &old);
+    var st: u32 = 0;
+    _ = linux.wait4(@intCast(rc), &st, 0, null);
+    return error.SkipZigTest;
+}
+
+test "fork fails: a command and a background job leave no pipe open" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    const was = sandbox.on;
+    defer sandbox.on = was;
+    const old = try noForks();
+    defer _ = linux.setrlimit(.NPROC, &old);
+    sandbox.on = true;
+    const seq = job_seq;
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "true" };
+    const before = try openFds();
+    try t.expect(!try spawn(&a, 5000, &out, .bash, true, null));
+    try t.expectEqual(before, try openFds());
+    try t.expect(!startJob("true", &out));
+    var pb: [64]u8 = undefined;
+    _ = linux.unlink(try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), seq + 1 }));
+    try t.expectEqual(before, try openFds());
 }
 test "spawn: a drainer does not keep awl's own output open after awl dies" {
     var pp: [2]i32 = undefined;
