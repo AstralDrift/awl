@@ -460,11 +460,11 @@ gone when awl exits.
 ## What it loads
 
 - The system prompt: awl's own, or yours ([below](#your-own-system-prompt)).
-- A per-model profile (`AWL_PROFILE`): text added to the end of the system prompt, and tool
-  descriptions replaced, for models whose id contains a name in awl's built-in table (the longest
-  match wins). The table is empty until an A/B earns a model an entry. `AWL_PROFILE=FILE` adds that
-  file's text instead (an `arena/evolve.py profile` result), `off` adds nothing. It is picked for the
-  model awl starts with; `/context` names it.
+- A per-model profile (`AWL_PROFILE`): a system prompt of its own or text added to the end, tool
+  descriptions replaced, and a default effort, for models whose id contains a name in awl's built-in
+  table (the longest match wins). The table has one entry, [Muse Glimmer 1.5](#muse-glimmer-15).
+  `AWL_PROFILE=FILE` adds that file's text instead (an `arena/evolve.py profile` result), `off` uses no
+  profile. `/model` and Ctrl-P change to the new model's profile; `/context` names the one in use.
 - `AGENTS.md`: your own `~/.config/awl/AGENTS.md` (or `$XDG_CONFIG_HOME/awl/`), then the git root
   down to the working directory, outermost first so the nearest wins (24 KB cap). Nothing above the
   repository; outside one, only the working directory's file. A folder with no `AGENTS.md` gives its
@@ -511,6 +511,35 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
 
 `/context` shows which prompt is in use: `built-in`, or each file with its size.
 
+### Muse Glimmer 1.5
+
+A model whose id contains `muse-glimmer-1.5` (case ignored, `_` or `:` as good as `-`; not `1.50`) gets a profile that
+follows Meta's advice in its [prompting guide](https://dev.meta.ai/docs/muse-glimmer/prompting) and [recommended
+settings](https://dev.meta.ai/docs/muse-glimmer/settings). Muse Glimmer 1.0 does not: it has another chat format and
+other effort names. How the profile does on real tasks has not been measured yet.
+
+- **System prompt.** Meta advises a role, an objective, priority rules, the output format and when to stop, with the
+  rules that must always hold first. awl's prompt for Glimmer has that outline. It tells the model to run what can be
+  run before it calls the task done, to stop when each requirement has been checked once, to stay within the limits
+  you set, and to name a requirement that cannot be met or checked within them. It does not ask for short reasoning,
+  as the shared prompt does, because the effort decides that. A `SYSTEM.md` or `AWL_SYSTEM` of yours replaces it.
+- **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `--effort` wins,
+  then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
+  (`minimal`, `none`) awl uses `high` and says so once; nothing stops, and a model you switch to gets your value as
+  written.
+- **Effort `low` where awl asks for no thinking**, since Glimmer's thinking cannot be switched off: `AWL_THINKING=off`,
+  the request after `AWL_THINK_MAX` or a reply cut off mid-thought, the report at a deadline or a spent token budget,
+  and the summary of `AWL_CTX_MODE=compact`. This holds for an effort you set too; with the effort `off` they send none.
+- **Text that overrides the effort.** Glimmer's chat template takes `Reasoning strength:` or `Reasoning effort:`
+  anywhere in the system message over the effort in the request. When a prompt file, an `AGENTS.md` or a skill's
+  description has those words, awl names the file once and leaves the text as it is.
+- **Sampling is left to the server.** Meta's temperature 1.0, top_p 0.95 and top_k 64 come with the checkpoints and
+  GGUF files, so a server uses them when a request names none, and awl names none.
+
+`AWL_PROFILE=off` sends what a model without a profile gets: the shared prompt, effort `medium`, any effort you name.
+Together with `AWL_REASONING`, which changes the effort alone, that is enough to compare the two. A file in
+`AWL_PROFILE` takes the profile's place, so the effort is `medium` again, and one you name goes out as written.
+
 ## Long sessions
 
 - Old tool outputs stay as they are, so the server's cached prompt prefix holds until the context reset,
@@ -520,12 +549,29 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
   also kept as plain text, `view-<pid>.txt` next to the session files (each message starts with a line
   `{"n":<line in the session file>,"role":…}`; the model's commands can read this one file, read-only;
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
-  limit=…)`), every tool result ends with the run's time and the context used, and at 85% (`AWL_RESET_AT`; or when
+  limit=…)`), every tool result ends with the run's time and the context used (the server's last count and an estimate of what came since, this result included; before any count, bytes / 4), and at 85% (`AWL_RESET_AT`; or when
   the server says the request is too long: a 413, or a 400, a 422 or an error event in the stream that says so;
-  again on the next such answer, while each reset shrank the context, up to 3 a run) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
+  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
   read and changed, the user's messages since the task that would be dropped (the newest of them whole; the earlier ones in 16 KB together, less
-  in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session that is
-  already over the window does this before its first request.
+  in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session starts from the server's last
+  count in its file (with none, from bytes / 4); one that is already over the reset point does this before its first request.
+- A burst of large results does not overfill the window. awl estimates each result as it arrives, and when the
+  next request would leave less than 5% of the window, or too little for a useful reply (4096 tokens; a sixteenth of a
+  window under 64K, at least 1024 from 8K up; `AWL_MAX_TOKENS` when that is less), it starts the fresh context before it sends, with the newest reply and
+  all its results in it. Results that do not fit even there are cut in the middle, in the order of the calls (a
+  small one stays whole): the result says how much is left out and the lines of the view that hold it
+  (`[awl: 41200 bytes of this result are left out here: … read on there (offset=…, limit=…).]`). With no view
+  (`AWL_CTX_MODE=compact`, or a session that is not saved) it says to run the call again for a smaller part. The session file always has the whole
+  result. Images are not cut: when the server refuses a request as too long and nothing else can go, they are
+  left out with a note. A line of over 2000 bytes in the view needs a command to read whole (`cut`, `python3`).
+- From 10 points below the reset point (75%) one tool result tells the model, once per context, that room is
+  tight and to note its progress. A burst that fills the window in one step resets without it.
+- A server that does not report its window has to refuse one request before awl knows. When the refusal names the
+  window, awl keeps to it for that model and says so, also when it is under `AWL_CTX`; `/model` to another model goes
+  back to that one's own window. A number that cannot be right (under a prompt the model has taken, or too small for
+  the system prompt) is not used. awl tries it once more, in the next prompt that would pass it, and forgets it when
+  a longer request goes through. When the refusal says neither the window nor
+  that the request is too long, the run fails: set `AWL_CTX`.
 - The note carries progress. The changed files are those written or edited, and the files read in the project
   (not in awl's own sessions folder; both compared as real paths, links followed) whose time stamp is after awl started, so a file a command changed (a
   heredoc, `sed -i`, a script) is listed. Not listed: a file a command created that the model never read, and

@@ -11,6 +11,30 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   gets fewer pictures and never holds up a key. Other terminals get the text alone; `AWL_WELCOME=ascii` keeps the
   older owl. In full-screen mode a small still one sits above the status line while there is room.
 - What you type while awl is still asking the server for its models counts as typed at the prompt, Enter included (#261).
+- A burst of large tool results no longer overfills the context
+  ([#246](https://github.com/AstralDrift/awl/issues/246)). awl counted new results only when the server answered
+  the next request, so one reply with many reads could send a request far over the window; the server refused it, and
+  the fresh context came without those results, or the run failed when awl did not know the refusal's words. Now
+  awl estimates results as they arrive and makes room before it sends. The fresh context keeps the newest
+  results; what does not fit is cut in the middle, and the result says where the rest is.
+  The estimate counts words, digits and signs, not bytes, so deeply indented JSON, padded logs and tables do not
+  start a fresh context early (docs/development.md, Token estimates).
+- The `context X of Y` after a tool result includes that result. It showed the count from before the step's calls.
+- One notice to the model when the context gets tight, 10 points below `AWL_RESET_AT`, once per context.
+- A resumed session starts from the server's last count, which its file has; it started from bytes / 4. A count that
+  another model made is not used. After `/model` in a session the last count stands as an estimate until the new
+  model answers, so a smaller window that it fills gets its fresh context before the first request.
+- A count under half of the one before is not used while the conversation grew. A server that leaves cached tokens out of
+  its count may refuse one request in each context; awl makes room and goes on.
+- A window that the server names only when it refuses a request is kept to, for the model that named it, until a longer
+  request goes through.
+- When images alone make a request too long for the server, they are left out with a note and the run goes on.
+- The final report (`AWL_MAX_STEPS`, `AWL_DEADLINE`) makes room for its request too, and again when the server refuses
+  it as too long.
+- `max_tokens` is the room that is really left in the window ([#249](https://github.com/AstralDrift/awl/issues/249)).
+  It was worked out from bytes / 3, so a reply got 1,024 tokens at most while a quarter of the window was free. It
+  now starts from the server's last count, and when there is too little room for a useful reply a fresh context
+  comes first.
 - awl is now under the [Open Together License 1.0](LICENSE) in place of the AstralDrift License v1.0: free for everyone,
   built for open models. Nobody has to credit AstralDrift in a product any more, and no closed lab is named. AI labs whose
   models are all open are welcome; one that keeps any model closed needs written permission. An open lab may train on
@@ -55,6 +79,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A question about a new file or an overwrite shows the file's diff, not only its number of lines.
   So does one about a guarded file (`AGENTS.md`, git hooks), in every mode, and one yes is enough for it. An edit
   whose text is not in the file goes back to the model without a question.
+- Muse Glimmer 1.5 gets a profile after Meta's documented advice: its own system prompt and effort `high`, `low`
+  where awl asks for no thinking. An effort it does not know (`minimal`, `none`) becomes `high`, said in one line;
+  awl never stops for one. `AWL_PROFILE=off` turns the profile off; other models get what they had
+  ([using.md](docs/using.md#muse-glimmer-15), #259).
+- `/model` and Ctrl-P change only the `Model:` line awl wrote. One in your `SYSTEM.md` or `AGENTS.md`, or in an MCP
+  tool's description, was renamed instead when it named the same model.
 - `awl log SESSION --review`: a page that answers "what did my agent do?" from the session file: the prompts, every call
   with the result recorded for it, background jobs with their own end, `/undo`, the paths `write` and `edit` wrote and by
   which call, the instructions the model was given. It shows what is recorded, in the order it was recorded, and works

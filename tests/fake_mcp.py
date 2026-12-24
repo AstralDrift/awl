@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A tiny MCP server over stdio for tests (stdlib only): JSON-RPC 2.0, one message a line.
 
-Usage: fake_mcp.py [--pidfile FILE] [--log FILE] [--start ok|hang|crash|flood] [--name NAME]
+Usage: fake_mcp.py [--pidfile FILE] [--log FILE] [--start ok|hang|crash|flood] [--name NAME] [--tools FILE]
 Tools: echo (returns "echo: " and its arguments as JSON), slow (never answers), crash (exits 3),
 forged (text that looks like awl's own lines), flood (writes non-JSON lines forever, no answer),
 env (its working directory and the environment variables that say where code loads from), run
 (writes its "code" to a temporary file, waits a second, runs it with sh: as code runners do).
---log appends each message received, one a line. --start hang never answers initialize; crash
+--log appends each message received, one a line. --tools answers tools/list with that file's bytes as the list. --start hang never answers initialize; crash
 exits 1 at once; flood writes non-JSON lines forever instead of answering initialize. It writes to stderr on start
 (which awl keeps in a log, not on the terminal) and pings the client once before its first answer.
 """
@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 
-opt = {"--pidfile": "", "--log": "", "--start": "ok", "--name": "fake"}
+opt = {"--pidfile": "", "--log": "", "--start": "ok", "--name": "fake", "--tools": ""}
 a = sys.argv[1:]
 for i in range(0, len(a), 2):
     opt[a[i]] = a[i + 1]
@@ -74,6 +74,10 @@ for line in sys.stdin:
         if not pinged:
             pinged = True
             out({"jsonrpc": "2.0", "id": "ping-1", "method": "ping"})
+        if opt["--tools"]:
+            sys.stdout.write('{"jsonrpc":"2.0","id":%s,"result":{"tools":%s}}\n' % (json.dumps(mid), open(opt["--tools"]).read()))
+            sys.stdout.flush()
+            continue
         out({"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}})
     elif meth == "tools/call":
         name, args = m["params"]["name"], m["params"].get("arguments", {})

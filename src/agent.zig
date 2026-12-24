@@ -43,7 +43,6 @@ pub fn lastText() []const u8 {
 var out = Buf.init(tools.out_cap + 4096);
 // A bash call with AWL_PLAN steps: its result and theirs, each under a header (virtual until written).
 var res_plan = Buf.init((tools.out_cap + 4096 + plan.header_max + 512) * (plan.max_steps + 1) + 8192);
-pub var ctx_tokens: u64 = 0;
 pub var ctx_limit: u64 = 0; // from the server; 0 = unknown
 /// Tokens this awl process has used, over every model request (steps, compaction summaries, final reports,
 /// retries that streamed something). The server's usage counts when it sends them; a reply without one
@@ -110,12 +109,20 @@ pub var n_msgs: usize = 0;
 pub var resumed = false;
 // Start offset of each message in `msgs` (at its leading comma), for elision.
 const max_index = 16384;
-var offs: [max_index]usize = undefined;
+var offs: [max_index + 1]usize = undefined;
 // Where each message is in the session file and its view (for the elision marker; 0 = nowhere).
 var recs: [max_index]session.Rec = undefined;
 
 /// The per-model profile in use (AWL_PROFILE): its match, "file", "off", or "none".
 pub var profile: []const u8 = "none";
+var prof: ProfileRef = null;
+const Part = enum { open, model, options, effort, limits, tools, mcp, system, prompt, facts, name, rest };
+var part_end: [std.enums.values(Part).len]usize = @splat(0);
+var effort_refused = false;
+var effort_refused_by_profile = false;
+var effort_told: [2]bool = @splat(false);
+var effort_files = Buf.init(1 << 16);
+var effort_files_told = false;
 
 const base_prompt =
     \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
@@ -164,7 +171,7 @@ pub noinline fn loadPrompt() ?[]const u8 {
     if (sv != null) passedOver("system", "awl/SYSTEM.md", "AWL_SYSTEM is set");
     const sp = sv orelse userPrompt("SYSTEM.md", 0); // set but empty: the built-in prompt, whatever files there are
     if (sp.len > 0) prompt_base = readPrompt(if (sv != null) "AWL_SYSTEM: " else "", sp, &base_b, &why) orelse return why;
-    gave("system", prompt_base.path, prompt_base.text.len, prompt_base.text, "");
+    if (prompt_base.path.len > 0) gave("system", prompt_base.path, prompt_base.text.len, prompt_base.text, "");
     const pv = sys.getenv("AWL_PROFILE");
     if (pv != null) passedOver("append", "awl/APPEND_SYSTEM.md", "AWL_PROFILE is set");
     if (pv) |v| if (v.len == 0 or std.mem.eql(u8, v, "auto") or std.mem.eql(u8, v, "off")) return null;
@@ -209,13 +216,159 @@ pub fn promptReport(o: *Buf) void {
     if (prompt_more.path.len > 0) o.print(" + {s} ({d} bytes)", .{ prompt_more.path, prompt_more.text.len });
 }
 
-pub fn init(cwd: []const u8) void {
-    head.add("{\"model\":");
-    bufm.str(&head, cfg.model);
-    head.add(",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
+fn profileSetting() []const u8 {
+    const v = sys.getenv("AWL_PROFILE") orelse "";
+    return if (v.len == 0) "auto" else v;
+}
+
+fn chooseProfile(model: []const u8) void {
+    // AWL_PROFILE: auto (the built-in table in prompts.zig, by model id), off, or a file whose text is
+    // the system-prompt suffix (for evolve.py and A/Bs without a rebuild; loadPrompt read it).
+    const v = profileSetting();
+    const auto = std.mem.eql(u8, v, "auto");
+    prof = if (auto) prompts.pick(&prompts.profiles, model) else null;
+    profile = if (prof) |p| p.match else if (std.mem.eql(u8, v, "off")) "off" else if (!auto and prompt_more.path.len > 0) "file" else "none";
+}
+
+fn userEffort() ?[]const u8 {
+    return effort orelse sys.getenv("AWL_REASONING");
+}
+
+const ProfileRef = ?*const prompts.Profile;
+
+fn sendsNone(e: []const u8) bool {
+    return e.len == 0 or std.mem.eql(u8, e, "off");
+}
+
+fn effortRefused() bool {
+    return if (prof == null) effort_refused else effort_refused_by_profile;
+}
+
+fn sentEffort(low: bool) ?[]const u8 {
+    if (effortRefused()) return null;
     // Reasoning level. Default medium, as pi sends: Local AI's Qwen defaults to xhigh,
     // which wrote about twice the tokens per turn for the same work. AWL_REASONING=off
     // sends nothing; a server that rejects the field gets the request again without it.
+    const p = prof orelse {
+        const e = userEffort() orelse "medium";
+        return if (sendsNone(e) or std.mem.indexOfAny(u8, e, "\"\\") != null) null else e;
+    };
+    const own = p.effort orelse "medium";
+    const e = userEffort() orelse own;
+    if (sendsNone(e)) return null;
+    if (low) if (p.no_think_effort) |l| return l;
+    return if (p.takes(e)) e else own;
+}
+
+fn addEffort(o: *Buf, low: bool) void {
+    const e = sentEffort(low) orelse return;
+    o.add(",\"reasoning_effort\":");
+    bufm.str(o, e);
+}
+
+fn tellEffort() void {
+    if (effortRefused()) return;
+    const e = userEffort() orelse return;
+    const sent = sentEffort(false);
+    const told = &effort_told[@intFromBool(prof != null)];
+    if (told.* or sendsNone(e) or (sent != null and std.mem.eql(u8, sent.?, e))) return;
+    if (prof == null and std.mem.indexOfAny(u8, e, "\"\\") == null) return;
+    told.* = true;
+    const used = sent orelse return ui.note("effort {s} not sent: it has a quote or backslash", .{e});
+    var line = Buf.init(e.len + cfg.model.len + 256);
+    defer line.free();
+    line.print("{s} does not take the effort \"{s}\": using {s} (AWL_PROFILE=off sends it as written)", .{ cfg.model, e, used });
+    ui.note("{s}", .{skills.clean(line.items(), line.items())});
+}
+
+fn partAt(p: Part) [2]usize {
+    const i = @intFromEnum(p);
+    return .{ if (i == 0) 0 else part_end[i - 1], part_end[i] };
+}
+
+fn endPart(p: Part) void {
+    part_end[@intFromEnum(p)] = head.len;
+}
+
+fn setPart(p: Part, text: []const u8) void {
+    const from, const to = partAt(p);
+    var after = Buf.init(head.len);
+    defer after.free();
+    after.add(head.items()[to..]);
+    head.truncate(from);
+    head.add(text);
+    head.add(after.items());
+    for (part_end[@intFromEnum(p)..]) |*e| e.* = e.* - (to - from) + text.len;
+}
+
+fn writePart(o: *Buf, p: Part) void {
+    switch (p) {
+        .model => bufm.str(o, cfg.model),
+        .effort => addEffort(o, false),
+        .tools => {
+            const at = o.len;
+            tools.schema(o);
+            for (profileTools(prof)) |t| _ = prompts.overrideTool(o, at, t.name, t.description);
+        },
+        .prompt => {
+            const own = if (prof) |x| x.prompt else null;
+            bufm.escape(o, if (prompt_base.path.len > 0) prompt_base.text else own orelse prompt_base.text);
+            if (prof) |x| addPrompt(o, x.suffix);
+        },
+        .name => bufm.escape(o, cfg.model),
+        else => unreachable,
+    }
+}
+
+fn addPart(p: Part) void {
+    writePart(&head, p);
+    endPart(p);
+}
+
+fn profileTools(p: ProfileRef) []const prompts.ToolDesc {
+    return if (p) |x| x.tools else &.{};
+}
+
+fn addPrompt(o: *Buf, text: []const u8) void {
+    const t = std.mem.trim(u8, text, " \n\r\t");
+    if (t.len == 0) return;
+    bufm.escape(o, "\n");
+    bufm.escape(o, t);
+}
+
+fn rewriteHead(was: ProfileRef) void {
+    const new_tools = profileTools(was).len + profileTools(prof).len > 0;
+    var text = Buf.init(1 << 20);
+    defer text.free();
+    for ([_]Part{ .model, .effort, .tools, .prompt, .name }) |p| {
+        if (p == .tools and !new_tools) continue;
+        text.truncate(0);
+        writePart(&text, p);
+        setPart(p, text.items());
+    }
+}
+
+fn effortFile(path: []const u8, text: []const u8) void {
+    if (path.len == 0 or !prompts.setsEffort(text)) return;
+    effort_files.print("{s}{s}", .{ if (effort_files.len > 0) ", " else "", path });
+}
+
+fn tellEffortFiles() void {
+    if (effort_files_told or tools.subagent or effort_files.len == 0) return;
+    const p = prompts.pick(&prompts.profiles, cfg.model) orelse return;
+    if (!p.prompt_sets_effort) return;
+    effort_files_told = true;
+    effort_files.print(": its \"reasoning strength:\" or \"reasoning effort:\" overrides the effort awl sends to {s}", .{cfg.model});
+    ui.note("{s}", .{skills.clean(effort_files.items(), effort_files.items())});
+}
+
+pub fn init(cwd: []const u8) void {
+    chooseProfile(cfg.model);
+    head.add("{\"model\":");
+    endPart(.open);
+    addPart(.model);
+    head.add(",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
+    endPart(.options);
     redact.on = !std.mem.eql(u8, sys.getenv("AWL_REDACT") orelse "", "off");
     const mode = sys.getenv("AWL_CTX_MODE") orelse "fresh";
     ctx_mode = if (std.mem.eql(u8, mode, "compact")) .compact else .fresh;
@@ -228,13 +381,8 @@ pub fn init(cwd: []const u8) void {
     const vis = sys.getenv("AWL_VISION") orelse "";
     vision_env = !(std.mem.eql(u8, vis, "0") or std.mem.eql(u8, vis, "off"));
     listedVision(listed_vision);
-    const re = effort orelse sys.getenv("AWL_REASONING") orelse "medium";
-    if (std.mem.indexOfAny(u8, re, "\"\\") != null) { // a JSON string as written: effortAt() finds its end
-        ui.note("effort {s} not sent: it has a quote or backslash", .{re});
-    } else if (re.len > 0 and !std.mem.eql(u8, re, "off")) {
-        head.add(",\"reasoning_effort\":");
-        bufm.str(&head, re);
-    }
+    tellEffort();
+    addPart(.effort);
     // Output cap per reply (AWL_MAX_TOKENS, 0 = none). Generous on purpose: heavy
     // thinkers (Nanbeige4.3 ran past pi's 16384 on one reply) must not be cut off, and the
     // model card suggests up to 65536 for agent loops. The cap is only a backstop against a
@@ -245,37 +393,24 @@ pub fn init(cwd: []const u8) void {
     // AWL_THINK_BUDGET=N: SGLang's per-request thinking cap (server started with --enable-strict-thinking forces
     // </think> after N reasoning tokens). Off by default: other servers may not accept custom_params.
     if (sys.getenv("AWL_THINK_BUDGET")) |v| if (std.fmt.parseInt(u32, v, 10) catch null) |n| head.print(",\"custom_params\":{{\"thinking_budget\":{d}}}", .{n});
-    // AWL_PROFILE: auto (the built-in table in prompts.zig, by model id), off, or a file whose text is
-    // the system-prompt suffix (for evolve.py and A/Bs without a rebuild; loadPrompt read it).
-    const pv = sys.getenv("AWL_PROFILE") orelse "auto";
-    var suffix: []const u8 = "";
-    var over: []const prompts.ToolDesc = &.{};
-    if (std.mem.eql(u8, pv, "off")) {
-        profile = "off";
-    } else if (std.mem.eql(u8, pv, "auto") or pv.len == 0) {
-        if (prompts.pick(&prompts.profiles, cfg.model)) |p| {
-            suffix = p.suffix;
-            over = p.tools;
-            profile = p.match;
-        }
-    } else if (prompt_more.path.len > 0) profile = "file";
     head.add(",\"tools\":[");
-    const tools_at = head.len;
-    tools.schema(&head);
-    for (over) |o| _ = prompts.overrideTool(&head, tools_at, o.name, o.description);
+    endPart(.limits);
+    addPart(.tools);
+    endPart(.mcp);
     head.add("],\"messages\":[{\"role\":\"system\",\"content\":\"");
-    bufm.escape(&head, prompt_base.text);
-    for ([_][]const u8{ suffix, prompt_more.text }) |s| {
-        const sfx = std.mem.trim(u8, s, " \n\r\t");
-        if (sfx.len == 0) continue;
-        bufm.escape(&head, "\n");
-        bufm.escape(&head, sfx);
-    }
+    endPart(.system);
+    addPart(.prompt);
+    addPrompt(&head, prompt_more.text);
+    effortFile(prompt_base.path, prompt_base.text);
+    effortFile(prompt_more.path, prompt_more.text);
     const es = std.time.epoch.EpochSeconds{ .secs = @intCast(sys.wallSec()) };
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
     var tb: [4608]u8 = undefined;
-    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nWorking directory: {s}\nModel: {s}\nDate: {d}-{d:0>2}-{d:0>2}", .{ cwd, cfg.model, yd.year, md.month.numeric(), md.day_index + 1 }) catch "");
+    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nWorking directory: {s}\nModel: ", .{cwd}) catch "");
+    endPart(.facts);
+    addPart(.name);
+    bufm.escape(&head, std.fmt.bufPrint(&tb, "\nDate: {d}-{d:0>2}-{d:0>2}", .{ yd.year, md.month.numeric(), md.day_index + 1 }) catch "");
     var ob: [4096]u8 = undefined;
     var nb: [160]u8 = undefined;
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
@@ -294,8 +429,11 @@ pub fn init(cwd: []const u8) void {
     const home_only = std.mem.eql(u8, user_dir, proj_dir) or !skills.project_trusted;
     if (!@import("build_options").no_skills) // -Dno_skills: an arena A/B variant (build.zig)
         skills.add(&head, if (home_only) &.{user_dir} else &.{ proj_dir, user_dir }, &gaveSkills);
+    for (skills.all(), 0..) |sk, k| if (skills.inPrompt(k)) effortFile(sk.path, skills.cut(sk.desc, skills.max_desc));
     if (skills.untrusted > 0) gave("skills", proj_dir, null, null, "the folder is not trusted");
     head.add("\"}");
+    endPart(.rest);
+    tellEffortFiles();
 }
 
 fn gaveSkills(dir: []const u8, bytes: usize, found: []const skills.Skill, listed: usize) void {
@@ -345,12 +483,6 @@ pub var switch_drop = false;
 
 /// Switch models for the next request (the conversation is kept).
 pub fn setModel(name: []const u8) void {
-    // The system prompt's "Model:" fact names the old model: find it before cfg.model (maybe model_b) changes.
-    var from = Buf.init(1 << 16); // reserved, not committed: a start-up model name has no length cap
-    defer from.free();
-    bufm.escape(&from, "\nModel: ");
-    bufm.escape(&from, cfg.model);
-    bufm.escape(&from, "\n");
     var from_b: [256]u8 = undefined;
     const from_n = @min(cfg.model.len, from_b.len);
     @memcpy(from_b[0..from_n], cfg.model[0..from_n]);
@@ -359,32 +491,22 @@ pub fn setModel(name: []const u8) void {
     const changed = !std.mem.eql(u8, cfg.model, name[0..k]);
     @memcpy(model_b[0..k], name[0..k]);
     cfg.model = model_b[0..k];
+    if (changed) most_taken = 0;
+    applyWindow();
+    const was = prof;
+    chooseProfile(cfg.model);
+    rewriteHead(was);
     listedVision(null); // another model may see: try again (AWL_VISION=0 still holds)
     no_think_effort = false; // another model's template may take the pair
     images_ok = false;
     if (changed) {
         switchRecord(from_name, cfg.model);
         if (switch_drop) dropSwitchReasoning();
+        if (n_msgs > 0) recall();
     }
-    const rest = std.mem.indexOf(u8, head.items(), ",\"stream\":") orelse {
-        session.setMeta(cfg.model, session.start_cwd);
-        return;
-    };
-    var tail = Buf.init(head.len);
-    defer tail.free();
-    tail.add(head.items()[rest..]);
-    head.reset();
-    head.add("{\"model\":");
-    bufm.str(&head, cfg.model);
-    const t = tail.items();
-    if (std.mem.indexOf(u8, t, from.items())) |i| {
-        head.add(t[0..i]);
-        bufm.escape(&head, "\nModel: ");
-        bufm.escape(&head, cfg.model);
-        bufm.escape(&head, "\n");
-        head.add(t[i + from.len ..]);
-    } else head.add(t);
     session.setMeta(cfg.model, session.start_cwd);
+    tellEffort();
+    tellEffortFiles();
 }
 
 /// Session `model` record: `from`, `to`, and `step` (model replies so far), so `awl log` and
@@ -434,6 +556,11 @@ pub fn sessionStart(how: []const u8) void {
         bufm.str(w, g.commit);
     }
     w.add(",\"instructions\":[");
+    if (prompt_base.path.len == 0) {
+        const own = if (prof) |p| p.prompt else null;
+        w.print("{{\"as\":\"system\",\"file\":\"\",\"bytes\":{d},\"state\":\"sent\"}}", .{(own orelse prompt_base.text).len});
+        if (given.len > 0) w.byte(',');
+    }
     w.add(given.items());
     w.byte(']');
     session.eventEnd();
@@ -565,7 +692,7 @@ test "git head: branch and commit from a git directory, loose or packed, worktre
 }
 
 pub fn compactNow() bool {
-    return compact(true);
+    return compact(resetPoint());
 }
 
 pub fn systemBytes() usize {
@@ -679,6 +806,7 @@ fn addAgentsFile(dir: []const u8, used: *usize, why: []const u8) void {
         gave("agents", p, t.len, t, "");
         bufm.escape(&head, std.fmt.bufPrint(&hb, "\n\n# {s} from {s}\n", .{ name, dir }) catch "\n\n# AGENTS.md\n");
         bufm.escape(&head, t);
+        effortFile(p, t);
         return;
     }
 }
@@ -719,7 +847,7 @@ pub fn resume_(path: []const u8) !usize {
     resumed = true;
     dropOldReasoning();
     if (switch_drop) dropReasoningBeforeLastSwitch(path);
-    ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says: a session over the window resets before its first request
+    recall();
     return n;
 }
 
@@ -732,6 +860,7 @@ fn countImages(json: []const u8) void {
     const r = image.urlBytes(json);
     img_bytes += r.bytes;
     img_n += r.n;
+    history = plus(history, sizeOf(json));
 }
 
 /// The bytes message `m` stands for in the context: an image as image.est_bytes, not its base64.
@@ -742,9 +871,174 @@ fn msgEst(m: []const u8) usize {
 
 /// After messages were dropped or rewritten.
 fn recountImages() void {
+    const was = history;
     img_bytes = 0;
     img_n = 0;
+    history = .{};
     for (0..@min(n_msgs, max_index)) |i| countImages(message(i));
+    tally.base = plus(minus(tally.base, minus(was, history)), minus(history, was));
+    last_count = 0;
+}
+
+const Size = struct { bytes: usize = 0, words: usize = 0, images: usize = 0, reasoning: usize = 0 };
+var history = Size{};
+
+fn plus(a: Size, b: Size) Size {
+    return .{ .bytes = a.bytes + b.bytes, .words = a.words + b.words, .images = a.images + b.images, .reasoning = a.reasoning + b.reasoning };
+}
+
+fn minus(a: Size, b: Size) Size {
+    return .{ .bytes = a.bytes -| b.bytes, .words = a.words -| b.words, .images = a.images -| b.images, .reasoning = a.reasoning -| b.reasoning };
+}
+
+const Words = struct {
+    kind: enum { none, lower, upper, digit, wide, blank, sign } = .none,
+    len: usize = 0,
+    last: u8 = 0,
+    same: usize = 0,
+
+    fn next(w: *Words, c: u8, sign: bool) usize {
+        const was = w.kind;
+        w.kind = if (sign) .sign else switch (c) {
+            'a'...'z' => .lower,
+            'A'...'Z' => .upper,
+            '0'...'9' => .digit,
+            ' ' => .blank,
+            0x80...0xff => .wide,
+            else => .sign,
+        };
+        const on = w.kind == was or (w.kind == .lower and was == .upper);
+        w.same = if (on and c == w.last) w.same + 1 else 1;
+        w.last = c;
+        if (w.kind == .blank) return @intFromBool(w.same == 2 or w.same % 32 == 0);
+        if (w.kind == .sign and w.same > 1) return @intFromBool(w.same % 32 == 0);
+        w.len = if (on) w.len + 1 else 1;
+        const most: usize = switch (w.kind) {
+            .lower, .upper => 8,
+            .wide => 3,
+            .sign => 2,
+            else => 1,
+        };
+        return @intFromBool((w.len - 1) % most == 0);
+    }
+};
+
+fn wordsIn(text: []const u8, json: bool) usize {
+    var w = Words{};
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const escape = json and text[i] == '\\' and i + 1 < text.len;
+        if (escape) i += 1;
+        n += w.next(text[i], escape);
+    }
+    return n;
+}
+
+const reasoning_key = ",\"reasoning_content\":\"";
+
+fn sizeOf(json: []const u8) Size {
+    const r = image.urlBytes(json);
+    const bytes = json.len - r.bytes;
+    if (r.n > 0) return .{ .bytes = bytes, .words = bytes / 4, .images = r.n };
+    var s = Size{ .bytes = bytes, .words = wordsIn(json, true) };
+    if (!std.mem.startsWith(u8, json, "{\"role\":\"assistant\"")) return s;
+    const from = (std.mem.indexOf(u8, json, reasoning_key) orelse return s) + reasoning_key.len;
+    var i = from;
+    while (i < json.len and json[i] != '"') i += if (json[i] == '\\') 2 else 1;
+    s.reasoning = wordsIn(json[from..@min(i, json.len)], true);
+    return s;
+}
+
+fn weight(s: Size) usize {
+    return s.words + s.images * image.est_bytes / 4;
+}
+
+fn shrunkBy(cut: Size) void {
+    history = minus(history, cut);
+    tally.base = minus(tally.base, cut);
+    last_count = 0;
+}
+
+const Rate = struct { tokens: u64, weight: u64 = 1 };
+var seen_rate: ?Rate = null;
+var never_counts = false;
+var last_count: u64 = 0;
+
+fn takeCount(prompt: u64, s: Size) bool {
+    if (prompt == 0 or prompt +| newTokens(.{ .words = s.reasoning }) < last_count / 2) return false;
+    seen_rate = .{ .tokens = prompt, .weight = weight(s) };
+    last_count = prompt;
+    return true;
+}
+
+fn likely(s: Size) u64 {
+    const r = seen_rate orelse return (s.bytes + s.images * image.est_bytes) / 4;
+    return std.math.lossyCast(u64, @as(u128, weight(s)) * r.tokens / r.weight);
+}
+
+fn newRate() u64 {
+    const r = seen_rate orelse return 1000;
+    return std.math.lossyCast(u64, std.math.clamp(@as(u128, r.tokens) * 1000 / r.weight, 800, 3000));
+}
+
+fn textTokens(text: []const u8) u64 {
+    return wordsIn(text, false) * newRate() / 1000;
+}
+
+fn newTokens(s: Size) u64 {
+    return s.words * newRate() / 1000 + s.images * image.est_bytes / 4;
+}
+
+fn msgTokens(m: []const u8) u64 {
+    return newTokens(sizeOf(m));
+}
+
+const Tally = struct { tokens: u64 = 0, guessed: u64 = 0, base: Size = .{}, upto: usize = 0 };
+var tally = Tally{};
+var reply_counted = false;
+
+pub fn ctxTokens() u64 {
+    return tally.tokens +| newTokens(minus(history, tally.base));
+}
+
+fn guess(at: Size, n: usize) void {
+    if (tally.tokens == tally.guessed) tally = .{};
+    const more = likely(if (tally.tokens > 0) minus(at, tally.base) else plus(sizeOf(head.items()), at));
+    tally = .{ .tokens = tally.tokens +| more, .guessed = tally.guessed +| more, .base = at, .upto = n };
+}
+
+fn estimate() void {
+    tally = .{};
+    guess(history, n_msgs);
+}
+
+fn recall() void {
+    tally = .{};
+    last_count = 0;
+    const start = sizeOf(head.items());
+    var at = Size{};
+    var reply = Tally{ .base = history, .upto = n_msgs };
+    for (0..@min(n_msgs, max_index)) |i| {
+        const r = recs[i];
+        const before = plus(start, at);
+        at = plus(at, sizeOf(message(i)));
+        if (!std.mem.startsWith(u8, message(i), "{\"role\":\"assistant\"")) continue;
+        reply = .{ .base = at, .upto = i + 1 };
+        if (r.in > 0 and r.model == modelHash() and takeCount(r.in, before)) tally = .{ .tokens = r.in +| r.out, .base = at, .upto = i + 1 };
+    }
+    if (tally.upto < reply.upto) guess(reply.base, reply.upto);
+}
+
+fn forgetCounts() void {
+    for (recs[0..@min(n_msgs, max_index)]) |*r| r.in = 0;
+}
+
+fn countReply() void {
+    reply_counted = takeCount(turn.prompt_tokens, plus(sizeOf(head.items()), history));
+    never_counts = !reply_counted and seen_rate == null;
+    if (reply_counted) tally = .{ .tokens = turn.prompt_tokens +| turn.completion_tokens, .base = history, .upto = n_msgs } else guess(history, n_msgs);
+    if (turn.prompt_tokens > 0) windowHeld(turn.prompt_tokens);
 }
 
 /// Prompt bytes for the estimates: each image as image.est_bytes, not its base64.
@@ -763,7 +1057,9 @@ fn add(json: []const u8, rec: session.Rec) void {
         if (image.merge(message(last), json, &m)) {
             msgs.truncate(offs[last]);
             n_msgs = last;
+            const base = tally.base;
             recountImages();
+            tally.base = base;
             countImages(m.items());
             offs[last] = msgs.len;
             recs[last] = rec; // the user line's: a rewind to it keeps the images line before it (see rewind)
@@ -774,10 +1070,8 @@ fn add(json: []const u8, rec: session.Rec) void {
         }
     }
     countImages(json);
-    if (n_msgs < max_index) {
-        offs[n_msgs] = msgs.len;
-        recs[n_msgs] = rec;
-    }
+    if (n_msgs <= max_index) offs[n_msgs] = msgs.len;
+    if (n_msgs < max_index) recs[n_msgs] = rec;
     msgs.byte(',');
     msgs.add(json);
     n_msgs += 1;
@@ -788,7 +1082,8 @@ pub fn clear() void {
     n_msgs = 0;
     recountImages();
     image.dropSeen();
-    ctx_tokens = 0;
+    tally = .{};
+    tight_said = false;
     note_said.clear();
     note_todo.reset();
     reads.clear();
@@ -798,6 +1093,14 @@ pub fn clear() void {
 /// the session file and its view.
 fn push(m: *Buf, v: session.Msg) void {
     add(m.items(), session.record(m.items(), v));
+    if (!std.mem.eql(u8, v.role, "assistant")) return;
+    if (!reply_counted) return guess(history, n_msgs);
+    tally.base = history;
+    tally.upto = n_msgs;
+    if (n_msgs > max_index) return;
+    recs[n_msgs - 1].model = modelHash();
+    recs[n_msgs - 1].in = turn.prompt_tokens;
+    recs[n_msgs - 1].out = turn.completion_tokens;
 }
 
 const tool_prefix = "{\"role\":\"tool\",\"tool_call_id\":";
@@ -822,7 +1125,8 @@ const elided_at = "[old tool output elided to save context; it is in {s} lines {
 var new_offs: [max_index]usize = undefined; // elide()'s offsets, kept only if it goes ahead
 fn elide() void {
     if (!elide_on or ctx_limit == 0 or n_msgs > max_index) return;
-    if (ctx_tokens * 10 < ctx_limit * 6) return;
+    const used = ctxTokens();
+    if (used * 10 < ctx_limit * 6) return;
     const before = estBytes(msgs.len); // images as their estimate (msgEst), not their base64
     const target = ctx_limit * 4 / 10;
     var nb = Buf.init(msgs.cap);
@@ -834,7 +1138,7 @@ fn elide() void {
         const end = if (i + 1 < n_msgs) offs[i + 1] else items.len;
         const m = items[start + 1 .. end];
         new_offs[i] = nb.len;
-        const est = ctx_tokens - ctx_tokens * saved / before;
+        const est = used - used * saved / before;
         if (i + 8 < n_msgs and est > target and m.len > 400 and !isChecklist(i, m) and std.mem.startsWith(u8, m, tool_prefix)) {
             // the id is the JSON string right after the prefix (ids never contain quotes)
             const rest = m[tool_prefix.len..];
@@ -864,21 +1168,24 @@ fn elide() void {
         }
         nb.add(items[start..end]);
     }
-    const freed = ctx_tokens * saved / before;
-    if (count == 0 or (freed * 10 < ctx_limit and !overReset())) {
+    const freed = used * saved / before;
+    if (count == 0 or (freed * 10 < ctx_limit and !mustReset(0))) {
         nb.free();
-        if (ctx_tokens * 10 > ctx_limit * 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ ctx_tokens / 1000, ctx_limit / 1000 });
+        if (used * 10 > ctx_limit * 9) ui.note("context nearly full ({d}k of {d}k); /clear to start fresh", .{ used / 1000, ctx_limit / 1000 });
         return;
     }
+    const covered = weight(plus(sizeOf(head.items()), tally.base));
     msgs.free();
     msgs = nb;
     @memcpy(offs[0..n_msgs], new_offs[0..n_msgs]);
     recountImages();
     reads.clear();
     ui.note("elided {d} old tool outputs (~{d}k tokens) to stay inside the context window", .{ count, freed / 1000 });
-    ctx_tokens -|= freed;
+    tally.tokens = std.math.lossyCast(u64, @as(u128, tally.tokens) * weight(plus(sizeOf(head.items()), tally.base)) / covered);
+    tally.guessed = tally.tokens;
+    forgetCounts();
     if (session.event("context", sys.wallMs())) |w| {
-        w.print(",\"action\":\"elide\",\"outputs\":{d},\"tokens\":{d}", .{ count, ctx_tokens });
+        w.print(",\"action\":\"elide\",\"outputs\":{d},\"tokens\":{d}", .{ count, ctxTokens() });
         session.eventEnd();
     }
 }
@@ -933,6 +1240,7 @@ pub fn wake(note: []const u8) void {
 }
 
 fn begin(text: []const u8, by: []const u8) void {
+    named.trial = named.window > 0 and !named.sure;
     startTurnUse(text);
     undo.newTurn();
     if (n_starts < starts.len) {
@@ -983,8 +1291,11 @@ pub fn restartSessionAt(i: usize) void {
     for (0..@min(i, n_msgs, max_index)) |j| {
         const was = recs[j];
         recs[j] = session.recordJson(message(j));
-        recs[j].todo = was.todo;
-        recs[j].awl = was.awl;
+        const now = recs[j];
+        recs[j] = was;
+        recs[j].n = now.n;
+        recs[j].at = now.at;
+        recs[j].len = now.len;
     }
 }
 
@@ -1008,7 +1319,8 @@ pub fn rewind(i: usize) void {
     var k: usize = 0;
     while (k < n_starts and starts[k].msg < i) k += 1;
     n_starts = k;
-    ctx_tokens = estBytes(head.len + msgs.len) / 4; // an estimate until the next reply says
+    tight_said = false;
+    recall();
 }
 
 /// A user message, with a `prompt` record before it saying when and from whom (`by`): "user" (a
@@ -1206,11 +1518,11 @@ pub fn subShare(k: usize) u64 {
 
 /// Cut a tool result that would leave no room for the final report (`calls`: results still to come, this one
 /// included). Only the last step before it has one to cut: budgetRoom keeps step_results for each.
-fn cutResult(o: *Buf, calls: usize) void {
+fn cutResult(o: *Buf, calls: usize) usize {
     const t = budgetLeft() -| report_out;
     const fit = @min(t * 3, if (seen_tokens > 0) t * seen_bytes / seen_tokens else std.math.maxInt(u64)); // promptEst's inverse
     const room = fit -| (reportBytes() + calls * 400);
-    if (room / 6 >= o.len) return; // escaped, a byte is at most 6
+    if (room / 6 >= o.len) return o.len; // escaped, a byte is at most 6
     var used: u64 = 0;
     var i: usize = 0;
     for (o.items()) |c| {
@@ -1221,11 +1533,12 @@ fn cutResult(o: *Buf, calls: usize) void {
         };
         if (used > room) break;
         i += 1;
-    } else return;
+    } else return o.len;
     while (i > 0 and o.items()[i] & 0xC0 == 0x80) i -= 1;
     if (i > 0 and o.items()[i - 1] == '\n') i -= 1; // the note brings its own line end
     o.truncate(i);
     o.add("\n[awl: the rest of this result is left out: the run's token budget (AWL_BUDGET_TOKENS) has room only for the final report.]");
+    return i;
 }
 
 /// Once, on a tool result: the budget's wrap-up note, as the deadline's.
@@ -1257,12 +1570,13 @@ pub fn run() Outcome {
     var ub: [48]u8 = undefined;
     var lb: [128]u8 = undefined;
     var cb: [32]u8 = undefined;
+    const used = ctxTokens();
     const of = if (ctx_limit > 0) std.fmt.bufPrint(&cb, " of {d}k", .{ctx_limit / 1000}) catch "" else "";
     ui.status(switch (o) {
         .cancelled => .stopped,
         .max_steps => .steps,
         inline else => |x| @field(ui.End, @tagName(x)),
-    }, run_secs, tools.files_changed.n - files0, std.fmt.bufPrint(&lb, "context {d}.{d}k{s} · {s}", .{ ctx_tokens / 1000, ctx_tokens % 1000 / 100, of, usageShort(token_use.since(used0), &ub) }) catch "");
+    }, run_secs, tools.files_changed.n - files0, std.fmt.bufPrint(&lb, "context {d}.{d}k{s} · {s}", .{ used / 1000, used % 1000 / 100, of, usageShort(token_use.since(used0), &ub) }) catch "");
     if (session.event("end", sys.wallMs())) |w| {
         w.print(",\"outcome\":\"{s}\",\"ms\":{d}", .{ @tagName(o), (sys.nowNs() - t0) / std.time.ns_per_ms });
         if (o == .failed) {
@@ -1287,13 +1601,7 @@ fn addMcpTools() void {
     var t = Buf.init(1 << 20);
     defer t.free();
     mcp.schema(&t);
-    // the end of the tools array: the first `],"messages":[` (a description's quotes are escaped)
-    const i = std.mem.indexOf(u8, head.items(), "],\"messages\":[") orelse return;
-    const n = t.len;
-    _ = head.extend(n);
-    const h = head.items();
-    std.mem.copyBackwards(u8, h[i + n ..], h[i .. h.len - n]);
-    @memcpy(h[i..][0..n], t.items());
+    setPart(.mcp, t.items());
 }
 
 fn runSteps() Outcome {
@@ -1329,7 +1637,7 @@ fn runSteps() Outcome {
             ui.userEcho(text);
             say(text, "steer");
         };
-        if (step > 0 or ctx_mode != .compact) _ = compact(false); // fresh: also at step 0 (a resumed session may already be over the window)
+        if (step > 0 or ctx_mode != .compact) _ = makeRoom(false, true); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
         ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
@@ -1343,8 +1651,7 @@ fn runSteps() Outcome {
                 break :steps;
             }
             if (forced < 3 and !printed and tooLong(e)) {
-                const was = msgs.len;
-                if (compact(true) and msgs.len < was) {
+                if (makeRoom(true, true)) {
                     forced += 1;
                     step -%= 1;
                     continue;
@@ -1376,9 +1683,8 @@ fn runSteps() Outcome {
             return .cancelled;
         }
         const secs = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e9;
-        // The server's count when it sends usage; else bytes / 4 (older llama.cpp, some proxies send
-        // none, and 0 would turn elision and compaction off for the whole run).
-        ctx_tokens = if (turn.prompt_tokens > 0) turn.prompt_tokens + turn.completion_tokens else estBytes(head.len + msgs.len + turn.content.len + turn.reasoning.len) / 4;
+        countReply();
+        forced = 0;
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
         // No text and no call (an engine hiccup, an answer left in the reasoning) is not the model ending its turn:
@@ -1583,8 +1889,9 @@ fn runSteps() Outcome {
                     return .cancelled;
                 };
             }
+            var foot = res.len;
             repeats.note(c.name.get(), c.args.items(), res);
-            if (run_budget != 0) cutResult(res, turn.n - i);
+            if (run_budget != 0) foot = @min(foot, cutResult(res, turn.n - i));
             if (turn.overflow and i + 1 == turn.n) res.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
                 var nb: [200]u8 = undefined;
@@ -1600,7 +1907,10 @@ fn runSteps() Outcome {
                 ui.note("the deadline is near (AWL_DEADLINE); the model was told to wrap up", .{});
             }
             wrapBudget(res);
-            if (ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo")) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0)); // after the loop detector: the time differs every call
+            const noted = ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo");
+            if (noted and i + 1 == turn.n) tightNote(res);
+            if (noted) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0), ctxTokens() +| textTokens(res.items())); // after the loop detector: the time differs every call
+            ev.foot = @intCast(res.len - foot);
             pushResult(c, step, i, res.items(), ev);
             th.write(res.items());
         }
@@ -1744,6 +2054,7 @@ const Thens = struct {
         const start = offs[mi] + 1 + at; // offs[i] is the comma before message i
         const less = was.len - now.len;
         const all = msgs.items();
+        shrunkBy(minus(sizeOf(was.items()), sizeOf(now.items())));
         @memcpy(all[start..][0..now.len], now.items());
         std.mem.copyForwards(u8, all[start + now.len .. all.len - less], all[start + was.len ..]);
         msgs.truncate(msgs.len - less);
@@ -1781,7 +2092,7 @@ const Thens = struct {
 /// the window filling before it resets: "[time 3m12s, context 48k of 180k]" (about 15 tokens).
 /// With AWL_DEADLINE the time has its limit: "[time 3m12s of 15m, …]". With AWL_BUDGET_TOKENS or AWL_METER=full
 /// the run's tokens follow: "…, tokens 1.2M of 3M]", "…, tokens 1.2M (in 1.2M, cached 1.1M, out 22k), cost $0.84]".
-fn budget(o: *Buf, ns: u64) void {
+fn budget(o: *Buf, ns: u64, used: u64) void {
     var tb: [24]u8 = undefined;
     var db: [24]u8 = undefined;
     const t = dur(&tb, ns / std.time.ns_per_s, false);
@@ -1795,7 +2106,7 @@ fn budget(o: *Buf, ns: u64) void {
         o.add(" of ");
         o.add(lim);
     }
-    if (ctx_limit > 0) o.print(", context {s} of {s}", .{ tokens(ctx_tokens, &cb), tokens(ctx_limit, &lb) });
+    if (ctx_limit > 0) o.print(", context {s} of {s}", .{ tokens(used, &cb), tokens(ctx_limit, &lb) });
     if (run_budget != 0 or meter_full) meterTokens(o, token_use.since(run_use0));
     o.byte(']');
 }
@@ -1837,27 +2148,24 @@ fn tokens(n: u64, b: []u8) []const u8 {
 test "budget line: time and context, short" {
     var o = Buf.init(4096);
     defer o.free();
-    const saved = .{ ctx_tokens, ctx_limit };
-    defer {
-        ctx_tokens = saved[0];
-        ctx_limit = saved[1];
-    }
-    ctx_tokens = 48_210;
+    const saved = ctx_limit;
+    var used: u64 = 48_210;
+    defer ctx_limit = saved;
     ctx_limit = 180_224;
-    budget(&o, 192 * std.time.ns_per_s);
+    budget(&o, 192 * std.time.ns_per_s, used);
     try std.testing.expectEqualStrings("\n[time 3m12s, context 48k of 180k]", o.items());
     o.reset();
-    ctx_tokens = 1_100;
+    used = 1_100;
     ctx_limit = 1_500;
-    budget(&o, 7 * std.time.ns_per_s + 5);
+    budget(&o, 7 * std.time.ns_per_s + 5, used);
     try std.testing.expectEqualStrings("\n[time 7s, context 1100 of 1500]", o.items());
     o.reset();
     ctx_limit = 0;
-    budget(&o, 3725 * std.time.ns_per_s);
+    budget(&o, 3725 * std.time.ns_per_s, used);
     try std.testing.expectEqualStrings("\n[time 1h02m]", o.items());
     o.reset();
     o.add("1→hello\n");
-    budget(&o, 0);
+    budget(&o, 0, used);
     try std.testing.expectEqualStrings("1→hello\n[time 0s]", o.items());
     // AWL_DEADLINE: the limit beside the time, whole minutes or hours shown short
     defer end_at = 0;
@@ -1866,7 +2174,7 @@ test "budget line: time and context, short" {
     for ([_]u64{ 900, 7200, 90, 45, 3700 }, [_][]const u8{ "15m", "2h", "1m30s", "45s", "1h01m" }) |total, want| {
         o.reset();
         dl_total = total;
-        budget(&o, 192 * std.time.ns_per_s);
+        budget(&o, 192 * std.time.ns_per_s, used);
         var wb: [64]u8 = undefined;
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&wb, "\n[time 3m12s of {s}, context 1100 of 180k]", .{want}), o.items());
     }
@@ -1875,17 +2183,15 @@ test "budget line: time and context, short" {
 test "budget line: the run's tokens with AWL_BUDGET_TOKENS or AWL_METER=full, its cost with AWL_PRICE" {
     var o = Buf.init(4096);
     defer o.free();
-    const saved = .{ ctx_tokens, ctx_limit, token_use, run_use0 };
+    const saved = .{ ctx_limit, token_use, run_use0 };
     defer {
-        ctx_tokens = saved[0];
-        ctx_limit = saved[1];
-        token_use = saved[2];
-        run_use0 = saved[3];
+        ctx_limit = saved[0];
+        token_use = saved[1];
+        run_use0 = saved[2];
         run_budget = 0;
         meter_full = false;
         price = null;
     }
-    ctx_tokens = 48_210;
     ctx_limit = 180_224;
     run_use0 = .{ .input = 500, .requests = 1 }; // an earlier run's: not in this one's meter
     token_use = .{ .input = 1_200_500, .output = 22_410, .cached = 1_102_300, .requests = 31 };
@@ -1901,7 +2207,7 @@ test "budget line: the run's tokens with AWL_BUDGET_TOKENS or AWL_METER=full, it
         run_budget = c.budget;
         meter_full = c.full;
         price = c.price;
-        budget(&o, 192 * std.time.ns_per_s);
+        budget(&o, 192 * std.time.ns_per_s, 48_210);
         var wb: [160]u8 = undefined;
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&wb, "\n[time 3m12s, context 48k of 180k{s}]", .{c.want}), o.items());
     }
@@ -1949,7 +2255,7 @@ test "token budget: caps leave the final report's request, a result is cut to fi
     var o = Buf.init(1 << 20);
     defer o.free();
     o.add("\"" ** 40_000);
-    cutResult(&o, 1);
+    _ = cutResult(&o, 1);
     try std.testing.expect(std.mem.endsWith(u8, o.items(), "\"\n[awl: the rest of this result is left out: the run's token budget (AWL_BUDGET_TOKENS) has room only for the final report.]"));
     // what is left of it (escaped: two bytes each) and the report's note fit beside 1024 tokens of report
     const kept = std.mem.count(u8, o.items(), "\"");
@@ -1959,7 +2265,7 @@ test "token budget: caps leave the final report's request, a result is cut to fi
         o.reset();
         for (0..n) |_| o.byte('x');
         for (0..60000) |_| o.add("ab\n");
-        cutResult(&o, 1);
+        _ = cutResult(&o, 1);
         const at = std.mem.indexOf(u8, o.items(), "\n[awl: the rest").?;
         try std.testing.expect(o.items()[at - 1] != '\n');
     }
@@ -1968,7 +2274,7 @@ test "token budget: caps leave the final report's request, a result is cut to fi
     token_use = .{ .input = 10_000 };
     o.reset();
     o.add("ok");
-    cutResult(&o, 1);
+    _ = cutResult(&o, 1);
     wrapBudget(&o); // plenty left
     try std.testing.expectEqualStrings("ok", o.items());
     run_budget = 1_000_000;
@@ -2034,9 +2340,14 @@ fn finalReport(why: Outcome) void {
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
+    const drop = ctx_mode != .compact or why == .max_steps;
+    _ = makeRoom(false, drop);
+    if (cancel_pending) {
+        cancel_pending = false;
+        return ui.note("interrupted", .{});
+    }
     addUser(t.items(), "awl");
     ui.liveStart();
-    req_purpose = "report";
     defer req_purpose = "";
     const was_idle = http.idle_ms;
     defer http.idle_ms = was_idle;
@@ -2047,12 +2358,24 @@ fn finalReport(why: Outcome) void {
     }
     // images the last step read may be all that does not fit
     if (run_budget != 0 and budgetRoom(estBytes(head.len + msgs.len) + 80) == null) _ = stripImages(.all, "[image left out: the run's token budget is nearly used up]", 0);
-    streamRetrying(true, if (why != .max_steps) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
-        ui.endMessage();
-        if (e == error.Budget) ui.err("no final report: the token budget (AWL_BUDGET_TOKENS) has no room for its request", .{});
-        return;
-    };
+    var forced: usize = 0;
+    while (true) {
+        req_purpose = "report";
+        streamRetrying(true, if (why != .max_steps) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
+            ui.endMessage();
+            if (forced < 3 and tooLong(e) and makeRoom(true, drop)) {
+                forced += 1;
+                continue;
+            }
+            if (cancel_pending) ui.note("interrupted", .{});
+            cancel_pending = false;
+            if (e == error.Budget) ui.err("no final report: the token budget (AWL_BUDGET_TOKENS) has no room for its request", .{});
+            return;
+        };
+        break;
+    }
     ui.endMessage();
+    countReply();
     turn.n = 0; // calls in this reply are not run: dropped so the history stays valid for a later continue
     pushAssistant(max_steps);
 }
@@ -2145,12 +2468,20 @@ fn setCap(n: u64) void {
 
 /// Servers refuse prompt + max_tokens > context (SGLang: "Requested token count exceeds the model's maximum
 /// context length"). Before each request: the cap, or less when the window is known and the prompt is big
-/// (prompt estimated at bytes / 3, which overcounts tokens; never below 1024).
-fn fitCap(prompt_bytes: usize) void {
+fn fitCap(prompt_bytes: usize, with_msgs: bool, tail: []const u8) void {
     if (cap_max == 0) return;
-    var n: u64 = cap_max;
-    if (ctx_limit > 0) n = @min(n, @max(ctx_limit -| (prompt_bytes / 3 + 256), 1024));
-    setCap(n);
+    const w = window();
+    if (w == 0) return setCap(cap_max);
+    const prompt = if (seen_rate == null) prompt_bytes / @as(usize, if (never_counts) 3 else 2) else if (!with_msgs) likely(plus(sizeOf(head.items()), sizeOf(tail))) *| 5 / 4 else ctxTokens() +| newTokens(minus(history, tally.base)) / 4 +| tally.guessed / 5;
+    const real = if (with_msgs) leastPrompt() else 0;
+    setCap(@min(cap_max, @max(w -| (@max(prompt, real) +| margin(w)), leastReply(w))));
+}
+
+fn leastPrompt() u64 {
+    if (seen_rate == null) return 0;
+    const text = plus(sizeOf(head.items()), history).words;
+    if (ctxTokens() *| 5 >= text) return 0;
+    return text * 5 / 4;
 }
 
 /// The server said exactly how many input tokens it counted ("…a total of N tokens: M tokens from the input
@@ -2350,22 +2681,14 @@ fn aboutThinking() bool {
     return std.ascii.indexOfIgnoreCase(d, "reasoning") != null or std.ascii.indexOfIgnoreCase(d, "thinking") != null;
 }
 
-/// Where `,"reasoning_effort":"…"` is in the request head: its start and end.
-fn effortAt(h: []const u8) ?[2]usize {
-    const i = std.mem.indexOf(u8, h, ",\"reasoning_effort\":\"") orelse return null;
-    const end = std.mem.indexOfScalarPos(u8, h, i + 21, '"') orelse return null;
-    return .{ i, end + 1 };
-}
-
 /// The server refused the request because of reasoning_effort: stop sending it.
 fn dropReasoning() bool {
     const d = llm.detail[0..llm.detail_len];
     if (std.ascii.indexOfIgnoreCase(d, "reasoning") == null) return false;
-    const h = head.items();
-    const at = effortAt(h) orelse return false;
-    const n = at[1] - at[0];
-    std.mem.copyForwards(u8, h[at[0] .. h.len - n], h[at[1]..]);
-    head.len -= n;
+    if (sentEffort(false) == null) return false;
+    effort_refused = true;
+    if (prof != null) effort_refused_by_profile = true;
+    setPart(.effort, "");
     ui.note("the server does not take reasoning_effort ({s}); continuing without it", .{d[0..@min(d.len, 120)]});
     return true;
 }
@@ -2409,7 +2732,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     if (with_msgs) capImages();
     const sent = estBytes(head.len + (if (with_msgs) msgs.len else 0) + tail.len);
     var reauth = false;
-    fitCap(sent);
+    fitCap(sent, with_msgs, tail);
     retry_past_deadline = false;
     while (true) : (attempt += 1) {
         if (run_budget != 0) { // each attempt: the failed one before it may have used tokens
@@ -2424,10 +2747,12 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         // A no-think request leaves reasoning_effort out once the server's template raised on the pair (no_think_effort)
         const h = head.items();
         const no_think = std.mem.indexOf(u8, tail, "\"enable_thinking\":false") != null;
-        const at = effortAt(h);
-        const with_effort = at != null and !(no_think and no_think_effort);
-        const cut = (if (with_effort) null else at) orelse [2]usize{ h.len, h.len };
-        llm.stream(cfg, &.{ h[0..cut[0]], h[cut[1]..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
+        const from, const to = partAt(.effort);
+        var field = Buf.init(h.len);
+        defer field.free();
+        if (!(no_think and no_think_effort)) addEffort(&field, no_think or std.mem.eql(u8, req_purpose, "summary"));
+        const with_effort = field.len > 0;
+        llm.stream(cfg, &.{ h[0..from], field.items(), h[to..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
@@ -2942,9 +3267,399 @@ pub var ctx_mode: CtxMode = .fresh;
 pub var elide_on = false; // AWL_ELIDE=on
 pub var reset_at: u64 = 85; // AWL_RESET_AT: percent of the window (main.zig: 50 to 95)
 
-/// The prompt is at or past the reset point.
-fn overReset() bool {
-    return ctx_limit > 0 and ctx_tokens * 100 >= ctx_limit * reset_at;
+fn margin(w: u64) u64 {
+    return @min(256, w / 32);
+}
+
+fn leastReply(w: u64) u64 {
+    return @min(cap_max, 4096, @max(@min(1024, w / 8), w / 16));
+}
+
+fn mustReset(more: u64) bool {
+    const w = window();
+    return w > 0 and (tally.tokens *| 100 >= w * reset_at or ctxTokens() +| more +| @max(w / 20, margin(w) + leastReply(w)) > w);
+}
+
+const tight_note = "\n[awl: the context is nearly full. At {s} of {s} awl starts a fresh one: it has the task, the checklist, the names of the changed files and the newest messages, and the rest only in the session log. Note now what you would need there: progress in the checklist, findings in your next reply.]";
+var tight_said = false;
+
+fn tightNote(o: *Buf) void {
+    const w = window();
+    const more = textTokens(o.items());
+    if (tight_said or w == 0 or (ctxTokens() +| more) *| 100 < w * (reset_at - 10) or mustReset(more)) return;
+    tight_said = true;
+    var ab: [24]u8 = undefined;
+    var lb: [24]u8 = undefined;
+    o.print(tight_note, .{ tokens(resetPoint(), &ab), tokens(w, &lb) });
+}
+
+const image_no_room = "[image left out: the server refused the request as too long; read fewer images at a time]";
+
+fn makeRoom(force: bool, drop: bool) bool {
+    if (!force) {
+        if (!mustReset(0)) return false;
+        elide();
+        if (!mustReset(0)) return false;
+    }
+    const was = msgs.len;
+    var refused = ctxTokens();
+    if (force) {
+        learnWindow();
+        refused = @max(refused, window());
+        seen_rate = .{ .tokens = refused, .weight = weight(plus(sizeOf(head.items()), history)) };
+        estimate();
+    }
+    const most = if (force) @min(resetPoint(), refused / 4) else resetPoint();
+    if (!drop or !compact(most)) refit(most);
+    if (msgs.len < was) return true;
+    if (!force) return false;
+    if (stripImages(.all, image_no_room, 0) == 0) return window() > 0 and cap_now > leastReply(window());
+    estimate();
+    return true;
+}
+
+fn resetPoint() u64 {
+    return if (window() > 0) window() * reset_at / 100 else std.math.maxInt(u64);
+}
+
+const Named = struct { model: u64 = 0, window: u64 = 0, sure: bool = false, trial: bool = false };
+var listed_window: u64 = 0;
+var named = Named{};
+var most_taken: u64 = 0;
+
+fn modelHash() u64 {
+    return std.hash.Wyhash.hash(0, cfg.model);
+}
+
+pub fn setWindow(n: u64) void {
+    listed_window = @min(n, max_window);
+    applyWindow();
+}
+
+fn applyWindow() void {
+    ctx_limit = if (named.window > 0 and named.model == modelHash() and (listed_window == 0 or named.window < listed_window)) named.window else listed_window;
+}
+
+fn window() u64 {
+    return if (named.trial and named.model == modelHash()) listed_window else ctx_limit;
+}
+
+fn learnWindow() void {
+    named.trial = false;
+    const n = saidWindow(llm.detail[0..llm.detail_len]) orelse return;
+    if (n <= most_taken or n < likely(sizeOf(head.items())) + 1024 or (listed_window > 0 and n >= listed_window)) return;
+    if (n == named.window and named.model == modelHash()) {
+        named.sure = true;
+        return;
+    }
+    named = .{ .model = modelHash(), .window = n };
+    applyWindow();
+    ui.note("the server says its context window is {d} tokens; awl keeps to that now", .{n});
+}
+
+fn windowHeld(prompt: u64) void {
+    most_taken = @max(most_taken, prompt);
+    if (named.window == 0 or named.model != modelHash() or prompt <= named.window) return;
+    ui.note("the server took {d} tokens, more than the window of {d} it named; awl no longer keeps to that", .{ prompt, named.window });
+    named = .{};
+    applyWindow();
+}
+
+const max_window = 1 << 40;
+
+fn saidWindow(d: []const u8) ?u64 {
+    for ([_][]const u8{ "context length is ", "context length of ", "context size (" }) |key| {
+        const at = (std.ascii.indexOfIgnoreCase(d, key) orelse continue) + key.len;
+        var e = at;
+        while (e < d.len and std.ascii.isDigit(d[e])) e += 1;
+        const n = std.fmt.parseInt(u64, d[at..e], 10) catch continue;
+        return if (n > max_window) null else n;
+    }
+    return null;
+}
+
+fn lastStep() usize {
+    var i = @min(n_msgs, max_index);
+    while (i > 0) {
+        i -= 1;
+        if (std.mem.startsWith(u8, message(i), "{\"role\":\"assistant\"")) return i;
+    }
+    return 0;
+}
+
+const least_result = 240;
+
+fn refit(most: u64) void {
+    const from = lastStep() + 1;
+    if (from == 1 or n_msgs > max_index) return;
+    const n = n_msgs - from;
+    if (n == 0) return;
+    var old = Buf.init(msgs.len);
+    defer old.free();
+    old.add(msgs.items()[offs[from]..]);
+    for (0..n) |i| new_offs[i] = offs[from + i] - offs[from];
+    msgs.truncate(offs[from]);
+    n_msgs = from;
+    recountImages();
+    if (tally.upto == from) tally.base = history else estimate();
+    const each = struct {
+        fn f(o: *const Buf, i: usize, count: usize) []const u8 {
+            return o.items()[new_offs[i] + 1 .. if (i + 1 < count) new_offs[i + 1] else o.len];
+        }
+    }.f;
+    var used = tally.tokens;
+    for (0..n) |i| {
+        const need = msgTokens(each(&old, i, n));
+        used += if (cuttable(from + i, each(&old, i, n))) @min(need, least_result) else need;
+    }
+    var room = @max(most -| used, @min(1024, ctx_limit -| (used + 1280)));
+    var region = Buf.init(256 << 20);
+    defer region.free();
+    _ = region.extend(0);
+    var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
+    var m = Buf.init(1 << 24);
+    defer m.free();
+    var cuts: usize = 0;
+    for (0..n) |i| {
+        const j = each(&old, i, n);
+        var r = recs[from + i];
+        const need = msgTokens(j);
+        const least = @min(need, least_result);
+        const p = (if (cuttable(from + i, j) and (r.foot > 0 or need > least + room)) std.json.parseFromSliceLeaky(session.Json, fba.allocator(), j, .{ .ignore_unknown_fields = true }) catch null else null) orelse {
+            if (cuttable(from + i, j)) room -|= need - least;
+            add(j, r);
+            continue;
+        };
+        const t = if (p.content) |c| c.v else "";
+        const foot = t.len -| r.foot;
+        var b = Buf.init(t.len + 2048);
+        defer b.free();
+        if (need > least + room) {
+            r.cut = cutMiddle(&b, t[0..foot], (least + room) -| (textTokens(t[foot..]) + 40 * newRate() / 1000), r);
+            cuts += 1;
+        } else b.add(t[0..foot]);
+        refigure(&b, t[foot..]);
+        m.reset();
+        if (p.tool_call_id) |id| {
+            m.add(tool_prefix);
+            bufm.str(&m, id.v);
+        } else m.add("{\"role\":\"user\"");
+        m.add(",\"content\":");
+        bufm.str(&m, b.items());
+        m.byte('}');
+        room -|= msgTokens(m.items()) -| least;
+        add(m.items(), r);
+    }
+    if (cuts > 0) ui.note("{d} result(s) did not fit in the context whole; the model was told where the rest is", .{cuts});
+}
+
+fn cuttable(i: usize, m: []const u8) bool {
+    return (std.mem.startsWith(u8, m, tool_prefix) and !recs[i].todo) or (recs[i].awl and image.urlBytes(m).n == 0);
+}
+
+fn refigure(b: *Buf, foot: []const u8) void {
+    const key = ", context ";
+    const time = std.mem.lastIndexOf(u8, foot, "\n[time ") orelse if (std.mem.startsWith(u8, foot, "[time ")) 0 else return b.add(foot);
+    const at = (std.mem.indexOfPos(u8, foot, time, key) orelse return b.add(foot)) + key.len;
+    const end = std.mem.indexOfPos(u8, foot, at, " of ") orelse return b.add(foot);
+    var nb: [24]u8 = undefined;
+    b.add(foot[0..at]);
+    b.add(tokens(ctxTokens() +| textTokens(b.items()) + 40, &nb));
+    b.add(foot[end..]);
+}
+
+fn cutMiddle(o: *Buf, t: []const u8, max: u64, r: session.Rec) session.Cut {
+    var note = Buf.init(1024);
+    defer note.free();
+    const room = max * 1000 / newRate() -| 120;
+    var a: usize = 0;
+    var n: usize = 0;
+    var w = Words{};
+    while (a < t.len) : (a += 1) {
+        n += w.next(t[a], false);
+        if (n > room / 4 * 3) break;
+    }
+    const nl_a = if (std.mem.lastIndexOfScalar(u8, t[0..a], '\n')) |nl| nl + 1 else 0;
+    while (a > 0 and a < t.len and t[a] & 0xC0 == 0x80) a -= 1;
+    if (nl_a * 2 > a) a = nl_a;
+    var b = t.len;
+    n = 0;
+    w = .{};
+    while (b > a) : (b -= 1) {
+        n += w.next(t[b - 1], false);
+        if (n > room / 4) break;
+    }
+    const nl_b = if (std.mem.indexOfScalarPos(u8, t, b, '\n')) |nl| nl + 1 else t.len;
+    while (b < t.len and t[b] & 0xC0 == 0x80) b += 1;
+    if ((nl_b - b) * 2 < t.len - b) b = nl_b;
+    if (r.cut.gone > 0) {
+        a = @min(a, r.cut.at);
+        b = @max(b, r.cut.at + r.cut.note);
+    }
+    const gone = b - a - r.cut.note + r.cut.gone;
+    note.print("[awl: {d} bytes of this result are left out here: the context has no room for them.", .{gone});
+    if (r.at > 0 and session.view_path.len > 0) {
+        const line = r.at + std.mem.count(u8, t[0..a], "\n");
+        note.print(" The whole result is in {s} lines {d}-{d}: read on there (offset={d}, limit={d}).]\n", .{ session.view_path, r.at, r.at + r.len - 1, line, r.at + r.len - line });
+    } else note.add(" Run it again for a smaller part.]\n");
+    o.add(t[0..a]);
+    if (a > 0 and t[a - 1] != '\n') o.byte('\n');
+    o.add(note.items());
+    const cut = session.Cut{ .at = a, .note = o.len - a, .gone = gone };
+    o.add(t[b..]);
+    return cut;
+}
+
+test "cutMiddle: whole lines from both ends, and where the rest is" {
+    const saved = session.view_path;
+    defer session.view_path = saved;
+    session.view_path = "/s/view-1.txt";
+    const rate = seen_rate;
+    defer seen_rate = rate;
+    seen_rate = null;
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    var cut = cutMiddle(&o, "one line\n" ** 200, 120 + 28, .{ .at = 11, .len = 200 });
+    try std.testing.expectEqualStrings("one line\n" ** 7 ++ "[awl: 1719 bytes of this result are left out here: the context has no room for them. The whole result is in /s/view-1.txt lines 11-210: read on there (offset=18, limit=193).]\n" ++ "one line\n" ** 2, o.items());
+    var again = Buf.init(1 << 20);
+    defer again.free();
+    cut = cutMiddle(&again, o.items(), 120 + 14, .{ .at = 11, .len = 200, .cut = cut });
+    try std.testing.expectEqualStrings("one line\n" ** 3 ++ "[awl: 1764 bytes of this result are left out here: the context has no room for them. The whole result is in /s/view-1.txt lines 11-210: read on there (offset=14, limit=197).]\n" ++ "one line\n" ** 1, again.items());
+    try std.testing.expectEqual(@as(usize, 1764), cut.gone);
+    o.reset();
+    cut = cutMiddle(&o, "short\n" ++ "é" ** 4000, 120 + 80, .{});
+    try std.testing.expect(std.unicode.utf8ValidateSlice(o.items()));
+    try std.testing.expectEqualStrings("short\n" ++ "é" ** 87 ++ "\n[awl: 7766 bytes of this result are left out here: the context has no room for them. Run it again for a smaller part.]\n" ++ "é" ** 30, o.items());
+}
+
+test "saidWindow: the window a refusal names" {
+    try std.testing.expectEqual(@as(?u64, 8192), saidWindow("This model's maximum context length is 8192 tokens. However, you requested 9000 tokens"));
+    try std.testing.expectEqual(@as(?u64, 49152), saidWindow("exceeds the model's maximum context length of 49152 tokens."));
+    try std.testing.expectEqual(@as(?u64, 4096), saidWindow("request (5000 tokens) exceeds the available context size (4096 tokens), try increasing it"));
+    try std.testing.expectEqual(@as(?u64, null), saidWindow("prompt is too long"));
+}
+
+test "takeCount: a sparse count, one that dropped thinking, one that collapsed, and the ones after one too high" {
+    const saved = .{ seen_rate, last_count };
+    defer {
+        seen_rate = saved[0];
+        last_count = saved[1];
+    }
+    last_count = 0;
+    seen_rate = null;
+    try std.testing.expect(!takeCount(0, .{ .words = 40_000 }));
+    try std.testing.expect(takeCount(1_400, .{ .words = 40_000 }) and takeCount(1_500, .{ .words = 80_000 }));
+    try std.testing.expectEqual(@as(u64, 3_000), likely(.{ .words = 160_000 }));
+    try std.testing.expect(takeCount(30_000, .{ .words = 122_000, .reasoning = 80_000 }));
+    try std.testing.expect(takeCount(10_600, .{ .words = 122_400, .reasoning = 80_000 }));
+    try std.testing.expect(takeCount(30_000, .{ .words = 122_400 }) and !takeCount(14_999, .{ .words = 130_000 }));
+    try std.testing.expectEqual(@as(u64, 30_000), likely(.{ .words = 122_400 }));
+    try std.testing.expect(takeCount(15_000, .{ .words = 140_000 }));
+}
+
+test "a count that falls after a rewind, a change of model or a resume (recall), or a fresh context is taken" {
+    const saved = seen_rate;
+    defer seen_rate = saved;
+    for ([_]*const fn () void{ recall, recountImages }) |f| {
+        last_count = 100_000;
+        f();
+        try std.testing.expect(takeCount(5_000, .{ .words = 20_000 }));
+    }
+    last_count = 0;
+}
+
+test "message: the last one the index holds, and the count of those past it" {
+    defer clear();
+    clear();
+    const m = "{\"role\":\"user\",\"content\":\"hi\"}";
+    for ([_]usize{ max_index - 1, max_index, max_index + 1, max_index + 50 }) |n| {
+        while (n_msgs < n) add(m, .{});
+        try std.testing.expectEqualStrings(m, message(@min(n, max_index) - 1));
+        try std.testing.expectEqualStrings("", message(n));
+        try std.testing.expectEqual(n * m.len, history.bytes);
+    }
+}
+
+test "the words of a text: 8 letters, a digit, two signs, a run of blanks or of one sign; JSON's escapes are one sign" {
+    for ([_]struct { []const u8, usize }{
+        .{ "the quick brown fox", 4 },
+        .{ "readFileSync(path);", 6 },
+        .{ "HTTPServer INSERT INTO", 4 },
+        .{ "internationalization", 3 },
+        .{ "2026-12-23", 10 },
+        .{ "中文字", 3 },
+        .{ "a" ++ " " ** 40 ++ "b", 4 },
+        .{ "=" ** 100, 4 },
+        .{ "+-----+-----+", 3 },
+        .{ "a\n\n\n  \"b\"", 6 },
+    }) |c| {
+        try std.testing.expectEqual(c[1], wordsIn(c[0], false));
+        var j = Buf.init(1024);
+        defer j.free();
+        bufm.str(&j, c[0]);
+        try std.testing.expectEqual(c[1], wordsIn(j.items()[1 .. j.len - 1], true));
+    }
+}
+
+test "the estimates: all of it: bytes / 4 until a server counts, then its rate; new text: a token a word, then the rate, 0.8 to 3" {
+    const saved = seen_rate;
+    defer seen_rate = saved;
+    seen_rate = null;
+    try std.testing.expectEqual(@as(u64, 1000), textTokens("7" ** 1000));
+    try std.testing.expectEqual(@as(u64, 250), likely(.{ .bytes = 1000, .words = 1000 }));
+    for ([_]u64{ 100, 1300, 9000 }, [_]u64{ 800, 1300, 3000 }) |n, want| {
+        seen_rate = .{ .tokens = n, .weight = 1000 };
+        try std.testing.expectEqual(n, likely(.{ .bytes = 1, .words = 1000 }));
+        try std.testing.expectEqual(want, textTokens("7" ** 1000));
+        try std.testing.expectEqual(want, msgTokens("7" ** 1000));
+    }
+}
+
+test "a window a refusal names: the model's that said it, dropped once a longer prompt went through" {
+    const saved = .{ listed_window, named, most_taken, cfg.model, ctx_limit, llm.detail_len, ui.quiet };
+    defer {
+        listed_window = saved[0];
+        named = saved[1];
+        most_taken = saved[2];
+        cfg.model = saved[3];
+        ctx_limit = saved[4];
+        llm.detail_len = saved[5];
+        ui.quiet = saved[6];
+    }
+    const refuse = struct {
+        fn f(n: []const u8) void {
+            const d = std.fmt.bufPrint(&llm.detail, "maximum context length is {s} tokens", .{n}) catch unreachable;
+            llm.detail_len = d.len;
+            learnWindow();
+        }
+    }.f;
+    ui.quiet = true;
+    named = .{};
+    most_taken = 0;
+    cfg.model = "b";
+    setWindow(131072);
+    refuse("8192");
+    try std.testing.expectEqual(@as(u64, 8192), ctx_limit);
+    cfg.model = "a";
+    applyWindow();
+    try std.testing.expectEqual(@as(u64, 131072), ctx_limit);
+    cfg.model = "b";
+    applyWindow();
+    try std.testing.expectEqual(@as(u64, 8192), ctx_limit);
+    windowHeld(8000);
+    try std.testing.expectEqual(@as(u64, 8192), ctx_limit);
+    windowHeld(9000);
+    try std.testing.expectEqual(@as(u64, 131072), ctx_limit);
+    for ([_][]const u8{ "8192", "9000", "500", "0", "131072", "18446744073709551615", "99999999999999999999999" }) |n| {
+        refuse(n);
+        try std.testing.expectEqual(@as(u64, 131072), ctx_limit);
+    }
+    refuse("16384");
+    try std.testing.expectEqual(@as(u64, 16384), window());
+    named.trial = true;
+    try std.testing.expectEqual(@as(u64, 131072), window());
+    refuse("16384");
+    try std.testing.expect(named.sure and window() == 16384);
 }
 
 const reset_note =
@@ -3096,14 +3811,9 @@ test "reset note: the note's markers in the model's words are defused" {
 /// from an assistant message on (so every tool result keeps its call). No model request: the
 /// model greps the view for what it needs. In compact mode (or with no view) the note is a
 /// summary the model writes from the conversation serialized to text instead.
-fn compact(force: bool) bool {
+fn compact(most: u64) bool {
     if (n_msgs < 4 or n_msgs > max_index) return false;
-    if (!force and !overReset()) return false;
-    const retrieve = ctx_mode == .fresh and session.view_path.len > 0;
-    if (retrieve)
-        ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ ctx_tokens / 1000, ctx_limit / 1000, session.view_path })
-    else
-        ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ ctx_tokens / 1000, ctx_limit / 1000 });
+    const used = ctxTokens();
     const items = msgs.items();
     const msgAt = struct {
         fn f(it: []const u8, i: usize) []const u8 {
@@ -3111,6 +3821,25 @@ fn compact(force: bool) bool {
             return it[offs[i] + 1 .. end];
         }
     }.f;
+    // Keep the newest ~25% of the window (or of the current history when the window is unknown).
+    const keep = @min((if (ctx_limit > 0) ctx_limit else used) / 4, most / 2);
+    const all = weight(plus(sizeOf(head.items()), history));
+    var k = n_msgs;
+    var kept: u64 = 0;
+    while (k > 1) {
+        kept += weight(sizeOf(msgAt(items, k - 1))) *| used / all;
+        if (kept > keep) break;
+        k -= 1;
+    }
+    while (k < n_msgs and !std.mem.startsWith(u8, msgAt(items, k), "{\"role\":\"assistant\"")) k += 1;
+    const step_at = lastStep();
+    if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(sizeOf(message(step_at))) *| used / all <= keep) k = @min(k, step_at);
+    if (k <= 1 or (k == 2 and recs[1].awl)) return false;
+    const retrieve = ctx_mode == .fresh and session.view_path.len > 0;
+    if (retrieve)
+        ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ used / 1000, ctx_limit / 1000, session.view_path })
+    else
+        ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ used / 1000, ctx_limit / 1000 });
     var region = Buf.init(256 << 20);
     defer region.free();
     _ = region.extend(0);
@@ -3128,14 +3857,14 @@ fn compact(force: bool) bool {
         defer first.free();
         serialize(msgAt(items, 0), fba.allocator(), &first);
         var start = n_msgs;
-        var used: usize = first.len;
+        var chars: usize = first.len;
         var tmp = Buf.init(1 << 24);
         defer tmp.free();
         while (start > 1) {
             tmp.reset();
             serialize(msgAt(items, start - 1), fba.allocator(), &tmp);
-            if (used + tmp.len > budget_c) break;
-            used += tmp.len;
+            if (chars + tmp.len > budget_c) break;
+            chars += tmp.len;
             start -= 1;
         }
         tr.add(compact_instructions);
@@ -3180,17 +3909,6 @@ fn compact(force: bool) bool {
         if (std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true })) |t| hold(&note_todo, if (t.content) |c| c.v else "") else |_| {}
         break;
     }
-    // Keep the newest ~25% of the window (or of the current history when the window is unknown).
-    const keep_bytes: usize = if (ctx_limit > 0) @intCast(ctx_limit) else msgs.len / 4;
-    var k = n_msgs;
-    var kept: usize = 0;
-    while (k > 1) {
-        const m = msgAt(items, k - 1);
-        if (kept + msgEst(m) > keep_bytes) break;
-        kept += msgEst(m) + 1;
-        k -= 1;
-    }
-    while (k < n_msgs and !std.mem.startsWith(u8, msgAt(items, k), "{\"role\":\"assistant\"")) k += 1;
     // The user's messages among the dropped ones, then those the last note held: the model must still know what
     // it is doing, and the newest alone may be a "yes". A summary gets them too: it is written from the newest
     // half of the window, which may start after them.
@@ -3281,22 +3999,24 @@ fn compact(force: bool) bool {
         nb.add(copy.items()[oo[j]..e]);
     }
     const dropped = k - 1;
-    const before = estBytes(msgs.len); // images counted as their estimate, here and after
     msgs.free();
     msgs = nb;
     n_msgs = noffs;
     recountImages();
     reads.clear();
     n_starts = 0; // message numbers changed: rewind can no longer tie turns to file changes
-    ctx_tokens = if (before > 0) ctx_tokens * estBytes(msgs.len) / before else 0;
+    tight_said = false;
+    forgetCounts();
+    estimate();
+    refit(most);
     if (session.event("context", sys.wallMs())) |w| {
-        w.print(",\"action\":\"{s}\",\"dropped\":{d},\"tokens\":{d}", .{ if (retrieve) "reset" else "summary", dropped, ctx_tokens });
+        w.print(",\"action\":\"{s}\",\"dropped\":{d},\"tokens\":{d}", .{ if (retrieve) "reset" else "summary", dropped, ctxTokens() });
         session.eventEnd();
     }
     if (retrieve)
-        ui.note("fresh context: {d} older messages dropped, searchable in the session view (~{d}k tokens now)", .{ dropped, ctx_tokens / 1000 })
+        ui.note("fresh context: {d} older messages dropped, searchable in the session view (~{d}k tokens now)", .{ dropped, ctxTokens() / 1000 })
     else
-        ui.note("compacted: {d} older messages replaced by a summary (~{d}k tokens now)", .{ dropped, ctx_tokens / 1000 });
+        ui.note("compacted: {d} older messages replaced by a summary (~{d}k tokens now)", .{ dropped, ctxTokens() / 1000 });
     return true;
 }
 
@@ -3321,17 +4041,16 @@ pub var keep_reasoning: usize = std.math.maxInt(usize);
 /// window per step; the session log keeps the full text, and a resumed session is windowed the same way.
 fn dropOldReasoning() void {
     if (keep_reasoning == std.math.maxInt(usize) or n_msgs > max_index) return;
-    const key = ",\"reasoning_content\":\"";
     var seen: usize = 0;
     var i = n_msgs;
     while (i > 0) {
         i -= 1;
         const m = message(i);
         if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
-        const k = std.mem.indexOf(u8, m, key) orelse continue;
+        const k = std.mem.indexOf(u8, m, reasoning_key) orelse continue;
         seen += 1;
         if (seen <= keep_reasoning) continue;
-        var j = k + key.len; // the closing quote of the escaped string
+        var j = k + reasoning_key.len; // the closing quote of the escaped string
         while (j < m.len and m[j] != '"') : (j += 1) {
             if (m[j] == '\\') j += 1;
         }
@@ -3339,6 +4058,9 @@ fn dropOldReasoning() void {
         const start = offs[i] + 1 + k;
         const cut = j + 1 - k;
         const all = msgs.items();
+        var gone = sizeOf(m[k .. j + 1]);
+        gone.reasoning = j - k - reasoning_key.len;
+        shrunkBy(gone);
         std.mem.copyForwards(u8, all[start .. all.len - cut], all[start + cut ..]);
         msgs.truncate(msgs.len - cut);
         for (i + 1..n_msgs) |q| offs[q] -= cut;
@@ -3362,15 +4084,14 @@ fn dropReasoningOnFirstAssistants(n: usize) void {
         return;
     }
     keep_reasoning = saved;
-    const key = ",\"reasoning_content\":\"";
     var seen: usize = 0;
     var i: usize = 0;
     while (i < n_msgs and seen < n) : (i += 1) {
         const m = message(i);
         if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
         seen += 1;
-        const k = std.mem.indexOf(u8, m, key) orelse continue;
-        var j = k + key.len;
+        const k = std.mem.indexOf(u8, m, reasoning_key) orelse continue;
+        var j = k + reasoning_key.len;
         while (j < m.len and m[j] != '"') : (j += 1) {
             if (m[j] == '\\') j += 1;
         }
@@ -3378,6 +4099,9 @@ fn dropReasoningOnFirstAssistants(n: usize) void {
         const start = offs[i] + 1 + k;
         const cut = j + 1 - k;
         const all = msgs.items();
+        var gone = sizeOf(m[k .. j + 1]);
+        gone.reasoning = j - k - reasoning_key.len;
+        shrunkBy(gone);
         std.mem.copyForwards(u8, all[start .. all.len - cut], all[start + cut ..]);
         msgs.truncate(msgs.len - cut);
         for (i + 1..n_msgs) |q| offs[q] -= cut;
@@ -3461,15 +4185,212 @@ test "withholdAt: one scan (a key id in a job notice covers the secret after it)
     try t.expect(std.mem.endsWith(u8, o.items()[0..own], ") exited with code 0; output in /tmp/awl-job-1.log]\n"));
 }
 
-test "a model switch rewrites the request's model and the system prompt's Model: fact" {
-    const saved = cfg.model;
-    defer cfg.model = saved;
-    defer head.reset();
-    head.reset();
-    head.add("{\"model\":\"a\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: a\\nDate: 1\"}");
-    cfg.model = "a";
-    setModel("b/c");
-    try std.testing.expectEqualStrings("{\"model\":\"b/c\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: b/c\\nDate: 1\"}", head.items());
+const HeadTest = struct {
+    dir: []const u8,
+    env: @TypeOf(sys.envp),
+    model: []const u8,
+
+    var db: [64]u8 = undefined;
+    var eb: [2][96:0]u8 = undefined;
+    var envp: [2][*:0]const u8 = undefined;
+    var shown = Buf.init(1 << 20);
+
+    fn start() HeadTest {
+        const h = HeadTest{ .dir = std.fmt.bufPrint(&db, "/tmp/awl-head-{d}", .{std.os.linux.getpid()}) catch unreachable, .env = sys.envp, .model = cfg.model };
+        envp = .{ std.fmt.bufPrintZ(&eb[0], "HOME={s}/home", .{h.dir}) catch unreachable, std.fmt.bufPrintZ(&eb[1], "XDG_CONFIG_HOME={s}/cfg", .{h.dir}) catch unreachable };
+        sys.envp = &envp;
+        skills.project_trusted = true;
+        ui.capture = &shown;
+        return h;
+    }
+
+    fn put(h: HeadTest, name: []const u8, text: []const u8) !void {
+        var b: [128]u8 = undefined;
+        try undo.fileTest(try std.fmt.bufPrint(&b, "{s}{s}", .{ h.dir, name }), text);
+    }
+
+    fn fresh(h: HeadTest, model: []const u8, mcp: []const u8) void {
+        var b: [80]u8 = undefined;
+        forget();
+        cfg.model = model;
+        init(std.fmt.bufPrint(&b, "{s}/p", .{h.dir}) catch unreachable);
+        setPart(.mcp, mcp);
+    }
+
+    fn forget() void {
+        head.reset();
+        part_end = @splat(0);
+        effort_files.reset();
+        effort_files_told = false;
+        effort_told = @splat(false);
+        effort_refused = false;
+        effort_refused_by_profile = false;
+    }
+
+    fn end(h: HeadTest) void {
+        forget();
+        ui.capture = null;
+        shown.free();
+        prof = null;
+        profile = "none";
+        effort = null;
+        cap_max = 0;
+        prompt_base = .{ .text = base_prompt };
+        prompt_more = .{};
+        project_agents_md = false;
+        skills.project_trusted = false;
+        cfg.model = h.model;
+        var b: [80]u8 = undefined;
+        undo.shTest(std.fmt.bufPrintZ(&b, "rm -rf {s}", .{h.dir}) catch unreachable);
+        sys.envp = h.env;
+    }
+};
+
+test "an effort that is not sent: only a quote in it is called one, not a server that takes no effort" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    for ([_][]const u8{ "a", "Muse-Glimmer-1.5-30B" }) |model| {
+        effort = "low";
+        h.fresh(model, "");
+        effort_refused = true;
+        effort_refused_by_profile = true;
+        HeadTest.shown.reset();
+        tellEffort();
+        try t.expectEqualStrings("", HeadTest.shown.items());
+        effort = "a\"b";
+        effort_refused = false;
+        effort_refused_by_profile = false;
+        tellEffort();
+        const want = if (model.len == 1) "effort a\"b not sent: it has a quote or backslash" else "Muse-Glimmer-1.5-30B does not take the effort \"a\"b\": using high (AWL_PROFILE=off sends it as written)";
+        try t.expectEqualStrings(want, std.mem.trim(u8, HeadTest.shown.items(), " \n"));
+    }
+}
+
+test "a model switch: the head is a fresh start's, whatever markers and Model: lines the texts hold (random chains)" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    const models = [_][]const u8{ "qwen3.8-27b", "Muse-Glimmer-1.5-30B", "a", "Muse-Glimmer-1.0-30B", "x/muse-glimmer-1.5", "muse_glimmer:1.5", "muse-glimmer-1.50", "q\"uo\\te", "tools" };
+    const bits = [_][]const u8{
+        "\nModel: qwen3.8-27b\n",                              "\nModel: Muse-Glimmer-1.5-30B\n", "\nModel: a\n",                  "Model: ",                                                      "\n",                         "\"",  "\\",                    "\\\"",                                      "\\n",       "\x1b]0;x\x07",               "\x00",   "\x7f", "\xff", "\xc3", "\u{e9}",
+        "],\"messages\":[{\"role\":\"system\",\"content\":\"", ",\"tools\":[",                    ",\"reasoning_effort\":\"low\"", ",\"stream\":true,\"stream_options\":{\"include_usage\":true}", ",\"max_tokens\":     65536", "\"}", "Reasoning effort: low", "\nWorking directory: /\nModel: a\nDate: 1", base_prompt, prompts.profiles[0].prompt.?, "words ", "",
+    };
+    const efforts = [_]?[]const u8{ null, null, "off", "", "low", "xhigh", "minimal", "none", "High", "a\"b", "c\\" };
+    var rng = std.Random.DefaultPrng.init(259);
+    const r = rng.random();
+    var texts: [5]Buf = @splat(Buf.init(1 << 16));
+    defer for (&texts) |*x| x.free();
+    var want: [models.len]Buf = @splat(Buf.init(1 << 20));
+    defer for (&want) |*x| x.free();
+    var switches: usize = 0;
+    for (0..150) |case| {
+        for (&texts) |*x| {
+            x.truncate(0);
+            for (0..r.uintLessThan(usize, 7)) |_| x.add(bits[r.uintLessThan(usize, bits.len)]);
+        }
+        prompt_base = if (r.boolean()) .{ .path = "/SYSTEM.md", .text = texts[0].items() } else .{ .text = base_prompt };
+        prompt_more = if (r.boolean()) .{ .path = "/APPEND_SYSTEM.md", .text = texts[1].items() } else .{};
+        effort = efforts[r.uintLessThan(usize, efforts.len)];
+        try h.put("/p/AGENTS.md", texts[2].items());
+        var skill = Buf.init(1 << 16);
+        defer skill.free();
+        skill.print("---\nname: s\ndescription: |\n  d {s}\n---\n", .{texts[3].items()});
+        try h.put("/p/.agents/skills/s/SKILL.md", skill.items());
+        var mcp = Buf.init(1 << 20);
+        defer mcp.free();
+        if (r.boolean()) {
+            mcp.add(",{\"type\":\"function\",\"function\":{\"name\":\"m__t\",\"description\":\"");
+            bufm.escape(&mcp, texts[4].items());
+            mcp.add("\",\"parameters\":{\"examples\":[{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"low\",\"tools\":[],\"messages\":[{\"role\":\"system\",\"content\":\"\\nModel: a\\n\"}]}]}}}");
+        }
+        for (models, &want) |m, *w| {
+            h.fresh(m, mcp.items());
+            w.truncate(0);
+            w.add(head.items());
+            w.add("]}");
+            try t.expect(try std.json.validate(t.allocator, w.items()));
+            w.truncate(w.len - 2);
+        }
+        h.fresh(models[case % models.len], mcp.items());
+        for (0..12) |_| {
+            const k = r.uintLessThan(usize, models.len);
+            setModel(models[k]);
+            try t.expectEqualStrings(want[k].items(), head.items());
+            switches += 1;
+        }
+    }
+    try t.expectEqual(@as(usize, 1800), switches);
+}
+
+test "a profile's suffix and tool descriptions come with it and go with it" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    const p = prompts.Profile{ .match = "x", .prompt = "Own.", .suffix = "And \"more\".", .effort = "high", .tools = &.{.{ .name = "bash", .description = "Run \"it\"." }} };
+    h.fresh("a", ",{\"mcp\":1}");
+    var plain = Buf.init(1 << 20);
+    defer plain.free();
+    plain.add(head.items());
+    prof = &p;
+    rewriteHead(null);
+    try t.expect(std.mem.indexOf(u8, head.items(), "\"reasoning_effort\":\"high\"") != null);
+    try t.expect(std.mem.indexOf(u8, head.items(), "\"name\":\"bash\",\"description\":\"Run \\\"it\\\".\",") != null);
+    try t.expect(std.mem.indexOf(u8, head.items(), ",{\"mcp\":1}],\"messages\":[{\"role\":\"system\",\"content\":\"Own.\\nAnd \\\"more\\\".\\nWorking directory: ") != null);
+    prof = null;
+    rewriteHead(&p);
+    try t.expectEqualStrings(plain.items(), head.items());
+}
+
+test "a model switch: the head to the letter, and an effort the server refused stays out" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    prompt_base = .{ .path = "/SYSTEM.md", .text = "Mine.\nModel: a\n" };
+    h.fresh("a", ",{\"mcp\":\",\\\"tools\\\":[\"}");
+    const a = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"medium\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
+    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
+    const sys_a = ",{\"mcp\":\",\\\"tools\\\":[\"}],\"messages\":[{\"role\":\"system\",\"content\":\"Mine.\\nModel: a\\n\\nWorking directory: ";
+    try t.expect(std.mem.startsWith(u8, head.items(), a));
+    setModel("muse-glimmer-1.5");
+    try t.expect(std.mem.startsWith(u8, head.items(), g));
+    try t.expect(std.mem.indexOf(u8, head.items(), sys_a) != null);
+    try t.expect(std.mem.indexOf(u8, head.items(), "/p\\nModel: muse-glimmer-1.5\\nDate: ") != null);
+    const said = "reasoning_effort is not supported";
+    @memcpy(llm.detail[0..said.len], said);
+    llm.detail_len = said.len;
+    defer llm.detail_len = 0;
+    const none = "{\"model\":\"b\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":     65536,\"tools\":[";
+    setModel("a");
+    try t.expect(dropReasoning());
+    try t.expect(!dropReasoning());
+    setModel("b");
+    try t.expect(std.mem.startsWith(u8, head.items(), none));
+    setModel("muse-glimmer-1.5");
+    try t.expect(std.mem.startsWith(u8, head.items(), g));
+    try t.expect(dropReasoning());
+    setModel("b");
+    try t.expect(std.mem.startsWith(u8, head.items(), none));
+}
+
+test "an effort the profile does not take: its own goes out, said once; the next model gets the user's as written" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    HeadTest.shown.reset();
+    effort = "minimal";
+    h.fresh("a", "");
+    const a = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"minimal\",\"max_tokens\":";
+    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":";
+    try t.expect(std.mem.startsWith(u8, head.items(), a));
+    try t.expectEqualStrings("", HeadTest.shown.items());
+    for (0..3) |_| {
+        setModel("muse-glimmer-1.5");
+        try t.expect(std.mem.startsWith(u8, head.items(), g));
+        setModel("a");
+        try t.expect(std.mem.startsWith(u8, head.items(), a));
+    }
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using high (AWL_PROFILE=off sends it as written)"));
 }
 
 test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep leaves it" {
@@ -3480,7 +4401,6 @@ test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep
     defer clear();
     defer head.reset();
     head.reset();
-    head.add("{\"model\":\"a\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"x\\nModel: a\\nDate: 1\"}");
     cfg.model = "a";
     clear();
     add("{\"role\":\"user\",\"content\":\"go\"}", .{});
@@ -3612,6 +4532,7 @@ const ToolEv = struct {
     job: ?usize = null,
     network: bool = false,
     early: ?u64 = null,
+    foot: u32 = 0,
     then: ?usize = null, // an AWL_PLAN step of the call before it: its number, from 1
     trees: [2]?[40]u8 = .{ null, null },
 
@@ -3681,6 +4602,7 @@ fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: T
     bufm.str(&m, text);
     m.byte('}');
     push(&m, .{ .role = "tool", .text = text, .of = .{ .name = c.name.get(), .args = c.args.items() } });
+    if (n_msgs <= max_index) recs[n_msgs - 1].foot = ev.foot;
 }
 
 test "wrap-up warning: ten steps before the limit, scaled down for small limits, none below ten, 5% of a large one" {
@@ -3801,6 +4723,15 @@ test "the record of files read goes with the messages: a rewind and /new, not a 
         reads.note(&o, "bash", true);
         try std.testing.expectEqualStrings(if (how == 'n') "\n[changed since you read it: /nonexistent/a (gone)]" else "", o.items());
     }
+}
+
+test "the count after images are left out: the note in their place is no new text" {
+    defer clear();
+    clear();
+    add("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]}", .{});
+    tally = .{ .tokens = 5000, .base = history, .upto = 1 };
+    try std.testing.expectEqual(@as(usize, 2), stripImages(.all, image_no_room, 0));
+    try std.testing.expectEqual(@as(u64, 5000), ctxTokens());
 }
 
 test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not UTF-8" {

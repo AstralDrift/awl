@@ -435,19 +435,19 @@ python3 - "$W/rr.json" <<'EOF2'
 import json, sys
 def step(cmd, p, **k):
     return {"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}, **k}
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "a.py"}}], "usage": {"prompt_tokens": 300, "completion_tokens": 5}}]
-t += [step("seq 1 250", 400 + 20 * i) for i in range(12)]
-t.append(step("echo full", 1400))
-json.dump(t + [step("sh gen.sh", 700), {"content": "rr done"}], open(sys.argv[1], "w"))
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "a.py"}}], "usage": {"prompt_tokens": 1500, "completion_tokens": 5}}]
+t += [step("seq 1 250", 2000 + 100 * i) for i in range(12)]
+t.append(step("echo full", 7000))
+json.dump(t + [step("sh gen.sh", 3500), {"content": "rr done"}], open(sys.argv[1], "w"))
 # compact asks for a summary first: one more reply
-json.dump(t + [{"content": "a summary of the earlier work, long enough"}, step("sh gen.sh", 700), {"content": "rr done"}], open(sys.argv[1] + ".compact", "w"))
+json.dump(t + [{"content": "a summary of the earlier work, long enough"}, step("sh gen.sh", 3500), {"content": "rr done"}], open(sys.argv[1] + ".compact", "w"))
 EOF2
 printf 'date +%%N >a.py\n' >"$W/rc/gen.sh"
 for how in room fresh compact elide; do
   f=$W/rr.json
-  ctx=1500
+  ctx=7500
   set --
-  case $how in room) ctx=9000 ;; compact) f=$f.compact; set -- AWL_CTX_MODE=compact ;; elide) set -- AWL_ELIDE=on AWL_RESET_AT=95 ;; esac
+  case $how in room) ctx=45000 ;; compact) f=$f.compact; set -- AWL_CTX_MODE=compact ;; elide) set -- AWL_ELIDE=on AWL_RESET_AT=95 ;; esac
   serve "$f" --ctx "$ctx"
   out=$(cd "$W/rc" && env "$@" "$AWL" -p go 2>"$W/o")
   want=0; [ "$how" = room ] && want=1
@@ -886,7 +886,7 @@ assert 1024 <= r[3]["max_tokens"] <= 8000 - 256, r[3]["max_tokens"]  # AWL_CTX: 
 EOF2
 stop
 
-# 2e2. AWL_PROFILE: the built-in table is empty, so auto sends exactly what off sends; a file's text
+# 2e2. AWL_PROFILE: this model is not in the built-in table, so auto sends exactly what off sends; a file's text
 # ends the system prompt (before the facts), and a file that cannot be read is said and ignored
 echo '[{"content":"ok"}]' >"$W/pf.json"
 printf 'PROFILE-SUFFIX-LINE\n' >"$W/prof.txt"
@@ -980,6 +980,201 @@ r = [json.loads(l) for l in open(sys.argv[1])]
 u = [[m["content"] for m in x["messages"] if m["role"] == "user"][0] for x in r]
 assert "go" in u and "look" in u and "in the background" in u, u
 assert all(x["messages"][0]["content"].startswith("USER-SYSTEM\n\nUSER-APPEND\nWorking directory: ") for x in r)
+EOF2
+stop
+
+# 2e5. the Muse Glimmer 1.5 profile: its own system prompt and effort; every other model, Glimmer 1.0 and
+# AWL_PROFILE=off get the request without a profile, byte for byte
+G=$W/glim
+mkdir -p "$G/p/.git" "$G/home"
+cat >"$G/prompt.txt" <<'EOF2'
+You are awl, a coding agent in a terminal.
+
+## Objective
+Do what the user asks in the working directory: change code, answer a question, or only look at something and report.
+
+## Priority rules
+1. Never report a partial result as a complete one. Say that something was checked only if you ran or read it.
+2. Do what was asked and no more. If the user only wants an explanation or a look, change no files. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
+3. When instructions conflict, the user's latest message wins. When two ways both meet the task, take the smaller change.
+
+## Tools
+Use native tool calls. Read a file or run a command when the answer or the next step depends on it. Do not invent results.
+
+## Output
+Return short plain text: the answer, or what changed and how it was checked.
+
+## Completion
+Before you call the task done, run what can be run within the user's limits to check it. Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
+EOF2
+gl() { (cd "$G/p" && env HOME="$G/home" "$@" >"$W/o1" 2>"$W/o"); }
+serve "$W/fl.json" --raw "$G/raw"
+for m in Muse-Glimmer-1.5-30B muse-glimmer-1.5 Muse-Glimmer-1.5-30B-Q4_K_M.gguf; do gl AWL_MODEL=$m "$AWL" -p hi; done
+for m in fake-model qwen3.8-27b Muse-Glimmer-1.0-30B; do gl AWL_MODEL=$m "$AWL" -p hi; done
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_SYSTEM="$W/sys.txt" "$AWL" -p hi
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi
+python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: its prompt and effort high, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
+import json, sys
+g = sys.argv[1]
+raw = open(g + "/raw", "rb").read().split(b"\0")[:-1]
+assert len(raw) == 9, len(raw)
+own = open(g + "/prompt.txt").read()
+shared = ("You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your "
+          "reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved "
+          "directly with the original in the same command.")
+def start(model, effort):
+    return ('{"model":"%s","stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"%s","max_tokens":     65536,"tools":[{"type":"function",' % (model, effort)).encode()
+keys = ["model", "stream", "stream_options", "reasoning_effort", "max_tokens", "tools", "messages"]  # no stop, no sampling
+reqs = [json.loads(b) for b in raw]
+text = [r["messages"][0]["content"] for r in reqs]
+for b, r, s, m in zip(raw, reqs, text, ("Muse-Glimmer-1.5-30B", "muse-glimmer-1.5", "Muse-Glimmer-1.5-30B-Q4_K_M.gguf")):
+    assert b.startswith(start(m, "high")) and list(r) == keys, (b[:200], list(r))
+    assert s.startswith(own + f"\nWorking directory: {g}/p\nModel: {m}\nDate: "), s[:2500]
+plain = raw[3]
+assert plain.startswith(start("fake-model", "medium")) and list(reqs[3]) == keys, plain[:200]
+assert text[3].startswith(shared + f"\nWorking directory: {g}/p\nModel: fake-model\nDate: "), text[3][:700]
+for b, m in zip(raw[4:7], (b"qwen3.8-27b", b"Muse-Glimmer-1.0-30B", b"Muse-Glimmer-1.5-30B")):
+    assert b == plain.replace(b"fake-model", m), (m, b[:200])
+assert raw[0][raw[0].index(b'"tools":'):raw[0].index(b'"messages":')] == plain[plain.index(b'"tools":'):plain.index(b'"messages":')], "the tools differ"
+assert reqs[7]["reasoning_effort"] == "high" and text[7].startswith("CUSTOM-SYSTEM-PROMPT\n\nWorking directory: "), text[7][:200]
+assert reqs[8]["reasoning_effort"] == "medium" and text[8].startswith(shared + "\nPROFILE-SUFFIX-LINE\nWorking directory: "), text[8][:700]
+EOF2
+stop
+
+# the effort: --effort, then AWL_REASONING (off and empty send none), then the profile, then medium
+serve "$W/fl.json"
+for m in Muse-Glimmer-1.5-30B fake-model; do
+  gl AWL_MODEL=$m AWL_REASONING=xhigh "$AWL" -p hi --effort low
+  gl AWL_MODEL=$m AWL_REASONING=xhigh "$AWL" -p hi
+  gl AWL_MODEL=$m AWL_REASONING=off "$AWL" -p hi
+  gl AWL_MODEL=$m AWL_REASONING= "$AWL" -p hi
+  gl AWL_MODEL=$m AWL_REASONING=xhigh "$AWL" -p hi --effort off
+  gl AWL_MODEL=$m "$AWL" -p hi
+done
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off AWL_REASONING=low "$AWL" -p hi
+got=$(python3 -c "import json,sys; print(*[json.loads(l).get('reasoning_effort', '-') for l in open(sys.argv[1])])" "$LOG")
+[ "$got" = "low xhigh - - - high low xhigh - - - medium low" ] && ok "the effort: --effort, AWL_REASONING, the profile, medium, in that order" || bad "effort order" "$got"
+stop
+
+# an effort Glimmer has not never stops awl: the profile's own goes out and one line says so; a name that only
+# resembles Glimmer's, another model, a profile file and AWL_PROFILE=off send it as written, and nothing is said
+serve "$W/fl.json"
+instead() { echo "$1 does not take the effort \"$2\": using high (AWL_PROFILE=off sends it as written)"; }
+said=
+for e in minimal none High 'a"b'; do
+  gl AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" -p hi --effort "$e"
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 ok $(instead Muse-Glimmer-1.5-30B "$e")" ] || said="$said$e: $(cat "$W/o") "
+done
+for m in muse-glimmer:1.5 meta/muse_glimmer_1.5; do
+  gl AWL_MODEL=$m AWL_REASONING=minimal "$AWL" -p hi
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 ok $(instead $m minimal)" ] || said="$said$m: $(cat "$W/o") "
+done
+for m in muse-glimmer-1.50 muse-glimmer-1.0 fake-model; do
+  gl AWL_MODEL=$m AWL_REASONING=minimal "$AWL" -p hi
+  [ "$? $(cat "$W/o1") $(cat "$W/o")" = "0 ok " ] || said="$said$m: $(cat "$W/o") "
+done
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi --effort minimal
+[ "$? $(cat "$W/o")" = "0 " ] || said="${said}off: $(cat "$W/o") "
+gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi --effort minimal
+[ "$? $(cat "$W/o")" = "0 " ] || said="${said}file: $(cat "$W/o") "
+got=$(python3 -c "import json,sys; print(*[json.loads(l).get('reasoning_effort', '-') for l in open(sys.argv[1])])" "$LOG")
+[ -z "$said" ] && [ "$got" = "high high high high high high minimal minimal minimal minimal minimal" ] && ok "Glimmer: an effort it has not is replaced by its own and said once; others get it as written" || bad "Glimmer: an effort it has not" "$got $said"
+stop
+
+# the advisor and a subagent on Glimmer answer with such an effort too
+echo '[{"tool_calls":[{"name":"advisor","arguments":{"question":"right?"}}]},{"content":"ADVICE."},{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},{"content":"FOUND."},{"content":"main done"}]' >"$G/adv.json"
+got=
+for m in qwen3.8-27b Muse-Glimmer-1.5-30B; do
+  serve "$G/adv.json"
+  gl AWL_MODEL=$m AWL_ADVISOR=Muse-Glimmer-1.5-30B AWL_REASONING=minimal "$AWL" -p go
+  got="$got$? $(cat "$W/o1") $(grep -c 'does not take the effort' "$W/o") $(python3 -c "
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+tools = [m['content'].split('\n')[0] for m in r[-1]['messages'] if m['role'] == 'tool']
+print(*[x['model'][0] + ':' + x['reasoning_effort'] for x in r], *tools)" "$LOG") / "
+  stop
+done
+[ "$got" = "0 main done 0 q:minimal M:high q:minimal q:minimal q:minimal ADVICE. FOUND. / 0 main done 1 M:high M:high M:high M:high M:high ADVICE. FOUND. / " ] && ok "Glimmer as the advisor and as a subagent answers whatever AWL_REASONING is" || bad "Glimmer: the advisor's and a subagent's effort" "$got $(cat "$W/o")"
+
+# requests that ask for no thinking, and the summary, use low; the ones after them high again
+python3 -c "import json; print(json.dumps([{'reasoning': 'plan step ' * 40, 'content': 'never shown'}, {'tool_calls': [{'name': 'bash', 'arguments': {'command': 'true'}}]}, {'content': 'acted'}]))" >"$G/tm.json"
+low() { python3 -c "import json,sys; print(*[r.get('reasoning_effort', '-') + ('!' if (r.get('chat_template_kwargs') or {}).get('enable_thinking') is False else '') for r in map(json.loads, open(sys.argv[1]))])" "$LOG"; }
+serve "$G/tm.json" --pair 1
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINK_MAX=10 "$AWL" -p go
+a=$(low)
+serve "$G/tm.json" --pair 1
+gl AWL_MODEL=fake-model AWL_THINK_MAX=10 "$AWL" -p go
+b=$(low)
+serve "$W/fl.json" --pair 1
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off "$AWL" -p go
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_REASONING=off "$AWL" -p go
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_PROFILE=off "$AWL" -p go
+gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_REASONING=minimal "$AWL" -p go
+think_off=$(low)
+[ "$a / $b / $think_off" = "high low! high / medium medium! medium / low! -! medium! low!" ] && ok "Glimmer: a request for no thinking uses effort low; other models keep theirs" || bad "Glimmer no-think effort" "$a / $b / $think_off"
+stop
+python3 - "$G/cmp.json" <<'EOF2'
+import json, sys
+t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"seq {i} 500"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((4000, 7000, 12500))]
+json.dump(t + [{"content": "SUMMARY: three steps."}, {"content": "done"}], open(sys.argv[1], "w"))
+EOF2
+got=
+for m in muse-glimmer-1.5 fake-model; do
+  serve "$G/cmp.json" --ctx 15000
+  gl AWL_MODEL=$m AWL_CTX_MODE=compact AWL_RESET_AT=80 "$AWL" -p go
+  got="$got$(low) $(cat "$W/o1") / "
+  stop
+done
+[ "$got" = "high high high low high done / medium medium medium medium medium done / " ] && ok "Glimmer: the summary request uses effort low" || bad "Glimmer summary effort" "$got $(cat "$W/o")"
+
+# words in the system message that beat the effort: said once, with the file; the text goes as it is
+E=$(realpath "$D")/glimfiles
+mkdir -p "$E/p/.git" "$E/p/.agents/skills/deep" "$E/p/.agents/skills/plain" "$E/cfg/awl"
+printf 'Rules.\nREASONING EFFORT: low\n' >"$E/p/AGENTS.md"
+printf -- '---\nname: deep\ndescription: Hard bugs. Reasoning strength: 512\n---\nx\n' >"$E/p/.agents/skills/deep/SKILL.md"
+printf -- '---\nname: plain\ndescription: Easy.\n---\nReasoning strength: 8 in the body is not in the system message\n' >"$E/p/.agents/skills/plain/SKILL.md"
+echo "reasoning strength: 8" >"$E/cfg/awl/APPEND_SYSTEM.md"
+serve "$W/fl.json"
+ge() { (cd "$E/p" && env HOME="$E" XDG_CONFIG_HOME="$E/cfg" "$@" >/dev/null 2>"$W/o"); }
+ge AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" --trust -p hi
+a=$(cat "$W/o")
+ge AWL_MODEL=fake-model "$AWL" --trust -p hi
+b=$(cat "$W/o")
+want="$E/cfg/awl/APPEND_SYSTEM.md, $E/p/AGENTS.md, $E/p/.agents/skills/deep/SKILL.md: its \"reasoning strength:\" or \"reasoning effort:\" overrides the effort awl sends to Muse-Glimmer-1.5-30B"
+got=$(python3 -c "
+import json, sys
+for r in map(json.loads, open(sys.argv[1])):
+    s = r['messages'][0]['content']
+    print(r['reasoning_effort'], s.count('\nREASONING EFFORT: low\n'), s.count('Hard bugs. Reasoning strength: 512'), s.count('\nreasoning strength: 8\n'))" "$LOG" | tr '\n' /)
+[ "$a" = "$want" ] && [ -z "$b" ] && [ "$got" = "high 1 1 1/medium 1 1 1/" ] && ok "Glimmer: text that overrides the effort is named once with its files and left as it is; other models: nothing said" || bad "Glimmer effort in the prompt" "$a | $b | $got"
+stop
+
+# a skill folder's name is its author's: its control bytes reach the terminal as `?` in that note too
+E=$(realpath "$D")/glimname
+mkdir -p "$E/p/.git" "$E/p/.agents/skills/"$'a\e]0;T\ab\xc2\x9b2J'
+printf -- '---\nname: deep\ndescription: Reasoning effort: low\n---\nx\n' >"$E/p/.agents/skills/"$'a\e]0;T\ab\xc2\x9b2J'/SKILL.md
+serve "$W/fl.json"
+(cd "$E/p" && env HOME="$E" AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" --trust -p hi >/dev/null 2>"$W/o")
+[ "$(cat "$W/o")" = "$E/p/.agents/skills/a?]0;T?b?2J/SKILL.md: its \"reasoning strength:\" or \"reasoning effort:\" overrides the effort awl sends to Muse-Glimmer-1.5-30B" ] && ok "Glimmer: control bytes in a skill folder's name do not reach the terminal" || bad "Glimmer: a folder's name in the note" "$(cat -v "$W/o")"
+stop
+
+# earlier reasoning goes back; calls to one tool in one reply are answered in call order; nothing stops on a token
+echo one >"$G/p/1.txt"
+echo two >"$G/p/2.txt"
+echo '[{"reasoning":"Look at both.","tool_calls":[{"name":"read","arguments":{"path":"1.txt"}},{"name":"bash","arguments":{"command":"sleep 0.3; echo mid"}},{"name":"read","arguments":{"path":"2.txt"}},{"name":"bash","arguments":{"command":"echo last"}}]},{"reasoning":"Both seen.","content":"a <|eom|> b"},{"content":"never"}]' >"$G/par.json"
+serve "$G/par.json" --split 3
+gl AWL_MODEL=muse-glimmer-1.5 "$AWL" -p go
+PYTHONPATH=$HERE python3 - "$LOG" "$(cat "$W/o1")" <<'EOF2' 2>"$W/pe" && ok "Glimmer: reasoning_content goes back, each call has its own result in call order, streaming, no stop tokens" || bad "Glimmer turns" "$(tail -1 "$W/pe")"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 2 and sys.argv[2] == "a <|eom|> b", (len(r), sys.argv[2])
+assert all(x["stream"] is True and not {"stop", "stop_token_ids", "temperature", "top_p", "top_k"} & set(x) for x in r), [list(x) for x in r]
+a, *res = r[1]["messages"][2:]
+assert a["role"] == "assistant" and a["reasoning_content"] == "Look at both.", a
+ids = [c["id"] for c in a["tool_calls"]]
+assert len(set(ids)) == 4 and [m["tool_call_id"] for m in res] == ids and {m["role"] for m in res} == {"tool"}, res
+assert [budget.strip(m["content"]).strip() for m in res] == ["1→one", "mid", "1→two", "last"], [m["content"] for m in res]
 EOF2
 stop
 # a user file that cannot be used: as its variable's would be
@@ -2442,11 +2637,11 @@ stop
 # 8. AWL_ELIDE=on: old tool outputs are elided as the context fills; the newest stay
 seq 1 300 >"$W/big.txt"
 python3 "$HERE/ctx_script.py" "$W/ctx.json"
-serve "$W/ctx.json" --ctx 1500
+serve "$W/ctx.json" --ctx 7500
 (cd "$W" && AWL_ELIDE=on AWL_CTX_MODE=compact "$AWL" -p go >/dev/null 2>"$W/o")
 python3 "$HERE/ctx_check.py" "$LOG" compact 2>"$W/o2" && ok "context elision (compact: old marker, no view)" || bad "context elision (compact)" "$(tail -1 "$W/o2") $(cat "$W/o")"
 stop
-serve "$W/ctx.json" --ctx 1500
+serve "$W/ctx.json" --ctx 7500
 (cd "$W" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/o")
 python3 "$HERE/ctx_check.py" "$LOG" fresh 2>"$W/o2" && ok "context elision (fresh, the default: marker points into the view)" || bad "context elision (fresh)" "$(tail -1 "$W/o2") $(cat "$W/o")"
 stop
@@ -2455,13 +2650,13 @@ stop
 python3 - "$W/ctodo.json" <<'EOF'
 import json, sys
 items = [{"text": f"step {i}: " + "x" * 40, "status": "doing" if i == 0 else "pending"} for i in range(10)]
-t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 400, "completion_tokens": 5}}]
+t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 2000, "completion_tokens": 5}}]
 # under 80% of the window throughout: elision alone, no reset
-t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(500 + 100 * i, 1150), "completion_tokens": 5}} for i in range(12)]
+t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(2500 + 500 * i, 5750), "completion_tokens": 5}} for i in range(12)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-serve "$W/ctodo.json" --ctx 1500
+serve "$W/ctodo.json" --ctx 7500
 (cd "$W" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "checklist survives elision" || bad "checklist survives elision" "see above"
 import json, sys
@@ -2476,35 +2671,35 @@ stop
 # 8b2. a small saving (under 10% of the window) is not worth the re-prefill an elision costs
 # below 80%; from 80% on it goes ahead (the control: the same outputs, elided)
 seq -w 1 8 | sed 's/$/ abcdefghijklmnopqrstuvwxyz0123456789/' >"$W/mid.txt"
-for last in 1000 1250; do
+for last in 5000 6250; do
   python3 - "$W/small.json" "$last" <<'EOF'
 import json, sys
 t = [{"tool_calls": [{"name": "read", "arguments": {"path": "mid.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
-     for p in (300, 400, 500, 600, 700, 800, 850, int(sys.argv[2]))]
+     for p in (1500, 2000, 2500, 3000, 3500, 4000, 4250, int(sys.argv[2]))]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-  serve "$W/small.json" --ctx 1500
+  serve "$W/small.json" --ctx 7500
   (cd "$W" && AWL_ELIDE=on AWL_RESET_AT=80 "$AWL" -p go >/dev/null 2>"$W/o")
   n=$(python3 -c "
 import json, sys
 m = [json.loads(l) for l in open('$LOG')][-1]['messages']
 print(sum(x['content'].startswith('[old tool output elided') for x in m if x['role'] == 'tool'))")
   stop
-  want=0; [ "$last" = 1250 ] && want=3
-  [ "$n" = "$want" ] && ok "small elision at prompt $last of 1500: $want elided" || bad "small elision at prompt $last of 1500" "elided $n, want $want; $(cat "$W/o")"
+  want=0; [ "$last" = 6250 ] && want=3
+  [ "$n" = "$want" ] && ok "small elision at prompt $last of 7500: $want elided" || bad "small elision at prompt $last of 7500" "elided $n, want $want; $(cat "$W/o")"
 done
 
 # 8b3. AWL_ELIDE=off (and unset, the default): past 60% nothing old is edited, so each request's messages start with the
 # previous request's, byte for byte (the server's cached prefix holds)
 python3 - "$W/noel.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(500 + 100 * i, 1150), "completion_tokens": 5}} for i in range(12)]
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(2500 + 500 * i, 5000), "completion_tokens": 5}} for i in range(12)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 for el in on off ""; do
-  serve "$W/noel.json" --ctx 1500
+  serve "$W/noel.json" --ctx 7500
   (cd "$W" && env ${el:+AWL_ELIDE=$el} "$AWL" -p go >/dev/null 2>"$W/o")
   python3 - "$LOG" "$el" <<'EOF' && ok "AWL_ELIDE=${el:-unset} past 60%: $([ "$el" = on ] && echo 'old outputs elided (the control)' || echo 'nothing elided, every request extends the last')" || bad "AWL_ELIDE=${el:-unset}" "$(tail -3 "$W/o")"
 import json, sys
@@ -2520,16 +2715,16 @@ EOF
   stop
 done
 
-# 8b4. AWL_RESET_AT moves the reset: at 83% of the window 80 resets, the default (85) waits for 90%
+# 8b4. AWL_RESET_AT moves the reset: at 80% of the window 80 resets, the default (85) waits for 90%
 python3 - "$W/rat.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (500, 1000, 1500, 2000, 2500, 2700)]
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (25000, 50000, 75000, 100000, 120500, 135000)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 for at in "" 80; do
   want=6; [ "$at" = 80 ] && want=5
-  serve "$W/rat.json" --ctx 3000
+  serve "$W/rat.json" --ctx 150000
   (cd "$W" && env AWL_ELIDE=off ${at:+AWL_RESET_AT=$at} "$AWL" -p go >/dev/null 2>"$W/o")
   got=$(python3 -c "
 import json, sys
@@ -2548,13 +2743,13 @@ done
 python3 - "$W/cmp.json" <<'EOF'
 import json, sys
 items = [{"text": "port the parser", "status": "doing"}, {"text": "run tests", "status": "pending"}]
-t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 500, "completion_tokens": 5}}]
-t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (1000, 1500, 2000, 2700)]
-t.append({"content": "SUMMARY: goal is X; parser half ported in src/p.zig; next run zig build test.", "usage": {"prompt_tokens": 2700, "completion_tokens": 30}})
+t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 2500, "completion_tokens": 5}}]
+t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (5000, 7500, 10000, 13500)]
+t.append({"content": "SUMMARY: goal is X; parser half ported in src/p.zig; next run zig build test.", "usage": {"prompt_tokens": 13500, "completion_tokens": 30}})
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-serve "$W/cmp.json" --ctx 3000
+serve "$W/cmp.json" --ctx 15000
 out=$(cd "$W" && AWL_CTX_MODE=compact "$AWL" -p "go port it" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "compaction rebuilds history" || bad "compaction" "$out $(tail -3 "$W/o")"
 import json, sys
@@ -2582,8 +2777,7 @@ stop
 # 8c2. compaction with a bigger window keeps recent messages, starting at an assistant turn
 python3 - "$W/cmp2.json" <<'EOF'
 import json, sys
-# small outputs only, so elision cannot free room and compaction has to run
-t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 7000, 7600))]
+t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}; seq 1 250"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 6500, 7600))]
 t.append({"content": "SUMMARY: ran seven steps of echo commands; next: finish.", "usage": {"prompt_tokens": 7600, "completion_tokens": 30}})
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
@@ -3036,12 +3230,12 @@ stop
 python3 - "$W/rr.json" <<'EOF'
 import json, sys
 items = [{"text": "port the parser", "status": "doing"}, {"text": "run tests", "status": "pending"}]
-t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 500, "completion_tokens": 5}}]
-t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (1000, 1500, 2000, 2700)]
+t = [{"tool_calls": [{"name": "todo", "arguments": {"items": items}}], "usage": {"prompt_tokens": 2500, "completion_tokens": 5}}]
+t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for p in (5000, 7500, 10000, 13500)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-serve "$W/rr.json" --ctx 3000
+serve "$W/rr.json" --ctx 15000
 out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p "go port it" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "retrieval reset: no summary request, note names the view" || bad "retrieval reset" "$out $(tail -3 "$W/o")"
 import json, re, sys
@@ -3067,7 +3261,7 @@ stop
 # 8e2. retrieval with a bigger window keeps a valid recent tail (every result keeps its call)
 python3 - "$W/rr2.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 7000, 7600))]
+t = [{"tool_calls": [{"name": "bash", "arguments": {"command": f"echo step {i}; seq 1 250"}}, {"name": "bash", "arguments": {"command": "echo hi"}}], "usage": {"prompt_tokens": p, "completion_tokens": 5}} for i, p in enumerate((2000, 3000, 4000, 5000, 6000, 7000, 7600))]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
@@ -3160,12 +3354,12 @@ json.dump(t, open(sys.argv[1], "w"))
 EOF
 mkdir -p "$W/rs"
 cp "$W/big.txt" "$W/rs/"
-serve "$W/rlong.json" --ctx 100000
+serve "$W/rlong.json" --ctx 100000 --window 100000 --bpt 4
 (cd "$W/rs" && AWL_CTX_MODE=fresh "$AWL" -p "first task" >/dev/null 2>&1)
 stop
 echo '[{"content":"second ok"}]' >"$W/rsec.json"
 serve "$W/rsec.json" --ctx 3000
-big_prompt="second task: $(printf 'y%.0s' $(seq 4000))"
+big_prompt="second task: yyyy $(seq 1500 | tr -d '\n')"
 out=$(cd "$W/rs" && AWL_CTX_MODE=fresh "$AWL" -c -p "$big_prompt" 2>"$W/o")
 python3 - "$LOG" "$out" <<'EOF' && ok "resume over the window resets at step 0; newest prompt kept" || bad "resume reset" "$out $(tail -3 "$W/o")"
 import json, sys
@@ -3209,7 +3403,7 @@ EOF
 serve "$W/fg2.json" --ctx 20000
 (cd "$W/fg" && "$AWL" -p "go" >/dev/null 2>"$W/o")
 forged && ok "a reset copies only a todo call's checklist, and a file name stays one line" || bad "forged reset note" "$(tail -3 "$W/o")"
-serve "$W/fg1.json"
+serve "$W/fg1.json" --usage 0
 (cd "$W/fg" && "$AWL" -p "go" >/dev/null 2>&1)
 serve "$W/rsec.json" --ctx 3000
 (cd "$W/fg" && "$AWL" -c -p "go on" >/dev/null 2>"$W/o")
@@ -3277,13 +3471,13 @@ mkdir -p "$W/again"
 python3 - "$W" <<'EOF'
 import json, sys
 W = sys.argv[1]
-call = lambda n, a, p=100: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
+call = lambda n, a, p=4000: {"tool_calls": [{"name": n, "arguments": a}], "usage": {"prompt_tokens": p, "completion_tokens": 5}}
 plan = lambda a, b: call("todo", {"items": [{"text": "port the parser", "status": a}, {"text": "run tests", "status": b}]})
 for mode in "fresh", "compact":
-    fill = [call("bash", {"command": "seq 1 3000"}, p) for p in (100, 100, 19000)]  # then a reset
+    fill = [call("bash", {"command": "seq 1 300"}, p) for p in (4000, 4000, 19000)]  # then a reset
     if mode == "compact":
         fill.append({"content": "SUMMARY: counted some numbers; go on counting."})
-    t = [plan("doing", "pending")] + fill + fill + [plan("done", "doing")] + fill + [{"reasoning": "hm", "finish": "length"}] + fill
+    t = [plan("doing", "pending")] + fill + fill + [plan("done", "doing")] + fill + [{"reasoning": "hm", "finish": "length", "usage": {"prompt_tokens": 4000, "completion_tokens": 5}}] + fill
     json.dump(t + [{"content": "done"}], open(f"{W}/again-{mode}.json", "w"))
 EOF
 echo '[{"content":"first done"}]' >"$W/again1.json"
@@ -3328,14 +3522,14 @@ for mode in fresh compact; do
   again $mode "$second" && ok "$mode: four resets in a resumed session keep the second task and the newest checklist" || bad "$mode: second task across resets" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
 done
 # a resumed file with awl's own note after the second task, reset with the new prompt still among the kept messages
-serve "$W/again1.json"
+serve "$W/again1.json" --window 100000 --bpt 4
 (cd "$W/again" && "$AWL" -p "first task" >/dev/null 2>&1)
 python3 - "$W/again2.json" <<'EOF'
 import json, sys
 seq = {"tool_calls": [{"name": "bash", "arguments": {"command": "seq 1 3000"}}]}
 json.dump([seq, {"reasoning": "hm", "finish": "length"}, seq, seq, seq, {"content": "second done"}], open(sys.argv[1], "w"))
 EOF
-serve "$W/again2.json"
+serve "$W/again2.json" --window 100000 --bpt 4
 (cd "$W/again" && "$AWL" -c -p "$second" >/dev/null 2>&1)
 serve "$W/again1.json" --ctx 20000
 (cd "$W/again" && "$AWL" -c -p "third task" >/dev/null 2>"$W/o")
@@ -4576,12 +4770,12 @@ EOF
 seq 1 300 >"$W/media/big.txt"
 python3 - "$W/mimg.json" <<'EOF'
 import json, sys
-t = [{"tool_calls": [{"name": "read", "arguments": {"path": "dot.png"}}], "usage": {"prompt_tokens": 400, "completion_tokens": 5}}]
-t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(500 + 100 * i, 1150), "completion_tokens": 5}} for i in range(12)]
+t = [{"tool_calls": [{"name": "read", "arguments": {"path": "dot.png"}}], "usage": {"prompt_tokens": 2000, "completion_tokens": 5}}]
+t += [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}], "usage": {"prompt_tokens": min(2500 + 500 * i, 5750), "completion_tokens": 5}} for i in range(12)]
 t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-serve "$W/mimg.json" --ctx 1500
+serve "$W/mimg.json" --ctx 7500
 (cd "$W/media" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/media.err")
 python3 - "$LOG" <<'EOF' && ok "AWL_ELIDE=on: an old image read is elided to a marker as the context fills" || bad "image elision" "$(tail -3 "$W/media.err")"
 import json, sys
@@ -5716,6 +5910,8 @@ kill "$GPID" 2>/dev/null
 rm -rf "${D:?}/quota-cfg"
 stop
 
+# 8zz. a burst of tool results never overfills the context (windows of 32K, 128K and 512K, counted by the server)
+python3 "$HERE/context.py" "$AWL" >"$W/context.out" 2>&1 && ok "context ($(grep -c '^ok' "$W/context.out") checks)" || bad "context" "$(grep FAIL "$W/context.out" || tail -n 15 "$W/context.out")"
 fi # core
 
 # 9. interactive TUI through a pty
