@@ -5920,6 +5920,29 @@ for mode in norows emptyrows nullrows; do
   tail -n 1 "$LOG" | grep -q "your tokens: 0 in, 0 out" || unused+=" $mode tool: $(cat "$Q/err")"
 done
 [ -z "$unused" ] && ok "quota: no use in the period shows zeros" || bad "quota without use" "$unused"
+# names and messages from the server neither drive the terminal nor make rows, in the panel, doctor and JSON, also on a terminal
+qctl=
+for mode in ctl ctlerr; do
+  gcp_serve $mode
+  sed -i "s/127.0.0.1:[0-9]*/127.0.0.1:$GPORT/" "$QC/awl/accounts.json"
+  for args in "" doctor --json; do
+    # shellcheck disable=SC2086
+    (cd "$W" && XDG_CONFIG_HOME=$QC "$AWL" quota $args >"$Q/plain" 2>&1; XDG_CONFIG_HOME=$QC script -qec "'$AWL' quota $args" /dev/null </dev/null >"$Q/tty" 2>&1)
+    python3 - "$Q/plain" "$Q/tty" "$mode" "$args" <<'EOF2' || qctl+=" $mode $args: $(cat -v "$Q/plain")"
+import json, re, sys
+for p in sys.argv[1:3]:
+    b = open(p, "rb").read().decode()
+    assert not re.search("[\x00-\x08\x0b-\x1f\x7f-\x9f]", b.replace("\r\n", "\n")), b
+    assert "ok   token: forged" not in b.splitlines(), b
+    if sys.argv[4] == "--json":
+        g = json.loads(b)["gcp"]
+        assert "\u009b31m\x7f\r\nok" in g["models"][0]["model"] if sys.argv[3] == "ctl" else len(g["errors"]) >= 2, g
+    elif sys.argv[3] == "ctlerr" or sys.argv[4] == "":
+        assert "]52;c;aGk=" in b, b
+EOF2
+  done
+done
+[ -z "$qctl" ] && ok "quota: names and messages from the server are text on their own row, and the JSON holds" || bad "quota control bytes" "$qctl"
 # the token stays out of what awl prints: quoted by the server, cut in two by awl, and printed by a token_cmd that fails
 tok=plain-hunter2-token-of-no-shape
 gcp_serve echo $tok
@@ -5946,6 +5969,21 @@ out=$(cd "$W" && AWL_URL=gcp "$AWL" -p hi 2>&1); rc=$?
 { [ $rc != 0 ] && grep -q "accounts.json" <<<"$out"; } && ok "AWL_URL=gcp without an account: says where it goes" || bad "AWL_URL=gcp none" "rc=$rc $out"
 kill "$GPID" 2>/dev/null
 rm -rf "${D:?}/quota-cfg"
+stop
+
+# 8zy. what awl prints before it exits: a path, a session's name and a reply in JSON hold no control characters or false rows
+odd=$'no\e]52;c;aGk=\a\u009b31m\x7f\nforged'
+printf '%s' '[{"content":"a \u009b31m\u007f b"}]' >"$W/c1.json"
+serve "$W/c1.json"
+mkdir -p "$W/oddp"
+printed=$(cd "$W/oddp" && { AWL_SANDBOX_HIDE=$odd "$AWL" -p x; "$AWL" log "$odd"; "$AWL" -p x --output-format json; } 2>&1)
+python3 - "$printed" <<'EOF2' && ok "messages before awl exits, and a reply in JSON, are text on their own row" || bad "control bytes before the exit" "$(cat -v <<<"$printed")"
+import json, re, sys
+rows = sys.argv[1].split("\n")
+assert not re.search("[\x00-\x1f\x7f-\x9f]", "".join(rows)), rows
+assert len(rows) == 3 and all("]52;c;aGk=" in r for r in rows[:2]), rows
+assert json.loads(rows[2])["response"] == "a \u009b31m\x7f b", rows[2]
+EOF2
 stop
 
 # 8zz. a burst of tool results never overfills the context (windows of 32K, 128K and 512K, counted by the server)

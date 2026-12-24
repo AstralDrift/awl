@@ -14,6 +14,7 @@ const auth = @import("auth.zig");
 const agy = @import("agy.zig");
 const session = @import("session.zig");
 const bufm = @import("buf.zig");
+const fit = @import("fit.zig");
 const Buf = bufm.Buf;
 const redact = @import("redact.zig");
 const mcp = @import("mcp.zig");
@@ -122,6 +123,8 @@ fn name(s: []const u8, dots: bool) bool {
 
 /// Where the accounts file goes, for a message when there is none.
 pub fn setupHint(out: *Buf) void {
+    const from = out.len;
+    defer fit.oneRow(out, from);
     if (why.len > 0) {
         out.print("no account: {s}", .{why});
         return;
@@ -242,6 +245,8 @@ fn api(c: Gcp, svc: Svc, method: []const u8, target: []const u8, req: []const u8
 
 /// Why a request failed, one line: Google's error message, with what to do for the common ones.
 fn failure(what: []const u8, status: u16, body: []const u8, out: *Buf) void {
+    const from = out.len;
+    defer fit.oneRow(out, from);
     out.print("{s}: ", .{what});
     if (status == 0) {
         redact.addWithheld(out, body, tok_b[0..tok_n], false);
@@ -670,7 +675,8 @@ pub fn render(c: Gcp, r: *Report, out: *Buf) void {
 }
 
 /// `s` padded with spaces to `w` columns (on the left when `right`).
-fn pad(out: *Buf, s: []const u8, w: usize, right: bool) void {
+fn pad(out: *Buf, text: []const u8, w: usize, right: bool) void {
+    const s = fit.row(text, std.math.maxInt(usize));
     const n = std.unicode.utf8CountCodepoints(s) catch s.len;
     if (!right) out.add(s);
     for (n..@max(n, w)) |_| out.byte(' ');
@@ -698,7 +704,7 @@ pub fn brief(out: *Buf) error{Cancel}!void {
     };
     var b: [2][16]u8 = undefined;
     out.print("project {s} ({s}):", .{ c.project, c.region });
-    if (top) |q| out.print(" busiest limit {s} per minute for {s}, peak {s} of {s} ({d}%) in the last 24h;", .{ q.kind, q.model, tk(q.peak.?, &b[0]), tk(q.limit, &b[1]), q.peak.? * 100 / q.limit });
+    if (top) |q| out.print(" busiest limit {s} per minute for {s}, peak {s} of {s} ({d}%) in the last 24h;", .{ q.kind, fit.row(q.model, 200), tk(q.peak.?, &b[0]), tk(q.limit, &b[1]), q.peak.? * 100 / q.limit });
     if (r.thr[0]) |n| out.print(" throttled (HTTP 429) {d} times in 24h", .{n});
     if (r.thr[1]) |n| out.print(", {d} in 7d", .{n});
     if (r.errs.len > 0) {
@@ -787,7 +793,9 @@ pub fn doctor(out: *Buf) error{Cancel}!bool {
     const step = struct {
         fn f(o: *Buf, ok: *bool, pass: bool, what: []const u8, comptime fmt: []const u8, a: anytype) void {
             o.print("{s} {s}: ", .{ if (pass) "ok  " else "FAIL", what });
+            const from = o.len;
             o.print(fmt, a);
+            fit.oneRow(o, from);
             o.byte('\n');
             ok.* = ok.* and pass;
         }
@@ -836,7 +844,7 @@ pub fn doctor(out: *Buf) error{Cancel}!bool {
         }
     }
     if (agy.path.len == 0) agy.find();
-    if (agy.path.len == 0) out.print("skip agy: {s}\n", .{if (agy.why_not.len > 0) agy.why_not else "Antigravity's agy CLI is not installed"}) else {
+    if (agy.path.len == 0) out.print("skip agy: {s}\n", .{if (agy.why_not.len > 0) fit.row(agy.why_not, 400) else "Antigravity's agy CLI is not installed"}) else {
         var cb: [4200]u8 = undefined;
         var o: [4096]u8 = undefined;
         var eb: [400]u8 = undefined;
@@ -906,7 +914,12 @@ pub fn main(args: []const [*:0]const u8) u8 {
     var r = Report{};
     defer r.deinit();
     read(c, w, user, false, &r) catch return 130;
-    if (as_json) json(c, &r, &out) else render(c, &r, &out);
+    if (as_json) {
+        var plain = Buf.init(64 << 20);
+        defer plain.free();
+        json(c, &r, &plain);
+        fit.addJson(&out, plain.items());
+    } else render(c, &r, &out);
     sys.writeAll(sys.stdout, out.items()) catch {};
     return if (r.errs.len == 0) 0 else 1;
 }

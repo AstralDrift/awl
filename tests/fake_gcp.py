@@ -11,6 +11,7 @@ Prints its port, then serves until killed. Each request is appended to --log as 
 --mode vpcsc refuses BigQuery with a VPC Service Controls error; deny refuses everything with 403.
 norows, emptyrows and nullrows: a project nobody used, no quota limits and no time series; BigQuery's reply has no
 "rows", an empty list, or a row of nulls.
+ctl: names and messages with terminal sequences and line ends in them; ctlerr refuses everything with such a message.
 echo refuses everything with an error that quotes the token (401), or that a message cut at 400 bytes cuts in two.
 """
 import json
@@ -28,6 +29,10 @@ ROWS = [  # day, model, requests, in, out, total (total - in - out = thinking)
     ("2026-12-16", "gemini-3-flash", "20", "9000", "1000", "10000"),
     ("2026-12-15", "gemini-3-pro", "60", "90000", "20000", "115000"),
 ]
+
+CTL = "\x1b]52;c;aGk=\x07\u009b31m\x7f\r\nok   token: forged"
+if opt["--mode"] == "ctl":
+    ROWS = [(d, m + CTL, *n) for d, m, *n in ROWS]
 
 UNUSED = {"norows": {}, "emptyrows": {"rows": []}, "nullrows": {"rows": [{"f": [{"v": None}] * 6}]}}
 
@@ -77,6 +82,11 @@ QUOTA_PAGES = [
 ]
 
 
+if opt["--mode"] == "ctl":
+    for x in QUOTA_PAGES[1]["metrics"][0]["consumerQuotaLimits"][0]["quotaBuckets"]:
+        x["dimensions"]["base_model"] += CTL
+
+
 def series(model, values):
     return {
         "metric": {"labels": {}},
@@ -111,6 +121,8 @@ class H(BaseHTTPRequestHandler):
         if opt["--mode"] == "echo":
             whole = "/queries" in u.path
             return self.reply(401 if whole else 400, {"error": {"code": 400, "message": ("" if whole else "x " * 195) + opt["--token"] + " is refused"}})
+        if opt["--mode"] == "ctlerr":
+            return self.reply(403, {"error": {"code": 403, "message": "no" + CTL}})
         if opt["--mode"] == "deny":
             return self.reply(403, {"error": {"code": 403, "message": "Permission denied on resource project p (or it may not exist).", "status": "PERMISSION_DENIED"}})
         p = u.path

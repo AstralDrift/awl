@@ -7872,6 +7872,47 @@ def one_row():
     t.close()
 
 
+def names_typed():
+    """A file's name in the prompt (Tab, a picker, the history, the external editor) is shown as text and sent as it is."""
+    ed = os.path.join(tempfile.mkdtemp(), "ed.py")
+    open(ed, "w").write("import sys; open(sys.argv[1], 'wb').write(b'by \\x1b]52;c;aGk=\\x07\\xc2\\x9b hand\\xe6')")
+    odd = "zed\x1b]52;c;aGk=\x07\u009b31m\u202e\ntail"
+    for args in ((), ("--full",)):
+        t = Tui([{"content": "said one"}, {"content": "said two", "pace": 0.3}, {"content": "said three"}], rows=30, cols=100, args=args,
+                EDITOR="python3 " + ed)
+        for n in (odd, "many1\x1b]52;c;aGk=\x07x", "many2\nfake row"):
+            open(os.path.join(t.d, n), "w").write("text of it")
+        t.send("look @ze\t", 0.4)
+        shown = [t.out.count(b"@zed?]52;c;aGk=??31m?")]
+        t.send(" now\r")
+        t.until("said one")
+        t.send("\x1b[A", 0.4)
+        fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 90, 0, 0))
+        os.kill(t.pid, signal.SIGWINCH)
+        time.sleep(0.5)
+        t.send("\x03", 0.2)
+        t.send("go @many\t", 0.6)
+        t.send("\x1b", 0.3)
+        t.send("\x03", 0.2)
+        t.send("\x07", 0.6)
+        t.until("by ?]52")
+        shown.append(t.out.count(b"by ?]52;c;aGk=?? hand?"))
+        t.send("\r", 0.15)
+        t.send("q \u009b31m\x1b[200~p\x1b]52;c;aGk=\x07\x1b[201~", 0.3)
+        t.until("said two")
+        time.sleep(0.3)
+        text = True
+        try:
+            t.out.decode()
+        except UnicodeDecodeError as x:
+            text = t.out[max(x.start - 40, 0):x.start + 40]
+        sent = [m["content"] for q in t.reqs()[:1] for m in q["messages"] if m["role"] == "user"]
+        check("a file's name in the prompt prints as text and is sent as it is%s" % (" in the full screen" if args else ""),
+              all(shown) and b"\x1b]52" not in t.out and "\u009b".encode() not in t.out and "\u202e".encode() not in t.out and text is True and any("look @" + odd in m for m in sent),
+              (shown, text, sent[-1:], [t.out[max(m.start() - 50, 0):m.start() + 30] for m in re.finditer(rb"\x1b\]52|\xc2\x9b|\xe2\x80\xae", t.out)][:4]))
+        t.close()
+
+
 def others_text():
     """What a server, an earlier prompt or a command's output says is shown as text: it neither drives the terminal nor
     passes for what awl itself knows."""
@@ -8134,6 +8175,7 @@ true_rows()
 tmux_resizes()
 resized_rows()
 one_row()
+names_typed()
 others_text()
 plain_words()
 questions()
