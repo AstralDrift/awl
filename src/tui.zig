@@ -1847,6 +1847,7 @@ fn holdImageFile(path: []const u8, mb: *[16]u8) ?[]const u8 {
 fn attachDropped(line: marked.Line) bool {
     const start = line.pasteAt();
     const pasted = line.text[start + 1 .. line.cur.*];
+    if (start == line.cur.*) return false;
     if (pasted.len > 3 * 4096 or line.text[0] == '!' or (start > 0 and commandWins(line.text[0..start]))) return false;
     if (start > 0 and std.mem.indexOfScalar(u8, marked.blanks, line.text[start - 1]) == null) return false;
     var whole = Buf.init(pasted.len);
@@ -1855,7 +1856,7 @@ fn attachDropped(line: marked.Line) bool {
     const dropped = std.mem.trim(u8, whole.items(), " \n");
     var pb: [4096]u8 = undefined;
     const path = if (isFile(dropped)) dropped else unquoted(dropped, &pb) orelse return false;
-    if (!isFile(path)) return false;
+    if (!marked.takes(path) or !isFile(path)) return false;
     if (sandbox.heldBack(path)) {
         ui.note("{s}: hidden from the model; not attached", .{path});
         return false;

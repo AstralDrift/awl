@@ -59,7 +59,7 @@ a space in it stands as `@"/its/path"`, which you can type too. A file dropped w
 you are typing.
 
 It stays a plain path when it is a folder, one of several, behind a word, or in a `!` line or a `/command`; also when
-`AWL_SANDBOX_HIDE` names it or it is a secret the sandbox hides (`~/.ssh`), and a line says so. Known credentials in the content are masked, as in
+`AWL_SANDBOX_HIDE` names it or the sandbox hides it (`~/.ssh`, awl's own config and session files), and a line says so. Known credentials in the content are masked, as in
 every `@file`. To send only the path of a file, delete the `@`.
 
 ## Limits

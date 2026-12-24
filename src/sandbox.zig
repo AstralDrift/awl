@@ -847,7 +847,7 @@ pub fn userHidden(abs: []const u8) bool {
 
 pub fn heldBack(abs: []const u8) bool {
     var rb: [4096]u8 = undefined;
-    return userHidden(abs) or (enforce and secret(resolve(abs, &rb)));
+    return userHidden(abs) or (enforce and ownRule(resolve(abs, &rb)));
 }
 
 fn inHide(p: []const u8) bool {
@@ -3739,11 +3739,15 @@ pub fn hidden(abs: []const u8) bool {
 
 /// hidden() but for AWL_SANDBOX_HIDE: `p` (resolved) is hidden from commands by the sandbox's own rules.
 fn ruleHidden(p: []const u8) bool {
+    return ownRule(p) or (closed and under(p, home) and !inSessions(p) and !shown(p));
+}
+
+fn ownRule(p: []const u8) bool {
     if (under(p, "/proc") or under(p, "/run/user") or wslMasked(p)) return true;
     var vb: [4096]u8 = undefined;
     if (inSessions(p) and (session.view_path.len == 0 or !std.mem.eql(u8, p, resolve(session.view_path, &vb)))) return true;
     if (under(p, wholeDir())) return true; // (backup and swap files of the config too)
-    return secret(p) or (closed and under(p, home) and !inSessions(p) and !shown(p));
+    return secret(p);
 }
 
 /// `p` (resolved) is one of `secrets` or in one, and AWL_SANDBOX_HOME does not name it.

@@ -54,6 +54,11 @@ pub fn drawn(c: u8) ?[]const u8 {
     };
 }
 
+pub fn takes(text: []const u8) bool {
+    for (text) |c| if (c == message_end or c >= first_reserved) return false;
+    return true;
+}
+
 pub fn fromFile(text: []u8) void {
     for (text) |*c| {
         if (c.* >= first_reserved) {

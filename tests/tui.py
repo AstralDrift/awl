@@ -7737,11 +7737,28 @@ def dropped_files():
     u = t.users()[-1]
     check("dropped while awl works: attached to the message that waits", isinstance(u, list) and u[0]["text"] == "read @%s and [image 1]" % at("plain.txt") + block("plain.txt", "alpha\n") and len(u) == 2, str(u)[:300])
     t.close()
+    t = Prompt()
+    for url in ("file://" + at("plain.txt") + "%00", "file://" + at("plain.txt") + "%00.png", "file://" + at("plain.txt") + "%FE"):
+        t.type(pasted(url), " now")
+        u = t.enter()
+        check("dropped: a file:// address with a byte no name has stays text, " + url[-4:], u == url + " now", u)
+    t.close()
     if subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
         t = Prompt(AWL_SANDBOX="on")
         t.type(drop(at(".ssh", "id_x")), " now")
         u = t.enter()
         check("dropped: a key in ~/.ssh stays a path", u == at(".ssh", "id_x") + " now", u)
+        os.makedirs(at("cfg", "awl"), exist_ok=True)
+        open(at("cfg", "awl", "config"), "w").write("AWL_KEY=k\n")
+        os.symlink(at("cfg", "awl", "config"), at("link.txt"))
+        session = glob.glob(os.path.join(t.sess, "*.jsonl"))[0]
+        for name, p in (("awl's config", at("cfg", "awl", "config")), ("a link to it", at("link.txt")), ("a session file", session)):
+            t.type(drop(p), " now")
+            u = t.enter()
+            check("dropped: %s stays a path" % name, u == p + " now", str(u)[:300])
+        t.type(drop(at("plain.txt")), "now")
+        u = t.enter()
+        check("dropped: a file of the home folder attaches with the sandbox on", u == "@%s now" % at("plain.txt") + block("plain.txt", "alpha\n"), u)
         t.close()
     close()
 
