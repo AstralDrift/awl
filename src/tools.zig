@@ -1832,7 +1832,7 @@ var told_lock: u64 = 0; // the last sandbox.unlockable() the screen showed
 fn notLocked(out: *Buf, what: []const u8, why: []const u8) bool {
     out.print("not {s}: {s} awl cannot keep its own settings from commands here. Only the user can solve this: tell them awl shows how on their screen, and do not work around it.", .{ what, std.mem.sliceTo(why, '\n') });
     const h = std.hash.Wyhash.hash(0, why);
-    if (h != told_lock) ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{why});
+    if (h != told_lock) ui.noteAs(false, "the model's commands, write and edit do not run here: {s}", .{ui.eachLine(why)});
     told_lock = h;
     refuse(.sandbox);
     return false;

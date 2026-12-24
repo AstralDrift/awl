@@ -25,6 +25,10 @@ const max_file = 16 << 20; // larger files are not saved (and say so)
 var log = Buf.init(512 << 20);
 var turn: u32 = 0;
 
+fn asText(path: []const u8) []const u8 {
+    return @import("fit.zig").row(path, std.math.maxInt(usize));
+}
+
 pub fn newTurn() void {
     turn += 1;
 }
@@ -132,7 +136,7 @@ pub fn undo(write: Write, out: *Buf) usize {
     }
     if (skipped.len > skipped_said) {
         var it = std.mem.splitScalar(u8, skipped.items()[skipped_said .. skipped.len - 1], 0);
-        while (it.next()) |p| out.print("not tracked (over 16 MB): {s}\n", .{p});
+        while (it.next()) |p| out.print("not tracked (over 16 MB): {s}\n", .{asText(p)});
         skipped_said = skipped.len;
     }
     const last = newest();
@@ -169,19 +173,19 @@ pub fn undo(write: Write, out: *Buf) usize {
         if (r.existed) {
             tmp.reset();
             if (write(r.path, &.{r.bytes}, r.mode, &tmp)) {
-                out.print("restored {s}\n", .{r.path});
+                out.print("restored {s}\n", .{asText(r.path)});
                 n += 1;
-            } else out.print("could not restore {s}: {s}\n", .{ r.path, tmp.items() });
+            } else out.print("could not restore {s}: {s}\n", .{ asText(r.path), tmp.items() });
         } else {
             var pb: [4096]u8 = undefined;
             const rc = linux.unlinkat(linux.AT.FDCWD, sys.z(&pb, r.path), 0);
             if (linux.errno(rc) == .SUCCESS) {
-                out.print("removed {s} (created by that turn)\n", .{r.path});
+                out.print("removed {s} (created by that turn)\n", .{asText(r.path)});
                 n += 1;
             } else if (linux.errno(rc) == .NOENT) {
-                out.print("{s} (created by that turn) was already gone\n", .{r.path});
+                out.print("{s} (created by that turn) was already gone\n", .{asText(r.path)});
                 n += 1;
-            } else out.print("could not remove {s}\n", .{r.path});
+            } else out.print("could not remove {s}\n", .{asText(r.path)});
         }
     }
     // each command's list of what its first tree left out
@@ -1210,10 +1214,10 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
     for (items.items) |x| switch (x.act) {
         .remove => {
             if (!removeAt(x.path, false)) {
-                out.print("could not remove {s}\n", .{x.path});
+                out.print("could not remove {s}\n", .{asText(x.path)});
                 continue;
             }
-            if (n < list_max) out.print("removed {s} (created by that turn)\n", .{x.path});
+            if (n < list_max) out.print("removed {s} (created by that turn)\n", .{asText(x.path)});
             n += 1;
             // and the folders that held only it, unless they were there (empty: in the left-out list)
             var dp = x.path;
@@ -1222,33 +1226,33 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
                 if (covered(lefts[x.ri].?, dp) or !removeAt(dp, true)) break;
             }
         },
-        .changed => out.print("left alone (changed since that turn): {s}\n", .{x.path}),
-        .between => out.print("left alone (changed between that turn's commands, not by them): {s}\n", .{x.path}),
-        .existed => out.print("left alone (it was there before that turn, untracked): {s}\n", .{x.path}),
-        .big => out.print("left alone (over 16 MB, not tracked): {s}\n", .{x.path}),
-        .unreadable => out.print("left alone (unreadable during the session, not tracked): {s}\n", .{x.path}),
-        .guarded => out.print("left alone (guarded): {s}\n", .{x.path}),
+        .changed => out.print("left alone (changed since that turn): {s}\n", .{asText(x.path)}),
+        .between => out.print("left alone (changed between that turn's commands, not by them): {s}\n", .{asText(x.path)}),
+        .existed => out.print("left alone (it was there before that turn, untracked): {s}\n", .{asText(x.path)}),
+        .big => out.print("left alone (over 16 MB, not tracked): {s}\n", .{asText(x.path)}),
+        .unreadable => out.print("left alone (unreadable during the session, not tracked): {s}\n", .{asText(x.path)}),
+        .guarded => out.print("left alone (guarded): {s}\n", .{asText(x.path)}),
         .restore, .skip => {},
     };
     var bpos: usize = 0;
     for (items.items) |x| if (x.act == .restore) {
         const body = nextBlob(blobs.items(), &bpos) orelse {
-            out.print("could not restore {s}\n", .{x.path});
+            out.print("could not restore {s}\n", .{asText(x.path)});
             break;
         };
         const put = putBack(x.path, x.mode, body, &modesOf(plan, recs[x.ri]));
         if (put == .failed) {
-            out.print("could not restore {s}\n", .{x.path});
+            out.print("could not restore {s}\n", .{asText(x.path)});
             continue;
         }
-        if (n < list_max) out.print("restored {s}{s}\n", .{ x.path, if (put == .mode_unknown) " (its permissions are not known: only you can read it now)" else "" });
+        if (n < list_max) out.print("restored {s}{s}\n", .{ asText(x.path), if (put == .mode_unknown) " (its permissions are not known: only you can read it now)" else "" });
         n += 1;
     };
     if (n > list_max) out.print("and {d} more\n", .{n - list_max});
     var named: usize = 0;
     var ig = std.mem.splitScalar(u8, ignored.items(), 0);
     while (ig.next()) |p| if (p.len > 0 and !covered(lefts[ign_ri.?].?, p)) {
-        if (named < list_max) out.print("left in place (new since that turn's command changed a .gitignore that ignores it): {s}\n", .{p});
+        if (named < list_max) out.print("left in place (new since that turn's command changed a .gitignore that ignores it): {s}\n", .{asText(p)});
         named += 1;
     };
     if (named > list_max) out.print("and {d} more left in place\n", .{named - list_max});
@@ -1322,7 +1326,7 @@ test "undo restores the newest turn, then the one before" {
     var ab: [96]u8 = undefined;
     const a = try std.fmt.bufPrint(&ab, "{s}/a.txt", .{dir});
     var nb: [96]u8 = undefined;
-    const new = try std.fmt.bufPrint(&nb, "{s}/new.txt", .{dir});
+    const new = try std.fmt.bufPrint(&nb, "{s}/new\nrestored x\x1b[2J", .{dir});
     var tmp = Buf.init(4096);
     defer tmp.free();
     _ = fakeWrite(a, &.{"one\n"}, null, &tmp);
@@ -1344,6 +1348,8 @@ test "undo restores the newest turn, then the one before" {
     var rb: [64]u8 = undefined;
     try t.expectEqualStrings("two\n", try sys.readFile(a, &rb));
     try t.expectError(error.NotFound, sys.readFile(new, &rb));
+    try t.expect(std.mem.indexOf(u8, out.items(), "\nrestored x") == null);
+    try t.expect(std.mem.indexOf(u8, out.items(), "/new restored x [2J (created by that turn)\n") != null);
     try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
     try t.expectEqualStrings("one\n", try sys.readFile(a, &rb));
     try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));

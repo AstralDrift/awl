@@ -156,6 +156,44 @@ pub fn plain(s: []u8) usize {
     return w;
 }
 
+pub const Stream = struct {
+    b: [4]u8 = undefined,
+    n: usize = 0,
+
+    pub fn next(x: *Stream, c: u8, out: *[5]u8) []const u8 {
+        var k: usize = 0;
+        if (x.n > 0 and c & 0xC0 == 0x80) {
+            x.b[x.n] = c;
+            x.n += 1;
+            if (x.n < std.unicode.utf8ByteSequenceLength(x.b[0]) catch unreachable) return "";
+            const s = x.b[0..x.n];
+            x.n = 0;
+            const cp = std.unicode.utf8Decode(s) catch return "?";
+            if (cp < 0xA0) return "";
+            @memcpy(out[0..s.len], s);
+            return out[0..s.len];
+        }
+        if (x.n > 0) {
+            x.n = 0;
+            out[0] = '?';
+            k = 1;
+        }
+        if (c >= 0x80) {
+            if (std.unicode.utf8ByteSequenceLength(c)) |_| {
+                x.b[0] = c;
+                x.n = 1;
+                return out[0..k];
+            } else |_| out[k] = '?';
+        } else if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) return out[0..k] else out[k] = c;
+        return out[0 .. k + 1];
+    }
+
+    pub fn end(x: *Stream) []const u8 {
+        defer x.n = 0;
+        return if (x.n > 0) "?" else "";
+    }
+};
+
 const t = std.testing;
 fn expectFit(want: []const u8, want_cols: usize, s: []const u8, w: usize) !void {
     var b = Buf.init(4096);

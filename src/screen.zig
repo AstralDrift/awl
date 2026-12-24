@@ -250,6 +250,7 @@ pub fn toEnd() void {
 }
 
 pub fn cells(c: []const u8) usize {
+    if (c.len != std.unicode.utf8ByteSequenceLength(c[0]) catch 1) return 1;
     const cp = std.unicode.utf8Decode(c) catch return 1;
     if (cp < 0x300) return 1;
     const joins = [_][2]u21{
@@ -282,6 +283,7 @@ pub fn cells(c: []const u8) usize {
 test "cells: the signs models put in tables, as tmux, kitty, foot and Ghostty draw them" {
     for ([_][]const u8{ "✅", "❌", "🚀", "🟢", "⭐", "⏳", "中", "가", "🎉" }) |c| try std.testing.expectEqual(@as(usize, 2), cells(c));
     for ([_][]const u8{ "a", "é", "ж", "✓", "•", "─", "…", "⚠", "→", "█" }) |c| try std.testing.expectEqual(@as(usize, 1), cells(c));
+    for ([_][]const u8{ "\xe6\xbc", "\xf0", "\xf0\x9f\x98", "\xc3", "\xff", "\x80" }) |c| try std.testing.expectEqual(@as(usize, 1), cells(c));
     for ([_][]const u8{ "\u{301}", "\u{200d}", "\u{1f3fd}" }) |c| try std.testing.expectEqual(@as(usize, 0), cells(c));
     try std.testing.expectEqual(@as(usize, 2), cells("⚠") + cells("\u{fe0f}"));
 }
@@ -462,6 +464,7 @@ fn at(x: usize, y: usize, clamp: bool) ?Point {
     const from_top = shown_view - @min(@max(y, 1), shown_view);
     if (from_top >= shown_fill) return null;
     const s = shown[from_top];
+    if (s.l >= lineCount()) return null;
     const l = line(s.l);
     const end = @min(s.r.b, l.len); // the line may have been rewritten since the frame
     var i = @min(s.r.a, end);
@@ -681,6 +684,24 @@ test "wrap: breaks after a space when the row has one, carrying colors" {
     try tt.expectEqualStrings("\x1b[31mworld ", l[rs[1].a..rs[1].b]);
     try tt.expectEqualStrings("foo", l[rs[2].a..rs[2].b]);
     try tt.expectEqualStrings("\x1b[31m", rs[2].sgr);
+}
+
+test "lines cut away since the last frame: a press or a drag over them selects nothing" {
+    reset();
+    defer reset();
+    feed("a\nb\nc\nd\n");
+    var rows: [8]Slot = undefined;
+    shown_fill = collect(4, 80, &rows);
+    @memcpy(shown[0..shown_fill], rows[0..shown_fill]);
+    shown_view = 4;
+    starts.reset();
+    text.reset();
+    feed("e\n");
+    press(1, 4);
+    try tt.expect(anchor == null);
+    press(1, 1);
+    drag(2, 4);
+    try tt.expectEqual(@as(usize, 0), head.l);
 }
 
 /// The text at the top of a view of `view` rows, `w` columns wide.

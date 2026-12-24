@@ -125,9 +125,10 @@ pub fn progress(n: usize) void {
 }
 
 /// A tool call started (from ui.tool).
-pub fn activity(name: []const u8, summary: []const u8) void {
+pub fn activity(name0: []const u8, summary: []const u8) void {
     if (live_fd < 0) return;
-    now_doing = std.fmt.bufPrint(&doing_b, "{s} {s}", .{ name, cutUtf8(summary, doing_b.len -| name.len -| 1) }) catch name;
+    const name = cutUtf8(name0, doing_b.len / 2);
+    now_doing = std.fmt.bufPrint(&doing_b, "{s} {s}", .{ name, cutUtf8(summary, doing_b.len - name.len - 1) }) catch name;
     writeSoon();
 }
 
@@ -1322,6 +1323,20 @@ const StatusDir = struct {
         sys.envp = d.saved;
     }
 };
+
+test "the status line of a call whose name is longer than the line" {
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    const was = enabled;
+    enabled = true;
+    defer enabled = was;
+    begin();
+    defer end();
+    activity("n" ** 400, "what it does");
+    try std.testing.expect(now_doing.ptr == &doing_b);
+    try std.testing.expect(std.mem.endsWith(u8, now_doing, "n what it does"));
+}
 
 test "a status file read while its owner writes it is whole" {
     const t = std.testing;
