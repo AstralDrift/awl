@@ -614,6 +614,7 @@ fn stepAside() void {
 }
 
 fn resized() void {
+    ui.redrawAll();
     if (screen.on or ui.busy or modal or dash.on) return;
     ui.sceneEnd();
     if (editor) |e| if (e.up) e.render();
