@@ -95,6 +95,17 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   record how many lines of the message are awl's own note (`note_lines`) (#237).
 - `awl log`: a prompt that is the last line of a session file, its text not written, is shown (#237).
 - Where awl takes git trees around a command (the full-screen interface, or `AWL_CHANGES=on`), the session file names them (#237).
+- When `AWL_KEY_CMD` fails to renew the key, the key in use stays as it was.
+- A sandbox that had to be started again, as a file changed meanwhile, leaves no process and no open file behind.
+- Credentials are withheld in the short command or prompt that a notice about a background job or agent quotes.
+- An MCP server's error messages, and the names and addresses in its results, have a size limit too, not only its text.
+- A clipboard or PDF tool that closes its output and goes on is stopped at its time limit.
+- Ctrl-C ends the command of `AWL_KEY_CMD` also when it comes as that command starts.
+- `AWL_KEY_CMD`: the limit of a minute and Ctrl-C hold until the command has ended, also when it closed its output.
+- A table of mounts too large to read no longer holds awl up: the sandbox is refused.
+- A malformed list in an MCP server's answer no longer ends awl.
+- A subagent that could not start leaves no empty session file.
+- An MCP server stopped as it starts gets SIGTERM like any other, not SIGKILL a second later.
 
 ## v0.6.0 (2026-12-23)
 

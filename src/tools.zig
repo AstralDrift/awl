@@ -1138,6 +1138,11 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         return null;
     }).len;
     const file = s.file_b[0..s.file_n];
+    var started = false;
+    defer if (!started and cmd == null and sess == null) {
+        var ub: [513]u8 = undefined;
+        _ = linux.unlink(sys.z(&ub, file));
+    };
     var cb: [4200]u8 = undefined;
     const cmd_z: [:0]const u8 = if (cmd) |c| std.fmt.bufPrintZ(&cb, "{s}", .{c}) catch {
         out.add("not run: AWL_ADVISOR_CMD is too long");
@@ -1219,6 +1224,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     s.pid = @intCast(pid_rc);
     s.fd = p[0];
     @import("agent.zig").granted += s.share;
+    started = true;
     return s;
 }
 
@@ -1330,8 +1336,8 @@ fn keepBg(s: *Sub, prompt: []const u8, out: *Buf) bool {
     s.args = ""; // the call's arguments are freed after the call; takeSub must never match it
     verdict.job = job_seq;
     verdict.status = .background;
-    slot.* = .{ .sub = s.*, .id = job_seq, .session = session.opened, .what_n = @min(prompt.len, 60) };
-    @memcpy(slot.what[0..slot.what_n], prompt[0..slot.what_n]);
+    slot.* = .{ .sub = s.*, .id = job_seq, .session = session.opened };
+    slot.what_n = startOf(prompt, &slot.what);
     for (slot.what[0..slot.what_n]) |*c| if (c.* == '\n') {
         c.* = ' ';
     };
@@ -1373,8 +1379,7 @@ fn finishBg(b: *Bg, out: *Buf) void {
     out.add(done ++ "]\n");
     const ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch false;
     if (!ok and out.len >= at + failed.len) @memcpy(out.items()[at..][0..failed.len], failed);
-    const what = b.what[0 .. b.what_n - if (b.what_n < b.what.len) 0 else redact.edge(b.what[0..b.what_n])];
-    addEnd(.{ .id = b.id, .agent = true, .how = if (ok) .done else .failed }, if (redact.on) what[0..redact.scan(what).len] else what);
+    addEnd(.{ .id = b.id, .agent = true, .how = if (ok) .done else .failed }, b.what[0..b.what_n]);
     endSub(&s, out);
     out.add("\n");
     jobEnded(b.id, b.session, true, @intFromBool(!ok));
@@ -2956,6 +2961,13 @@ fn hadRead(gitpath: []const u8) bool {
     return false;
 }
 
+fn startOf(s: []const u8, b: []u8) usize {
+    const l = agents.cutUtf8(s, b.len);
+    @memcpy(b[0..l.len], l);
+    const whole = l.len - if (l.len < s.len) redact.edge(l) else 0; // no half of a key
+    return if (redact.on) redact.scan(b[0..whole]).len else whole;
+}
+
 // Background jobs (bash with background=true): own session, output in a log file.
 // grp != 0: what a command left running in the background (`cmd &`) still writes to its output after it exited;
 // pid is then the drainer that copies that output to the log, and grp the command's process group.
@@ -2977,12 +2989,8 @@ const Job = struct {
     line_n: usize = 0,
 
     fn command(j: *Job, cmd_: []const u8) void {
-        j.cmd_n = @min(cmd_.len, j.cmd.len);
-        @memcpy(j.cmd[0..j.cmd_n], cmd_[0..j.cmd_n]);
-        const l = agents.cutUtf8(cmd_, j.line.len);
-        @memcpy(j.line[0..l.len], l);
-        const whole = l.len - if (l.len < cmd_.len) redact.edge(l) else 0; // no half of a key
-        j.line_n = if (redact.on) redact.scan(j.line[0..whole]).len else whole;
+        j.cmd_n = startOf(cmd_, &j.cmd);
+        j.line_n = startOf(cmd_, &j.line);
     }
     /// One the end of a reply waits for, and whose end wakes the model: not what a command left behind,
     /// nor one the user stopped (that is told with the next tool result or prompt).
@@ -3028,7 +3036,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     if (sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) {
-        sys.close(lfd);
+        for ([_]i32{ lfd, pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
         return errMsg(out, "background", "fork", error.Sys);
     }
     const pid: linux.pid_t = @intCast(pid_rc);
@@ -3606,8 +3614,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (adoptable and sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = true });
         const pid_rc = linux.fork();
         if (linux.errno(pid_rc) != .SUCCESS) {
-            sys.close(p[0]);
-            sys.close(p[1]);
+            for ([_]i32{ p[0], p[1], pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
             return errMsg(out, "spawn", "fork", error.Sys);
         }
         break :blk @intCast(pid_rc);
@@ -5008,6 +5015,111 @@ test "spawn: held output has 16 places of its own; killJobs stops what holds it"
     killJobs();
     for (jobs) |j| try t.expect(j.pid == 0);
     try t.expect(goneSoon(procAlive, last));
+}
+test "a notice about a job or agent shows no part of a key its command or prompt was cut in" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    const key = "gh" ++ "p_" ++ "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A";
+    inline for (.{ ": " ++ "x" ** 32 ++ " ", ": " }) |pad| {
+        out.reset();
+        const cmd = pad ++ key ++ " and the rest of a line that is longer than sixty bytes";
+        const pid_rc = linux.fork();
+        if (pid_rc == 0) linux.exit_group(0);
+        const slot = freeSlot(false).?;
+        job_seq += 1;
+        slot.* = .{ .pid = @intCast(pid_rc), .id = job_seq, .session = session.opened };
+        slot.command(cmd);
+        for (0..400) |_| {
+            reapJobs(&out, false);
+            if (out.len > 0) break;
+            sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+        }
+        try t.expect(std.mem.indexOf(u8, out.items(), "exited with code 0") != null);
+        try leaks(out.items(), key);
+        out.reset();
+        var p: [2]i32 = undefined;
+        try t.expect(linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) == .SUCCESS);
+        const sub_rc = linux.fork();
+        if (sub_rc == 0) linux.exit_group(0);
+        sys.close(p[1]);
+        var s = Sub{ .args = "", .pid = @intCast(sub_rc), .fd = p[0], .from = 0, .t0 = sys.nowNs() };
+        try t.expect(keepBg(&s, cmd, &out));
+        out.reset();
+        for (&bg) |*b| if (b.id == job_seq) finishBg(b, &out);
+        try t.expect(std.mem.indexOf(u8, out.items(), "is done; its answer:") != null);
+        try leaks(out.items(), key);
+    }
+}
+fn openFds() !usize {
+    const fd = try sys.open("/proc/self/fd", .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
+    defer sys.close(fd);
+    var n: usize = 0;
+    var b: [4096]u8 align(8) = undefined;
+    while (true) {
+        const got = try sys.check(linux.getdents64(fd, &b, b.len));
+        if (got == 0) return n;
+        var off: usize = 0;
+        while (off < got) : (n += 1) off += @as(*align(1) linux.dirent64, @ptrCast(&b[off])).reclen;
+    }
+}
+
+fn noForks() !linux.rlimit {
+    var old: linux.rlimit = undefined;
+    _ = linux.getrlimit(.NPROC, &old);
+    _ = linux.setrlimit(.NPROC, &.{ .cur = 0, .max = old.max });
+    const rc = linux.fork();
+    if (rc == 0) linux.exit_group(0);
+    if (linux.errno(rc) != .SUCCESS) return old;
+    _ = linux.setrlimit(.NPROC, &old);
+    var st: u32 = 0;
+    _ = linux.wait4(@intCast(rc), &st, 0, null);
+    return error.SkipZigTest;
+}
+
+test "fork fails: a command and a background job leave no pipe open" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    const was = sandbox.on;
+    defer sandbox.on = was;
+    const old = try noForks();
+    defer _ = linux.setrlimit(.NPROC, &old);
+    sandbox.on = true;
+    const seq = job_seq;
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "true" };
+    const before = try openFds();
+    try t.expect(!try spawn(&a, 5000, &out, .bash, true, null));
+    try t.expectEqual(before, try openFds());
+    try t.expect(!startJob("true", &out));
+    var pb: [64]u8 = undefined;
+    _ = linux.unlink(try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), seq + 1 }));
+    try t.expectEqual(before, try openFds());
+}
+test "fork fails: a subagent that did not start leaves no session file" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var eb: [96]u8 = undefined;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    sys.envp = &.{(try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}/state", .{d})).ptr};
+    const meta = session.start_meta;
+    defer session.start_meta = meta;
+    session.start_meta = "{\"v\":1,\"cwd\":\"/\"}";
+    var fb: [4096]u8 = undefined;
+    const made = session.newChild(&fb, "x") orelse return error.TestUnexpectedResult;
+    var pb: [600]u8 = undefined;
+    const old = try noForks();
+    defer _ = linux.setrlimit(.NPROC, &old);
+    try t.expect(startSub("{}", "a task", made, &out, false, 1) == null);
+    try t.expect(sys.exists(made));
+    _ = linux.unlink(sys.z(&pb, made));
+    const dir = std.fs.path.dirname(made).?;
+    _ = linux.rmdir(sys.z(&pb, dir));
+    try t.expect(!sys.exists(dir));
+    try t.expect(startSub("{}", "a task", null, &out, false, 1) == null);
+    try t.expect(std.mem.endsWith(u8, out.items(), "not run: fork failed"));
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.rmdir(sys.z(&pb, dir))));
 }
 test "spawn: a drainer does not keep awl's own output open after awl dies" {
     var pp: [2]i32 = undefined;

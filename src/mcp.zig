@@ -30,6 +30,7 @@ pub const schema_cap = 32 * 1024;
 const desc_cap = 2048;
 /// The most text a call's result gives the model.
 const result_cap = 48 * 1024;
+const names_cap = 4 * 1024;
 /// How long a server may take to start (initialize and tools/list) and to answer one call
 /// (AWL_MCP_TIMEOUT, seconds).
 pub var timeout_ms: u64 = 60_000;
@@ -135,8 +136,10 @@ pub const J = struct {
     }
     /// The next item as text; null at the end.
     pub fn item(j: *J) ?[]const u8 {
-        if ((j.sc.peekNextTokenType() catch return null) == .array_end) return null;
-        return j.value();
+        return switch (j.sc.peekNextTokenType() catch return null) {
+            .array_end, .object_end, .end_of_document => null,
+            else => j.value(),
+        };
     }
     fn value(j: *J) ?[]const u8 {
         const at = j.sc.cursor;
@@ -1014,7 +1017,8 @@ pub fn call(i: usize, args0: []const u8, out: *Buf) error{Cancel}!bool {
         },
     };
     if (m.err) |e| {
-        out.print("MCP error from {s}: {s}", .{ s.name, e });
+        out.print("MCP error from {s}: ", .{s.name});
+        leftOut(out, capped(out, e, result_cap));
         return false;
     }
     return render(a, t.name, m.result orelse "{}", out);
@@ -1037,7 +1041,12 @@ pub fn render(a: std.mem.Allocator, name: []const u8, result: []const u8, out: *
     var cut: usize = 0;
     var parts: usize = 0;
     var l = J.open(a, content, true) orelse J.open(a, "[]", true).?;
+    const most = base + result_cap + names_cap;
     while (l.item()) |c| : (parts += 1) {
+        if (out.len >= most) {
+            cut += c.len;
+            continue;
+        }
         if (out.len > base) out.byte('\n');
         const ty = str(a, get(a, c, "type")) orelse "";
         var text: []const u8 = "";
@@ -1048,18 +1057,29 @@ pub fn render(a: std.mem.Allocator, name: []const u8, result: []const u8, out: *
         } else if (std.mem.eql(u8, ty, "resource")) {
             const res = get(a, c, "resource");
             text = str(a, get(a, res, "text")) orelse "";
-            if (text.len == 0) out.print("[resource {s}]", .{str(a, get(a, res, "uri")) orelse "?"});
+            if (text.len == 0) cut += address(out, "resource", str(a, get(a, res, "uri")), most);
         } else if (std.mem.eql(u8, ty, "resource_link")) {
-            out.print("[link {s}]", .{str(a, get(a, c, "uri")) orelse "?"});
+            cut += address(out, "link", str(a, get(a, c, "uri")), most);
         } else out.print("[{s} content, not shown]", .{ty[0..@min(ty.len, 40)]});
         cut += capped(out, text, (base + result_cap) -| out.len);
     }
     if (parts == 0) if (structured) |sc| {
         cut += capped(out, sc, (base + result_cap) -| out.len);
     };
-    if (cut > 0) out.print("\n[… {d} bytes of the result left out …]", .{cut});
+    leftOut(out, cut);
     if (out.len == base) out.add(if (is_error) "the tool reported an error, with no text" else "(no output)");
     return !is_error;
+}
+
+fn address(out: *Buf, what: []const u8, uri: ?[]const u8, most: usize) usize {
+    out.print("[{s} ", .{what});
+    const cut = capped(out, uri orelse "?", most -| out.len);
+    out.byte(']');
+    return cut;
+}
+
+fn leftOut(out: *Buf, cut: usize) void {
+    if (cut > 0) out.print("\n[… {d} bytes of the result left out …]", .{cut});
 }
 
 /// As much of `s` as fits in `room`; a key cut in two goes with the cut. Returns the bytes left out.
@@ -1109,6 +1129,10 @@ fn image(a: std.mem.Allocator, name: []const u8, data: []const u8, out: *Buf) vo
     out.add("[image attached below]");
 }
 
+fn terminate(s: *const Server) void {
+    if (linux.errno(linux.kill(-s.pid, .TERM)) == .SRCH) _ = linux.kill(s.pid, .TERM);
+}
+
 /// Stop `s`: its stdin and stdout closed, its process group sent SIGTERM, SIGKILL after a second.
 /// Its exit status.
 fn stopOne(s: *Server) ?u32 {
@@ -1117,7 +1141,7 @@ fn stopOne(s: *Server) ?u32 {
         sys.close(f.*);
         f.* = -1;
     };
-    _ = linux.kill(-s.pid, .TERM);
+    terminate(s);
     var st: u32 = 0;
     const end = sys.nowNs() + 1000 * std.time.ns_per_ms;
     var done = false;
@@ -1140,7 +1164,7 @@ pub fn stop() void {
     for (servers[0..n_servers]) |*s| if (s.pid != 0) {
         sys.close(s.to);
         s.to = -1;
-        _ = linux.kill(-s.pid, .TERM);
+        terminate(s);
     };
     for (servers[0..n_servers]) |*s| _ = stopOne(s);
     var db: [4096]u8 = undefined;
@@ -1640,4 +1664,74 @@ test "J: values as text, strings unescaped, items of a list" {
     try tst.expectEqualStrings("{\"k\":[]}", l.item().?);
     try tst.expectEqualStrings("3", l.item().?);
     try tst.expect(l.item() == null);
+}
+
+test "render: names and addresses count toward the size cap, an error message has it too" {
+    var b: [1 << 20]u8 = undefined;
+    var fb = std.heap.FixedBufferAllocator.init(&b);
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    const uri = "u " ** result_cap;
+    inline for (.{ "{\"type\":\"resource_link\",\"uri\":\"" ++ uri ++ "\"}", "{\"type\":\"resource\",\"resource\":{\"uri\":\"" ++ uri ++ "\"}}", "{\"type\":\"audio\"}" ++ ",{\"type\":\"audio\"}" ** 5000, "{}" ++ ",{}" ** (2 * result_cap) }) |c| {
+        o.reset();
+        fb.reset();
+        try tst.expect(render(fb.allocator(), "s__t", "{\"content\":[" ++ c ++ "]}", &o));
+        try tst.expect(o.len > result_cap and o.len < result_cap + 5000);
+        try tst.expect(std.mem.endsWith(u8, o.items(), " bytes of the result left out …]"));
+    }
+    o.reset();
+    fb.reset();
+    const after = "{\"content\":[{\"type\":\"text\",\"text\":\"" ++ "z " ** result_cap ++ "\"},{\"type\":\"resource_link\",\"uri\":\"https://x\"}]}";
+    try tst.expect(render(fb.allocator(), "s__t", after, &o));
+    try tst.expect(std.mem.indexOf(u8, o.items(), "\n[link https://x]\n[…") != null);
+}
+
+test "call: an error message of any length is cut at the size cap" {
+    forget();
+    defer forget();
+    var to: [2]i32 = undefined;
+    try tst.expect(linux.errno(linux.pipe2(&to, .{ .CLOEXEC = true })) == .SUCCESS);
+    const f: i32 = @intCast(linux.memfd_create("answer", linux.MFD.CLOEXEC));
+    defer for ([_]i32{ to[0], to[1], f }) |x| sys.close(x);
+    try sys.writeAll(f, "{\"id\":1,\"error\":{\"message\":\"" ++ "e " ** result_cap ++ "\"}}\n");
+    _ = linux.lseek(f, 0, linux.SEEK.SET);
+    servers[0] = .{ .name = "s", .to = to[1], .from = f, .state = .ready };
+    defer servers[0].rb.free();
+    n_servers = 1;
+    tools[0] = .{ .server = 0, .name = "s__t", .orig = "t", .desc = "", .schema = "{}" };
+    n_tools = 1;
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    try tst.expect(!try call(0, "{}", &o));
+    try tst.expect(std.mem.startsWith(u8, o.items(), "MCP error from s: e e "));
+    try tst.expect(o.len < result_cap + 200);
+    try tst.expect(std.mem.endsWith(u8, o.items(), " bytes of the result left out …]"));
+}
+
+test "J: a list closed by the wrong bracket, or not at all, ends there" {
+    var b: [8192]u8 = undefined;
+    var fb = std.heap.FixedBufferAllocator.init(&b);
+    for ([_][]const u8{ "[1}", "[1 }", "[{}}", "[1", "[1,}", "[1,]", "[1:2]" }) |x| {
+        var l = J.open(fb.allocator(), x, true).?;
+        try tst.expect(l.item() != null);
+        try tst.expect(l.item() == null);
+    }
+    for ([_][]const u8{ "{\"a\"]", "{\"a\":]", "{\"a\":}", "{\"a\"", "{]", "[}" }) |x| {
+        try tst.expect(get(fb.allocator(), x, "a") == null);
+    }
+    var o = Buf.init(4096);
+    defer o.free();
+    try tst.expect(render(fb.allocator(), "s__t", "{\"content\":[{\"type\":\"text\",\"text\":\"one\"}}", &o));
+}
+
+test "stop: a server that has only just been started gets SIGTERM" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    sys.envp = &.{"PATH=/usr/bin:/bin"};
+    const argv = [_:null]?[*:0]const u8{ "sleep", "5" };
+    for (0..50) |_| {
+        var s = Server{ .name = "just", .path = "/usr/bin/sleep", .argv = &argv };
+        try tst.expect(spawn(&s));
+        try tst.expectEqual(@as(?u32, 128 + 15), stopOne(&s));
+    }
 }
