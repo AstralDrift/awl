@@ -25,6 +25,15 @@ HTTP 500 llama.cpp sends when the Qwen4 chat template raises on that pair; it us
 the pair, as vLLM and OpenAI-shaped servers do. --raw FILE appends each request body as it came, a NUL after each.
 A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
 "sig" becomes extra_content.google.thought_signature).
+--window N counts each request's tokens itself (`count`: one per digit and capital, one per 3.5 other bytes: near the
+densest tokenizer in docs/development.md), reports that count as its usage, and refuses a
+request over N with HTTP 400 and the words of --refuse. --ctx is what the model list says, so the two can differ.
+--words 1 counts as a real tokenizer cuts: a word of 8 letters, three digits, a run of blanks or line ends, 16 signs in a row (within a
+tenth of o200k_base for code, prose, JSON at any indent, logs and tables padded with blanks; not for base64, hex or Chinese).
+--digit N counts N per digit and capital, --bpt N one token per N bytes instead; an image counts --image tokens either way. --usage 0 reports no usage,
+--usage some only in every third reply, --usage new only the tokens after what the request shares with the one before (some servers leave cached
+tokens out), and --strict 1 also refuses a request whose tokens and max_tokens together pass N.
+With --log each request then has "_tokens" and "_refused".
 """
 import json
 import re
@@ -38,14 +47,25 @@ script = json.load(open(args[0]))
 named = [t for t in script if "for" in t]
 script = [t for t in script if "for" not in t]
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
-       "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": ""}  # --cert/--key: serve HTTPS with this certificate
+       "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": "",
+       "--window": "0", "--bpt": "0", "--words": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
 mode = opt["--mode"]
 served = 0
+cache = b""  # the prompt before this one (--usage new)
 held = {}  # script index -> when it was first served ("hold")
 lock = threading.Lock()
+
+
+def shared(a, b):
+    """The length of the start that a and b have in common."""
+    lo, hi = 0, min(len(a), len(b))
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if a[:mid] == b[:mid] else (lo, mid - 1)
+    return lo
 
 
 def events(turn, model, parts=False):
@@ -78,7 +98,10 @@ def events(turn, model, parts=False):
         for i in range(0, len(a), 7):
             out.append(ev({"tool_calls": [{"index": idx, "function": {"arguments": a[i:i + 7]}}]}))
     out.append(ev({}, turn.get("finish") or ("tool_calls" if turn.get("tool_calls") else "stop")))
-    out.append({"id": "x", "choices": [], "usage": turn.get("usage") or {"prompt_tokens": 100 + served, "completion_tokens": 10}})
+    if opt["--usage"] == "0" or opt["--usage"] == "some" and served % 3 != 1:
+        out.append({"id": "x", "choices": []})
+    else:
+        out.append({"id": "x", "choices": [], "usage": turn.get("usage") or {"prompt_tokens": 100 + served, "completion_tokens": 10}})
     sep = b": OPENROUTER PROCESSING\n\n" if int(opt["--comments"]) else b""
     if parts:
         return [b"data: " + json.dumps(e).encode() + b"\n\n" for e in out] + [b"data: [DONE]\n\n"]
@@ -86,9 +109,25 @@ def events(turn, model, parts=False):
     return body + b"data: [DONE]\n\n"
 
 
+def count(body):
+    """The tokens this server counts in a request body (its prompt: tools and messages)."""
+    r = json.loads(body)
+    b = json.dumps([r.get("tools"), r.get("messages")], ensure_ascii=False).encode()
+    b, images = re.subn(rb"data:image/[^\"]*", b"", b)
+    if float(opt["--bpt"]):
+        return int(len(b) / float(opt["--bpt"])) + images * int(opt["--image"])
+    if int(opt["--words"]):
+        t = "\n".join([json.dumps(r.get("tools"))] + [(m.get("content") or "") + json.dumps(m.get("tool_calls") or "") for m in r["messages"]])
+        return (sum((len(x) + 6) // 8 for x in re.findall(r" ?[A-Za-z]+", t)) + len(re.findall(r"[0-9]{1,3}| {2,}|\n+", t))
+                + sum((len(x) + 15) // 16 for x in re.findall(r"[^A-Za-z0-9 \n]+", t)))
+    dense = len(re.findall(rb"[0-9A-Z]", b))
+    return int(dense * float(opt["--digit"])) + (len(b) - dense) * 2 // 7 + images * int(opt["--image"])
+
+
 def fill(turn, body):
     """Placeholders in a turn, taken from the request's tool results and user messages: "$VIEW" (the
-    session view's path, the newest mention) and "$ELIDED_OFFSET" / "$ELIDED_LIMIT" (from the first elided tool output)."""
+    session view's path, the newest mention), "$ELIDED_OFFSET" / "$ELIDED_LIMIT" (from the first elided tool output) and
+    "$CUT_OFFSET" / "$CUT_LIMIT" (from the first result with a part left out)."""
     t = json.dumps(turn)
     def text(c):  # content is a string, or a list of parts (text and images)
         return c if isinstance(c, str) else "\n".join(p.get("text") or "" for p in c or [])
@@ -99,6 +138,9 @@ def fill(turn, body):
     if "$ELIDED_" in t:
         m = re.search(r"\(offset=(\d+), limit=(\d+)\)", outs)
         t = t.replace('"$ELIDED_OFFSET"', m.group(1) if m else "0").replace('"$ELIDED_LIMIT"', m.group(2) if m else "0")
+    if "$CUT_" in t:
+        m = re.search(r"left out here.*?\(offset=(\d+), limit=(\d+)\)", outs)
+        t = t.replace('"$CUT_OFFSET"', m.group(1) if m else "0").replace('"$CUT_LIMIT"', m.group(2) if m else "0")
     return json.loads(t)
 
 
@@ -113,7 +155,7 @@ def send(conn, data):
 
 def handle(conn, cid=0):
     """Serve one request; False when the client closed the connection first."""
-    global served
+    global served, cache
     try:
         buf = b""
         while b"\r\n\r\n" not in buf:
@@ -166,12 +208,27 @@ def handle(conn, cid=0):
                 if not script[k].get("hold") or time.time() - first < script[k]["hold"] or k == len(script) - 1:
                     break
                 served += 1  # the window is over: this request gets the next turn
-            turn = fill(mine or script[k], rest.decode("utf-8", "replace"))
-            if not mine and not script[k].get("hold"):
-                served += 1
+            extra, window = {}, int(opt["--window"])
+            n = count(rest) if window else 0
+            if window:
+                over = n + (req.get("max_tokens") or 0) * int(opt["--strict"]) > window
+                extra = {"_tokens": n, "_refused": over}
+            if window and over:  # refused: no turn used
+                turn = {"status": 400, "content": opt["--refuse"].format(window=window, n=n)}
+                if mine:
+                    named.append(mine)
+            else:
+                turn = fill(mine or script[k], rest.decode("utf-8", "replace"))
+                if window:
+                    prompt = json.dumps([req.get("tools"), req.get("messages")]).encode()
+                    new = 1 - shared(cache, prompt) / len(prompt) if opt["--usage"] == "new" else 1
+                    cache = prompt
+                    turn.setdefault("usage", {"prompt_tokens": max(int(n * new), 1), "completion_tokens": 10})
+                if not mine and not script[k].get("hold"):
+                    served += 1
             if opt["--log"]:
                 with open(opt["--log"], "a") as f:
-                    f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""), **({"_conn": cid} if keepalive else {}))) + "\n")
+                    f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""), **extra, **({"_conn": cid} if keepalive else {}))) + "\n")
         if turn.get("delay"):
             time.sleep(turn["delay"])
         if turn.get("drop"):

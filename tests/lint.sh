@@ -32,6 +32,22 @@ if "$ZIG" fmt --check src build.zig build.zig.zon; then ok "zig fmt"; else fail 
 # means quit (it made /resume quit awl). Write the call, then `return false`.
 if grep -n '== {}' src/*.zig; then fail "'== {}' in src (see tests/lint.sh)"; else ok "no '== {}'"; fi
 
+# A pasted '/' is marked in the prompt's text, so that no name in a paste loads a skill (src/marked.zig).
+# One byte written straight into that text took the mark off twice; only insertFrom, addDraft and marked.enter write there.
+n='\b(text|draft_mem|line_b|bytes)\b'
+if grep -nE "$n\\[[^]]*\\] = |items\\(\\)\\[[^]]*\\] = |= '/';|replaceScalar\\(u8, [^,]*$n|for \\(.*$n.*\\|\\*" src/tui.zig src/dash.zig src/prompts.zig |
+  grep -vE 'line_b\[line_n\] = c;|prompts\.zig:[0-9]+: +text\[n\] = c;'; then
+  fail "a byte written into the prompt's text past src/marked.zig (use insertFrom or marked.enter)"
+else ok "the prompt's text is written only with its marks"; fi
+
+# src/terminal.zig reads the keys in a signal handler, so that Ctrl-C works whatever awl waits for. A signal ends a
+# bare poll or sleep early, and a second reader of the terminal would take keys, Ctrl-C too, out of the handler's sight.
+if grep -nE 'linux\.(poll|ppoll|nanosleep|clock_nanosleep|epoll_wait|epoll_pwait)\(' src/*.zig | grep -v '^src/sys\.zig:'; then
+  fail "a wait that a key cuts short (use sys.poll or sys.nap)"
+elif grep -nE 'fd = sys\.stdin, \.events|(wait|waitFor)\(sys\.stdin|read\(sys\.stdin,' src/*.zig | grep -vE '^src/main\.zig:|^src/tui\.zig:[0-9]+: +const n = sys\.read\(sys\.stdin, &chunk\) catch 0;'; then
+  fail "the terminal is read past src/terminal.zig (use terminal.read and terminal.wait)"
+else ok "a key ends no wait early, and only src/terminal.zig reads the terminal"; fi
+
 # A file's tests run only if main.zig's test block imports it (agent.zig's never ran).
 t=0
 for f in src/*.zig; do
@@ -73,13 +89,13 @@ else ok "std lib only, no libc"; fi
 
 # Only the files named here connect, start programs or write (create, rename and delete too): a new one is a decision
 # for review. Tests and /dev/null do not count. Its limits are in docs/development.md. On `write`, `reads` is there only
-# for a helper of its tests and `sys` for its open(): a real write added to them needs a reader's eye.
+# for a helper of its tests, as `prompts` is, and `sys` for its open(): a real write added to them needs a reader's eye.
 effects=$(python3 - <<'PY'
 import glob, re
 LISTS = {
     "connect": "dns http llm quota tools",
     "run": "agents auth docker image mcp sandbox selcopy tools tui undo",
-    "write": "agents docker main mcp reads sandbox session summary sys tools tui undo",
+    "write": "agents docker main mcp prompts reads sandbox session summary sys tools tui undo",
 }
 WHAT = {"connect": "opens a network connection", "run": "starts a program", "write": "writes, creates, renames or deletes a file"}
 NAMES = {
@@ -282,16 +298,16 @@ fi
 
 # The slash commands are written twice in tui.zig: the `commands` table (/help, the Tab picker, the
 # did-you-mean note) and the if-chain in command() that runs them. A command in one and not the
-# other is listed and does nothing, or works and is never shown. An alias is in a row's "(also /x, /y)".
+# other is listed and does nothing, or works and is never shown. An alias is in a row's `.also`.
 if python3 - <<'PY'
 import re, sys
 t = open("src/tui.zig", encoding="utf-8").read()
 table = re.search(r"^const commands = \[_\]Cmd\{\n(.*?)^\};", t, re.S | re.M)
-chain = re.search(r"^fn command\(text: \[\]const u8\) \?bool \{\n(.*?)^\}", t, re.S | re.M)
+chain = re.search(r"^fn command\(text: \[\]const u8, marked_text: marked\.Text\) \?bool \{\n(.*?)^\}", t, re.S | re.M)
 if not table or not chain:
-    print("  tui.zig: no `const commands = [_]Cmd{` table or no `fn command(text: []const u8) ?bool`")
+    print("  tui.zig: no `const commands = [_]Cmd{` table or no `fn command(text: []const u8, marked_text: marked.Text) ?bool`")
     sys.exit(1)
-listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | {a for g in re.findall(r"also (/[a-z]+(?:, /[a-z]+)*)", table.group(1)) for a in g.split(", ")}
+listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | {a for g in re.findall(r"\.also = &\.\{([^}]*)\}", table.group(1)) for a in re.findall(r"/[a-z]+", g)}
 run = set(re.findall(r'(?:eq|startsWith)\(u8, text, "(/[a-z]+)', chain.group(1)))
 bad = ["  %s is in the commands table but command() does not run it" % c for c in sorted(listed - run)]
 bad += ["  %s is run by command() but is not in the commands table" % c for c in sorted(run - listed)]

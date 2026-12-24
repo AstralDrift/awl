@@ -54,7 +54,7 @@ fn query(ns: [4]u8, name: []const u8) ?[4]u8 {
     var addr = linux.sockaddr.in{ .port = std.mem.nativeToBig(u16, 53), .addr = @bitCast(ns) };
     _ = sys.check(linux.sendto(fd, &pkt, n, 0, @ptrCast(&addr), @sizeOf(linux.sockaddr.in))) catch return null;
     var p = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-    const ready = sys.check(linux.poll(&p, 1, 2000)) catch return null;
+    const ready = sys.check(sys.poll(&p, 1, 2000)) catch return null;
     if (ready == 0) return null;
     var rb: [1024]u8 = undefined;
     const got = sys.check(linux.recvfrom(fd, &rb, rb.len, 0, null, null)) catch return null;

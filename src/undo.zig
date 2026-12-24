@@ -456,7 +456,7 @@ fn runGit(args: []const [*:0]const u8, in: ?[*:0]const u8, out: ?*Buf, deadline:
             break;
         }
         var fds = [1]linux.pollfd{.{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 }};
-        const ready = sys.check(linux.poll(&fds, 1, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
+        const ready = sys.check(sys.poll(&fds, 1, @intCast((deadline - now) / std.time.ns_per_ms + 1))) catch |e| {
             if (e == error.Interrupted) continue;
             failed = true;
             break;

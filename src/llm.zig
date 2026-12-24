@@ -265,7 +265,7 @@ fn open(u: http.Url) Error!struct { fd: sys.fd_t, reused: bool } {
 /// own timeout, llama.cpp's after 5 s) and sent nothing out of turn.
 fn idle(fd: sys.fd_t) bool {
     var p = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-    return (sys.check(linux.poll(&p, 1, 0)) catch return false) == 0;
+    return (sys.check(sys.poll(&p, 1, 0)) catch return false) == 0;
 }
 
 fn drop() void {

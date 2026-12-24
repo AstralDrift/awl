@@ -55,7 +55,7 @@ print()
 if starts and starts == ends:
     print("DIAGNOSIS: the terminal sent a complete bracketed paste. If the text did not appear in the prompt, the bug is in awl: attach this log to the issue.")
 elif starts > ends:
-    print("DIAGNOSIS: a paste started and its end marker never arrived (cut by Ctrl-C, or the terminal or a multiplexer dropped it). Attach this log.")
+    print("DIAGNOSIS: a paste started and its end marker never arrived (the terminal or a multiplexer dropped it, or the connection was cut). Attach this log.")
 elif bursts:
     print("DIAGNOSIS: text arrived without paste markers: the terminal (or tmux `paste-buffer` without -p, or a clipboard tool typing keys) did not bracket it. awl keeps such a burst as one text, but its last newline sends.")
 elif any(int(b) & 3 == 1 and int(b) < 64 for b in mouse):

@@ -5,6 +5,7 @@ const linux = std.os.linux;
 const sys = @import("sys.zig");
 const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
+const marked = @import("marked.zig");
 const Str = @import("jint.zig").Str;
 
 pub var fd: sys.fd_t = -1;
@@ -306,7 +307,8 @@ pub fn append(json: []const u8) void {
 /// Where a message is: its line in the session file, and its body in the view (first line, line count). 0 = none.
 /// `todo`: the result of a todo call, known from the call and not from the text, which any output can imitate.
 /// `awl`: a user message awl wrote itself (a cut-off reply, a reset's note), known from its `prompt` record.
-pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false };
+pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{} };
+pub const Cut = struct { at: usize = 0, note: usize = 0, gone: usize = 0 };
 
 /// What the view shows of a message: role, text, the calls an assistant made, the call a tool result answers.
 pub const Call = struct { name: []const u8, args: []const u8 };
@@ -727,6 +729,11 @@ test "slurp: a file that fits is read whole; one that does not is reported cut" 
 }
 pub var dropped: usize = 0;
 
+fn counted(request: []const u8) bool {
+    for ([_][]const u8{ ",\"estimated\":true", ",\"error\":", ",\"purpose\":\"summary\"" }) |x| if (std.mem.indexOf(u8, request, x) != null) return false;
+    return true;
+}
+
 /// Feed each message line of `p` to `onMsg`, with where it is. Reopens the file for append
 /// and writes the view. A line that is not a message (meta, torn by a crash) is skipped but
 /// keeps its number; a torn last line gets its newline so the next record starts clean.
@@ -756,11 +763,15 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     var text = mb.items();
     if (text.len > 0 and text[text.len - 1] == '\n') text = text[0 .. text.len - 1];
     var it = std.mem.splitScalar(u8, text, '\n');
+    var rewritten = false;
+    var request: []const u8 = "";
     var by_awl = false; // the line before is the `prompt` record of a message awl wrote
     while (it.next()) |line| {
         if (text.len == 0) break;
         lines += 1;
         const awl = by_awl;
+        if (std.mem.startsWith(u8, line, "{\"awl\":\"context\",")) rewritten = true;
+        if (std.mem.startsWith(u8, line, "{\"awl\":\"request\",")) request = if (rewritten) "" else line;
         by_awl = std.mem.startsWith(u8, line, "{\"awl\":\"prompt\",") and std.mem.endsWith(u8, line, ",\"by\":\"awl\"}");
         const m = parser.msg(line) orelse continue;
         var due = std.mem.splitScalar(u8, parser.due.items(), '\n'); // results the calls before this message never got
@@ -776,6 +787,14 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         r.n = lines;
         r.todo = isTodo(m);
         r.awl = awl;
+        if (std.mem.eql(u8, m.role, "assistant") and counted(request)) {
+            r.in = field(request, ",\"in\":");
+            r.out = field(request, ",\"out\":");
+            const key = ",\"model\":\"";
+            const name = if (std.mem.indexOf(u8, request, key)) |k| request[k + key.len ..] else "";
+            r.model = std.hash.Wyhash.hash(0, std.mem.sliceTo(name, '"'));
+        }
+        request = "";
         onMsg(line, r);
         count += 1;
     }
@@ -902,48 +921,14 @@ fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
     cw.byte('}');
     if (!std.mem.endsWith(u8, meta, cw.items())) return false;
     if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) return false; // a subagent's
-    while (it.next()) |line| {
-        const body = @import("agents.zig").promptBody(line) orelse continue;
-        var whole: [1024]u8 = undefined; // more than is shown: a key that the end cuts is seen too
-        var c = unescape(body, &whole);
-        if (std.mem.startsWith(u8, c, "[")) { // skip a leading [note] from /undo, /mode or !cmd
-            if (std.mem.indexOf(u8, line, "]\\n\\n")) |k| c = unescape(line[k + 5 ..], &whole);
-        }
-        const s = if (redact.on) whole[0..redact.scan(whole[0..c.len]).len] else c;
-        e.first_n = @import("agents.zig").cutUtf8(s, e.first.len).len;
-        @memcpy(e.first[0..e.first_n], s[0..e.first_n]);
-        @memcpy(e.name[0..name.len], name);
-        e.name_n = name.len;
-        return true;
-    }
-    return false;
-}
-
-/// The start of a JSON string body as one line of text (escapes decoded, cut to `out`).
-fn unescape(s: []const u8, out: []u8) []const u8 {
-    var n: usize = 0;
-    var i: usize = 0;
-    while (i < s.len and n < out.len) : (i += 1) {
-        var c = s[i];
-        if (c == '"') break;
-        if (c == '\\' and i + 1 < s.len) {
-            i += 1;
-            c = switch (s[i]) {
-                'n', 't', 'r' => ' ',
-                'u' => blk: {
-                    i += 4;
-                    break :blk '?';
-                },
-                else => s[i],
-            };
-        }
-        if (n == 0 and c == ' ') continue;
-        out[n] = c;
-        n += 1;
-    }
-    while (n > 0 and n == out.len and (out[n - 1] & 0xC0) == 0x80) n -= 1; // whole utf-8 chars
-    while (n > 0 and (out[n - 1] & 0xC0) == 0xC0) n -= 1; // a cut lead byte
-    return out[0..n];
+    var shown: [e.first.len]u8 = undefined;
+    const first = @import("agents.zig").firstPrompt(text, &shown);
+    if (first.len == 0) return false;
+    @memcpy(e.first[0..first.len], first);
+    e.first_n = first.len;
+    @memcpy(e.name[0..name.len], name);
+    e.name_n = name.len;
+    return true;
 }
 
 pub fn pathOf(e: *const Entry, out: []u8) ?[]const u8 {
@@ -984,16 +969,18 @@ pub fn loadHistory(out: *Buf) void {
         out.truncate(items.len - z - 1);
     }
     if (out.len > 0 and out.items()[out.len - 1] != 0) out.byte(0);
+    var at: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, out.items(), at, 0)) |end| : (at = end + 1) _ = marked.enter(out.items()[at..end], .typed);
 }
 
-pub fn appendHistory(entry: []const u8) void {
+pub fn appendHistory(entry: marked.Text) void {
     var pb: [512]u8 = undefined;
     const p = historyPath(&pb) orelse return;
     const f = sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch return;
     defer sys.close(f);
-    var b = Buf.init(entry.len + 1);
+    var b = Buf.init(entry.bytes.len + 1);
     defer b.free();
-    b.add(entry);
+    entry.addPlain(&b);
     b.byte(0);
     sys.writeAll(f, b.items()) catch {};
 }

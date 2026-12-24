@@ -2,6 +2,8 @@
 //! One-shot mode (-p) writes the answer to stdout and everything else to stderr.
 const std = @import("std");
 const sys = @import("sys.zig");
+const prompts = @import("prompts.zig");
+const marked = @import("marked.zig");
 
 pub var quiet = false; // tests
 pub var color = false; // stdout is a terminal
@@ -839,7 +841,7 @@ pub var floor: usize = 0;
 var room_above = false;
 var live_t0: u64 = 0;
 pub var step_no: usize = 0;
-pub var draft: []const u8 = ""; // text typed while the agent works (owned by tui)
+pub var draft: marked.Text = .{ .bytes = "" }; // text typed while the agent works (owned by tui)
 pub var queued: usize = 0; // messages waiting for the next step
 pub var draft_changed = false;
 pub var held: []const u8 = ""; // a /command waiting for the turn to end
@@ -3348,11 +3350,14 @@ fn askBlock(b: *Buf, q: *const Question, w: usize) void {
     keyRows(b, q, w, q.form);
 }
 
-pub fn userEcho(text0: []const u8) void {
+pub fn userEcho(typed: marked.Text) void {
     begin();
     if (above != .blank) put("\n");
     above = .open;
-    const text = std.mem.trimEnd(u8, text0, " \n");
+    var whole = Buf.init(2 * typed.bytes.len + 1);
+    defer whole.free();
+    typed.addPlain(&whole);
+    const text = std.mem.trimEnd(u8, whole.items(), " \n");
     const cmd = text.len > 0 and (text[0] == '/' or text[0] == '!') and std.mem.indexOfScalar(u8, text, '\n') == null;
     if (cmd or !color) {
         print(" {s}›{s} ", .{ sty(.live), reset() });
@@ -3453,6 +3458,14 @@ fn shownArgs(comptime f: []const u8, a: anytype) Shown(@TypeOf(a)) {
         } else out[i] = x;
     }
     return out;
+}
+
+pub fn draftRow(o: *@import("buf.zig").Buf, start: usize, color_after: []const u8) void {
+    const from = o.len;
+    prompts.paint(o, draft, start, accent(), color_after);
+    for (o.items()[from..]) |*c| if (c.* == '\n' or c.* == '\t') {
+        c.* = ' ';
+    };
 }
 
 pub fn note(comptime f: []const u8, a: anytype) void {

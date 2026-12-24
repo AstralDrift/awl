@@ -9,15 +9,24 @@ answers with the keys that paste text. awl asks for
 
 ## What awl does with it
 
-- Everything between the markers is text. A pasted newline (CR, LF or CRLF) is a newline of the
+- Everything between the markers is text, to its last byte. A pasted newline (CR, LF or CRLF) is a newline of the
   prompt and never sends; a tab is a tab; other control bytes (Ctrl-C, Ctrl-D, backspace, …) are
   dropped; an escape sequence in the text loses its Esc and stays as characters. A line that starts
   with `/` or `!` is not run. Only Enter, pressed after the paste, sends.
-- The same holds while the model works (the text goes to the draft under the output), at an
-  approval question (no pasted `y` answers it; the text waits in the draft, and awl says so), in a picker (the
+- The same holds while the model or a `!command` works (the text goes to the draft under the output, or to the next
+  prompt), at an approval question (no pasted `y` answers it; the text waits in the draft, and awl says so), in a picker (the
   text filters, nothing is picked) and in the agents view (no letter of it is a key).
 - The markers may arrive cut anywhere across reads, any time apart. A paste that is still arriving
   when a turn ends continues in the prompt.
+- A paste whose end marker never comes (a lost connection, a multiplexer that drops it) stays open, and what
+  you type goes into it. Press Ctrl-C twice, with nothing else between: the first is taken as a byte of the
+  paste, the second ends it and is the key Ctrl-C (it stops the turn, or clears the line). One alone does not,
+  as a pasted Ctrl-C can arrive by itself too. A Ctrl-C after a finished paste works at once.
+- To tell a pressed Ctrl-C from a pasted one, awl reads the keys itself the moment they arrive
+  (`src/terminal.zig`), whatever it is waiting for. In a turn, Ctrl-C and Ctrl-Z also drop the output a
+  slow terminal has not taken yet, as the kernel does for other programs (not after `stty noflsh`).
+  Where it cannot open the terminal a second time (a terminal of another user, not the session's own),
+  the kernel makes Ctrl-C a signal as it does for other programs, and a pasted Ctrl-C byte then stops a turn.
 - Up to 4 MiB; more is dropped with a notice. A paste taller than the screen shows as a window
   around the cursor; Ctrl-G opens it whole in `$EDITOR`.
 - Without markers (a terminal with no bracketed paste, tmux `paste-buffer` without `-p`): Enter or
@@ -31,16 +40,12 @@ answers with the keys that paste text. awl asks for
 - **Middle click in `awl --full`.** Full screen asks for mouse reports (the wheel scrolls), so the
   terminal hands the click to awl instead of pasting. Hold Shift while clicking (kitty:
   `paste_selection_grabbed shift+middle`), or paste with the keyboard. awl says so when it sees the click.
-- **Ctrl-C (byte 0x03) inside text pasted while the model works.** The kernel turns it into the
-  interrupt before awl reads it: the turn stops, the text before it is lost, and what follows
-  arrives as if typed (its lines stay one text, its last newline sends). kitty asks before pasting
-  text with control codes (`paste_actions confirm`, its default).
 - **Text without markers in a picker or the agents view** is keys there, as if typed (only its
   newlines are held back, all but the last).
 - **Input from before awl's first prompt.** For a moment at startup the terminal is not yet raw,
   and the kernel turns an Enter typed then into a newline.
 - **Esc arriving more than 30 ms before the `[200~` of its own marker** (a stalled connection):
-  the Esc is taken as the key, and `[200~` shows up as text.
+  the Esc is taken as the key. What follows is still a paste.
 - No keyboard protocol is switched on (no `CSI > u`, no modifyOtherKeys), so Ctrl-Shift-V never
   reaches awl as a key when the terminal binds it to paste.
 

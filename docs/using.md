@@ -102,9 +102,12 @@ changes; `/think` and the `view` item of `AWL_STATUS` name it (“view normal ·
 thought that folded or scrolled past before a tool call can still be read. The view is a display
 choice only: what the model is sent and its token budget do not change.
 
-A mistyped command names the one you meant. A command typed while the model works runs when the
-turn ends. A message queued with Enter that the model did not get to before it finished is sent
-as the next prompt.
+A mistyped command names the one you meant. A message typed while the model works reaches it before
+its next step, or as the next prompt if it finished first. A command waits for the turn to end, and
+what you type after a command waits behind it, so everything happens in the order you typed it; the
+timer line names the commands that wait. A skill, `/NAME` too, is a message, not a command. Ctrl-C gives
+the messages back to the prompt, and the commands still run. What `/quit` leaves behind it unsent, a
+half-typed prompt too, is named, and ↑ has it next time.
 
 ## The screen
 
@@ -213,7 +216,7 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 - `/diff` shows every uncommitted change, new files included, colored, then the files changed and
   the lines added and removed. Control bytes in changed files show as `^X`.
 - `@path` attaches a small text file to the message. Tab completes the name, and picks from the
-  project's files (needs `fd`) when it is not unique; Tab after `/` picks a command.
+  project's files (needs `fd`) when it is not unique; Tab after `/` picks a command, or a skill in the middle of the prompt.
 - Images: Ctrl-V attaches the clipboard's image and `@shot.png` attaches an image file, each as
   `[image N]` in the message (up to 8, 10 MB each). They go to the model as image parts, so it needs
   vision (on llama.cpp, a model loaded with its `mmproj`). A server that refuses them gets the
@@ -243,13 +246,36 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   notes agents read at the start of every session, or edits the one there, and ends with what it
   wrote) are built in; a file with the same name replaces them. A project's prompt files load only
   in a trusted folder, as its skills do (below).
-- A skill runs as `/skill:NAME args`, NAME from its front matter (`.agents/skills/*/SKILL.md`,
-  the project's first; a home skill of the same name is hidden). Its text goes as written, `$1`
-  and `$ARGUMENTS` included, without front matter, in a `<skill>` block that names its file; the
-  words after it follow the block. `-p "/skill:NAME args"`, `-p /review`, `-p /init`, `--bg -p` and
-  `/bg /skill:NAME` expand the same way; an unknown skill with `-p` exits 2 before any request.
+- Name a skill anywhere in the prompt to use it: `rework the parser and /tdd the edge cases`. NAME
+  comes from its front matter (`.agents/skills/*/SKILL.md`, the project's first; a home skill of the
+  same name is hidden). `/NAME` and `/skill:NAME` both work, at the start, in the middle, at the end
+  and on any line; name several to send several (one named twice goes once). The name turns bold in
+  the accent colour when awl takes it, and one line names the skills used after you send. Type `/`
+  after a space to pick from your skills: ↑↓ choose, Tab fills the name in, Esc closes. Enter fills in
+  too once you have typed a letter of the name or moved with ↑↓; before that it sends the prompt as it
+  stands. At the very start of the prompt `/` opens nothing by itself: Tab does, with the commands.
+- A skill's name counts only as a word of its own, with a space or line start before it, and a space,
+  the end or `. , ; : ! ? )` after it. Paths, URLs, names awl does not know, and code in backticks
+  stay text. At the very start a command or saved prompt of that name wins; `/skill:NAME` is always
+  the skill. An unknown `/skill:NAME` is not sent: awl says so and gives you the text back.
+- **Pasted text never loads a skill.** A name in a paste stays text and is not highlighted, also when
+  you edit it (a pasted path cut down to `/tdd`) or recall the prompt with ↑ before you leave awl (the history
+  file and `/rewind` do not know what was pasted), and a line says so after you send; type the name to use the skill. An
+  attached `@file` never loads one either. The slash decides: one you type yourself in front of a pasted
+  word (`/`, then a pasted `tdd`) makes it a typed name, and so does a name you pick from the list; opening
+  the list with Tab changes nothing. When a prompt with a pasted `/` in it comes back
+  changed from the editor (Ctrl-G), awl cannot tell the parts apart: all of it counts as pasted, the names
+  you typed too, and a line says so. Type or pick a name after that to use it. This needs a terminal that marks its pastes
+  ([docs/paste.md](paste.md)); without the marks a paste counts as typed.
+- What is sent: the skill's text as written, `$1` and `$ARGUMENTS` included, without front matter, in a
+  `<skill>` block that names its file, then your prompt as you wrote it. When the prompt starts with
+  the skill's name, only the words after it follow the block. `-p`, `--bg -p`, `/bg`, a message typed
+  while awl works and a message to a background agent follow the same rules.
   This is how a skill marked `disable-model-invocation: true`, which the model is never shown, is
   used at all. A SKILL.md of 1 MiB or more is refused, not cut.
+- The text given to `-p` counts as typed, whatever wrote it: a script that puts other text into it can
+  name a skill that way. There an unknown `/skill:NAME` exits 2 before any request only at the start of
+  the prompt; elsewhere it is text.
 
 ## Planned steps (AWL_PLAN)
 
@@ -454,7 +480,7 @@ gone when awl exits.
   outside the spec (1-64 of a-z, 0-9, single inner hyphens) is warned about, and dropped when it could
   not be typed after `/skill:`; when two skills share a name the first wins (the project's before
   yours) and the note at start names both files; the same file reached through two links is one
-  skill. awl loads 512 skills; past that, which ones are left depends on directory order, and the
+  skill. awl loads 512 skills; past that, the first by folder name are kept (the project's before yours), and the
   note at start names the first of them by path (as many as fit in 4 KB) and counts the rest. The
   system prompt lists 32 and says how many more there are. Control bytes in a name or description show as `?` wherever they are printed.
 
@@ -493,12 +519,29 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
   also kept as plain text, `view-<pid>.txt` next to the session files (each message starts with a line
   `{"n":<line in the session file>,"role":…}`; the model's commands can read this one file, read-only;
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
-  limit=…)`), every tool result ends with the run's time and the context used, and at 85% (`AWL_RESET_AT`; or when
+  limit=…)`), every tool result ends with the run's time and the context used (the server's last count and an estimate of what came since, this result included; before any count, bytes / 4), and at 85% (`AWL_RESET_AT`; or when
   the server says the request is too long: a 413, or a 400, a 422 or an error event in the stream that says so;
-  again on the next such answer, while each reset shrank the context, up to 3 a run) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
+  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
   read and changed, the user's messages since the task that would be dropped (the newest of them whole; the earlier ones in 16 KB together, less
-  in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session that is
-  already over the window does this before its first request.
+  in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session starts from the server's last
+  count in its file (with none, from bytes / 4); one that is already over the reset point does this before its first request.
+- A burst of large results does not overfill the window. awl estimates each result as it arrives, and when the
+  next request would leave less than 5% of the window, or too little for a useful reply (4096 tokens; a sixteenth of a
+  window under 64K, at least 1024 from 8K up; `AWL_MAX_TOKENS` when that is less), it starts the fresh context before it sends, with the newest reply and
+  all its results in it. Results that do not fit even there are cut in the middle, in the order of the calls (a
+  small one stays whole): the result says how much is left out and the lines of the view that hold it
+  (`[awl: 41200 bytes of this result are left out here: … read on there (offset=…, limit=…).]`). With no view
+  (`AWL_CTX_MODE=compact`, or a session that is not saved) it says to run the call again for a smaller part. The session file always has the whole
+  result. Images are not cut: when the server refuses a request as too long and nothing else can go, they are
+  left out with a note. A line of over 2000 bytes in the view needs a command to read whole (`cut`, `python3`).
+- From 10 points below the reset point (75%) one tool result tells the model, once per context, that room is
+  tight and to note its progress. A burst that fills the window in one step resets without it.
+- A server that does not report its window has to refuse one request before awl knows. When the refusal names the
+  window, awl keeps to it for that model and says so, also when it is under `AWL_CTX`; `/model` to another model goes
+  back to that one's own window. A number that cannot be right (under a prompt the model has taken, or too small for
+  the system prompt) is not used. awl tries it once more, in the next prompt that would pass it, and forgets it when
+  a longer request goes through. When the refusal says neither the window nor
+  that the request is too long, the run fails: set `AWL_CTX`.
 - The note carries progress. The changed files are those written or edited, and the files read in the project
   (not in awl's own sessions folder; both compared as real paths, links followed) whose time stamp is after awl started, so a file a command changed (a
   heredoc, `sed -i`, a script) is listed. Not listed: a file a command created that the model never read, and
