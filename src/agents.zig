@@ -1462,6 +1462,10 @@ test "a text that ends inside a character loses that character, a whole one stay
     try t.expectEqualStrings("a✓", unquote("a✓b\"", &b));
     try t.expectEqualStrings("ab", unquote("ab✓\"", &b));
     try t.expectEqualStrings("abé", unquote("ab\\u00e9\"", &b));
+    var wide: [16]u8 = undefined;
+    try t.expectEqualStrings("a🦉b", unquote("a\\ud83e\\udd89b\"", &wide));
+    try t.expectEqualStrings("a\u{FFFD}b", unquote("a\\ud83eb\"", &wide));
+    try t.expectEqualStrings("a\u{FFFD}é", unquote("a\\ud83e\\u00e9\"", &wide));
     const saved = .{ live_fd, now_doing };
     defer {
         live_fd = saved[0];
