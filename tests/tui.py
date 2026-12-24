@@ -3286,8 +3286,8 @@ class Term:
     """A terminal grid that wraps and scrolls: rows x cols, a deferred wrap at the last column (lost by a
     cursor move, as tmux loses it), ESC 7/8 saving the row on the screen, not in the text. Each row keeps
     whether text wrapped out of it, so text() joins a wrapped row to the next and breaks the others."""
-    def __init__(self, rows, cols):
-        self.rows, self.cols = rows, cols
+    def __init__(self, rows, cols, drops=False, fills=True):
+        self.rows, self.cols, self.drops, self.fills = rows, cols, drops, fills
         self.grid = [[" "] * cols for _ in range(rows)]
         self.wrapped = [False] * rows
         self.used = [0] * rows  # columns ever written since the row was erased from its start: tmux wraps those again
@@ -3299,8 +3299,13 @@ class Term:
         self.cut = b""  # the start of a sequence or a character whose end the next read brings
 
     def resize(self, rows, cols):
-        """What kitty, foot, ghostty, alacritty and tmux do: rows that wrapped are joined and wrapped again
-        for the new width, and the cursor stays on its character."""
+        """Rows that wrapped are joined and wrapped again for the new width, and the cursor stays on its character. In a
+        shorter window kitty, foot and ghostty push the top rows out; tmux, alacritty and xterm (drops) first drop the
+        rows below the cursor, with what they say, and push the top rows out only when that is not enough. A larger window takes
+        rows back from the scrollback; kitty, and ghostty when the cursor is not on the last row, add blank ones (not fills)."""
+        if self.drops:
+            for _ in range(min(self.rows - rows, self.rows - 1 - self.r)):
+                self.grid.pop(), self.wrapped.pop(), self.used.pop()
         all_ = self.back + [("".join(g)[:max(u, len("".join(g).rstrip()))], w) for g, w, u in zip(self.grid, self.wrapped, self.used)]
         at = len(self.back) + self.r
         while len(all_) > at + 1 and not all_[-1][0].strip():
@@ -3320,6 +3325,8 @@ class Term:
             out += [(text[k * cols:(k + 1) * cols].ljust(cols), k + 1 < n) for k in range(n)]
             text = ""
         top = max(0, len(out) - rows, row - rows + 1)
+        if not self.fills and cols == self.cols:
+            top = max(top, len(self.back))
         self.back = out[:top]
         shown = out[top:top + rows] + [(" " * cols, False)] * (rows - len(out[top:]))
         self.rows, self.cols, self.r, self.c, self.pend = rows, cols, row - top, col, False
@@ -3571,28 +3578,36 @@ def in_a_frame(pid, f, term):
     raise SystemExit("in_a_frame: awl drew no frame in 10 s")
 
 
-def resizes(moment, sizes):
+def resizes(moment, sizes, above=0, way="", **says_it_is):
     """The window changes size while the live area is up: narrower (the terminal wraps its rows again), then too
     short for them. No row of it stays behind, on the screen or in the scrollback, and nothing else is lost.
     moment "late": each time the terminal has its new size before it reads one more frame, which awl drew for the old
-    one. "within": each time it grows, it does so while awl works out a frame, before awl's last look at the size."""
+    one. "within": each time it grows, it does so while awl works out a frame, before awl's last look at the size.
+    A size of three numbers is there and back: the third is the rows the window has for a moment, before awl can look.
+    above: so many lines are printed first, so that the live area is at the bottom of the window.
+    way "drops": a shorter window drops the rows below the cursor first; "blank": a larger one does not fill (Term.resize).
+    One old state line may stay, and only here: in tmux, xterm and screen, which can take a new size halfway through a
+    frame, so that awl goes down by line feeds; the window got shorter than the live rows before it read a frame.
+    (In any terminal one may stay when the window gets that short and narrower at once; no size here does that.)"""
     late = moment == "late"
     how = {"late": ", a frame for the old size read after it", "within": ", in the middle of a frame"}.get(moment, "")
+    how += ", in tmux" if says_it_is else {"drops": ", rows below the cursor dropped", "blank": ", rows added blank"}.get(way, "")
     d = tempfile.mkdtemp()
     says = " ".join(f"Sentence {i} checks field {i} of the header against the whole spec, and then notes the length it has." for i in range(200))
     sp = os.path.join(d, "s.json")
-    json.dump([{"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "item number %d of the list, with a text that is long enough to wrap" % i} for i in range(3)]}}]},
+    printed = ["printed%02d" % i for i in range(above)]
+    json.dump([{"content": "\n\n".join(printed)}] * bool(above) + [{"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "item number %d of the list, with a text that is long enough to wrap" % i} for i in range(3)]}}]},
                {"reasoning": says, "content": "resized ok", "pace": 0.004}], open(sp, "w"))
     srv_r = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
     url = "http://127.0.0.1:" + srv_r.stdout.readline().decode().strip()
     pid, f = pty.fork()
     if pid == 0:
         os.chdir(d)
-        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto"))
-    term = Term(30, 100)
+        os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto", **says_it_is))
+    term = Term(30, 100, way == "drops", way != "blank")
     news, crossed = None, 0  # what awl wrote since the width changed; the frames for the old width among it
 
-    def size(rows, cols):
+    def size(rows, cols, between=None):
         nonlocal news
         while True:  # all awl wrote for the old size is on the screen before the new one, no frame half written
             os.kill(pid, signal.SIGSTOP)
@@ -3617,6 +3632,9 @@ def resizes(moment, sizes):
             while select.select([f], [], [], 0.02)[0]:
                 term.feed(os.read(f, 65536))
         news = b"" if not moment and cols != term.cols else None
+        if between:
+            term.resize(between, cols)
+            fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", between, cols, 0, 0))
         if (rows, cols) != (term.rows, term.cols):
             term.resize(rows, cols)
         term.feed(held)
@@ -3642,33 +3660,49 @@ def resizes(moment, sizes):
     live = lambda: [l for l in term.text().split("\n") if STATE.match(l) or re.match(r" ► thinking| {12}|     ○ item", l)]
     size(30, 100)
     pump("\u203a ", 3)
+    if above:
+        os.write(f, b"first\r")
+        pump(printed[-1], 5)
+        pump("", 0.5)
     os.write(f, b"go\r")
     pump("Sentence", 5)
     pump("", 2.5)
     rows = live()
     check(f"resize{how}: thinking rows, the checklist and one state line are up", sum(bool(STATE.match(l)) for l in rows) == 1 and sum("►" in l for l in rows) == 1 and sum("○" in l for l in rows) == 3, rows)
-    for r, c in sizes:
-        size(r, c)
+    stay = 0
+    for r, c, *between in sizes:
+        area = ["".join(g).strip() for g in term.grid]
+        area = len("\n".join(area).rstrip().split("\n")) - next((i for i, l in enumerate(area) if l.startswith("► thinking")), 0)
+        stay += bool(late and says_it_is and r < area)
+        size(r, c, *between)
         pump("", 1.3)
         n = sum(bool(STATE.match(l)) for l in term.text().split("\n"))
-        check(f"resize to {c}x{r} while thinking{how}: one state line, none left behind", n == 1, term.text()[-1500:])
+        check(f"resize to {c}x{r}{f' by way of {between[0]} rows' if between else ''} while thinking{how}: one state line, {'one old one at most' if stay else 'none left behind'}", 1 <= n <= 1 + stay, term.text()[-1500:])
     pump("resized ok", 25)
     pump("", 0.3)
     # the 6-row window pushed the rows over it into the scrollback, where nothing can take them back: once, no more.
     # And once for a frame that awl had finished for the old width when the terminal had wrapped its rows again: awl
     # cannot know on which side of that the terminal read it, and one row too many to erase would be a printed one.
     text = term.text().split("\n")
-    left = [l for l in text if STATE.match(l)] + [l for l in text if l.startswith(" ► thinking")][1 + crossed:]
-    check(f"resize{how}: no state line stays after the reply, thinking rows once at most, and what was printed before it is there", not left and len(re.findall("^▌  go$", term.text(), re.M)) == 1 and len(re.findall(r"^ · plan  ", term.text(), re.M)) == 1, term.text()[-2500:])
+    left = [l for l in text if STATE.match(l)][stay:] + [l for l in text if l.startswith(" ► thinking")][1 + crossed + stay:]
+    check(f"resize{how}: no {'other ' if stay else ''}state line stays after the reply, thinking rows once at most, and what was printed before it is there", not left and len(re.findall("^▌  go$", term.text(), re.M)) == 1 and len(re.findall(r"^ · plan  ", term.text(), re.M)) == 1 and all(term.text().count(x) == 1 for x in printed), term.text()[-2500:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     srv_r.kill()
 
 
 def resize_live():
-    resizes("", ((30, 60), (30, 35), (30, 110), (6, 110), (6, 40), (20, 80)))
-    resizes("late", ((30, 110), (6, 110), (6, 40), (20, 80)))
-    resizes("within", ((6, 100), (20, 100)))
+    tmux = {"TERM": "tmux-256color", "TERM_PROGRAM": "tmux"}
+    back = ((25, 100), (30, 100, 29), (30, 110), (6, 110), (20, 110))
+    runs = [("", ((30, 60), (30, 35), (30, 110), (6, 110), (6, 40), (20, 80)), 0, "", {}),
+            ("late", ((30, 110), (6, 110), (6, 40), (20, 80)), 0, "", {}),
+            ("within", ((6, 100), (20, 100)), 0, "", {}),
+            ("", ((30, 60), (30, 110), (6, 110), (6, 40), (20, 80)), 30, "drops", {}),
+            ("late", back, 30, "", {}), ("late", back, 30, "drops", {}), ("late", back, 30, "drops", tmux),
+            ("late", ((30, 100, 6), (30, 100, 20)), 30, "blank", {})]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for one in [pool.submit(resizes, moment, sizes, above, way, **where) for moment, sizes, above, way, where in runs]:
+            one.result()
 
 
 resize_live()
@@ -8811,6 +8845,16 @@ def tmux_resizes():
         n = (len(re.findall(count, seen)), len(re.findall(r"NEEDS Y|WORKING", seen)))
         return at, ok and 1 <= n[0] <= most and n[1] == 1, (n, seen[-1800:])
 
+    def shorter(at):
+        """The live rows are at the bottom of the window, and tmux drops the footer below the cursor before it reads a frame."""
+        sizes, part = at
+        turns = [{"content": "\n\n".join("p%02d" % i for i in range(30))}, {"reasoning": think[:9000], "content": "the end", "pace": 0.004}]
+        late = [sys.executable, os.path.join(HERE, "late_size.py"), "Sentence", sizes, str(part)]
+        ok = run(turns, 100, 30, [], (("PROMPT-A", "p29"), ("PROMPT-B", "Sentence")), 0, late=late)[0]
+        seen = ends[id(turns)]
+        lost = [x for x in ["PROMPT-A", "PROMPT-B"] + ["p%02d" % i for i in range(30)] if len(re.findall(x + "$", seen, re.M)) != 1]
+        return at, ok and not lost and "WORKING" not in seen, (lost, seen[-1800:])
+
     drag = [(c, 24) for c in (50, 120, 60, 100)]
     replies = [("words", 100, 24, (80,)), ("words", 100, 24, (50,)), ("words", 100, 40, (90,)), ("words", 80, 24, (60,)), ("words", 120, 40, (110,)), ("words", 80, 24, (120,)),
                ("words", 100, 24, (50, 120, 60, 100)), ("wide characters", 100, 24, (50,)), ("wide characters", 100, 24, (71, 49)), ("wide characters", 80, 24, (120, 60))]
@@ -8823,6 +8867,8 @@ def tmux_resizes():
             check("tmux from %dx%d to %s columns before it reads %s frame drawn for the old width: all of the reply, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), "half a" if part else "a"), good, why)
         for (kind, cols, rows, sizes), good, why, _ in pool.map(unforced, replies):
             check("tmux from %dx%d to %s columns while a reply of %s streams: all of it, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), kind), good, why)
+        for (sizes, part), good, why in pool.map(shorter, [(x, part) for x in ("100x25,100x24,100x23", "100x29,100x30,100x29,100x30") for part in (0, 0.2, 0.5)]):
+            check("tmux from 100x30 to %s before it reads a frame, or its rest from %.1f on: no line above the live rows is lost, no state line stays" % (sizes, part), good, why)
         for (kind, cols, rows, sizes, most), good, why in pool.map(live, lives):
             check("tmux from %dx%d to %s: %s once%s" % (cols, rows, ", ".join("%dx%d" % x for x in sizes), kind, ", with one old copy at most" if most > 1 else ""), good, why)
 
