@@ -331,24 +331,44 @@ pub fn edge(s: []const u8) usize {
     const h = held(s, keyByte);
     return if (h.n > 1024) 1024 else s.len - h.at;
 }
-fn secretStartAtEnd(s: []const u8, secret: []const u8) usize {
-    var n = @min(s.len, secret.len);
-    while (n >= 4) : (n -= 1) if (std.mem.endsWith(u8, s, secret[0..n])) return n;
-    return 0;
+const escapes_max = 16;
+fn escapedByte(s: []const u8, i: usize, c: u8) ?usize {
+    var j = i;
+    while (j < s.len and s[j] == '\\' and j - i < escapes_max) j += 1;
+    const slashes = j - i;
+    if (slashes > 0 and j < s.len and s[j] == 'u') {
+        const hex = s[j + 1 .. @min(s.len, j + 5)];
+        if (hex.len < 4) return s.len;
+        if ((std.fmt.parseInt(u16, hex, 16) catch 0) == c) return j + 5;
+    }
+    if (c == '\\') return if (slashes > 0) j else null;
+    if (j == s.len) return j;
+    return if (s[j] == c and (slashes == 0 or !std.ascii.isAlphanumeric(c))) j + 1 else null;
+}
+fn secretEnd(s: []const u8, i: usize, secret: []const u8) ?usize {
+    if (std.mem.startsWith(u8, s[i..], secret)) return i + secret.len;
+    var j = i;
+    for (secret, 0..) |c, n| {
+        if (j == s.len) return if (n >= 4) j else null;
+        j = escapedByte(s, j, c) orelse return null;
+    }
+    return j;
 }
 pub fn addWithheld(out: *Buf, s: []const u8, secret: []const u8, cut: bool) void {
     const at = out.len;
-    var rest = s;
-    if (secret.len >= 8) {
-        while (std.mem.indexOf(u8, rest, secret)) |i| {
-            out.add(rest[0..i]);
-            out.add(marker);
-            rest = rest[i + secret.len ..];
-        }
-        const n = secretStartAtEnd(rest, secret);
-        out.add(rest[0 .. rest.len - n]);
-        if (n > 0) out.add(marker);
-    } else out.add(rest);
+    var from: usize = 0;
+    var i: usize = 0;
+    while (secret.len >= 8 and i < s.len) {
+        const end = secretEnd(s, i, secret) orelse {
+            i += 1;
+            continue;
+        };
+        out.add(s[from..i]);
+        out.add(marker);
+        from = end;
+        i = end;
+    }
+    out.add(s[from..]);
     if (on) out.truncate(at + scan(out.items()[at..]).len);
     if (cut) out.truncate(out.len - edge(out.items()[at..]));
 }
@@ -1202,6 +1222,25 @@ test "a secret in a text that was cut: no part of it stays, by its bytes or by i
     out.reset();
     addWithheld(&out, "the pla", own, false);
     try t.expectEqualStrings("the pla", out.items());
+}
+
+test "a secret that JSON escapes: whole and cut, also escaped twice" {
+    const own = "ab/cd+plain\\key\"77";
+    var out = Buf.init(4096);
+    defer out.free();
+    inline for (.{ "ab\\/cd+plain\\\\key\\\"77", "ab\\u002fcd\\u002Bplain\\u005Ckey\\u002277", "\\u0061b\\\\/cd\\\\u002bplain\\\\\\\\key\\\\\\\"77", "ab/cd\\u002bplain\\\\key\\\"77" }) |text| {
+        out.reset();
+        addWithheld(&out, "bad key " ++ text ++ ", or " ++ text ++ ".", own, false);
+        try t.expectEqualStrings("bad key [REDACTED], or [REDACTED].", out.items());
+        for (18..text.len) |n| {
+            out.reset();
+            addWithheld(&out, ("bad key " ++ text)[0 .. 8 + n], own, false);
+            try t.expectEqualStrings("bad key [REDACTED]", out.items());
+        }
+    }
+    out.reset();
+    addWithheld(&out, "a path ab\\/ce, a line\\nab and " ++ "\\" ** 40, own, false);
+    try t.expectEqualStrings("a path ab\\/ce, a line\\nab and " ++ "\\" ** 40, out.items());
 }
 
 test "wholeMarkers: a cut never goes through a marker" {

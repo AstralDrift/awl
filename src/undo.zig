@@ -16,7 +16,8 @@ const session = @import("session.zig");
 const sandbox = @import("sandbox.zig");
 const Buf = @import("buf.zig").Buf;
 
-pub const Write = *const fn (path: []const u8, parts: []const []const u8, was: ?u32, out: *Buf) bool;
+pub const Was = struct { file: u32, folders: u32 };
+pub const Write = *const fn (path: []const u8, parts: []const []const u8, was: ?Was, out: *Buf) bool;
 
 const max_file = 16 << 20; // larger files are not saved (and say so)
 
@@ -63,8 +64,8 @@ pub fn undoFrom(from: u32, write: Write, out: *Buf) usize {
     return n;
 }
 
-const hdr_len = 13;
-const Rec = struct { turn: u32, existed: bool, mode: u32 = 0, shell: bool, path: []const u8, bytes: []const u8, end: usize };
+const hdr_len = 15;
+const Rec = struct { turn: u32, existed: bool, was: Was = .{ .file = 0, .folders = 0 }, shell: bool, path: []const u8, bytes: []const u8, end: usize };
 
 fn at(off: usize) Rec {
     const b = log.items();
@@ -73,7 +74,22 @@ fn at(off: usize) Rec {
     const pl = std.mem.readInt(u16, b[off + 5 ..][0..2], .little);
     const n = std.mem.readInt(u32, b[off + 7 ..][0..4], .little);
     const p = off + hdr_len;
-    return .{ .turn = tn, .existed = existed, .mode = std.mem.readInt(u16, b[off + 11 ..][0..2], .little), .shell = b[off + 4] == 2, .path = b[p .. p + pl], .bytes = b[p + pl .. p + pl + n], .end = p + pl + n };
+    return .{ .turn = tn, .existed = existed, .was = .{ .file = std.mem.readInt(u16, b[off + 11 ..][0..2], .little), .folders = std.mem.readInt(u16, b[off + 13 ..][0..2], .little) }, .shell = b[off + 4] == 2, .path = b[p .. p + pl], .bytes = b[p + pl .. p + pl + n], .end = p + pl + n };
+}
+
+fn foldersMode(rel: []const u8) u16 {
+    const outside = std.mem.startsWith(u8, rel, "/");
+    var both: u16 = 0o777;
+    for (rel, 0..) |c, i| {
+        if (c != '/' or (outside and i != std.mem.lastIndexOfScalar(u8, rel, '/').?)) continue;
+        var pb: [8200]u8 = undefined;
+        const sep = if (outside or work.len == 0) "" else "/";
+        const p = std.fmt.bufPrintZ(&pb, "{s}{s}{s}", .{ if (outside) "" else work, sep, rel[0..@max(i, 1)] }) catch return 0o700;
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(linux.AT.FDCWD, p, 0, .{ .MODE = true }, &st)) != .SUCCESS) return 0o700;
+        both &= st.mode & 0o777;
+    }
+    return both;
 }
 
 /// Save `path` as it is now, unless this turn already saved it. Returns false when
@@ -109,6 +125,7 @@ pub fn snapshot(path: []const u8) bool {
     if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .MODE = true }, &st)) != .SUCCESS or st.size > max_file) return false;
     hdr[4] = 1;
     std.mem.writeInt(u16, hdr[11..13], st.mode & 0o777, .little);
+    std.mem.writeInt(u16, hdr[13..15], foldersMode(key), .little);
     log.add(&hdr);
     log.add(path);
     const dst = log.extend(st.size);
@@ -172,7 +189,7 @@ pub fn undo(write: Write, out: *Buf) usize {
         };
         if (r.existed) {
             tmp.reset();
-            if (write(r.path, &.{r.bytes}, r.mode, &tmp)) {
+            if (write(r.path, &.{r.bytes}, r.was, &tmp)) {
                 out.print("restored {s}\n", .{asText(r.path)});
                 n += 1;
             } else out.print("could not restore {s}: {s}\n", .{ asText(r.path), asText(tmp.items()) });
@@ -992,8 +1009,9 @@ fn putBack(path: []const u8, mode: []const u8, bytes: []const u8, modes: *const 
         var perm: u32 = was orelse 0o600;
         var st: linux.Statx = undefined;
         if (linux.errno(linux.statx(dfd, leaf, linux.AT.SYMLINK_NOFOLLOW, .{ .MODE = true, .TYPE = true }, &st)) == .SUCCESS and st.mode & linux.S.IFMT == linux.S.IFREG) {
-            perm = st.mode & (was orelse 0o777) & 0o777;
-        } else unknown = was == null;
+            perm &= st.mode;
+        }
+        unknown = was == null;
         perm = if (exec) perm | (perm & 0o444) >> 2 else perm & ~@as(u32, 0o111);
         const rc = linux.openat(dfd, tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, perm & 0o600);
         if (linux.errno(rc) != .SUCCESS) return .failed;
@@ -1309,9 +1327,9 @@ fn nextBlob(b: []const u8, pos: *usize) ?[]const u8 {
 
 const t = std.testing;
 
-fn fakeWrite(path: []const u8, parts: []const []const u8, was: ?u32, _: *Buf) bool {
-    const fd = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, was orelse 0o644) catch return false;
-    if (was) |m| _ = linux.fchmod(fd, m);
+fn fakeWrite(path: []const u8, parts: []const []const u8, was: ?Was, _: *Buf) bool {
+    const fd = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, if (was) |w| w.file else 0o644) catch return false;
+    if (was) |w| _ = linux.fchmod(fd, w.file);
     defer sys.close(fd);
     for (parts) |p| sys.writeAll(fd, p) catch return false;
     return true;
@@ -1553,22 +1571,37 @@ test "permissions: a file an edit saved and a command then deleted comes back wi
     try f.expectMode("again", 0o600);
 }
 
+test "permissions: a saved file's folders count together, the ones above the project not" {
+    var f = Fix{};
+    try f.init("perm-folders");
+    defer f.deinit();
+    f.sh("umask 022; mkdir -p a/b/c; chmod 750 a; chmod 705 a/b; chmod 700 .");
+    try t.expectEqual(@as(u16, 0o700), foldersMode("a/b/c/f"));
+    try t.expectEqual(@as(u16, 0o750), foldersMode("a/f"));
+    try t.expectEqual(@as(u16, 0o777), foldersMode("f"));
+    try t.expectEqual(@as(u16, 0o700), foldersMode("gone/f"));
+    var pb: [200]u8 = undefined;
+    try t.expectEqual(@as(u16, 0o755), foldersMode(f.path("a/b/c/f", &pb)));
+}
+
 test "permissions: when they were not recorded, a deleted file comes back for its owner only, and undo says so" {
     var f = Fix{};
     try f.init("perm-none");
     defer f.deinit();
-    f.sh("mkdir d; echo one >d/gone; echo two >kept");
+    f.sh("mkdir d; echo one >d/gone; echo secret >again; echo c >tool; chmod 700 tool; chmod 600 again");
     newTurn();
     shellBefore();
-    f.sh("rm -r d; echo x >kept; rm -f ../$(basename $PWD).state/undo/*/s-*-modes-*");
+    f.sh("umask 022; rm -r d again; echo x >again; echo x >tool; chmod 755 tool; rm -f ../$(basename $PWD).state/undo/*/s-*-modes-*");
     shellAfter();
     var out = Buf.init(4096);
     defer out.free();
-    try t.expectEqual(@as(usize, 2), undo(&fakeWrite, &out));
+    try t.expectEqual(@as(usize, 3), undo(&fakeWrite, &out));
     try f.expectMode("d/gone", 0o600);
     try f.expectMode("d", 0o700);
-    try f.expectMode("kept", 0o644);
-    try t.expectEqualStrings("restored d/gone (its permissions are not known: only you can read it now)\nrestored kept\n", out.items());
+    try f.expectMode("again", 0o600);
+    try f.expectMode("tool", 0o700);
+    const says = " (its permissions are not known: only you can read it now)\n";
+    try t.expectEqualStrings("restored again" ++ says ++ "restored d/gone" ++ says ++ "restored tool" ++ says, out.items());
 }
 
 test "1: git never runs in a nested repository, even with a gitlink left in the index" {

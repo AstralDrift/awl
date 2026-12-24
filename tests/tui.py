@@ -4597,7 +4597,9 @@ def shell_undo():
     open(os.path.join(d, "ignored", "cache"), "w").write("old\n")
     os.makedirs(os.path.join(d, "priv"))
     open(os.path.join(d, "priv", "key"), "w").write("secret\n")
-    private = {"both.txt": 0o600, "priv/key": 0o600, "priv": 0o700}
+    os.makedirs(os.path.join(d, "ignored", "deep", "in"))
+    open(os.path.join(d, "ignored", "deep", "in", "key"), "w").write("first\n")
+    private = {"both.txt": 0o600, "priv/key": 0o600, "priv": 0o700, "ignored/deep/in/key": 0o600, "ignored/deep/in": 0o700, "ignored/deep": 0o700}
     for name, mode in private.items():
         os.chmod(os.path.join(d, name), mode)
     git("init", "-q")
@@ -4605,9 +4607,10 @@ def shell_undo():
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first")
     status = git("status", "--porcelain")  # git status refreshes the index: before the snapshot of .git
     before = dotgit()
-    cmd = "printf 'two\\n' >edit.txt; rm -r both.txt priv; printf 'by a command\\n' >both.txt; rm del.txt; mkdir -p n/m; echo new >n/m/new.txt; echo new >ignored/cache"
+    cmd = "printf 'two\\n' >edit.txt; rm -r both.txt priv ignored/deep; printf 'by a command\\n' >both.txt; rm del.txt; mkdir -p n/m; echo new >n/m/new.txt; echo new >ignored/cache"
     turns = [
         {"tool_calls": [{"name": "edit", "arguments": {"path": "both.txt", "old_string": "first", "new_string": "edited"}}]},
+        {"tool_calls": [{"name": "edit", "arguments": {"path": "ignored/deep/in/key", "old_string": "first", "new_string": "edited"}}]},
         {"tool_calls": [{"name": "bash", "arguments": {"command": cmd}}]},
         {"content": "commands done"},
         {"content": "noted"},
