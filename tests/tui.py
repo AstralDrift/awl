@@ -5728,7 +5728,7 @@ context_prompt()
 
 
 def glimmer_profile():
-    """/model to and from Muse Glimmer 1.5: prompt, effort and /context follow the model, in a resumed session too."""
+    """/model to and from Muse Glimmer 1.5: effort and /context follow the model, in a resumed session too."""
     d = tempfile.mkdtemp()
     p_ = os.path.join(d, "p")
     os.makedirs(os.path.join(p_, ".git"))
@@ -5772,11 +5772,11 @@ def glimmer_profile():
 
     def seen(r):
         s = r["messages"][0]["content"]
-        kind = "own" if "\n## Priority rules\n1. " in s else "shared" if "keep your reasoning short" in s else "?"
+        kind = "shared" if "keep your reasoning short" in s else "?"
         model = re.search(r"\nModel: (.*)\n", s).group(1)
         return r["model"], model, r.get("reasoning_effort"), kind
 
-    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "high", "own")
+    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "high", "shared")
     other = ("other-model", "other-model", "medium", "shared")
     try:
         o = run([("one", "reply 0."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("/context", "profile muse-glimmer-1.5"), ("two", "reply 1."),
@@ -5784,7 +5784,7 @@ def glimmer_profile():
                 AWL_MODEL="other-model")
         r = [json.loads(l) for l in log_lines(log)]
         got = [seen(x) for x in r]
-        check("glimmer: /model gives each model its own prompt and effort", got == [other, glim, other, glim], got)
+        check("glimmer: /model gives each model its own effort", got == [other, glim, other, glim], got)
         check("glimmer: back on the first model, the request's head is what it was", {k: v for k, v in r[2].items() if k != "messages"} == {k: v for k, v in r[0].items() if k != "messages"}
               and r[2]["messages"][0] == r[0]["messages"][0], "")
         check("glimmer: the file that overrides the effort is named once, when Glimmer comes in", o.count(note) == 1 and o.index(note) > o.index(b"reply 0."), o.count(note))

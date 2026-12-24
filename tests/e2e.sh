@@ -983,30 +983,10 @@ assert all(x["messages"][0]["content"].startswith("USER-SYSTEM\n\nUSER-APPEND\nW
 EOF2
 stop
 
-# 2e5. the Muse Glimmer 1.5 profile: its own system prompt and effort; every other model, Glimmer 1.0 and
+# 2e5. the Muse Glimmer 1.5 profile: the shared system prompt and its own effort; every other model, Glimmer 1.0 and
 # AWL_PROFILE=off get the request without a profile, byte for byte
 G=$W/glim
 mkdir -p "$G/p/.git" "$G/home"
-cat >"$G/prompt.txt" <<'EOF2'
-You are awl, a coding agent in a terminal.
-
-## Objective
-Do what the user asks in the working directory: change code, answer a question, or only look at something and report.
-
-## Priority rules
-1. Never report a partial result as a complete one. Say that something was checked only if you ran or read it.
-2. Do what was asked and no more. If the user only wants an explanation or a look, change no files. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
-3. When instructions conflict, the user's latest message wins. When two ways both meet the task, take the smaller change.
-
-## Tools
-Use native tool calls. Read a file or run a command when the answer or the next step depends on it. Do not invent results.
-
-## Output
-Return short plain text: the answer, or what changed and how it was checked.
-
-## Completion
-Before you call the task done, run what can be run within the user's limits to check it. Stop as soon as each requirement of the task has been checked once by running or reading something. Check again only what changed after its check. If a requirement is not met, go on with it, within any limit the user set. If one cannot be met or checked within those limits, stop and say exactly which one and why. If the evidence for an answer is missing, say that it is unknown.
-EOF2
 gl() { (cd "$G/p" && env HOME="$G/home" "$@" >"$W/o1" 2>"$W/o"); }
 serve "$W/fl.json" --raw "$G/raw"
 for m in Muse-Glimmer-1.5-30B muse-glimmer-1.5 Muse-Glimmer-1.5-30B-Q4_K_M.gguf; do gl AWL_MODEL=$m "$AWL" -p hi; done
@@ -1014,12 +994,11 @@ for m in fake-model qwen3.8-27b Muse-Glimmer-1.0-30B; do gl AWL_MODEL=$m "$AWL" 
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_SYSTEM="$W/sys.txt" "$AWL" -p hi
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi
-python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: its prompt and effort high, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
+python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: the shared prompt and effort high, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
 import json, sys
 g = sys.argv[1]
 raw = open(g + "/raw", "rb").read().split(b"\0")[:-1]
 assert len(raw) == 9, len(raw)
-own = open(g + "/prompt.txt").read()
 shared = ("You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your "
           "reasoning short and act. For transformations and optimizations, test a boundary case and compare the output that must be preserved "
           "directly with the original in the same command.")
@@ -1030,7 +1009,7 @@ reqs = [json.loads(b) for b in raw]
 text = [r["messages"][0]["content"] for r in reqs]
 for b, r, s, m in zip(raw, reqs, text, ("Muse-Glimmer-1.5-30B", "muse-glimmer-1.5", "Muse-Glimmer-1.5-30B-Q4_K_M.gguf")):
     assert b.startswith(start(m, "high")) and list(r) == keys, (b[:200], list(r))
-    assert s.startswith(own + f"\nWorking directory: {g}/p\nModel: {m}\nDate: "), s[:2500]
+    assert s.startswith(shared + f"\nWorking directory: {g}/p\nModel: {m}\nDate: "), s[:2500]
 plain = raw[3]
 assert plain.startswith(start("fake-model", "medium")) and list(reqs[3]) == keys, plain[:200]
 assert text[3].startswith(shared + f"\nWorking directory: {g}/p\nModel: fake-model\nDate: "), text[3][:700]
