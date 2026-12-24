@@ -1453,7 +1453,7 @@ pub fn sweepGuarded(out: ?*Buf, git: bool) bool {
         if (out) |o| tell(o, "\n[awl: the link {s} was replaced or removed; what is there is read-only to commands from now on. The sandbox was restarted, so background jobs ended.]", .{g[1..]});
     }
     for (moved[0..n_moved]) |g| {
-        ui.note("{s} was not there and appeared while a command could run; moved to {s}.awl-refused… (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions). If you made it, move it back", .{ g[1..], g[1..] });
+        ui.note("{s} was not there and appeared while a command could run; moved to {s}.awl-refused… (git config, hooks and other tools' settings start programs outside the sandbox; AGENTS.md and skills instruct later sessions). If you made it, move it back", .{ g[1..], g[1..] });
         if (out) |o| tell(o, "\n[awl moved {s} aside ({s}.awl-refused…): a command may not create it.{s}]", .{ g[1..], g[1..], if (git) "" else " write or edit it instead, in a terminal session, where the user approves it." });
     }
     for (stuck[0..n_stuck]) |g| {
@@ -1512,12 +1512,12 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
     const abs = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb);
     if (!sandbox.guardedPath(abs)) return false;
     const f = ask orelse {
-        out.print("not written: {s} is guarded (git config and hooks run outside the sandbox; AGENTS.md and skills instruct later sessions). Only the user can approve this, in a terminal session.", .{abs});
+        out.print("not written: {s} is guarded (git config, hooks and other tools' settings start programs outside the sandbox; AGENTS.md and skills instruct later sessions). Only the user can approve this, in a terminal session.", .{abs});
         refuse(.no_terminal);
         return true;
     };
     ask_why = "A guarded file: it runs outside the sandbox or instructs later sessions.";
-    ask_reason = "change a guarded file (git config, hooks, AGENTS.md or skills)";
+    ask_reason = "change a guarded file (git config, hooks, other tools' settings, AGENTS.md or skills)";
     asking_once = true;
     defer {
         asking_once = false;

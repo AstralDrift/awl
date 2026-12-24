@@ -139,6 +139,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   ([#272](https://github.com/AstralDrift/awl/issues/272)). tmux can read a frame at another width than the one it was
   drawn for; awl then moved up too far. It now moves over a wrapped row only where tmux did wrap it. An old copy of the
   live rows may stay.
+- A key pressed before you can have read a question does not answer it. For half a second after a question is drawn, a
+  key is ignored and the question says so; typing on into one answers nothing. Esc and Ctrl-C stop at once, as before.
+- Files in which other tools name programs to start are guarded as git hooks are: `.claude/settings.json`,
+  `.claude/settings.local.json`, `.mcp.json`, `.vscode/tasks.json`, `.envrc`, `.cursor/mcp.json` and
+  `.cursor/hooks.json`. The model's commands cannot create or change them, and `write` or `edit` asks you first, in every
+  mode ([docs/safety.md](docs/safety.md)).
 
 ## v0.6.0 (2026-12-23)
 

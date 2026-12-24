@@ -21,6 +21,9 @@
   (`mise.toml`, `.mise.toml`, their `.local` twins, `.mise/`, `.config/mise/`, `.config/mise.toml`) are read-only to them,
   since git runs hooks and fsmonitor outside the sandbox, the next session reads those instructions, and mise
   runs a trusted config's hooks and `[env]` in your shell at every prompt.
+  So are the files in which other tools name programs to start: Claude Code's `.claude/settings.json` and `.claude/settings.local.json`
+  (hooks), `.mcp.json`, VS Code's `.vscode/tasks.json`, direnv's `.envrc`, and Cursor's `.cursor/mcp.json` and `.cursor/hooks.json`; what
+  lies beside them, and the scripts they name, is not guarded.
   `AGENTS.md` or `.git/hooks` may be a symbolic link: then the file it names is read-only.
 - **Your home folder** is empty to the model, commands and `read` alike, except for the project and what
   is listed under [Your home folder](#your-home-folder). `AWL_SANDBOX_HOME=path:path` shows more.
@@ -130,7 +133,7 @@
   This holds for every `AWL_URL` (a localhost URL can be a proxy to a cloud model) and for a resumed
   session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
-  `AGENTS.md`, `GEMINI.md` or `.agents/`; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
+  `AGENTS.md`, `GEMINI.md`, `.agents/` or another of the files listed above; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
   are refused (install bubblewrap), and `awl -p` stops before it starts
   ([Running awl in a benchmark or CI container](#running-awl-in-a-benchmark-or-ci-container)); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
@@ -181,7 +184,7 @@
 
   "Outside the project" means outside what commands may write (the project, `/tmp`, build caches,
   `AWL_SANDBOX_WRITE`): no mode asks about it, every mode refuses it. In every mode a write or edit to a
-  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/`) asks, and `AWL_NETWORK=off` refuses the
+  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/` and the others listed at the top) asks, and `AWL_NETWORK=off` refuses the
   network. **Full access gives the network away without a question.** `fetch` runs in awl itself, outside
   the sandbox, so it reaches anything the host can: services on the host's localhost, the LAN, the cloud
   metadata address 169.254.169.254. A command with `network: true` runs with the host network, the host's
@@ -208,6 +211,10 @@
 - **Plan** (`plan`) stands outside the ladder: files are read-only, commands ask and run with the project
   mounted read-only, so the model investigates and proposes. With no terminal its commands run (read-only)
   without asking. Shift-Tab goes Supervised → Auto-accept edits → Auto → Plan → Supervised.
+- **A key too early for you to have read the question does not answer it.** Until half a second after a question is
+  drawn (first, at a new window size, or whole after `s`), a key is ignored and the question says so; each such key, and any
+  that is no answer, starts the half second again, so typing on into a question answers nothing. The agents view does the same with
+  `y` and `a`. Esc and Ctrl-C stop the task at once.
 - **A question shows all of what it asks about.** Under its title stands the whole command (or the
   file's path). One too long for its row breaks at words and before `&&`, `||`, `;` and `|`, and `↳` at the edge says
   that a row goes on with the one above; a row without it starts a line of the command. What you could not see is written out: control and invisible characters and direction

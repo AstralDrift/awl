@@ -1133,7 +1133,7 @@ pub fn whyHidden(abs: []const u8, buf: []u8) []const u8 {
 /// mise's configs: their hooks and [env] run in the user's shell at every prompt once the path is trusted.
 /// SYSTEM.md and APPEND_SYSTEM.md only where the project is awl's config folder (in_config): elsewhere they are
 /// a project's own files, and the user's are locked (lockPrompts).
-pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/SYSTEM.md", "/APPEND_SYSTEM.md" };
+pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/.claude/settings.json", "/.claude/settings.local.json", "/.mcp.json", "/.vscode/tasks.json", "/.envrc", "/.cursor/mcp.json", "/.cursor/hooks.json", "/SYSTEM.md", "/APPEND_SYSTEM.md" };
 /// The project is awl's config folder: this run's, that of a run without XDG_CONFIG_HOME.
 var in_config: [2]bool = .{ false, false };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
@@ -3806,11 +3806,15 @@ test "sandbox: write rule and path normalization" {
     try t.expect(!guardedPath("/home/u/proj/src/AGENTS.md.bak"));
     try t.expect(guardedPath("/home/u/proj/GEMINI.md"));
     try t.expect(guardedPath("/home/u/proj/src/GEMINI.md"));
-    for ([_][]const u8{ "mise.toml", ".mise.toml", "mise.local.toml", ".mise/config.toml", ".config/mise/conf.d/a.toml", ".config/mise.toml" }) |g| {
+    for ([_][]const u8{ "mise.toml", ".mise.toml", "mise.local.toml", ".mise/config.toml", ".config/mise/conf.d/a.toml", ".config/mise.toml", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".vscode/tasks.json", ".envrc", ".cursor/mcp.json", ".cursor/hooks.json" }) |g| {
         var gb: [64]u8 = undefined;
         try t.expect(guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
     }
     try t.expect(!guardedPath("/home/u/proj/mise.lock"));
+    for ([_][]const u8{ ".vscode/settings.json", ".cursor/rules/a.mdc", ".claude/commands/a.md", ".envrc.example" }) |g| {
+        var gb: [64]u8 = undefined;
+        try t.expect(!guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
+    }
     // a project's own SYSTEM.md is none of the user's prompt files, but where the project is awl's config folder
     try t.expect(!guardedPath("/home/u/proj/SYSTEM.md") and !guardedPath("/home/u/proj/APPEND_SYSTEM.md"));
     in_config[1] = true;

@@ -190,7 +190,7 @@ pub fn putBack(keys: []const u8) void {
     _ = linux.write(filled, std.mem.asBytes(&one), @sizeOf(u64));
 }
 
-pub const Dropped = struct { any: bool, open: bool, m: u8 };
+pub const Dropped = struct { any: bool, typed: bool, open: bool, m: u8 };
 
 pub fn drop() Dropped {
     const h = Hold.on();
@@ -198,8 +198,9 @@ pub fn drop() Dropped {
     take();
     const any = held.len > 0;
     var b: [1024]u8 = undefined;
-    while (held.len > 0) _ = read(&b);
-    return .{ .any = any, .open = sorter.open, .m = if (sorter.open) sorter.m else 0 };
+    var typed = false;
+    while (held.len > 0) typed = !std.mem.allEqual(u8, b[0..read(&b)], 0) or typed;
+    return .{ .any = any, .typed = typed, .open = sorter.open, .m = if (sorter.open) sorter.m else 0 };
 }
 
 pub fn lend() void {

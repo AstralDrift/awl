@@ -372,3 +372,8 @@ tests/sandbox.sh | a Herdr session made while awl runs in the home folder | a ne
 tests/sandbox.sh | a tmux socket deep in /tmp that TMUX names | the sockets that TMUX, HERDR_SOCKET_PATH and HERDR_CLIENT_SOCKET_PATH name are hidden wherever they are
 tests/sandbox.sh | no inotify instance left: commands run | without inotify commands run, and a new terminal socket is still hidden from the next command on
 tests/sandbox.sh | every socket there is hidden but one AWL_SANDBOX_SOCKETS names | a project that is the home folder: other programs' sockets there are hidden
+tests/tui.py | does not answer it", asks | a key within half a second of a question being drawn, or typed on from one, answers nothing and awl says so; a later one answers
+tests/tui.py | y 20 ms after it appears in the agents view does not answer it | the agents view: y within half a second of a background agent's question appearing does not allow it
+tests/sandbox.sh | ESCAPED-starts | .claude/settings.json, .claude/settings.local.json, .mcp.json, .vscode/tasks.json, .envrc, .cursor/mcp.json and .cursor/hooks.json are read-only to commands; commits and the files beside them go on
+tests/sandbox.sh | a new file of another tool that starts programs is moved aside | such a file a command creates is moved to <name>.awl-refused
+src/sandbox.zig | ".vscode/tasks.json", ".envrc", ".cursor/mcp.json" | write/edit to them need the user's yes
