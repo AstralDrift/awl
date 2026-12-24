@@ -187,6 +187,7 @@ pub const Wrap = struct {
                 x.style_n = 0;
                 continue;
             }
+            if (c.len > x.style.len) continue;
             if (x.style_n + c.len > x.style.len) x.style_n = 0;
             @memcpy(x.style[x.style_n .. x.style_n + c.len], c);
             x.style_n += c.len;
@@ -229,5 +230,14 @@ test "Wrap: rows end between words, in whatever pieces the line comes" {
         try t.expectEqualStrings("see\nhttps://example.com/a/b/c/d for more\n", Test.wrapped("see https://example.com/a/b/c/d for more", 20, p));
         try t.expectEqualStrings("中文段落测试中文段落\n测试 end\n", Test.wrapped("中文段落测试中文段落测试 end", 20, p));
         try t.expectEqualStrings("中文段落测试中文段\n落。测试\n", Test.wrapped("中文段落测试中文段落。测试", 20, p));
+    }
+}
+
+test "Wrap: a color sequence longer than the kept style stays out of it" {
+    const t = std.testing;
+    const long = "\x1b[" ++ "3" ** 300 ++ "m";
+    for ([_]usize{ 1, 7, 1000 }) |p| {
+        try t.expectEqualStrings("a" ++ long ++ "b two three four\nfive\n", Test.wrapped("a" ++ long ++ "b two three four five", 20, p));
+        try t.expectEqualStrings("\x1b[1ma" ++ long ++ "b two three four\x1b[0m\n\x1b[1mfive\n", Test.wrapped("\x1b[1ma" ++ long ++ "b two three four five", 20, p));
     }
 }
