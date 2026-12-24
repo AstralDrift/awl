@@ -371,6 +371,10 @@ fn readUsage(c: Gcp, w: Window, user: []const u8, r: *Report) error{Cancel}!void
     const target = std.fmt.bufPrint(&tb, "/bigquery/v2/projects/{s}/queries", .{c.project}) catch return;
     const st = try api(c, .bigquery, "POST", target, req.items(), &r.reply);
     if (st != 200) return r.fail("BigQuery", st);
+    addUsage(r);
+}
+
+fn addUsage(r: *Report) void {
     var sb = Scratch{};
     defer sb.deinit();
     const al = sb.get();
@@ -997,4 +1001,24 @@ test "a name over 120 bytes is one row, one limit, and finds its peak" {
     var ctx = Peaks{ .r = &r, .kind = "tokens" };
     ctx.add(long, 3, 0);
     try t.expectEqual(@as(?u64, 3), r.quotas[0].peak);
+}
+
+test "no use in the period: zeros, whatever shape BigQuery's empty reply has; else the biggest model first" {
+    const t = std.testing;
+    const nulls = "{\"f\":[" ++ "{\"v\":null}," ** 5 ++ "{\"v\":null}]}";
+    for ([_][]const u8{ "", ",\"rows\":null", ",\"rows\":[]", ",\"rows\":[" ++ nulls ++ "]" }) |rows| {
+        var r = Report{};
+        defer r.deinit();
+        r.reply.print("{{\"jobComplete\":true{s}}}", .{rows});
+        addUsage(&r);
+        try t.expect(r.usage and r.errs.len == 0);
+        try t.expectEqual(Row{}, r.sum);
+    }
+    var r = Report{};
+    defer r.deinit();
+    r.reply.add("{\"jobComplete\":true,\"rows\":[");
+    for ([_][]const u8{ "1", "3", "2" }, 0..) |n, i| r.reply.print("{s}{{\"f\":[{{\"v\":\"d\"}},{{\"v\":\"m{s}\"}},{{\"v\":\"1\"}},{{\"v\":\"0\"}},{{\"v\":\"0\"}},{{\"v\":\"{s}\"}}]}}", .{ if (i > 0) "," else "", n, n });
+    r.reply.add("]}");
+    addUsage(&r);
+    for ([_][]const u8{ "m3", "m2", "m1" }, r.models[0..r.n_models]) |want, m| try t.expectEqualStrings(want, m.key);
 }
