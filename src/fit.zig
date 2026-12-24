@@ -3,6 +3,7 @@
 //! what they hold stays readable, so none can hide a part of what is about to run.
 const std = @import("std");
 const screen = @import("screen.zig");
+const marked = @import("marked.zig");
 const Buf = @import("buf.zig").Buf;
 
 /// One piece of `s` at `i`: how many bytes, how many columns, and what to show for it (null: as it is).
@@ -29,6 +30,51 @@ pub fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
         // C1 controls some terminals obey, and what shows nothing or turns the text around it
         else => if (@import("ui.zig").invisible(cp)) (if (drop) .{ .len = len, .cols = 0, .show = "" } else .{ .len = len, .cols = 1, .show = " " }) else .{ .len = len, .cols = screen.cells(s[i .. i + len]) },
     };
+}
+
+pub fn typed(s: []const u8, i: usize) Piece {
+    const c = s[i];
+    if (marked.isPasted(c)) return .{ .len = 1, .cols = 1, .show = "/" };
+    if (c == '\t') return .{ .len = 1, .cols = 1, .show = " " };
+    if (c >= 0x20 and c < 0x7f) return .{ .len = 1, .cols = 1 };
+    const len = std.unicode.utf8ByteSequenceLength(c) catch s.len + 1;
+    const cp = if (i + len > s.len) 0 else std.unicode.utf8Decode(s[i .. i + len]) catch 0;
+    return switch (cp) {
+        0 => .{ .len = 1, .cols = 1, .show = "?" },
+        1...0x1f, 0x7f...0x9f, 0x202a...0x202e, 0x2066...0x2069 => .{ .len = len, .cols = 1, .show = "?" },
+        else => .{ .len = len, .cols = screen.cells(s[i .. i + len]) },
+    };
+}
+
+pub fn addTyped(b: *Buf, s: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const p = typed(s, i);
+        b.add(p.show orelse s[i .. i + p.len]);
+        n += p.cols;
+        i += p.len;
+    }
+    return n;
+}
+
+pub fn typedCols(s: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const p = typed(s, i);
+        n += p.cols;
+        i += p.len;
+    }
+    return n;
+}
+
+test "typed: what is in the prompt keeps its characters, a control or a broken byte is one ?" {
+    var b = Buf.init(4096);
+    defer b.free();
+    try t.expectEqual(@as(usize, 23), addTyped(&b, "a\xffb\t\x1b]52\x07\u{9b}m\u{202e}\xe6\xbc 漢\u{1f468}\u{200d}\u{1f4bb} \xf8"));
+    try t.expectEqualStrings("a/b ?]52??m??? 漢\u{1f468}\u{200d}\u{1f4bb} ?", b.items());
+    try t.expectEqual(typedCols("漢\x1b\xf0\x9f"), 5);
 }
 
 pub fn spelled(s: []const u8, i: usize, b: *[16]u8) ?Piece {

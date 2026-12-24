@@ -11,6 +11,7 @@ const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
 const skills = @import("skills.zig");
 const marked = @import("marked.zig");
+const fit = @import("fit.zig");
 
 const builtin = [_]struct { name: []const u8, body: []const u8 }{
     .{ .name = "review", .body =
@@ -205,9 +206,12 @@ pub const Painter = struct {
 
 pub fn paint(out: *Buf, text: marked.Text, from: usize, accent: []const u8, after: []const u8) void {
     var painter = Painter{ .names = .{ .text = text.bytes }, .accent = accent, .after = after };
-    for (text.bytes[from..], from..) |c, i| {
+    var i = from;
+    while (i < text.bytes.len) {
         painter.at(i, out);
-        out.byte(marked.shown(c));
+        const p = fit.typed(text.bytes, i);
+        out.add(if (text.bytes[i] == '\n') "\n" else p.show orelse text.bytes[i .. i + p.len]);
+        i += p.len;
     }
     painter.at(text.bytes.len, out);
 }

@@ -198,13 +198,13 @@ fn busyRows(b: *Buf, w: usize) usize {
     b.print("{s}{s}{s}", .{ if (ui.asking()) ui.sty(.quiet) else ui.accent(), prompt, ui.plain() });
     const d = ui.draft.bytes;
     var st = d.len -| (w * 4);
-    while (st < d.len and ((d[st] & 0xC0) == 0x80 or colsOf(d[st..]) > w -| 4)) st += 1;
+    while (st < d.len and ((d[st] & 0xC0) == 0x80 or fit.typedCols(d[st..]) > w -| 4)) st += 1;
     ui.draftRow(b, st, "");
     if (statusOn()) {
         b.byte('\n');
         footer(b, w);
     }
-    return indent.len + colsOf(d[st..]);
+    return indent.len + fit.typedCols(d[st..]);
 }
 
 /// PgUp/PgDn and the mouse wheel scroll the full-screen view; End, scrolled up, returns to the newest output. `s` is a CSI sequence's
@@ -2253,7 +2253,8 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         var head = std.fmt.bufPrint(&tb, "{s} · {d} of {d} · ↑↓ Enter · Esc{s}", .{ title, n, items.len, more }) catch title;
         if (colsOf(head) > w + 2) head = std.fmt.bufPrint(&tb, "{s} · {d} of {d}{s}", .{ title, n, items.len, more }) catch title; // narrow: the count before the keys
         b.print("{s}{s}{s}\r\n", .{ ui.muted(), fit.row(head, w + 2), ui.plain() });
-        b.print("{s}› {s}{s}", .{ ui.accent(), ui.plain(), q[0..qn] });
+        b.print("{s}› {s}", .{ ui.accent(), ui.plain() });
+        const q_cols = fit.addTyped(&b, q[0..qn]);
         var row: usize = 1;
         for (shown[top..@min(n, top + vis)], top..) |ix, k| {
             const it = fit.row(items[ix], w);
@@ -2266,7 +2267,7 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
         }
         // park the cursor after the query
         if (row > 1) b.print("\x1b[{d}A", .{row - 1});
-        b.print("\r\x1b[{d}C", .{2 + qn});
+        b.print("\r\x1b[{d}C", .{2 + q_cols});
         cur_row = 1;
         drawn = true;
         out(b.items());
@@ -3688,11 +3689,10 @@ const Editor = struct {
         var n: usize = 0;
         var i: usize = 0;
         while (i < s.len and n < max and s[i] != ' ' and s[i] != '\n' and s[i] != '\t') {
-            const k = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
-            const cw = screen.cells(s[i .. i + k]);
-            if (cw == 2) return @max(n, cw);
-            n += cw;
-            i += k;
+            const p = fit.typed(s, i);
+            if (p.cols == 2) return @max(n, p.cols);
+            n += p.cols;
+            i += p.len;
         }
         return n;
     }
@@ -3734,8 +3734,9 @@ const Editor = struct {
                 i += 1;
                 continue;
             }
-            const n = @min(std.unicode.utf8ByteSequenceLength(c) catch 1, self.len - i);
-            const cw = if (c == '\t') 1 else screen.cells(self.text[i .. i + n]);
+            const p = fit.typed(text, i);
+            const n = p.len;
+            const cw = p.cols;
             const from = if (i > 0 and c != ' ' and self.text[i - 1] == ' ') wordCols(self.text[i..self.len], w) else cw;
             if (c == ' ' and col + 1 >= w) {
                 i += 1;
@@ -3750,7 +3751,7 @@ const Editor = struct {
                     res.cur_col = col;
                 }
             }
-            if (b) |o| if (show(row, lo, hi)) o.add(if (c == '\t') " " else if (marked.isPasted(c)) "/" else self.text[i .. i + n]);
+            if (b) |o| if (show(row, lo, hi)) o.add(p.show orelse text[i .. i + n]);
             i += n;
             col += cw;
         }
