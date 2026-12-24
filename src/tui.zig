@@ -3150,8 +3150,7 @@ const Editor = struct {
                 continue;
             }
             if (self.pasting) {
-                self.in_i -= 1;
-                self.takePaste();
+                self.takePaste(c);
                 if (self.in_i == self.in_n and !terminal.wait(0)) self.render();
                 continue;
             }
@@ -3520,17 +3519,18 @@ const Editor = struct {
         if (screen.on) fullDraw();
     }
 
-    fn takePaste(self: *Editor) void {
+    fn takePaste(self: *Editor, first: u8) void {
         var got = Buf.init(2 * self.in.len);
         defer got.free();
-        while (self.in_i < self.in_n) {
+        var c = first;
+        while (paste.feed(c)) |t| {
+            got.add(t);
+            if (self.in_i == self.in_n) return self.insertFrom(.pasted, got.items());
+            c = self.in[self.in_i];
             self.in_i += 1;
-            got.add(paste.feed(self.in[self.in_i - 1]) orelse {
-                self.insertFrom(.pasted, got.items());
-                return self.pasteEnd();
-            });
         }
         self.insertFrom(.pasted, got.items());
+        self.pasteEnd();
     }
 
     fn pasteEnd(self: *Editor) void {
