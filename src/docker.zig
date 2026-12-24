@@ -410,7 +410,7 @@ fn run(argv: [*:null]const ?[*:0]const u8, user_ctx: bool, out: []u8) ?[]const u
     var spill: [512]u8 = undefined;
     while (waited_ms < 30_000) {
         var pf = [1]linux.pollfd{.{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 }};
-        if ((sys.check(linux.poll(&pf, 1, 100)) catch 0) == 0) {
+        if ((sys.check(sys.poll(&pf, 1, 100)) catch 0) == 0) {
             waited_ms += 100;
             continue;
         }
@@ -786,7 +786,7 @@ pub fn execClient(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]c
             // the lifeline stays open until the waiter is gone (SET_PDEATHSIG)
             while (true) {
                 const ts: linux.timespec = .{ .sec = 3600, .nsec = 0 };
-                _ = linux.nanosleep(&ts, null);
+                sys.nap(&ts);
             }
         }
         if (linux.errno(c) != .SUCCESS) fail("fork failed");
@@ -874,7 +874,7 @@ fn forward(out_fd: i32) noreturn {
             out = -1;
         }
         var pf = [_]linux.pollfd{ .{ .fd = 0, .events = linux.POLL.IN, .revents = 0 }, .{ .fd = if (out >= 0 and head < tail) out else -1, .events = linux.POLL.OUT, .revents = 0 } };
-        if (linux.errno(linux.poll(&pf, 2, -1)) != .SUCCESS) continue;
+        if (linux.errno(sys.poll(&pf, 2, -1)) != .SUCCESS) continue;
         if (pf[1].revents != 0) {
             const rc = linux.write(out, q + head, tail - head);
             switch (linux.errno(rc)) {
@@ -1006,7 +1006,7 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
                 .{ .fd = if (open) watch else -1, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = pfd, .events = linux.POLL.IN, .revents = 0 },
             };
-            _ = linux.poll(&pf, 2, if (pfd < 0) 200 else -1);
+            _ = sys.poll(&pf, 2, if (pfd < 0) 200 else -1);
             if (pf[1].revents != 0) break;
             if (pfd < 0) {
                 var st: u32 = 0;
@@ -1022,7 +1022,7 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
                     _ = linux.kill(child, .TERM);
                     if (pfd >= 0) {
                         var pw = [1]linux.pollfd{.{ .fd = pfd, .events = linux.POLL.IN, .revents = 0 }};
-                        _ = linux.poll(&pw, 1, 500);
+                        _ = sys.poll(&pw, 1, 500);
                     }
                     _ = linux.kill(-child, .KILL);
                     _ = linux.kill(child, .KILL);

@@ -34,6 +34,24 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   built for open models. Nobody has to credit AstralDrift in a product any more, and no closed lab is named. AI labs whose
   models are all open are welcome; one that keeps any model closed needs written permission. An open lab may train on
   awl if the model stays open, also after the lab is sold, turns for-profit or closes. You can still use awl with any lab's models. v0.6.0 stays under the license it came with.
+- A skill works anywhere in the prompt: `fix this and /tdd it`. `/NAME` or `/skill:NAME` at the start, in the
+  middle, at the end or on any line sends that skill with your text; the name is highlighted before you send, `/`
+  in the middle of a prompt offers your skills, and a line names the skills used. Also in `-p`, `--bg -p`, `/bg`, a
+  message typed while awl works and a message to a background agent. Paths, URLs, code in backticks and pasted text
+  stay text; so does a whole prompt with a pasted `/` in it that you change in the editor (Ctrl-G). An unknown
+  `/skill:NAME` is not sent. Conversations that begin with a skill are now listed by what you wrote
+  ([docs/using.md](docs/using.md)).
+- Everything typed while awl works is kept and happens in the order typed. A second command no longer replaces the
+  first, and text typed after a command waits for it. A held `/review` no longer drops a half-typed prompt, an image in
+  a waiting message stays with it, and a message to a background agent that cannot be delivered stays in the input
+  line. What `/quit` leaves unsent, a half-typed prompt too, is named and is in the history next time. `/bg`
+  takes a task of any length and of several lines, also while awl works.
+- A paste is text to its last byte, a Ctrl-C or Ctrl-Z in it too, wherever it lands: at the prompt, while the model or
+  a `!command` works, at a question, in a picker and in the agents view. If a paste's end never arrives, Ctrl-C twice
+  ends it ([docs/paste.md](docs/paste.md)). A paste of 1 MB at the prompt is there at once; it took 6 seconds.
+  Ctrl-C with an Esc or a paste right behind it no longer clears what you had typed.
+- Skills are listed in the order of their folder names, the same on every machine: in `/`, on Tab and in the system
+  prompt. A saved prompt names the skills it used once.
 - A new look for what awl prints. Every call is one row: a mark, what it did, to what, what came of it, its time.
   A failure adds the lines that say why, a change its diff with the file's line numbers, the changed words marked and
   tints that fit your terminal's background (asked once; without an answer, or with 16 colors, signs and the

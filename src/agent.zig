@@ -18,6 +18,7 @@ const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
 const plan = @import("plan.zig");
 const prompts = @import("prompts.zig");
+const marked = @import("marked.zig");
 const summ = @import("summary.zig");
 const Buf = bufm.Buf;
 
@@ -1083,6 +1084,29 @@ pub fn user(text: []const u8) void {
     begin(text, "user");
 }
 
+pub fn noteSkills() void {
+    noteText(&prompts.skills_used);
+}
+
+pub fn noteText(b: *const Buf) void {
+    if (b.len > 0) ui.note("{s}", .{b.items()});
+}
+
+pub fn say(text: marked.Text, by: []const u8) void {
+    var full = Buf.init(16 << 20);
+    defer full.free();
+    const sent = prompts.withSkills(text, &full) catch blk: {
+        prompts.skill_refusal.add("; sent as text");
+        noteText(&prompts.skill_refusal);
+        prompts.skills_used.reset();
+        full.reset();
+        text.addPlain(&full);
+        break :blk full.items();
+    };
+    if (std.mem.eql(u8, by, "steer")) addUser(sent, by) else user(sent);
+    noteSkills();
+}
+
 /// A background job or agent finished while the TUI sat at an empty prompt: its notice (reapJobs's
 /// text) starts a turn of its own, as awl's message, and the model goes on.
 pub fn wake(note: []const u8) void {
@@ -1182,7 +1206,7 @@ fn addUser(text: []const u8, by: []const u8) void {
     defer m.free();
     m.add("{\"role\":\"user\",\"content\":");
     // only what the user typed carries the held images: awl's own notes leave them for that message
-    const with_images = image.count() > 0 and !std.mem.eql(u8, by, "awl");
+    const with_images = image.count() > 0 and !std.mem.eql(u8, by, "awl") and (!image.waiting or image.named(text));
     if (with_images) m.add("[{\"type\":\"text\",\"text\":");
     if (mode_note.len > 0) {
         var keep = Buf.init(64 << 10);
@@ -1405,7 +1429,7 @@ fn wrapBudget(o: *Buf) void {
 }
 
 /// Messages the user typed while the agent worked; taken before each later step.
-pub var steer: ?*const fn () ?[]const u8 = null;
+pub var steer: ?*const fn () ?marked.Text = null;
 
 /// The last run, for the summary line and notifications.
 pub var run_secs: f64 = 0;
@@ -1491,7 +1515,7 @@ fn runSteps() Outcome {
         }
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);
-            addUser(text, "steer");
+            say(text, "steer");
         };
         if (step > 0 or ctx_mode != .compact) _ = makeRoom(false, true); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
@@ -4398,4 +4422,15 @@ test "the count after images are left out: the note in their place is no new tex
     tally = .{ .tokens = 5000, .base = history, .upto = 1 };
     try std.testing.expectEqual(@as(usize, 2), stripImages(.all, image_no_room, 0));
     try std.testing.expectEqual(@as(u64, 5000), ctxTokens());
+}
+
+test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not UTF-8" {
+    const n = n_msgs;
+    const len = msgs.len;
+    addUser("see \xfftmp \xfe", "awl");
+    defer {
+        n_msgs = n;
+        msgs.truncate(len);
+    }
+    try std.testing.expect(std.mem.endsWith(u8, message(n), "see \u{FFFD}tmp \u{FFFD}\"}"));
 }

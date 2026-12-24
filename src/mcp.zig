@@ -824,11 +824,11 @@ fn answered(ms: u64) bool {
             fds[n] = .{ .fd = s.from, .events = linux.POLL.IN, .revents = 0 };
             n += 1;
         };
-        _ = linux.poll(&fds, n, 0);
+        _ = sys.poll(&fds, n, 0);
         var all = true;
         for (fds[0..n]) |f| all = all and f.revents != 0;
         if (all or sys.nowNs() >= end) return all;
-        _ = linux.nanosleep(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms }, null);
+        sys.nap(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms });
     }
 }
 
@@ -1124,7 +1124,7 @@ fn stopOne(s: *Server) ?u32 {
     while (!done and sys.nowNs() < end) {
         const rc = linux.wait4(s.pid, &st, linux.W.NOHANG, null);
         done = linux.errno(rc) != .SUCCESS or rc != 0;
-        if (!done) _ = linux.nanosleep(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms }, null);
+        if (!done) sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
     }
     if (!done) {
         _ = linux.kill(-s.pid, .KILL);
