@@ -116,7 +116,7 @@ fn isBlank(c: u8) bool {
 }
 
 fn hasSlash(name: []const u8) bool {
-    for (name) |c| if (marked.shown(c) == '/') return true;
+    for (name) |c| if (marked.isSlash(c)) return true;
     return false;
 }
 
@@ -235,7 +235,7 @@ fn inCode(text: []const u8, at: usize) bool {
 pub fn skillsStarting(prompt: marked.Text, cursor: usize, only_typed: bool, found: *[skills.capacity]u16) []const u16 {
     const text = prompt.bytes;
     const start = wordStart(text[0..cursor]);
-    if (start == 0 or start == cursor or marked.shown(text[start]) != '/' or text[0] == '!') return found[0..0];
+    if (start == 0 or start == cursor or !marked.isSlash(text[start]) or text[0] == '!') return found[0..0];
     if (only_typed and marked.isPastedSlash(text[start])) return found[0..0];
     if (cursor < text.len and !isBlank(text[cursor])) return found[0..0];
     if (inCode(text, start)) return found[0..0];

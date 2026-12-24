@@ -31,20 +31,7 @@ pub fn enter(text: []u8, source: Source) Text {
     return .{ .bytes = text };
 }
 
-pub fn shown(c: u8) u8 {
-    return switch (c) {
-        slash => '/',
-        bang => '!',
-        at_sign => '@',
-        else => c,
-    };
-}
-
-pub fn isPastedSlash(c: u8) bool {
-    return c == slash;
-}
-
-pub fn drawn(c: u8) ?[]const u8 {
+pub fn shown(c: u8) ?[]const u8 {
     return switch (c) {
         slash => "/",
         bang => "!",
@@ -52,6 +39,14 @@ pub fn drawn(c: u8) ?[]const u8 {
         item => "",
         else => null,
     };
+}
+
+pub fn isSlash(c: u8) bool {
+    return c == '/' or c == slash;
+}
+
+pub fn isPastedSlash(c: u8) bool {
+    return c == slash;
 }
 
 pub fn takes(text: []const u8) bool {
@@ -71,11 +66,9 @@ pub const Text = struct {
     bytes: []const u8,
 
     pub fn addPlain(self: Text, out: *Buf) void {
-        for (self.bytes) |c| switch (c) {
-            message_end => out.add("\n\n"),
-            item => {},
-            else => out.byte(shown(c)),
-        };
+        for (self.bytes) |c| {
+            if (c == message_end) out.add("\n\n") else if (shown(c)) |as| out.add(as) else out.byte(c);
+        }
     }
 
     pub fn addForFile(self: Text, out: *Buf) void {

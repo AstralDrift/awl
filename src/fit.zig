@@ -34,7 +34,7 @@ pub fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
 
 pub fn typed(s: []const u8, i: usize) Piece {
     const c = s[i];
-    if (marked.drawn(c)) |as| return .{ .len = 1, .cols = as.len, .show = as };
+    if (marked.shown(c)) |as| return .{ .len = 1, .cols = as.len, .show = as };
     if (c == '\t') return .{ .len = 1, .cols = 1, .show = " " };
     if (c >= 0x20 and c < 0x7f) return .{ .len = 1, .cols = 1 };
     const len = std.unicode.utf8ByteSequenceLength(c) catch s.len + 1;
