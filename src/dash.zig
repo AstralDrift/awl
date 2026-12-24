@@ -187,8 +187,7 @@ pub fn open() void {
     flash_n = 0;
     pv_name_n = 0;
     last_frame.reset();
-    @memcpy(sel_name_b[0..this_name.len], this_name);
-    sel_name_n = this_name.len;
+    selectName(this_name);
     sel_job = 0;
     tail_key = .{ 0, 0, 0, 0 };
     rescan();
@@ -262,8 +261,7 @@ fn rescan() void {
     rows = agents.scan(if (all_folders) null else session.start_cwd, all);
     if (pending_n > 0) {
         for (rows) |*r| if (std.mem.startsWith(u8, r.title(), pending_b[0..pending_n])) {
-            @memcpy(sel_name_b[0..r.name_n], r.name());
-            sel_name_n = r.name_n;
+            selectName(r.name());
             sel_job = 0;
             pending_n = 0;
             break;
@@ -371,8 +369,12 @@ fn selectedJob() ?*const JobView {
 fn remember() void {
     sel_job = if (selectedJob()) |j| j.id else 0;
     const r = selected() orelse return;
-    @memcpy(sel_name_b[0..r.name_n], r.name());
-    sel_name_n = r.name_n;
+    selectName(r.name());
+}
+
+fn selectName(name: []const u8) void {
+    sel_name_n = if (name.len <= sel_name_b.len) name.len else 0;
+    @memcpy(sel_name_b[0..sel_name_n], name[0..sel_name_n]);
 }
 
 /// Move the selection by `d` sessions (section titles are skipped).
@@ -1891,6 +1893,13 @@ test "a status file seen before its first line is read again once it has one" {
     try t.expect(rows[0].has_live and watchable(&rows[0]));
 }
 
+test "a session file with a name longer than any in the list is not selected in it" {
+    selectName("n" ** 72);
+    try std.testing.expectEqualStrings("n" ** 72, sel_name_b[0..sel_name_n]);
+    selectName("n" ** 100 ++ ".jsonl");
+    try std.testing.expectEqual(@as(usize, 0), sel_name_n);
+}
+
 test "a deleted session's title is said whole when its tabs and accents show as more bytes than a title has" {
     const t = std.testing;
     const saved = sys.envp;
@@ -1911,9 +1920,7 @@ test "a deleted session's title is said whole when its tabs and accents show as 
     }
     const title = "a\tb\tc\td\te" ++ "\u{301}" ** 70;
     _ = agents.putSidecar(p, ".title", title);
-    const name = std.fs.path.basename(p);
-    @memcpy(sel_name_b[0..name.len], name);
-    sel_name_n = name.len;
+    selectName(std.fs.path.basename(p));
     sel_job = 0;
     rescan();
     defer rows_mem.free();
