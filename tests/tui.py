@@ -7693,6 +7693,7 @@ def kept_apart():
         ("a pasted /name", ("use ", pasted("/tdd")), (), "use /tdd"),
         ("a typed /name loads again", ("use /tdd now",), (), None),
         ("a long paste is an item again", ("why ", pasted(log)), (), "why " + log),
+        ("a paste of 100 KB is an item again", ("why ", pasted(log * 40)), (), "why " + log * 40),
     )
 
     def one(case):

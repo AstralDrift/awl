@@ -115,6 +115,8 @@ fn open_(meta: []const u8) bool {
 pub var on_start: ?*const fn (how: []const u8) void = null;
 
 var rec = Buf.init(32 << 20);
+const record_most = 1 << 16;
+var rec_most: usize = record_most;
 var prompts = Buf.init(1 << 30);
 
 pub fn forgetPrompts() void {
@@ -142,7 +144,9 @@ pub fn eventPrompt(text: marked.Text) void {
     defer b.free();
     text.addForFile(&b);
     rec.add(typed_key);
+    const from = rec.len;
     bufm.str(&rec, b.items());
+    rec_most = @min(record_most + rec.len - from, rec.cap);
 }
 
 fn promptIn(line: []const u8) []const u8 {
@@ -170,6 +174,7 @@ pub fn stamp(ms: i64, out: *[24]u8) []const u8 {
 pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
     if (fd < 0) return null;
     rec.reset();
+    rec_most = record_most;
     var tb: [24]u8 = undefined;
     rec.print("{{\"awl\":\"{s}\",\"t\":\"{s}\"", .{ kind, stamp(t_ms, &tb) });
     return &rec;
@@ -180,7 +185,7 @@ pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
 /// the buffer (a model name of many kilobytes) is left out: a line cut short is not JSON.
 pub fn eventEnd() void {
     rec.byte('}');
-    if (rec.full()) return;
+    if (rec.len >= rec_most) return;
     if (redact.on) rec.truncate(redact.scan(rec.items()).len);
     append(rec.items());
 }
