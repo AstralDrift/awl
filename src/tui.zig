@@ -801,7 +801,7 @@ fn runAgent(ed: *Editor) void {
     ed.preset = n;
     dash.busy = false;
     if (dash_busy) { // the agents view is up and reads ed.in: its keys and paste state stay
-        replay_n = 0;
+        replay.reset();
         draft_n = 0;
         esc = .none;
         ta_paste = false;
@@ -810,18 +810,18 @@ fn runAgent(ed: *Editor) void {
     // Keys the type-ahead does not use (arrows, Home, ...) and a half-read escape
     // sequence go to the editor as if typed now.
     if (esc != .none) {
-        replayAdd(&[_]u8{27});
+        replay.byte(27);
         if (esc == .seq) {
-            replayAdd("[");
-            replayAdd(ta_seq[0..@min(seq_n, ta_seq.len)]);
+            replay.add("[");
+            replay.add(ta_seq[0..@min(seq_n, ta_seq.len)]);
         }
     }
     ed.pasting = ta_paste;
-    @memcpy(ed.in[0..replay_n], replay[0..replay_n]);
-    ed.in_n = if (ed.pasting) 0 else replay_n; // keys from before the paste would be read as part of it
+    ed.in_n = 0;
     ed.in_i = 0;
+    if (!ed.pasting) terminal.putBack(replay.items()); // keys from before the paste would be read as part of it
     if (!ed.pasting) paste = .{};
-    replay_n = 0;
+    replay.reset();
     draft_n = 0;
     esc = .none;
     ta_paste = false;
@@ -873,13 +873,7 @@ test "pasted bytes are text: only the end marker, whole or in pieces, ends a pas
 
 var paste = Paste{}; // one paste at a time: it carries over when a turn ends in the middle of one
 
-var replay: [256]u8 = undefined;
-var replay_n: usize = 0;
-fn replayAdd(s: []const u8) void {
-    const k = @min(s.len, replay.len - replay_n);
-    @memcpy(replay[replay_n .. replay_n + k], s[0..k]);
-    replay_n += k;
-}
+var replay = Buf.init(64 << 20);
 
 /// A long turn finished while the terminal reported it was not focused: a desktop notification
 /// naming the task, and a bell for the terminal's urgency hint.
@@ -1269,9 +1263,9 @@ fn key(c: u8) void {
                     // scrolled (or a mouse click): not for the editor
                 } else if (std.mem.eql(u8, s, "D") and draft_n == 0 and !asking and editor != null) {
                     want_dash = true; // ← as at an empty prompt
-                } else {
-                    replayAdd("\x1b[");
-                    replayAdd(s);
+                } else if (seq_n <= ta_seq.len) {
+                    replay.add("\x1b[");
+                    replay.add(s);
                 }
             }
             return;
@@ -1289,7 +1283,7 @@ fn key(c: u8) void {
             addDraft("\n");
             paste.cr = true;
         } else queueDraft(),
-        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else replayAdd("\t"), // completion runs in the editor
+        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else replay.byte('\t'), // completion runs in the editor
         '\n' => if (!after_cr) addDraft("\n"),
         127, 8 => {
             while (draft_n > 0) {

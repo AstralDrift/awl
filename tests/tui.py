@@ -3008,6 +3008,39 @@ def esc_esc():
 esc_esc()
 
 
+def many_keys_ahead():
+    """Keys typed ahead that only the prompt uses reach it, however many, and none is cut in the middle."""
+    x = Tui([{"delay": 2.5, "content": "first over"}, {"content": "second over"}])
+    x.send("go\r", 0.5)
+    text = "".join(chr(97 + i % 26) for i in range(120))
+    x.send(text, 0.3)
+    for _ in range(11):
+        x.send("\x1b[D" * 10, 0.03)
+    x.until("first over", 6)
+    x.until(" done ", 3)
+    time.sleep(0.4)
+    x.send("XY\r")
+    x.until("second over", 4)
+    last = x.reqs()[-1]["messages"][-1]["content"]
+    check("110 \u2190 typed ahead in a turn all move the cursor, and the next keys are text", last == text[:10] + "XY" + text[10:], last)
+    x.close()
+    x = Tui([{"delay": 1.5, "content": "first over"}, {"content": "second over"}])
+    x.send("go\r", 0.4)
+    x.send("ab", 0.2)
+    x.send("\x1b[1;2;3;4;5;6;7;8;9;10n", 0.2)  # longer than any key: a terminal's late answer, say
+    x.until("first over", 6)
+    x.until(" done ", 3)
+    time.sleep(0.4)
+    x.send("cd\r")
+    x.until("second over", 4)
+    last = x.reqs()[-1]["messages"][-1]["content"]
+    check("a long escape sequence in a turn does not take the next key with it", last == "abcd", last)
+    x.close()
+
+
+many_keys_ahead()
+
+
 def cuts():
     """A line longer than its row ends in \u2026 at every width; tabs, wide characters and colour codes are counted as the terminal draws them."""
     def bash(c):
