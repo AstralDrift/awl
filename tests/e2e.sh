@@ -4677,27 +4677,32 @@ assert json.loads(sent.splitlines()[0])["messages"][3]["content"].startswith("AW
 EOF
 stop
 
-# What a refused or failed write says, and that it leaves no folder behind.
+# What a refused or failed write says, and that it leaves no folder behind. As any user: the links' targets are in
+# folders that are not there.
 mkdir -p "$W/wr/dir"
 printf 'a\nb\n' >"$W/wr/f"
+(cd "$W/wr" && ln -s gone/x dead && ln -s loop loop)
 python3 - "$W/wr.json" <<'EOF'
 import json, sys
 call = lambda name, **a: {"tool_calls": [{"name": name, "arguments": a}]}
 json.dump([call("write", path="f/x", content="1"), call("write", path="dir", content="1"),
            call("write", path="new/" + "n" * 300 + "/x", content="1"), call("write", path="n" * 300, content="1"),
            call("write", path="m" * 255, content="1"),
-           {"content": "ok"}], open(sys.argv[1], "w"))
+           call("write", path="dead", content="1"), call("write", path="loop", content="1"),
+           call("edit", path="dead", old_string="a", new_string="b"), {"content": "ok"}], open(sys.argv[1], "w"))
 EOF
 for sb in on off; do
   serve "$W/wr.json"
   (cd "$W/wr" && AWL_SANDBOX=$sb "$AWL" -p go >/dev/null 2>"$W/wr.err")
-  python3 - "$LOG" <<'EOF' && [ "$(cd "$W/wr" && echo [!m]*)" = "dir f" ] && ok "a write that fails says why and leaves no folder (sandbox $sb)" || bad "failed writes (sandbox $sb)" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
+  python3 - "$LOG" <<'EOF' && [ "$(cd "$W/wr" && echo [!m]*)" = "dead dir f loop" ] && ok "a write that fails says why and leaves no folder (sandbox $sb)" || bad "failed writes (sandbox $sb)" "$(ls "$W/wr") $(tail -3 "$W/wr.err")"
 import json, sys
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
 got = [x["content"].split("\n")[0] for x in m if x["role"] == "tool"]
-long = "a name in it is over 255 bytes; use a shorter one"
+long, link = "a name in it is over 255 bytes; use a shorter one", "write to the path it should lead to, or remove the link first"
 want = ["write f/x: NOTDIR", "write dir: is a directory", "not written: new/" + "n" * 300 + "/x: " + long, "not written: " + "n" * 300 + ": " + long,
-        "wrote 1 bytes to " + "m" * 255]
+        "wrote 1 bytes to " + "m" * 255,
+        "not written: dead is a link to a file that does not exist; " + link, "not written: loop is a link that cannot be followed (LOOP); " + link,
+        "not written: dead is a link to a file that does not exist; " + link]
 assert got == want, [g for g, w in zip(got, want) if g != w]
 EOF
   stop

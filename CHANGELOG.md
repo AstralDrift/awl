@@ -18,6 +18,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `/usage` no longer hangs on a prompt that is not UTF-8, and wide characters keep its columns.
 - A file with a name of more than 242 bytes can be written. A write refused for a longer name than 255, or for want of
   random bytes, leaves no new folder behind.
+- Writing through a link that leads nowhere is refused by name. With the sandbox off awl said it worked and made the file
+  `/nonexistent`; with it on the message named that path.
 
 ## v0.7.0 (2026-12-24)
 

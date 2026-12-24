@@ -1406,11 +1406,28 @@ fn workdir() []const u8 {
     return if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&S.b, 0) else ".";
 }
 
+fn deadLink(path: []const u8, out: *Buf) bool {
+    var ab: [4096]u8 = undefined;
+    var zb: [4097]u8 = undefined;
+    var to: [1]u8 = undefined;
+    const p = sys.z(&zb, sandbox.absolute(path, workdir(), &ab));
+    if (linux.errno(linux.readlink(p, &to, to.len)) != .SUCCESS) return false;
+    const fd = sys.open(p, .{ .PATH = true, .CLOEXEC = true }, 0) catch |why| {
+        out.print("not written: {s} is a link ", .{path});
+        if (why == error.NotFound) out.add("to a file that does not exist") else out.print("that cannot be followed ({s})", .{@tagName(sys.last_errno)});
+        out.add("; write to the path it should lead to, or remove the link first");
+        return true;
+    };
+    sys.close(fd);
+    return false;
+}
+
 /// write/edit outside what the sandbox allows: refuse, and say what is writable.
 fn outside(path: []const u8, out: *Buf) bool {
     var ab: [4096]u8 = undefined;
     var nb: [4096]u8 = undefined;
     const abs = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb);
+    if (deadLink(path, out)) return true;
     if (sandbox.userHidden(abs)) {
         var wb: [4400]u8 = undefined;
         out.print("not written: {s} {s}", .{ path, sandbox.whyHidden(abs, &wb) });
@@ -2511,6 +2528,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
         return false;
     };
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
+    if (deadLink(path, out)) return false;
     if (sandbox.unlockable()) |why| return notLocked(out, "written", why);
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
     var rnd: [4]u8 = undefined;
