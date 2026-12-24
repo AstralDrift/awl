@@ -1316,7 +1316,13 @@ fn shownLine(b: *Buf, l: []const u8) void {
             b.byte('^'); // a C1 control (U+0080..U+009F), e.g. the one-byte CSI
             b.byte('?');
             i += 1;
-        } else b.byte(c);
+        } else if (c < 0x80) b.byte(c) else {
+            const k = std.unicode.utf8ByteSequenceLength(c) catch 1;
+            if (i + k <= l.len and std.unicode.utf8ValidateSlice(l[i .. i + k])) {
+                b.add(l[i .. i + k]);
+                i += k - 1;
+            } else b.byte('?');
+        }
     }
 }
 
@@ -1332,6 +1338,9 @@ test "shownLine makes control bytes visible" {
     defer b.free();
     shownLine(&b, "a\x1b[2Jb\tc\x7f\xc2\x9b2J\xc2\xa0");
     try std.testing.expectEqualStrings("a^[[2Jb\tc^?^?2J\xc2\xa0", b.items());
+    b.reset();
+    shownLine(&b, "a\xffb\x9b2J\u{1f600}\xe6");
+    try std.testing.expectEqualStrings("a?b?2J\u{1f600}?", b.items());
 }
 
 /// `/name args` for a prompt command (prompts.zig): its text, filled in, in `out`.

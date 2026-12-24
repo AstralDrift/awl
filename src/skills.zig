@@ -107,13 +107,18 @@ pub fn validName(name: []const u8) bool {
 pub fn clean(dst: []u8, s: []const u8) []u8 {
     var n: usize = 0;
     var i: usize = 0;
-    while (i < s.len) : (i += 1) {
-        const c = s[i];
-        if (c == 0xC2 and i + 1 < s.len and s[i + 1] >= 0x80 and s[i + 1] <= 0x9F) {
+    while (i < s.len) {
+        const len = std.unicode.utf8ByteSequenceLength(s[i]) catch s.len + 1;
+        const cp: ?u21 = if (i + len > s.len) null else std.unicode.utf8Decode(s[i .. i + len]) catch null;
+        const k = if (cp == null) 1 else len;
+        if (cp == null or cp.? < 0x20 or (cp.? >= 0x7f and cp.? < 0xA0)) {
             dst[n] = '?';
-            i += 1;
-        } else dst[n] = if (c < 0x20 or c == 0x7f) '?' else c;
-        n += 1;
+            n += 1;
+        } else {
+            std.mem.copyForwards(u8, dst[n .. n + k], s[i .. i + k]);
+            n += k;
+        }
+        i += k;
     }
     return dst[0..n];
 }
@@ -342,6 +347,7 @@ test "skill names: the Agent Skills rule" {
 test "clean: control bytes and C1 become ?, text stays" {
     var b: [64]u8 = undefined;
     try t.expectEqualStrings("hi ?]0;T? ?[2J \xc3\xa9 ?2J x?y", clean(&b, "hi \x1b]0;T\x07 \x1b[2J \xc3\xa9 \xc2\x9b2J x\ty"));
+    try t.expectEqualStrings("a?b?1m?|\u{1f600}??", clean(&b, "a\xffb\x9b1m\xc3|\u{1f600}\xe6\xbc"));
 }
 
 test "offText: what an untrusted folder holds" {

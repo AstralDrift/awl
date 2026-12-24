@@ -412,25 +412,24 @@ const Gist = struct {
     said: [64]Line = undefined, // those shown, in a ring
     said_n: usize = 0,
     at: u64 = 0, // when the last one was shown
+    text: fit.Stream = .{},
 
     fn start(g: *Gist) void {
+        g.text = .{};
         g.part.n = 0;
         g.next.n = 0;
         g.said_n = 0;
     }
 
     fn feed(g: *Gist, s: []const u8) void {
-        for (s) |c| g.char(c);
+        var o: [5]u8 = undefined;
+        for (s) |c| for (g.text.next(c, &o)) |x| g.char(x);
     }
 
     fn char(g: *Gist, c0: u8) void {
         const p = &g.part;
         if (c0 == '\n') return g.end(p.n);
-        var c = if (c0 < 0x20 or c0 == 0x7f) ' ' else c0; // no control codes on the live rows
-        if (c >= 0x80 and c <= 0x9F and p.n > 0 and p.b[p.n - 1] == 0xC2) { // nor C1 controls
-            p.n -= 1;
-            c = ' ';
-        }
+        const c = if (c0 == '\t') ' ' else c0;
         if (c == ' ') {
             if (p.n == 0 or p.b[p.n - 1] == ' ') return;
             if (sentenceEnd(p.b[0..p.n])) return g.end(p.n);
@@ -562,7 +561,7 @@ var thought_t0: u64 = 0;
 var thought_hinted = false; // the first folded thought says how to read it
 pub var think_chosen = false; // the view was set (AWL_THINK_VIEW, /think): no hint
 var thought_shown: usize = 0; // `full` has printed `thoughts` up to here
-var think_c2 = false; // `full`: a 0xC2 lead byte waiting to see whether it starts a C1 control
+var think_text: fit.Stream = .{};
 
 /// A new turn: forget the last one's thoughts.
 pub fn newTurn() void {
@@ -612,36 +611,16 @@ fn printThought(s: []const u8) void {
     thought_shown = thoughts.len;
     if (s.len == 0) return;
     put(thoughtStyle());
-    var b: [256]u8 = undefined;
-    var n: usize = 0;
-    for (s) |c| {
+    var o: [5]u8 = undefined;
+    for (s) |c0| for (think_text.next(c0, &o)) |c| {
         if (bol and c != '\n') {
-            put(b[0..n]);
-            n = 0;
             prose("   ");
             put(thoughtStyle());
             bol = false;
         }
-        if (n + 2 > b.len) { // each byte below writes at most two
-            put(b[0..n]);
-            n = 0;
-        }
-        if (think_c2) {
-            think_c2 = false;
-            if (c >= 0x80 and c <= 0x9F) continue;
-            b[n] = 0xC2;
-            n += 1;
-        }
-        if (c == 0xC2) {
-            think_c2 = true;
-            continue;
-        }
-        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) continue;
-        b[n] = if (c == '\t') ' ' else c;
-        n += 1;
+        put(&.{if (c == '\t') ' ' else c});
         bol = c == '\n';
-    }
-    put(b[0..n]);
+    };
     put(reset());
     paint();
 }
@@ -649,10 +628,10 @@ fn printThought(s: []const u8) void {
 test "printThought: a run of 0xC2 bytes stays inside its buffer; wide characters take two columns" {
     const run = [_]u8{0xC2} ** 300;
     out_col = 0;
-    think_c2 = false;
+    think_text = .{};
     const out = try render(printThought, .{&run});
-    try tt.expectEqual(@as(usize, 299), std.mem.count(u8, out, "\xc2"));
-    think_c2 = false;
+    try tt.expectEqual(@as(usize, 299), std.mem.count(u8, out, "?"));
+    think_text = .{};
     out_col = 0;
     _ = try render(printThought, .{"a漢😀b"});
     try tt.expectEqual(@as(usize, 6), out_col);
@@ -1345,6 +1324,7 @@ fn settleSaid(as: enum { answer, remark, dropped }) void {
     if (as == .dropped) return;
     sep(.open);
     remark = true;
+    reply_text = .{};
     plainMd(reply.items());
     if (whole) closeMessage();
 }
@@ -1522,7 +1502,7 @@ fn endThinking() void {
     const ms = (sys.nowNs() - think_start) / std.time.ns_per_ms;
     if (think_view == .full and !bol) put("\n");
     bol = true;
-    think_c2 = false;
+    think_text = .{};
     if (view == .compact and think_view == .off) return; // the timer line showed that it thinks
     if (ms < 1000 and think_view != .full) return;
     const hint = think_view != .full and !thought_hinted and !think_chosen;
@@ -1597,43 +1577,26 @@ pub fn content(s0: []const u8) void {
 
 fn plainMd(s: []const u8) void {
     if (s.len == 0) return;
+    var o: [5]u8 = undefined;
     if (!color) {
-        putSafe(s);
+        for (s) |c| put(reply_text.next(c, &o));
         bol = s[s.len - 1] == '\n';
-    } else for (s) |c| {
+    } else {
         // Text from the model (or a file it read) is never a terminal command: ESC, other C0 bytes
         // and C1 controls (U+0080-U+009F, which some terminals read as CSI/OSC) are dropped. OSC 52
         // could write the clipboard or, with a permissive terminal, read it back into the prompt.
-        if (held_c2) {
-            held_c2 = false;
-            if (c >= 0x80 and c <= 0x9F) continue;
-            md(0xC2);
-        }
-        if (c == 0xC2) {
-            held_c2 = true;
-            continue;
-        }
-        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f) continue;
-        md(c);
+        for (s) |c0| for (reply_text.next(c0, &o)) |c| md(c);
     }
 }
-var held_c2 = false; // a 0xC2 lead byte waiting to see whether it starts a C1 control
+var reply_text: fit.Stream = .{};
 
 /// put() for text the model or a tool produced: control bytes (except newline and tab), DEL and
 /// C1 controls are left out, so a README or a command's output cannot drive the terminal.
 fn putSafe(s: []const u8) void {
-    var i: usize = 0;
-    var start: usize = 0;
-    while (i < s.len) : (i += 1) {
-        const c = s[i];
-        const c1 = c == 0xC2 and i + 1 < s.len and s[i + 1] >= 0x80 and s[i + 1] <= 0x9F;
-        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f or c1) {
-            put(s[start..i]);
-            if (c1) i += 1;
-            start = i + 1;
-        }
-    }
-    put(s[start..]);
+    var x: fit.Stream = .{};
+    var o: [5]u8 = undefined;
+    for (s) |c| put(x.next(c, &o));
+    put(x.end());
 }
 
 /// `s` as plain text into `out` (at least as long): no control characters, whole escape sequences left out (putSafe
@@ -1723,35 +1686,23 @@ fn stdoutTty() bool {
     if (stdout_tty == null) stdout_tty = sys.isatty(sys.stdout);
     return stdout_tty.?;
 }
-var raw_c2 = false; // writeSafe: the last piece ended on a 0xC2 lead byte
 
 /// sys.writeAll for model text: what putSafe leaves out (control bytes but newline and tab, DEL,
 /// C1 controls, also split across pieces) is left out here too.
 fn writeSafe(fd: sys.fd_t, s: []const u8) void {
-    var i: usize = 0;
-    var start: usize = 0;
-    if (raw_c2) {
-        raw_c2 = false;
-        if (s.len > 0 and s[0] >= 0x80 and s[0] <= 0x9F) {
-            i = 1;
-            start = 1;
-        } else sys.writeAll(fd, "\xc2") catch {};
-    }
-    while (i < s.len) : (i += 1) {
-        const c = s[i];
-        if (c == 0xC2 and i + 1 == s.len) {
-            sys.writeAll(fd, s[start..i]) catch {};
-            raw_c2 = true;
-            return;
-        }
-        const c1 = c == 0xC2 and s[i + 1] >= 0x80 and s[i + 1] <= 0x9F;
-        if ((c < 0x20 and c != '\n' and c != '\t') or c == 0x7f or c1) {
-            sys.writeAll(fd, s[start..i]) catch {};
-            if (c1) i += 1;
-            start = i + 1;
+    var b: [512]u8 = undefined;
+    var n: usize = 0;
+    var o: [5]u8 = undefined;
+    for (s) |c| {
+        const x = reply_text.next(c, &o);
+        @memcpy(b[n .. n + x.len], x);
+        n += x.len;
+        if (n + o.len > b.len) {
+            sys.writeAll(fd, b[0..n]) catch {};
+            n = 0;
         }
     }
-    sys.writeAll(fd, s[start..]) catch {};
+    sys.writeAll(fd, b[0..n]) catch {};
 }
 
 test "awl -p on a terminal: the reply's control bytes and C1 controls are left out, also split across pieces" {
@@ -1786,6 +1737,28 @@ test "held output: whole when small; head, a note and tail when large, cut at li
     try std.testing.expect(std.mem.indexOf(u8, t, "KB not shown") != null);
     var it = std.mem.splitScalar(u8, t[0 .. t.len - 1], '\n');
     while (it.next()) |l| try std.testing.expect((l.len == 11 and std.mem.startsWith(u8, l, "line ")) or std.mem.indexOf(u8, l, "KB not shown") != null);
+}
+
+test "bytes that are no UTF-8 print as ?, from a reply in any pieces, a thought and an output" {
+    color = true;
+    defer color = false;
+    const in = "a \xffb \xc2\xc2\x9b2J \x9b31m \xe6\xbc| c\xf0\x9f\x98\x80\xe6";
+    const want = "a ?b ?2J ?31m ?| c\u{1f600}";
+    above = .blank;
+    defer above = .blank;
+    try tt.expectEqualStrings(" ● " ++ want ++ "\n", try stripSgr(try render(mdAll, .{in})));
+    think_text = .{};
+    try tt.expectEqualStrings("   " ++ want, try stripSgr(try render(printThought, .{in})));
+    think_text = .{};
+    bol = true;
+    try tt.expectEqualStrings(want ++ "?", try render(putSafe, .{in}));
+    color = false;
+    above = .blank;
+    try tt.expectEqualStrings(want ++ "\n", try render(mdAll, .{in}));
+    var g = Gist{};
+    g.feed("\x80" ** 700 ++ in ++ " and so on to the end.\n");
+    try tt.expect(g.step(1));
+    try tt.expect(std.unicode.utf8ValidateSlice(g.said[0].b[0..g.said[0].n]));
 }
 
 test "putSafe drops control and C1 bytes, keeps text, newline and tab" {
@@ -2369,7 +2342,7 @@ fn closeMessage() void {
         put(reset());
     }
     answer = false;
-    raw_c2 = false; // a lone 0xC2 at the reply's end is dropped, not carried into the next one
+    reply_text = .{};
     if (!bol) {
         if (oneshot) {
             if (!quiet and !json_out) sys.writeAll(sys.stdout, "\n") catch {};
