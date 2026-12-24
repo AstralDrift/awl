@@ -1514,7 +1514,9 @@ fn toolEntry(text: []const u8) void {
 fn entry(style: u8, text: []const u8) void {
     if (style != 't') last_tool_n = 0;
     pv.byte(style);
+    const from = pv.len;
     pv.add(text);
+    std.mem.replaceScalar(u8, pv.items()[from..], 0, ' ');
     pv.byte(0);
 }
 
