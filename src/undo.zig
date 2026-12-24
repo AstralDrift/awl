@@ -1375,7 +1375,7 @@ test "undo restores the newest turn, then the one before" {
     try t.expect(snapshot(a));
     out.reset();
     try t.expectEqual(@as(usize, 0), undo(&struct {
-        fn f(_: []const u8, _: []const []const u8, _: ?u32, o: *Buf) bool {
+        fn f(_: []const u8, _: []const []const u8, _: ?Was, o: *Buf) bool {
             o.add("cannot write b\nrestored c");
             return false;
         }

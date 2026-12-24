@@ -6956,7 +6956,9 @@ def paste_bytes():
             s.turn()
             open(os.path.join(s.dir, "buf"), "wb").write(b"look at this\x03 use /tdd here")
             subprocess.run(tmux + ["load-buffer", os.path.join(s.dir, "buf")], check=True)
-            subprocess.run(tmux + ["paste-buffer", "-p"], check=True)
+            # tmux 3.8 writes a control byte as text (^C) unless -S; an older tmux does not know -S
+            if subprocess.run(tmux + ["paste-buffer", "-pS"], capture_output=True).returncode:
+                subprocess.run(tmux + ["paste-buffer", "-p"], check=True)
             ended = s.until("SLOW", 4)
             s.idle(0.3)
             n, u = len(s.users()), s.enter()
