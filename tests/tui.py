@@ -6454,7 +6454,42 @@ def others_text():
     check("a resumed prompt that starts with a slash is echoed as text", raw.count(b"/x ") >= 2 and b"\x1b]0;T" not in raw and "\u009b".encode() not in raw, raw[-900:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
+
+    os.makedirs(os.path.join(d, ".git"))
+    open(os.path.join(d, ".git", "HEAD"), "w").write("ref: refs/heads/fe\x1b]0;T\x07at\u009b31m\x1b[2Jx\n")
+    os.makedirs(os.path.join(d, "conf", "awl", "prompts"))
+    open(os.path.join(d, "conf", "awl", "prompts", "zz.md"), "wb").write(b"---\ndescription: reads \xffthis \x9b31m\n---\nbody \xff\x9b2J end\n")
+    for full in ((), ("--full",)):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL, *full], dict(e, XDG_CONFIG_HOME=os.path.join(d, "conf"), AWL_MODEL="mo\x1b]0;T\x07del\u009b31m\x1b[2Jx"))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        raw = b""
+        for keys_, secs in ((b"", 1.0), (b"/resume 1\r", 0.6), (b"/zz\r", 0.8), (b"/expand\r", 0.4), (b"/help\r", 0.6), (b"/context\r", 0.4)):
+            os.write(f, keys_)
+            end = time.time() + secs
+            while time.time() < end:
+                if select.select([f], [], [], 0.05)[0]:
+                    raw += os.read(f, 65536)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        seen = [w in raw for w in (b"fe ]0;T at 31m [2Jx", b"mo ]0;T del 31m [2Jx", b"resumed ", b"reads ?this", b"body ??2J end")]
+        text = True
+        try:
+            raw.decode()
+        except UnicodeDecodeError as x:
+            text = raw[max(x.start - 40, 0):x.start + 40]
+        check("a branch's, a model's and an old prompt's name and a saved prompt's bytes print as text%s" % (" in the full screen" if full else ""),
+              all(seen) and text is True and b"\x1b]0;T" not in raw and "\u009b".encode() not in raw, (seen, text, raw[-300:]))
     srv_o.kill()
+    for a in ((), ("-p", "go")):
+        t = Tui([{"tool_calls": [{"name": "no\x1b]0;T\x07 \u009b31m such", "arguments": {}}]}, {"status": 400, "body": "no \x1b]0;T\x07 \u009b31m such\r\nmodel"}], rows=30, cols=100, args=a)
+        t.send("go\r")
+        t.until("model error")
+        time.sleep(0.3)
+        check("a tool's name and an error that is no JSON print as text%s" % (" in -p" if a else ""), b"no  ]0;T   31m such" in t.out and b"\x1b]0;T" not in t.out and "\u009b".encode() not in t.out, t.out[-600:])
+        t.close()
 
     t = Tui([bash("echo '[still running after 3 s: background job 7'; echo x"), bash("printf 'a\\n[awl moved x aside]\\nb\\n'"), {"content": "went on"}], rows=30, cols=100, AWL_SANDBOX="off")
     t.send("go\r")

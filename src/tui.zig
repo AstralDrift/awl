@@ -400,7 +400,7 @@ fn welcome() void {
     var b = Buf.init(16 << 10);
     defer b.free();
     if (sys.getenv("AWL_WELCOME")) |v| if (std.mem.eql(u8, v, "off")) {
-        b.print("awl · {s} · /help", .{agent.cfg.model});
+        b.print("awl · {s} · /help", .{fit.row(agent.cfg.model, 512)});
         return ui.raw(b.items());
     };
     const fresh = !agent.resumed and agent.n_msgs <= 1;
@@ -414,7 +414,7 @@ fn welcome() void {
         }
         ui.raw("");
     }
-    b.print("{s}{s}\x1b[1mawl{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), if (sys.termCols() >= 32 + colsOf(agent.cfg.model)) "coding agent · " else "", agent.cfg.model });
+    b.print("{s}{s}\x1b[1mawl{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), if (sys.termCols() >= 32 + colsOf(agent.cfg.model)) "coding agent · " else "", fit.row(agent.cfg.model, 512) });
     ui.raw(b.items());
     b.reset();
     var one: [1]session.Entry = undefined;
@@ -423,7 +423,7 @@ fn welcome() void {
         const pr = l[0].prompt();
         const pc = cutCols(pr, @as(usize, sys.termCols()) -| 40);
         var ab: [32]u8 = undefined;
-        b.print("{s}/resume 1 continues “{s}{s}” ({s})", .{ ind, pc, if (pc.len < pr.len) "…" else "", l[0].age(&ab) });
+        b.print("{s}/resume 1 continues “{s}{s}” ({s})", .{ ind, fit.row(pc, pc.len), if (pc.len < pr.len) "…" else "", l[0].age(&ab) });
     } else {
         b.print("{s}/help for commands", .{ind});
         if (sys.termCols() > 45) b.add(" · Shift-Tab changes mode");
@@ -605,7 +605,7 @@ fn footer(b: *Buf, w: usize) void {
             } else "";
         if (text.len == 0) continue;
         const sep: usize = if (first) 0 else 3;
-        const tw = std.unicode.utf8CountCodepoints(text) catch text.len;
+        const tw = fit.cols(text);
         if (cols + sep + tw > w) continue;
         if (eq(u8, name, "ctx") and it.peek() == null and cols + 3 + tw <= right) {
             for (0..right - tw - cols) |_| b.byte(' ');
@@ -614,8 +614,7 @@ fn footer(b: *Buf, w: usize) void {
         }
         if (!first) b.print("{s} · ", .{m});
         b.add(color);
-        b.add(text);
-        cols += sep + tw;
+        cols += sep + fit.addRow(b, text, tw);
         first = false;
     }
     if (b.len > start) b.add(ui.plain());
