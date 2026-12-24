@@ -1313,7 +1313,7 @@ fn stateLine(b: *Buf, w: usize) void {
     var rb: [96]u8 = undefined;
     if (question == null) l.add(runLabel(&rb, " · ◆ ", subs, bgs));
     if (queued > 0) l.print(" · {d} queued", .{queued});
-    if (held.len > 0) l.print(" · then {s}", .{held[0..@min(held.len, 40)]});
+    if (held.len > 0) l.print(" · then {s}", .{held[0..fit.prefix(held, 40)]});
     const s = l.items();
     var tb: [16]u8 = undefined;
     const time = ledger.clock(&tb, (now -| (if (since == 0) tool_t0 else since)) / std.time.ns_per_s);
@@ -3409,11 +3409,15 @@ pub fn userEcho(typed: marked.Text) void {
     begin();
     if (above != .blank) put("\n");
     above = .open;
-    var whole = Buf.init(2 * typed.bytes.len + 1);
+    var folded = Buf.init(8 * typed.bytes.len);
+    defer folded.free();
+    _ = typed.addFolded(typed.bytes.len, &folded);
+    var whole = Buf.init(2 * folded.len);
     defer whole.free();
-    typed.addPlain(&whole);
+    (marked.Text{ .bytes = folded.items() }).addPlain(&whole);
     const text = std.mem.trimEnd(u8, whole.items(), " \n");
-    const cmd = text.len > 0 and (text[0] == '/' or text[0] == '!') and std.mem.indexOfScalar(u8, text, '\n') == null;
+    const first = std.mem.trimStart(u8, typed.bytes, " \n");
+    const cmd = first.len > 0 and (first[0] == '/' or first[0] == '!') and std.mem.indexOfScalar(u8, text, '\n') == null;
     if (cmd or !color) {
         print(" {s}›{s} ", .{ sty(.live), reset() });
         putSafe(text);

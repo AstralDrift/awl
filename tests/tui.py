@@ -331,19 +331,19 @@ send("\x15")  # Ctrl-U
 send("x\r")
 check("continues after esc", read_until("final", 3), buf[-300:])
 
-# a paste taller than the screen (24 rows here): windowed while typing, sent and shown once
+# input taller than the screen (24 rows here): windowed while typing, sent and shown once
 rows = "".join(f"row-{i:03d}\n" for i in range(60))
-send("\x1b[200~" + rows.replace("\n", "\r") + "\x1b[201~tail")
+send(rows + "tail")  # as without paste marks: a marked paste this long is one item (paste_items)
 check("tall input is windowed", read_until("more lines · Ctrl-G shows all", 2), buf[-300:])
 read_until("tail", 1)
 time.sleep(0.3)
 read_until("never", 0.3)  # drain the last redraw
 buf = b""
 send("\r")
-check("tall paste reply", read_until("pasted ok", 3), buf[-200:])
-check("tall paste printed once on send", buf.count(b"row-") == 60, buf.count(b"row-"))
+check("tall input reply", read_until("pasted ok", 3), buf[-200:])
+check("tall input printed once on send", buf.count(b"row-") == 60, buf.count(b"row-"))
 got = requests()[-1]["messages"][-1]["content"]
-check("tall paste sent whole", got == rows + "tail", repr(got[:80]) + " ... " + repr(got[-40:]))
+check("tall input sent whole", got == rows + "tail", repr(got[:80]) + " ... " + repr(got[-40:]))
 
 # /copy sends the last reply to the terminal clipboard (OSC 52); /expand prints the last
 # tool output in full
@@ -1958,7 +1958,7 @@ open(sys.argv[1], "a").write(" edited" + repr(got))
         g.close()
         g = Glass(d, url, rows=24)
         g.until(lambda: g.pics() >= 3)
-        g.keys(b"\x1b[200~" + b"\n".join(b"line %d" % i for i in range(16)) + b"\x1b[201~")
+        g.keys(b"\n".join(b"line %d" % i for i in range(16)))
         g.wait(1.5)
         n = g.pics()
         rows, _ = g.rows()
@@ -2213,7 +2213,7 @@ def welcome_owl():
 
         pid, f, out, until = run(30, 100, wait=5)
         lines = ["line %d" % i for i in range(16)]
-        os.write(f, b"\x1b[200~" + "\n".join(lines).encode() + b"\x1b[201~")
+        os.write(f, "\n".join(lines).encode())
         until(b"never", 1.6)
         rows, _ = screen(out[0], 30, 100)
         check("owl: a prompt that grows until the owl scrolls off leaves it whole above", owls(rows) == (1, 1)
@@ -5200,13 +5200,8 @@ def skill_anywhere():
         os.write(f, b"\x15")
         quiet()
 
-        n = count()
-        out[0] = b""
-        os.write(f, pasted("/diff").encode())
-        quiet()
-        os.write(f, b"\r")
-        quiet(1)
-        check("a pasted /diff runs the command, also with a skill of that name", count() == n and ("/diff: " in shown() or "no git repository here" in shown()), shown()[-300:])
+        u = ask(pasted("/diff"))
+        check("a pasted /diff is text", u == "/diff" and "/diff: " not in shown() and "no git repository here" not in shown(), (u, shown()[-300:]))
         u = ask(pasted("log /tdd"), " use /tdd", "\x07")
         check("Ctrl-G changed a prompt that holds a pasted /: no name in it loads", u == "LOG /tdd use /tdd", u)
         ask(pasted("needle /tdd here"))
@@ -5534,7 +5529,7 @@ def typed_while_busy():
     u = ask(paste(b"see src/tdd now"), b"\x07")
     check("... cut in the editor (Ctrl-G) too", u == "see /tdd now", u)
     check("... whose file held a slash, no mark", b"see src/tdd now" in open(os.path.join(d, "edited"), "rb").read() and b"\xff" not in open(os.path.join(d, "edited"), "rb").read())
-    said = "edited with pasted text in it: no skill name in it loads"
+    said = "edited with pasted text in it: nothing in it runs, loads or attaches"
     log = paste(b"ci log: step /tdd failed")
     for name, keys, sed, want in (
         ("a typed name deleted, a word added", ("/tdd ", log), r"s/^.tdd //;s/$/ again/", "ci log: step /tdd failed again"),
@@ -5566,10 +5561,9 @@ def typed_while_busy():
     u = ask(b"\x1b[A", left)
     check("... recalled with the up arrow and cut", u == "/tdd", u)
     s.out = b""
-    s.type(paste(b"/tddx"), "\r")
-    s.until("unknown command /tddx")
+    ask(paste(b"/tddx"))
     u = ask(b"\x1b[A", "\x7f")
-    check("... or an unknown command, recalled and cut", u == "/tdd", u)
+    check("... or one with a letter more, recalled and cut", u == "/tdd", u)
     u = ask(paste(b"see src/tdd"), "\x01", "/tidy ")
     check("... and a typed name before it still loads its skill", u == block["tidy"] + "see src/tdd", u)
 
@@ -5632,7 +5626,7 @@ def typed_while_busy():
     s = Run([])
     s.type(paste(b"/bg look at /tidy"), " and /tdd", "\r")
     u = s.users(1)
-    check("a pasted /bg line runs, its names stay text beside a typed one", u == [block["tdd"] + "look at /tidy and /tdd"], u)
+    check("a pasted /bg line is text, its names too, beside a typed one", u == [block["tdd"] + "/bg look at /tidy and /tdd"], u)
     s.close()
 
     s = Run([busy])
@@ -6994,6 +6988,355 @@ def paste_bytes():
 
 
 paste_bytes()
+
+
+def prompt_kit():
+    """What the paste checks share: files to drop, a prompt that is typed into and read as a terminal shows it."""
+    import zlib
+    P0, P1 = "\x1b[200~", "\x1b[201~"
+    ENTER = "\r"
+    files = os.path.realpath(tempfile.mkdtemp())
+    at = lambda *name: os.path.join(files, *name)
+    chunk = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b"")
+    token = "ghp_" + "Ab1" * 12
+    for name, body in (("plain.txt", b"alpha\n"), ("it's \"q\".txt", b"never\n"), ("my notes.txt", b"beta\n"), ("end).txt.", b"gamma\n"), ("my shot.png", png), ("fake.png", b"no image"),
+                       ("big.log", b"x" * 40000), ("key.txt", ("token=%s\n" % token).encode())):
+        open(at(name), "wb").write(body)
+    os.makedirs(at(".agents", "skills", "tdd"))
+    open(at(".agents", "skills", "tdd", "SKILL.md"), "w").write("---\nname: tdd\ndescription: about tdd\n---\ntdd body\n")
+    os.makedirs(at(".ssh"))
+    open(at(".ssh", "id_x"), "w").write("a secret\n")
+    open(at("ed"), "w").write("#!/bin/sh\ncp \"$1\" '%s'\nsed -i \"$(cat '%s')\" \"$1\"\n" % (at("seen"), at("sed")))
+    os.chmod(at("ed"), 0o755)
+    base = dict(AWL_SANDBOX="off", AWL_WELCOME="off", HOME=files, XDG_CONFIG_HOME=at("cfg"), VISUAL=at("ed"), AWL_AGY="off")
+    all_ = []
+
+    class Prompt(Tui):
+        def __init__(s, turns=None, rows=30, cols=150, args=(), run=(AWL,), **more):
+            super().__init__(turns or [{"content": "ANSWER"}], rows, cols, args, run, **{**base, **more})
+            all_.append(s)
+            time.sleep(0.2)
+
+        def type(s, *keys, wait=0.12):
+            """Each as a terminal sends it, then the time awl needs to draw."""
+            for k in keys:
+                k = k.encode() if isinstance(k, str) else k
+                while k:
+                    k = k[os.write(s.f, k[:4096]):]
+                time.sleep(wait)
+
+        def rows_(s):
+            term = Term(s.rows, s.cols)
+            term.feed(re.sub(rb"\r\x1b\[(\d+)C", lambda m: b"\x1b[%dG" % (int(m[1]) + 1), s.out))
+            text = ["".join(g).rstrip() for g in term.grid]
+            while text and not text[-1]:
+                text.pop()
+            top = max((i for i, r in enumerate(text) if r.startswith(" \u203a")), default=0)
+            return text[top:] or [""], (term.r - top, term.c)
+
+        def line(s):
+            return s.rows_()[0][0]
+
+        def users(s):
+            return [m["content"] for m in s.reqs()[-1]["messages"] if m["role"] == "user"] if s.reqs() else []
+
+        def enter(s, n=1):
+            """Enter, and the last message of the n-th request after it."""
+            before = len(s.reqs())
+            s.type(ENTER, wait=0)
+            end = time.time() + 8
+            while time.time() < end and len(s.reqs()) < before + n:
+                time.sleep(0.03)
+            time.sleep(0.15)
+            return s.users()[-1] if len(s.reqs()) == before + n else "%d requests" % (len(s.reqs()) - before)
+
+    def pasted(s):
+        return P0 + s.replace("\n", "\r") + P1
+
+    def edits(sed):
+        open(at("sed"), "w").write(sed)
+
+    def close():
+        left = [x for t in all_ for x in glob.glob(os.path.join(t.d, "**"), recursive=True) if os.path.isfile(x)]
+        check("no mark on the screen, in a request or in a file", len(left) > 5 and not [x for x in left if re.search(rb"[\xf8-\xff]", open(x, "rb").read())] and not [t.d for t in all_ if re.search(rb"[\xf8-\xff]", t.out)], len(left))
+
+    return Prompt, pasted, edits, at, dict(png=png, token=token), close
+
+
+ENTER, UP, LEFT, HOME, END, DEL, BACK, EDIT = "\r", "\x1b[A", "\x1b[D", "\x1b[H", "\x1b[F", "\x1b[3~", "\x7f", "\x07"
+
+
+def paste_items():
+    """A long paste is one item in the prompt: moved over, removed and opened as one, and sent as it was pasted."""
+    P0, P1 = "\x1b[200~", "\x1b[201~"
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    log = "".join("log line %02d of the build, /tdd\n" % i for i in range(84))
+    item = "[pasted text 1 \u00b7 84 lines \u00b7 2,604 characters]"
+    t = Prompt()
+    t.type("before ", pasted(log), " after")
+    s = t.rows_()
+    check("a long paste is one item in the prompt", s[0][0] == " \u203a before " + item + " after" and s[1] == (0, 3 + len("before " + item + " after")), s)
+    t.type(*[LEFT] * 6)
+    a = t.rows_()[1]
+    t.type(LEFT)
+    b = t.rows_()[1]
+    check("... the cursor steps over it as one", (a[1], b[1]) == (3 + len("before " + item), 3 + len("before ")), (a, b))
+    t.type("X ", END, " Y")
+    check("... text goes in before and after it", t.line() == " \u203a before X " + item + " after Y", t.line())
+    u = t.enter()
+    check("... and what is sent is the text, byte for byte", u == "before X " + log + " after Y", u[:200])
+    check("... the conversation shows the item, not 84 lines", "log line 00" not in t.plain() and t.plain().count(item + " after Y") >= 2, t.plain()[-400:])
+    t.type(UP)
+    check("\u2191 brings it back as an item", t.line() == " \u203a before X " + item + " after Y", t.line())
+    t.type("\x15", pasted(log), " and ", pasted("a\n" * 11))
+    two = " \u203a " + item + " and [pasted text 2 \u00b7 11 lines \u00b7 22 characters]"
+    s = t.rows_()[0]
+    check("two pastes are two items; the line under them says what the keys do", s[0] == two and s[1] == "   Tab opens the pasted text \u00b7 Backspace removes it", s)
+    t.type(BACK)
+    check("one Backspace removes one", t.line() == " \u203a " + item + " and", t.line())
+    t.type(HOME, DEL)
+    check("... and Delete before it", t.line() == " \u203a  and", t.line())
+    t.type("\x15", END, "\x15", pasted(log), "\x17", "z")
+    check("... and Ctrl-W", t.line() == " \u203a z", t.line())
+    t.type("\x15", "one ", pasted(log), "\t", " two")
+    s = t.rows_()[0]
+    check("Tab opens it: its text is in the prompt", "   log line 83 of the build, /tdd" in s and s[[i for i, r in enumerate(s) if r][-2]] == "    two" and "pasted text" not in "".join(s), s)
+    u = t.enter()
+    check("... and is sent as it was pasted, its /tdd loads nothing", u == "one " + log + " two", u[:200])
+    for name, text, long_ in (("10 lines", "x\n" * 9 + "x", False), ("10 lines and a line end", "x\n" * 10, False), ("11 lines", "x\n" * 10 + "x", True),
+                              ("1,000 characters", "\u4e16" * 1000, False), ("1,001 characters", "\u4e16" * 1001, True)):
+        t.type("\x03", pasted(text))
+        check("a paste of %s %s" % (name, "is an item" if long_ else "stays text"), ("[pasted text 1" in t.line()) == long_, t.line())
+    t.type("\x03", pasted("only\n" * 12))
+    u = t.enter()
+    check("a paste alone is sent with its last line end", u == "only\n" * 12, repr(u))
+    odd = "caf\u00e9 \u4e16\n\ttab  \n" * 12 + "[image 1] ``` {\"a\": \"\\n\"} end "
+    t.type(pasted(odd), " /tdd")
+    u = t.enter()
+    check("characters, tabs and code marks go as they are, and a skill typed after them loads", u.endswith("</skill>\n\n" + odd + " /tdd") and "tdd body" in u, u[-200:])
+    t.type("half ", P0 + "l\r" * 20)
+    s = t.line()
+    t.type("l\r" * 5 + P1, "!")
+    check("a paste still arriving is an item already, and one when it has ended", (s, t.line()) == (" \u203a half [pasted text 1 \u00b7 20 lines \u00b7 40 characters]", " \u203a half [pasted text 1 \u00b7 25 lines \u00b7 50 characters]!"), (s, t.line()))
+    t.type("\x03", "see ", pasted(log), " end")
+    edits("s/^see/SEE/;$s/$/ more/")
+    t.type(EDIT, wait=0.5)
+    check("Ctrl-G opens the whole text, and the item is there again", open(at("seen")).read() == "see " + log + " end" and t.line() == " \u203a SEE " + item + " end more", t.line())
+    edits("s/line 40/LINE 40/")
+    t.type(EDIT, wait=0.5)
+    u = t.enter()
+    check("... text changed in the editor is sent as it is there", u == "SEE " + log.replace("line 40", "LINE 40") + " end more", u[:80])
+    t.close()
+
+    for size in ((12, 44), (12, 24), (30, 90)):
+        t = Prompt(rows=size[0], cols=size[1], args=("--full",) if size[1] == 90 else ())
+        t.type("fix ", pasted(log), " now")
+        s = " ".join(" ".join(t.rows_()[0] if size[1] != 90 else grid(t.out, *size)).split())
+        check("%dx%d%s: the item is whole" % (size[1], size[0], " --full" if size[1] == 90 else ""), "\u203a fix " + item + " now" in s, s)
+        t.close()
+    close()
+
+
+paste_items()
+
+
+def pasted_names():
+    """A pasted /name, !cmd or @file never runs, loads or attaches, wherever it is pasted and whatever is done to it there."""
+    P0, P1 = "\x1b[200~", "\x1b[201~"
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    log = "".join("log line %02d of the build, /tdd\n" % i for i in range(84))
+    ran = at("ran")
+    evil = {"/quit": "/quit", "!touch": "!touch " + ran, "@file": "@" + at("plain.txt"), "/bg": "/bg say hi", "/tdd": "/tdd go", "/skill:tdd": "/skill:tdd go", "/review": "/review it"}
+    pad = "\nx" * 11
+    slow = {"delay": 1.2, "content": "SLOW"}
+    asks = {"tool_calls": [{"name": "bash", "arguments": {"command": "touch " + at("allowed")}}]}
+
+    edits("$s/$/./")
+
+    def idle(one):
+        name, text = one
+        t = Prompt()
+        got = []
+        for how, keys, want in (("pasted", (pasted(text),), text), ("in an item", (pasted(text + pad),), text + pad), ("in an item that was opened", (pasted(text + pad), "\t"), text + pad),
+                                ("cut", (pasted("a" + text), HOME, DEL), text), ("after Ctrl-G", (pasted("a " + text), EDIT), "a " + text + ".")):
+            t.type(*keys, wait=0.2)
+            if EDIT in keys:
+                t.until("edited with pasted text in it")
+                time.sleep(0.2)
+            got.append((name + " " + how, t.enter(), want))
+            if how != "cut":
+                t.type(UP)
+                got.append((name + " " + how + ", from the history", t.enter(), want))
+        t.close()
+        return got
+
+    def busy(one):
+        name, text = one
+        t = Prompt([slow, {"content": "NEXT"}])
+        t.type("go", ENTER, wait=0.2)
+        t.type(pasted(text), wait=0.1)
+        shown = "[pasted text 1 \u00b7 12 lines" in t.plain()
+        t.type(ENTER)
+        t.until("NEXT")
+        time.sleep(0.2)
+        t.close()
+        return name, t.users()[-1] == text and shown == text.endswith(pad) and len(t.reqs()) == 2, (shown, t.users())
+
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for got in pool.map(idle, evil.items()):
+            for name, u, want in got:
+                check(name + ": stays text", u == want, u)
+        for name, good, why in pool.map(busy, [*evil.items(), *((k + " in an item", v + pad) for k, v in evil.items())]):
+            check(name + ", pasted while awl works: stays text", good, why)
+    t = Prompt()
+    t.type("\x03", "@", pasted(at("plain.txt")))
+    u = t.enter()
+    check("an @ you type in front of a pasted path attaches it", u.endswith("alpha\n</file>"), u)
+    t.type("\x1b", "\x1b", wait=0.3)
+    t.type(ENTER, wait=0.4)
+    u = t.enter()
+    check("... and again after Esc Esc", u.endswith("alpha\n</file>"), u)
+    t.type(pasted(evil["!touch"]))
+    t.enter()
+    t.type("\x1b", "\x1b", wait=0.3)
+    t.type(ENTER, wait=0.4)
+    u = t.enter()
+    check("a pasted !cmd stays text after Esc Esc too", u.endswith("\n\n" + evil["!touch"]) and not os.path.exists(ran), u)
+    t.type(pasted(evil["!touch"] + pad))
+    t.enter()
+    t.close()
+    t2 = Prompt(XDG_STATE_HOME=os.path.join(t.d, "state"))
+    t2.type(UP)
+    s = t2.line()
+    u = t2.enter()
+    check("after a restart \u2191 has the item, still pasted", s == " \u203a [pasted text 1 \u00b7 12 lines \u00b7 %d characters]" % len(evil["!touch"] + pad) and u == evil["!touch"] + pad, (s, u))
+    t2.type(UP, UP, UP)
+    u = t2.enter()
+    check("... and a short pasted !cmd stays text", u == evil["!touch"] and not os.path.exists(ran), u)
+    t2.close()
+
+    check("no pasted ! command ran", not os.path.exists(ran))
+
+    t = Prompt([slow, {"content": "NEXT"}])
+    t.type("go", ENTER, wait=0.2)
+    t.type("a ", pasted(log), " b ", pasted(log), BACK, pasted(log), "\t", BACK, wait=0.08)
+    t.until("SLOW")
+    time.sleep(0.4)
+    s = t.rows_()[0]
+    u = t.enter()
+    check("while awl works: Backspace removes an item, Tab opens one, and the rest is in the prompt after the turn", u == "a " + log + " b " + log[:-1], (len(u), u[-200:]))
+    t.close()
+    t = Prompt([slow, {"content": "NEXT"}])
+    t.type("go", ENTER, wait=0.2)
+    t.type("half ", P0 + "l\r" * 15, wait=0.1)
+    t.until("SLOW")
+    time.sleep(0.5)
+    t.type("l\r" * 5 + P1)
+    s = t.line()
+    u = t.enter()
+    check("a turn that ends in the middle of a paste leaves one item", s == " \u203a half [pasted text 1 \u00b7 20 lines \u00b7 40 characters]" and u == "half " + "l\n" * 20, (s, u))
+    t.close()
+    t = Prompt([slow, {"content": "NEXT"}])
+    t.type("go", ENTER, wait=0.2)
+    t.type("/bg count ", pasted(log), ENTER, wait=0.1)
+    end = time.time() + 8
+    while time.time() < end and len(t.reqs()) < 2:
+        time.sleep(0.1)
+    check("while awl works: a typed /bg waits, shown with its item, and its agent gets the whole text", "then /bg count [pasted text 1" in t.plain() and t.users() == ["count " + log], (t.plain()[-300:], str(t.users())[:200]))
+    t.close()
+
+    t = Prompt([asks, {"content": "NEXT"}], AWL_MODE="ask")
+    t.type("go", ENTER, wait=0.2)
+    t.until("NEEDS YOU")
+    time.sleep(0.7)
+    t.type(pasted("y\n" * 12), pasted(evil["/quit"]), wait=0.7)
+    kept = not os.path.exists(at("allowed")) and "text kept for the prompt" in t.plain()
+    t.type("y")
+    t.until("NEXT")
+    time.sleep(0.4)
+    s = t.line()
+    u = t.enter()
+    check("at a question: an item answers nothing and is in the prompt after it", kept and s == " \u203a [pasted text 1 \u00b7 12 lines \u00b7 24 characters]/quit" and u == "y\n" * 12 + "/quit", (kept, s, u))
+    t.close()
+
+    t = Prompt()
+    for name, text in evil.items():
+        n = len(t.reqs())
+        t.type(LEFT, wait=0.4)
+        t.type("n", pasted(text), ENTER, wait=0.15)
+        end = time.time() + 8
+        while time.time() < end and len(t.reqs()) == n:
+            time.sleep(0.05)
+        check("agents view: a pasted %s is a new agent's text" % name, len(t.reqs()) == n + 1 and t.users() == [text], t.users())
+        t.type("\x1b", wait=0.4)
+    t.close()
+    close()
+
+
+pasted_names()
+
+
+def dropped_files():
+    """A file dropped on the terminal arrives as a paste of its path: attached as @file and Ctrl-V do."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    slow = {"delay": 1.2, "content": "SLOW"}
+    t = Prompt(run=("sh", "-c", "echo hidden >hid.txt; exec \"$0\"", AWL), AWL_SANDBOX_HIDE="hid.txt")
+    hid = os.path.join(os.path.realpath(t.d), "hid.txt")
+    quote = lambda p: re.sub(r"([^\w/.-])", r"\\\1", p)
+    drop = lambda p: pasted(quote(p))
+    block = lambda name, body: '\n\n<file path="%s">\n%s</file>' % (at(name), body)
+    for name, keys, want in (
+        ("a small text file", ("read ", drop(at("plain.txt")), "now"), "read @%s now" % at("plain.txt") + block("plain.txt", "alpha\n")),
+        ("a name with a space", (drop(at("my notes.txt")), "now"), '@"%s" now' % at("my notes.txt") + block("my notes.txt", "beta\n")),
+        ("... in single quotes", (pasted("'%s' " % at("my notes.txt")), "now"), '@"%s" now' % at("my notes.txt") + block("my notes.txt", "beta\n")),
+        ("... as a file:// address", (pasted("file://" + at("my%20notes.txt") + "\n"), "now"), '@"%s" now' % at("my notes.txt") + block("my notes.txt", "beta\n")),
+        ("a name that ends in a dot", (drop(at("end).txt.")), "now"), '@"%s" now' % at("end).txt.") + block("end).txt.", "gamma\n")),
+        ("a large file goes as its path", (drop(at("big.log")), "now"), "@%s now" % at("big.log")),
+        ("a file that is hidden stays a path", (drop(hid), " now"), hid + " now"),
+        ("a file that is no image stays a path", (drop(at("fake.png")), " now"), at("fake.png") + " now"),
+        ("a path with more text", (pasted("see " + at("plain.txt")),), "see " + at("plain.txt")),
+        ("two paths", (pasted(at("plain.txt") + " " + at("big.log")),), at("plain.txt") + " " + at("big.log")),
+        ("no such file", (pasted(at("none.txt")),), at("none.txt")),
+        ("a folder", (pasted(at("cfg", "..")),), at("cfg", "..")),
+        ("a path that does not start at /", (pasted("plain.txt"),), "plain.txt"),
+        ("a path behind a word", ("a", pasted(at("plain.txt"))), "a" + at("plain.txt")),
+    ):
+        t.type(*keys)
+        u = t.enter()
+        check("dropped: " + name, u == want, u)
+    said = " ".join(t.plain().split())
+    check("dropped: a line says why a file was not attached", "hid.txt: hidden from the model; not attached" in said and "fake.png is not a PNG, JPEG, WebP or GIF image" in said and "big.log: too large or binary to attach" in said, said[-600:])
+    t.type(drop(at("key.txt")))
+    u = t.enter()
+    check("dropped: a secret in it is masked, as in an @file", "token=[REDACTED]\n" in u and kit["token"] not in u, u)
+    t.type("see ", drop(at("my shot.png")), "ok")
+    s = t.line()
+    u = t.enter()
+    check("dropped: an image is [image N], as with Ctrl-V", s == " \u203a see [image 1] ok" and isinstance(u, list) and u[0]["text"] == "see [image 1] ok" and u[1]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(kit["png"]).decode(), (s, str(u)[:200]))
+    t.type("/bg see ", pasted(at("plain.txt")))
+    check("dropped: in a command it is a path", t.line() == " \u203a /bg see " + at("plain.txt"), t.line())
+    t.type("\x03", "!cat ", pasted(at("plain.txt")), ENTER, wait=0.5)
+    check("dropped: in a ! line it is a path", "alpha" in t.plain() and "@" + at("plain.txt") not in t.line(), t.line())
+    t.close()
+    t = Prompt([slow, {"content": "NEXT"}])
+    t.type("go", ENTER, wait=0.2)
+    t.type("read ", drop(at("plain.txt")), "and ", drop(at("my shot.png")), ENTER, wait=0.08)
+    t.until("NEXT")
+    time.sleep(0.2)
+    u = t.users()[-1]
+    check("dropped while awl works: attached to the message that waits", isinstance(u, list) and u[0]["text"] == "read @%s and [image 1]" % at("plain.txt") + block("plain.txt", "alpha\n") and len(u) == 2, str(u)[:300])
+    t.close()
+    if subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
+        t = Prompt(AWL_SANDBOX="on")
+        t.type(drop(at(".ssh", "id_x")), " now")
+        u = t.enter()
+        check("dropped: a key in ~/.ssh stays a path", u == at(".ssh", "id_x") + " now", u)
+        t.close()
+    close()
+
+
+dropped_files()
 
 
 def stop_at_once():

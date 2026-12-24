@@ -236,7 +236,7 @@ pub fn skillsStarting(prompt: marked.Text, cursor: usize, only_typed: bool, foun
     const text = prompt.bytes;
     const start = wordStart(text[0..cursor]);
     if (start == 0 or start == cursor or marked.shown(text[start]) != '/' or text[0] == '!') return found[0..0];
-    if (only_typed and marked.isPasted(text[start])) return found[0..0];
+    if (only_typed and marked.isPastedSlash(text[start])) return found[0..0];
     if (cursor < text.len and !isBlank(text[cursor])) return found[0..0];
     if (inCode(text, start)) return found[0..0];
     const name = text[start + 1 .. cursor];
@@ -275,13 +275,17 @@ fn refuse(name: []const u8, reason: []const u8) error{Refused} {
 }
 
 fn firstPasted(text: []const u8) ?Mention {
-    for (text, 0..) |c, slash| if (marked.isPasted(c) and (slash == 0 or isBlank(text[slash - 1]))) {
+    for (text, 0..) |c, slash| if (marked.isPastedSlash(c) and (slash == 0 or isBlank(text[slash - 1]))) {
         return mentionAt(text, slash) orelse continue;
     };
     return null;
 }
 
-fn addBlocks(text: marked.Text, from: usize, out: *Buf) error{Refused}!void {
+fn addBlocks(whole: marked.Text, from: usize, out: *Buf) error{Refused}!void {
+    var folded = Buf.init(8 * whole.bytes.len);
+    defer folded.free();
+    _ = whole.addFolded(whole.bytes.len, &folded);
+    const text = marked.Text{ .bytes = folded.items() };
     var sent = [_]bool{false} ** skills.capacity;
     skills_used.reset();
     var messages = text.messages();
@@ -367,7 +371,20 @@ pub fn withoutBlocks(message: []const u8, name_b: *[80]u8) []const u8 {
     return std.fmt.bufPrint(name_b, "/{s}", .{name}) catch blocks.rest;
 }
 
-pub fn asTyped(message: []const u8, out: *Buf) marked.Text {
+fn wasAttached(whole: []const u8, word: []const u8) bool {
+    const name = std.mem.trimStart(u8, word, "\"");
+    for ([_][]const u8{ "\n\n<file path=\"", "] is " }) |lead| {
+        var at: usize = 0;
+        while (std.mem.indexOfPos(u8, whole, at, lead)) |i| {
+            at = i + lead.len;
+            const path = whole[at .. std.mem.indexOfAnyPos(u8, whole, at, "\"\n") orelse whole.len];
+            if (path.len > 0 and std.mem.startsWith(u8, name, path)) return true;
+        }
+    }
+    return false;
+}
+
+pub fn asTyped(message: []const u8, whole: []const u8, out: *Buf) marked.Text {
     var sent = [_]bool{false} ** skills.capacity;
     var blocks = Blocks{ .rest = message };
     var first: ?[]const u8 = null;
@@ -383,12 +400,20 @@ pub fn asTyped(message: []const u8, out: *Buf) marked.Text {
     const typed = out.items()[start..];
     _ = marked.enter(typed, .typed);
     var named = first == null;
+    var starts_with_skill = false;
     var it = Mentions{ .text = typed };
     while (it.next()) |m| {
         if (m.skill == null or !sent[m.skill.?]) {
             _ = marked.enter(typed[m.start..][0..1], .pasted);
-        } else if (first) |name| named = named or std.mem.eql(u8, skills.all()[m.skill.?].name, name);
+        } else if (first) |name| {
+            named = named or std.mem.eql(u8, skills.all()[m.skill.?].name, name);
+            starts_with_skill = starts_with_skill or m.start == 0;
+        }
     }
+    if (typed.len > 0 and (typed[0] == '!' or (typed[0] == '/' and !starts_with_skill))) _ = marked.enter(typed[0..1], .pasted);
+    for (0..typed.len) |i| if (typed[i] == '@' and !wasAttached(whole, typed[i + 1 ..])) {
+        _ = marked.enter(typed[i..][0..1], .pasted);
+    };
     return .{ .bytes = if (named) typed else out.items() };
 }
 
@@ -669,6 +694,9 @@ test "skills in a prompt: the message, and the prompt back from it" {
         .{ .typed = "/tdd, then go", .blocks = &.{0}, .rest = "/tdd, then go", .used = "skills used: /tdd", .back = "/tdd, then go" },
         .{ .typed = "log: \xfftdd end /b", .blocks = &.{1}, .rest = "log: /tdd end /b", .used = "skills used: /b; pasted, so left as text: /tdd", .back = "log: \xfftdd end /b" },
         .{ .typed = "log: \xfftdd end", .blocks = &.{}, .rest = "log: /tdd end", .used = "pasted, so left as text: /tdd", .back = "log: \xfftdd end" },
+        .{ .typed = "\xfe\xfdnote \xffb", .blocks = &.{}, .rest = "!@note /b", .used = "pasted, so left as text: /b", .back = "\xfe\xfdnote \xffb" },
+        .{ .typed = "\xffquit", .blocks = &.{}, .rest = "/quit", .used = "", .back = "\xffquit" },
+        .{ .typed = "\xfc``` \xffb\xfc /tdd \xfcx\xfc", .blocks = &.{0}, .rest = "``` /b /tdd x", .used = "skills used: /tdd", .back = "/skill:tdd ``` /b /tdd x" },
         .{ .typed = "see /etc/hosts", .blocks = &.{}, .rest = "see /etc/hosts", .used = "", .back = "see /etc/hosts" },
     }) |c| {
         var want = Buf.init(4096);
@@ -683,7 +711,7 @@ test "skills in a prompt: the message, and the prompt back from it" {
         try t.expectEqualStrings(c.used, skills_used.items());
         var back = Buf.init(1 << 16);
         defer back.free();
-        try t.expectEqualStrings(c.back, asTyped(sent, &back).bytes);
+        try t.expectEqualStrings(c.back, asTyped(sent, "", &back).bytes);
     }
     var out = Buf.init(1 << 16);
     defer out.free();
@@ -729,6 +757,14 @@ test "skills in a prompt: a byte 0xFF that nobody typed stays that byte" {
     try t.expectEqual(0, out.len);
 }
 
+test "a prompt back from its message: @ attaches again only what it attached" {
+    const t = std.testing;
+    var back = Buf.init(1 << 16);
+    defer back.free();
+    const whole = "see @a.txt, @\"/x/b c.png\" @d.txt\n\n<file path=\"a.txt\">\nA\n</file>\n\n[image 1] is /x/b c.png";
+    try t.expectEqualStrings("see @a.txt, @\"/x/b c.png\" \xfdd.txt", asTyped(whole[0..std.mem.indexOf(u8, whole, "\n\n").?], whole, &back).bytes);
+}
+
 test "skills in a prompt: messages sent together are read each by itself" {
     const t = std.testing;
     const names = [_][]const u8{ "tdd", "b" };
@@ -771,11 +807,11 @@ test "skills in a prompt: a message that only looks like a block comes back as i
         defer t.allocator.free(exact);
         var back = Buf.init(1 << 16);
         defer back.free();
-        try t.expectEqualStrings(c, asTyped(exact, &back).bytes);
+        try t.expectEqualStrings(c, asTyped(exact, "", &back).bytes);
     }
     var back = Buf.init(1 << 16);
     defer back.free();
-    try t.expectEqualStrings("/skill:x <skill name=\"y", asTyped("<skill name=\"x" ++ at ++ "\n\n<skill name=\"y", &back).bytes);
+    try t.expectEqualStrings("/skill:x <skill name=\"y", asTyped("<skill name=\"x" ++ at ++ "\n\n<skill name=\"y", "", &back).bytes);
 }
 
 test "skills in a prompt: a saved prompt's words name skills, its own text does not" {

@@ -957,8 +957,7 @@ pub fn loadHistory(out: *Buf) void {
     defer sys.close(f);
     var st: linux.Statx = undefined;
     if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) != .SUCCESS) return;
-    const keep: u64 = 256 << 10;
-    const from = st.size -| keep;
+    const from = st.size -| history_read;
     const dst = out.extend(@intCast(st.size - from));
     var got: usize = 0;
     while (got < dst.len) {
@@ -974,9 +973,10 @@ pub fn loadHistory(out: *Buf) void {
         out.truncate(items.len - z - 1);
     }
     if (out.len > 0 and out.items()[out.len - 1] != 0) out.byte(0);
-    var at: usize = 0;
-    while (std.mem.indexOfScalarPos(u8, out.items(), at, 0)) |end| : (at = end + 1) _ = marked.enter(out.items()[at..end], .typed);
+    marked.fromFile(out.items());
 }
+
+const history_read: u64 = 256 << 10;
 
 pub fn appendHistory(entry: marked.Text) void {
     var pb: [512]u8 = undefined;
@@ -985,9 +985,9 @@ pub fn appendHistory(entry: marked.Text) void {
     defer sys.close(f);
     var b = Buf.init(entry.bytes.len + 1);
     defer b.free();
-    entry.addPlain(&b);
+    entry.addForFile(&b);
     b.byte(0);
-    sys.writeAll(f, b.items()) catch {};
+    if (b.len < history_read) sys.writeAll(f, b.items()) catch {};
 }
 
 /// Stop writing to the current session file.

@@ -6,6 +6,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- A long paste (over 10 lines or 1,000 characters) is one item in the prompt, `[pasted text 1 · 84 lines · 3,251 characters]`.
+  The model gets the text byte for byte. The cursor steps over the item, one Backspace removes it, Tab opens it. The
+  prompt stays as quick with a paste of 1 MB in it as without ([docs/paste.md](docs/paste.md), #239).
+- A pasted `/name`, `!command` or `@file` is only text. A pasted `/diff` or `!ls` alone on the line ran when you pressed Enter, and
+  a pasted `@file` was attached; now you type the `/`, `!` or `@` yourself. This holds after a restart too: ↑ knows what was pasted.
+- A file dropped on the terminal is attached as `@file` and Ctrl-V do: an image as `[image N]`, a small text file with its
+  content, a larger one as its path. `@"a name with spaces"` works, and an `@file` in a message typed while awl works is
+  attached too.
+- A prompt of over 256 KB no longer empties what ↑ finds after a restart; it is left out of the history file.
 - A key pressed before you can have read a question does not answer it. For half a second after a question is drawn, a
   key is ignored and the question says so; typing on into one answers nothing. Esc and Ctrl-C stop at once, as before.
 - Files in which other tools name programs to start are guarded as git hooks are: `.claude/settings.json`,
