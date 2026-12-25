@@ -1833,10 +1833,9 @@ fn runSteps() Outcome {
                     return .cancelled;
                 };
                 waited_out = out.len == 0;
-                // Bash jobs alone: the run ends here, as before, and awl stops them (no request to say so).
                 // An agent: said once, and the next reply that ends the run ends it.
                 if (out.len == 0 and most == agent_wait_ms) {
-                    out.print("[{d} background job(s) or agent(s) still running after {d} s of waiting. When this run ends awl stops them.]", .{ tools.jobsRunning(), wait_ms / std.time.ms_per_s });
+                    out.print("[{d} background job(s) or agent(s) still running after {d} s of waiting. When this run ends awl stops {s}.]", .{ tools.jobsRunning(), wait_ms / std.time.ms_per_s, if (tools.jobs_outlive) "the agents; a job goes on if it ends normally" else "them" });
                 }
             }
             if (out.len > 0) {
@@ -1847,7 +1846,7 @@ fn runSteps() Outcome {
                 continue;
             }
             if (open_items != 0) ui.note("checklist still has {d} open item{s}", .{ open_items, if (open_items == 1) "" else "s" });
-            if (wait_jobs and waited_out and tools.jobsRunning() != 0)
+            if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
             return .done;

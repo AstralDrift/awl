@@ -48,6 +48,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - An awl that was killed in the middle of a turn shows as ended unexpectedly in the agents view, not as running.
 - A background job whose command starts with hundreds of spaces has a readable title in the agents view.
 - A background job that ends just as awl looks is shown with the time it took; now and then the time was missing.
+- `awl -p` with `AWL_SANDBOX=off` leaves background jobs running when it ends normally: a server the task asked for was
+  stopped with awl. awl says which jobs go on, with a pid and the command that stops each. A run that fails, is stopped
+  with Ctrl-C or runs out of steps, time or tokens stops them as before, and so do sandboxed runs, `--bg` and the TUI (#232).
 - Under `NO_COLOR` the details in the agents view's list are dim again.
 - Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
 - `/diff` shows what is staged in a repository with no commit yet.

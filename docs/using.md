@@ -383,7 +383,8 @@ finishes while the prompt is empty starts a turn at once; while you type a draft
 subagents) a reply that ends while jobs or background agents run waits for the next one to finish: up to
 10 minutes while a background agent runs (past that the model is told once, and the run ends when it next
 stops), 30 s for bash jobs alone, since a server never exits (past that the run ends). awl then stops what
-still runs. Ctrl-C ends the wait. A job you stop yourself in the ← view (below) starts no turn: the next
+still runs; only `awl -p` with `AWL_SANDBOX=off` leaves bash jobs running after a normal end, and says how to stop each
+([embedding.md](embedding.md)). Ctrl-C ends the wait and stops them. A job you stop yourself in the ← view (below) starts no turn: the next
 tool result or your next prompt says `[background job N (CMD) was stopped by the user; output in LOG]`.
 
 The agy tool is the other kind of subagent: Google's Antigravity CLI, run headless on your

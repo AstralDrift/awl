@@ -450,12 +450,20 @@ const then_at = blk: {
     const bash = std.mem.indexOf(u8, schema_core, "{\"name\":\"bash\"").?;
     break :blk bash + std.mem.indexOf(u8, schema_core[bash..], "},\"required\":[\"command\"]").?;
 };
+const jobs_end = "awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it";
+const jobs_go_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs";
+const jobs_end_at = blk: {
+    @setEvalBranchQuota(100_000);
+    break :blk std.mem.indexOf(u8, schema_core, jobs_end).?;
+};
 pub fn schema(out: *Buf) void {
+    out.add(schema_core[0..jobs_end_at]);
+    out.add(if (jobs_outlive) jobs_go_on else jobs_end);
     if (@import("plan.zig").on) {
-        out.add(schema_core[0..then_at]);
+        out.add(schema_core[jobs_end_at + jobs_end.len .. then_at]);
         out.add(@import("plan.zig").schema_then);
         out.add(schema_core[then_at..]);
-    } else out.add(schema_core);
+    } else out.add(schema_core[jobs_end_at + jobs_end.len ..]);
     if (!subagent) out.add(schema_agent);
     if (!subagent and agy.path.len > 0) out.add(schema_agy);
     if (quotaOn()) out.add(schema_quota);
@@ -3034,6 +3042,7 @@ fn startOf(s: []const u8, b: []u8) usize {
 const Job = struct {
     pid: linux.pid_t = 0,
     grp: linux.pid_t = 0,
+    pipe: u64 = 0,
     id: usize = 0,
     session: u32 = 0,
     log: [96]u8 = undefined,
@@ -3060,6 +3069,7 @@ const Job = struct {
 };
 var jobs: [32]Job = [_]Job{.{}} ** 32; // 16 for jobs, 16 for held output: a quiet `cmd &` never takes a job's place
 const job_max = 16;
+pub var jobs_outlive = false;
 
 /// A free slot for a job (held = output a command left behind), or null when 16 of that kind run.
 fn freeSlot(held: bool) ?*Job {
@@ -3070,6 +3080,12 @@ fn freeSlot(held: bool) ?*Job {
     return null;
 }
 var job_seq: usize = 0;
+
+fn dropInherited() void {
+    if (linux.errno(linux.close_range(3, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = true })) != .SUCCESS) for (3..1024) |f| {
+        _ = linux.fcntl(@intCast(f), linux.F.SETFD, linux.FD_CLOEXEC);
+    };
+}
 
 fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     const slot = freeSlot(false) orelse {
@@ -3108,6 +3124,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
             var env: [1024]?[*:0]const u8 = undefined;
             const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", c.cmd };
             const e = sandbox.envp(sys.envp, &env);
+            if (jobs_outlive) dropInherited();
             if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), c.inner_pid, true);
             _ = linux.execve(av[0].?, &av, e);
             linux.exit_group(127);
@@ -3134,7 +3151,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     slot.command(c);
     summary.ran = .{ .background = job_seq };
     // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
-    const life = if (sandbox.on) ", like anything started in the sandbox; if it must keep running, report how to start it" else "; detach what must keep running instead (setsid, all I/O redirected)";
+    const life = if (jobs_outlive) " only if this run fails, is stopped or runs out of steps or time; after a normal end it goes on" else if (sandbox.on) ", like anything started in the sandbox; if it must keep running, report how to start it" else "; detach what must keep running instead (setsid, all I/O redirected)";
     out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: kill -- -{d}", .{ job_seq, shown, path, life, shown });
     return true;
 }
@@ -3149,6 +3166,7 @@ fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path
     if (linux.errno(d) != .SUCCESS) return false;
     if (d == 0) {
         if (linux.fork() != 0) linux.exit_group(0);
+        _ = linux.setsid();
         drain(pipe_fd, log_fd, logged);
     }
     var st: u32 = 0;
@@ -3173,6 +3191,7 @@ fn holdOutput(grp: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_pa
     }
     _ = linux.setpgid(@intCast(d), @intCast(d)); // as the child does: a killJobs before it runs still reaches it
     addJob(slot, @intCast(d), grp, log_path, argv);
+    slot.pipe = inode(pipe_fd);
     return true;
 }
 
@@ -3202,6 +3221,11 @@ fn drain(pipe_fd_in: i32, log_fd_in: i32, logged: usize) noreturn {
         if (total >= log_cap) sys.writeAll(log_fd, log_capped) catch {};
     }
     linux.exit_group(0);
+}
+
+fn inode(fd: i32) u64 {
+    var sx: linux.Statx = undefined;
+    return if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, linux.STATX.BASIC_STATS, &sx)) == .SUCCESS) sx.ino else 0;
 }
 
 fn addJob(slot: *Job, pid: linux.pid_t, grp: linux.pid_t, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) void {
@@ -3385,7 +3409,7 @@ pub fn shellJobs() usize {
 }
 
 /// The first process in /proc that is a child of `id`, or that is in the process group `id` and not a zombie.
-fn findProc(comptime by: enum { parent, group }, id: linux.pid_t) ?linux.pid_t {
+fn findProc(comptime by: enum { parent, group, output }, id: if (by == .output) u64 else linux.pid_t) ?linux.pid_t {
     const d = sys.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return null;
     defer sys.close(d);
     var b: [8192]u8 align(8) = undefined;
@@ -3409,8 +3433,35 @@ fn findProc(comptime by: enum { parent, group }, id: linux.pid_t) ?linux.pid_t {
             if (switch (by) {
                 .parent => ppid == id,
                 .group => pgrp == id and state[0] != 'Z' and state[0] != 'X',
+                .output => writesTo(pid, id),
             }) return pid;
         }
+    }
+}
+
+fn writesTo(pid: linux.pid_t, pipe: u64) bool {
+    for ([_]u8{ 1, 2 }) |fd| {
+        var pb: [48]u8 = undefined;
+        var wb: [40]u8 = undefined;
+        var lb: [64]u8 = undefined;
+        const p = std.fmt.bufPrintZ(&pb, "/proc/{d}/fd/{d}", .{ pid, fd }) catch return false;
+        const want = std.fmt.bufPrint(&wb, "pipe:[{d}]", .{pipe}) catch return false;
+        const n = sys.check(linux.readlink(p, &lb, lb.len)) catch continue;
+        if (std.mem.eql(u8, lb[0..n], want)) return true;
+    }
+    return false;
+}
+
+pub fn leaveJobs() void {
+    seeEnds();
+    for (&jobs) |*j| {
+        if (j.pid == 0) continue;
+        defer j.pid = 0;
+        if (j.end != 0) continue;
+        const pid = if (j.grp != 0) (findProc(.output, j.pipe) orelse findProc(.group, j.grp) orelse continue) else j.pid;
+        const rc = linux.getpgid(pid);
+        const grp: linux.pid_t = if (linux.errno(rc) == .SUCCESS) @intCast(rc) else pid;
+        ui.note("background job {d} ({s}) goes on without awl: pid {d}, output in {s}. Stop it with: kill -- -{d}", .{ j.id, j.cmd[0..j.cmd_n], pid, j.log[0..j.log_n], grp });
     }
 }
 
@@ -3692,6 +3743,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             if (c.model) {
                 const e = sandbox.envp(sys.envp, &env);
                 if (c.own_sandbox) sandbox.execOnce(c.argv, e, @ptrCast(workdir().ptr), c.host_net, ro_once);
+                if (jobs_outlive) dropInherited();
                 if (sandbox.on) sandbox.execIn(c.argv, e, @ptrCast(workdir().ptr), c.inner_pid, false);
                 _ = linux.execve(c.argv[0].?, c.argv, e);
             } else _ = linux.execve(c.argv[0].?, c.argv, sys.childEnvp(sys.envp, &env));
@@ -3940,7 +3992,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (code > 128 or code == 126) hideStopped(out); // (126: the sandbox ended before the command was in it)
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kept) {
-        tell(out, "\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). awl stops the original process group on exit. If the task requires a persistent service, use a service manager or a separate session with all streams redirected, then verify it from another command]", .{ log_path, job_seq });
+        const life = if (jobs_outlive) "It goes on after a normal end of this run; awl stops the original process group if the run fails, is stopped or runs out of steps or time" else "awl stops the original process group on exit. If the task requires a persistent service, use a service manager or a separate session with all streams redirected, then verify it from another command";
+        tell(out, "\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). {s}]", .{ log_path, job_seq, life });
     } else if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
     return code == 0;
 }
