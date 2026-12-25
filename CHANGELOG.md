@@ -56,8 +56,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `awl -p` with `AWL_SANDBOX=off` leaves background jobs running when it ends normally: a server the task asked for was
   stopped with awl. awl says which jobs go on, with a pid and the command that stops each. A run that fails, is stopped
   with Ctrl-C or runs out of steps, time or tokens stops them as before, and so do sandboxed runs, `--bg` and the TUI (#232).
-  Without a sandbox, a `-p` or `--bg` run that stops its jobs also ends what a command started with `setsid` and left
-  writing to its output; it stayed.
+  Without a sandbox, a `-p` or `--bg` run that stops its jobs also ends what a command, a background job or one past its
+  timeout started with `setsid` and left writing to its output; it stayed. Commands of such a `-p` run no longer get
+  descriptors above 2 that awl's caller had open (`awl -p 9<file`), since any of them may outlive awl.
 - A message of yours that takes more than a third of the context window no longer fills each fresh context again: a
   context reset carries it by its start and end and names the lines of the session view that hold all of it. With 76 KB in
   a 32K window a run of 41 requests reset 12 times and now 4; with 60 KB in a 20K window it reset at every request (#220).

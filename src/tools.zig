@@ -3042,6 +3042,7 @@ fn startOf(s: []const u8, b: []u8) usize {
 const Job = struct {
     pid: linux.pid_t = 0,
     grp: linux.pid_t = 0,
+    drain: linux.pid_t = 0,
     pipe: u64 = 0,
     id: usize = 0,
     session: u32 = 0,
@@ -3081,6 +3082,10 @@ fn freeSlot(held: bool) ?*Job {
 }
 var job_seq: usize = 0;
 
+fn tracked() bool {
+    return !sandbox.on and @import("agent.zig").wait_jobs;
+}
+
 fn dropInherited() void {
     if (linux.errno(linux.close_range(3, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = true })) != .SUCCESS) for (3..1024) |f| {
         _ = linux.fcntl(@intCast(f), linux.F.SETFD, linux.FD_CLOEXEC);
@@ -3107,6 +3112,24 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         break;
     }
     if (lfd < 0) return errMsg(out, "background", path, error.Exists);
+    var drainer: linux.pid_t = 0;
+    var pipe: u64 = 0;
+    if (tracked()) {
+        var p: [2]i32 = undefined;
+        if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) {
+            sys.close(lfd);
+            return errMsg(out, "background", "pipe", error.Sys);
+        }
+        pipe = inode(p[0]);
+        const d = forkDrain(p[0], lfd, 0);
+        sys.close(p[0]);
+        sys.close(lfd);
+        lfd = p[1];
+        drainer = d orelse {
+            sys.close(lfd);
+            return errMsg(out, "background", "fork", error.Sys);
+        };
+    }
     sandbox.begin();
     var pp: [2]i32 = .{ -1, -1 };
     if (sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
@@ -3133,6 +3156,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     const pid_rc = sandbox.forkCommand(sandbox.net, &JobCommand{ .cmd = cmd, .log = lfd, .inner_pid = pp[1] });
     if (linux.errno(pid_rc) != .SUCCESS) {
         for ([_]i32{ lfd, pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
+        if (drainer != 0) _ = endsSoon(drainer);
         return errMsg(out, "background", "fork", error.Sys);
     }
     const pid: linux.pid_t = @intCast(pid_rc);
@@ -3147,7 +3171,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
     }
     const c = std.mem.span(cmd);
-    slot.* = .{ .pid = pid, .id = job_seq, .session = session.opened, .log = slot.log, .log_n = path.len, .inner = sandbox.on and sandbox.backend == .bwrap, .t0 = sys.nowNs() };
+    slot.* = .{ .pid = pid, .drain = drainer, .pipe = pipe, .id = job_seq, .session = session.opened, .log = slot.log, .log_n = path.len, .inner = sandbox.on and sandbox.backend == .bwrap, .t0 = sys.nowNs() };
     slot.command(c);
     summary.ran = .{ .background = job_seq };
     // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
@@ -3162,11 +3186,17 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
 fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log_fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot(false) orelse return false;
+    if (tracked()) {
+        const drainer = forkDrain(pipe_fd, log_fd, logged) orelse return false;
+        addJob(slot, pid, 0, log_path, argv);
+        slot.drain = drainer;
+        slot.pipe = inode(pipe_fd);
+        return true;
+    }
     const d = linux.fork();
     if (linux.errno(d) != .SUCCESS) return false;
     if (d == 0) {
         if (linux.fork() != 0) linux.exit_group(0);
-        _ = linux.setsid();
         drain(pipe_fd, log_fd, logged);
     }
     var st: u32 = 0;
@@ -3182,17 +3212,47 @@ fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path
 fn holdOutput(grp: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log_fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot(true) orelse return false;
+    addJob(slot, forkDrain(pipe_fd, log_fd, logged) orelse return false, grp, log_path, argv);
+    slot.pipe = inode(pipe_fd);
+    return true;
+}
+
+fn forkDrain(pipe_fd: i32, log_fd: i32, logged: usize) ?linux.pid_t {
     const d = linux.fork();
-    if (linux.errno(d) != .SUCCESS) return false;
+    if (linux.errno(d) != .SUCCESS) return null;
     if (d == 0) {
         _ = linux.setpgid(0, 0); // no Ctrl-C from awl's terminal; killJobs stops it with its group
         sys.unblockAll();
         drain(pipe_fd, log_fd, logged);
     }
     _ = linux.setpgid(@intCast(d), @intCast(d)); // as the child does: a killJobs before it runs still reaches it
-    addJob(slot, @intCast(d), grp, log_path, argv);
-    slot.pipe = inode(pipe_fd);
-    return true;
+    return @intCast(d);
+}
+
+fn hasEnded(pid: linux.pid_t) bool {
+    var status: u32 = 0;
+    const rc = linux.wait4(pid, &status, 1, null);
+    return linux.errno(rc) == .SUCCESS and rc != 0;
+}
+
+fn endsSoon(pid: linux.pid_t) bool {
+    for (0..20) |_| {
+        if (hasEnded(pid)) return true;
+        sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+    }
+    return false;
+}
+
+fn holdRest(j: *Job) void {
+    j.grp = j.pid;
+    j.pid = j.drain;
+    j.drain = 0;
+    j.end = 0;
+}
+
+fn settle(j: *Job) void {
+    if (j.drain != 0 and endsSoon(j.drain)) j.drain = 0;
+    holdRest(j);
 }
 
 /// A drainer: copy the pipe into the log until every writer has closed it (past log_cap it reads and drops).
@@ -3268,7 +3328,7 @@ pub fn reapJobs(out: *Buf, held: bool) void {
         if (code > 128) hideStopped(out);
         std.mem.copyBackwards(Job, past[1..], past[0 .. past.len - 1]);
         past[0] = j.*;
-        j.pid = 0;
+        settle(j);
     }
     for (&bg) |*b| if (b.id != 0 and bgReady(b)) finishBg(b, out);
 }
@@ -3408,19 +3468,28 @@ pub fn shellJobs() usize {
     return n;
 }
 
-/// The first process in /proc that is a child of `id`, or that is in the process group `id` and not a zombie.
-fn findProc(comptime by: enum { parent, group, output }, id: if (by == .output) u64 else linux.pid_t) ?linux.pid_t {
-    const d = sys.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return null;
-    defer sys.close(d);
-    var b: [8192]u8 align(8) = undefined;
-    while (true) {
-        const got = sys.check(linux.getdents64(d, &b, b.len)) catch return null;
-        if (got == 0) return null;
-        var off: usize = 0;
-        while (off < got) {
-            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
-            off += e.reclen;
-            const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
+const Procs = struct {
+    d: sys.fd_t,
+    b: [8192]u8 align(8) = undefined,
+    got: usize = 0,
+    off: usize = 0,
+
+    const Proc = struct { pid: linux.pid_t, parent: linux.pid_t, group: linux.pid_t, dead: bool };
+
+    fn open() ?Procs {
+        return .{ .d = sys.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return null };
+    }
+
+    fn next(p: *Procs) ?Proc {
+        while (true) {
+            if (p.off >= p.got) {
+                p.got = sys.check(linux.getdents64(p.d, &p.b, p.b.len)) catch return null;
+                p.off = 0;
+                if (p.got == 0) return null;
+            }
+            const e: *align(1) linux.dirent64 = @ptrCast(&p.b[p.off]);
+            p.off += e.reclen;
+            const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&p.b[p.off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
             const pid = std.fmt.parseInt(linux.pid_t, nm, 10) catch continue;
             var pb: [32]u8 = undefined;
             var sb: [512]u8 = undefined;
@@ -3430,13 +3499,21 @@ fn findProc(comptime by: enum { parent, group, output }, id: if (by == .output) 
             const state = it.next() orelse continue;
             const ppid = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
             const pgrp = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
-            if (switch (by) {
-                .parent => ppid == id,
-                .group => pgrp == id and state[0] != 'Z' and state[0] != 'X',
-                .output => writesTo(pid, id),
-            }) return pid;
+            return .{ .pid = pid, .parent = ppid, .group = pgrp, .dead = state[0] == 'Z' or state[0] == 'X' };
         }
     }
+};
+
+/// The first process in /proc that is a child of `id`, or that is in the process group `id` and not a zombie.
+fn findProc(comptime by: enum { parent, group, output }, id: if (by == .output) u64 else linux.pid_t) ?linux.pid_t {
+    var procs = Procs.open() orelse return null;
+    defer sys.close(procs.d);
+    while (procs.next()) |p| if (switch (by) {
+        .parent => p.parent == id,
+        .group => p.group == id and !p.dead,
+        .output => writesTo(p.pid, id),
+    }) return p.pid;
+    return null;
 }
 
 fn writesTo(pid: linux.pid_t, pipe: u64) bool {
@@ -3452,16 +3529,43 @@ fn writesTo(pid: linux.pid_t, pipe: u64) bool {
     return false;
 }
 
+const Groups = struct {
+    b: Buf = Buf.init(1 << 20),
+
+    fn all(g: *const Groups) []align(1) const linux.pid_t {
+        return std.mem.bytesAsSlice(linux.pid_t, g.b.items());
+    }
+    fn add(g: *Groups, id: linux.pid_t) bool {
+        if (std.mem.indexOfScalar(linux.pid_t, @alignCast(g.all()), id) != null) return false;
+        g.b.add(std.mem.asBytes(&id));
+        return true;
+    }
+};
+
 pub fn leaveJobs() void {
-    seeEnds();
+    var groups = Groups{};
+    defer groups.b.free();
+    var stop = Buf.init(1 << 20);
+    defer stop.free();
     for (&jobs) |*j| {
+        if (j.pid != 0 and hasEnded(j.pid)) settle(j);
         if (j.pid == 0) continue;
         defer j.pid = 0;
-        if (j.end != 0) continue;
-        const pid = if (j.grp != 0) (findProc(.output, j.pipe) orelse findProc(.group, j.grp) orelse continue) else j.pid;
-        const rc = linux.getpgid(pid);
-        const grp: linux.pid_t = if (linux.errno(rc) == .SUCCESS) @intCast(rc) else pid;
-        ui.note("background job {d} ({s}) goes on without awl: pid {d}, output in {s}. Stop it with: kill -- -{d}", .{ j.id, j.cmd[0..j.cmd_n], pid, j.log[0..j.log_n], grp });
+        groups.b.reset();
+        stop.reset();
+        var pid = if (j.grp == 0) j.pid else if (ownGroup(j.grp)) findProc(.group, j.grp) else null;
+        if (pid != null) _ = groups.add(if (j.grp != 0) j.grp else j.pid);
+        var procs = Procs.open() orelse return;
+        defer sys.close(procs.d);
+        while (procs.next()) |p| if (writesTo(p.pid, j.pipe) and groups.add(p.group)) {
+            pid = pid orelse p.pid;
+        };
+        for (groups.all()) |g| stop.print(" -{d}", .{g});
+        if (pid) |p| {
+            ui.note("background job {d} ({s}) goes on without awl: pid {d}, output in {s}. Stop it with: kill --{s}", .{ j.id, j.cmd[0..j.cmd_n], p, j.log[0..j.log_n], stop.items() });
+        } else if (!endsSoon(j.pid)) {
+            ui.note("background job {d} ({s}) goes on without awl, output in {s}. awl does not know its pid: only descriptors other than 1 and 2 hold that output", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
+        }
     }
 }
 
@@ -3550,12 +3654,24 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     for ([_]usize{ a, b }) |id| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&wb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), id }) catch unreachable));
 }
 
-fn endWriter(pipe: u64, sig: linux.SIG) bool {
-    if (pipe == 0) return false;
-    const pid = findProc(.output, pipe) orelse return false;
-    const rc = linux.getpgid(pid);
-    if (linux.errno(rc) != .SUCCESS or rc <= 1 or rc == linux.getpgid(0)) return false;
-    return linux.errno(linux.kill(-@as(linux.pid_t, @intCast(rc)), sig)) == .SUCCESS;
+fn signalJobs(sig: linux.SIG, sent: *Groups) bool {
+    var left = false;
+    for (&jobs) |*j| {
+        while (j.pid != 0 and hasEnded(j.pid)) holdRest(j);
+        if (j.pid == 0) continue;
+        left = true;
+        const g = if (j.grp != 0) j.grp else j.pid;
+        if ((j.grp == 0 or ownGroup(g)) and sent.add(g)) _ = linux.kill(-g, sig);
+    }
+    if (!left or !tracked()) return left;
+    var procs = Procs.open() orelse return left;
+    defer sys.close(procs.d);
+    while (procs.next()) |p| for (&jobs) |*j| {
+        if (j.pid == 0 or p.group <= 1 or p.group == linux.getpgid(0) or !writesTo(p.pid, j.pipe)) continue;
+        if (sent.add(p.group)) _ = linux.kill(-p.group, sig);
+        break;
+    };
+    return left;
 }
 
 /// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
@@ -3566,41 +3682,23 @@ pub fn killJobs() void {
         sandbox.sweepOps(opMoved);
     }
     stopBgAll();
-    const writers = !sandbox.on and @import("agent.zig").wait_jobs;
-    var any = false;
-    for (jobs) |j| if (j.pid != 0) { // held output: what writes to the drainer's pipe; the drainer ends after it
-        if (j.grp == 0) _ = linux.kill(-j.pid, .TERM) else if (ownGroup(j.grp)) _ = linux.kill(-j.grp, .TERM);
-        if (j.grp != 0 and writers) _ = endWriter(j.pipe, .TERM);
-        any = true;
-    };
-    if (!any) return;
-    var tries: usize = 0;
-    while (tries < 10) : (tries += 1) {
-        var alive = false;
-        for (&jobs) |*j| if (j.pid != 0) {
-            var status: u32 = 0;
-            const rc = linux.wait4(j.pid, &status, 1, null);
-            if (linux.errno(rc) == .SUCCESS and rc != 0) {
-                j.pid = 0;
-                continue;
-            }
-            alive = true;
-            if (j.grp != 0 and writers) _ = endWriter(j.pipe, .TERM);
-        };
-        if (!alive) return;
-        const ts = linux.timespec{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
-        sys.nap(&ts);
+    var sent = Groups{};
+    defer sent.b.free();
+    for (0..10) |_| {
+        if (!signalJobs(.TERM, &sent)) return;
+        sys.nap(&.{ .sec = 0, .nsec = 50 * std.time.ns_per_ms });
     }
-    for (&jobs) |*j| if (j.pid != 0) {
+    if (tracked()) for (0..100) |_| {
+        sent.b.reset();
+        if (!signalJobs(.KILL, &sent)) return;
+        sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+    };
+    for (&jobs) |*j| while (j.pid != 0) {
         if (j.grp != 0 and ownGroup(j.grp)) _ = linux.kill(-j.grp, .KILL);
-        if (j.grp != 0 and writers) for (0..64) |_| {
-            if (!endWriter(j.pipe, .KILL)) break;
-            sys.nap(&.{ .sec = 0, .nsec = 2 * std.time.ns_per_ms });
-        };
         _ = linux.kill(-j.pid, .KILL);
         var status: u32 = 0;
         _ = linux.wait4(j.pid, &status, 0, null);
-        j.pid = 0;
+        holdRest(j);
     };
 }
 
@@ -3946,7 +4044,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     }
     if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
     if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
-    const kept = held and holdOutput(pid, p[0], log_fd, log_total, log_path, argv);
+    const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
+    const kept = (held or escaped) and holdOutput(pid, p[0], log_fd, log_total, log_path, argv);
     if (log_fd >= 0) sys.close(log_fd);
     if (kind == .bash and log_fd >= 0) {
         shape(out, base, tn, tail_cap, dropped, total, nl, log_path);
