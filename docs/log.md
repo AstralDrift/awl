@@ -77,15 +77,17 @@ Paths that write and edit wrote, and the calls that did
 | `Tokens` | `in`, `cached` and `out` of the `request` records added up. `some of it estimated by awl`: one has `estimated` |
 | `none recorded`, `none`, `no call recorded`, `no thought recorded` | nothing of the kind is in the file |
 | `start`: `new`, `resume`, `rewind` | a `start` record: `how`; `awl` its `version`, `in` its `cwd` (awl 0.6.0 and older do not keep it) |
-| `prompt`: `user`, `steer` | a `prompt` record: `by`; the text is the message after it, without the lines awl put before what you typed (`note_lines`; in a file of awl 0.6.0 or older, without a note awl is known to write, where its end is certain: else the note stays). awl's own notes (`by` awl) are left out. `(its text is not in the file)`: no message follows the record |
+| `prompt`: `user`, `steer`, `parent` | a `prompt` record: `by`; `parent` for `user` in a subagent's file (its first line has a `parent`): the agent that started it wrote the prompt; the text is the message after it, without the lines awl put before what you typed (`note_lines`; in a file of awl 0.6.0 or older, without a note awl is known to write, where its end is certain: else the note stays). awl's own notes (`by` awl) are left out. `(its text is not in the file)`: no message follows the record |
 | a numbered row | a call in the model's reply: tool and command, path, URL or prompt as the model gave them. `(the call is not in the file)`: a result is there, the reply that asked for it is not. `AWL_PLAN step 2`: a `tool` record with `then` |
 | `exit 3` | that call's `tool` record: `status` ok or failed, with an `exit` |
 | `ok`, `failed`, `background`, `interrupted`, `refused by sandbox`, `declined`, `invalid`, `skipped`, `timed out`, `unknown tool`, `cut` | its `status` (`timeout` and `unknown` in words); `by` when it was refused |
-| `, job 1` | its `job`: the command or agent went on in the background under this number |
+| `, network` | its `net`: it ran with the network |
+| `, job 1` | its `job`: the command or agent, or what it left running (`exit 0, job 1`: `cmd &`), went on in the background under this number |
 | `not recorded` | no `tool` record with a `status` for this call (or no `by`, for a prompt): awl was stopped before it, or is from before records |
 | `(which call: not recorded)` | a `tool` record without the result, and without its call's `id` (awl 0.6.0 and older) or without the reply that made the call |
 | `job 1`, `agent 1`: `exit 0`, `stopped` | a `job` record, written when awl saw the end: `exit`, else `end`. For an agent 0 is done, 1 failed |
 | `undo`: `files 2`, `files put back by /undo or /rewind` | an `undo` record: `files` |
+| `network`: `on`, `off`, `for every command, by user` | a `network` record (`/network`): `network`, `by` |
 | `!`: `ok`, `failed`, `a command of yours: its text is not recorded` | a `shell` record: `ok` |
 | `request`: `error` | a `request` record with an `error`: that, `http`, `detail` |
 | `end`: `done`, `cancelled`, … | an `end` record: `outcome`, `error` |
@@ -99,6 +101,7 @@ Paths that write and edit wrote, and the calls that did
 | `Not in the record` | what the format has no record of: |
 | | `which part of a command failed, in a pipe or a list of commands: there is one exit code` |
 | | `how a background job ended, when awl did not see its end` |
+| | `what a command left running with none of its output open to awl (`cmd >log 2>&1 &`)` |
 | | `what a subagent did, and its tokens: it has a session of its own` |
 | | `whether the model followed an instruction, and whether the work is right` |
 | | a `start` record has no `instructions`, or there is none: `of an awl that did not keep them: instructions, /undo, ! commands, the end of background jobs` |
@@ -110,9 +113,9 @@ are in `awl log SESSION`. A line that is gone from the file without a trace cann
 records that are left.
 
 `--calls` is the numbered rows and the jobs alone, `--files` the paths, `--instructions` the instructions, `--thoughts` the model's thinking, a row
-each (`tokens`: `reasoning_tokens` of its `request` record, `-` when it has none). Rows are as wide as the terminal (`COLUMNS` sets it; 80 in a pipe) and end
-with `…` when cut, from 60 columns on; under 72 a call takes two lines, and so does one whose long tool name leaves no room for the rest; `--full` cuts nothing. `--json`: the same facts, an object a line, by `type`: `session`, `start`,
-`prompt`, `call`, `record`, `job`, `undo`, `shell`, `request`, `end`, `file`, `instruction`, `thought`, `not_in_the_record`, `unreadable`.
+each (`tokens`: `reasoning_tokens` of its `request` record, `-` when it has none). Rows are as wide as the terminal (`COLUMNS` sets it, 30 to 400; 80 in a pipe) and end
+with `…` when cut; a path keeps its end (`…/src/a.zig`). Under 72 columns a call takes two lines, under 60 up to three, and so does one whose long tool name leaves no room for the rest; `--full` cuts nothing. `--json`: the same facts, an object a line, by `type`: `session`, `start`,
+`prompt`, `call`, `record`, `job`, `undo`, `network`, `shell`, `request`, `end`, `file`, `instruction`, `thought`, `not_in_the_record`, `unreadable`.
 
 `tests/log_oracle.py` reads made and damaged sessions a second time, by this table, and wants the same page line for line.
 

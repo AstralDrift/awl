@@ -1823,7 +1823,11 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         }
         if (!file.read(p)) return fail("cannot read {s}", .{p});
         if (view) |v| {
-            if (v == .review and !f.json) o.print("review of {s}: what its file records\n\n", .{nm});
+            if (v == .review and !f.json) {
+                var b: [128]u8 = undefined;
+                review.wrapped(&o, opts, 0, 2, std.fmt.bufPrint(&b, "review of {s}: what its file records", .{nm}) catch nm);
+                o.byte('\n');
+            }
             review.render(&o, file.text.items(), v, opts, f.json) catch return fail("no memory for {s}", .{p});
             flush(&o, true);
             return 0;

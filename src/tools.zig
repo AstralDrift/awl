@@ -3908,6 +3908,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
     }
+    if (kept) verdict.job = job_seq;
     if (log_fd >= 0 and dropped == 0 and !kept) {
         var zb: [96]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log_path), 0);
