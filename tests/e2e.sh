@@ -2584,7 +2584,8 @@ stop
 # is refused after it. Without one both go on after a run that ends normally (#232), and the receipt says so.
 mkdir -p "$W/life"
 cat >"$W/life/listen.py" <<'EOF2'
-import os, socket, sys
+import os, signal, socket, sys
+signal.alarm(120)  # ends by itself when this test is killed
 s = socket.create_server(("127.0.0.1", 0))
 with open(sys.argv[1] + ".tmp", "w") as f: f.write(str(s.getsockname()[1]))
 os.rename(sys.argv[1] + ".tmp", sys.argv[1])
@@ -2643,10 +2644,11 @@ done
 # (background: true, past its timeout, `&` with awl's output open, that in a session of its own). awl names each with a
 # pid and a command that stops it, whoever reads awl's output or holds another descriptor of awl's is not kept waiting,
 # and a server that writes more than a pipe holds after awl's end goes on. Every other end, and a background agent, stops
-# them as before (all but one in a session of its own).
+# them all. A python3 that is a wrapper (pyenv, mise) gives them another command line, and the clean-up still finds them.
 mkdir -p "$W/keep"
 cat >"$W/keep/s.py" <<'EOF2'
-import http.server, os, sys
+import http.server, os, signal, sys
+signal.alarm(120)  # ends by itself when this test is killed
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         print("served " + "x" * 200000, flush=True)
@@ -2676,7 +2678,10 @@ for _ in range(2):
         except Exception as e: r = type(e).__name__
         print(n, r, end=" ")
 EOF2
-keep_left() { pgrep -fc "^python3 s[.]py [a-z]*-$1\$"; }
+mkdir -p "$W/keep/wrap"
+printf '#!/bin/sh\nexec %s "$@"\n' "$(python3 -c 'import sys; print(sys.executable)')" >"$W/keep/wrap/python3"
+chmod +x "$W/keep/wrap/python3"
+keep_pids() { pgrep -fa "python3[0-9.]* s[.]py [a-z]*-$1\$" | grep -v 'bash -c' | grep -o "^[0-9]*\|[a-z]*-$1"; }
 ktag=normal$$
 python3 "$W/keep/script.py" $ktag normal >"$W/keep.json"
 serve "$W/keep.json"
@@ -2724,14 +2729,14 @@ for end in error steps deadline int bg; do
   ktag=$end$$
   python3 "$W/keep/script.py" $ktag $end >"$W/keep.json"
   serve "$W/keep.json"
-  lim=(AWL_DEADLINE=0)
+  lim=(AWL_DEADLINE=60)
   how=(-p go)
   want=1
   [ $end = int ] && want=130
   [ $end = bg ] && how=(--bg -p go) && lim=(AWL_DEADLINE=12) && want=0
   [ $end = steps ] && lim=(AWL_MAX_STEPS=5)
   [ $end = deadline ] && lim=(AWL_DEADLINE=9)
-  (cd "$W/keep" && exec env AWL_SANDBOX=off "${lim[@]}" "$AWL" "${how[@]}" >/dev/null 2>"$W/err" </dev/null) &
+  (cd "$W/keep" && exec env AWL_SANDBOX=off "${lim[@]}" PATH="$W/keep/wrap:$PATH" "$AWL" "${how[@]}" >/dev/null 2>"$W/err" </dev/null) &
   kpid=$!
   if [ $end = int ]; then
     for _ in $(seq 400); do [ -e "$W/keep/now-$ktag" ] && break; sleep 0.05; done
@@ -2739,10 +2744,9 @@ for end in error steps deadline int bg; do
   fi
   wait $kpid
   rc=$?
-  for _ in $(seq 40); do [ "$(keep_left $ktag)" -le 1 ] && break; sleep 0.05; done
-  left=$(pgrep -fa "^python3 s[.]py [a-z]*-$ktag\$" | grep -o '[a-z]*-'"$ktag")
-  [ $rc = $want ] && [ -s "$W/keep/slow-$ktag" ] && [ -s "$W/keep/job-$ktag" ] && [ "$left" = "own-$ktag" ] && ! grep -q "goes on without awl" "$W/err" && ok "sandbox off: a run that ends otherwise ($end) stops its jobs" || bad "jobs after another end ($end)" "rc=$rc left: $left $(tail -4 "$W/err")"
-  pkill -f "^python3 s[.]py [a-z]*-$ktag\$"
+  left=$(keep_pids "$ktag")
+  [ $rc = $want ] && [ -s "$W/keep/slow-$ktag" ] && [ -s "$W/keep/job-$ktag" ] && [ -s "$W/keep/own-$ktag" ] && [ -z "$left" ] && ! grep -q "goes on without awl" "$W/err" && ok "sandbox off: a run that ends otherwise ($end) stops its jobs" || bad "jobs after another end ($end)" "rc=$rc left: $left $(tail -4 "$W/err")"
+  pkill -f "python3[0-9.]* s[.]py [a-z]*-$ktag\$"
   stop
 done
 

@@ -44,7 +44,9 @@ server may be what the task asked for. Stopping it is then up to you: stderr has
 goes on without awl: pid P, output in LOG. Stop it with: kill -- -G`. A job holds neither awl's stdout nor any other
 descriptor you gave awl, so a read of awl's output ends with awl; a small awl process may go on copying a job's output to
 its log (the first 64 MB) until the job ends. A run that ends any other way (an error, SIGINT, `AWL_MAX_STEPS`,
-`AWL_DEADLINE`, `AWL_BUDGET_TOKENS`) stops its jobs, and so do a sandboxed run, `--bg` and the TUI.
+`AWL_DEADLINE`, `AWL_BUDGET_TOKENS`) stops its jobs, and so do a sandboxed run, `--bg` and the TUI. Without a
+sandbox, `-p` and `--bg` then also stop what a command left in a session of its own (`setsid`) with its output still
+open; only what a command detached with all its output redirected is out of awl's sight.
 
 ## Environment
 

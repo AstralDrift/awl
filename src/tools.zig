@@ -3550,6 +3550,14 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     for ([_]usize{ a, b }) |id| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&wb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), id }) catch unreachable));
 }
 
+fn endWriter(pipe: u64, sig: linux.SIG) bool {
+    if (pipe == 0) return false;
+    const pid = findProc(.output, pipe) orelse return false;
+    const rc = linux.getpgid(pid);
+    if (linux.errno(rc) != .SUCCESS or rc <= 1 or rc == linux.getpgid(0)) return false;
+    return linux.errno(linux.kill(-@as(linux.pid_t, @intCast(rc)), sig)) == .SUCCESS;
+}
+
 /// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
 pub fn killJobs() void {
     defer {
@@ -3558,9 +3566,11 @@ pub fn killJobs() void {
         sandbox.sweepOps(opMoved);
     }
     stopBgAll();
+    const writers = !sandbox.on and @import("agent.zig").wait_jobs;
     var any = false;
     for (jobs) |j| if (j.pid != 0) { // held output: what writes to the drainer's pipe; the drainer ends after it
         if (j.grp == 0) _ = linux.kill(-j.pid, .TERM) else if (ownGroup(j.grp)) _ = linux.kill(-j.grp, .TERM);
+        if (j.grp != 0 and writers) _ = endWriter(j.pipe, .TERM);
         any = true;
     };
     if (!any) return;
@@ -3570,7 +3580,12 @@ pub fn killJobs() void {
         for (&jobs) |*j| if (j.pid != 0) {
             var status: u32 = 0;
             const rc = linux.wait4(j.pid, &status, 1, null);
-            if (linux.errno(rc) == .SUCCESS and rc != 0) j.pid = 0 else alive = true;
+            if (linux.errno(rc) == .SUCCESS and rc != 0) {
+                j.pid = 0;
+                continue;
+            }
+            alive = true;
+            if (j.grp != 0 and writers) _ = endWriter(j.pipe, .TERM);
         };
         if (!alive) return;
         const ts = linux.timespec{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
@@ -3578,6 +3593,10 @@ pub fn killJobs() void {
     }
     for (&jobs) |*j| if (j.pid != 0) {
         if (j.grp != 0 and ownGroup(j.grp)) _ = linux.kill(-j.grp, .KILL);
+        if (j.grp != 0 and writers) for (0..64) |_| {
+            if (!endWriter(j.pipe, .KILL)) break;
+            sys.nap(&.{ .sec = 0, .nsec = 2 * std.time.ns_per_ms });
+        };
         _ = linux.kill(-j.pid, .KILL);
         var status: u32 = 0;
         _ = linux.wait4(j.pid, &status, 0, null);
@@ -3992,7 +4011,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (code > 128 or code == 126) hideStopped(out); // (126: the sandbox ended before the command was in it)
     if (code != 0 and dropped == 0 and kind != .agent) missingHints(out, base);
     if (kept) {
-        const life = if (jobs_outlive) "It goes on after a normal end of this run; awl stops the original process group if the run fails, is stopped or runs out of steps or time" else "awl stops the original process group on exit. If the task requires a persistent service, use a service manager or a separate session with all streams redirected, then verify it from another command";
+        const life = if (jobs_outlive) "It goes on after a normal end of this run; awl stops it if the run fails, is stopped or runs out of steps or time" else "awl stops the original process group on exit. If the task requires a persistent service, use a service manager or a separate session with all streams redirected, then verify it from another command";
         tell(out, "\n[a process it started in the background still has this output open: what it writes goes on in {s} (background job {d}). {s}]", .{ log_path, job_seq, life });
     } else if (kind == .bash and code == 0 and out.len == base) out.add("(no output)");
     return code == 0;
