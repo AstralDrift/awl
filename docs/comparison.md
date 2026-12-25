@@ -1,7 +1,7 @@
 # awl beside other harnesses
 
-- [All of Terminal-Bench 2.1](#all-of-terminal-bench-21-beside-pis-published-result): awl solved 76 of 88 tasks, Pi 65
-  in its published result.
+- [All of Terminal-Bench 2.1](#all-of-terminal-bench-21-beside-pis-published-result): awl solved 76 of 88 tasks (86.4%),
+  Pi 75.0% as the average of its two published runs.
 - Two smaller and older tests: awl solved no more tasks than the best of the others in either. In the
   [first](#muse-glimmer-15-on-one-rtx-4090) Oppi and goose solved 10 of 10, awl and Pi 8. In the
   [second](#awl-pi-and-opencode-on-terminal-bench-20) OpenCode solved 29 of 40, Pi 27 and awl 26.
@@ -14,11 +14,16 @@ RTX 4090.
 
 | | awl | Pi 1.10.0, published |
 |---|---:|---:|
-| Solved, of 88 | 76 (86.4%) | 65 (73.9%) |
+| Solved | 76 of 88 (86.4%) | 75.0%: 65 of 87 (74.7%), then 66 of 88 (75.0%) |
 | Solved, of the 42 tasks awl had never been run on | 34 (81.0%) | not compared |
 
 - **Pi's result** is the one on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard),
-  read on 2026-12-23. We did not run Pi on all tasks ourselves.
+  as it stood on 2026-12-25 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/4be7a6f45279673f331ac6a31713e76f94abf0bb/index.json),
+  row `muse15-q4`). It is the average of two runs, with a 95% interval from 66.8% to 83.2%. Until 2026-12-24 the board showed
+  the first run alone, as 65 of 88. We did not run Pi on all tasks ourselves.
+- **Tasks without a score.** Since 2026-12-24 the board leaves out a task that a fault left without a score, one in Pi's first
+  run. awl had two, qemu-startup and qemu-alpine-ssh. We count them as not solved. Counted the board's way, awl has 76 of 86
+  (88.4%).
 - **What is the same,** as that board's page and [its runner](https://github.com/NielsRogge/harbor-hf-jobs) (read on
   2026-12-25) describe it: Muse Glimmer 1.5 30B as UD-Q4_K_XL, 262,144 tokens of context, replies of up to 32,768 tokens,
   and 2.5 times each task's time limits. No request named a reasoning effort or sampling, and the server's own defaults
@@ -29,18 +34,22 @@ RTX 4090.
     server may differ too.
   - **Tasks at once.** Pi worked on 4 tasks at once, awl on one.
   - **Draft model.** A small draft model (DFlash) sped up awl's server. The board's runner names none for this model.
-  - **Repeated tasks.** One attempt per task counts for each, but not every task was run only once. The board's checker
+  - **Repeated tasks.** In each run one attempt per task counts, but not every task was run only once. The board's checker
     had been at fault on 13 tasks. [The board ran those again](https://github.com/NielsRogge/harbor-hf-jobs/blob/20ac2ff/PLAN.md?plain=1#L487)
     for every model, and also tasks that a fault had left without a score. For awl, a task
     whose checker did not run was run once more. That was only qemu-startup and qemu-alpine-ssh.
-  - **Empty replies.** The board nudges Pi up to three times when a run ends on an empty reply; awl had no such help.
+  - **Empty and broken replies.** The board's runner nudges Pi up to three times when a run ends on an empty reply, and by
+    now up to five times when the server cannot read a reply. awl had no such help.
+  - **After the time limit.** The board's runner stops Pi when its time is up. awl was not stopped and went on while the
+    checker ran. That happened on one task, make-doom-for-mips, which awl did not solve.
   - **Network.** The board [blocks the benchmark's own sources](https://github.com/NielsRogge/harbor-hf-jobs/blob/20ac2ff/harbor_hf/benchmarks/terminal_bench_2_1.py#L30).
     awl's network was not filtered. We searched awl's records of all 88 tasks afterwards: none of the 325 web addresses in its
     commands is the benchmark's repository, its site or a task page. One web search listed a task's page among its results,
     and awl did not open it.
-- **How sure it is.** The lead could still be luck. It is 12.5 points, with a 95% interval from about 1 to 24. If both were
-  equally good, a gap this large in either direction would come up by chance about 6 times in 100 (Fisher's exact test,
-  two-sided, p = 0.058).
+- **How sure it is.** The lead could still be luck. Against Pi's better run (66 of 88) it is 11.4 points, with a 95% interval
+  from about 0 to 23. If both were equally good, a gap this large in either direction would come up by chance about 8 times in
+  100 (Fisher's exact test, two-sided, p = 0.085). Both of Pi's runs together make luck less likely (p = 0.038), but that
+  test takes two runs of one task as two separate tasks, so it says too much.
 - **Development tasks.** awl had been run before on 46 of the 88 tasks, on some of them many times, and solved 42 of those.
 - **Not solved (12).** configure-git-webserver, db-wal-recovery, filter-js-from-html, gcode-to-text, large-scale-text-editing,
   make-doom-for-mips (out of time), raman-fitting, sanitize-git-repo, torch-pipeline-parallelism, train-fasttext, and

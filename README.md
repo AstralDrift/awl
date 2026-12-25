@@ -104,13 +104,13 @@ The sandbox has limits:
 
 | | awl | Pi 1.10.0 |
 |---|---:|---:|
-| Tasks solved | **76 (86.4%)** | 65 (73.9%) |
+| Tasks solved | **76 (86.4%)** | 75.0% (65 of 87, then 66 of 88) |
 
-Pi's result is the one published on the
-[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard); we ran awl with that board's
-settings, on another machine. One attempt per task counts for each; the board had repeated some tasks after faults of its
-checker. The lead could still be luck: if both were equally good, a gap this large would come up by chance about 6 times
-in 100 (p = 0.058). awl had been developed with some of the tasks. On the 42 it had never been run on, it solved 34.
+Pi's result is the average of its two runs on the
+[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard) on 2026-12-25; we ran awl once,
+with that board's settings, on another machine. The lead could still be luck: if both were equally good, a gap as large as
+the one to Pi's better run would come up by chance about 8 times in 100 (p = 0.085). awl had been developed with some of
+the tasks. On the 42 it had never been run on, it solved 34.
 
 **The program itself, awl v0.7.0 and Pi 1.11.0 on one machine, without a model:**
 
