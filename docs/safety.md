@@ -150,13 +150,21 @@
   ([Running awl in a benchmark or CI container](#running-awl-in-a-benchmark-or-ci-container)); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
 - `/undo` puts back what the last turn wrote, edited or changed with commands, and removes files it created;
-  repeat it to go further back. The model is told what was undone. **Nothing that `/undo` or `/rewind` overwrites or
-  removes is lost:** if a file holds anything but what awl's own write or edit last left there (your edit, a command's output,
-  another conversation's or another awl's text), `/undo` first copies it and names the copy. It looks at each file right before it
+  repeat it to go further back. The model is told what was undone. **What `/undo` or `/rewind` overwrites or
+  removes is copied first:** if a file holds anything but what awl's own write or edit last left there (your edit, a command's output,
+  another conversation's or another awl's text), `/undo` first copies it and names the copy. An answer names at most 100
+  files put back without such a copy, 100 with one and 100 that stay as they are; for more it says how many there are, how many copies, and the folder
+  that holds them, each under its path. A line end, a control character or a byte that is no UTF-8 in a file's name makes
+  the copy's name plain ASCII with `_`, so that the path shown opens. It looks at each file right before it
   replaces it. The same goes for a text that a write, an edit or a command of that turn met in a file that the turn had
   changed before. If no copy can be made, or the file cannot be read, it stays and `/undo` says so; if a file cannot be
-  written, `/undo` names a copy of what it was before the turn. Copies are in `~/.local/state/awl/sessions/undo/kept/`,
-  readable for you only and hidden from commands, for 7 days.
+  written, `/undo` names a copy of what it was before the turn.
+  A text goes back to the file it came from: a link there now is replaced (its target is not touched, and a copy of the link is kept). If
+  the file's folder is a link now, awl writes through it only where it finds its own last text of that file (the folder was moved);
+  otherwise it leaves what is there alone and names a copy of the text.
+  Copies are in `~/.local/state/awl/sessions/undo/kept/`, readable for you only and hidden from commands. They stay at least 7 days: awl
+  removes a folder of copies 7 days after it first saw it as a week old, so a wrong clock does not cost a new one. What you put
+  into `kept/` yourself stays.
   Not kept: what is saved and overwritten again while one command runs, a text over 16 MB that a later write or command of
   the turn replaces, what commands overwrite where they are not tracked (below), and a save in the instant between
   that look and the replacement.

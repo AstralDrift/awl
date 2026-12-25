@@ -236,6 +236,10 @@ src/undo.zig | test "when no copy can be kept the file stays, and /undo can be r
 tests/tui.py | a file that /undo cannot write: said, and what it was is in a named copy | if a file cannot be written, /undo names a copy of what it was before the turn
 src/undo.zig | test "every text that a turn met in a file and awl's write did not leave there is on disk or in a named copy" | nothing that /undo or /rewind overwrites or removes is lost, nor a text that a write or command of the turn met in a file the turn had changed
 tests/tui.py | def undo_keeps_texts | the same with an editor that saves in the middle of a turn and while a command runs
+tests/tui.py | def undo_moved | a text goes back to the file it came from; a link there is replaced, and one on the way is followed only to awl's own last text
+tests/tui.py | copies, each under its path | for many files /undo says how many copies there are and names the folder that holds them
+tests/tui.py | each copy opens by the path shown | the path of a copy can be used as shown, whatever the file's name
+tests/tui.py | what you put into kept/ stays | awl removes only its own copies, 7 days after it first saw them as a week old
 tests/tui.py | def undo_killed | an awl killed in the middle of an /undo loses no text the user saved; what commands had changed stays in the repository
 tests/tui.py | files saved while /undo of %d runs | /undo looks at each file right before it replaces it
 src/undo.zig | test "copies are private, in awl's state folder, and removed a week after awl first sees them as a week old" | the copies are readable for the user only, and stay at least 7 days

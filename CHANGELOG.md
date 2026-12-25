@@ -9,9 +9,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the
   files: both work on the same ones. The agents view, `/resume`, `awl -c` and `awl -r` say what a fork is from, and
   `awl log` counts what was copied once ([docs/using.md](docs/using.md#forks), #227).
-- Nothing that `/undo` and `/rewind` overwrite or remove is lost: a text that awl's own write or edit did not leave there is
-  copied first, and the answer names the copy (kept 7 days). So is a text of yours that a write or a command of the turn replaced.
+- `/undo` and `/rewind` copy what they overwrite or remove: a text that awl's own write or edit did not leave there is
+  copied first, and the answer names the copy, or the folder of the copies when there are many (kept at least 7 days). So is a text of yours that a write or a command of the turn replaced.
   Before, an edit you made after or during the turn was lost without a word.
+- `/undo` puts a text back into the file it came from when that file, or its folder, was moved or replaced by a link since. It wrote
+  through the new link, into another file.
 - `/undo` and `/rewind` put back only what the conversation you are in changed, and what a deleted one did. After `f` in the agents
   view, `/undo` in the fork took back the original's last turn; after `/new` or `/resume` it took back a turn of the conversation before.
 - Escape held down at a question stops the task, and so do many Escapes that arrive at once.

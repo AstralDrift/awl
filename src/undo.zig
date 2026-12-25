@@ -405,7 +405,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
     plan.keepMet();
     plan.saysRest();
     if (plan.stuck) {
-        out.add("nothing is lost: /undo tries that turn again\n");
+        out.add("awl holds the texts of that turn until it exits: /undo tries that turn again\n");
         return plan.n;
     }
     // each command's list of what its first tree left out
