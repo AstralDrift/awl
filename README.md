@@ -13,7 +13,7 @@ model. Say it "owl".*
 - **Use the model you want.** awl works with any OpenAI-compatible server: a model on your own GPU, or a hosted API.
 - **Fewer questions.** Commands run in a sandbox, so awl doesn't ask before each one. It asks when a command
   needs the network.
-- **Little to install.** One program of about 1.5 MB, plus bubblewrap for the sandbox. No telemetry.
+- **Little to install.** One program of about 1.4 MB, plus bubblewrap for the sandbox. No telemetry.
 
 ## Install
 
@@ -108,14 +108,15 @@ The sandbox has limits:
 
 Pi's result is the one published on the
 [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard); we ran awl with that board's
-settings. It is one run each, on different machines, and awl had been developed with some of the tasks. On the 42 it had
-never been run on, it solved 34.
+settings, on another machine. One attempt per task counts for each; the board had repeated some tasks after faults of its
+checker. The lead could still be luck: if both were equally good, a gap this large would come up by chance about 6 times
+in 100 (p = 0.058). awl had been developed with some of the tasks. On the 42 it had never been run on, it solved 34.
 
 **The program itself, awl v0.7.0 and Pi 1.11.0 on one machine, without a model:**
 
 | | awl | Pi |
 |---|---:|---:|
-| Size, with what it needs | **1.5 MB** | 131 MB |
+| Size, with what it needs | **1.5 MB** | 125 MB |
 | Start to the first request | **8 ms** | 441 ms |
 | Between model calls, after a short command | **3.9 ms** | 6.5 ms |
 | Between model calls, after reading a file | **0.7 ms** | 5.4 ms |
@@ -124,10 +125,11 @@ never been run on, it solved 34.
 | CPU time of that run | **0.95 s** | 4.3 s |
 
 awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. The first request is about
-equally long for both.
+equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
 
-[docs/comparison.md](docs/comparison.md) has how each number was measured, where Pi is equal or better, and smaller
-tests in which Oppi, goose and OpenCode solved more tasks than awl.
+[docs/comparison.md](docs/comparison.md) has how each number was measured, what differed, and where Pi is
+equal or better. In two smaller, older tests others solved more tasks than awl: Oppi and goose 10 of 10, awl and Pi 8;
+OpenCode 29 of 40, Pi 27, awl 26.
 
 ## More
 
