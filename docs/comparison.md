@@ -31,7 +31,8 @@ RTX 4090.
   - **Draft model.** A small draft model (DFlash) sped up awl's server. The board's runner names none for this model.
   - **Repeated tasks.** One attempt per task counts for each, but not every task was run only once. The board's checker
     had been at fault on 13 tasks. [The board ran those again](https://github.com/NielsRogge/harbor-hf-jobs/blob/20ac2ff/PLAN.md?plain=1#L487)
-    for every model, and also tasks that a fault had left without a score. For awl, a task whose checker did not run was run once more. That was only qemu-startup and qemu-alpine-ssh.
+    for every model, and also tasks that a fault had left without a score. For awl, a task
+    whose checker did not run was run once more. That was only qemu-startup and qemu-alpine-ssh.
   - **Empty replies.** The board nudges Pi up to three times when a run ends on an empty reply; awl had no such help.
   - **Network.** The board [blocks the benchmark's own sources](https://github.com/NielsRogge/harbor-hf-jobs/blob/20ac2ff/harbor_hf/benchmarks/terminal_bench_2_1.py#L30).
     awl's network was not filtered. We searched awl's records of all 88 tasks afterwards: none of the 325 web addresses in its
@@ -213,29 +214,29 @@ either one solves tasks. Older numbers of this kind in this repository are out o
 | Program, bytes | 1,460,376 | 1,460,376 | 124,567,274 | 131,279,742 | 125,086,372 | 131,415,569 |
 | Files in it | 1 | 1 | 16263 | 209 | 16291 | 209 |
 | Also needed, bytes | bwrap 72,160 | nothing | node 123,571,152 | nothing | node 123,571,152 | nothing |
-| Start to first request, warm, ms | 7.68 (6.22 to 8.44) | 1.48 (1.32 to 1.77) | 426 (377 to 505) | 519 (458 to 620) | 441 (390 to 508) | 486 (461 to 773) |
-| Start to first request, cold, ms | 15.5 (11.8 to 21.0) | 6.16 (4.80 to 8.46) | 553 (491 to 671) | 572 (515 to 698) | 570 (522 to 693) | 593 (530 to 688) |
-| Start to a typed letter, warm, ms | 5.86 (3.79 to 7.48) | 5.49 (3.97 to 7.93) | 396 (359 to 460) | 542 (467 to 656) | 411 (368 to 477) | 504 (465 to 682) |
-| Start to a typed letter, cold, ms | 14.7 (9.30 to 18.5) | 14.2 (9.15 to 20.9) | 538 (476 to 663) | 607 (504 to 773) | 557 (475 to 631) | 596 (552 to 734) |
-| Between calls, `true`, calls 1 to 40, median / p95 ms | 3.90 / 4.83 | 2.70 / 3.19 | 7.83 / 12.1 | 6.63 / 14.9 | 7.83 / 11.0 | 6.50 / 14.6 |
-| Between calls, `true`, calls 101 to 140, median / p95 ms | 4.02 / 4.64 | 2.83 / 3.37 | 10.4 / 13.9 | 8.79 / 10.8 | 10.2 / 12.5 | 8.29 / 10.4 |
-| Between calls, small read, calls 1 to 40, median / p95 ms | 0.73 / 0.89 | 0.65 / 0.79 | 5.45 / 8.35 | 5.33 / 10.3 | 5.42 / 7.84 | 5.41 / 9.60 |
-| Between calls, small read, calls 101 to 140, median / p95 ms | 0.82 / 0.98 | 0.73 / 0.86 | 6.73 / 10.5 | 7.44 / 9.24 | 6.86 / 9.88 | 6.94 / 9.38 |
-| Idle at the prompt, PSS, MB | 1.41 (1.40 to 1.42) | 1.40 (1.40 to 1.41) | 98.0 (97.2 to 98.4) | 88.4 (87.7 to 88.9) | 98.5 (97.7 to 98.9) | 87.7 (87.3 to 89.2) |
-| Peak in the 100-call run, PSS, MB | 12.0 (11.9 to 12.0) | 11.2 (11.2 to 11.3) | 195 (189 to 198) | 120 (118 to 121) | 194 (189 to 200) | 122 (121 to 124) |
-| Idle at the prompt, RSS, MB | 1.41 (1.41 to 1.43) | 1.41 (1.41 to 1.41) | 100 (99.2 to 100) | 90.4 (89.8 to 90.9) | 101 (99.8 to 101) | 89.7 (89.3 to 91.2) |
-| Peak in the 100-call run, RSS, MB | 26.9 (26.8 to 27.0) | 20.0 (20.0 to 20.0) | 206 (200 to 209) | 131 (129 to 132) | 206 (200 to 211) | 133 (132 to 134) |
-| CPU time of the 100-call run, s | 0.95 (0.87 to 0.96) | 0.82 (0.79 to 0.87) | 4.67 (3.95 to 4.83) | 4.14 (3.66 to 4.40) | 4.31 (4.15 to 4.63) | 4.36 (3.84 to 4.52) |
-| Wall time of the 100-call run, s | 18.3 (18.2 to 18.4) | 18.1 (18.0 to 18.2) | 19.4 (19.1 to 19.5) | 19.3 (19.0 to 19.5) | 19.3 (19.1 to 19.4) | 19.5 (19.1 to 19.6) |
-| First request without the user's words, bytes | 5,319 | 5,143 | 5,519 | 5,393 | 5,519 | 5,393 |
+| Start to first request, warm, ms | 7.95 (7.15 to 9.22) | 1.63 (1.32 to 2.15) | 306 (275 to 352) | 486 (454 to 604) | 308 (285 to 381) | 499 (462 to 659) |
+| Start to first request, cold, ms | 19.9 (15.5 to 24.5) | 8.37 (6.01 to 11.9) | 515 (425 to 599) | 580 (523 to 649) | 521 (415 to 586) | 597 (532 to 692) |
+| Start to a typed letter, warm, ms | 5.92 (4.22 to 8.02) | 6.10 (4.47 to 7.43) | 293 (265 to 348) | 504 (456 to 657) | 304 (272 to 365) | 522 (470 to 659) |
+| Start to a typed letter, cold, ms | 16.8 (11.6 to 30.6) | 17.2 (10.8 to 22.9) | 501 (412 to 552) | 638 (543 to 743) | 516 (445 to 602) | 636 (548 to 748) |
+| Between calls, `true`, calls 1 to 40, median / p95 ms | 4.56 / 6.12 | 3.21 / 3.80 | 9.93 / 15.3 | 8.00 / 16.1 | 9.95 / 14.0 | 7.96 / 17.1 |
+| Between calls, `true`, calls 101 to 140, median / p95 ms | 4.67 / 5.50 | 3.35 / 3.97 | 13.2 / 15.2 | 10.2 / 13.4 | 13.5 / 15.8 | 10.1 / 12.4 |
+| Between calls, small read, calls 1 to 40, median / p95 ms | 0.89 / 1.04 | 0.78 / 0.95 | 6.67 / 9.83 | 6.66 / 11.2 | 6.79 / 10.8 | 6.76 / 12.7 |
+| Between calls, small read, calls 101 to 140, median / p95 ms | 0.96 / 1.15 | 0.86 / 1.05 | 8.50 / 11.6 | 8.95 / 11.0 | 8.74 / 11.9 | 8.98 / 11.2 |
+| Idle at the prompt, PSS, MB | 1.40 (1.40 to 1.41) | 1.39 (1.39 to 1.41) | 105 (104 to 108) | 88.6 (87.5 to 88.7) | 106 (105 to 114) | 88.9 (87.7 to 89.3) |
+| Peak in the 100-call run, PSS, MB | 12.1 (12.0 to 12.1) | 11.3 (11.3 to 11.4) | 206 (202 to 213) | 121 (118 to 121) | 203 (202 to 205) | 121 (120 to 124) |
+| Idle at the prompt, RSS, MB | 1.41 (1.41 to 1.42) | 1.40 (1.40 to 1.41) | 107 (106 to 110) | 90.6 (89.5 to 90.8) | 108 (107 to 116) | 91.0 (89.7 to 91.3) |
+| Peak in the 100-call run, RSS, MB | 26.9 (26.8 to 27.0) | 20.1 (20.0 to 20.1) | 217 (213 to 224) | 131 (129 to 132) | 214 (213 to 216) | 132 (131 to 135) |
+| CPU time of the 100-call run, s | 1.10 (1.05 to 1.11) | 1.00 (0.96 to 1.03) | 5.08 (4.92 to 5.23) | 4.94 (4.85 to 5.11) | 5.08 (5.05 to 5.26) | 5.03 (4.89 to 5.07) |
+| Wall time of the 100-call run, s | 18.6 (18.5 to 18.6) | 18.5 (18.5 to 18.5) | 19.6 (19.5 to 19.7) | 19.7 (19.7 to 19.8) | 19.7 (19.6 to 19.7) | 19.8 (19.8 to 19.9) |
+| First request without the user's words, bytes | 5,317 | 5,141 | 5,511 | 5,385 | 5,511 | 5,385 |
 | The same, tokens | 1,175 | 1,133 | 1,164 | 1,131 | 1,164 | 1,131 |
-| Last request of the 100-call run, bytes | 254,277 | 254,101 | 247,473 | 247,347 | 247,473 | 247,347 |
+| Last request of the 100-call run, bytes | 253,627 | 253,451 | 246,817 | 246,691 | 246,817 | 246,691 |
 
 Single numbers are medians, with the lowest and the highest in brackets. 1 MB is 1,048,576 bytes, here and in the README.
 
 **Where Pi is better or equal.** Pi's first request has about as many tokens: 11 fewer for the npm install
 than awl with its sandbox, 2 fewer for the release build than awl without. Pi's last request in the long run is 2.7%
-smaller. The long run takes nearly the same time with both (18.1 to 19.5 s), because the server's pace
+smaller. The long run takes nearly the same time with both (18.5 to 19.8 s), because the server's pace
 decides most of it. A model that takes seconds per reply makes the milliseconds between calls matter less still.
 
 ## What was run
@@ -248,7 +249,8 @@ decides most of it. A model that takes seconds per reply makes the milliseconds 
 - **Settings.** Each program had its own home, empty at first but for the server's address, and otherwise its defaults.
   awl: `AWL_URL`, and for one column `AWL_SANDBOX=off`. Pi has no sandbox, so that column is the closest match. Pi:
   `PI_OFFLINE=1` (no version check, no model catalog download), a `models.json` with the server, and that model as the
-  default in `settings.json`. The model was described to both alike: it reasons, its window is 400,000 tokens and a
+  default in `settings.json`, and `NODE_COMPILE_CACHE`, a cache folder of its own.
+  The model was described to both alike: it reasons, its window is 400,000 tokens and a
   reply has at most 65,536. No conversation was shortened. awl has no such check to turn off.
 - **Replies.** The same text and the same tool calls for both, 25 ms after each request, about one token per event and 1 ms
   apart. Only the names of the edit tool's arguments differ. The files at the end were the same for every program.
@@ -259,12 +261,12 @@ decides most of it. A model that takes seconds per reply makes the milliseconds 
   the moment a typed letter shows, with a letter typed every 5 ms. Warm: started just before. Cold: the file cache emptied first.
 - **Between calls.** From just before the server sends the last bytes of a reply to the arrival of the whole next request. 200 samples
   per cell, from 10 sessions of 140 calls; calls 41 to 100 are ordinary work, so the late ones carry a long conversation.
-- **Memory.** The whole process tree, commands included, 5 runs. Idle: 5 seconds after the prompt was ready. Peak: looked at about every
-  7 ms, so a shorter peak can be missed. awl's peak leaves out one process of the sandbox that an ordinary user cannot
+- **Memory.** The whole process tree, commands included, 5 runs. Idle: 5 seconds after the prompt was ready. Peak: looked at every 7 to
+  8 ms, so a shorter peak can be missed. awl's peak leaves out one process of the sandbox that an ordinary user cannot
   read; in a check run as root it held 0.7 MB. Most of awl's peak is the commands: in a check run awl's own process
-  reached 2.3 MB. Pi 1.10.0's own process reached 195 MB from npm and 115 MB as the release build.
+  reached 2.3 MB. Pi 1.10.0's own process reached 200 MB from npm and 119 MB as the release build.
 - **CPU time.** The program and all commands, 5 runs without the memory check. The commands alone, run by a script, took 0.34 to
-  0.38 s of it.
+  0.36 s of it.
 - **The 100-call run.** 40 reads, 40 commands, 15 edits and 5 new files in a project of 60 source files, one-shot mode. The
   conversation grows to about 250 KB.
 - **First request.** The request body without the user's words, in an empty folder. Tokens: system text and tool
@@ -273,19 +275,24 @@ decides most of it. A model that takes seconds per reply makes the milliseconds 
 
 ## What was corrected so that Pi is not at a disadvantage
 
-- Pi keeps compiled code in a cache ([build-coding-agent-bundle.mjs:251](https://github.com/earendil-works/pi/blob/v1.10.0/scripts/build-coding-agent-bundle.mjs#L251)). It was filled before
-  any run that counts and stayed on disk for the cold ones. Killing a program loses it, so every run ended with a normal quit.
+- Pi from npm keeps compiled code in Node's cache ([build-coding-agent-bundle.mjs:251](https://github.com/earendil-works/pi/blob/v1.10.0/scripts/build-coding-agent-bundle.mjs#L251)).
+  Node skips that cache without a word when its folder belongs to another user. An earlier version of this page had probably
+  measured Pi like that: 441 ms to the first request. Now each Pi has a cache folder of its own, and the script stops if Node
+  has not filled it. It was filled before any run that counts and stayed on disk for the cold ones. Killing a program loses
+  what it would have added, so every run ended with a normal quit. The release build does not use this cache.
 - At its start Pi asks the terminal for its colors and waits up to 100 ms for an answer
   ([interactive-mode.ts:1169](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/modes/interactive/interactive-mode.ts#L1169)). The test terminal answers at once.
 - Pi downloads `fd` and `rg` when they are missing ([interactive-mode.ts:1252](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/modes/interactive/interactive-mode.ts#L1252)). Both were installed.
 - The server keeps connections open, which both use, and takes no time of its own between requests.
-- The pause before each reply could hide or add work. In a short check with awl and Pi 1.10.0, a 250 ms pause changed the time between calls by
-  less than 0.5 ms. With no pause Pi was up to 1.5 ms faster than in the table, and awl up to 0.4 ms.
-- For awl and Pi 1.10.0 the CPU time was compared with what the whole system counted: within 4%.
+- The pause before each reply could hide or add work. In a short check with awl and Pi 1.10.0, a 250 ms pause changed the
+  time between calls by less than 0.6 ms. With no pause Pi was up to 0.4 ms faster than with the usual 25 ms, and awl up to 0.2 ms.
+- For awl and Pi 1.10.0 the CPU time was compared with what the whole system counted, less what it uses at rest: within 6%.
 
 ## Limits
 
-- One virtual machine and one day. Its disk is fast, so a cold start from a slow disk will differ more.
+- One virtual machine and one day. An earlier run that day, on a machine of the same kind, had 14 to 23% less time between
+  calls and 13 to 18% less CPU time, for awl and Pi's release build alike. The disk is fast,
+  so a cold start from a slow disk will differ more.
 - The long run and the time between calls are from one-shot mode. The terminal UI also draws, which was not measured.
 - Real models send slower and other text. Node and Bun size their memory by the machine, so Pi's peak can differ elsewhere.
 - awl's author ran it, with a script from awl's own repository.

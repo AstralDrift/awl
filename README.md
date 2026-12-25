@@ -117,12 +117,12 @@ in 100 (p = 0.058). awl had been developed with some of the tasks. On the 42 it 
 | | awl | Pi |
 |---|---:|---:|
 | Size, with what it needs | **1.5 MB** | 125 MB |
-| Start to the first request | **8 ms** | 441 ms |
-| Between model calls, after a short command | **3.9 ms** | 6.5 ms |
-| Between model calls, after reading a file | **0.7 ms** | 5.4 ms |
-| Memory, waiting for you | **1.4 MB** | 88 MB |
-| Memory, peak in a run of 100 calls | **12 MB** | 122 MB |
-| CPU time of that run | **0.95 s** | 4.3 s |
+| Start to the first request | **8 ms** | 308 ms |
+| Between model calls, after a short command | **4.6 ms** | 8.0 ms |
+| Between model calls, after reading a file | **0.9 ms** | 6.8 ms |
+| Memory, waiting for you | **1.4 MB** | 89 MB |
+| Memory, peak in a run of 100 calls | **12 MB** | 121 MB |
+| CPU time of that run | **1.1 s** | 5.0 s |
 
 awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. The first request is about
 equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
