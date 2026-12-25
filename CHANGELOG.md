@@ -27,7 +27,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   there is no room. A conversation that was never saved is no longer called kept.
 - `/undo` and `/rewind` put back only what the conversation you are in changed, and what a deleted one did. After `f` in the agents
   view, `/undo` in the fork took back the original's last turn; after `/new` or `/resume` it took back a turn of the conversation before.
-- Escape held down at a question stops the task, and so do many Escapes that arrive at once.
+- Escape pressed twice quickly, or held down, at a question stops the task, as one Escape does. The question stayed, and the next key could
+  be lost (#275).
 - `/fork` after `/compact` goes on with the compacted context.
 - After a rewind, `/undo` works in the conversation that was kept too.
 - `f` in the agents view no longer cuts a session of more than 256 MB, leaves no part of a copy on a full disk, and refuses
@@ -65,8 +66,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   step, and no sandbox of it stays behind when awl ends.
 - When a command cannot be started because the system has no process or memory left, the message names that reason (`spawn fork:
   AGAIN`). It named whatever had failed last, often `NOENT`.
-- Esc pressed twice quickly at a question stops the task, as one Esc does. When the second came 5 to 20 ms after the first, the
-  question stayed and the next key was lost (#275).
 - In the preview of the agents view a line of the model that starts with `›` shows `>` there: `›` is the mark of what you wrote (#275).
 - A prompt is sent whole whatever waits before it: with notices waiting (background work, `!` output, `/undo`) the end of
   a long one was cut without a word. Notices too long for one message are cut with a note.
@@ -111,7 +110,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Under `NO_COLOR` the details in the agents view's list are dim again.
 - Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
 - `/diff` shows what is staged in a repository with no commit yet.
-- Escape pressed twice very fast at a question stops the task, as one Escape does.
 - Arrow and other keys pressed while awl works are all kept for the prompt; past 256 bytes they were lost, and the last
   one could be cut in the middle.
 - A stray first byte of a character at the prompt no longer takes the next Ctrl keys, Enter or Backspace as text.
