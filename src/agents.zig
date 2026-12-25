@@ -13,6 +13,7 @@ const redact = @import("redact.zig");
 const session = @import("session.zig");
 const tools = @import("tools.zig");
 const Buf = @import("buf.zig").Buf;
+const fit = @import("fit.zig");
 const marked = @import("marked.zig");
 const bufm = @import("buf.zig");
 
@@ -728,6 +729,24 @@ pub fn forkNote(meta: []const u8, shown: []const u8, out: []u8) []const u8 {
 }
 pub const fork_mark = " (fork)";
 
+pub fn nameCopy(jsonl: []const u8, of: []const u8, mark: []const u8) void {
+    var ob: [1024]u8 = undefined;
+    var sb: [16384]u8 = undefined;
+    const title = titleOf(of, &ob, &sb);
+    const name = std.mem.cutSuffix(u8, title, mark) orelse title;
+    const dots = "…";
+    const room = title_max - mark.len;
+    var cols: usize = 150;
+    var n = fit.prefix(name, cols);
+    while (cols > 1 and n + (if (n < name.len) dots.len else 0) > room) {
+        cols -= 1;
+        n = fit.prefix(name, cols);
+    }
+    var tb: [title_max]u8 = undefined;
+    _ = putSidecar(jsonl, ".title", std.fmt.bufPrint(&tb, "{s}{s}{s}", .{ std.mem.cutSuffix(u8, name[0..n], "\u{200d}") orelse name[0..n], if (n < name.len) dots else "", mark }) catch mark);
+}
+const title_max = 160;
+
 pub fn forkOf(jsonl: []const u8, shown: []const u8, out: []u8) []const u8 {
     var fb: [16384]u8 = undefined;
     const text = sys.readFile(jsonl, &fb) catch return out[0..0];
@@ -815,7 +834,7 @@ test "a title withholds a key, whole or cut by the title's end" {
 pub const Row = struct {
     name_b: [72]u8 = undefined,
     name_n: usize = 0,
-    title_b: [160]u8 = undefined,
+    title_b: [title_max]u8 = undefined,
     title_n: usize = 0,
     cwd_b: [300]u8 = undefined,
     cwd_n: usize = 0,

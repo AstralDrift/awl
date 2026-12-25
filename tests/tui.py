@@ -5408,6 +5408,34 @@ def fork_long_name():
 fork_long_name()
 
 
+def fork_names():
+    """The name of a fork of a fork, and of a conversation kept by a rewind: cut between characters, with one mark, whatever the letters."""
+    for text in ("\u305d\u306e\u89e3\u6790\u5668\u306f" * 12, "\u0440\u0430\u0437\u0431\u043e\u0440" * 14, "why " * 60, "\U0001f469\u200d\U0001f4bb" * 20, "short"):
+        t = Forks([{"content": "r1"}, {"content": "r2"}], cols=100)
+        t.say(text, "r1")
+        names = []
+        for _ in range(2):
+            new = t.fork()
+            names.append(open(new[:-6] + ".title", "rb").read().decode("utf-8", "replace") if new else "")
+        name = names[0][:-len(" (fork)")]
+        ok_ = names[0].endswith(" (fork)") and names == [names[0]] * 2 and len(names[0].encode()) <= 160
+        whole = name == text.strip() or name.endswith("\u2026") and text.startswith(name[:-1]) and not name[:-1].endswith("\u200d")
+        check("a fork of a fork of a conversation named %s\u2026 keeps the name, with one (fork)" % text[:6], ok_ and whole and "(fork" not in name, names)
+        old = t.files()[-1]
+        for _ in range(2):
+            t.say("/rewind", "rewind to before this prompt")
+            t.send("\r")
+            t.until("rewound \u00b7 ")
+            t.send("\x15", 0.2)
+            kept = open(old[:-6] + ".title", "rb").read().decode("utf-8", "replace")
+            t.back(old)
+        check("... and one (before rewind)", kept.endswith(" (before rewind)") and kept.count("(before") == 1 and "\ufffd" not in kept and len(kept.encode()) <= 160, kept)
+        t.close()
+
+
+fork_names()
+
+
 def fork_undo():
     """/undo in a fork, then in the original, then in the fork: each conversation undoes its own turns, a write's and a command's."""
     for how, keys in (("/fork", "/fork\r"), ("f", "\x1b[Df")):

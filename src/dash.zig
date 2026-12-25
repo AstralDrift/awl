@@ -678,12 +678,7 @@ fn submit() ?Action {
 /// Copy a session to a new file (named for now) with the title "… (fork)". Returns its path.
 pub fn fork(src: []const u8, buf: []u8) session.NoFork![]const u8 {
     const p = try session.fork(src, buf);
-    var ob: [160]u8 = undefined;
-    var sb: [16384]u8 = undefined;
-    var tb: [200]u8 = undefined;
-    const title = agents.titleOf(src, &ob, &sb);
-    const name = std.mem.cutSuffix(u8, title, agents.fork_mark) orelse title;
-    _ = agents.putSidecar(p, ".title", std.fmt.bufPrint(&tb, "{s}" ++ agents.fork_mark, .{cutCols(name, 150)}) catch title);
+    agents.nameCopy(p, src, agents.fork_mark);
     return p;
 }
 

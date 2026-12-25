@@ -3416,9 +3416,9 @@ const Editor = struct {
         @memcpy(old, session.path);
         var tb: [160]u8 = undefined;
         var sb: [16384]u8 = undefined;
-        const title = agents.titleOf(old, &tb, &sb);
-        var nb: [200]u8 = undefined;
-        if (!std.mem.endsWith(u8, title, "(before rewind)")) _ = agents.putSidecar(old, ".title", std.fmt.bufPrint(&nb, "{s} (before rewind)", .{cutCols(title, 150)}) catch title);
+        const named = agents.titleOf(old, &tb, &sb);
+        const title = std.mem.cutSuffix(u8, named, " (before rewind)") orelse named;
+        agents.nameCopy(old, old, " (before rewind)");
         const original = agent.originalWorkedFrom(i) and (put_back or turn == 0);
         agent.restartSessionAt(i);
         agent.rewind(i);
