@@ -9,8 +9,8 @@ killed), fetch (a URL as text, saved to a file under /tmp; the same network rule
 Antigravity's agy CLI is installed ([agy.md](agy.md)). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
-where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the v0.4.3 release is
-1,164 KB for x86_64 and 1,013 KB for aarch64).
+for the v0.7.0 release: 0.2 ms, 1.4 MB idle and 2.2 MB peak over 50 turns, without the commands it runs;
+the program is 1.4 MB for x86_64).
 
 When a normal reply ends the run, awl reports how many items remain open on the
 last checklist the model set during that run. A headless run also warns if it
