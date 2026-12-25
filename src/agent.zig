@@ -3776,6 +3776,20 @@ fn addNewest(w: *Buf, s: []const u8, r: session.Rec, win: u64) void {
     w.add("]");
 }
 
+fn shortenFirst(b: *Buf, a: std.mem.Allocator, win: u64) void {
+    const p = std.json.parseFromSliceLeaky(session.Json, a, b.items()[1..], .{ .ignore_unknown_fields = true }) catch return;
+    const s = if (p.content) |c| c.v else return;
+    var t = Buf.init(s.len + 8192);
+    defer t.free();
+    addNewest(&t, s, recs[0], win);
+    if (t.len >= s.len) return;
+    recs[0].cut.gone = s.len - t.len;
+    b.truncate(1);
+    b.add("{\"role\":\"user\",\"content\":");
+    bufm.str(b, t.items());
+    b.byte('}');
+}
+
 test "addNewest: whole up to a third of the window, past that its ends and where all of it is" {
     const saved = .{ session.view_path, seen_rate };
     defer session.view_path, seen_rate = saved;
@@ -4067,6 +4081,7 @@ fn compact(most: u64) bool {
     noffs += 1;
     nb.byte(',');
     _ = image.strip(copy.items()[oo[0] + 1 .. if (n_msgs > 1) oo[1] else copy.len], image_gone, &nb); // the first message's images: markers
+    if (retrieve and recs[0].cut.gone == 0) shortenFirst(&nb, fba.allocator(), if (ctx_limit > 0) ctx_limit else most *| 4);
     offs[noffs] = nb.len;
     // the reset note is derived from the session file, so it is not added to it; a summary is
     if (!retrieve) promptRecord("awl", 0);

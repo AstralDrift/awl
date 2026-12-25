@@ -377,6 +377,27 @@ for w, size, most in (32768, 76000, 4), (20480, 60000, 6), (20480, 76000, 6), (3
     checks.append((f"a second prompt of {size // 1000} KB, window {w // 1024}K: few resets, and it stays", second))
 
 
+for w, size, most, srv in (32768, 65000, 6, ("--bpt", "4")), (32768, 65000, 9, ("--words", "1")), (32768, 100000, 6, ("--bpt", "4")), (32768, 40000, 5, ("--bpt", "4")):
+    def first_prompt(w=w, size=size, most=most, srv=srv):
+        big = "BIG-START port it\n" + PROSE * ((size - 40) // len(PROSE)) + "BIG-END"
+        look = {"tool_calls": [call("bash", command="grep -c '^the quick brown' $VIEW; grep -n '^BIG-START port it$' $VIEW; grep -n '^BIG-END$' $VIEW")]}
+        r = Run([{"tool_calls": [call("bash", command=f"seq {i}000 {i}800")]} for i in range(10, 64)] + [look, {"content": "all done"}], w, prompt=big, server=srv)
+        yield r
+        held(r)
+        n = r.err.count("fresh context: ")
+        assert len(r.reqs) == 56 and 1 <= n <= most, f"{n} resets"
+        for i, q in enumerate(r.reqs):
+            said = text(q["messages"][0])
+            if i < r.fresh[0] or size == 40000:
+                assert said == big, "the prompt changed"
+                continue
+            m = re.search(r"BIG-END\n\[awl: this message is (\d+) bytes long; all of it is in \S+/view-\d+\.txt lines (\d+)-(\d+): read it there", said)
+            assert m and said.startswith("BIG-START") and len(said) < size // 2 and int(m[1]) == len(big), said[-300:]
+        if size != 40000:
+            assert r.tools(-1)[-1].startswith(f"{big.count(PROSE)}\n{m[2]}:BIG-START port it\n{m[3]}:BIG-END\n"), r.tools(-1)[-1][:200]
+    checks.append((f"a first prompt of {size // 1000} KB, window {w // 1024}K, {srv[0]}: few resets, and it stays", first_prompt))
+
+
 @check("a second prompt that nearly fills the window: the file and the lines the note names hold all of it")
 def big_whole():
     w = 32768

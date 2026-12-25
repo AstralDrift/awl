@@ -564,8 +564,8 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
   limit=…)`), every tool result ends with the run's time and the context used (the server's last count and an estimate of what came since, this result included; before any count, bytes / 4), and at 85% (`AWL_RESET_AT`; or when
   the server says the request is too long: a 413, or a 400, a 422 or an error event in the stream that says so;
-  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task, one note naming the view, the checklist, the files
-  read and changed, the user's messages since the task that would be dropped (the newest of them whole, or past a third of the window by its start and end, with the lines of the view that hold all of it; the earlier ones in 16 KB together, less
+  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task (whole, or its start and end when it is long, as below), one note naming the view, the checklist, the files
+  read and changed, the user's messages since the task that would be dropped (the newest of them whole, or when awl estimates it at over a third of the window by its start and end, with the lines of the view that hold all of it: the estimate is by words, so by the server's count the limit falls between a quarter and a half of the window; the earlier ones in 16 KB together, less
   in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session starts from the server's last
   count in its file (with none, from bytes / 4); one that is already over the reset point does this before its first request.
 - A burst of large results does not overfill the window. awl estimates each result as it arrives, and when the
