@@ -2653,17 +2653,19 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));
+    defer sys.close(fd);
     const same_owner = old_file and linux.errno(linux.fchown(fd, st.uid, st.gid)) == .SUCCESS;
     if (old_file and !same_owner) _ = linux.fchown(fd, std.math.maxInt(u32), st.gid);
     const filled = for (parts) |p| {
         sys.writeAll(fd, p) catch |e| break e;
     } else {};
     if (old_file) _ = linux.fchmod(fd, if (same_owner) fmode else fmode & 0o777);
-    sys.close(fd);
     const done = if (filled) sys.check(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) else |e| e;
     _ = done catch |e| {
+        const is_dir = sys.last_errno == .ISDIR;
+        if (same_owner) _ = linux.fchown(fd, linux.geteuid(), std.math.maxInt(u32));
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
-        return errMsg(out, "write", path, if (sys.last_errno == .ISDIR) error.IsDir else e);
+        return errMsg(out, "write", path, if (is_dir) error.IsDir else e);
     };
     reads.wrote(freal, parts);
     return true;

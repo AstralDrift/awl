@@ -328,6 +328,19 @@ else
 listen 81" ] && ok "an edit by root keeps the file's owner, group and mode" || bad "an edit by root" "$got"
 fi
 stop
+# ... and where root may not rename over another user's file (a sticky folder, no CAP_FOWNER), nothing is left beside it
+mkdir -p "$W/sticky"
+echo "listen 80" >"$W/sticky/svc.conf"
+own="cd '$W/sticky' && chown 1:1 . svc.conf && chmod 1777 . && AWL_SANDBOX=off setpriv --bounding-set=-fowner '$AWL' -p go 2>/dev/null >&2; ls -A; cat svc.conf; chown 0:0 . svc.conf; rm -f svc.conf.awl-*"
+serve "$W/owner.json"
+if [ "$(id -u)" = 0 ]; then got=$(sh -c "$own"); else got=$(unshare -U --map-root-user --map-auto sh -c "$own" 2>/dev/null) || got=; fi
+if [ -z "$got" ]; then
+  skip "a refused edit in a sticky folder (no root, and no user namespace with a second user)"
+else
+  [ "$got" = "svc.conf
+listen 80" ] && grep -q 'write svc.conf: permission denied' "$LOG" && ok "a refused edit in a sticky folder leaves nothing behind" || bad "a refused edit in a sticky folder" "$got $(tail -n 1 "$LOG" | tail -c 300)"
+fi
+stop
 
 # 2c. what a command leaves running with `&` still writes to its output: awl keeps reading it into the log, so the
 # process lives on (it died on its next write when the pipe closed, #107), and the result says where it goes
