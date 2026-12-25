@@ -1193,7 +1193,7 @@ const Info = struct {
     sha: []const u8 = &absent,
     left: []const u8 = "",
     after: []const u8 = "",
-    now: Sha = absent,
+    copied: Sha = absent,
     met: std.ArrayList(Met) = .empty,
     act: enum { put, remove, existed, guarded } = .put,
 
@@ -1373,28 +1373,31 @@ const Plan = struct {
         if (!is_link and st.mode & linux.S.IFMT != linux.S.IFREG) return "";
         var kb: [4096]u8 = undefined;
         var text: []const u8 = "";
+        var now: Sha = undefined;
         var file: ?i32 = null;
         defer if (file) |fd| sys.close(fd);
         if (is_link) {
             const n = linux.readlinkat(dfd, name, &kb, kb.len - 1);
             if (linux.errno(n) != .SUCCESS) return error.Unread;
             text = kb[0..n];
-            x.now = shaOf(&.{text});
+            now = shaOf(&.{text});
         } else {
             const rc = linux.openat(dfd, name, .{ .CLOEXEC = true, .NONBLOCK = true, .NOFOLLOW = !through }, 0);
             if (linux.errno(rc) != .SUCCESS) return error.Unread;
             file = @intCast(rc);
-            x.now = shaOfFile(file.?, st.size) catch return error.Unread;
+            now = shaOfFile(file.?, st.size) catch return error.Unread;
             _ = linux.lseek(file.?, 0, linux.SEEK.SET);
         }
-        if (is_link == x.isLink() and std.mem.eql(u8, &x.now, x.sha)) return "";
-        if (!is_link and std.mem.eql(u8, &x.now, x.left)) return "";
-        return p.keep(path, is_link, text, file) orelse error.NoCopy;
+        if (is_link == x.isLink() and std.mem.eql(u8, &now, x.sha)) return "";
+        if (!is_link and std.mem.eql(u8, &now, x.left)) return "";
+        const copy = p.keep(path, is_link, text, file) orelse return error.NoCopy;
+        x.copied = now;
+        return copy;
     }
 
     fn keepMet(p: *Plan) void {
         for (p.paths.keys(), p.paths.values()) |path, *x| for (x.met.items) |m| {
-            if (std.mem.eql(u8, m.sha, &x.now)) continue;
+            if (std.mem.eql(u8, m.sha, &x.copied)) continue;
             const copy = p.keep(path, m.link, m.bytes orelse p.texts.get(m.sha) orelse "", null) orelse {
                 p.stuck = true;
                 p.out.print("{s} held another text during that turn, and no copy of it could be kept\n", .{asText(path)});
@@ -1406,7 +1409,7 @@ const Plan = struct {
 
     fn did(p: *Plan, what: []const u8, path: []const u8, x: *const Info, note: []const u8, copy: []const u8) void {
         p.n += 1;
-        if (p.n > list_max and x.write == null and (copy.len == 0 or std.mem.eql(u8, &x.now, x.after))) {
+        if (p.n > list_max and x.write == null and (copy.len == 0 or std.mem.eql(u8, &x.copied, x.after))) {
             p.unsaid += 1;
             return;
         }
@@ -1738,6 +1741,7 @@ test "every text that a turn met in a file and awl's write did not leave there i
         .{ .steps = &.{ .{ .write = "w1" }, .{ .cmd = "printf h1 >x" }, .{ .write = "w2" } }, .back = "mine", .copies = &.{"h1"} },
         .{ .steps = &.{ .{ .write = "w1" }, .{ .cmd = "printf h1 >x" }, .{ .cmd = "printf c2 >x" } }, .back = "mine", .copies = &.{ "h1", "c2" } },
         .{ .steps = &.{ .{ .write = "w1" }, .{ .hand = "h1" }, .{ .cmd = "rm x" } }, .back = "mine", .copies = &.{"h1"} },
+        .{ .steps = &.{ .{ .write = "w1" }, .{ .hand = "h1" }, .{ .write = "h1" } }, .back = "mine", .copies = &.{"h1"} },
         .{ .steps = &.{ .{ .hand = "h1" }, .{ .write = "w1" } }, .back = "h1", .copies = &.{} },
         .{ .steps = &.{ .{ .write = "w1" }, .{ .hand = "mine" } }, .back = "mine", .copies = &.{} },
     }) |c| {

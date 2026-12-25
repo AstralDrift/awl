@@ -185,8 +185,8 @@
   It acts in each folder through a handle opened without following links, so a link swapped in
   meanwhile does not move it outside the working directory. What it wrote back stays in that repository for 7 days
   (`refs/undo/*`). If git fails, nothing changes; if it fails again on the next `/undo`, or in a rewind, what that turn's commands
-  changed stays, and the rest is undone. One undo puts
-  back at most 256 MB. Not tracked: without `git`, when the working directory is your home
+  changed stays, and the rest is undone. One undo reads at most
+  256 MB from it. Not tracked: without `git`, when the working directory is your home
   folder, `/` or holds awl's state folder, files over 16 MB (`/undo` names them), unreadable
   files, files inside a nested git repository, for the rest of the session once a snapshot takes
   over 5 s (the session's first: the folder is then skipped for a day, as no command of that
