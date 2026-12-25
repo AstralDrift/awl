@@ -13,7 +13,7 @@ model. Say it "owl".*
 - **Use the model you want.** awl works with any OpenAI-compatible server: a model on your own GPU, or a hosted API.
 - **Fewer questions.** Commands run in a sandbox, so awl doesn't ask before each one. It asks when a command
   needs the network.
-- **Little to install.** One program of just over 1 MB, plus bubblewrap for the sandbox. No telemetry.
+- **Little to install.** One program of under 2 MB, plus bubblewrap for the sandbox. No telemetry.
 
 ## Install
 

@@ -176,8 +176,8 @@ prompt. Candidates alternate two roles: **general** (how to work: tools, checkin
 the other owns. The composer may answer `KEEP`; the best prompt then stays. A composed prompt is
 adopted only under the same pooled rule. Without `--k`, a step still proposes one edit. The K=1 vs
 K=2 GPU comparison is a local run, not part of this command.
-Each probed edit writes one
-`lessons.jsonl` record: the prompt diff, per-task paired pass and wall for each run, recoveries and
+Each edit judged for adoption writes one
+`lessons.jsonl` record (with `--k` that is the composed prompt only; the K candidates' probes go to `log.jsonl`): the prompt diff, per-task paired pass and wall for each run, recoveries and
 regressions, and a verdict (`helped`, `hurt`, `no effect`, or `confounded`). The verdict is `confounded`
 when only one run backs the difference, or the two runs disagree (or one moved and the rerun sat inside
 the 5% band). After the step the model may write one distilled entry (`cue`, `lesson`, `evidence`,

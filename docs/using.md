@@ -10,8 +10,7 @@ Antigravity's agy CLI is installed ([agy.md](agy.md)), quota when a model accoun
 when you name one ([advisor.md](advisor.md)), and the tools of your MCP servers ([settings.md](settings.md#mcp-servers)). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
-where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns; the v0.4.3 release is
-1,164 KB for x86_64 and 1,013 KB for aarch64).
+where it is developed: 0.2 ms, 0.6 MB idle and 1.3 MB peak over 50 turns).
 
 When a normal reply ends the run, awl reports how many items remain open on the
 last checklist the model set during that run. A headless run also warns if it
@@ -443,8 +442,10 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 
 ## What awl saves
 
-Your conversation goes to the server in `AWL_URL` and to no one else: there is no telemetry and
-no update check. (The agy tool runs Antigravity's agy, which talks to Google itself: [agy.md](agy.md).) On disk it writes:
+Your conversation goes to the server in `AWL_URL`; there is no telemetry and no update check. Three
+things you can set up get what the model sends them, not the conversation: an advisor
+([advisor.md](advisor.md)), MCP servers ([settings.md](settings.md#mcp-servers)) and the agy tool, which
+talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 
 | Where | What |
 |---|---|
@@ -454,6 +455,9 @@ no update check. (The agy tool runs Antigravity's agy, which talks to Google its
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo undid stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
 | `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |
 | `/tmp/awl-<pid>-*.log` | the full output of a background job, or of a command whose output was too long to send whole |
+| `/tmp/awl-<pid>-<n>.txt` | a page the model fetched, or a long paste you kept with Ctrl-F |
+| `~/.local/state/awl/sessions/mcp-<name>.log` | what an MCP server wrote to its stderr |
+| `~/.config/awl/trusted` | the folders you answered "always" for |
 | the file named by `AWL_SUMMARY` or `AWL_DEBUG_KEYS` | only when you set them ([Settings](settings.md)) |
 
 `XDG_STATE_HOME` moves `~/.local/state`. The files `/undo` can put back are held in memory and

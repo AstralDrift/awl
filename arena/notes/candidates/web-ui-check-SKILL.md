@@ -41,7 +41,8 @@ P=$(mktemp -d); timeout 60 chromium --headless=new --no-sandbox --disable-gpu-sa
 grep -E 'Uncaught|Error' "$P/err" | grep -v -E 'dbus|crashpad|gcm|viz' | head
 ```
 A fresh `--user-data-dir` is required (the home folder is read-only). `--virtual-time-budget` fast-forwards timers;
-raise it if the check needs more simulated time. CDN scripts need the network (on unless AWL_SANDBOX_NET=off).
+raise it if the check needs more simulated time. CDN scripts need the network, which is off unless
+the user approves the call, chose Full access or set AWL_SANDBOX_NET=on.
 If nothing prints, the page threw before the hook ran: look at the err file.
 
 ## 4. Pure logic outside the browser

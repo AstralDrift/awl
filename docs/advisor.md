@@ -42,7 +42,7 @@ follow-up question can continue that session (`session` in the call), as an agen
 | `AWL_ADVISOR` | the advisor's model; setting it offers the tool |
 | `AWL_ADVISOR_URL` | the advisor's server, in `AWL_URL`'s form. Default: awl's own server |
 | `AWL_ADVISOR_KEY`, `AWL_ADVISOR_KEY_CMD` | the advisor's key, or a command that prints one |
-| `AWL_ADVISOR_CMD` | any headless command instead of a child awl: the prompt arrives on its stdin, and its stdout (and stderr) is the answer |
+| `AWL_ADVISOR_CMD` | any headless command instead of a child awl: the prompt arrives on its stdin, and its stdout is the answer (its stderr is shown only when the command fails) |
 | `AWL_ADVISOR_MAX` | calls per prompt, default 3; after that the tool says no and the model decides alone |
 
 When `AWL_ADVISOR_URL` names another server, awl's own `AWL_KEY`, `AWL_KEY_CMD` and

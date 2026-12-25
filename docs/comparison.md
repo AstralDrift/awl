@@ -69,7 +69,8 @@ One night, 2026-12-12 to 2026-12-13: the setup, every task, and what the traces 
   API, which returned no reasoning text. opencode also caps a reply at 32,000 tokens unless
   `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` is set, so it was set to 65,536.
 - **Pinned versions.** pi 1.10.0, opencode 1.19.6, awl at commit 5e09397. A second awl arm ran
-  commit d3c995e, the facts-only system prompt that is now on main.
+  commit d3c995e, the facts-only system prompt that main used until v0.4.0 added the boundary-case
+  instruction.
 - **One task at a time,** each with its own time limit (900 s, except 750 s for
   overfull-hbox), and harnesses in turn: round 1 ran awl,
   awl-lean, pi, opencode; round 2 ran awl-lean, pi, opencode, awl.
@@ -134,7 +135,8 @@ Passes out of 2, then the median time of the passing runs.
   that the task did not allow. No tool error, cut reply or timeout was involved.
 - **Timeouts** were mostly the model generating text. Every harness produced 65,000 to 90,000
   output tokens before the limit.
-- **Prompt cache.** awl removes old tool output once a conversation passes 60% of the window.
+- **Prompt cache.** In these runs awl removed old tool output once a conversation passed 60% of the window (now off by
+  default; `AWL_ELIDE=on` turns it on).
   Each removal makes the server reread the whole prompt, 20 to 30 s each time on this card.
   It is the main reason awl reread more uncached prompt tokens than pi: 1.1M against 0.9M
   (awl d3c995e 1.5M, opencode 1.5M).
