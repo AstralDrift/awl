@@ -376,7 +376,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     var no_server = false;
     const info: ?llm.ModelInfo = llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
         error.Tls => die("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ agent.cfg.url.host, @import("tls.zig").detail }),
-        error.Connect, error.Closed, error.Timeout => blk: {
+        error.Connect, error.Closed, error.Lost, error.Timeout => blk: {
             no_server = true;
             break :blk null;
         },
