@@ -1,6 +1,7 @@
 """Harbor adapter for awl: uploads the static binary into the task container and runs
-`awl --trust -p INSTRUCTION` there, the instruction read from a file (--trust: the task's AGENTS.md loads,
-as other harnesses read it).
+`awl --trust --output-format json -p INSTRUCTION` there, the instruction read from a file (--trust: the task's
+AGENTS.md loads, as other harnesses read it; json: a reply that is cut after its first words is asked for again,
+which text output, already printed, does not allow). The result is /logs/agent/answer.json, written at the end.
 awl needs no runtime, so install is one file copy.
 
 Env (host side, read when the job starts):
@@ -153,8 +154,8 @@ class Awl(BaseInstalledAgent):
             environment,
             command=(
                 "p=$(cat /installed-agent/instruction && printf x) && "
-                "/installed-agent/awl --trust -p \"${p%x}\" "
-                ">/logs/agent/answer.md 2>/logs/agent/awl.log; rc=$?; "
+                "/installed-agent/awl --trust --output-format json -p \"${p%x}\" "
+                ">/logs/agent/answer.json 2>/logs/agent/awl.log; rc=$?; "
                 "tail -c 2000 /logs/agent/awl.log; exit $rc"
             ),
             env=env,
