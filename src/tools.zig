@@ -3428,6 +3428,7 @@ fn logNote(j: *const Job) []const u8 {
 /// It can outlive awl if awl is killed: holding awl's files would keep the session's lock, and a resume refused,
 /// and holding awl's stdout would keep whoever reads awl's output waiting. So it keeps only the pipe and the log.
 fn drain(pipe_fd_in: i32, log_in: Log) noreturn {
+    sys.rename("joblog");
     const p_hi = linux.fcntl(pipe_fd_in, linux.F.DUPFD, 10); // above 0-2 first, so neither is lost if one is 0 or 1
     const l_hi = linux.fcntl(log_in.fd, linux.F.DUPFD, 10);
     _ = linux.dup2(@intCast(p_hi), 0); // pipe and log become 0 and 1

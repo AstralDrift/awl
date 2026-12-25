@@ -197,6 +197,18 @@ pub fn termCols() u16 {
 
 /// Environment, set once from main.
 pub var envp: []const [*:0]const u8 = &.{};
+pub var argv: []const [*:0]const u8 = &.{};
+
+pub fn rename(name: [:0]const u8) void {
+    _ = linux.prctl(@intFromEnum(linux.PR.SET_NAME), @intFromPtr(name.ptr), 0, 0, 0);
+    if (argv.len == 0) return;
+    const from = @intFromPtr(argv[0]);
+    const to = @intFromPtr(argv[argv.len - 1]) + std.mem.len(argv[argv.len - 1]);
+    const args = @as([*]u8, @ptrFromInt(from))[0 .. to - from];
+    @memset(args, 0);
+    const n = @min(name.len, args.len);
+    @memcpy(args[0..n], name[0..n]);
+}
 pub fn getenv(name: []const u8) ?[]const u8 {
     for (envp) |e| {
         const s = std.mem.span(e);

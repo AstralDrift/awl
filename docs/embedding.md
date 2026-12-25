@@ -43,8 +43,8 @@ killed. One exception: with `AWL_SANDBOX=off`, a job that still runs when `awl -
 server may be what the task asked for. Stopping it is then up to you: stderr has a line for each, `background job N (CMD)
 goes on without awl: pid P, output in LOG. Stop it with: kill -- -G`, with a `-G` for
 each process group of the job. A job holds neither awl's stdout nor any other
-descriptor you gave awl, so a read of awl's output ends with awl; a small awl process may go on copying a job's output to
-its log until the job ends. A run that ends any other way (an error, SIGINT, `AWL_MAX_STEPS`,
+descriptor you gave awl, so a read of awl's output ends with awl; a small process of awl's, called `joblog`, may go on copying a job's output to
+its log until the job ends (stop it and the job gets a closed pipe). A run that ends any other way (an error, SIGINT, `AWL_MAX_STEPS`,
 `AWL_DEADLINE`, `AWL_BUDGET_TOKENS`) stops its jobs, and so do a sandboxed run, `--bg` and the TUI. Without a
 sandbox, `-p` and `--bg` then also stop what a command left in a session of its own (`setsid`) with its stdout or stderr
 still open. Each process gets SIGTERM once, and SIGKILL if it is still there after half a second.

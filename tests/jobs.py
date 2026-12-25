@@ -77,6 +77,20 @@ def talks(r, *names):
         assert os.path.exists(f"{r.d}/{n}.said") and alive(r.pid(n)), f"{n} ended at its next output"
 
 
+def awls(d):
+    """What a user would take for awl, by its name or its command line, of the processes in this run's folder."""
+    out = []
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.readlink(f"/proc/{p}/cwd") == d:
+                name, args = open(f"/proc/{p}/comm").read(), open(f"/proc/{p}/cmdline").read()
+                if "awl" in name or "awl" in args.replace(W, ""):
+                    out.append((int(p), name, args))
+        except OSError:
+            continue
+    return out
+
+
 def kill(r, *names):
     for n in names:
         if alive(r.pid(n)):
@@ -259,6 +273,21 @@ def full():
     said = r.results()
     assert "started" in said[15] and said[16].startswith("too many background jobs (16)") and "still running after 1 s: it continues as background job" in said[17], [x[:200] for x in said[14:]]
     stopped(r, "slow")
+
+
+@check("nothing that goes on after awl's end is called awl, and pkill awl stops none of it")
+def no_awl():
+    names = "job", "rest", "slow", "amp"
+    r = Run(bash(f"{S} job", background=True), bash(f"({S} rest) &", background=True), bash(f"{S} slow", timeout=1), bash(f"{S} amp & echo x"), up(*names), {"content": "kept"}, env=BRIEF)
+    try:
+        assert r.rc == 0 and len(r.names()) == 4, r.err[-600:]
+        assert not awls(r.d), awls(r.d)
+        copiers = [p for p in filter(str.isdigit, os.listdir("/proc")) if alive(p) and open(f"/proc/{p}/comm").read() == "joblog\n" and os.readlink(f"/proc/{p}/cwd") == r.d]
+        shown = subprocess.run(["ps", "-o", "args=", "-p", ",".join(copiers)], capture_output=True, text=True).stdout.split("\n")
+        assert len(copiers) == 4 and [x.strip() for x in shown] == ["joblog"] * 4 + [""], shown
+        talks(r, *names)
+    finally:
+        kill(r, *names)
 
 
 BIG = "echo FIRST LINE; yes 0123456789abcdefghijklmnopqrstuvwxyz | head -c 93000000; echo; sleep 1; echo FINAL RESULT 42"

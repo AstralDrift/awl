@@ -163,6 +163,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     tui.bigBuffersLazy();
     sys.envp = @ptrCast(init.environ.block.slice);
     const argv = init.args.vector;
+    sys.argv = argv;
 
     // `awl log …` reads session files and needs nothing else: no model, no sandbox, no terminal setup.
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return @import("log.zig").main(argv[2..]);
