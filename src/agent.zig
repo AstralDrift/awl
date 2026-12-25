@@ -3772,7 +3772,10 @@ fn addNewest(w: *Buf, s: []const u8, r: session.Rec, win: u64) void {
     if (n <= win / 3) return w.add(s);
     clipMiddle(w, s, @max(128, std.math.lossyCast(usize, @as(u128, s.len) * (win / 8) / n)));
     w.print("\n[awl: this message is {d} bytes long; all of it is in {s}", .{ s.len, session.view_path });
-    if (r.at > 0) w.print(" lines {d}-{d}: read it there (offset={d}, limit={d})", .{ r.at, r.at + r.len - 1, r.at, r.len });
+    const to = r.at + r.len -| 1;
+    if (r.at > 0 and !tools.readWhole(s)) {
+        w.print(" lines {d}-{d}. read shows only the start of a line that long: use bash, sed -n '{d},{d}p' '{s}' | tail -c +1 | head -c 15100, then tail -c +15001, +30001 and so on", .{ r.at, to, r.at, to, session.view_path });
+    } else if (r.at > 0) w.print(" lines {d}-{d}: read it there (offset={d}, limit={d})", .{ r.at, to, r.at, r.len });
     w.add("]");
 }
 
@@ -3804,7 +3807,10 @@ test "addNewest: whole up to a third of the window, past that its ends and where
     w.reset();
     addNewest(&w, s, .{ .at = 11, .len = 1 }, 3 * n - 3);
     try std.testing.expect(std.mem.startsWith(u8, w.items(), "START word ") and w.len < s.len / 2);
-    try std.testing.expect(std.mem.endsWith(u8, w.items(), " END\n[awl: this message is 20009 bytes long; all of it is in /s/view-1.txt lines 11-11: read it there (offset=11, limit=1)]"));
+    try std.testing.expect(std.mem.endsWith(u8, w.items(), " END\n[awl: this message is 20009 bytes long; all of it is in /s/view-1.txt lines 11-11. read shows only the start of a line that long: use bash, sed -n '11,11p' '/s/view-1.txt' | tail -c +1 | head -c 15100, then tail -c +15001, +30001 and so on]"));
+    w.reset();
+    addNewest(&w, "START\n" ++ "word\n" ** 4000 ++ "END", .{ .at = 11, .len = 4002 }, n);
+    try std.testing.expect(std.mem.endsWith(u8, w.items(), "/s/view-1.txt lines 11-4012: read it there (offset=11, limit=4002)]"));
 }
 
 test "Said: the newest whole, a long earlier one by its ends, the oldest go first when room runs out" {

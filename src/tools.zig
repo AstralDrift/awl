@@ -2282,6 +2282,12 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) er
     return showLines(b, offset, limit, out);
 }
 
+pub fn readWhole(s: []const u8) bool {
+    var it = std.mem.splitScalar(u8, s, '\n');
+    while (it.next()) |l| if (l.len > 2000) return false;
+    return true;
+}
+
 /// A line as read shows it, at most 2000 bytes of it.
 fn addLine(out: *Buf, line: []const u8) void {
     if (line.len > 2000) {

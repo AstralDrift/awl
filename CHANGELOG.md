@@ -68,6 +68,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   and end and names the lines of the session view that hold all of it. With a first prompt of 100 KB in a 32K window a run
   of 56 requests reset 52 times and now 5; with a second one of 76 KB in
   a 32K window a run of 41 requests reset 12 times and now 4; with 60 KB in a 20K window it reset at every request (#220).
+  Where such a message has a line over 2,000 bytes, which `read` cuts, the note names the shell command that gives all of it.
 - Under `NO_COLOR` the details in the agents view's list are dim again.
 - Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
 - `/diff` shows what is staged in a repository with no commit yet.

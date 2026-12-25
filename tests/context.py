@@ -414,6 +414,25 @@ def big_whole():
     assert got.startswith(f"3000\n{at}:BIG-START port it\n{to}:BIG-END\n"), (at, to, got[:200])
 
 
+@check("a first prompt of one 90 KB line, window 32K: the commands the note names give all of it")
+def one_line():
+    big = "BIG-START " + "".join(f"élan {i:05} of the paste, " for i in range(3350)) + "BIG-END"
+    n = len(big.encode())
+    part = "at=$(grep -n '^BIG-START' $VIEW | head -n 1 | cut -d: -f1); sed -n \"$at,${at}p\" $VIEW | tail -c +%d | head -c 15100"
+    turns = [{"tool_calls": [call("bash", command=f"seq {i}000 {i}800")]} for i in range(10, 16)]
+    parts = [{"tool_calls": [call("bash", command=part % at)]} for at in range(1, n, 15000)]
+    r = Run(turns + [{"tool_calls": [call("bash", command="grep -n '^BIG-START' $VIEW | cut -d: -f1; echo $VIEW")]}] + parts + [{"content": "all done"}], 32768, prompt=big, server=("--bpt", "4"))
+    yield r
+    held(r)
+    at, view = next(t for q in r.reqs for t in r.tools(r.reqs.index(q)) if re.match(r"\d+\n/\S+/view-", t)).split("\n")[:2]
+    said = text(r.reqs[r.fresh[0]]["messages"][0])
+    assert f"{n} bytes long" in said and f"sed -n '{at},{at}p' '{view}' | tail -c +1 | head -c 15100, then tail -c +15001, +30001 " in said, said[-400:]
+    got = b""
+    for k in range(len(parts)):
+        got = got[:k * 15000] + r.tools(len(turns) + 2 + k)[-1].rsplit("\n[time ", 1)[0].encode()[:15100]
+    assert got.decode(errors="replace").strip() == big, f"{len(got)} of {n} bytes"
+
+
 @check("the final report after a burst at the step limit")
 def report():
     w = 32768
