@@ -71,39 +71,46 @@ const Paths = std.StringHashMap(void);
 
 var held = Buf.init(512 << 20);
 
-fn heldAt(off: usize) struct { turn: u32, done: []const u8, end: usize } {
+const Why = enum(u8) { done, saved, failed };
+
+fn heldAt(off: usize) struct { turn: u32, why: Why, done: []const u8, end: usize } {
     const b = held.items();
-    const p = off + 8;
+    const p = off + 9;
     const n = std.mem.readInt(u32, b[off + 4 ..][0..4], .little);
-    return .{ .turn = std.mem.readInt(u32, b[off..][0..4], .little), .done = b[p .. p + n], .end = p + n };
+    return .{ .turn = std.mem.readInt(u32, b[off..][0..4], .little), .why = @enumFromInt(b[off + 8]), .done = b[p .. p + n], .end = p + n };
 }
 
 fn isHeld(tn: u32) bool {
+    return heldFor(tn, null);
+}
+
+fn heldFor(tn: u32, why: ?Why) bool {
     var off: usize = 0;
     while (off < held.len) {
         const h = heldAt(off);
-        if (h.turn == tn) return true;
+        if (h.turn == tn and (why == null or h.why == why.?)) return true;
         off = h.end;
     }
     return false;
 }
 
-fn hold(tn: u32, done: []const u8) void {
-    if (done.len == 0 and isHeld(tn)) return;
-    var hdr: [8]u8 = undefined;
+fn hold(tn: u32, why: Why, done: []const u8) void {
+    if (done.len == 0 and heldFor(tn, why)) return;
+    var hdr: [9]u8 = undefined;
     std.mem.writeInt(u32, hdr[0..4], tn, .little);
     std.mem.writeInt(u32, hdr[4..8], @intCast(done.len), .little);
+    hdr[8] = @intFromEnum(why);
     held.add(&hdr);
     held.add(done);
 }
 
-fn doneIn(a: std.mem.Allocator, tn: u32) !Paths {
+fn heldPaths(a: std.mem.Allocator, tn: u32, why: Why) !Paths {
     var done = Paths.init(a);
     var off: usize = 0;
     while (off < held.len) {
         const h = heldAt(off);
         off = h.end;
-        if (h.turn != tn) continue;
+        if (h.turn != tn or h.why != why) continue;
         var it = std.mem.tokenizeScalar(u8, h.done, 0);
         while (it.next()) |p| try done.put(p, {});
     }
@@ -118,24 +125,28 @@ fn newerDone(tn: u32, done: []const u8) void {
         off = r.end;
         if (r.turn <= last or !mine(r.turn) or !isHeld(r.turn)) continue;
         last = r.turn;
-        hold(last, done);
+        hold(last, .done, done);
     }
 }
 
 fn changedElsewhere(a: std.mem.Allocator, first: usize, tn: u32, into: *Paths) !void {
     var off = first;
     var done = Paths.init(a);
+    var saved = Paths.init(a);
     var done_of = tn;
     while (off < log.len) {
         const r = at(off);
         off = r.end;
         if (r.turn <= tn or mine(r.turn) or !live(r)) continue;
-        if (r.turn != done_of) done = try doneIn(a, r.turn);
+        if (r.turn != done_of) {
+            done = try heldPaths(a, r.turn, .done);
+            saved = try heldPaths(a, r.turn, .saved);
+        }
         done_of = r.turn;
         if (!r.shell) {
             var rb: [4096]u8 = undefined;
             const rel = relPath(r.path, &rb);
-            if (!done.contains(rel)) try into.put(try a.dupe(u8, rel), {});
+            if (!done.contains(rel) and !saved.contains(rel)) try into.put(try a.dupe(u8, rel), {});
             continue;
         }
         var d = Buf.init(64 << 20);
@@ -177,7 +188,9 @@ pub fn current() u32 {
 
 /// The newest turn with saved files (0: none).
 pub fn newest() u32 {
-    return newestBefore(turn + 1);
+    var tn = newestBefore(turn + 1);
+    while (heldFor(tn, .saved)) tn = newestBefore(tn);
+    return tn;
 }
 
 fn newestBefore(tn: u32) u32 {
@@ -201,12 +214,8 @@ pub fn undoFrom(from: u32, write: Write, out: *Buf) usize {
     if (from == 0) return 0;
     notTracked(out);
     var n: usize = 0;
-    var tn = newest();
-    while (tn >= from) {
-        n += undoTurn(tn, write, out);
-        const next = newest();
-        tn = if (next < tn) next else newestBefore(tn);
-    }
+    var tn = newestBefore(turn + 1);
+    while (tn >= from) : (tn = newestBefore(tn)) n += undoTurn(tn, write, out, true) orelse break;
     return n;
 }
 
@@ -296,11 +305,13 @@ pub fn undo(write: Write, out: *Buf) usize {
     notTracked(out);
     var waits = Buf.init(64 << 20);
     defer waits.free();
-    var tn = newest();
+    var tn = newestBefore(turn + 1);
     while (tn > 0) : (tn = newestBefore(tn)) {
-        if (!isHeld(tn)) return undoTurn(tn, write, out);
+        if (!isHeld(tn)) return undoTurn(tn, write, out, false) orelse 0;
         const start = waits.len;
-        const n = undoTurn(tn, write, &waits);
+        const failed = heldFor(tn, .failed);
+        const n = undoTurn(tn, write, &waits, failed) orelse break;
+        if (n == 0 and !failed and heldFor(tn, .failed)) break;
         if (n == 0) continue;
         out.add(waits.items()[start..]);
         return n;
@@ -321,7 +332,7 @@ fn notTracked(out: *Buf) void {
     }
 }
 
-fn undoTurn(last: u32, write: Write, out: *Buf) usize {
+fn undoTurn(last: u32, write: Write, out: *Buf, without: bool) ?usize {
     var first: ?usize = null;
     var live_sh = false;
     var off: usize = 0;
@@ -337,17 +348,26 @@ fn undoTurn(last: u32, write: Write, out: *Buf) usize {
     defer plan.d.free();
     defer plan.did.free();
     plan.again = isHeld(last);
-    plan.done = doneIn(arena.allocator(), last) catch {
+    plan.without = without;
+    plan.recall(last) catch {
         out.add("could not undo that turn: no memory left; nothing was changed\n");
-        return 0;
+        return null;
     };
     changedElsewhere(arena.allocator(), first.?, last, &plan.elsewhere) catch {
         out.add("could not undo that turn: what another conversation changed since is not known (git failed); nothing was changed\n");
-        drop(last, first.?);
-        return 0;
+        hold(last, .done, "");
+        return null;
     };
     var n: usize = 0;
-    if (live_sh) n = shellUndo(first.?, last, &plan, out) orelse return 0;
+    var done: Why = .done;
+    if (live_sh) n = shellUndo(first.?, last, &plan, out) orelse failed: {
+        hold(last, .failed, "");
+        if (!without) return 0;
+        plan.paths.clearRetainingCapacity();
+        plan.kept += 1;
+        done = .saved;
+        break :failed 0;
+    };
     var tmp = Buf.init(4096);
     defer tmp.free();
     off = first.?;
@@ -358,7 +378,7 @@ fn undoTurn(last: u32, write: Write, out: *Buf) usize {
         // saved after a command first changed the file: that command's tree is older
         var rb: [4096]u8 = undefined;
         const rel = relPath(r.path, &rb);
-        if (plan.done.contains(rel)) continue;
+        if (plan.done.contains(rel) or plan.saved.contains(rel)) continue;
         if (plan.elsewhere.contains(rel)) {
             if (plan.paths.get(rel)) |e| if (e.rec != null and off > e.rec.?) continue;
             plan.kept += 1;
@@ -398,7 +418,7 @@ fn undoTurn(last: u32, write: Write, out: *Buf) usize {
     }
     newerDone(last, plan.did.items());
     if (plan.kept > 0) {
-        hold(last, plan.did.items());
+        hold(last, done, plan.did.items());
         return n;
     }
     // each command's list of what its first tree left out
@@ -1246,16 +1266,22 @@ const Plan = struct {
     d: Buf = Buf.init(256 << 20), // the trees' diffs
     modes: std.AutoHashMap(usize, Modes),
     done: Paths,
+    saved: Paths,
     did: Buf = Buf.init(256 << 20),
     kept: usize = 0,
     again: bool = false,
+    without: bool = false,
     fn init(a: std.mem.Allocator) Plan {
-        return .{ .a = a, .paths = std.StringHashMap(Info).init(a), .elsewhere = .init(a), .modes = .init(a), .done = .init(a) };
+        return .{ .a = a, .paths = std.StringHashMap(Info).init(a), .elsewhere = .init(a), .modes = .init(a), .done = .init(a), .saved = .init(a) };
     }
     fn at(p: *Plan, path: []const u8) ?*Info {
         const g = p.paths.getOrPut(path) catch return null;
         if (!g.found_existing) g.value_ptr.* = .{};
         return g.value_ptr;
+    }
+    fn recall(p: *Plan, tn: u32) !void {
+        p.done = try heldPaths(p.a, tn, .done);
+        p.saved = try heldPaths(p.a, tn, .saved);
     }
     fn finished(p: *Plan, path: []const u8) void {
         p.did.add(path);
@@ -1313,14 +1339,14 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
         o = r.end;
     }
     var nb: [40]u8 = undefined;
-    if (!tree(&nb)) return giveUp(first, tn, out);
+    if (!tree(&nb)) return giveUp(plan, out);
     // the turn's writes and edits, by path as git names it
     o = first;
     while (o < log.len) {
         const r = at(o);
         if (r.turn == tn and !r.shell) {
             var rb: [4096]u8 = undefined;
-            const e = plan.at(a.dupe(u8, relPath(r.path, &rb)) catch return giveUp(first, tn, out)) orelse return giveUp(first, tn, out);
+            const e = plan.at(a.dupe(u8, relPath(r.path, &rb)) catch return giveUp(plan, out)) orelse return giveUp(plan, out);
             if (e.write == null) e.write = o;
         }
         o = r.end;
@@ -1333,20 +1359,20 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
         const to = if (i < nr) at(recs[i]).bytes[0..40] else &nb;
         if (from) |f| {
             const start = d.len;
-            if (!diffInto(d, f, to, deadlineFor(60))) return giveUp(first, tn, out);
+            if (!diffInto(d, f, to, deadlineFor(60))) return giveUp(plan, out);
             var pos = start;
             while (nextRaw(d.items(), &pos)) |e| {
-                const x = plan.at(e.path) orelse return giveUp(first, tn, out);
+                const x = plan.at(e.path) orelse return giveUp(plan, out);
                 if (i < nr) x.between = true else x.since = true;
             }
         }
         if (i == nr) break;
         const start = d.len;
-        if (!diffInto(d, to, at(recs[i]).bytes[40..80], deadlineFor(60))) return giveUp(first, tn, out);
+        if (!diffInto(d, to, at(recs[i]).bytes[40..80], deadlineFor(60))) return giveUp(plan, out);
         var pos = start;
         while (nextRaw(d.items(), &pos)) |e| {
             if (ign_ri == null and (std.mem.eql(u8, e.path, ".gitignore") or std.mem.endsWith(u8, e.path, "/.gitignore"))) ign_ri = i;
-            const x = plan.at(e.path) orelse return giveUp(first, tn, out);
+            const x = plan.at(e.path) orelse return giveUp(plan, out);
             if (x.rec == null) x.* = .{ .rec = recs[i], .ri = i, .mode = e.mode, .sha = e.sha, .write = x.write, .between = x.between };
         }
     }
@@ -1365,18 +1391,19 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
             if (plan.elsewhere.contains(p)) break :blk .elsewhere;
             if (inList(skipped.items(), p)) break :blk .big;
             if (inList(unread.items(), p)) break :blk .unreadable;
+            if (plan.saved.contains(p)) if (e.write) |wo| if (!asSaved(at(wo))) break :blk .changed;
             if (e.write == null and e.between) break :blk .between;
             if (e.write == null and e.since) break :blk .changed;
             if (std.mem.allEqual(u8, e.sha, '0')) {
                 if (lefts[e.ri] == null) {
                     var lb: [700]u8 = undefined;
-                    lefts[e.ri] = readAll(a, leftFile(&lb, at(rec))) orelse return giveUp(first, tn, out);
+                    lefts[e.ri] = readAll(a, leftFile(&lb, at(rec))) orelse return giveUp(plan, out);
                 }
                 break :blk if (covered(lefts[e.ri].?, p)) .existed else .remove;
             }
             break :blk .restore;
         };
-        items.append(a, .{ .path = p, .act = act, .mode = e.mode, .sha = e.sha, .ri = e.ri }) catch return giveUp(first, tn, out);
+        items.append(a, .{ .path = p, .act = act, .mode = e.mode, .sha = e.sha, .ri = e.ri }) catch return giveUp(plan, out);
     }
     std.sort.heap(Item, items.items, {}, struct {
         fn lt(_: void, x: Item, y: Item) bool {
@@ -1395,10 +1422,10 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
     var ignored = Buf.init(64 << 20);
     defer ignored.free();
     if (ign_ri) |ri| if (!plan.again) {
-        if (runGit(&.{ "ls-files", "-z", "-o", "-i", "--exclude-standard" }, null, &ignored, deadlineFor(60)) != 0) return giveUp(first, tn, out);
+        if (runGit(&.{ "ls-files", "-z", "-o", "-i", "--exclude-standard" }, null, &ignored, deadlineFor(60)) != 0) return giveUp(plan, out);
         if (lefts[ri] == null) {
             var lb: [700]u8 = undefined;
-            lefts[ri] = readAll(a, leftFile(&lb, at(recs[ri]))) orelse return giveUp(first, tn, out);
+            lefts[ri] = readAll(a, leftFile(&lb, at(recs[ri]))) orelse return giveUp(plan, out);
         }
     };
     var ib: [700]u8 = undefined;
@@ -1415,27 +1442,27 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
         refs.print("update refs/undo/{d}-{d}-{d}-now {s}\n", .{ ref[0], ref[1], ref[2], &nb });
         for (recs[0..nr], 0..) |ro, i| refs.print("update refs/undo/{d}-{d}-{d}-b{d} {s}\n", .{ ref[0], ref[1], ref[2], i, at(ro).bytes[0..40] });
         if (refs.full() or !writeFile(own(&ib, "in"), refs.items(), false) or
-            runGit(&.{ "update-ref", "--stdin" }, own(&ib, "in").ptr, null, deadlineFor(60)) != 0) return giveUp(first, tn, out);
+            runGit(&.{ "update-ref", "--stdin" }, own(&ib, "in").ptr, null, deadlineFor(60)) != 0) return giveUp(plan, out);
     }
     if (want.len > 0) {
         var sizes = Buf.init(64 << 20);
         defer sizes.free();
         if (want.full() or !writeFile(own(&ib, "in"), want.items(), false) or
-            runGit(&.{ "cat-file", "--batch-check" }, own(&ib, "in").ptr, &sizes, deadlineFor(60)) != 0) return giveUp(first, tn, out);
+            runGit(&.{ "cat-file", "--batch-check" }, own(&ib, "in").ptr, &sizes, deadlineFor(60)) != 0) return giveUp(plan, out);
         var total: usize = 0;
         var lines = std.mem.splitScalar(u8, sizes.items(), '\n');
         while (lines.next()) |l| {
             if (l.len == 0) continue;
             // "<sha> missing": the shadow repository lost it; nothing changes
-            const size = std.fmt.parseInt(usize, l[(std.mem.lastIndexOfScalar(u8, l, ' ') orelse l.len - 1) + 1 ..], 10) catch return giveUp(first, tn, out);
+            const size = std.fmt.parseInt(usize, l[(std.mem.lastIndexOfScalar(u8, l, ' ') orelse l.len - 1) + 1 ..], 10) catch return giveUp(plan, out);
             total += 70 + size;
         }
         if (total > restore_max) {
             out.print("more than {d} MB to put back at once\n", .{restore_max >> 20});
-            return giveUp(first, tn, out);
+            return giveUp(plan, out);
         }
         blobs = Buf.init(total + 4096);
-        if (runGit(&.{ "cat-file", "--batch" }, own(&ib, "in").ptr, &blobs, deadlineFor(120)) != 0) return giveUp(first, tn, out);
+        if (runGit(&.{ "cat-file", "--batch" }, own(&ib, "in").ptr, &blobs, deadlineFor(120)) != 0) return giveUp(plan, out);
     }
     // removals first: a folder that became a file (or a link) frees its place
     var n: usize = 0;
@@ -1537,17 +1564,16 @@ fn readAll(a: std.mem.Allocator, path: []const u8) ?[]const u8 {
     return b;
 }
 
-/// git failed before any file changed: say so, and let the next /undo pass over the commands'
-/// part of that turn (its trees made equal) rather than block every older turn.
-fn giveUp(first: usize, tn: u32, out: *Buf) ?usize {
-    out.print("could not undo what commands changed in that turn ({s}); nothing was changed. /undo again to undo the rest of that turn without it\n", .{if (shell == .off) shell_why else "git failed"});
-    var o = first;
-    while (o < log.len) {
-        const r = at(o);
-        if (r.turn == tn and r.shell) @memcpy(log.items()[o + hdr_len + 40 ..][0..40], log.items()[o + hdr_len ..][0..40]);
-        o = r.end;
-    }
+fn giveUp(plan: *const Plan, out: *Buf) ?usize {
+    out.print("could not undo what commands changed in that turn ({s}); {s}\n", .{ if (shell == .off) shell_why else "git failed", if (plan.without) "/undo tries it again" else "nothing was changed. /undo tries it again, and undoes the rest of that turn if it still fails" });
     return null;
+}
+
+fn asSaved(r: Rec) bool {
+    if (!r.existed) return !sys.exists(r.path);
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    return std.mem.eql(u8, r.bytes, readAll(arena.allocator(), r.path) orelse return false);
 }
 
 /// The next object of `cat-file --batch` output: "<sha> blob <size>\n<bytes>\n".
@@ -2283,6 +2309,81 @@ test "rewind goes on past a turn whose commands could not be undone" {
     var rb: [64]u8 = undefined;
     try t.expectEqualStrings("one\n", try f.read("a.txt", &rb)); // the older turn was undone
     try t.expectEqual(@as(u32, 0), newest());
+}
+
+test "a turn that git could not undo is undone once git works again, by /undo and after a rewind" {
+    var f = Fix{};
+    try f.init("gitback");
+    defer f.deinit();
+    const works = git;
+    defer git = works;
+    var out = Buf.init(8192);
+    defer out.free();
+    var pb: [200]u8 = undefined;
+    var rb: [64]u8 = undefined;
+    for (0..4) |how| {
+        shell = .on;
+        f.sh("printf mine >cmd; printf mine >both; printf mine >file; printf mine >old");
+        newTurn();
+        const from = turn;
+        try t.expect(snapshot(f.path("old", &pb)));
+        f.sh("printf one >old");
+        newTurn();
+        shellBefore();
+        f.sh("printf one >cmd; printf one >both");
+        shellAfter();
+        for ([_][]const u8{ "both", "file" }) |name| try t.expect(snapshot(f.path(name, &pb)));
+        f.sh("printf two >both; printf two >file");
+        git = "/nonexistent/git";
+        out.reset();
+        if (how == 2) {
+            try t.expectEqual(@as(usize, 3), undoFrom(from, &fakeWrite, &out));
+        } else {
+            try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+            try t.expectEqualStrings("two", try f.read("file", &rb));
+            if (how > 0) try t.expectEqual(@as(usize, 2), undo(&fakeWrite, &out));
+        }
+        if (how > 0) {
+            try t.expectEqualStrings("one", try f.read("cmd", &rb));
+            try t.expectEqualStrings("one", try f.read("both", &rb));
+            try t.expectEqualStrings("mine", try f.read("file", &rb));
+            f.sh("printf later >file");
+        }
+        if (how == 3) f.sh("printf later >both");
+        git = works;
+        out.reset();
+        try t.expectEqual(@as(usize, if (how == 0) 3 else if (how == 3) 1 else 2), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("mine", try f.read("cmd", &rb));
+        try t.expectEqualStrings(if (how == 3) "later" else "mine", try f.read("both", &rb));
+        try t.expectEqualStrings(if (how == 0) "mine" else "later", try f.read("file", &rb));
+        try t.expectEqual(@as(usize, if (how == 2) 0 else 1), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("mine", try f.read("old", &rb));
+        try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+        try t.expectEqual(how == 3, isHeld(from + 1));
+    }
+    const saved = session.path;
+    defer session.path = saved;
+    session.path = "/s/one.jsonl";
+    log.reset();
+    f.sh("printf mine >file");
+    newTurn();
+    try t.expect(snapshot(f.path("file", &pb)));
+    f.sh("printf one >file");
+    session.path = "/s/two.jsonl";
+    newTurn();
+    shell = .on;
+    shellBefore();
+    f.sh("printf two >other");
+    shellAfter();
+    session.path = "/s/one.jsonl";
+    git = "/nonexistent/git";
+    out.reset();
+    for (0..2) |_| try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    try t.expectEqual(@as(usize, 2), std.mem.count(u8, out.items(), "what another conversation changed since is not known"));
+    try t.expectEqualStrings("one", try f.read("file", &rb));
+    git = works;
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expectEqualStrings("mine", try f.read("file", &rb));
 }
 
 test "what a first tree leaves out is kept in the shadow repository, not in the undo log" {
