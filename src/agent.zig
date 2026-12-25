@@ -847,6 +847,7 @@ fn failure(e: anyerror) []const u8 {
         error.Connect => std.fmt.bufPrint(&S.b, "cannot connect to {s}", .{cfg.url.host}) catch "cannot connect",
         error.Closed => "the server closed the connection",
         error.Timeout => "no data from the server",
+        error.Tls => @import("tls.zig").detail,
         else => @errorName(e),
     };
 }
@@ -1712,7 +1713,7 @@ fn runSteps() Outcome {
                 error.Timeout => ui.err("no data from the model at {s} for {d} s (AWL_TIMEOUT); giving up", .{ cfg.url.host, @divTrunc(http.idle_ms, 1000) }),
                 error.Tls => ui.err("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ cfg.url.host, @import("tls.zig").detail }),
                 error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), ui.asIs(if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "") }),
-                error.Closed => ui.err("the model server at {s} closed the connection", .{cfg.url.host}),
+                error.Closed => ui.err("the model server at {s} closed the connection before its reply was complete (no finish_reason, no [DONE])", .{cfg.url.host}),
                 else => ui.err("stream failed: {s}", .{@errorName(e)}),
             }
             return .failed;
@@ -2773,6 +2774,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     if (with_msgs) capImages();
     const sent = estBytes(head.len + (if (with_msgs) msgs.len else 0) + tail.len);
     var reauth = false;
+    const first_ip = cfg.url.ip;
+    var looked = false;
     fitCap(sent, with_msgs, tail);
     retry_past_deadline = false;
     while (true) {
@@ -2815,10 +2818,11 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                     408, 425, 429, 502...504, 506...599 => true,
                     else => false,
                 },
-                error.Closed, error.Connect, error.Timeout => true,
+                error.Closed, error.Timeout, error.Connect => true,
+                error.Tls => elsewhere(first_ip) or !looked and serverMoved(),
                 // a "too long" error event: compaction's, as a 400 that says so
                 error.Server => !llm.lasting and !tooLong(e),
-                else => false, // Cancel; Tls, Http, Resolve, Sys: the same request would fail the same way
+                else => false,
             };
             // only a request that carries the conversation: compaction holds slices into msgs
             // llama.cpp without --mmproj answers 500 ("image input is not supported"), others 400 or 404
@@ -2866,6 +2870,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 ui.warn("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
             } else ui.retrying(failure(e), attempt + 2, max_retries + 1, ms);
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
+            if (e == error.Tls and looked) cfg.url.ip = first_ip else if (e != error.Status and e != error.Server and e != error.Tls) _ = serverMoved();
+            looked = true;
             attempt += 1;
             continue;
         };
@@ -2874,6 +2880,16 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         if (with_msgs and img_n > 0) images_ok = true;
         return;
     }
+}
+
+fn serverMoved() bool {
+    const old = cfg.url.ip;
+    http.resolve(&cfg.url) catch return false;
+    return elsewhere(old);
+}
+
+fn elsewhere(ip: [4]u8) bool {
+    return !std.mem.eql(u8, &ip, &cfg.url.ip);
 }
 
 /// What a request outside the step loop is for ("summary", "report"); "" for a step.

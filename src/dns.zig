@@ -69,9 +69,9 @@ fn reply(fd: sys.fd_t, q: []const u8, ms: u64) ?[4]u8 {
     while (true) {
         const left = std.math.divCeil(u64, end -| sys.nowNs(), std.time.ns_per_ms) catch unreachable;
         if (left == 0) return null;
-        var p = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
-        const ready = sys.check(sys.poll(&p, 1, @intCast(left))) catch return null;
-        if (ready == 0) return null;
+        var p = [2]linux.pollfd{ .{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }, .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 } };
+        const ready = sys.check(sys.poll(&p, 2, @intCast(left))) catch return null;
+        if (ready == 0 or p[1].revents != 0) return null;
         const got = sys.check(linux.recvfrom(fd, &rb, rb.len, 0, null, null)) catch |e| {
             if (e == error.Interrupted or sys.last_errno == .AGAIN) continue;
             return null;

@@ -2216,6 +2216,73 @@ assert not os.path.exists(sys.argv[3]), "the cut call ran"
 assert not any(m["role"] in ("assistant", "tool") for m in r[1]["messages"]), r[1]["messages"]
 EOF2
 stop
+# a connection reset is a lost connection, whatever was sent before it: a server that restarts or a proxy that is
+# killed ended the run at once, "stream failed: Sys"
+n=0
+for t in '{"drop":true,"end":"reset"}' '{"reasoning":"let me see","cut":2,"end":"reset"}' '{"tool_calls":[{"name":"write","arguments":{"path":"cutrun.txt","content":"x"}}],"cut":-3,"end":"reset"}'; do
+  echo "[$t,{\"content\":\"recovered\"}]" >"$W/rst.json"
+  serve "$W/rst.json"
+  out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+  [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && grep -q "(the server closed the connection); retry 1/5 in 1.0 s" "$W/rerr" && [ ! -e "$W/cutrun.txt" ] && n=$((n + 1)) || bad "connection reset ($t)" "out=$out $(cat "$W/rerr")"
+  stop
+done
+[ $n -eq 3 ] && ok "a connection reset before the reply, in its thinking and after a call is asked for again"
+# a body that ends whole but early (a proxy that gives up on its server does that) is no whole reply: neither a
+# finish_reason nor [DONE] came. Half a sentence was the answer, exit 0, and a half-sent call could run
+n=0
+for t in '{"reasoning":"let me see","cut":2,"end":"clean"}' '{"tool_calls":[{"name":"write","arguments":{"path":"cutrun.txt","content":"x"}}],"cut":-3,"end":"clean"}'; do
+  echo "[$t,{\"content\":\"recovered\"}]" >"$W/early.json"
+  serve "$W/early.json"
+  out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+  [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && [ ! -e "$W/cutrun.txt" ] && n=$((n + 1)) || bad "reply that ends early ($t)" "out=$out $(cat "$W/rerr")"
+  stop
+done
+echo '[{"content":"I will now first","cut":4,"end":"clean"},{"content":"recovered"}]' >"$W/early.json"
+serve "$W/early.json"
+out=$(cd "$W" && "$AWL" -p hi --output-format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["response"])')
+stop
+[ $n -eq 2 ] && [ "$out" = "recovered" ] && ok "a reply that ends early with no finish_reason and no [DONE] is asked for again" || bad "a reply that ends early" "n=$n $out"
+# ... and either of the two is enough: some servers leave out the one, some the other
+for cut in -1 -2; do
+  echo "[{\"content\":\"whole\",\"cut\":$cut,\"end\":\"clean\"},{\"content\":\"asked again\"}]" >"$W/nodone.json"
+  serve "$W/nodone.json"
+  out=$(cd "$W" && "$AWL" -p hi 2>&1)
+  [ "$out" = "whole" ] && ok "a reply with a finish_reason and no [DONE] is whole ($cut)" || bad "no [DONE] ($cut)" "$out"
+  stop
+done
+# ... also when the connection is lost in place of the [DONE]: the answer is there, and was paid for
+echo '[{"content":"whole","cut":-1,"end":"reset"},{"content":"asked again"}]' >"$W/nodone.json"
+serve "$W/nodone.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ "$rc $out" = "0 whole" ] && ok "a connection lost after the finish_reason: the reply is whole" || bad "lost after the finish_reason" "$rc $out"
+stop
+# a server that has another address by now (a load balancer in the cloud does within hours): awl looked its name up
+# once, at the start, and asked the old address until the retries ran out
+if command -v bwrap >/dev/null; then
+  echo 127.0.0.2 awl-moves.test >"$W/hosts" # nothing listens there
+  serve "$W/hi.json"
+  (sleep 1.5; echo 127.0.0.1 awl-moves.test >"$W/hosts") &
+  out=$(cd "$W" && AWL_URL=http://awl-moves.test:$PORT AWL_MODEL=m AWL_SANDBOX=off timeout 40 bwrap --dev-bind / / --bind "$W/hosts" /etc/hosts "$AWL" -p hi 2>"$W/rerr")
+  [ "$out" = "héllo ✓ there" ] && grep -q "cannot connect to awl-moves.test:$PORT" "$W/rerr" && ok "a server whose name has a new address is found again" || bad "a server that moved" "$out $(cat "$W/rerr")"
+  stop
+  # ... and when something at the old address still takes the connection, only to end it
+  serve "$W/hi.json"
+  echo 127.0.0.2 awl-moves.test >"$W/hosts"
+  python3 -c '
+import socket, sys
+s = socket.create_server(("127.0.0.2", int(sys.argv[1])))
+while True:
+    s.accept()[0].close()' "$PORT" &
+  drained=$!
+  (sleep 1.5; echo 127.0.0.1 awl-moves.test >"$W/hosts") &
+  out=$(cd "$W" && AWL_URL=http://awl-moves.test:$PORT AWL_MODEL=m AWL_SANDBOX=off timeout 40 bwrap --dev-bind / / --bind "$W/hosts" /etc/hosts "$AWL" -p hi 2>"$W/rerr")
+  kill $drained
+  [ "$out" = "héllo ✓ there" ] && grep -q "the server closed the connection" "$W/rerr" && ok "... also when the old address still takes connections and ends them" || bad "a server that moved, the old one open" "$out $(cat "$W/rerr")"
+  stop
+else
+  skip "a server that moved (no bwrap)"
+fi
 echo '[{"status":400,"content":"bad request"},{"content":"should not get here"}]' >"$W/r400.json"
 serve "$W/r400.json"
 out=$(cd "$W" && "$AWL" -p hi 2>&1)
@@ -2232,6 +2299,42 @@ rc=$?
 s=$(($(date +%s) - t0))
 case "$out" in *"for 1 s (AWL_TIMEOUT); giving up"*) [ $rc -eq 1 ] && [ $s -le 5 ] && ok "AWL_TIMEOUT=1: a silent model is given up on after 1 s, exit 1" || bad "AWL_TIMEOUT" "rc=$rc after $s s: $out" ;; *) bad "AWL_TIMEOUT" "rc=$rc after $s s: $out" ;; esac
 stop
+# ... and so does one that takes a request and reads none of it: writing it had no time limit and no Ctrl-C
+python3 -c 'import socket, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+s.bind(("127.0.0.1", 0))
+s.listen(4)
+print(s.getsockname()[1], flush=True)
+deaf = []
+while True:
+    c = s.accept()[0]
+    if c.recv(4) == b"GET ":  # the model list
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}")
+        time.sleep(0.1)
+        c.close()
+    else:
+        deaf.append(c)' >"$W/deaf.port" &
+deaf=$!
+for _ in $(seq 250); do [ -s "$W/deaf.port" ] && break; sleep 0.02; done
+python3 -c 'print("word " * 1600000)' >"$W/big.txt"
+t0=$(date +%s%N)
+out=$(cd "$W" && AWL_URL=http://127.0.0.1:$(cat "$W/deaf.port") AWL_MODEL=m AWL_CTX=9000000 AWL_TIMEOUT=1 AWL_RETRIES=0 timeout -k 1 20 "$AWL" --sub <"$W/big.txt" 2>&1)
+rc=$?
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ $rc -eq 1 ] && [ $ms -le 9000 ] && ok "AWL_TIMEOUT=1: a server that does not read the request is given up on ($ms ms)" || bad "AWL_TIMEOUT while sending" "rc=$rc after $ms ms: ${out:0:300}"
+(cd "$W" && AWL_URL=http://127.0.0.1:$(cat "$W/deaf.port") AWL_MODEL=m AWL_CTX=9000000 exec timeout -k 10 20 "$AWL" --sub <"$W/big.txt" >/dev/null 2>&1) &
+apid=$!
+sleep 1.5
+t0=$(date +%s%N)
+kill -INT $apid
+wait $apid
+rc=$?
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ $rc -eq 130 ] && [ $ms -le 3000 ] && ok "Ctrl-C ends the sending of a request ($ms ms)" || bad "Ctrl-C while sending" "rc=$rc after $ms ms"
+kill $deaf 2>/dev/null
+wait $deaf 2>/dev/null
+rm -f "$W/big.txt"
 
 # 3c. Ctrl-C during a retry wait stops at once
 echo '[{"status":503,"content":"down"}]' >"$W/down.json"

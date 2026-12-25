@@ -74,6 +74,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A command that is quiet for over a second and prints as it ends is no longer said to have left a process running, and the
   end of its output is no longer missing from the result (what came after the first 16 KB was only in the log).
 - awl started by a program that ignores SIGCHLD tells the exit codes of commands; each was told as a success.
+- A lost connection to the model server no longer ends a run. A reset (a server that restarts, a proxy that is killed) or a
+  TLS handshake broken off was "stream failed: Sys" at once; it is retried like a closed connection. Before such a
+  retry awl looks the server's name up again, so a run finds a load balancer whose address changed.
+- A reply that ends early without an error (a proxy whose own server went away ends it so) is asked for again. Half a
+  sentence was the answer, with exit 0, and a tool call sent in part could run. A whole reply has a `finish_reason`,
+  `[DONE]` or its token usage at the end; one of them is enough. `awl -p` without `--output-format json` cannot ask again
+  once it has printed some of the reply: it ends with exit 1, as for every connection lost there.
+- An answer that the model server gives before it has the whole request (a 401, a 413, a 429) is read, not lost.
+- `AWL_TIMEOUT` and Ctrl-C work while awl sends a request. A server that stopped reading held awl for ever.
 
 ## v0.7.0 (2026-12-24)
 
