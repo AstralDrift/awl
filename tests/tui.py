@@ -11262,24 +11262,31 @@ def tmux_resizes():
 
 
 class Herdr:
-    """Herdr's API socket: keeps each request, answers it as Herdr does. hung: a server that accepts nothing, its queue full."""
-    def __init__(self, hung=False):
+    """Herdr's API socket: keeps each request, answers it as Herdr does. hung: a server that accepts nothing, its queue
+    full. down: none there until up()."""
+    def __init__(self, hung=False, down=False):
         import socket
-        import threading
         self.path = os.path.join(tempfile.mkdtemp(), "h.sock")
         self.raw = b""
         self.s = socket.socket(socket.AF_UNIX)
-        self.s.bind(self.path)
-        self.s.listen(0 if hung else 16)
         self.full = []
-        if not hung:
-            threading.Thread(target=self.serve, daemon=True).start()
+        if not hung and not down:
+            self.up()
+        if hung:
+            self.s.bind(self.path)
+            self.s.listen(0)
         while hung:
             c = socket.socket(socket.AF_UNIX)
             c.setblocking(False)
             self.full.append(c)
             if c.connect_ex(self.path) != 0:
                 break
+
+    def up(self):
+        import threading
+        self.s.bind(self.path)
+        self.s.listen(16)
+        threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
         while True:
@@ -11395,6 +11402,74 @@ def herdr_state():
     x.send("go\r")
     check("herdr: nothing from another terminal that a pane started", x.until("elsewhere") and h.states() == [], h.states())
     x.close()
+    h = Herdr()
+    x = Tui([{"delay": 2, "content": "turn over"}, {"content": "a summary"}, {"delay": 30, "content": "never"}], **h.env())
+    x.send("go\r")
+    want = ["idle", "working"]
+    ran = h.until(want)
+    x.send("\x1b[D")
+    ran = ran and x.seen("go")
+    want += ["idle"]
+    check("herdr: idle when a turn ends behind the agents view, no key pressed", ran and h.until(want), h.states())
+    x.send("\x1b", 0.6)
+    x.send("/compact\r")
+    want += ["working", "idle"]
+    check("herdr: working while /compact runs", h.until(want), h.states())
+    x.send("hang\r")
+    want += ["working"]
+    ran = h.until(want)
+    os.kill(x.pid, signal.SIGHUP)
+    want += [gone]
+    check("herdr: SIGHUP gives the pane back", ran and h.until(want), h.states())
+    x.close()
+    h = Herdr()
+    x = Tui([{"tool_calls": [{"name": "agent", "arguments": {"prompt": "a slow one", "background": True}}]}, {"content": "it runs"},
+             {"for": "a slow one", "delay": 5, "content": "late"}, {"content": "heard it"}], **h.env())
+    x.send("go\r")
+    x.until("it runs")
+    x.send("\x1b[D")
+    ran = x.seen("a slow one") and h.states() == ["idle", "working"]
+    check("herdr: idle when a background subagent ends behind the agents view, no key pressed", ran and h.until(["idle", "working", "idle"], 15), h.states())
+    x.close()
+    h = Herdr()
+    x = Tui([bash("echo no"), {"content": "never"}], AWL_MODE="ask", **h.env())
+    x.send("go\r")
+    x.until(ASKS)
+    time.sleep(READ)
+    x.send("\x1b")
+    check("herdr: idle after Esc at a question", x.until("STOPPED") and h.until(["idle", "working", "blocked", "working", "idle"]), h.states())
+    x.close()
+    h = Herdr()
+    x = Tui([{"content": "written"}], **h.env())
+    x.send("/bg write a summary\r")
+    check("herdr: a background agent of /bg reports nothing", x.until("\u201d finished", 15) and h.states() == ["idle"], (h.states(), x.plain()[-300:]))
+    x.close()
+    h = Herdr()
+    x = Tui([{"delay": 4, "content": "back again"}], run=("bash", "--norc", "--noprofile", "-i"), AWL=AWL, PS1="sh> ", INPUTRC="/dev/null", **h.env())
+    x.send('"$AWL"\r')
+    up = h.until(["idle"])
+    x.send("go\r")
+    up = up and h.until(["idle", "working"])
+    x.send("\x1a")
+    up = up and x.until("Stopped")
+    time.sleep(0.5)
+    x.send("fg\r")
+    check("herdr: after Ctrl-Z and fg the state is said again (Herdr drops it while the shell has the pane)",
+          up and h.until(["idle", "working", "working"], 3) and h.until(["idle", "working", "working", "idle"]), h.states())
+    x.close()
+
+    h = Herdr(down=True)
+    x = Tui([{"content": "hi"}], **h.env())
+    time.sleep(0.5)
+    h.up()
+    check("herdr: a report that did not arrive is sent again at a prompt that nobody touches", h.until(["idle"], 4), h.states())
+    time.sleep(1.5)
+    wakes = lambda: int(re.search(r"\nvoluntary_ctxt_switches:\s+(\d+)", open("/proc/%d/status" % x.pid).read()).group(1))
+    before = wakes()
+    time.sleep(3)
+    check("herdr: once it arrived the prompt sleeps", wakes() - before <= 1, wakes() - before)
+    x.close()
+
     x = Tui([{"content": "not held up"}], **Herdr(hung=True).env())
     t0 = time.time()
     x.send("go\r")
