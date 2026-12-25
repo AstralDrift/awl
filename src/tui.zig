@@ -2301,15 +2301,16 @@ fn pollAgents() bool {
 fn pollAgentsAs(quiet: bool) bool {
     last_poll = sys.nowNs();
     var evb: [8]agents.Event = undefined;
-    const r = agents.poll(&evb, null);
+    var r = agents.poll(&evb, null);
     const n_jobs = tools.shellJobs();
     const changed = r.sum.running != agent_sum.running or r.sum.waiting != agent_sum.waiting or n_jobs != jobs_seen;
     jobs_seen = n_jobs;
     agent_sum = r.sum;
     var db: [400]u8 = undefined;
     const d = session.dirPath(&db) orelse return changed;
-    if (quiet) return changed;
-    for (r.events) |*e| {
+    const news = !quiet and r.events.len > 0;
+    while (r.events.len > 0) : (r = agents.poll(&evb, null)) for (r.events) |*e| {
+        if (quiet) break;
         var pb: [600]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, e.name_b[0..e.name_n] }) catch continue;
         var tb: [160]u8 = undefined;
@@ -2326,8 +2327,8 @@ fn pollAgentsAs(quiet: bool) bool {
             .stopped => ui.note("■ agent “{s}” stopped", .{t}),
             else => {},
         }
-    }
-    return changed or r.events.len > 0;
+    };
+    return changed or news;
 }
 
 /// While a turn runs: the rows for its subagents and the background agents, once a second.
