@@ -5,7 +5,7 @@
   (git root or cwd), `/tmp`, build caches and `AWL_SANDBOX_WRITE` dirs. Hidden from them: your home folder, but for the project and the few
   things a build needs ([below](#your-home-folder)), awl's session files (all but this run's
   view, read-only), `/run/user` (D-Bus, Hyprland, keyring
-  sockets), sockets under `/tmp` (two levels deep), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), every other socket the kernel lists with a path (`/proc/net/unix`) that you could connect to, at any depth (lxd's and incus's under `/var`, which give root to their group; not SSSD's name lookups in `/var/lib/sss/pipes`), other processes, and any environment variable not on
+  sockets), sockets under `/tmp` (two levels deep; one that no process holds any more, over ten seconds old, is left as it is: nothing can answer on it), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), every other socket the kernel lists with a path (`/proc/net/unix`) that you could connect to, at any depth (lxd's and incus's under `/var`, which give root to their group; not SSSD's name lookups in `/var/lib/sss/pipes`), other processes, and any environment variable not on
   a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They cannot create user
   namespaces, and cannot use the kernel keyring: `add_key`, `keyctl` and `request_key` fail with EPERM, for
   32-bit and x32 programs too (other 32-bit calls work), in every mode, in the sandbox's own long-lived processes
@@ -135,6 +135,11 @@
   tells the model and you how many it withheld; files keep the real values. Where a command's output, a
   line read shows, an agy answer or an MCP result is cut short, a key cut in two goes with the cut; the
   files the model attaches for the advisor are redacted too.
+  The key awl sends to your model server, if it has 8 bytes or more, is withheld from
+  that server's error messages whatever its shape, also with JSON escapes or percent-encoded. When `AWL_KEY_CMD` fails, awl shows its
+  error text without the words that may be a new key: 16 bytes or more with a digit in it, or 32 letters or more and nothing else. A path
+  under `/home`, `/usr` and the like and the host of a URL show, not its user or password; a relative path or a bare host name is a word as any other. Any
+  other word shows, so a short password does.
   A private key is known by its BEGIN line, also when each line has a number, a path, a diff mark or
   indentation before it, or by its END line after full lines of base64. `read` looks in the whole file, so a
   part of a key shows nothing either. Not known: lines from a key's middle that a command prints with neither

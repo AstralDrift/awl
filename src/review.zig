@@ -17,10 +17,12 @@ pub const View = enum { calls, thoughts, files, instructions, review };
 const not_in_the_record = [_][]const u8{
     "which part of a command failed, in a pipe or a list of commands: there is one exit code",
     "how a background job ended, when awl did not see its end",
+    "what a command left running with none of its output open to awl (`cmd >log 2>&1 &`)",
     "what a subagent did, and its tokens: it has a session of its own",
     "whether the model followed an instruction, and whether the work is right",
 };
 const older = "of an awl that did not keep them: instructions, /undo, ! commands, the end of background jobs";
+const as_given = " (as given: its folder is not recorded)";
 const legend = "!  recorded as anything but ok, exit 0, done or background    ?  not recorded\n";
 
 const Given = struct { as: Str = jint.empty, file: Str = jint.empty, state: Str = jint.empty, why: Str = jint.empty, bytes: ?Int = null, found: ?Int = null, listed: ?Int = null };
@@ -141,7 +143,8 @@ const Page = struct {
                 const how = r.str("outcome");
                 try p.row(e, .{ .kind = "end", .name = "end", .result = how, .ms = ms, .what = r.str("error"), .mark = if (eq(u8, how, "done")) ' ' else '!' });
             },
-            .context, .mode, .network, .model => {},
+            .network => try p.row(e, .{ .kind = "network", .name = "network", .result = r.str("network"), .what = try p.join(&.{ "for every command, by ", r.str("by") }) }),
+            .context, .mode, .model => {},
         }
     }
 
@@ -176,7 +179,7 @@ const Page = struct {
         const exit = if (eq(u8, z, "ok") or eq(u8, z, "failed")) r.num("exit") else null;
         const word = if (exit) |x| try p.number("exit ", x) else if (eq(u8, z, "timeout")) "timed out" else if (eq(u8, z, "unknown")) "unknown tool" else z;
         const by = if (eq(u8, z, "refused")) r.str("by") else "";
-        return p.join(&.{ word, if (r.num("job")) |j| try p.number(", job ", j) else "", if (by.len > 0) " by " else "", by });
+        return p.join(&.{ word, if (r.flag("net")) ", network" else "", if (r.num("job")) |j| try p.number(", job ", j) else "", if (by.len > 0) " by " else "", by });
     }
 
     fn argument(p: *Page, tool: []const u8, args: []const u8) !?[]const u8 {
@@ -195,7 +198,7 @@ const Page = struct {
     }
 
     fn wrote(p: *Page, given: []const u8, ok: bool) !void {
-        const path = try absolute(p.s, p.folder, given) orelse try p.join(&.{ given, " (as given: its folder is not recorded)" });
+        const path = try absolute(p.s, p.folder, given) orelse try p.join(&.{ given, as_given });
         const at = try p.file_at.getOrPut(p.a, path);
         if (!at.found_existing) {
             at.key_ptr.* = try p.a.dupe(u8, path);
@@ -221,12 +224,14 @@ const Page = struct {
             if (x.n > 0) num(o, "n", x.n);
             if (x.ms) |m| num(o, "ms", m);
             if (e.kind == .tool) str(o, "tool", x.name);
-            for ([_][]const u8{ "how", "version", "cwd", "status", "by", "outcome", "end", "error", "detail" }) |k| {
+            for ([_][]const u8{ "how", "version", "cwd", "status", "by", "outcome", "end", "error", "detail", "network" }) |k| {
                 if (e.kind == .tool and k[0] == 'b' and !eq(u8, r.str("status"), "refused")) continue;
+                if (e.kind == .start and k[0] == 'n') continue;
                 if (r.opt(k)) |v| str(o, k, v);
             }
             for ([_][]const u8{ "exit", "job", "files", "http" }) |k| if (r.num(k)) |v| num(o, k, v);
             if (r.flag("agent")) o.add(",\"agent\":true");
+            if (r.flag("net")) o.add(",\"net\":true");
             if (e.kind == .shell) o.add(if (r.flag("ok")) ",\"ok\":true" else ",\"ok\":false");
             if (e.kind == .tool or e.kind == .prompt) str(o, "what", x.what);
             return o.add("}\n");
@@ -239,9 +244,14 @@ const Page = struct {
         var db: [24]u8 = undefined;
         log.right(o, if (x.ms) |m| log.fmtDur(m, &db) else "", 7);
         o.add("  ");
-        const name = if (p.opts.full) whole else @max(p.opts.width -| (26 + fit.cols(x.result)), 16);
+        const beside = p.opts.full or p.opts.width >= 60 or 34 + (fit.cols(x.name) -| 7) + fit.cols(x.result) <= p.opts.width;
+        const name = if (p.opts.full) whole else if (beside) @max(p.opts.width -| (26 + fit.cols(x.result)), 16) else p.opts.width -| 25;
         const named = fit.addRow(o, x.name, name);
         for (named..@max(named, 7) + 1) |_| o.byte(' ');
+        if (!beside) {
+            trimEnd(o);
+            o.add("\n    ");
+        }
         if (color.len > 0 and p.opts.color) o.add(color);
         pad(o, x.result, wide);
         if (color.len > 0 and p.opts.color) o.add("\x1b[0m");
@@ -276,7 +286,7 @@ const Page = struct {
         log.right(o, if (n) |v| try p.number("", v) else "-", 8);
         o.add("  ");
         if (!p.opts.full) {
-            _ = fit.addRow(o, t, @max(p.opts.width -| 25, 20));
+            _ = fit.addRow(o, t, p.opts.width -| 25);
             return o.byte('\n');
         }
         o.byte('\n');
@@ -293,21 +303,21 @@ const Page = struct {
             var day: i64 = std.math.minInt(i64);
             o.add("  ");
             log.clock(o, p.opts, e.t, &day);
-            put(o, &.{ "start ", e.rec.str("how") });
         }
+        const start = try p.join(&.{ "start ", e.rec.str("how") });
         const same = raw != null and p.given_before != null and eq(u8, raw.?, p.given_before.?);
         p.given_before = raw;
-        if (same and !p.json) return o.add(": the same as at the start before\n");
+        if (same and !p.json) return p.wrap(o, 12, 4, try p.join(&.{ start, ": the same as at the start before" }));
         const list: ?[]const Given = if (raw) |t| std.json.parseFromSliceLeaky([]const Given, p.s, t, .{ .ignore_unknown_fields = true }) catch |err| (if (err == error.OutOfMemory) return error.OutOfMemory else null) else null;
         const items = list orelse {
             const why = if (kept) "this record cannot be read" else "not recorded";
-            if (!p.json) return put(o, &.{ ": ", why, "\n" });
+            if (!p.json) return p.wrap(o, 12, 4, try p.join(&.{ start, ": ", why }));
             begin(o, "instruction", e.rec.str("t"));
             o.add(",\"state\":null");
             str(o, "why", why);
             return o.add("}\n");
         };
-        if (!p.json) o.byte('\n');
+        if (!p.json) p.wrap(o, 12, 4, start);
         for (items) |g| {
             if (p.json) {
                 begin(o, "instruction", e.rec.str("t"));
@@ -316,17 +326,13 @@ const Page = struct {
                 o.add("}\n");
                 continue;
             }
+            const at = o.len;
             o.add("    ");
             pad(o, if (g.state.v.len == 0) "not recorded" else if (eq(u8, g.state.v, "out")) "left out" else g.state.v, 8);
             log.right(o, try p.number("", if (g.bytes) |b| b.v else null), 7);
-            o.add(" B  ");
-            _ = fit.addRow(o, if (g.file.v.len > 0) g.file.v else "(built in)", whole);
-            o.add("  ");
-            _ = fit.addRow(o, g.as.v, whole);
-            if (g.found) |f| put(o, &.{ ": ", try p.number("", f.v), " found, ", try p.number("", if (g.listed) |l| l.v else null), " listed" });
-            if (g.why.v.len > 0) o.add(": ");
-            _ = fit.addRow(o, g.why.v, whole);
-            o.byte('\n');
+            o.add(" B");
+            const why = try p.join(&.{ g.as.v, if (g.found) |f| try p.join(&.{ ": ", try p.number("", f.v), " found, ", try p.number("", if (g.listed) |l| l.v else null), " listed" }) else "", if (g.why.v.len > 0) ": " else "", g.why.v });
+            p.place(o, fit.cols(o.items()[at..]), if (g.file.v.len > 0) g.file.v else "(built in)", why);
         }
     }
 
@@ -335,7 +341,7 @@ const Page = struct {
         switch (p.view) {
             .review, .calls => {
                 if (!p.json and p.list.len > 0) {
-                    log.paint(o, p.opts, log.bold, "time      ! call   took  tool    result");
+                    log.paint(o, p.opts, log.bold, fit.row("time      ! call   took  tool    result", if (p.opts.full) whole else p.opts.width));
                     if (p.opts.width >= 72) {
                         for (6..p.resultWidth() + 1) |_| o.byte(' ');
                         log.paint(o, p.opts, log.bold, "what");
@@ -343,7 +349,7 @@ const Page = struct {
                     o.byte('\n');
                 }
                 o.add(p.list.items());
-                if (!p.json) o.add(if (p.list.len > 0) legend else "no call recorded\n");
+                if (!p.json) if (p.list.len > 0) p.wrap(o, 0, 3, legend) else o.add("no call recorded\n");
             },
             .thoughts => {
                 if (!p.json and p.list.len > 0) p.title(o, "time          #  tokens  thought");
@@ -364,14 +370,20 @@ const Page = struct {
             if (p.old or p.starts == 0) p.unsaid(o, older);
         }
         if (p.torn == 0) return;
-        if (!p.json) return put(o, &.{ "  lines of the file that cannot be read: ", try p.number("", p.torn), "\n" });
+        if (!p.json) {
+            o.add("  ");
+            return p.wrap(o, 2, 4, try p.number("lines of the file that cannot be read: ", p.torn));
+        }
         begin(o, "unreadable", null);
         num(o, "lines", p.torn);
         o.add("}\n");
     }
 
     fn unsaid(p: *Page, o: *Buf, t: []const u8) void {
-        if (!p.json) return put(o, &.{ "  ", t, "\n" });
+        if (!p.json) {
+            o.add("  ");
+            return p.wrap(o, 2, 4, t);
+        }
         begin(o, "not_in_the_record", null);
         str(o, "what", t);
         o.add("}\n");
@@ -394,15 +406,17 @@ const Page = struct {
                 o.add("}\n");
                 continue;
             }
-            o.add("  ");
-            _ = fit.addRow(o, f.path, whole);
-            o.byte(' ');
-            for (f.calls.items) |c| o.print(" #{d}{s}", .{ c.n, if (c.ok) "" else "?" });
-            o.byte('\n');
+            var calls = Buf.init(f.calls.items.len * 24 + as_given.len);
+            defer calls.free();
+            const path = std.mem.cutSuffix(u8, f.path, as_given);
+            if (path != null) calls.add(as_given[1..]);
+            for (f.calls.items, 0..) |c, i| calls.print("{s}#{d}{s}", .{ if (i > 0) " " else if (path != null) "  " else "", c.n, if (c.ok) "" else "?" });
+            p.place(o, 0, path orelse f.path, calls.items());
         }
         if (p.json) return;
         if (p.files.items.len == 0) o.add("  none recorded\n");
-        o.add("  Commands, subagents, other tools and you can change files too: which ones is not recorded.\n");
+        o.add("  ");
+        p.wrap(o, 2, 4, "Commands, subagents, other tools and you can change files too: which ones is not recorded.");
     }
 
     fn head(p: *Page, o: *Buf, rd: *const log.Reader) !void {
@@ -444,13 +458,41 @@ const Page = struct {
     fn line(p: *const Page, o: *Buf, name: []const u8, texts: []const []const u8) void {
         log.paint(o, p.opts, log.bold, name);
         for (name.len..16) |_| o.byte(' ');
-        for (texts) |t| _ = fit.addRow(o, t, whole);
-        o.byte('\n');
+        var b = Buf.init(1 << 16);
+        defer b.free();
+        for (texts) |t| b.add(t);
+        if (eq(u8, name, "Folder")) p.tail(o, b.items(), p.opts.width -| 16) else p.wrap(o, 16, 16, b.items());
+        if (eq(u8, name, "Folder")) o.byte('\n');
     }
 
     fn title(p: *const Page, o: *Buf, t: []const u8) void {
-        log.paint(o, p.opts, log.bold, t);
-        o.byte('\n');
+        if (p.opts.color) o.add(log.bold);
+        p.wrap(o, 0, 2, t);
+        if (!p.opts.color) return;
+        o.truncate(o.len - 1);
+        o.add("\x1b[0m\n");
+    }
+
+    fn wrap(p: *const Page, o: *Buf, used: usize, hang: usize, text: []const u8) void {
+        wrapped(o, p.opts, used, hang, text);
+    }
+
+    fn tail(p: *const Page, o: *Buf, path: []const u8, room: usize) void {
+        var from: usize = 0;
+        if (!p.opts.full and fit.cols(path) > room) {
+            o.add("…");
+            while (fit.cols(path[from..]) > room -| 1) from += fit.piece(path, from, 0, false).len;
+        }
+        _ = fit.addRow(o, path[from..], whole);
+    }
+
+    fn place(p: *const Page, o: *Buf, used: usize, path: []const u8, about: []const u8) void {
+        const one = p.opts.full or used + fit.cols(path) + fit.cols(about) + 4 <= p.opts.width;
+        o.add("  ");
+        p.tail(o, path, p.opts.width -| (used + 2));
+        if (about.len == 0) return o.byte('\n');
+        o.add(if (!one) "\n    " else if (about[0] == '(') " " else "  ");
+        if (one) p.wrap(o, 0, 0, about) else p.wrap(o, 4, 4, about);
     }
 
     fn number(p: *Page, word: []const u8, n: ?u64) ![]const u8 {
@@ -461,6 +503,22 @@ const Page = struct {
         return std.mem.concat(p.s, u8, texts);
     }
 };
+
+pub fn wrapped(o: *Buf, opts: log.Opts, used: usize, hang: usize, text: []const u8) void {
+    var rest = std.mem.trimEnd(u8, text, "\n");
+    while (std.mem.startsWith(u8, rest, "\n")) : (rest = rest[1..]) o.byte('\n');
+    var room = if (opts.full) whole else opts.width -| used;
+    while (fit.cols(rest) > room) : (room = opts.width -| hang) {
+        const n = fit.prefix(rest, room);
+        const to = if (rest[n] == ' ') n else std.mem.lastIndexOfScalar(u8, rest[0..n], ' ') orelse n;
+        _ = fit.addRow(o, std.mem.trimEnd(u8, rest[0..if (to == 0) n else to], " "), whole);
+        rest = std.mem.trimStart(u8, rest[if (to == 0) n else to..], " ");
+        o.byte('\n');
+        for (0..hang) |_| o.byte(' ');
+    }
+    _ = fit.addRow(o, rest, whole);
+    o.byte('\n');
+}
 
 fn absolute(a: std.mem.Allocator, folder: []const u8, path: []const u8) !?[]const u8 {
     if (path.len == 0) return null;
@@ -582,6 +640,7 @@ test "review: the records in their order, with their own words" {
         \\Not in the record
         \\  which part of a command failed, in a pipe or a list of commands: there is one exit code
         \\  how a background job ended, when awl did not see its end
+        \\  what a command left running with none of its output open to awl (`cmd >log 2>&1 &`)
         \\  what a subagent did, and its tokens: it has a session of its own
         \\  whether the model followed an instruction, and whether the work is right
         \\  lines of the file that cannot be read: 1
@@ -592,19 +651,24 @@ test "review: the records in their order, with their own words" {
 test "the page's parts: calls in two lines when narrow, thoughts, JSON" {
     try expectView(fixture, .calls, 40, false,
         \\time      ! call   took  tool    result
-        \\10:00:02  !    1   4.0s  bash    timed out, job 1
+        \\10:00:02  !    1   4.0s  bash
+        \\    timed out, job 1
         \\    sleep 9; make | tail
         \\10:00:06       2    1ms  write   ok
         \\    src//a
         \\10:00:07       3    1ms  edit    ok
         \\    ./src/a
-        \\--:--:--  ?    4         write   not recorded
+        \\--:--:--  ?    4         write
+        \\    not recorded
         \\    sub/../src/a
-        \\10:00:08  !    5    1ms  write   refused by sandbox
+        \\10:00:08  !    5    1ms  write
+        \\    refused by sandbox
         \\    /etc/x
         \\10:00:09                 job 1   exit 0
-        \\!  recorded as anything but ok, exit 0, done or background    ?  not recorded
-        \\  lines of the file that cannot be read: 1
+        \\!  recorded as anything but ok, exit 0,
+        \\   done or background    ?  not recorded
+        \\  lines of the file that cannot be read:
+        \\    1
         \\
     );
     try expectView(fixture, .thoughts, 80, false,
@@ -649,7 +713,8 @@ test "a session of an older awl: a status is only what a record says, a path is 
     try expectView(old, .files, 80, false,
         \\Paths that write and edit wrote, and the calls that did
         \\  a (as given: its folder is not recorded)  #1? #3
-        \\  Commands, subagents, other tools and you can change files too: which ones is not recorded.
+        \\  Commands, subagents, other tools and you can change files too: which ones is
+        \\    not recorded.
         \\
     );
     try expectView(old, .instructions, 80, false,
@@ -685,6 +750,74 @@ test "a long tool name: the row is no wider than the terminal, --full has the wh
         try render(&o, text, .calls, .{ .zone = &z, .width = w, .full = true }, false);
         try tst.expect(std.mem.indexOf(u8, o.items(), " " ++ long ++ " refused by sandbox") != null);
     }
+}
+
+test "no row of the page is wider than the window, a path keeps its end, and --full cuts nothing" {
+    const deep = "/home/you/a-project-with-a-long-name/packages/backend/src/handlers/authentication/session.zig";
+    const text = "{\"awl\":\"0.7.1\",\"model\":\"m0\",\"cwd\":\"/home/you/a-project-with-a-long-name/packages/backend\"}\n" ++
+        "{\"awl\":\"start\",\"t\":\"2026-12-12T10:00:00.000Z\",\"how\":\"new\",\"version\":\"0.7.1\",\"cwd\":\"/home/you/a-project-with-a-long-name/packages/backend\",\"model\":\"a-provider/a-model-with-a-name-of-many-words-and-numbers-2026-12\",\"instructions\":[{\"as\":\"agents\",\"file\":\"" ++ deep ++ "\",\"bytes\":19400,\"state\":\"out\",\"why\":\"over the 24 KB limit for all of them\"}]}\n" ++
+        "{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"a thought of some length, longer than a window\",\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"" ++ deep ++ "\\\"}\"}}]}\n" ++
+        "{\"awl\":\"tool\",\"t\":\"2026-12-12T10:00:08.000Z\",\"ms\":1,\"tool\":\"write\",\"id\":\"a\",\"status\":\"ok\"}\n" ++
+        "{\"awl\":\"start\",\"t\":\"2026-12-12T10:00:09.000Z\",\"how\":\"resume\",\"instructions\":[]}\n" ** 2 ++ "{\"awl\":\"start\",\"t\":\"2026-12-12T10:00:09.000Z\",\"how\":\"resume\"}\n" ++ fixture ++
+        "\n{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"z\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"some/folder/with/a/name/a.zig\\\"}\"}}]}\n";
+    var z = log.Zone{};
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    for (30..130) |w| for ([_]View{ .review, .thoughts }) |view| {
+        o.truncate(0);
+        try render(&o, text, view, .{ .zone = &z, .width = w }, false);
+        var it = std.mem.splitScalar(u8, o.items(), '\n');
+        while (it.next()) |l| {
+            errdefer std.debug.print("{d} columns: {s}\n", .{ w, l });
+            try tst.expect(fit.cols(l) <= w);
+        }
+        if (view == .review) try tst.expect(std.mem.indexOf(u8, o.items(), "session.zig") != null and std.mem.indexOf(u8, o.items(), if (w < 120) "…" else deep) != null);
+    };
+    o.truncate(0);
+    try render(&o, text, .review, .{ .zone = &z, .width = 30, .full = true }, false);
+    try tst.expect(std.mem.indexOf(u8, o.items(), "  " ++ deep ++ "  agents: over the 24 KB limit for all of them\n") != null);
+    try tst.expect(std.mem.indexOf(u8, o.items(), "\n  " ++ deep ++ "  #1\n") != null);
+}
+
+test "a prompt of a subagent is its parent's; the network, a command that had it, and what a command left running are named" {
+    try expectView(
+        \\{"awl":"0.7.1","model":"m","parent":"/s/p.jsonl","cwd":"/p"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:00.000Z","by":"user","note_lines":0}
+        \\{"role":"user","content":"look into it"}
+        \\{"awl":"network","t":"2026-12-12T10:00:01.000Z","network":"on","by":"user"}
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"curl x\"}"}},{"id":"b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"serve &\"}"}}]}
+        \\{"awl":"tool","t":"2026-12-12T10:00:02.000Z","ms":1,"tool":"bash","id":"a","status":"ok","exit":0,"net":true}
+        \\{"role":"tool","tool_call_id":"a","content":"x"}
+        \\{"awl":"tool","t":"2026-12-12T10:00:03.000Z","ms":1,"tool":"bash","id":"b","status":"ok","exit":0,"job":1}
+        \\{"role":"tool","tool_call_id":"b","content":"y"}
+    , .calls, 100, false,
+        \\time      ! call   took  tool    result             what
+        \\10:00:02       1    1ms  bash    exit 0, network    curl x
+        \\10:00:03       2    1ms  bash    exit 0, job 1      serve &
+        \\!  recorded as anything but ok, exit 0, done or background    ?  not recorded
+        \\
+    );
+    try expectView(
+        \\{"awl":"0.7.1","model":"m","parent":"/s/p.jsonl","cwd":"/p"}
+        \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.7.1","network":"ask","instructions":[]}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:00.000Z","by":"parent","note_lines":0}
+        \\{"role":"user","content":"look into it"}
+        \\{"awl":"network","t":"2026-12-12T10:00:01.000Z","network":"on","by":"user"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:02.000Z","by":"user","note_lines":0}
+        \\{"role":"user","content":"typed"}
+    , .review, 100, true,
+        \\{"type":"session","cwd":"/p","models":["m"],"first_record":"2026-12-12T10:00:00.000Z","last_record":"2026-12-12T10:00:02.000Z","last_record_is":"prompt","prompts":2,"requests":0,"requests_ms":0,"calls":0,"calls_ms":0,"answers":0,"answers_ms":0,"tokens_in":0,"tokens_cached":0,"tokens_out":0}
+        \\{"type":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.7.1"}
+        \\{"type":"prompt","t":"2026-12-12T10:00:00.000Z","by":"parent","what":"look into it"}
+        \\{"type":"network","t":"2026-12-12T10:00:01.000Z","by":"user","network":"on"}
+        \\{"type":"prompt","t":"2026-12-12T10:00:02.000Z","by":"user","what":"typed"}
+        \\{"type":"not_in_the_record","what":"which part of a command failed, in a pipe or a list of commands: there is one exit code"}
+        \\{"type":"not_in_the_record","what":"how a background job ended, when awl did not see its end"}
+        \\{"type":"not_in_the_record","what":"what a command left running with none of its output open to awl (`cmd >log 2>&1 &`)"}
+        \\{"type":"not_in_the_record","what":"what a subagent did, and its tokens: it has a session of its own"}
+        \\{"type":"not_in_the_record","what":"whether the model followed an instruction, and whether the work is right"}
+        \\
+    );
 }
 
 test "a prompt is the user's words: awl's notes before it are left out, typed text never" {
@@ -749,7 +882,8 @@ test "review: a file made by hand adds no row, and arguments of no use to a call
     , .instructions, 80, false,
         \\Instructions given to the model
         \\  10:00:00  start new
-        \\    sent          1 B  (built in)  x 10:00:09       9    1ms  bash    exit 0  make test
+        \\    sent          1 B  (built in)
+        \\    x 10:00:09       9    1ms  bash    exit 0  make test
         \\
     );
     try expectView(
@@ -760,7 +894,8 @@ test "review: a file made by hand adds no row, and arguments of no use to a call
     , .files, 80, false,
         \\Paths that write and edit wrote, and the calls that did
         \\  b (as given: its folder is not recorded)  #1
-        \\  Commands, subagents, other tools and you can change files too: which ones is not recorded.
+        \\  Commands, subagents, other tools and you can change files too: which ones is
+        \\    not recorded.
         \\
     );
 }

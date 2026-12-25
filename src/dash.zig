@@ -235,9 +235,9 @@ pub fn tick() void {
 fn refresh() void {
     drainWatch();
     const now = sys.nowNs();
-    const was = jobs.len;
+    const was = jobIds();
     jobs = tools.jobViews(&jobs_b);
-    if (jobs.len != was) rebuild();
+    if (!std.mem.eql(usize, &was, &jobIds())) rebuild();
     const live_every: u64 = if (ino >= 0) 2000 else 250;
     if (watch_live or watch_list or now -| last_live > live_every * std.time.ns_per_ms) {
         last_live = now;
@@ -1098,6 +1098,12 @@ var tail = Buf.init(80 << 10); // the end of the selected job's output, ready to
 var tail_key: [4]u64 = .{ 0, 0, 0, 0 }; // job, size, time, whether it ended
 const tail_read = 64 << 10;
 const lost = 16 << 10; // the longest private key, with something before each line
+
+fn jobIds() [2]usize {
+    var sum: usize = 0;
+    for (jobs) |j| sum += j.id;
+    return .{ jobs.len, sum };
+}
 
 fn jobAt(id: usize) ?*const JobView {
     for (jobs) |*j| if (j.id == id) return j;

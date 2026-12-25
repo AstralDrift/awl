@@ -203,9 +203,9 @@ assert results[2].startswith("not run: the network is off in the sandbox and onl
 # reaped at the top of the next tool result after the job ends (timing decides which)
 assert any(re.match(r"\[background job 2 \(true\) exited with code 0; output in /tmp/awl-\d+-job2\.log\]\n", r) for r in results[3:]), results[3:5]
 assert results[-2] == "too many background jobs (16); stop one with kill first", repr(results[-2])
-# with the job table full, a command still running at its timeout is killed
-assert results[-1].endswith("\n[timed out after 1 s; process group killed]"), repr(results[-1])
-' && ok "timeout continues as a job, background job start and exit notes, job limit, timeout kill when full, network refused without a terminal" || bad "jobs and refusals" "see above"
+# the limit is for new background jobs: a command still running at its timeout goes on
+assert re.search(r"\n\[still running after 1 s: it continues as background job \d+ ", results[-1]), repr(results[-1])
+' && ok "timeout continues as a job, also beside 16 others, background job start and exit notes, job limit, network refused without a terminal" || bad "jobs and refusals" "see above"
 stop
 echo '[{"tool_calls":[{"name":"write","arguments":{"path":"p.txt","content":"x"}}]},{"content":"ok"}]' >"$W/plan.json"
 serve "$W/plan.json"
@@ -288,7 +288,7 @@ assert cs[1] == {'command': 'true', 'background': 2}, cs[1]
 assert cs[2]['command'] == 'curl https://example.com' and 'network' in cs[2]['not_run'], cs[2]
 assert cs[3] == {'command': 'sleep 0.5', 'exit': 0}, cs[3]
 assert any(c['command'] == 'sleep 9' and 'background jobs' in c.get('not_run', '') for c in cs), cs
-assert cs[-1] == {'command': 'sleep 5', 'timed_out': True}, cs[-1]  # the job table was full: killed
+assert cs[-1] == {'command': 'sleep 5', 'background': 18}, cs[-1]  # beside 16 jobs too
 " && ok "AWL_SUMMARY: moved to a job, started as a job, exit, not-run reasons, timed out" || bad "AWL_SUMMARY outcomes" "$(cat "$W/sum.json")"
 stop
 serve "$W/loop.json"

@@ -922,6 +922,11 @@ fn scrub(b: []u8, color: bool, after_c2: bool) void {
         } else if (c == 0xC2 and i + 1 < b.len and b[i + 1] >= 0x80 and b[i + 1] < 0xA0) {
             b[i] = '?';
             b[i + 1] = '?';
+        } else if (c >= 0x80) {
+            const n = std.unicode.utf8ByteSequenceLength(c) catch 1;
+            if (n > 1 and i + n <= b.len and std.unicode.utf8ValidateSlice(b[i..][0..n])) {
+                i += n - 1;
+            } else if (c < 0xA0) b[i] = '?';
         }
     }
 }
@@ -993,7 +998,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         .prompt => {
             clock(o, opts, e.t, day);
             const by = r.str("by");
-            const who = if (eq(u8, by, "steer")) "you (while it worked)" else if (eq(u8, by, "awl") or (by.len == 0 and awlNote(e.text))) "awl (a note to the model)" else "you";
+            const who = if (eq(u8, by, "steer")) "you (while it worked)" else if (eq(u8, by, "awl") or (by.len == 0 and awlNote(e.text))) "awl (a note to the model)" else if (eq(u8, by, "parent")) "its parent" else "you";
             paint(o, opts, bold, who);
             o.byte('\n');
             block(o, opts, if (e.stray == .no) e.text else "(its text is not in the file)", if (who[0] == 'a') 3 else 40, "");
@@ -1841,7 +1846,11 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         }
         if (!file.read(p)) return fail("cannot read {s}", .{p});
         if (view) |v| {
-            if (v == .review and !f.json) o.print("review of {s}: what its file records\n\n", .{nm});
+            if (v == .review and !f.json) {
+                var b: [128]u8 = undefined;
+                review.wrapped(&o, opts, 0, 2, std.fmt.bufPrint(&b, "review of {s}: what its file records", .{nm}) catch nm);
+                o.byte('\n');
+            }
             review.render(&o, file.text.items(), v, opts, f.json) catch return fail("no memory for {s}", .{p});
             flush(&o, true);
             return 0;
@@ -2531,9 +2540,9 @@ test "record fields: strings with escapes, numbers, flags, a torn record" {
 }
 
 test "scrub: control bytes from a session never reach the terminal; awl's own colors do" {
-    var b = "a\x1b]0;title\x07b\x1b[2Jc\x9b31m \xc2\x9b1m\r\x00\x7f\t\n\x1b[31mred\x1b[0m\x1b[1m\x1b[2m\x1b[8m\x1b[31".*;
+    var b = "a\x1b]0;title\x07b\x1b[2Jc\x9b31m \xc2\x9b1m\xc3\x9b\u{1f600}\xe6\x9b\xff\x85\r\x00\x7f\t\n\x1b[31mred\x1b[0m\x1b[1m\x1b[2m\x1b[8m\x1b[31".*;
     scrub(&b, false, false);
-    try tst.expectEqualStrings("a?]0;title?b?[2Jc\x9b31m ??1m???\t\n?[31mred?[0m?[1m?[2m?[8m?[31", &b);
+    try tst.expectEqualStrings("a?]0;title?b?[2Jc?31m ??1m\xc3\x9b\u{1f600}\xe6?\xff????\t\n?[31mred?[0m?[1m?[2m?[8m?[31", &b);
     var c = "\x9bK\x1b[31mred\x1b[0m\x1b[1m\x1b[2m \x1b[8m\x1b[3m\x1b[31;5m\x1b[2J\x1b[31".*;
     scrub(&c, true, true); // the chunk before ended in 0xC2: with this one's first byte, a C1 control
     try tst.expectEqualStrings("?K\x1b[31mred\x1b[0m\x1b[1m\x1b[2m ?[8m?[3m?[31;5m?[2J?[31", &c);

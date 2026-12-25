@@ -16,6 +16,7 @@ const linux = std.os.linux;
 const sys = @import("sys.zig");
 const session = @import("session.zig");
 const docker = @import("docker.zig");
+const unixsock = @import("unixsock.zig");
 
 const bwrap = "/usr/bin/bwrap";
 pub var on = false; // commands run in the sandbox
@@ -283,7 +284,7 @@ fn wayOut(w: *std.Io.Writer, p: []const u8, what: []const u8) !void {
 }
 
 /// A path as a shell takes it.
-const Typed = struct {
+pub const Typed = struct {
     s: []const u8,
     pub fn format(self: Typed, w: *std.Io.Writer) !void {
         for (self.s) |c| {
@@ -2302,7 +2303,7 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) vo
             if (kind == linux.DT.SOCK) {
                 if (kept(p) or a.has(p)) continue; // (two links to one socket)
                 var nb: [256]u8 = undefined;
-                if (mine and linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS) continue;
+                if (if (mine) linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS else unixsock.dead(dfd, sys.z(&nb, name), 10)) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
             } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine, true);
         }
@@ -4682,6 +4683,7 @@ test "sandbox: a guarded file replaced while it starts: started again with one w
         const parent = linux.getpid();
         const helper = linux.fork();
         if (helper == 0) while (true) {
+            _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
             var hb: [64]u8 = undefined;
             var kb: [4096]u8 = undefined;
             var it = std.mem.tokenizeScalar(u8, sys.readFile(std.fmt.bufPrint(&hb, "/proc/{d}/task/{d}/children", .{ parent, parent }) catch unreachable, &kb) catch "", ' ');

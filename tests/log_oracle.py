@@ -24,6 +24,7 @@ DOC = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs"
 UNSAID = [
     "which part of a command failed, in a pipe or a list of commands: there is one exit code",
     "how a background job ended, when awl did not see its end",
+    "what a command left running with none of its output open to awl (`cmd >log 2>&1 &`)",
     "what a subagent did, and its tokens: it has a session of its own",
     "whether the model followed an instruction, and whether the work is right",
 ]
@@ -52,6 +53,7 @@ class Session:
         self.lines, self.truth, self.paths = [], {}, {}
         self.ms, self.n, self.job, self.open_jobs = 1_797_000_000_000 + rng.randrange(10**9), 0, 0, []
         self.folder = "/w"
+        self.parent = rng.random() < 0.15
         self.meta()
         self.start("new")
 
@@ -59,6 +61,8 @@ class Session:
         m = {"awl": self.version, "model": "m0"}
         if came:
             m["from"] = list(came)
+        if self.parent:
+            m["parent"] = "/s/p.jsonl"
         self.lines.append(dumps({**m, "cwd": self.folder}))
 
     def record(self, kind, **more):
@@ -118,11 +122,16 @@ class Session:
             more["by"] = r.choice(["sandbox", "mode"])
         elif z == "ok" and r.random() < 0.5:
             more["by"] = "mode"
+        if tool == "bash" and z == "ok" and r.random() < 0.15:  # it left something running
+            self.job += 1
+            more["job"] = self.job
+        if tool in ("bash", "fetch") and r.random() < 0.2:
+            more["net"] = True
         return more
 
     def turn(self, killed=False):
         r = self.r
-        self.prompt(r.choice(["user", "user", "steer"]))
+        self.prompt(r.choice(["user", "parent" if self.parent else "user", "steer"]))
         for _ in range(r.randrange(1, 4)):
             if r.random() < 0.15:
                 self.record("request", ms=r.randrange(900), model="m1", error=r.choice(["Status", "Cancel"]), http=r.choice([None, 500]), detail=r.choice([None, "boom"]))
@@ -175,6 +184,8 @@ class Session:
                 self.start("resume")
             elif y < 0.3 and self.records:
                 self.record("undo", files=2)
+            elif y < 0.35 and self.records:
+                self.record("network", network=r.choice(["on", "off"]), by="user")
             elif y < 0.4 and self.records:
                 self.record("shell", ms=12, ok=r.random() < 0.5)
             elif y < 0.5 and self.records:
@@ -315,7 +326,7 @@ def read(data):
                 request(o)
             elif kind == "approval":
                 got["answers"].append(o)
-            elif kind in ("job", "undo", "shell", "end"):
+            elif kind in ("job", "undo", "shell", "end", "network"):
                 rows.append((kind, o, None, None))
             continue
         role = o.get("role")
@@ -385,6 +396,8 @@ def result(rec):
     z = rec["status"]
     x = rec.get("exit") if z in ("ok", "failed") else None
     t = f"exit {x}" if x is not None else {"timeout": "timed out", "unknown": "unknown tool"}.get(z, z)
+    if rec.get("net"):
+        t += ", network"
     if "job" in rec:
         t += f", job {rec['job']}"
     if z == "refused" and rec.get("by"):
@@ -435,7 +448,8 @@ def pages(data, name):
                 continue
             prompts += 1
             t = "(its text is not in the file)" if x is None else typed(rec, x)
-            row(rec, kind, "prompt", r.get("by") or "not recorded", " " if r.get("by") else "?", what=t, by=r.get("by"))
+            by = r.get("by")
+            row(rec, kind, "prompt", by or "not recorded", " " if by else "?", what=t, by=by)
             objects[-1]["what"] = t
         elif kind == "request":
             row(r, kind, "request", "error", "!", r.get("ms"), f"{r['error']} {r.get('http', '')} {r.get('detail', '')}", **keys(r, "error", "http", "detail"))
@@ -445,6 +459,8 @@ def pages(data, name):
                 " " if x == 0 else "!" if "end" in r else "?", **keys(r, "job", "agent", "end", "exit"))
         elif kind == "undo":
             row(r, kind, "undo", f"files {r.get('files', '?')}", what="files put back by /undo or /rewind", files=r.get("files"))
+        elif kind == "network":
+            row(r, kind, "network", r.get("network", ""), what=f"for every command, by {r.get('by', '')}", **keys(r, "network", "by"))
         elif kind == "shell":
             row(r, kind, "!", "ok" if r.get("ok") else "failed", " " if r.get("ok") else "!", r.get("ms"), "a command of yours: its text is not recorded", ok=bool(r.get("ok")))
         elif kind == "end":
@@ -465,7 +481,7 @@ def pages(data, name):
                 n += 1
             if kind != "record" and "ms" in r:
                 calls_ms += r["ms"]
-            facts = keys(r, "status", "exit", "job")
+            facts = keys(r, "status", "exit", "job", "net")
             row(rec, "record" if kind == "record" else "call", tool, res, mark, r.get("ms"), what, n if kind != "record" else None,
                 tool=tool, by=r.get("by") if r.get("status") == "refused" else None, **facts)
             if kind == "record":
