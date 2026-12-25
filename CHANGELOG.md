@@ -4,12 +4,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
-## v0.8.0
+## Unreleased
 
 - `/effort [LEVEL]` changes the reasoning effort for the session, from the next request on, without restarting awl:
   `off` sends none, `default` returns to `--effort`, `AWL_REASONING` and the profile, and no argument shows the
   current one. A background agent or subagent started afterwards inherits it. After a server refused an effort,
   `/effort` says so, and the next `/effort LEVEL` or `/effort default` is sent again.
+
+## v0.8.0
+
 - Muse Glimmer 1.5 gets effort `xhigh` by default, the model's own default, where it got `high`; an effort it does not know becomes
   `xhigh` too. `--effort high` or `AWL_REASONING=high` brings the old level back.
 - `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the

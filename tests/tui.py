@@ -11267,7 +11267,7 @@ def plain_words():
     t.close()
     t = Tui([], rows=40, cols=100)
     t.send("/help\r")
-    t.until("session ")
+    t.until("session /")
     time.sleep(0.3)
     check("no text of /help is in colour 8", b"\x1b[90m" not in t.out and b"open a saved conversation" in t.out, t.out[-300:])
     check("the names in /help are not dimmed with the descriptions beside them", re.search(rb"\x1b\[0m/resume ", t.out) is not None, t.out[-300:])
