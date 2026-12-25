@@ -60,6 +60,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/mcp` | the MCP servers: the config files read, each server's state and tool count, why one failed or was left out ([settings.md](settings.md#mcp-servers)) |
 | `/bg TASK` | start a background agent on TASK |
 | `/model [NAME]` | switch model (`AWL_SWITCH_REASONING`: `keep` sends earlier reasoning to the new model, `drop` strips it) |
+| `/effort [LEVEL]` | reasoning effort for this session, from the next request on (`off` sends none; `default` returns to `--effort`, `AWL_REASONING` and the profile; no argument shows the current one, and says when the server refused it). A level typed while awl works counts after that turn, for what you typed behind it too. It lasts through `/new`, `/resume`, `/rewind` and `/fork` until awl exits; `awl -c` and `awl -r` start without it |
 | `/advisor [NAME]` | the advisor and the calls left for this prompt; NAME changes its model, `on` and `off` allow or refuse calls ([advisor.md](advisor.md)) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
@@ -204,6 +205,11 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   drops them.
 - The terminal title shows the folder, with `⋯` while awl works and `?` while it waits for you;
   the old title comes back on exit (`AWL_TITLE=off` leaves it alone).
+- In a pane of [Herdr](https://herdr.dev) (0.9.2 or later) awl shows there by itself, with nothing to install: *working* in a turn and while a
+  background subagent of this conversation runs, *blocked* while a question of this conversation waits for you (not one of a `/bg` agent), *idle* at the prompt, also after an
+  error and while a background command runs (it may be a server). Leaving awl clears it. `awl -p` typed in
+  a pane is *working* until it ends; with stdin or stdout piped, as when another program runs it, it reports nothing. `env -u HERDR_ENV awl` turns this off;
+  [safety.md](safety.md) says what is sent.
 
 ## Conversations
 
@@ -260,7 +266,12 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   the accent colour when awl takes it, and one line names the skills used after you send. Type `/`
   after a space to pick from your skills: ↑↓ choose, Tab fills the name in, Esc closes. Enter fills in
   too once you have typed a letter of the name or moved with ↑↓; before that it sends the prompt as it
-  stands. At the very start of the prompt `/` opens nothing by itself: Tab does, with the commands.
+  stands. At the very start of the prompt `/` opens the commands: the built-ins, your prompt
+  commands and the skills, filtered as you type (`/sk` lists every skill as `/skill:NAME`); ↑↓ choose,
+  Tab fills the highlighted one in, Esc closes. Enter runs a name you typed in full, as it stands; on
+  `/` alone, on part of a name, or after ↑↓ to another name, it fills in the highlighted one, and the next
+  Enter runs it. Typing or deleting a character drops what ↑↓ chose. Tab on `/` alone, on a name that
+  nothing matches, or with the menu closed opens the picker.
 - A skill's name counts only as a word of its own, with a space or line start before it, and a space,
   the end or `. , ; : ! ? )` after it. Paths, URLs, names awl does not know, and code in backticks
   stay text. At the very start a command or saved prompt of that name wins; `/skill:NAME` is always
@@ -569,9 +580,11 @@ other effort names.
   (10 of 14 each) and took 37% more time and 36% more output tokens, so awl keeps the shared one. The shared prompt then
   still asked for short reasoning and had no rules; the one with rules has not been measured against it.
 - **Effort `xhigh`.** Glimmer's own default and its highest level, for problems where depth
-  matters more than time; other models get `medium`. `--effort` wins, then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
+  matters more than time; other models get `medium`. `/effort` wins, then `--effort`, then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
   (`minimal`, `none`) awl uses `xhigh` and says so once; nothing stops, and a model you switch to gets your value as
-  written.
+  written. `/effort` changes it without restarting awl, for the session only; `/effort default` returns to the
+  setting awl started with. When a server refuses the effort, awl leaves it out until the next `/effort LEVEL` or
+  `/effort default`, which is sent again.
 - **Effort `low` where awl asks for no thinking**, since Glimmer's thinking cannot be switched off: `AWL_THINKING=off`,
   the request after `AWL_THINK_MAX` or a reply cut off mid-thought, the report at a deadline or a spent token budget,
   and the summary of `AWL_CTX_MODE=compact`. This holds for an effort you set too; with the effort `off` they send none.

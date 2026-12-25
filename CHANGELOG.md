@@ -10,6 +10,18 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   the whole window for every key and every piece of a reply, which a slow line (ssh from a phone, a busy uplink) showed seconds late.
   All rows are sent again when the terminal may have lost some: a new size or the signal of one (dtach, screen), Ctrl-Z and `fg`,
   output that Ctrl-C dropped, anything else that wrote there, and every 10 s while something changes.
+- In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
+  install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
+  Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
+- `/effort [LEVEL]` changes the reasoning effort for the session, from the next request on, without restarting awl:
+  `off` sends none, `default` returns to `--effort`, `AWL_REASONING` and the profile, and no argument shows the
+  current one. A background agent or subagent started afterwards inherits it. After a server refused an effort,
+  `/effort` says so, and the next `/effort LEVEL` or `/effort default` is sent again.
+- Typing `/` at the start of a prompt opens the commands under it, as `/` after a space opens the skills: the
+  built-ins, the prompt commands and the skills, filtered as you type. ↑↓ choose, Tab fills the highlighted
+  one in, Esc closes. Enter runs a name typed in full, as before; on `/` alone, on part of a name, or after ↑↓
+  to another name, it fills in the highlighted one. Tab on `/` alone, on a name that nothing matches, or with
+  the menu closed opens the picker. A paste opens nothing that Enter could fill in: it stays text.
 
 ## v0.8.0
 

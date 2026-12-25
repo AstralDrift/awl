@@ -24,6 +24,8 @@ stop() {
 # keep: the server just started stays up beside later ones (the script's EXIT trap ends it).
 keep() { SPID=; }
 
+unset HERDR_ENV # no awl of a test reports to the pane the tests run in
+
 # No test sends a real desktop notification: awl finds notify-send in $AWL_TOOL_DIR first (never on
 # PATH), and here that is a fake that logs its arguments, one call per line, to $NOTIFY_LOG.
 if [ -z "${NOTIFY_LOG:-}" ]; then
