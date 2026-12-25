@@ -2047,6 +2047,8 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
             return false;
         }
         if (arg.len > 0) switchModel(arg, 0, null) else ui.note("model: {s}  (/model NAME to switch)", .{agent.cfg.model});
+    } else if (eq(u8, text, "/effort") or std.mem.startsWith(u8, text, "/effort ")) {
+        effortCommand(std.mem.trim(u8, text[7..], " "));
     } else if (eq(u8, text, "/advisor") or std.mem.startsWith(u8, text, "/advisor ")) {
         var o = Buf.init(16 << 10);
         defer o.free();
@@ -2691,6 +2693,30 @@ fn switchModel(id: []const u8, ctx: u64, vision: ?bool) void {
     ui.note("model: {s}", .{agent.cfg.model});
 }
 
+fn effortCommand(arg: []const u8) void {
+    if (arg.len == 0) return effortNote();
+    if (std.mem.indexOfAny(u8, arg, " \t") != null) return ui.note("/effort takes one level: /effort LEVEL, /effort off, or /effort default", .{});
+    if (std.mem.eql(u8, arg, "default")) {
+        _ = agent.setEffort(null);
+        return effortNote();
+    }
+    if (!agent.setEffort(arg)) return ui.note("effort too long: /effort LEVEL (256 characters at most)", .{});
+    effortNote();
+}
+
+fn effortNote() void {
+    const info = agent.effortInfo();
+    const sent = info.sent orelse "none";
+    const fell_back = if (info.set) |s| info.sent != null and s.len > 0 and !std.mem.eql(u8, s, "off") and !std.mem.eql(u8, s, info.sent.?) else false;
+    const why: []const u8 = if (fell_back) ", but this model does not take it, so its own goes out" else "";
+    switch (info.source) {
+        .session => ui.note("effort: {s} (/effort {s} for this session{s}) · /effort LEVEL changes it, /effort default returns", .{ sent, info.set.?, why }),
+        .flag => ui.note("effort: {s} (--effort {s}{s}) · /effort LEVEL overrides it for this session", .{ sent, info.set.?, why }),
+        .env => ui.note("effort: {s} (AWL_REASONING={s}{s}) · /effort LEVEL overrides it for this session", .{ sent, info.set.?, why }),
+        .default => if (!std.mem.eql(u8, agent.profile, "none") and !std.mem.eql(u8, agent.profile, "off") and !std.mem.eql(u8, agent.profile, "file")) ui.note("effort: {s} ({s} profile) · /effort LEVEL sets it for this session", .{ sent, agent.profile }) else ui.note("effort: {s} (default) · /effort LEVEL sets it for this session", .{sent}),
+    }
+}
+
 /// Ctrl-P: the next model in AWL_MODELS (comma-separated), or the model picker.
 fn cycleModel() void {
     const list = sys.getenv("AWL_MODELS") orelse return modelPicker();
@@ -2726,6 +2752,7 @@ const commands = [_]Cmd{
     .{ .name = "/agents", .desc = "agents & sessions (same as ←)" },
     .{ .name = "/bg", .arg = "TASK", .desc = "background agent on TASK" },
     .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
+    .{ .name = "/effort", .arg = "[LEVEL]", .desc = "reasoning effort, this session" },
     .{ .name = "/advisor", .arg = "[NAME]", .desc = "model the advisor asks; on, off" },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting" },
     .{ .name = "/network", .also = &.{ "/online", "/offline" }, .desc = "on/off (also /online, /offline)" },
@@ -2942,7 +2969,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]     open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 40) else 55);
+        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 41) else 56);
     }
 }
 

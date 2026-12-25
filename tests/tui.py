@@ -3434,7 +3434,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 28 of 28 \u00b7 18 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 29 of 29 \u00b7 19 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -6374,6 +6374,83 @@ def glimmer_profile():
 
 
 glimmer_profile()
+
+
+def effort_command():
+    """`/effort` changes reasoning_effort for the next request: `off` sends none, `default` returns
+    to AWL_REASONING or the profile's own, and a level the profile does not take falls back."""
+    d = tempfile.mkdtemp()
+    p_ = os.path.join(d, "p")
+    os.makedirs(os.path.join(p_, ".git"))
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": f"reply {i}."} for i in range(12)], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL")}
+
+    def run(steps, **extra):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(p_)
+            os.execve(AWL, [AWL, "--trust"], dict(base, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), HOME=d, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 300, 0, 0))
+        out = b""
+
+        def until(pat, frm):
+            nonlocal out
+            end = time.time() + 5
+            while time.time() < end and pat not in plain(out[frm:]):
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 65536)
+            return pat in plain(out[frm:])
+        until("\u203a ".encode(), 0)
+        for text, pat in steps:
+            at = len(out)
+            os.write(f, text.encode() + b"\r")
+            check(f"effort: {text} shows {pat}", until(pat.encode(), at), plain(out[at:])[-300:])
+            time.sleep(0.2)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        return plain(out)
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+
+    try:
+        run([("/effort", "effort: low (AWL_REASONING=low"), ("one", "reply 0."), ("/effort high", "effort: high (/effort high for this session"),
+             ("/effort", "effort: high (/effort high for this session"), ("two", "reply 1."), ("/effort default", "effort: low (AWL_REASONING=low"),
+             ("three", "reply 2."), ("/effort off", "effort: none (/effort off for this session"), ("four", "reply 3."),
+             ("/effort bogus words", "takes one level"), ("/effort minimal", "effort: minimal (/effort minimal for this session"), ("five", "reply 4.")],
+            AWL_MODEL="fake-model", AWL_REASONING="low")
+        r = [json.loads(l) for l in log_lines(log)]
+        check("effort: /effort, default and off change the next request; an untaken name goes as written",
+              [x.get("reasoning_effort") for x in r] == ["low", "high", "low", None, "minimal"],
+              [x.get("reasoning_effort") for x in r])
+        events = []
+        for path in glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")):
+            for l in open(path):
+                rec = json.loads(l)
+                if rec.get("awl") == "effort":
+                    events.append((rec.get("from"), rec.get("to")))
+        check("effort: the session file records each change, from the value that was in force",
+              events == [("low", "high"), ("high", ""), ("low", "off"), ("off", "minimal")], events)
+        n = len(log_lines(log))
+        run([("/effort minimal", "effort: high (/effort minimal for this session, but this model does not take it"), ("six", "reply 5."),
+             ("/effort low", "effort: low (/effort low for this session"), ("seven", "reply 6."),
+             ("/effort default", "effort: high (muse-glimmer-1.5 profile"), ("eight", "reply 7.")],
+            AWL_MODEL="Muse-Glimmer-1.5-30B")
+        r2 = [json.loads(l) for l in log_lines(log)][n:]
+        check("effort: on Glimmer an untaken level falls back to high, and default returns to the profile",
+              [x.get("reasoning_effort") for x in r2] == ["high", "low", "high"], [x.get("reasoning_effort") for x in r2])
+        run([("/effort", "effort: medium (default)"), ("nine", "reply 8.")], AWL_MODEL="fake-model", AWL_PROFILE="off")
+        check("effort: AWL_PROFILE=off is the default, not a profile", json.loads(log_lines(log)[-1]).get("reasoning_effort") == "medium")
+    finally:
+        srv.kill()
+
+
+effort_command()
 
 
 def switched_head():

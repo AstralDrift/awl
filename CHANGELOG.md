@@ -6,6 +6,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- `/effort [LEVEL]` changes the reasoning effort for the session, from the next request on, without restarting awl:
+  `off` sends none, `default` returns to `--effort`, `AWL_REASONING` and the profile, and no argument shows the
+  current one. A background agent or subagent started afterwards inherits it.
 - The built-in prompt has a short list of rules for finishing a task: copy what cannot be made again before a risky step, check
   the final state the way the task says it will be used, check again after a later change, clean up only what the model
   made, and say what was guessed or not verified. With `-p` and in background agents it also says that nobody will answer

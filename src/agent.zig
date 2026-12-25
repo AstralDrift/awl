@@ -26,6 +26,8 @@ const Buf = bufm.Buf;
 pub var cfg: llm.Cfg = undefined;
 /// --effort: reasoning_effort, before AWL_REASONING.
 pub var effort: ?[]const u8 = null;
+var effort_b: [256]u8 = undefined;
+var effort_set: ?[]const u8 = null;
 /// Tokens over the whole run, as the server counted them (--output-format json's "usage").
 pub var tokens_in: u64 = 0;
 pub var tokens_out: u64 = 0;
@@ -259,7 +261,48 @@ fn chooseProfile(model: []const u8) void {
 }
 
 fn userEffort() ?[]const u8 {
-    return effort orelse sys.getenv("AWL_REASONING");
+    return effort_set orelse effort orelse sys.getenv("AWL_REASONING");
+}
+
+pub fn sessionEffort() ?[]const u8 {
+    return effort_set orelse effort;
+}
+
+pub const EffortSource = enum { session, flag, env, default };
+pub const EffortInfo = struct { set: ?[]const u8, sent: ?[]const u8, source: EffortSource };
+pub fn effortInfo() EffortInfo {
+    if (effort_set) |v| return .{ .set = v, .sent = sentEffort(false), .source = .session };
+    if (effort) |v| return .{ .set = v, .sent = sentEffort(false), .source = .flag };
+    if (sys.getenv("AWL_REASONING")) |v| return .{ .set = v, .sent = sentEffort(false), .source = .env };
+    return .{ .set = null, .sent = sentEffort(false), .source = .default };
+}
+
+pub fn setEffort(value: ?[]const u8) bool {
+    if (value) |v| {
+        if (v.len == 0 or v.len > effort_b.len) return false;
+        if (effort_set != null and std.mem.eql(u8, effort_set.?, v)) return true;
+    } else if (effort_set == null) return true;
+    if (session.event("effort", sys.wallMs())) |w| {
+        w.add(",\"from\":");
+        bufm.str(w, userEffort() orelse "");
+        w.add(",\"to\":");
+        bufm.str(w, value orelse "");
+        w.print(",\"step\":{d}", .{summ.steps});
+        session.eventEnd();
+    }
+    if (value) |v| {
+        @memcpy(effort_b[0..v.len], v);
+        effort_set = effort_b[0..v.len];
+    } else effort_set = null;
+    effort_told = @splat(false);
+    if (head.len > 0) {
+        var text = Buf.init(1 << 20);
+        defer text.free();
+        writePart(&text, .effort);
+        setPart(.effort, text.items());
+    }
+    tellEffort();
+    return true;
 }
 
 const ProfileRef = ?*const prompts.Profile;
@@ -4400,6 +4443,7 @@ const HeadTest = struct {
         effort_told = @splat(false);
         effort_refused = false;
         effort_refused_by_profile = false;
+        effort_set = null;
     }
 
     fn end(h: HeadTest) void {
@@ -4606,6 +4650,52 @@ test "an effort the profile does not take: its own goes out, said once; the next
         try t.expect(std.mem.startsWith(u8, head.items(), a));
     }
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using high (AWL_PROFILE=off sends it as written)"));
+}
+
+test "/effort: setEffort rewrites the head for the next request; default returns to the profile" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    HeadTest.shown.reset();
+    const medium = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"medium\",\"max_tokens\":";
+    const high = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":";
+    const glim = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":";
+    const no_effort = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":";
+    h.fresh("a", "");
+    try t.expect(std.mem.startsWith(u8, head.items(), medium));
+    try t.expect(!setEffort(""));
+    try t.expect(std.mem.startsWith(u8, head.items(), medium));
+    try t.expect(setEffort("high"));
+    try t.expect(std.mem.startsWith(u8, head.items(), high));
+    try t.expectEqualStrings("high", sessionEffort().?);
+    try t.expectEqualStrings("high", effortInfo().set.?);
+    try t.expectEqualStrings("high", effortInfo().sent.?);
+    try t.expectEqual(EffortSource.session, effortInfo().source);
+    effort = "low";
+    try t.expect(setEffort("minimal"));
+    try t.expect(std.mem.startsWith(u8, head.items(), "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"minimal\",\"max_tokens\":"));
+    setModel("muse-glimmer-1.5");
+    try t.expect(std.mem.startsWith(u8, head.items(), glim));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using high (AWL_PROFILE=off sends it as written)"));
+    try t.expect(setEffort(null));
+    try t.expect(std.mem.startsWith(u8, head.items(), "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"low\",\"max_tokens\":"));
+    try t.expectEqualStrings("low", effortInfo().set.?);
+    setModel("a");
+    try t.expect(std.mem.startsWith(u8, head.items(), "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"low\",\"max_tokens\":"));
+    try t.expect(setEffort("off"));
+    try t.expect(std.mem.startsWith(u8, head.items(), no_effort));
+    try t.expectEqual(null, effortInfo().sent);
+    try t.expect(setEffort(null));
+    try t.expect(std.mem.startsWith(u8, head.items(), "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"low\",\"max_tokens\":"));
+    try t.expectEqualStrings("low", sessionEffort().?);
+    try t.expectEqual(EffortSource.flag, effortInfo().source);
+    effort = null;
+    try t.expectEqual(null, effortInfo().set);
+    try t.expectEqual(EffortSource.default, effortInfo().source);
+    try t.expectEqualStrings("medium", effortInfo().sent.?);
+    try t.expect(setEffort("high"));
+    try t.expect(setEffort("high"));
+    try t.expect(std.mem.startsWith(u8, head.items(), high));
 }
 
 test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep leaves it" {
