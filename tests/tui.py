@@ -3706,6 +3706,24 @@ class Term:
         return "".join(t if w else t.rstrip() + "\n" for t, w in rows)  # a wrapped row's last space is text
 
 
+def esc_then_ctrl_c():
+    """Esc, then Ctrl-C, while the turn ends between them: what was queued goes back to the prompt, and is not sent and stopped."""
+    for end in (0.6, 0.65, 0.7):
+        t = Tui([{"delay": end, "content": "END"}, {"delay": 3, "content": "NEXT"}])
+        t.send("go\r", 0.3)
+        t.send("queued words\r", 0.3)
+        t.send("\x1b", 0.09)
+        t.send("\x03", 0.8)
+        x = Term(t.rows, t.cols)
+        x.feed(t.out)
+        rows = ["".join(r).rstrip() for r in x.grid]
+        check("Esc, Ctrl-C 90 ms later, a turn of %.2f s: the queued message is back in the prompt" % end, any(r == " \u203a queued words" for r in rows) and len(t.reqs()) == 1 and "\u258c  queued words" not in rows, rows)
+        t.close()
+
+
+esc_then_ctrl_c()
+
+
 def child_rows():
     """A row per running subagent and background agent above the timer line: what it does, for how long, how it ended."""
     ask = [{"name": "agent", "arguments": {"prompt": "part %d of the audit" % i}} for i in range(9)]

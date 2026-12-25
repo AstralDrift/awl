@@ -794,7 +794,7 @@ fn runAgent(ed: *Editor) void {
         secs += agent.run_secs;
         _ = pump();
         if (o != .done) break;
-        if (q_count > 0 and escEnds()) {
+        if (q_count > 0 and (escEnds() or stopWaits())) {
             o = .cancelled;
             break;
         }
@@ -1130,6 +1130,13 @@ fn escEnds() bool {
         if (!pump()) break;
     }
     return false;
+}
+
+fn stopWaits() bool {
+    var p = [1]linux.pollfd{.{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }};
+    if ((sys.check(sys.poll(&p, 1, 0)) catch 0) == 0) return false;
+    sys.drainSignals();
+    return true;
 }
 
 fn pump() bool {
