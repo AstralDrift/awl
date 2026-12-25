@@ -15,11 +15,12 @@ RTX 4090.
 | | awl | Pi 1.10.0, published |
 |---|---:|---:|
 | Solved | 76 of 88 (86.4%) | 75.0%: 65 of 87 (74.7%), then 66 of 88 (75.0%) |
-| Solved, of the 42 tasks awl had never been run on | 34 (81.0%) | not compared |
+| Solved, of the 23 tasks with no earlier awl run | 18 (78.3%) | not compared |
 
 - **Pi's result** is the one on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard),
   as it stood on 2026-12-25 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/4be7a6f45279673f331ac6a31713e76f94abf0bb/index.json),
-  row `muse15-q4`). It is the average of two runs, with a 95% interval from 66.8% to 83.2%. Until 2026-12-24 the board showed
+  row `muse15-q4`). The board averages each task over its runs first, which gives 75.0%, with a 95%
+  interval from 66.8% to 83.2%. Until 2026-12-24 the board showed
   the first run alone, as 65 of 88. We did not run Pi on all tasks ourselves.
 - **Tasks without a score.** Since 2026-12-24 the board leaves out a task that a fault left without a score, one in Pi's first
   run. awl had two, qemu-startup and qemu-alpine-ssh. We count them as not solved. Counted the board's way, awl has 76 of 86
@@ -30,8 +31,8 @@ RTX 4090.
   were temperature 1.0 and top-p 0.95 [on the board](https://github.com/NielsRogge/harbor-hf-jobs/blob/20ac2ff/harbor_hf/models.yaml#L201) and here.
   The task's container was the sandbox, so awl's own was off.
 - **What differs:**
-  - **Machine.** The board's runner names an H200 for this model; awl's model ran on an RTX 4090. Details of the model
-    server may differ too.
+  - **Machine.** The board's runner names an H200 for this model; awl's model ran on an RTX 4090. awl's server also
+    used top-k 64 and a 4-bit key-value cache; the board's settings name neither.
   - **Tasks at once.** Pi worked on 4 tasks at once, awl on one.
   - **Draft model.** A small draft model (DFlash) sped up awl's server. The board's runner names none for this model.
   - **Repeated tasks.** In each run one attempt per task counts, but not every task was run only once. The board's checker
@@ -50,7 +51,9 @@ RTX 4090.
   from about 0 to 23. If both were equally good, a gap this large in either direction would come up by chance about 8 times in
   100 (Fisher's exact test, two-sided, p = 0.085). Both of Pi's runs together make luck less likely (p = 0.038), but that
   test takes two runs of one task as two separate tasks, so it says too much.
-- **Development tasks.** awl had been run before on 46 of the 88 tasks, on some of them many times, and solved 42 of those.
+- **Development tasks.** awl had been run before on 65 of the 88 tasks and solved 58 of those. That counts version 2.0 of the
+  same tasks and runs that were stopped; some tasks had been run dozens of times. awl's `fetch` tool came out of one of them,
+  sqlite-db-truncate.
 - **Not solved (12).** configure-git-webserver, db-wal-recovery, filter-js-from-html, gcode-to-text, large-scale-text-editing,
   make-doom-for-mips (out of time), raman-fitting, sanitize-git-repo, torch-pipeline-parallelism, train-fasttext, and
   qemu-startup and qemu-alpine-ssh. The checker of the last two could not run, twice each, because a package it downloads

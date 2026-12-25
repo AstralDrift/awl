@@ -109,8 +109,8 @@ The sandbox has limits:
 Pi's result is the average of its two runs on the
 [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard) on 2026-12-25; we ran awl once,
 with that board's settings, on another machine. The lead could still be luck: if both were equally good, a gap as large as
-the one to Pi's better run would come up by chance about 8 times in 100 (p = 0.085). awl had been developed with some of
-the tasks. On the 42 it had never been run on, it solved 34.
+the one to Pi's better run would come up by chance about 8 times in 100 (p = 0.085). awl had been run
+before on most of the tasks, and developed with some. On the 23 that we find no earlier awl run of, it solved 18.
 
 **The program itself, awl v0.7.0 and Pi 1.11.0 on one machine, without a model:**
 
