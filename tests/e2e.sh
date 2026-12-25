@@ -4064,6 +4064,31 @@ for mode in fresh compact; do
   (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -c -p "$second" >/dev/null 2>"$W/o")
   again $mode "$second" && ok "$mode: four resets in a resumed session keep the second task and the newest checklist" || bad "$mode: second task across resets" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
 done
+# a session past 16,384 messages, once the size of the index: no reset was made, so the request was refused (#300)
+for mode in fresh compact; do
+  mkdir -p "$W/long-$mode/awl/sessions" "$W/again"
+  python3 - "$W/long-$mode/awl/sessions/20261101-120000-9998.jsonl" "$W/again" <<'EOF'
+import json, sys
+with open(sys.argv[1], "w") as f:
+    def line(o): f.write(json.dumps(o, separators=(",", ":")) + "\n")
+    line({"awl": "0.7.0", "model": "m", "cwd": sys.argv[2]})
+    line({"role": "user", "content": "first task"})
+    for i in range(8300):
+        line({"role": "assistant", "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo %d"}' % i}}]})
+        line({"role": "tool", "tool_call_id": f"c{i}", "content": f"out {i} " * 5})
+EOF
+  echo '[{"content":"a summary that is long enough to be taken for one"}]' >"$W/long.json"
+  serve "$W/long.json" --ctx 100000 --window 100000
+  (cd "$W/again" && XDG_STATE_HOME="$W/long-$mode" AWL_CTX_MODE=$mode timeout 60 "$AWL" -c -p "next task" >/dev/null 2>"$W/o")
+  rc=$?
+  python3 - "$LOG" $rc 2>"$W/pe" <<'EOF' && ok "$mode: awl -c resets a session of 16,601 messages" || bad "$mode: awl -c on 16,601 messages" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+assert sys.argv[2] == "0" and len(m) < 5000, (sys.argv[2], len(m))
+s = json.dumps(m)
+assert "first task" in s and "next task" in s and "out 8299 " in s, s[-600:]
+EOF
+done
 # a resumed file with awl's own note after the second task, reset with the new prompt still among the kept messages
 serve "$W/again1.json" --window 100000 --bpt 4
 (cd "$W/again" && "$AWL" -p "first task" >/dev/null 2>&1)

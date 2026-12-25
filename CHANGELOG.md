@@ -203,6 +203,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   has passed, keep-alives and empty pieces do not count as data for `AWL_TIMEOUT`; `fetch` takes at most two minutes, or the time the
   run has left, and gives the model the part of the page that came; the model list and the quota requests have an end too.
 - A reply that stops right after a usage count, with no end sent, is no longer taken as whole after `AWL_TIMEOUT`.
+- A session of more than 16,384 messages is reset like any other, and `awl -c` can open it; the request went out whole and was refused.
+- `AWL_KEEP_REASONING`, and a prompt right after images that were read, no longer cost time that grows with the square of a
+  long session's length.
 
 ## v0.7.0 (2026-12-24)
 
