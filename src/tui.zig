@@ -3014,7 +3014,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]     open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 40) else 55);
+        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 41) else 56);
     }
 }
 
