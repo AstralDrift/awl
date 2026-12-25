@@ -9,6 +9,9 @@ pub const paste_end = "\x1b[201~";
 
 pub var fd: sys.fd_t = -1;
 pub var continued = false;
+pub var away = false;
+pub var suspended = false;
+pub var stops: usize = 0;
 pub var log: *const fn ([]const u8) void = undefined;
 var tty: sys.fd_t = sys.stdin;
 var filled: sys.fd_t = -1;
@@ -27,6 +30,8 @@ pub fn start(orig: *const linux.termios, on_input: *const fn ([]const u8) void) 
     };
     log = on_input;
     filled = @intCast(try sys.check(linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK)));
+    const on_cont = linux.Sigaction{ .handler = .{ .handler = &wentOn }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
+    _ = try sys.check(linux.sigaction(.CONT, &on_cont, null));
     if (openAgain()) |again| {
         tty = again;
         var act = linux.Sigaction{ .handler = .{ .handler = &arrived }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
@@ -72,6 +77,39 @@ fn arrived(_: linux.SIG) callconv(.c) void {
     take();
 }
 
+fn wentOn(_: linux.SIG) callconv(.c) void {
+    const errno = sys.last_errno;
+    defer sys.last_errno = errno;
+    stops +%= 1;
+    continued = true;
+    wake();
+}
+
+fn wake() void {
+    const one: u64 = 1;
+    _ = linux.write(filled, std.mem.asBytes(&one), @sizeOf(u64));
+}
+
+pub fn inFront() bool {
+    var group: linux.pid_t = 0;
+    return linux.errno(linux.tcgetpgrp(tty, &group)) != .SUCCESS or group == linux.getpgid(0);
+}
+
+pub fn regained() bool {
+    const h = Hold.on();
+    defer h.off();
+    if (held.len == 0) empty();
+    continued = false;
+    const front = inFront();
+    if (front == away) {
+        var ev = linux.epoll_event{ .events = linux.EPOLL.IN, .data = .{ .fd = tty } };
+        _ = linux.epoll_ctl(fd, if (front) linux.EPOLL.CTL_ADD else linux.EPOLL.CTL_DEL, tty, &ev);
+    }
+    away = !front;
+    if (away) continued = true;
+    return front;
+}
+
 const Hold = struct {
     before: linux.sigset_t,
 
@@ -89,7 +127,7 @@ const Hold = struct {
 };
 
 fn take() void {
-    if (!ours or gone) return;
+    if (!ours or gone or !inFront()) return;
     var b: [4096]u8 = undefined;
     while (held.cap - held.len >= b.len and waiting(tty, 0)) {
         const n = sorter.read(&b) orelse break;
@@ -102,8 +140,7 @@ fn take() void {
             held.add(b[sorter.stopped..n]);
         } else held.add(b[0..n]);
     }
-    const one: u64 = 1;
-    if (held.len > 0 or gone) _ = linux.write(filled, std.mem.asBytes(&one), @sizeOf(u64));
+    if (held.len > 0 or gone) wake();
 }
 
 fn dropTyped() void {
@@ -187,8 +224,7 @@ pub fn putBack(keys: []const u8) void {
     std.mem.copyBackwards(u8, all[held_at + short ..], all[held_at..was]);
     held_at = held_at + short - keys.len;
     @memcpy(all[held_at..][0..keys.len], keys);
-    const one: u64 = 1;
-    _ = linux.write(filled, std.mem.asBytes(&one), @sizeOf(u64));
+    wake();
 }
 
 pub const Dropped = struct { any: bool, typed: bool, open: bool, m: u8 };
@@ -275,8 +311,9 @@ const Sorter = struct {
 
     fn send(self: *Sorter, signal: linux.SIG) void {
         if (self.drops_output) dropOutput();
+        const before = stops;
         _ = linux.kill(0, signal);
-        if (signal == .TSTP) continued = true;
+        if (signal == .TSTP and stops != before) suspended = true;
     }
 };
 

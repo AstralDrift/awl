@@ -24,9 +24,12 @@ const terminal = @import("terminal.zig");
 
 var orig: linux.termios = undefined;
 var have_orig = false;
+var mode_signals = false;
+var mode_set: linux.termios = undefined;
 
 fn setMode(signals: bool) void {
     if (!have_orig) return;
+    mode_signals = signals;
     var t = orig;
     t.lflag.ECHO = false;
     t.lflag.ICANON = false;
@@ -37,7 +40,12 @@ fn setMode(signals: bool) void {
     t.cc[@intFromEnum(linux.V.MIN)] = 1;
     t.cc[@intFromEnum(linux.V.TIME)] = 0;
     t.cc[@intFromEnum(linux.V.QUIT)] = 0; // _POSIX_VDISABLE: no SIGQUIT (and core dump) mid-turn
+    if (!terminal.inFront()) {
+        terminal.continued = true;
+        return;
+    }
     _ = linux.ioctl(sys.stdin, linux.T.CSETS, @intFromPtr(&t));
+    mode_set = t;
     out("\x1b[?2004h"); // bracketed paste, asked for again each time: the shell turns it off around Ctrl-Z and fg
 }
 
@@ -50,6 +58,8 @@ fn leave() void {
 pub fn restore() void {
     herdr.release();
     if (!have_orig) return;
+    terminal.away = false;
+    const front = terminal.inFront();
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
     selcopy.stop();
@@ -57,8 +67,11 @@ pub fn restore() void {
     settle(false);
     terminal.lend();
     sys.event = null;
-    _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
-    out("\x1b[?2004l\x1b[?1004l\x1b[?25h\x1b[0m");
+    if (front) {
+        _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
+        out("\x1b[?2004l");
+    }
+    out("\x1b[?1004l\x1b[?25h\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
 }
 
@@ -81,9 +94,11 @@ fn settle(keep: bool) void {
 }
 
 var title_on = false; // AWL_TITLE=off keeps the terminal's title
+var title_mark: []const u8 = "";
 
 /// The terminal's title: a state mark (⋯ working, ? waiting for you) and the folder's name.
 fn setTitle(mark: []const u8) void {
+    title_mark = mark;
     if (!title_on) return;
     var nb: [128]u8 = undefined;
     var n: usize = 0;
@@ -106,6 +121,7 @@ fn setTitle(mark: []const u8) void {
 }
 
 fn out(s: []const u8) void {
+    if (terminal.away) return;
     ui.sceneEnd();
     sys.writeAll(sys.stdout, s) catch {};
 }
@@ -142,6 +158,7 @@ fn leaveFull() void {
 /// Full-screen mode: compose the rows under the conversation (live area while a turn
 /// runs, the input, the status line) and draw.
 fn fullDraw() void {
+    if (terminal.away) return;
     const w: usize = sys.termCols();
     const h: usize = sys.termRows();
     var b = Buf.init(1 << 20);
@@ -375,6 +392,10 @@ pub fn repl() u8 {
         var typed = Buf.init(text.len);
         defer typed.free();
         (marked.Text{ .bytes = text }).addPlain(&typed);
+        if (std.mem.eql(u8, typed.items(), "/")) {
+            noteBareSlash();
+            continue;
+        }
         const is_command = std.mem.startsWith(u8, text, "/");
         if (is_command) if (command(typed.items(), .{ .bytes = text })) |quit| {
             if (quit) {
@@ -981,10 +1002,10 @@ fn askUser() tools.Answer {
     const asked_at = sys.nowNs();
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
-        tellAgain();
+        if (tellAgain()) ready_at = sys.nowNs() + read_ns;
         var now = [2]u16{ sys.termRows(), sys.termCols() };
         if (size == null or !std.mem.eql(u16, &now, &size.?)) {
-            if (size != null and !screen.on) {
+            if (size != null and !screen.on and !terminal.away) {
                 var w = [1]linux.pollfd{.{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 }};
                 while (sys.check(sys.poll(&w, 1, 300)) catch 0 > 0) sys.drainResize();
                 ui.askCursor();
@@ -1018,7 +1039,7 @@ fn askUser() tools.Answer {
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 },
         };
-        if (sys.check(sys.poll(&p, p.len, if (screen.on) 250 else 1000)) catch 0 == 0) {
+        if (sys.check(sys.poll(&p, p.len, if (screen.on or terminal.continued) 250 else 1000)) catch 0 == 0) {
             ui.tick();
             continue;
         }
@@ -1030,6 +1051,7 @@ fn askUser() tools.Answer {
             sys.drainResize();
             continue;
         }
+        if (terminal.continued) continue;
         var b: [512]u8 = undefined;
         var n = terminal.read(&b);
         if (n == 0) return .cancel;
@@ -1164,7 +1186,7 @@ fn stopWaits() bool {
 }
 
 fn pump() bool {
-    tellAgain();
+    _ = tellAgain();
     pollKids();
     if (dash_busy) {
         busyDash();
@@ -1254,7 +1276,7 @@ fn closeBusyDash() void {
     if (editor) |ed| ed.pasting = false;
     dash_closed_at = sys.nowNs();
     setMode(true);
-    ui.hold(false);
+    ui.hold(terminal.away);
     watch_until = sys.nowNs() + 15 * std.time.ns_per_s; // an agent may have been started
     _ = pollAgentsAs(true);
     if (screen.on) fullDraw();
@@ -1499,6 +1521,10 @@ fn heldCommand() []const u8 {
     return taken.items();
 }
 
+fn noteBareSlash() void {
+    ui.note("/ alone is not sent · /help lists the commands", .{});
+}
+
 fn quitUnsent() void {
     while (q_n > 0) {
         const end = queuedEnd(0);
@@ -1521,6 +1547,11 @@ fn noteUnsent(t: []const u8) void {
 fn queueDraft() void {
     const t = std.mem.trim(u8, draft_mem[0..draft_n], " \t\n");
     if (t.len == 0) return;
+    if (t.len == 1 and marked.isSlash(t[0])) {
+        draft_n = 0;
+        ui.draft_changed = true;
+        return noteBareSlash();
+    }
     const kind: u8 = if (waitsForTurn(t)) queued_command else queued_text;
     if (kind == queued_text and prompts.refuses(.{ .bytes = t })) return noteRefused();
     if (q_n + t.len + 2 > q_mem.len) return ui.note("too much is queued: not sent yet", .{});
@@ -1775,7 +1806,7 @@ fn shell(cmd: []const u8) void {
     const t = sys.wallMs();
     const t0 = sys.nowNs();
     ui.startTurn();
-    sys.tick = &ui.tick;
+    sys.tick = &shellTick;
     defer {
         sys.tick = null;
         ui.endTurn();
@@ -2362,19 +2393,57 @@ fn watching() bool {
 /// Read the agents' status files; print a note for each one that finished or needs an
 /// answer. True when the status line changed (or a note was printed).
 fn pollAgents() bool {
-    tellRest();
+    _ = tellRest();
     return pollAgentsAs(false);
 }
 
-fn tellRest() void {
-    if (dash.busy) return;
-    tellAgain();
-    herdr.report(if (tools.agentsAtWork()) .working else .idle);
+fn tellRest() bool {
+    const back = tellAgain();
+    if (!dash.busy) herdr.report(if (tools.agentsAtWork()) .working else .idle);
+    return back;
 }
 
-fn tellAgain() void {
-    if (terminal.continued) herdr.repeat() else herdr.retry();
-    terminal.continued = false;
+fn tellAgain() bool {
+    const was_away = terminal.away;
+    const back = terminal.continued and terminal.regained();
+    if (back) takeUp(was_away or lentToShell()) else if (terminal.away and !was_away) takenOver();
+    if (back) herdr.repeat() else herdr.retry();
+    return back;
+}
+
+fn takenOver() void {
+    play = null;
+    ui.scene = null;
+    if (editor) |e| {
+        e.up = false;
+        e.row = 0;
+    }
+    ui.takenOver(terminal.away);
+}
+
+fn lentToShell() bool {
+    defer terminal.suspended = false;
+    var now: linux.termios = undefined;
+    if (terminal.suspended or linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&now))) != .SUCCESS) return true;
+    return !std.meta.eql(now.lflag, mode_set.lflag) or !std.meta.eql(now.iflag, mode_set.iflag);
+}
+
+fn takeUp(lent: bool) void {
+    if (lent) takenOver();
+    setMode(mode_signals);
+    if (editor != null) out("\x1b[?1004h");
+    if (screen.on or dash.on) out("\x1b[?1049h");
+    if (screen.on) out(mouse_on);
+    out(vector.hide());
+    if (lent) out("\x1b[?25h");
+    setTitle(title_mark);
+    if (!dash_busy) ui.hold(false);
+    if (dash.on) dash.again() else ui.tick();
+}
+
+fn shellTick() void {
+    _ = tellAgain();
+    ui.tick();
 }
 
 /// `quiet`: just catch up (the dashboard already showed what changed).
@@ -2450,10 +2519,11 @@ fn dashWait(ms: i32) sys.Error!bool {
 /// The dashboard reads keys through the editor's input buffer.
 fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
-    tellRest();
+    _ = tellRest();
     if (paste.left.len > 0) return pastedKey();
     if (ed.in_i == ed.in_n) {
-        const ready = if (dash.waitFd() < 0) http.wait(terminal.fd, ms) catch return .eof else dashWait(ms) catch return .eof;
+        const slice = if (terminal.continued) @min(ms, 250) else ms;
+        const ready = if (dash.waitFd() < 0) http.wait(terminal.fd, slice) catch return .eof else dashWait(slice) catch return .eof;
         if (!ready) return .none;
     }
     const c = ed.byte() orelse return .eof;
@@ -3290,7 +3360,7 @@ const Editor = struct {
                 var size = [2]u16{ sys.termRows(), sys.termCols() };
                 while (!(http.wait(terminal.fd, 250) catch return 3)) {
                     if (self.woken()) return null;
-                    tellRest();
+                    if (tellRest()) break;
                     selcopy.expire();
                     sys.event_fd = selcopy.pollFd();
                     const now = [2]u16{ sys.termRows(), sys.termCols() };
@@ -3301,13 +3371,13 @@ const Editor = struct {
                 }
             } else while (true) {
                 const ms: i32 = if (owlDue()) |due| due else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1;
-                if (http.wait(terminal.fd, if (ms < 0 and herdr.waits()) 1000 else ms) catch return 3) break;
+                if (http.wait(terminal.fd, if (terminal.continued) 250 else if (ms < 0 and herdr.waits()) 1000 else ms) catch return 3) break;
                 if (owlDue() != null) {
                     owlTick();
                     continue;
                 }
                 if (self.woken()) return null;
-                tellRest();
+                if (tellRest()) break;
                 selcopy.expire(); // a selection still being read after 5 s is dropped
                 sys.event_fd = selcopy.pollFd();
                 if (modal or ms < 0) continue;
@@ -3316,6 +3386,7 @@ const Editor = struct {
                 _ = pollAgents();
                 self.render();
             }
+            _ = tellAgain();
             if (!self.fill()) return null;
             if (owlDue() != null and !modal and play.?.frame() > play.?.was) owlTick();
         }
@@ -4251,6 +4322,7 @@ const Editor = struct {
     }
 
     fn render(self: *Editor) void {
+        if (terminal.away) return;
         if (screen.on) {
             if (!self.up) ui.gap();
             self.up = true;
@@ -4279,7 +4351,7 @@ const Editor = struct {
         defer b.free();
         const drawn = hi - lo + @intFromBool(lo > 0) + @intFromBool(foot);
         if (play) |*p| {
-            if (p.t0 != 0 and p.up(self, @max(p.low, drawn)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn);
+            if (p.t0 != 0 and p.up(self, @max(p.low, drawn + offered_rows)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn + offered_rows);
         }
         const room = @as(usize, sys.termRows()) -| (drawn + @max(offered_rows, 1));
         if (self.up) {

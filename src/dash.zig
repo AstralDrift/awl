@@ -201,6 +201,12 @@ pub fn open() void {
     startWatch();
 }
 
+pub fn again() void {
+    out("\x1b[?25l\x1b[H\x1b[2J");
+    last_frame.reset();
+    draw();
+}
+
 /// Give the screen back.
 pub fn close() void {
     on = false;
@@ -909,7 +915,7 @@ fn draw() void {
     b.add("\x1b[0m\x1b[K");
     if (cursor) |c| b.print("\x1b[{d};{d}H\x1b[?25h", .{ c[0], c[1] }) else b.add("\x1b[?25l");
     b.add("\x1b[?2026l");
-    if (std.mem.eql(u8, frame.items(), last_frame.items())) return;
+    if (@import("terminal.zig").away or std.mem.eql(u8, frame.items(), last_frame.items())) return;
     out(frame.items());
     last_frame.reset();
     last_frame.add(frame.items());

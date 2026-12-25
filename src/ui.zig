@@ -302,6 +302,22 @@ pub fn hold(on_: bool) void {
     if (zoned()) frame();
 }
 
+pub fn takenOver(away: bool) void {
+    live = false;
+    live_over.truncate(0);
+    scrolled_off = 0;
+    zone_size = .{ 0, 0 };
+    zone_was.truncate(0);
+    floor = 0;
+    room_above = false;
+    cursor_hidden = false;
+    if (!away or holding) return;
+    stash(sys.stdout);
+    holding = true;
+    held_out.add(pending.items());
+    pending.truncate(0);
+}
+
 /// Bytes for the terminal, held while the agents view is up.
 pub fn write(s: []const u8) void {
     sceneEnd();

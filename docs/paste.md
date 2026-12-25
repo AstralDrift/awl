@@ -78,8 +78,8 @@ every `@file`. To send only the path of a file, delete the `@`.
 
 ## What it cannot do
 
-- **Between Ctrl-Z with `fg` and the end of that turn**, pastes have no markers: the shell turned them
-  off. awl asks for them again at the next prompt.
+- **While awl is stopped or in the background** (Ctrl-Z, `bg`) the shell has the terminal and gets what you paste. After
+  `fg` awl asks for the markers again within a quarter of a second, in a turn too; a paste in that moment has none.
 - **Middle click in `awl --full`.** Full screen asks for mouse reports (the wheel scrolls), so the
   terminal hands the click to awl instead of pasting. Hold Shift while clicking (kitty:
   `paste_selection_grabbed shift+middle`), or paste with the keyboard. awl says so when it sees the click.
