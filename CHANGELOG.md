@@ -59,6 +59,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   Without a sandbox, a `-p` or `--bg` run that stops its jobs also ends what a command, a background job or one past its
   timeout started with `setsid` and left writing to its output; it stayed. Commands of such a `-p` run no longer get
   descriptors above 2 that awl's caller had open (`awl -p 9<file`), since any of them may outlive awl.
+- A server a command starts with `&` is no longer cut off from its output when 16 others run, a command past its timeout
+  is no longer killed because 16 jobs run, and what a finished background job left running takes no job's place. With more
+  jobs than the agents view lists, it lists the newest.
 - A message of yours, the first one too, that awl estimates at over a third of the context window (by the server's count
   that is between a quarter and a half) no longer fills each fresh context again: a context reset carries it by its start
   and end and names the lines of the session view that hold all of it. With a first prompt of 100 KB in a 32K window a run
