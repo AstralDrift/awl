@@ -1359,6 +1359,7 @@ test "a status file read while its owner writes it is whole" {
     try t.expect(live_fd >= 0);
     const pid = linux.fork();
     if (pid == 0) while (true) {
+        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
         progress(1);
         activity("bash", "a longer line than thinking");
     };

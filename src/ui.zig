@@ -5,7 +5,7 @@ const sys = @import("sys.zig");
 const prompts = @import("prompts.zig");
 const marked = @import("marked.zig");
 
-pub var quiet = false; // tests
+pub var quiet = @import("builtin").is_test; // tests
 pub var color = false; // stdout is a terminal
 pub var no_color = false; // NO_COLOR is set: bold and dim stay, hues go
 pub var oneshot = false;

@@ -4648,6 +4648,7 @@ test "sandbox: a guarded file replaced while it starts: started again with one w
         const parent = linux.getpid();
         const helper = linux.fork();
         if (helper == 0) while (true) {
+            _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
             var hb: [64]u8 = undefined;
             var kb: [4096]u8 = undefined;
             var it = std.mem.tokenizeScalar(u8, sys.readFile(std.fmt.bufPrint(&hb, "/proc/{d}/task/{d}/children", .{ parent, parent }) catch unreachable, &kb) catch "", ' ');
