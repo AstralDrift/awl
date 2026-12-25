@@ -505,6 +505,14 @@ if python3 "$HERE/abstract.py" kernel; then
   failing_awl channel 2
   got=$(AWL=$W/failing-awl ab_run "{\"name\":\"bash\",\"arguments\":{\"command\":\"echo ran >>ran.txt; python3 a.py listen $AB-lost\",\"background\":true}},$(bash_call "$mark")" AWL_SANDBOX_NET=on)
   grep -q 'background fork: IO$' <<<"$got" && all_ended && [ "$(ran)" = 1 ] && ok "the thread's channel breaks as a background job starts: the job is refused, and does not run" || bad "channel breaks as a background job starts" "$got; $(ran) ran; $(cat "$W/terr")"
+  # The answer was given and awl cannot read it: the command has started, and does not go on.
+  on="sleep 1.5; echo on >>ran.txt"
+  failing_awl heard 1
+  got=$(AWL=$W/failing-awl ab_run "{\"name\":\"bash\",\"arguments\":{\"command\":\"$on\",\"network\":true}},$(bash_call "sleep 2"),$net_mark" AWL_MODE=full)
+  [ "$(reached)" = "spawn fork:,host refused refused," ] && all_ended && [ "$(cat "$PA/ran.txt")" = ran ] && grep -q 'spawn fork: IO$' <<<"$got" && ok "awl cannot read that a command with network: true has started: it is refused and ended, and the next one runs" || bad "a started command awl did not hear of, network: true" "$got; $(cat "$PA/ran.txt" "$W/terr")"
+  failing_awl heard 3
+  got=$(AWL=$W/failing-awl ab_run "$(bash_call "$mark"),{\"name\":\"bash\",\"arguments\":{\"command\":\"$on\",\"background\":true}},$(bash_call "sleep 2")" AWL_SANDBOX_NET=on)
+  grep -q 'background fork: IO$' <<<"$got" && all_ended && [ "$(cat "$PA/ran.txt")" = ran ] && ok "the same for a background job with AWL_SANDBOX_NET=on" || bad "a started job awl did not hear of" "$got; $(cat "$PA/ran.txt" "$W/terr")"
   if [ $nest = 1 ]; then
     printf '#!/bin/sh\nexec bwrap --dev-bind / / --unshare-user %s "$@"\n' "$AWL" >"$W/nested-awl"
     chmod +x "$W/nested-awl"

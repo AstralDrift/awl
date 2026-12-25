@@ -14,6 +14,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   then took back the fork's or a turn too many; after `/new` or `/resume` it took back a turn of the conversation before.
 - `/undo` and `/rewind` keep the saved copy of a file they left alone or could not write: once the reason is gone, `/undo`
   puts it back. Before, that copy was dropped with the turn, and so was what commands changed when git failed.
+- A command with the network whose start awl could not read the answer to is ended, not left to run.
 - Escape held down at a question stops the task, and so do many Escapes that arrive at once.
 - `/fork` after `/compact` goes on with the compacted context.
 - After a rewind, `/undo` works in the conversation that was kept too.

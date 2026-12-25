@@ -3509,6 +3509,11 @@ const Forker = struct {
                 if (linux.errno(pid_rc) == .SUCCESS) endLost(@intCast(pid_rc));
                 return 1;
             };
+            var heard: [1]u8 = undefined;
+            if ((sys.read(fd, &heard) catch 0) != 1) {
+                if (linux.errno(pid_rc) == .SUCCESS) endLost(@intCast(pid_rc));
+                return 1;
+            }
         }
     }
 
@@ -3534,6 +3539,7 @@ const Forker = struct {
         var pid_rc: usize = undefined;
         try sys.writeAll(channel, std.mem.asBytes(&r));
         if (try sys.read(channel, std.mem.asBytes(&pid_rc)) != @sizeOf(usize)) return error.Closed;
+        try sys.writeAll(channel, &.{1});
         return pid_rc;
     }
 };
