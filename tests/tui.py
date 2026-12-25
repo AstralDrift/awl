@@ -11470,7 +11470,7 @@ def herdr_state():
     x.send("fg\r")
     check("herdr: after Ctrl-Z and fg the state is said again (Herdr drops it while the shell has the pane)",
           up and h.until(["idle", "working", "working"]), h.states())
-    x.send("\x1b")
+    x.send("\x03")  # not Esc: bash gives the terminal back in line mode, and awl sets its own when the turn ends
     up = h.until(["idle", "working", "working", "idle"])
     x.send("!touch begun; sleep 3\r")
     end = time.time() + 8
