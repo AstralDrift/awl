@@ -316,6 +316,7 @@ pub fn mark() usize {
 }
 
 pub fn forget(from: usize) void {
+    if (from < log.len and at(from).kind == .absent) removeMade(at(from).path, at(from).was.folders);
     log.truncate(from);
 }
 

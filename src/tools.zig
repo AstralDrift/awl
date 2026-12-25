@@ -5028,6 +5028,19 @@ test "a write or an edit that is refused or fails leaves nothing to undo" {
         try t.expect(!(try run("edit", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/text\",\"old_string\":\"yours\",\"new_string\":\"x\"{s}}}", .{ d, all }), &out)).ok);
         try t.expectEqual(was, undo.newest());
     }
+    var before: linux.Sigaction = undefined;
+    _ = linux.sigaction(.XFSZ, &sys.no_op, &before);
+    var limit: linux.rlimit = undefined;
+    _ = linux.getrlimit(.FSIZE, &limit);
+    const room = limit.cur;
+    limit.cur = 0;
+    _ = linux.setrlimit(.FSIZE, &limit);
+    const full = try run("write", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/new/in/x\",\"content\":\"x\"}}", .{d}), &out);
+    limit.cur = room;
+    _ = linux.setrlimit(.FSIZE, &limit);
+    _ = linux.sigaction(.XFSZ, &before, null);
+    try t.expect(!full.ok and !sys.exists(try std.fmt.bufPrint(&pb, "{s}/no/new", .{d})));
+    try t.expectEqual(was, undo.newest());
     try t.expect((try run("write", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/text\",\"content\":\"x\"}}", .{d}), &out)).ok);
     try t.expectEqual(undo.current(), undo.newest());
 }
