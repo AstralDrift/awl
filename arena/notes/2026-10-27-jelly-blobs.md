@@ -12,6 +12,6 @@ Add/Reset buttons, count + bounce readout). One run per arm; awl -p, default ste
 Findings
 - The task is beyond this model in 45 min at ~45 tok/s: all three hit the same physics instability.
 - The skill did not change the method: B1 also tested the physics in Node by itself; A1/T1 never opened a browser.
-  No evidence of benefit -> not shipped (kept as arena/notes/candidates/web-ui-check-SKILL.md).
+  No evidence of benefit -> not shipped (the candidate is in git history: `git log -- arena/notes/candidates`).
 - AWL_THINK_MAX cut the first think from 9-16 min to ~3 min and gave more actions in the same time, with no visible
   harm; outcome unchanged (n=1). Stays opt-in until a task set shows pass rate holds.

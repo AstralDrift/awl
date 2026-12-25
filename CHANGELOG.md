@@ -118,7 +118,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   awl estimates results as they arrive and makes room before it sends. The fresh context keeps the newest
   results; what does not fit is cut in the middle, and the result says where the rest is.
   The estimate counts words, digits and signs, not bytes, so deeply indented JSON, padded logs and tables do not
-  start a fresh context early (docs/development.md, Token estimates).
+  start a fresh context early (docs/development.md at v0.7.0, Token estimates).
 - The `context X of Y` after a tool result includes that result. It showed the count from before the step's calls.
 - One notice to the model when the context gets tight, 10 points below `AWL_RESET_AT`, once per context.
 - A resumed session starts from the server's last count, which its file has; it started from bytes / 4. A count that
@@ -1234,7 +1234,7 @@ old sessions that hold such calls resume unchanged.
 - CI runs Ubuntu 22.04, Fedora, Debian, root, stock Ubuntu 24.04 and unprivileged containers, and
   every suite against the release binary. `tests/claims.txt` ties each sandbox promise to its check.
 - `tests/verify.sh` runs the suites a change calls for (`--all`: every one) and lists what was skipped;
-  [docs/development.md](docs/development.md) says what each suite covers and needs.
+  docs/development.md at v0.7.0 says what each suite covers and needs.
 - The embedding contract's exit 2 cases are checked (`-h`, an unknown flag, an empty `-p`, `-c`
   with `-r`, a numeric setting that is not a number), and that none of them sends a request.
 - The Ctrl-C and background-job checks look for their own process, seen running first. They

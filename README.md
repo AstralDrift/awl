@@ -139,7 +139,7 @@ OpenCode 29 of 40, Pi 27, awl 26.
   [see your quota](docs/quota.md)
 - **Build on it:** [run awl from a program](docs/embedding.md), [develop awl](docs/development.md),
   [benchmark a change](docs/benchmarks.md), [cut a release](docs/releasing.md)
-- **Follow it:** [changelog](CHANGELOG.md), [plan](PLAN.md)
+- **Follow it:** [changelog](CHANGELOG.md)
 
 ## License
 

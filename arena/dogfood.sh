@@ -5,7 +5,7 @@
 #
 #   arena/dogfood.sh NAME PROMPT_FILE [--h "awl pi"] [--base COMMIT] [--budget USD-per-harness]
 #
-# - Each harness works in a throwaway clone at /tmp/awl-dogfood/NAME-<harness> with no git remote,
+# - Each harness works in a throwaway clone at /var/tmp/awl-dogfood/NAME-<harness> with no git remote,
 #   so nothing can be pushed. Changes stay uncommitted there for review.
 # - Every request is logged (tokens, cost) under arena/results/dogfood/NAME/<harness>/.
 # - The prompt should say what to change and which checks to run (zig build test / e2e / check).
@@ -36,9 +36,9 @@ Z=$(cd "$REPO" && mise where zig) && export PATH="$Z:$PATH"
 (cd "$REPO" && zig build >/dev/null) # the awl doing the work = current main
 
 run() { # harness
-  local h=$1 wd=/tmp/awl-dogfood/$NAME-$1 out=$HERE/results/dogfood/$NAME/$1
+  local h=$1 wd=/var/tmp/awl-dogfood/$NAME-$1 out=$HERE/results/dogfood/$NAME/$1
   [ -e "$wd" ] && { echo "dogfood: $wd exists; pick a new NAME or remove it"; return 2; }
-  mkdir -p /tmp/awl-dogfood "$out"
+  mkdir -p /var/tmp/awl-dogfood "$out"
   git clone -q --no-hardlinks "$REPO" "$wd"
   git -C "$wd" checkout -q "$BASE_SHA"
   git -C "$wd" remote remove origin

@@ -43,8 +43,8 @@ expect pass "an AGENTS.md at the cap passes"
 
 tree
 # shellcheck disable=SC2016
-echo 'The loop lives in `src/gone.zig`.' >PLAN.md
-expect fail "a path to a file that is gone is rejected" 'PLAN.md names `src/gone.zig`, which does not exist'
+echo 'The loop lives in `src/gone.zig`.' >docs/plan.md
+expect fail "a path to a file that is gone is rejected" 'docs/plan.md names `src/gone.zig`, which does not exist'
 
 tree
 echo 'See [setup](setup.md).' >>docs/guide.md

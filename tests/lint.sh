@@ -88,7 +88,9 @@ if grep -nE '^\s*\.dependencies\b' build.zig.zon || grep -nE 'link_libc = true|l
 else ok "std lib only, no libc"; fi
 
 # Only the files named here connect, start programs or write (create, rename and delete too): a new one is a decision
-# for review. Tests and /dev/null do not count. Its limits are in docs/development.md. On `write`, `reads` is there only
+# for review. Tests and /dev/null do not count. It reads text, one file at a time: it does not see a call
+# through a helper or an alias of another file, `@field`, a system call number in a variable or inline assembly,
+# nor look for chmod, mount or ftruncate; an open whose flags come from a parameter or a function counts as a write. On `write`, `reads` is there only
 # for a helper of its tests, as `prompts` is, and `sys` for its open(): a real write added to them needs a reader's eye.
 effects=$(python3 - <<'PY'
 import glob, re

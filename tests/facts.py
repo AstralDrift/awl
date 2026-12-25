@@ -56,8 +56,8 @@ VALUES = [
     ("docs/benchmarks.md", r"`TB_N` concurrent trials \(default (\d+)\)", "arena/tb.sh", r"\$\{TB_N:-(\d+)\}", 1),
     ("docs/comparison.md", r"Defaults are ([\d.]+\d) and", "arena/tb.sh", r"\$\{TB_PI_VERSION:-([\d.]+)\}", 1),
     ("docs/comparison.md", r"Defaults are [\d.]+ and ([\d.]+\d)", "arena/tb.sh", r"\$\{TB_OC_VERSION:-([\d.]+)\}", 1),
-    ("docs/development.md", r"starts in under (\d+) ms", "tests/check.sh", r"\$ms <= (\d+)", 1),
-    ("docs/development.md", r"peaks under (\d+) MB", "tests/check.sh", r'"\$peak" -le (\d+)', 1024),
+    (USING, r"holds it to a (\d+) ms start", "tests/check.sh", r"\$ms <= (\d+)", 1),
+    (USING, r"ms start and (\d+) MB of memory", "tests/check.sh", r'"\$peak" -le (\d+)', 1024),
 ]
 
 

@@ -27,7 +27,7 @@ the pair, as vLLM and OpenAI-shaped servers do. --raw FILE appends each request 
 A turn with "gemini": true sends its tool calls as Gemini does (whole, no index, empty ids, a
 "sig" becomes extra_content.google.thought_signature).
 --window N counts each request's tokens itself (`count`: one per digit and capital, one per 3.5 other bytes: near the
-densest tokenizer in docs/development.md), reports that count as its usage, and refuses a
+densest tokenizer measured), reports that count as its usage, and refuses a
 request over N with HTTP 400 and the words of --refuse. --ctx is what the model list says, so the two can differ.
 --words 1 counts as a real tokenizer cuts: a word of 8 letters, three digits, a run of blanks or line ends, 16 signs in a row (within a
 tenth of o200k_base for code, prose, JSON at any indent, logs and tables padded with blanks; not for base64, hex or Chinese).

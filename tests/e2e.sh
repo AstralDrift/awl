@@ -7,7 +7,8 @@ set -u
 PART=${2:-all}
 case $PART in all | core | tui1 | tui2) ;; *) echo "e2e: no part '$PART' (core, tui1, tui2)" >&2; exit 2 ;; esac
 AWL=$(realpath "${1:-zig-out/bin/awl}")
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+case $HERE/ in /tmp/*) echo "e2e: this checkout is in /tmp, which the model's commands can write, so checks fail that pass elsewhere: use one outside /tmp" >&2; exit 2 ;; esac
 W=$(mktemp -d)
 # /tmp is tmpfs; the session-lock checks also run on the disk the repo is on (btrfs, ext4), whose lock table
 # names devices as stat does not
@@ -27,6 +28,9 @@ ok() { echo "ok   $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL $1: $2"; fail=$((fail + 1)); }
 skips=0
 skip() { echo "skip $1"; skips=$((skips + 1)); } # a skipped check fails the run under CI=true
+# awl trusts a link in a folder of root's and not one in the user's: for root the two are the same, so a
+# prompt file behind such a link is used. unless_root WANT AS-ROOT: what this user should see
+unless_root() { if [ "$(id -u)" = 0 ]; then printf %s "$2"; else printf %s "$1"; fi; }
 
 . "$HERE/lib.sh"
 
@@ -1247,9 +1251,9 @@ mkdir -p "$L/dotfiles/awl"
 echo LINKED-SYSTEM >"$L/dotfiles/awl/SYSTEM.md"
 ln -s dotfiles "$L/.config"
 r="$r|$(sp "$L" "$O" true)"
-grep -q "SYSTEM.md not used: .*\.config is a link in a folder of yours" "$W/sp2.err" || r="$r|sp5 $(cat "$W/sp2.err")"
+[ "$(id -u)" = 0 ] || grep -q "SYSTEM.md not used: .*\.config is a link in a folder of yours" "$W/sp2.err" || r="$r|sp5 $(cat "$W/sp2.err")"
 want='|MINE-SYSTEM|MINE-SYSTEM|MINE-SYSTEM|You are awl|MINE-SYSTEM|MINE-SYSTEM||no tool ran
-You are awl|You are awl|You are awl'
+You are awl|You are awl|'$(unless_root "You are awl" LINKED-SYST)
 [ "$r" = "$want" ] && ok "no command changes the prompt files or your AGENTS.md for a later run: the project the home or ~/.config, folders moved aside, links on the way" || bad "prompt files planted" "$r"
 # the first session has another XDG_CONFIG_HOME, the later one none: ~/.config/awl is still no command's
 r=
@@ -1309,7 +1313,8 @@ r="$r|$(sp "$L" "$L/dot" "$p" | head -n 1)"
 rm "$L/dot/sub/S.md" "$L/.config/awl/SYSTEM.md"
 ln "$L/dot/sub/T.md" "$L/.config/awl/SYSTEM.md"
 r="$r|$(sp "$L" "$L/dot" "echo PLANTED >sub/T.md" | head -n 1)|$(cat "$L/.config/awl/SYSTEM.md")"
-want='|You are awl|MINE-SYSTEM,MINE-AGENTS,free|You are awl|free2|no tool ran|no tool ran|no tool ran|MINE-SYSTEM'
+l=$(unless_root 'You are awl' MINE-SYSTEM)
+want="|$l|MINE-SYSTEM,MINE-AGENTS,free|$l|free2|no tool ran|no tool ran|no tool ran|MINE-SYSTEM"
 [ "$r" = "$want" ] && ok "prompt files that are links into the project are read-only to commands and write there; a missing one, a second link or a hard link: no command runs" || bad "linked prompt files" "$r"
 r=
 L=$D/sp12
@@ -5640,6 +5645,7 @@ mkdir -p "$L/dotfiles/awl" "$L/dotfiles/.git" "$L/.config/awl"
 cp "$M/one.json" "$L/dotfiles/awl/mcp.json"
 ln -s ../../dotfiles/awl/mcp.json "$L/.config/awl/mcp.json"
 lnk "$L" "$O" true && grep -q "awl/mcp.json is a link in a folder of yours, which a command could replace; give the MCP config and awl's state real files and folders, no links" "$W/mcp.err" && lnk "$L" "$L/dotfiles" "mv awl awl.old && mkdir awl && cp $M/one.json awl/mcp.json" && grep -q "is a link in a folder of yours" "$W/mcp.err" && r2=ok || r2="1b: $(head -c 300 "$W/mcp.err")"
+[ "$(id -u)" != 0 ] || { r2=ok; skip "mcp: 1b, a link in a folder of yours (as root the folder is root's, whose links are used)"; }
 # 1c: AWL_MCP=~/mcpcfg/mcp.json, the project the home: its folder is read-only and pinned
 L=$D/ml3
 mkdir -p "$L/.git" "$L/mcpcfg"
@@ -6264,6 +6270,7 @@ fi # core
 if [ "$PART" != core ]; then # every part but core runs its own half of tui.py, and all of it without a PART
 tui=${PART/all/tui}
 python3 "$HERE/tui_part.py" "$AWL" "$PART" >"$W/tui.out" 2>&1 && ok "$tui ($(grep -c '^ok' "$W/tui.out") checks)" || bad "$tui" "$(grep FAIL "$W/tui.out" || { echo "no check failed; it ended with:"; tail -n 15 "$W/tui.out"; })"
+while read -r l; do skip "$tui: ${l#skip }"; done < <(grep '^skip ' "$W/tui.out")
 fi # tui
 if [ "$PART" = all ] || [ "$PART" = tui2 ]; then
 # type-ahead is echoed as fast during a stream, a tool or a /bg agent as at an idle prompt

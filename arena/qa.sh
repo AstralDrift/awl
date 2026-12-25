@@ -7,7 +7,7 @@
 #                               NAME.env (optional, e.g. AWL_MODE=plan)
 #   arena/qa.sh NAME -c PROMPT  continue NAME's session in the same clone
 #
-# - The clone is /tmp/awl-qa/NAME with no git remote: nothing can be pushed.
+# - The clone is /var/tmp/awl-qa/NAME with no git remote: nothing can be pushed.
 # - Nothing hints at a planted bug: setup changes are folded into the clone's last commit.
 # - Requests are logged under arena/results/qa/NAME/ (tokens, timings), with awl's answer,
 #   its stderr, the diff, and the check results.
@@ -19,13 +19,13 @@ CONT=""
 [ "${1:-}" = -c ] && { CONT=$2; shift 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(dirname "$HERE")
-WD=/tmp/awl-qa/$NAME
+WD=/var/tmp/awl-qa/$NAME
 OUT=$HERE/results/qa/$NAME
 Z=$(cd "$REPO" && mise where zig) && export PATH="$Z:$PATH"
 BIN=$OUT/awl # frozen copy: rebuilding the repo mid-run changes nothing
 if [ -z "$CONT" ]; then
   [ -e "$WD" ] && { echo "qa: $WD exists; remove it or pick a new NAME"; exit 2; }
-  mkdir -p /tmp/awl-qa "$OUT"
+  mkdir -p /var/tmp/awl-qa "$OUT"
   (cd "$REPO" && zig build -Doptimize=ReleaseSmall)
   cp "$REPO/zig-out/bin/awl" "$BIN"
   git clone -q --no-hardlinks "$REPO" "$WD"

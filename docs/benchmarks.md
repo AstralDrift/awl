@@ -88,7 +88,7 @@ no model.
 
 Two more scripts run awl on its own repository, in a throwaway clone with no git remote:
 
-    arena/dogfood.sh NAME PROMPT_FILE --h awl   # a real task from the backlog; changes stay in /tmp/awl-dogfood/
+    arena/dogfood.sh NAME PROMPT_FILE --h awl   # a real task from the backlog; changes stay in /var/tmp/awl-dogfood/
     arena/qa.sh NAME                            # a QA task from arena/qa/NAME.txt, then the clone's own checks
 
 `dogfood.sh` uses OpenRouter and, without `--h`, gives the same task to awl and pi in separate clones.
