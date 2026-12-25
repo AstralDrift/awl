@@ -117,6 +117,11 @@ pub fn writeLate() void {
     if (lost and fd >= 0) grow(fd, &late, "", "");
 }
 
+pub fn savedWhole() bool {
+    writeLate();
+    return !lost or (fd >= 0 and late.len == 0);
+}
+
 fn notSaved() void {
     if (lost) return;
     lost = true;
@@ -406,10 +411,7 @@ pub fn whyNoFork(e: NoFork) []const u8 {
 
 pub fn fork(src: []const u8, buf: []u8) NoFork![]const u8 {
     if (src.len == 0) return error.NotSaved;
-    if (lost and std.mem.eql(u8, src, path)) {
-        writeLate();
-        if (fd < 0 or late.len > 0) return error.NotSaved;
-    }
+    if (std.mem.eql(u8, src, path) and !savedWhole()) return error.NotSaved;
     var mb = Buf.init(1 << 30);
     defer mb.free();
     {

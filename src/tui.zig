@@ -3436,6 +3436,8 @@ const Editor = struct {
         var typed = Buf.init(4 << 20);
         defer typed.free();
         const prompt_text = promptAt(i, bb, &typed).bytes;
+        const saved = session.fd >= 0;
+        if (!session.savedWhole() and saved) return ui.note("not rewound: the end of this conversation is not saved (the disk is full), and a rewind would lose it; make room and try again", .{});
         // the conversation as it was stays, as its own session
         var ob: [600]u8 = undefined;
         const old = ob[0..session.path.len];
@@ -3463,7 +3465,7 @@ const Editor = struct {
             ui.note("not put back: what the original conversation changed after this point, before the fork ({s})", .{if (deleted) "that conversation is deleted" else "/undo it there"});
             agent.pending_note.print("[The user rewound the conversation to here{s}. Files that the conversation it was forked from changed after this point were kept as they are now; read before you edit.]", .{if (put_back) ", and the files changed in it since the fork were put back" else ""});
         }
-        ui.note("rewound · the conversation before it is kept in ← as “{s} (before rewind)”", .{fit.row(title, 40)});
+        if (saved) ui.note("rewound · the conversation before it is kept in ← as “{s} (before rewind)”", .{fit.row(title, 40)}) else ui.note("rewound · the conversation before it is not kept: it was never saved", .{});
         const n = @min(prompt_text.len, self.text.len);
         @memcpy(self.text[0..n], prompt_text[0..n]);
         self.len = n;
