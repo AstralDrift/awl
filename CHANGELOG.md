@@ -73,6 +73,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   the start and ignore SIGTERM end within one second together; before, each took a second of its own, also when awl quit.
 - Programs that awl starts get Ctrl-C's default action back when awl itself was started with SIGINT ignored (a background job
   of a script): git and the clipboard tool went on for seconds after Ctrl-C.
+- Dead sockets in `/tmp`, which no process holds, no longer count towards the number of paths the sandbox can hide: some
+  700 of them beside other files made it refuse to start ([docs/safety.md](docs/safety.md)).
+- When more than eight background agents end or ask at the same time, each is told; the ninth and later ones were not.
+- `awl -c` and `/resume` find a conversation in a folder whose path is very long or full of control characters.
 
 ## v0.7.0 (2026-12-24)
 
