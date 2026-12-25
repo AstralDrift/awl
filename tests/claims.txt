@@ -109,6 +109,7 @@ tests/sandbox.sh | more sockets than can be hidden | the sandbox refuses to star
 tests/sandbox.sh | 3000 dead sockets: the sandbox starts | a socket in /tmp that no process holds is left as it is, one that a process holds is hidden among thousands of those
 src/unixsock.zig | test "only a socket that no process holds is dead | a socket in /tmp counts as dead when a connection of every type is refused and it is older than ten seconds
 tests/sandbox.sh | awl killed: its command and its background job die | background jobs never outlive awl
+tests/e2e.sh | a run that ends otherwise ($end) stops its jobs | without a sandbox, jobs go on only after a normal end of awl -p
 tests/e2e.sh | credentials withheld from the model, the session and the view | credentials in tool output are withheld from the model and the session file
 tests/e2e.sh | a private key with a prefix on each line, or read from its middle | a private key's lines are withheld with a number, a path or indentation before each, and when read shows part of the file
 src/redact.zig | test "a private key with something before each line: numbers, a path, a diff's marks, indentation" | a private key's lines are withheld with something before each
