@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic OpenAI-compatible SSE server for tests (stdlib only).
 
-Usage: fake_sse.py SCRIPT.json [--port N] [--log FILE] [--split N] [--mode chunked|length|close] [--comments 1] [--keepalive 1]
+Usage: fake_sse.py SCRIPT.json [--host ADDR] [--port N] [--log FILE] [--split N] [--mode chunked|length|close] [--comments 1] [--keepalive 1]
 SCRIPT is a list of turns, served in order (the last one repeats):
   {"reasoning": "...", "content": "...", "tool_calls": [{"name": "read", "arguments": {...}}],
    "status": 200, "delay": 0.0, "hang": false, "pace": 0.0, "headers": {}, "hold": 0.0, "body": "", "error": {}, "drop": false,
@@ -50,7 +50,7 @@ args = sys.argv[1:]
 script = json.load(open(args[0]))
 named = [t for t in script if "for" in t]
 script = [t for t in script if "for" not in t]
-opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
+opt = {"--host": "127.0.0.1", "--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
        "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": "",
        "--window": "0", "--bpt": "0", "--words": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
@@ -310,7 +310,7 @@ def quiet(c, cid):
 
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", int(opt["--port"])))
+s.bind((opt["--host"], int(opt["--port"])))
 s.listen(16)
 print(s.getsockname()[1], flush=True)
 while True:
