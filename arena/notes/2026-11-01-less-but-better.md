@@ -25,8 +25,8 @@ arms interleaved (A, B, A, B), not two of one then two of the other: the engine'
 Shipped 2026-10-21 with the pstack adoption (LOG line 24: "Next: live check that the model loads
 playbooks"). Cost: ~626 tokens of index on every request. Evidence so far: a first-turn A/B on
 minimax showed no prompt effect (LOG, T4 plumbing row); the Jelly Blobs skill changed nothing in
-the model's method (LOG 2026-10-27). The `skills/` folder itself stays in the repo either way:
-users may want it. The question is whether the index is on by default.
+the model's method (LOG 2026-10-27). The `skills/` folder was removed in b9d0118
+(2026-12-23), so the ~626 tokens no longer apply; what is left to measure is the index of a user's own skills.
 
     T=flaky,feature-cli,refactor,multifile,server,wrongfix     # the tier only sets defaults; evolve.py runs this mix under t3
     AWL_BIN=/tmp/awl-default   arena/run.py t3 --h awl --tasks $T --repeat 1

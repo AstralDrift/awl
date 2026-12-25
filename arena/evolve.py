@@ -50,6 +50,7 @@ the end, those lines can ship as that model's profile (AWL_PROFILE=FILE, or an e
 own A/B) instead of changing the prompt every model gets. An edit inside the starting prompt cannot be a suffix.
 """
 import difflib
+import glob
 import hashlib
 import json
 import os
@@ -64,6 +65,7 @@ import mine
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(ROOT)
 ARENA_SESSIONS = os.path.expanduser("~/.local/state/awl-arena/awl/awl/sessions")
+RUN_HOMES = "/tmp/awl-arena"  # run.py's SANDBOX
 TUNE = "flaky feature-cli refactor multifile server wrongfix".split()   # from t3/t4
 HELD_OUT_TIER = "t5"
 MAX_PROMPT = 2000
@@ -1056,7 +1058,9 @@ def sessions_for(rows, rundir):
             continue
         want[f"{r.get('harness', 'awl')}-{r['task']}-{int(r.get('rep', 0))}"] = r
     found = []
-    folders = [ARENA_SESSIONS, os.path.join(rundir, "sessions")]
+    # run.py gives each run a home of its own; a run without one (ARENA_HOME unset) writes to ARENA_SESSIONS
+    homes = sorted(glob.glob(os.path.join(RUN_HOMES, glob.escape(ts), "*.home", ".local/state/awl-arena/awl/awl/sessions")))
+    folders = [ARENA_SESSIONS, os.path.join(rundir, "sessions"), *homes]
     seen = set()
     for folder in folders:
         if not os.path.isdir(folder):

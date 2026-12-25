@@ -376,7 +376,7 @@ tests/docker.sh | containers run awl's copy of itself in its state folder | AWL_
 src/docker.zig | test "docker: an image of another architecture is refused | AWL_SANDBOX=docker: an image of another architecture than the host's is refused, naming both, unless AWL_DOCKER_PLATFORM_OK=1; one that records none is not
 src/docker.zig | .{ .image = "386", .host = "x86_64", .ok = true } | AWL_SANDBOX=docker: a 386 image runs on x86_64, and an architecture awl does not know is compared by name
 src/docker.zig | tmux's socket folder must be | AWL_SANDBOX=docker: a folder awl empties is the user's and runs programs, as bubblewrap's
-tests/sandbox.sh | ESCAPED-listedsock | every other socket the kernel lists with a path that the user could connect to (lxd's and incus's under /var, one in a cache) is hidden, at any depth
+tests/sandbox.sh | ESCAPED-listedsock | every other socket outside /tmp, /run and the project that the kernel lists with a path and that the user could connect to (lxd's and incus's under /var, one in a cache) is hidden, at any depth
 src/sandbox.zig | test "sandbox: a socket the kernel lists outside /tmp and /run | AWL_SANDBOX_SOCKETS keeps a named socket outside /tmp and /run reachable
 tests/sandbox.sh | caches the host runs code from (zig, pre-commit | ~/.cache/zig, ~/.cache/pre-commit, ~/.cargo/registry/src and ~/go/pkg/mod are read-only to commands and to write and edit; commands get a zig cache of their own
 src/sandbox.zig | "/home/u/.cache/zig/p/x/build.zig", "/home/u/.cache/pre-commit/x" | write and edit refuse the caches the host runs code from, and allow the rest of a cache

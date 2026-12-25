@@ -33,7 +33,7 @@ The model calls agy when you ask for agy, Antigravity or Gemini, or for work on 
 awl never looks for agy on `PATH`: the model's commands can write folders that are often on it
 (a project's `.venv/bin`). agy runs as you, outside awl's sandbox, so awl skips an agy that the
 model's commands could write or replace (inside the project, under `/tmp`, or in an
-`AWL_SANDBOX_WRITE` folder), and it skips itself (an awl that was once installed as `agy`).
+`AWL_SANDBOX_WRITE` folder; not checked with `AWL_SANDBOX=off`), and it skips itself (an awl that was once installed as `agy`).
 `/agy` says why one was skipped. A subagent (`awl --sub`) gets no agy tool.
 
 ## A call

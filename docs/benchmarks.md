@@ -72,8 +72,8 @@ no model.
   `arena/verify_tasks.sh` proves each check fails on the untouched setup and passes after
   `solve.sh`. Run it after adding or changing a task.
 - Work happens in `/tmp/awl-arena/<timestamp>/`, outside the repository, so no harness reads this
-  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked). Session files stay under
-  `$XDG_STATE_HOME/awl-arena/` (or the harness home), not in the repository.
+  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked). Session files stay in each
+  run's own home, `/tmp/awl-arena/<timestamp>/<run>.home/.local/state/awl-arena/`, not in the repository.
 - `arena/paths.py SESSIONS` reads those session files and reports desire paths: bash that
   redoes `read`, `edit`, `fetch` or a background job; the same command shape in several
   runs; a sandbox, mode or `no_terminal` refusal followed by a different command that
@@ -88,7 +88,7 @@ no model.
 
 Two more scripts run awl on its own repository, in a throwaway clone with no git remote:
 
-    arena/dogfood.sh NAME PROMPT_FILE --h awl   # a real task from the backlog; changes stay in /tmp/awl-dogfood/
+    arena/dogfood.sh NAME PROMPT_FILE --h awl   # a real task from the backlog; changes stay in /var/tmp/awl-dogfood/
     arena/qa.sh NAME                            # a QA task from arena/qa/NAME.txt, then the clone's own checks
 
 `dogfood.sh` uses OpenRouter and, without `--h`, gives the same task to awl and pi in separate clones.
@@ -116,7 +116,7 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
   `arena/harbor/host-egress.sh` maps those names to `127.0.0.1` for that `harbor run` only.
   `harbor dataset download` is unchanged. The model proxy stays on `127.0.0.1`.
   `tb_report.py` prints that restriction. Arena harnesses use the same hosts-file map for each run.
-- Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory
+- Settings (environment): `TB_N` concurrent trials (default 1), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
   (dollars, default 2; the proxy refuses requests past it). The header of `arena/tb.sh` has the
@@ -176,8 +176,8 @@ prompt. Candidates alternate two roles: **general** (how to work: tools, checkin
 the other owns. The composer may answer `KEEP`; the best prompt then stays. A composed prompt is
 adopted only under the same pooled rule. Without `--k`, a step still proposes one edit. The K=1 vs
 K=2 GPU comparison is a local run, not part of this command.
-Each probed edit writes one
-`lessons.jsonl` record: the prompt diff, per-task paired pass and wall for each run, recoveries and
+Each edit judged for adoption writes one
+`lessons.jsonl` record (with `--k` that is the composed prompt only; the K candidates' probes go to `log.jsonl`): the prompt diff, per-task paired pass and wall for each run, recoveries and
 regressions, and a verdict (`helped`, `hurt`, `no effect`, or `confounded`). The verdict is `confounded`
 when only one run backs the difference, or the two runs disagree (or one moved and the rerun sat inside
 the 5% band). After the step the model may write one distilled entry (`cue`, `lesson`, `evidence`,

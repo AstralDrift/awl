@@ -4,6 +4,7 @@
 # minutes stops here in seconds. git push --no-verify goes around it; CI remains the authority.
 # Usage: tests/push_check.sh --install     (tests/attribution.sh --install is the same) never replaces a
 #                                          hook it did not write
+#        tests/push_check.sh --installed   says nothing; exit 0 if both hooks are the ones --install writes
 #        tests/push_check.sh --uninstall   takes them out again
 #        push_check.sh REMOTE              as the hook, git's lines on stdin (local-ref sha remote-ref remote-sha)
 #
@@ -66,6 +67,12 @@ case "${1:-}" in
   done
   echo "push_check: commit-msg and pre-push hooks installed in $hooks; a push runs lint and the unit tests"
   grep -q '^zig	' "$own/tools" || echo "push_check: but no zig was found: run \`mise install\`, then this again"
+  exit 0
+  ;;
+--installed)
+  for h in commit-msg pre-push; do
+    { [ -x "$hooks/$h" ] && body $h | cmp -s - "$hooks/$h"; } || exit 1
+  done
   exit 0
   ;;
 --uninstall)

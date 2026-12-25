@@ -5,7 +5,8 @@
 # Usage: tests/sandbox.sh [path/to/awl]
 set -u
 AWL=$(realpath "${1:-zig-out/bin/awl}")
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+case $HERE/ in /tmp/*) echo "sandbox: this checkout is in /tmp, which the model's commands can write, so checks fail that pass elsewhere: use one outside /tmp" >&2; exit 2 ;; esac
 # No bubblewrap means nothing here would be tested: that is a failure, not a pass.
 [ -x /usr/bin/bwrap ] || { echo "FAIL no /usr/bin/bwrap: the sandbox checks cannot run (install bubblewrap)"; exit 1; }
 # Not under /tmp: the symlink check needs a home that is outside every writable place.

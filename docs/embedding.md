@@ -3,7 +3,8 @@
 This page is for programs that run awl as a child process: a sandbox runner, CI, a
 benchmark harness. Hearth is one. It runs `awl -p` inside
 bubblewrap with a cleared environment, then reads awl's session file to fill in its receipts.
-Everything here is checked by `tests/embed.sh` (part of `zig build e2e`). A change to any of it is
+Its core is checked by `tests/embed.sh`, other parts by `tests/e2e.sh` (both in `zig build e2e`) and by the suites of
+`zig build sandbox`. A change to any of it is
 a breaking change. It ships behind a new setting, with the old form kept working, and the
 release notes say so.
 
@@ -168,7 +169,8 @@ Your scratch `HOME` is part of the contract. awl reads, if present:
 
 Under `-p` it writes only session files (plus, with `AWL_CTX_MODE=fresh`, a `view-<pid>.txt` next
 to them for the run's duration). The TUI also keeps a status file next to each session and a
-prompt history file in the state directory. `-p` writes no status file and takes no session lock.
+prompt history file in the state directory. `-p` writes no status file. Like
+every awl it locks its session file while it runs, so another awl that tries to resume that file is refused.
 
 ## Run summary
 
@@ -184,7 +186,7 @@ the run's own exit status stands. Without the variable nothing is written. Field
 | `status` | `done` (exit 0), `step_limit` (exit 1), `deadline` (exit 1), `budget` (exit 1), `error` (exit 1 or 2), `cancelled` (exit 130). |
 | `exit` | The exit status, as in the table above. |
 | `steps` | Model replies received. |
-| `tool_calls` | An object: tool name (as the model wrote it, unknown names included) to how many times it was called. |
+| `tool_calls` | An object: tool name (as the model wrote it, unknown names included, cut at 32 bytes) to how many times it was called. Past 16 different names, the last entry counts all the others under the latest one's name. |
 | `commands` | One object per `bash` call, in order: `command` (the command string, or `null` when the arguments were not valid) and exactly one outcome: `exit` (code), `timed_out: true`, `interrupted: true`, `background` (the job number: started as a job, or moved to one at its timeout), or `not_run` (the first line of the refusal the model got, at most 300 bytes; see [Tool results](#tool-results)). An `AWL_PLAN` step has `then` (its number, from 1) after `command`, and follows its call's entry; `tool_calls` counts it as a `bash` call. |
 | `files_written` | Paths `write` and `edit` changed, as the model wrote them (usually relative to the working directory), each once, in first-change order; at most 64, each at most 200 bytes. Files commands changed are not known. |
 | `session` | The session file's path. |
@@ -232,7 +234,7 @@ may appear; a changed or removed one is a breaking change.
 
 | `awl` | Fields |
 |---|---|
-| `start` | Once per process that writes to the file. `how`: `new`, `resume` (`-c`, `-r`) or `rewind`. `version`, `commit` (7 digits or `unknown`), `pid`, `ui` (`print` for `-p`, `tui`, `bg`), `endpoint` (scheme and host only: no path, query or key), `cwd` (the folder this process runs in), `model`, `profile` (the per-model profile's match, `file`, `off` or `none`), `mode`, `sandbox` (`on`, `off`, `missing`), `network` (`ask`, `on`, `off`), `context` (`fresh`, `compact`), `window` (tokens, 0 unknown), `system_bytes`, `elide` (`on`, `off`), `reset_at` (percent), in a git repository `git_branch` (empty when detached) and `git_commit`, and last `instructions`: an array of what the model was given or not ([log.md](log.md)), each `as`, `file`, `bytes`, `state` (`sent`, `out`), and `why`, `hash`, `found`, `listed`, `names` where they apply. |
+| `start` | Once per process that writes to the file. `how`: `new`, `resume` (`-c`, `-r`) or `rewind`. `version`, `commit` (7 digits or `unknown`), `pid`, `ui` (`print` for `-p`, `tui`, `bg` for a background agent, `sub` for a subagent), `endpoint` (scheme and host only: no path, query or key), `cwd` (the folder this process runs in), `model`, `profile` (the per-model profile's match, `file`, `off` or `none`), `mode`, `sandbox` (`on`, `off`, `missing`), `network` (`ask`, `on`, `off`), `context` (`fresh`, `compact`), `window` (tokens, 0 unknown), `system_bytes`, `elide` (`on`, `off`), `reset_at` (percent), in a git repository `git_branch` (empty when detached) and `git_commit`, and last `instructions`: an array of what the model was given or not ([log.md](log.md)), each `as`, `file`, `bytes`, `state` (`sent`, `out`), and `why`, `hash`, `found`, `listed`, `names` where they apply. |
 | `prompt` | `by`: `user`, `steer`, `parent` (a subagent's, from the agent that started it), or `awl` (a note awl wrote to the model). `note_lines`: how many lines at the start of the message are a note of awl's, before the user's words. |
 | `typed` | Right after a user message from the TUI, for `/rewind`. `typed`: the prompt as it stood in the input line. In it U+001D, U+001E and U+001F stand for an `@`, `!` and `/` that were pasted, and U+001C stands before and after a long paste. |
 | `request` | One model request; a retry is its own record. `t` is when it was sent, `ms` how long it took, `ttft_ms` how long until the first thinking, text or call arrived and `last_ms` until the last one (when none did: `"ttft_ms":null` and no `last_ms` on a reply; neither key on a failed request with no token, or on a record from before awl kept them), `model` the model asked. `in`, `out`, `cached`: tokens as the server counted them, or bytes / 4 with `estimated: true`. `reasoning_tokens`: of `out`, the reasoning tokens, when the server counts them; `reasoning_hidden: true` when it streamed less than a byte of reasoning per token, so `ttft_ms` is the first visible token, not the first generated. `purpose`: `summary` or `report` when it was not a step. On failure: `error` (awl's error name), and for a server's answer `http` and `detail`; no assistant message follows. |
@@ -241,7 +243,7 @@ may appear; a changed or removed one is a breaking change.
 | `job` | awl saw a background job or agent end: `job`, `agent: true` for an agent, `end` (`exited`, `stopped`), `exit`. |
 | `undo` | `/undo`, or `/rewind` with files, put `files` files back. |
 | `shell` | The user ran a `!` command: `ms`, `ok`. Never the command itself: that is only in the next prompt, when there is one. |
-| `mode` | `mode` (`auto`, `ask`, `plan`), `by` (`user`, `approval`). |
+| `mode` | `mode` (`ask`, `edits`, `auto`, `full`, `plan`), `by` (`user`, `approval`). |
 | `model` | A `/model` or Ctrl-P switch: `from`, `to`, `step` (model replies so far). |
 | `text_call` | The model's reply wrote a tool call as text (the server's tool-call parser missed it), so nothing ran and awl asked for the call again: `format` (`tool_call`, `tool_call+glm`, `tool_call+function`, `tool_calls+args`, `function` or `json`) and `name` (the tool it named). The `prompt` record of awl's note follows. |
 | `repeat` | A reply was stuck repeating itself (`AWL_REPEAT`): awl stopped it, kept it up to the repeated block's first copy, and told the model to go on: `in` (`reasoning`, `content`, `bash` or `args`. An oversized repeating bash command, or a call whose arguments repeat for 256 KB, drops the whole batch before dispatch) and `block` (the repeated block's length in bytes). The `prompt` record of awl's note follows. |
@@ -269,8 +271,9 @@ in Harbor). See [log.md](log.md#atif).
 
 ## Tool results
 
-The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a subagent in plan mode whose final reply is the result: its commands cannot write the project or the session files, but can write `/tmp`, the build caches and `AWL_SANDBOX_WRITE`; [using.md](using.md#subagents)); the model searches through `bash`. A call
-to any other name gets a result starting `unknown tool: NAME` (for `grep` and `find`, tools until
+The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a subagent in plan mode whose final reply is the result: its commands cannot write the project or the session files, but can write `/tmp`, the build caches and `AWL_SANDBOX_WRITE`; [using.md](using.md#subagents)); the model searches through `bash`.
+`advisor`, `agy`, `quota` and the tools of MCP servers are there too when they are set up. A call to a name that is not one
+of the run's tools gets a result starting `unknown tool: NAME` (for `grep` and `find`, tools until
 2026-12, it goes on to point at bash; for any other, it lists the tools). The calls of one reply run one at a time, in call order, except `agent` calls next to each other, which start together after the calls before them. A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans), and with `AWL_PLAN=on` `then` (planned steps: their results follow the call's, each under `\n\n[then N: COMMAND]\n`, and a stop ends with `[then N not run: …]`; [using.md](using.md#planned-steps-awl_plan)).
 
 A `bash` result is the command's output (stdout and stderr together), then the endings below. A progress
@@ -344,6 +347,7 @@ A call that did not run has one of these results instead. Each opening is stable
 | `not run: ` | Refused before it started. Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…` (with `AWL_SANDBOX=on`; unset, `-p` stops before its first request instead, see [Environment](#environment)). |
 | `[not run: ` | The reply was cut off by the token limit inside this call, or (`[not run: the run's deadline is near`) the run reached the point where its deadline stops its tools (`AWL_DEADLINE`). |
 | `[skipped: ` | An earlier call in the same reply was interrupted. |
+| `not read: ` | `read` of a path the sandbox hides from the model. |
 | `not written: ` | `write`/`edit` outside the sandbox's writable paths, or to a guarded file (`.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md`, `.agents`, and the others [safety.md](safety.md) lists) with nobody to approve. |
 | `invalid arguments for ` | Arguments were not JSON, or a field was missing or of the wrong type. |
 | `Plan mode: ` | `AWL_MODE=plan` and the call would change a file. A plan-mode bash command that writes to the project gets the shell's own `Read-only file system` error instead. |

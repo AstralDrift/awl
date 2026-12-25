@@ -6,11 +6,11 @@ Each one `exec`s the harness so the runner can measure its process tree.
 
 | Harness | Invocation | Notes |
 |---|---|---|
-| awl | `awl --trust -p` | `AWL_URL`, `AWL_MODEL`, `AWL_KEY`. Thinking is the server default. `--trust` loads the task's AGENTS.md and skills, which the other harnesses read unasked. |
+| awl | `awl --trust -p` | `AWL_URL`, `AWL_MODEL`, `AWL_KEY`. awl sends its default effort on a local upstream; with a hosted one the proxy strips it (below). `--trust` loads the task's AGENTS.md and skills, which the other harnesses read unasked. |
 | awl-plan | `awl -p` with `AWL_PLAN=on` | the plan A/B: bash takes `then` ([using.md](../../docs/using.md#planned-steps-awl_plan)); `arena/run.py t3 --h "awl awl-plan"` |
 | pi | `pi --print --no-session --thinking medium` | `PI_CODING_AGENT_DIR` with a generated models.json |
 | omp | `omp --print --auto-approve --approval-mode=yolo --no-session --thinking medium` | same models.json as pi |
-| grok | `grok -p --always-approve --disable-web-search --max-turns 200` | `GROK_HOME` with a generated config.toml. Turn cap matches awl's 200 (was 40, which failed zigport). |
+| grok | `grok -p --always-approve --disable-web-search --max-turns 200` | `GROK_HOME` with a generated config.toml. Turn cap 200 (was 40, which failed zigport); awl's own default is 10000 (`AWL_MAX_STEPS`). |
 
 Invocations are taken from `~/Work/local-ai-harness-bench/run-round4*.sh`.
 Versions are recorded per run by `run.py` into the results file.
