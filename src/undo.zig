@@ -326,6 +326,27 @@ fn isSpecial(dfd: i32, name: []const u8) bool {
     return !linux.S.ISREG(st.mode) and !linux.S.ISLNK(st.mode);
 }
 
+fn missingFolders(path: []const u8) u16 {
+    var n: u16 = 0;
+    var up = std.fs.path.dirname(path) orelse return n;
+    while (!sys.exists(up)) : (n += 1) up = std.fs.path.dirname(up) orelse return n;
+    return n;
+}
+
+fn removeMade(path: []const u8, folders: u32) void {
+    var up = path;
+    for (0..folders) |_| {
+        up = std.fs.path.dirname(up) orelse return;
+        const fd = (openFolder(std.fs.path.dirname(up) orelse return) catch return) orelse continue;
+        defer sys.close(fd);
+        var lb: [256]u8 = undefined;
+        switch (linux.errno(linux.unlinkat(fd, leafOf(up, &lb), linux.AT.REMOVEDIR))) {
+            .SUCCESS, .NOENT => {},
+            else => return,
+        }
+    }
+}
+
 fn save(key: []const u8, known: ?Sha) bool {
     const start = log.len;
     if (log.cap - log.len < hdr_len + key.len) return known != null;
@@ -334,7 +355,7 @@ fn save(key: []const u8, known: ?Sha) bool {
     const fd = sys.open(key, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch |e| {
         if (known != null) return true;
         if (e != error.NotFound) return false;
-        addHeader(.absent, key.len, 0, .{ .file = 0, .folders = 0 });
+        addHeader(.absent, key.len, 0, .{ .file = 0, .folders = missingFolders(key) });
         log.add(key);
         return true;
     };
@@ -406,14 +427,40 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
             return 0;
         };
     };
-    shellUndo(&plan);
+    shellRemove(&plan);
+    writesUndo(&plan, first, tn, .absent, write);
+    shellPut(&plan);
+    writesUndo(&plan, first, tn, .text, write);
+    plan.keepMet();
+    plan.saysRest();
+    if (plan.stuck) {
+        out.add("awl holds the texts of that turn until it exits: /undo tries that turn again\n");
+        return plan.n;
+    }
+    // each command's list of what its first tree left out
+    var off = first;
+    while (off < log.len) {
+        const r = at(off);
+        if (r.kind == .shell and r.turn == tn) {
+            var lb: [700]u8 = undefined;
+            _ = linux.unlink(leftFile(&lb, r));
+            _ = linux.unlink(modesFile(&lb, r));
+        }
+        off = r.end;
+    }
+    drop(tn, first);
+    return plan.n;
+}
+
+fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void {
+    var made: std.ArrayList(usize) = .empty;
     var tmp = Buf.init(4096);
     defer tmp.free();
     var off = first;
     while (off < log.len) {
         const r = at(off);
         defer off = r.end;
-        if (r.turn != tn or (r.kind != .text and r.kind != .absent)) continue;
+        if (r.turn != tn or r.kind != kind) continue;
         const rel = inWork(r.path);
         const x = plan.paths.getPtr(rel).?;
         if (x.write != off) continue;
@@ -423,7 +470,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         var nb: [4400]u8 = undefined;
         const to = if (place == .elsewhere) movedTo(r.path, &nb) else r.path;
         if (r.kind == .text and place != .elsewhere) if (x.rec) |c| {
-            if (!guarded(rel)) if (openParent(rel, c, &plan)) |fd| sys.close(fd);
+            if (!guarded(rel)) if (openParent(rel, c, plan)) |fd| sys.close(fd);
         };
         const folder = openFolder(std.fs.path.dirname(to) orelse "/") catch |e| {
             plan.stays(rel, e, "", if (r.kind == .text) r.bytes else null, false);
@@ -438,6 +485,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         }
         if (r.kind == .absent) {
             if (folder) |fd| plan.removed(rel, x, fd, leaf) else plan.gone(rel);
+            if (r.was.folders > 0 and place == .same) made.append(plan.a, off) catch {};
             continue;
         }
         const copy = if (folder) |fd| plan.keepNow(rel, x, fd, leaf) catch |e| {
@@ -453,25 +501,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
             plan.stays(rel, error.Failed, tmp.items(), r.bytes, false);
         }
     }
-    plan.keepMet();
-    plan.saysRest();
-    if (plan.stuck) {
-        out.add("awl holds the texts of that turn until it exits: /undo tries that turn again\n");
-        return plan.n;
-    }
-    // each command's list of what its first tree left out
-    off = first;
-    while (off < log.len) {
-        const r = at(off);
-        if (r.kind == .shell and r.turn == tn) {
-            var lb: [700]u8 = undefined;
-            _ = linux.unlink(leftFile(&lb, r));
-            _ = linux.unlink(modesFile(&lb, r));
-        }
-        off = r.end;
-    }
-    drop(tn, first);
-    return plan.n;
+    while (made.pop()) |o| removeMade(at(o).path, at(o).was.folders);
 }
 
 // ---- shell commands: trees in a shadow git repository ----
@@ -1764,7 +1794,7 @@ fn deadlineFor(s: u64) u64 {
     return sys.nowNs() + s * std.time.ns_per_s;
 }
 
-fn shellUndo(p: *Plan) void {
+fn shellRemove(p: *Plan) void {
     // removals first: a folder that became a file (or a link) frees its place
     for (p.paths.keys(), p.paths.values()) |path, *x| if (x.write == null and x.rec != null) switch (x.act) {
         .put => {},
@@ -1790,6 +1820,9 @@ fn shellUndo(p: *Plan) void {
             }
         },
     };
+}
+
+fn shellPut(p: *Plan) void {
     for (p.paths.keys(), p.paths.values()) |path, *x| if (x.write == null and x.rec != null and x.act == .put) {
         const bytes = p.texts.get(x.sha).?;
         putBack(p, path, x, bytes) catch |e| p.stays(path, e, "", bytes, x.isLink());
@@ -2219,6 +2252,31 @@ test "a file that a command turned into a pipe is left alone, said, and what it 
     f.sh("rm x; printf again >x");
     try t.expectEqual(@as(usize, 1), f.turnUndo("printf two >x", &out));
     try t.expectEqualStrings("again", try f.read("x", &rb));
+}
+
+test "the folders that a write made go with its files, before what a command removed comes back in one of them" {
+    var f = Fix{};
+    try f.init("made-folders");
+    defer f.deinit();
+    f.sh("umask 022; mkdir -p d/in kept; echo a >d/in/x; chmod 2775 d; chmod 700 d/in");
+    var out = Buf.init(8192);
+    defer out.free();
+    var tmp = Buf.init(4096);
+    defer tmp.free();
+    var pb: [200]u8 = undefined;
+    newTurn();
+    command(&f, "rm -r d");
+    for ([_][]const u8{ "d/new", "n/a/x", "n/a/b/y", "n/z", "kept/x", "held/x" }) |name| {
+        try t.expect(snapshot(f.path(name, &pb)));
+        f.sh(try std.fmt.bufPrint(tmp.extend(300), "umask 022; mkdir -p $(dirname {s}); echo one >{s}", .{ name, name }));
+        wrote(f.path(name, &pb), &.{"one\n"});
+    }
+    f.sh("echo mine >held/mine");
+    try t.expectEqual(@as(usize, 7), undo(&fakeWrite, &out));
+    for ([_][]const u8{ "d/in/x", "kept", "held/mine" }) |name| try t.expect(f.has(name));
+    for ([_][]const u8{ "n", "d/new", "kept/x", "held/x" }) |name| try t.expect(!f.has(name));
+    try f.expectMode("d", 0o2775);
+    try f.expectMode("d/in", 0o700);
 }
 
 test "a folder that is made again for a written file: said when it may not be as it was" {
