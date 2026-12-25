@@ -154,6 +154,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   four bytes come in pieces: those can be keys.
 - A question shows its whole text and its long key names again when a window that was too small for it grows; a file name with a
   newline is one entry in the file picker.
+- The Harbor adapter runs awl with `--output-format json`, so a trial goes on after a reply that was cut in the middle of its text; it
+  ended with exit 1. The result is in `agent/answer.json`, which has the last answer only; `answer.md` is no longer written.
 
 ## v0.7.0 (2026-12-24)
 

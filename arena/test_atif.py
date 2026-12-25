@@ -114,9 +114,13 @@ def adapter_instruction(W):
                             ("a leading dash", "-p the-named-server")):
             env = Env()
             asyncio.run(awl_agent.Awl().run(text, env, None))
-            got = (root / "logs/agent/answer.md").read_bytes()
+            out = root / "logs/agent/answer.json"
+            got = out.read_bytes() if out.exists() else b""
             check(f"Harbor adapter: awl gets the instruction byte for byte ({label})",
-                  env.rc == 0 and got == f"--trust|-p|{text}|".encode(), (env.rc, got))
+                  env.rc == 0 and f"|-p|{text}|".encode() in got, (env.rc, got))
+            # text output cannot take back what it printed: a reply cut after its first words ended the trial
+            check(f"Harbor adapter: awl runs with JSON output, so a reply that is cut can be asked for again ({label})",
+                  got == f"--trust|--output-format|json|-p|{text}|".encode(), got)
             line = (root / "wrapper").read_text()
             check(f"Harbor adapter: the wrapper shell's command line has no instruction ({label})",
                   "installed-agent/awl" in line and "the-named-server" not in line, line)
