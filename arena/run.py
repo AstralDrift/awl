@@ -15,6 +15,9 @@
 told the time it has and writes its final report before the runner kills it. Off by default: an A/B of a
 deadline runs the same tier with and without it.
 
+--h also takes the names in arena/arms.txt: awl with the settings of that line, so the arms of an A/B are one binary
+  arena/run.py t3 --h "awl awl-ask" --repeat 3 --reasoning high
+
 --upstream openrouter reads the key from ~/.local/state/awl-arena/openrouter.key (or
 OPENROUTER_API_KEY). --budget (USD, default 1.50 there) stops starting new runs once the
 proxy-recorded OpenRouter cost reaches it. Task workdirs live in /tmp/awl-arena/<ts>/, outside the
@@ -52,6 +55,23 @@ PAGE = os.sysconf("SC_PAGE_SIZE")
 def arg(name, default):
     a = sys.argv
     return a[a.index(name) + 1] if name in a else default
+
+
+def read_arms(path=os.path.join(ROOT, "arms.txt")):
+    """{name: {AWL_SETTING: value}} of arena/arms.txt. A value `@FILE` is that file under arena/, by its full path."""
+    arms = {}
+    for line in open(path):
+        name, *pairs = line.split("#", 1)[0].split() or [""]
+        if not name:
+            continue
+        env = dict(p.split("=", 1) for p in pairs)
+        if not name.startswith("awl-") or name in arms or any(not k.startswith("AWL_") for k in env):
+            sys.exit(f"arena/arms.txt: bad line: {line.strip()}")
+        arms[name] = {k: os.path.join(ROOT, v[1:]) if v.startswith("@") else v for k, v in env.items()}
+    return arms
+
+
+ARMS = read_arms()
 
 
 def tier_tasks(tier):
@@ -154,7 +174,7 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
     shutil.rmtree(wd, ignore_errors=True)
     tdir = os.path.join(ROOT, "tasks", task)
     shutil.copytree(os.path.join(tdir, "setup"), wd)
-    env = dict(env0, SETUP=os.path.join(tdir, "setup"), TASK=tdir, ARENA_HOME=wd + ".home")
+    env = dict(env0, SETUP=os.path.join(tdir, "setup"), TASK=tdir, ARENA_HOME=wd + ".home", **ARMS.get(h, {}))
     shutil.rmtree(env["ARENA_HOME"], ignore_errors=True)
     # The window the harness is told: the task's own (forces compaction), and/or ARENA_CTX when set
     # explicitly (the smaller wins), so a context-strategy A/B can make every task overflow.
@@ -187,7 +207,7 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
     # to 127.0.0.1 for this process only. setup.sh and check.sh stay outside that map. The model proxy
     # stays on 127.0.0.1. A request to the raw IP is not stopped by a hosts-file map.
     p = subprocess.Popen([os.path.join(ROOT, "harbor", "host-egress.sh"),
-                          os.path.join(ROOT, "adapters", h + ".sh"), wd, prompt, f"{base}/run/{rid}", model],
+                          os.path.join(ROOT, "adapters", ("awl" if h in ARMS else h) + ".sh"), wd, prompt, f"{base}/run/{rid}", model],
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     peak_tree = peak_main = 0
     timed_out = stalled = False
@@ -329,6 +349,13 @@ def main():
     harnesses = arg("--h", "awl pi").split()
     if harnesses == ["all"]:
         harnesses = "awl pi omp grok".split()
+    for h in harnesses:
+        if h not in ARMS and not os.path.exists(os.path.join(ROOT, "adapters", h + ".sh")):
+            sys.exit(f"ARENA: no harness or arm {h} (arena/adapters, arena/arms.txt)")
+        # a setting of the caller's would reach every arm, the baseline too
+        both = sorted(k for k in ARMS.get(h, {}) if k in os.environ)
+        if both:
+            sys.exit(f"ARENA: {', '.join(both)} is set here and by the arm {h}: unset it")
     repeat = int(arg("--repeat", "1" if tier == "t1" else "2"))
     timeout = int(arg("--timeout", {"t5": "1200", "t6": "900", "t3": "600", "t4": "600"}.get(tier, "300")))
     tasks = arg("--tasks", "").split(",") if "--tasks" in sys.argv else tier_tasks(tier)
@@ -390,6 +417,7 @@ def main():
             "ctx": int(env0["ARENA_CTX"]), "budget": budget, "keep_reasoning": "--keep-reasoning" in sys.argv,
             "reasoning": reasoning, "set": sets, "deadline": env0.get("AWL_DEADLINE", ""), "recipe": arg("--recipe", ""),
             "awl_reasoning": os.environ.get("AWL_REASONING", ""), "total": repeat * len(tasks) * len(harnesses), "versions": {h: version(h) for h in harnesses},
+            "arms": {h: ARMS[h] for h in harnesses if h in ARMS},
             "switch_after": arg("--switch-after", ""), "switch_to": arg("--switch-to", ""),
             "switch_upstream": arg("--switch-upstream", ""),
             "switch_reasoning": arg("--switch-reasoning", os.environ.get("AWL_SWITCH_REASONING", "keep")) if "--switch-to" in sys.argv else ""}

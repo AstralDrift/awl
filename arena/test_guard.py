@@ -76,7 +76,7 @@ for task in sorted(os.listdir(os.path.join(HERE, "tasks"))):
         if rel == "setup" or rel.startswith("setup" + os.sep):
             continue
         for f in files:
-            if f in ("prompt.txt", "check.sh", "probe.sh", "hidden_expected.txt", "golden.txt", "expected.json") \
+            if f in ("prompt.txt", "check.sh", "probe.sh", "hidden_expected.txt", "golden.txt", "expected.json", "key.json") \
                     or f.startswith("hidden_test."):
                 p = os.path.join(dirpath, f)
                 need.append(p)

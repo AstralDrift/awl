@@ -1240,6 +1240,9 @@ pub var mode_note: []const u8 = ""; // the latest /mode change, said once
 
 /// Wait for background jobs and agents when the model's reply ends (no user will come back: -p, --bg, --sub).
 pub var wait_jobs = false;
+pub var ask_open = false;
+pub var repeat_stop: u32 = 0;
+pub const repeat_stop_min = 4;
 /// How long the end of a reply waits there: a background agent always ends, so up to 10 min for one; a
 /// bash job may be a server that never exits (an embedder's or a test's), so 30 s for those alone.
 const agent_wait_ms = 10 * std.time.ms_per_min;
@@ -1470,7 +1473,7 @@ fn promptRecord(by: []const u8, note_lines: usize) void {
     session.eventEnd();
 }
 
-pub const Outcome = enum { done, cancelled, failed, max_steps, deadline, budget };
+pub const Outcome = enum { done, cancelled, failed, max_steps, deadline, budget, stuck };
 
 /// AWL_DEADLINE (--deadline): the time each run may take, in seconds (0: none), or `deadline_at`, an end in
 /// Unix seconds (`@N`: a subagent's, its parent's stop point). `deadline_from`: when -p's run started
@@ -1736,6 +1739,10 @@ fn runSteps() Outcome {
     var forced: u8 = 0; // compactions after a "too long" rejection: again while each shrank the context, at most 3
     var no_think = false; // the last reply was cut off mid-thought: ask for the next one without thinking
     var open_items: usize = 0;
+    repeats.news += 1;
+    var open_text = Buf.init(open_max + 8);
+    defer open_text.free();
+    var asked_open = false;
     var waited_out = false; // waited for background work with none finishing
     var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
@@ -1962,6 +1969,17 @@ fn runSteps() Outcome {
                 addUser(note, "awl");
                 continue;
             }
+            if (ask_open and wait_jobs and !asked_open and open_items != 0 and roomToAsk(step)) {
+                asked_open = true;
+                if (stands) pushAssistant(step);
+                ui.note("checklist still has {d} open item{s} (AWL_OPEN_ITEMS); asking the model about {s} once", .{ open_items, if (open_items == 1) "" else "s", if (open_items == 1) "it" else "them" });
+                out.reset();
+                out.print("[awl: your checklist still has {d} open item{s}:\n", .{ open_items, if (open_items == 1) "" else "s" });
+                out.add(open_text.items());
+                out.add(open_note);
+                addUser(out.items(), "awl");
+                continue;
+            }
             if (open_items != 0) ui.note("checklist still has {d} open item{s}", .{ open_items, if (open_items == 1) "" else "s" });
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
@@ -2007,6 +2025,7 @@ fn runSteps() Outcome {
             ev.finish(c.name.get(), tool_t0, r.ok, false);
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
+            if (r.open_items != null) openLines(out.items(), &open_text);
             ui.toolOutput(out.items(), r.ok, ev.ms);
             var th = Thens{};
             var res = &out; // the result: out, or with AWL_PLAN steps res_plan (out's text, then theirs)
@@ -2025,7 +2044,7 @@ fn runSteps() Outcome {
                 };
             }
             var foot = res.len;
-            repeats.note(c.name.get(), c.args.items(), res);
+            const same = repeats.note(c.name.get(), c.args.items(), res, ev.ms >= repeats.counts_as_wait_ms or tools.jobsRunning() > 0);
             if (run_budget != 0) foot = @min(foot, cutResult(res, turn.n - i));
             if (turn.overflow and i + 1 == turn.n) res.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
@@ -2048,6 +2067,11 @@ fn runSteps() Outcome {
             ev.foot = @intCast(res.len - foot);
             pushResult(c, step, i, res.items(), ev);
             th.write(res.items());
+            if (repeat_stop != 0 and same >= repeat_stop) {
+                for (turn.calls[i + 1 .. turn.n], i + 1..) |*rest, j| pushResult(rest, step, j, stuck_skip, .{ .t = sys.wallMs(), .status = .skipped, .by = .awl });
+                why = .stuck;
+                break :steps;
+            }
         }
         if (image.seenCount() > 0) pushSeen();
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
@@ -2056,6 +2080,7 @@ fn runSteps() Outcome {
     switch (why) {
         .deadline => ui.err("the run's deadline is near (AWL_DEADLINE); asking the model for a final report", .{}),
         .budget => ui.err("the run's token budget is nearly used up (AWL_BUDGET_TOKENS: {d} of {d}); asking the model for a final report", .{ budgetUsed(), run_budget }),
+        .stuck => ui.err("the model made the same call {d} times and nothing new came of it (AWL_REPEAT_STOP); asking the model for a final report", .{repeat_stop}),
         else => ui.err("stopped after {d} steps (AWL_MAX_STEPS); asking the model for a final report", .{max_steps}),
     }
     finalReport(why);
@@ -2469,13 +2494,14 @@ fn wrapAt() usize {
 /// reserve left for it.
 fn finalReport(why: Outcome) void {
     const timed = why == .deadline;
+    const hurry = timed or why == .budget;
     var t = Buf.init(4096);
     defer t.free();
-    t.add(if (timed) "[awl: the run's deadline is near" else if (why == .budget) "[awl: the run's token budget is nearly used up" else "[awl: the step limit is reached");
+    t.add(if (timed) "[awl: the run's deadline is near" else if (why == .budget) "[awl: the run's token budget is nearly used up" else if (why == .stuck) "[awl: you kept making the same call and nothing new came of it, so the run ends here" else "[awl: the step limit is reached");
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
-    const drop = ctx_mode != .compact or why == .max_steps;
+    const drop = ctx_mode != .compact or !hurry;
     _ = makeRoom(false, drop);
     if (cancel_pending) {
         cancel_pending = false;
@@ -2496,7 +2522,7 @@ fn finalReport(why: Outcome) void {
     var forced: usize = 0;
     while (true) {
         req_purpose = "report";
-        streamRetrying(true, if (why != .max_steps) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
+        streamRetrying(true, if (hurry) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
             ui.endMessage();
             if (forced < 3 and tooLong(e) and makeRoom(true, drop)) {
                 forced += 1;
@@ -2524,8 +2550,13 @@ const repeats = struct {
     var out_h: [n_slots]u64 = .{0} ** n_slots;
     var count: [n_slots]u8 = .{0} ** n_slots;
     var next: usize = 0;
+    const counts_as_wait_ms = 1000;
+    var since_news: [n_slots]u32 = .{0} ** n_slots;
+    var news_at: [n_slots]u64 = .{0} ** n_slots;
+    var news: u64 = 0;
 
-    fn note(name: []const u8, args: []const u8, o: *Buf) void {
+    fn note(name: []const u8, args: []const u8, o: *Buf, waits: bool) u32 {
+        if (waits) news += 1;
         var h = std.hash.Wyhash.init(1);
         h.update(name);
         h.update(args);
@@ -2539,18 +2570,98 @@ const repeats = struct {
             call_h[j] = ch;
             out_h[j] = oh;
             count[j] = 1;
+            fresh(j);
             break :blk null;
         };
-        const j = i orelse return;
+        const j = i orelse return 1;
         if (out_h[j] != oh) { // new output: a fresh start
             out_h[j] = oh;
             count[j] = 1;
-            return;
+            fresh(j);
+            return 1;
         }
         count[j] +|= 1;
-        if (count[j] >= 3) o.print("\n[awl: you have made this exact call {d} times and got the same result each time. Use the result above, or try a different approach.]", .{count[j]});
+        since_news[j] = if (news_at[j] == news) since_news[j] +| 1 else 1;
+        news_at[j] = news;
+        if (repeat_stop != 0 and since_news[j] + 2 >= repeat_stop) {
+            if (since_news[j] < repeat_stop) o.print(change_note, .{ count[j], repeat_stop - since_news[j], if (repeat_stop - since_news[j] == 1) "" else "s" });
+        } else if (count[j] >= 3) o.print("\n[awl: you have made this exact call {d} times and got the same result each time. Use the result above, or try a different approach.]", .{count[j]});
+        return since_news[j];
+    }
+
+    fn fresh(j: usize) void {
+        news += 1;
+        since_news[j] = 1;
+        news_at[j] = news;
     }
 };
+
+const change_note = "\n[awl: you have made this exact call {d} times and got the same result each time. Do not make it again: say what the result tells you, then take a materially different approach, or name what blocks you and finish. {d} more call{s} like it and the run ends.]";
+const stuck_skip = "[not run: the run ends here, because the same call kept giving the same result (AWL_REPEAT_STOP). Write your final report next.]";
+
+const open_max = 2048;
+const open_note = "Finish each one. If it is already done or no longer needed, mark it so with the todo tool (done or skip). Then give your final answer again, in full.]";
+
+fn openLines(list: []const u8, o: *Buf) void {
+    o.reset();
+    var it = std.mem.splitScalar(u8, list, '\n');
+    while (it.next()) |l| {
+        if (!std.mem.startsWith(u8, l, "[ ] ") and !std.mem.startsWith(u8, l, "[>] ")) continue;
+        const cut = @import("agents.zig").cutUtf8(l, 300);
+        if (o.len + cut.len + 1 > open_max - 8) return o.add("…\n");
+        o.add(cut);
+        o.byte('\n');
+    }
+}
+
+fn roomToAsk(step: usize) bool {
+    if (step + 1 >= (if (wrapAt() == 0) max_steps else wrapAt())) return false;
+    if (stop_at != 0 and sys.nowNs() >= (if (deadline_wrap != 0) wrap_at else stop_at)) return false;
+    return run_budget == 0 or (!budget_wrapped and budgetUsed() < run_budget / 100 * (if (deadline_wrap != 0) deadline_wrap else 80));
+}
+
+test "openLines: only the open items of a checklist, and a bound on them" {
+    var o = Buf.init(open_max + 8);
+    defer o.free();
+    openLines("Checklist (current):\n[x] a\n[>] b\n[ ] c\n[-] d\n(2/4 done)", &o);
+    try std.testing.expectEqualStrings("[>] b\n[ ] c\n", o.items());
+    openLines("[ ] " ++ "é" ** 200 ++ ("\n[ ] " ++ "x" ** 290) ** 12, &o);
+    try std.testing.expect(o.len <= open_max + 8 and std.mem.endsWith(u8, o.items(), "…\n") and std.unicode.utf8ValidateSlice(o.items()));
+}
+
+test "repeats: AWL_REPEAT_STOP counts only calls that bring nothing new" {
+    const t = std.testing;
+    const was = repeat_stop;
+    defer repeat_stop = was;
+    repeat_stop = 6;
+    var o = Buf.init(4096);
+    defer o.free();
+    const call = struct {
+        fn f(b: *Buf, args: []const u8, res: []const u8, waits: bool) u32 {
+            b.reset();
+            b.add(res);
+            return repeats.note("rt", args, b, waits);
+        }
+    }.f;
+    for (1..7) |n| {
+        try t.expectEqual(@as(u32, @intCast(n)), call(&o, "same", "x", false));
+        try t.expectEqual(n == 3, std.mem.indexOf(u8, o.items(), "or try a different approach") != null);
+        try t.expectEqual(n == 4 or n == 5, std.mem.indexOf(u8, o.items(), "materially different") != null);
+    }
+    for (0..9) |n| {
+        var b: [16]u8 = undefined;
+        try t.expectEqual(@as(u32, 1), call(&o, std.fmt.bufPrint(&b, "edit {d}", .{n}) catch unreachable, "ok", false));
+        try t.expectEqual(@as(u32, 1), call(&o, "test", "passed", false));
+    }
+    for (0..9) |_| try t.expectEqual(@as(u32, 1), call(&o, "poll", "not ready", true));
+    _ = call(&o, "a", "1", false);
+    _ = call(&o, "b", "1", false);
+    for (2..7) |n| {
+        try t.expectEqual(@as(u32, @intCast(n - 1)), call(&o, "a", "1", false));
+        try t.expectEqual(@as(u32, @intCast(n)), call(&o, "b", "1", false));
+    }
+    try t.expectEqual(@as(u32, 1), call(&o, "b", "2", false));
+}
 
 const overflow_note = "\n[awl stopped your reply here: at most 16 tool calls run per reply, so the calls after this one were not run. Make fewer calls, and check each result before repeating a similar command.]";
 
@@ -3357,6 +3468,29 @@ const compact_instructions =
     \\
 ;
 
+pub var compact_handoff = false;
+const compact_handoff_instructions =
+    \\The conversation below is about to exceed the context window, and all of it will be deleted. Write the
+    \\handoff that lets you continue the task from it alone. What it leaves out is lost: work gets done twice, a
+    \\rejected approach gets tried again, files get read again. Use exactly these sections:
+    \\## Goal
+    \\Every goal still open, and every requirement and preference the user stated.
+    \\## Done, do not redo
+    \\Each finished piece, with the command or output that proved it. Mark what is finished but not checked.
+    \\## Tried and rejected, do not retry
+    \\Each approach given up, with the reason or the error.
+    \\## Findings
+    \\Exact paths, names, commands, values and error messages, copied as they are.
+    \\## State
+    \\Files changed and how; what is half done; what still runs.
+    \\## Next step
+    \\The single next action, then what follows it.
+    \\Write "none" under a section with nothing to say. State only what the conversation shows. Do not call tools.
+    \\
+    \\<conversation>
+    \\
+;
+
 /// One message as plain text for the summary request: "[User]: …", "[Assistant]: …",
 /// "[Assistant tool calls]: name(args)", "[Tool result]: …". Long parts are cut.
 fn serialize(json: []const u8, fba: std.mem.Allocator, w: *Buf) void {
@@ -4079,7 +4213,7 @@ fn compact(most: u64) bool {
             chars += tmp.len;
             start -= 1;
         }
-        tr.add(compact_instructions);
+        tr.add(if (compact_handoff) compact_handoff_instructions else compact_instructions);
         tr.add(first.items());
         if (start > 1) tr.print("[… {d} earlier messages omitted …]\n", .{start - 1});
         for (start..n_msgs) |i| serialize(msgAt(items, i), fba.allocator(), &tr);

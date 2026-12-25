@@ -8,6 +8,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 - Muse Glimmer 1.5 gets effort `xhigh` by default, the model's own default, where it got `high`; an effort it does not know becomes
   `xhigh` too. `--effort high` or `AWL_REASONING=high` brings the old level back.
+- Three opt-in settings, off until they are measured on Muse Glimmer 1.5: `AWL_OPEN_ITEMS=ask` sends open checklist items back to the
+  model once before an unattended run ends; `AWL_REPEAT_STOP=N` ends a run that repeats one call with one result N times with
+  nothing new in between, with a final report and the new status `stuck` (exit 1); `AWL_COMPACT_PROMPT=handoff` asks for
+  the summary of `AWL_CTX_MODE=compact` as a handoff that names what was tried and rejected ([docs/settings.md](docs/settings.md)).
 - `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the
   files: both work on the same ones. The agents view, `/resume`, `awl -c` and `awl -r` say what a fork is from, and
   `awl log` counts what was copied once ([docs/using.md](docs/using.md#forks), #227).

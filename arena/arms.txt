@@ -1,0 +1,16 @@
+# Arms of an A/B: `NAME SETTING=VALUE...`, awl's own binary with those settings (arena/run.py --h NAME).
+# `@FILE` is a file under arena/. arena/rule_arms.py writes prompts/rules; what each one is for and its rule for
+# deciding: arena/notes/2026-12-25-glimmer-experiments.md
+awl-ask             AWL_OPEN_ITEMS=ask
+awl-stop            AWL_REPEAT_STOP=6
+awl-compact         AWL_CTX_MODE=compact
+awl-handoff         AWL_CTX_MODE=compact AWL_COMPACT_PROMPT=handoff
+awl-rules-full      AWL_SYSTEM=@prompts/rules/full.txt
+awl-rules-none      AWL_SYSTEM=@prompts/rules/none.txt
+awl-rules-no1       AWL_SYSTEM=@prompts/rules/no1.txt
+awl-rules-no2       AWL_SYSTEM=@prompts/rules/no2.txt
+awl-rules-no3       AWL_SYSTEM=@prompts/rules/no3.txt
+awl-rules-no4       AWL_SYSTEM=@prompts/rules/no4.txt
+awl-rules-no5       AWL_SYSTEM=@prompts/rules/no5.txt
+awl-rules-no6       AWL_SYSTEM=@prompts/rules/no6.txt
+awl-rules-strategy  AWL_SYSTEM=@prompts/rules/strategy.txt

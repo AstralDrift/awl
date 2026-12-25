@@ -2954,7 +2954,7 @@ fn cut(s: []const u8, w: usize) []const u8 {
     return s[0..n];
 }
 
-pub const End = enum { done, stopped, failed, steps, deadline, budget };
+pub const End = enum { done, stopped, failed, steps, deadline, budget, stuck };
 
 pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
     if (oneshot) return;
@@ -2977,6 +2977,7 @@ pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
         .steps => "OUT OF STEPS",
         .deadline => "OUT OF TIME",
         .budget => "OUT OF TOKENS",
+        .stuck => "STUCK",
     }, if (good) .ok else if (end == .failed) .bad else .you, !good, b.items(), time);
     retryOver(null);
     over = true;

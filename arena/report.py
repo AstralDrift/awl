@@ -33,6 +33,7 @@ meta = metas[0] if metas else {}
 if len({(m.get("tier"), m.get("model"), m.get("recipe", "")) for m in metas}) > 1:
     sys.exit("report: these files ran different tiers or models; report them one at a time")
 color = sys.stdout.isatty()
+REL_K = 3
 print("arena egress: host harnesses map github.com, raw.githubusercontent.com, huggingface.co, hf.co (and related hosts) to 127.0.0.1; a raw IP is not blocked")
 
 # metric, label, format, lower-is-better
@@ -113,6 +114,18 @@ for h in harnesses:
     lo, hi = stats.wilson(k, n)
     infra = len(rs) - len(sc) if len(sc) < len(rs) else 0
     print(f"  {h:8} {k}/{n} = {k / n if n else 0:.0%}  ({lo:.0%} to {hi:.0%})" + (f"  infra {infra}" if infra else ""))
+per_h = {}
+for h in harnesses:  # a task counts only with at least REL_K scored runs; how many of them passed every one
+    by = {}
+    for r in scored([r for r in rows if r["harness"] == h]):
+        by.setdefault(r["task"], []).append(bool(r["success"]))
+    per_h[h] = [v for v in by.values() if len(v) >= REL_K]
+if any(per_h.values()):
+    print(f"\npassed every time (tasks with {REL_K} or more scored runs)")
+    for h in harnesses:
+        full = per_h[h]
+        print(f"  {h:8} {sum(all(v) for v in full)}/{len(full)}  sometimes {sum(any(v) and not all(v) for v in full)}  never {sum(not any(v) for v in full)}")
+    print()
 n_min = min((len(scored([r for r in rows if r["harness"] == h])) for h in harnesses), default=0)
 print(f"  with {n_min} runs per harness, gaps under {stats.mde(n_min):.0%} in pass rate are noise (5% test, 80% power)")
 

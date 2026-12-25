@@ -20,6 +20,11 @@ Detectors:
   edit-miss        the same edit-miss 3+ times on one file
   loop             loop-detector note in a tool result
   max-steps        end record outcome max_steps
+  stuck            the same call and result for the 6th time with nothing new in between: where
+                   AWL_REPEAT_STOP=6 would have ended the run (calls of 1 s or more count as
+                   waiting; a background job running, which awl also exempts, is not seen here)
+  open-end         a run that ended done with open items on its checklist: where AWL_OPEN_ITEMS=ask
+                   would have asked (or, with it on, where the model left them open all the same)
   question         under -p (ui print), the final reply ends in a question mark
 
 A detector is a review candidate until its precision is checked on 10 samples.
@@ -43,8 +48,13 @@ DETECTORS = (
     "edit-miss",
     "loop",
     "max-steps",
+    "stuck",
+    "open-end",
     "question",
 )
+STUCK_AT = 6
+WAIT_MS = 1000
+FOOT_RE = re.compile(r"(?:\n\[(?:awl: [^\n]*|time [^\n]*)\])+\s*$")
 CUT_RE = re.compile(
     r"omitted: the (?:full )?output .* is in (/tmp/awl-\S+?\.log)"
     r"|bytes omitted; full output .* in (/tmp/awl-\S+)",
@@ -281,12 +291,13 @@ def load_session(path):
     sess = {
         "path": path, "model": "", "ui": "", "cwd": "", "task": "", "tier": "",
         "harness": "", "rep": None, "verdict": None, "calls": [], "ends": [],
-        "last_reply": "", "print_mode": False,
+        "last_reply": "", "print_mode": False, "open_ends": [],
     }
     pending = []  # unmatched calls, in order; each has id, used flag
     last_tool_rec = None
     step = 0
     last_had_calls = False
+    open_items = 0  # on the checklist this run last set
     try:
         fh = open(path, errors="replace")
     except OSError:
@@ -310,6 +321,9 @@ def load_session(path):
                 continue
             if kind == "end":
                 sess["ends"].append(o.get("outcome") or "")
+                if open_items and o.get("outcome") == "done":
+                    sess["open_ends"].append((step, open_items))
+                open_items = 0
                 continue
             if kind:
                 continue
@@ -335,6 +349,7 @@ def load_session(path):
                         "status": "",
                         "result": "",
                         "exit": None,
+                        "ms": 0,
                         "used": False,
                     })
                 continue
@@ -361,10 +376,13 @@ def load_session(path):
                 if last_tool_rec:
                     match["status"] = last_tool_rec.get("status") or ""
                     match["exit"] = last_tool_rec.get("exit")
+                    match["ms"] = last_tool_rec.get("ms") or 0
                     if last_tool_rec.get("tool") and not match["tool"]:
                         match["tool"] = last_tool_rec["tool"]
                 elif content.startswith("invalid arguments for "):
                     match["status"] = "invalid"
+                if match["tool"] == "todo" and content.startswith("Checklist (current):"):
+                    open_items = len(re.findall(r"^\[[ >]\] ", content, re.M))
                 sess["calls"].append({k: match[k] for k in match if k != "used"})
                 last_tool_rec = None
     for c in pending:
@@ -547,6 +565,29 @@ def detect_max_steps(sess):
     return [hit(sess, step, "max_steps")]
 
 
+def detect_stuck(sess):
+    """agent.zig's `repeats`, over a saved session."""
+    out, seen, news = [], {}, 0
+    for c in sess["calls"]:
+        key, res = (c["tool"], c["arguments"]), FOOT_RE.sub("", c["result"] or "")
+        if (c["ms"] or 0) >= WAIT_MS:
+            news += 1
+        was = seen.get(key)
+        if was is None or was[0] != res:
+            news += 1
+            seen[key] = (res, 1, news)
+            continue
+        n = was[1] + 1 if was[2] == news else 1
+        seen[key] = (res, n, news)
+        if n == STUCK_AT:
+            out.append(hit(sess, c["step"], c["tool"]))
+    return out
+
+
+def detect_open_end(sess):
+    return [hit(sess, step, f"{n} open") for step, n in sess["open_ends"]]
+
+
 def detect_question(sess):
     if not sess["print_mode"] or sess.get("ended_on_calls"):
         return []
@@ -565,6 +606,8 @@ DETECT = {
     "edit-miss": detect_edit_miss,
     "loop": detect_loop,
     "max-steps": detect_max_steps,
+    "stuck": detect_stuck,
+    "open-end": detect_open_end,
     "question": detect_question,
 }
 

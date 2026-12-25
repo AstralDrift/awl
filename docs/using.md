@@ -18,6 +18,15 @@ last checklist the model set during that run. A headless run also warns if it
 finished waiting with background work still running. These notices use no extra
 model calls and leave the answer and exit status unchanged.
 
+`AWL_OPEN_ITEMS=ask` sends the open items back once instead, in runs nobody watches (`-p`, `--bg` and subagents): the
+model finishes them or marks them done or skipped, and gives its final answer again. It costs a request only when items are open, and
+is not sent once the run was told to wrap up for its step limit, deadline or token budget. Off by default until it is measured.
+
+`AWL_REPEAT_STOP=N` (off by default; 4 or more, 6 is the value under test) ends a run that makes the same call with the
+same result N times with nothing new in between: a firmer note goes with the two before, then the tools stop, the model writes its final
+report, and the run ends as `stuck` (exit 1). A different result, or any call not seen before, starts the count again. Calls that
+took a second or more, and any made while a background job runs, count as waiting and never end a run.
+
 ## Keys
 
 | Key | What it does |
@@ -623,7 +632,7 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
   one a command wrote with its old time stamp kept (`cp -p`, `tar x`, `rsync -a`). The model's newest words
   among the dropped messages (its text, or its reasoning when it wrote none) come last in `<last-progress>`,
   introduced as quoted words, not instructions, up to 400 bytes, cut at the front, with the note's own markers in them defused. The lists hold up to 64 files each.
-- `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist, the user's messages since the task and the newest
+- `AWL_CTX_MODE=compact` (with `AWL_COMPACT_PROMPT=handoff`, asked for as a handoff: goal, what is done, what was tried and rejected, findings, state, next step): at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist, the user's messages since the task and the newest
   messages.
 - Transient model errors (connection loss, a reply that ends without a `finish_reason`, `[DONE]` or its token usage after the last piece, or whose `finish_reason` is `error`, `abort` or `insufficient_system_resource`, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). A reply cut off mid-stream (the connection lost, an error event) is retried too, whole: nothing of it is kept or run, and the note says the text shown so far is dropped. `awl -p` that has printed some of its text (not with `--output-format json`) fails instead, as stdout cannot take it back. No tool call of a reply that failed runs, even one that came whole: the server says the reply is broken, so more calls may be missing. A `finish_reason` of `content_filter` is not retried: the run fails and says so; any other value ends the reply. After a failed connect the server's name is looked up again. Ctrl-C stops a wait, that lookup's too.
 - A reply with no text and no tool call (an empty one, or one whose answer stayed in its reasoning; a tool call
