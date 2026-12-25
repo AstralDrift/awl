@@ -296,6 +296,13 @@ pub const Typed = struct {
     }
 };
 
+test "Typed: a path as a shell takes it" {
+    var b: [64]u8 = undefined;
+    for ([_][2][]const u8{ .{ "/home/a/x-1.md", "/home/a/x-1.md" }, .{ "/a b/$c", "'/a b/$c'" }, .{ "/it's", "'/it'\\''s'" } }) |c| {
+        try std.testing.expectEqualStrings(c[1], try std.fmt.bufPrint(&b, "{f}", .{Typed{ .s = c[0] }}));
+    }
+}
+
 fn addLock(p: []const u8) bool {
     for (locks[0..n_locks]) |l| if (under(p, l)) return true;
     // a writable folder that commands see elsewhere than where it is: the lock would cover one of the two
