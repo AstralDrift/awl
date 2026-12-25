@@ -269,39 +269,51 @@ pub fn sessionEffort() ?[]const u8 {
 }
 
 pub const EffortSource = enum { session, flag, env, default };
-pub const EffortInfo = struct { set: ?[]const u8, sent: ?[]const u8, source: EffortSource };
+pub const EffortInfo = struct {
+    set: ?[]const u8,
+    sent: ?[]const u8,
+    refused: ?[]const u8,
+    takes: []const []const u8,
+    source: EffortSource,
+};
 pub fn effortInfo() EffortInfo {
-    if (effort_set) |v| return .{ .set = v, .sent = sentEffort(false), .source = .session };
-    if (effort) |v| return .{ .set = v, .sent = sentEffort(false), .source = .flag };
-    if (sys.getenv("AWL_REASONING")) |v| return .{ .set = v, .sent = sentEffort(false), .source = .env };
-    return .{ .set = null, .sent = sentEffort(false), .source = .default };
+    return .{
+        .set = userEffort(),
+        .sent = sentEffort(false),
+        .refused = if (effortRefused()) wantedEffort(false) else null,
+        .takes = if (prof) |p| p.efforts else &.{},
+        .source = if (effort_set != null) .session else if (effort != null) .flag else if (sys.getenv("AWL_REASONING") != null) .env else .default,
+    };
 }
 
 pub fn setEffort(value: ?[]const u8) bool {
-    if (value) |v| {
-        if (v.len == 0 or v.len > effort_b.len) return false;
-        if (effort_set != null and std.mem.eql(u8, effort_set.?, v)) return true;
-    } else if (effort_set == null) return true;
-    if (session.event("effort", sys.wallMs())) |w| {
-        w.add(",\"from\":");
-        bufm.str(w, userEffort() orelse "");
-        w.add(",\"to\":");
-        bufm.str(w, value orelse "");
-        w.print(",\"step\":{d}", .{summ.steps});
-        session.eventEnd();
+    if (value) |v| if (v.len == 0 or v.len > effort_b.len) return false;
+    const same = if (effort_set) |was| value != null and std.mem.eql(u8, was, value.?) else value == null;
+    if (same and !effort_refused and !effort_refused_by_profile) return true;
+    effort_refused = false;
+    effort_refused_by_profile = false;
+    if (!same) {
+        if (session.event("effort", sys.wallMs())) |w| {
+            w.add(",\"from\":");
+            bufm.str(w, userEffort() orelse "");
+            w.add(",\"to\":");
+            bufm.str(w, value orelse "");
+            w.print(",\"step\":{d}", .{summ.steps});
+            session.eventEnd();
+        }
+        if (value) |v| {
+            @memcpy(effort_b[0..v.len], v);
+            effort_set = effort_b[0..v.len];
+        } else effort_set = null;
     }
-    if (value) |v| {
-        @memcpy(effort_b[0..v.len], v);
-        effort_set = effort_b[0..v.len];
-    } else effort_set = null;
     effort_told = @splat(false);
+    effort_told[@intFromBool(prof != null)] = !std.mem.eql(u8, sentEffort(false) orelse "", userEffort() orelse "");
     if (head.len > 0) {
         var text = Buf.init(1 << 20);
         defer text.free();
         writePart(&text, .effort);
         setPart(.effort, text.items());
     }
-    tellEffort();
     return true;
 }
 
@@ -316,7 +328,10 @@ fn effortRefused() bool {
 }
 
 fn sentEffort(low: bool) ?[]const u8 {
-    if (effortRefused()) return null;
+    return if (effortRefused()) null else wantedEffort(low);
+}
+
+fn wantedEffort(low: bool) ?[]const u8 {
     // Reasoning level. Default medium, as pi sends: Local AI's Qwen defaults to xhigh,
     // which wrote about twice the tokens per turn for the same work. AWL_REASONING=off
     // sends nothing; a server that rejects the field gets the request again without it.
@@ -4745,6 +4760,60 @@ test "/effort: setEffort rewrites the head for the next request; default returns
     try t.expect(setEffort("high"));
     try t.expect(setEffort("high"));
     try t.expect(std.mem.startsWith(u8, head.items(), high));
+}
+
+test "/effort after the server refused one: a level, the same level or default is sent again; only the effort changes" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    const said = "reasoning_effort: unknown value";
+    @memcpy(llm.detail[0..said.len], said);
+    llm.detail_len = said.len;
+    defer llm.detail_len = 0;
+    const S = struct {
+        fn sent() []const u8 {
+            const from, const to = partAt(.effort);
+            return head.items()[from..to];
+        }
+        fn rest(o: *Buf) []const u8 {
+            const from, const to = partAt(.effort);
+            o.truncate(0);
+            o.add(head.items()[0..from]);
+            o.add(head.items()[to..]);
+            return o.items();
+        }
+    };
+    var was = Buf.init(1 << 20);
+    defer was.free();
+    var now = Buf.init(1 << 20);
+    defer now.free();
+    for ([_][]const u8{ "a", "muse-glimmer-1.5" }) |model| {
+        h.fresh(model, ",{\"mcp\":1}");
+        const own = if (model.len == 1) ",\"reasoning_effort\":\"medium\"" else ",\"reasoning_effort\":\"high\"";
+        _ = S.rest(&was);
+        for ([_]struct { first: ?[]const u8, then: ?[]const u8, want: []const u8 }{
+            .{ .first = "xhigh", .then = "low", .want = ",\"reasoning_effort\":\"low\"" },
+            .{ .first = "xhigh", .then = "xhigh", .want = ",\"reasoning_effort\":\"xhigh\"" },
+            .{ .first = "xhigh", .then = null, .want = own },
+            .{ .first = null, .then = null, .want = own },
+            .{ .first = "xhigh", .then = "off", .want = "" },
+        }) |c| {
+            try t.expect(setEffort(c.first));
+            try t.expect(dropReasoning());
+            try t.expectEqualStrings("", S.sent());
+            try t.expectEqual(null, effortInfo().sent);
+            try t.expect(setEffort(c.then));
+            try t.expectEqualStrings(c.want, S.sent());
+            try t.expectEqualStrings(was.items(), S.rest(&now));
+        }
+        try t.expect(setEffort("low"));
+        try t.expect(dropReasoning());
+        try t.expect(!setEffort(""));
+        try t.expectEqualStrings("", S.sent());
+    }
+    try t.expect(setEffort("low"));
+    setModel("a");
+    try t.expectEqualStrings(",\"reasoning_effort\":\"low\"", S.sent());
 }
 
 test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep leaves it" {

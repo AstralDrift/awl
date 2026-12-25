@@ -7529,6 +7529,99 @@ def effort_command():
 effort_command()
 
 
+def effort_refused():
+    """A level the server refuses (400) is left out, `/effort` says so, and the next `/effort` is sent again; a level is
+    one line; a level typed during a turn counts after it; the level stays through /new, /fork, /rewind and /resume."""
+    d = tempfile.mkdtemp()
+    p_ = os.path.join(d, "p")
+    os.makedirs(os.path.join(p_, ".git"))
+    sp = os.path.join(d, "s.json")
+    no = {"status": 400, "content": "reasoning_effort: unknown value"}
+    turns = [no, "r0.", "r1.", no, "r2.", "r3.", no, "r4.", "r5.", "r6.",
+             {"content": "r7.", "delay": 1.5}, "r8.", "r9.", "r10.", "r11.", "r12.", "r13.", "r14."]
+    json.dump([{"content": x} if isinstance(x, str) else x for x in turns], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL")}
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b).decode("utf-8", "replace")
+
+    def run(steps, *args, **extra):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(p_)
+            os.execve(AWL, [AWL, "--trust", *args], dict(base, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), HOME=d, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 200, 0, 0))
+        out = b""
+
+        def until(pat, frm, t=5):
+            nonlocal out
+            end = time.time() + t
+            while time.time() < end and pat not in plain(out[frm:]):
+                if select.select([f], [], [], 0.05)[0]:
+                    try:
+                        out += os.read(f, 65536)
+                    except OSError:
+                        break
+            return pat in plain(out[frm:])
+        until("\u203a ", 0)
+        for name, keys, pat in steps:
+            at = len(out)
+            os.write(f, keys.encode())
+            check(f"effort: {name}", until(pat, at), plain(out[at:])[-400:])
+            until("\0", len(out), 0.2)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        return plain(out)
+
+    def sent():
+        return [json.loads(x) for x in log_lines(log)]
+
+    def efforts(rs):
+        return [r.get("reasoning_effort") for r in rs]
+
+    try:
+        run([("a level goes out", "/effort hgih\r", "effort: hgih"), ("a refused level is left out", "one\r", "r0."),
+             ("/effort says that the server refused the level", "/effort\r", "effort: none (/effort hgih for this session, but the server refused it)"),
+             ("another level after a refusal", "/effort high\r", "effort: high (/effort high for this session)"), ("the next prompt", "two\r", "r1."),
+             ("xhigh", "/effort xhigh\r", "effort: xhigh"), ("refused too", "three\r", "r2."),
+             ("the same level again after a refusal", "/effort xhigh\r", "effort: xhigh (/effort xhigh for this session)"), ("the prompt after it", "four\r", "r3."),
+             ("low", "/effort low\r", "effort: low"), ("refused as well", "five\r", "r4."),
+             ("default after a refusal", "/effort default\r", "effort: medium (default)"), ("the prompt after default", "six\r", "r5."),
+             ("a level pasted with a prompt behind it is not taken, and the text stays", "/effort high\nfix the bug\r", "/effort takes one level, on a line of its own \u00b7 not sent, your text is back in the prompt"),
+             ("the pasted text can be sent on", "\x1b[D" * 24 + "please \r", "r6."),
+             ("a prompt that takes a while", "seven\r", "seven"), ("a level typed meanwhile waits for the turn", "/effort low\r", "effort: low (/effort low"),
+             ("the prompt after that turn", "eight\r", "r8."),
+             ("/new", "/new\r", "new conversation"), ("a prompt after /new", "nine\r", "r9."),
+             ("/fork", "/fork\r", "forked"), ("a prompt after /fork", "ten\r", "r10."),
+             ("/resume", "/resume 2\r", "r9."), ("a prompt after /resume", "eleven\r", "r11."),
+             ("/rewind", "/rewind\r", "eleven"), ("the prompt to go back to", "\r", "eleven"), ("a prompt after /rewind", "\r", "r12."),
+             ], AWL_MODEL="fake-model")
+        every = sent()
+        r = every[:10]
+        check("effort: after a refusal the next level, the same level and default go out",
+              efforts(r) == ["hgih", None, "high", "xhigh", None, "xhigh", "low", None, "medium", "medium"], efforts(r))
+        check("effort: the messages before a changed effort are the same to the byte",
+              all(json.dumps(b["messages"]).startswith(json.dumps(a["messages"])[:-1]) for a, b in zip(r, r[1:])), [len(x["messages"]) for x in r])
+        check("effort: a pasted level with a prompt behind it loses no text",
+              r[-1]["messages"][-1]["content"] == "please /effort high\nfix the bug", r[-1]["messages"][-1])
+        r = every[10:]
+        check("effort: a level typed during a turn counts after it, and stays through /new, /fork, /resume and /rewind",
+              efforts(r) == ["medium"] + ["low"] * 5, efforts(r))
+        o = run([("awl -c does not bring the level back", "/effort\r", "effort: medium (default)")], "-c", AWL_MODEL="fake-model")
+        o = run([("a level the model does not take", "/effort minimal\r", "it takes only low, medium, high and xhigh"), ("a prompt with it", "thirteen\r", "r13.")],
+                AWL_MODEL="Muse-Glimmer-1.5-30B")
+        check("effort: that is said once, not in two notes", o.count("does not take") == 1, o[-1500:])
+    finally:
+        srv.kill()
+
+
+effort_refused()
+
+
 def switched_head():
     """After /model the request's head is what a fresh awl with that model sends, whatever text SYSTEM.md, AGENTS.md
     and an MCP server's schema hold: awl's own markers and `Model:` lines in them are not awl's."""

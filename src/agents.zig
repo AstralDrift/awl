@@ -1360,19 +1360,39 @@ test "childEnv: an effort named for this awl reaches the child as AWL_REASONING,
     defer sys.envp = saved;
     const saved_effort = agent.effort;
     defer agent.effort = saved_effort;
+    defer _ = agent.setEffort(null);
     const e = [_][*:0]const u8{ "HOME=/h", "AWL_REASONING=low" };
     sys.envp = &e;
-    agent.effort = "xhigh";
-    var c: ChildEnv = .{};
-    const env = childEnv(&c, "m", "auto", false).?;
     var got = Buf.init(1 << 16);
     defer got.free();
-    var i: usize = 0;
-    while (env[i]) |v| : (i += 1) {
-        got.add(std.mem.span(v));
-        got.byte('\n');
+    for ([_]struct { flag: ?[]const u8, set: ?[]const u8, child: []const u8 }{
+        .{ .flag = "xhigh", .set = null, .child = "xhigh" },
+        .{ .flag = null, .set = "xhigh", .child = "xhigh" },
+        .{ .flag = "high", .set = "xhigh", .child = "xhigh" },
+        .{ .flag = "high", .set = "off", .child = "off" },
+        .{ .flag = null, .set = "l" ** 65, .child = "l" ** 65 },
+        .{ .flag = null, .set = "l" ** 256, .child = "l" ** 256 },
+        .{ .flag = "high", .set = null, .child = "high" },
+        .{ .flag = null, .set = null, .child = "" },
+    }) |x| {
+        agent.effort = x.flag;
+        try std.testing.expect(agent.setEffort(x.set));
+        var c: ChildEnv = .{};
+        const env = childEnv(&c, "m", "auto", false).?;
+        got.truncate(0);
+        var i: usize = 0;
+        while (env[i]) |v| : (i += 1) {
+            got.add(std.mem.span(v));
+            got.byte('\n');
+        }
+        var want = Buf.init(1024);
+        defer want.free();
+        want.add("HOME=/h\n");
+        if (x.child.len == 0) want.add("AWL_REASONING=low\n");
+        want.add("AWL_MODEL=m\nAWL_MODE=auto\n");
+        if (x.child.len > 0) want.print("AWL_REASONING={s}\n", .{x.child});
+        try std.testing.expectEqualStrings(want.items(), got.items());
     }
-    try std.testing.expectEqualStrings("HOME=/h\nAWL_MODEL=m\nAWL_MODE=auto\nAWL_REASONING=xhigh\n", got.items());
 }
 
 const StatusDir = struct {
