@@ -72,8 +72,8 @@ no model.
   `arena/verify_tasks.sh` proves each check fails on the untouched setup and passes after
   `solve.sh`. Run it after adding or changing a task.
 - Work happens in `/tmp/awl-arena/<timestamp>/`, outside the repository, so no harness reads this
-  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked). Session files stay under
-  `$XDG_STATE_HOME/awl-arena/` (or the harness home), not in the repository.
+  repo's `AGENTS.md`. Results go to `arena/results/` (not tracked). Session files stay in each
+  run's own home, `/tmp/awl-arena/<timestamp>/<run>.home/.local/state/awl-arena/`, not in the repository.
 - `arena/paths.py SESSIONS` reads those session files and reports desire paths: bash that
   redoes `read`, `edit`, `fetch` or a background job; the same command shape in several
   runs; a sandbox, mode or `no_terminal` refusal followed by a different command that
@@ -116,7 +116,7 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
   `arena/harbor/host-egress.sh` maps those names to `127.0.0.1` for that `harbor run` only.
   `harbor dataset download` is unchanged. The model proxy stays on `127.0.0.1`.
   `tb_report.py` prints that restriction. Arena harnesses use the same hosts-file map for each run.
-- Settings (environment): `TB_N` concurrent trials (default 2), `TB_TASKS` the task directory
+- Settings (environment): `TB_N` concurrent trials (default 1), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
   (dollars, default 2; the proxy refuses requests past it). The header of `arena/tb.sh` has the

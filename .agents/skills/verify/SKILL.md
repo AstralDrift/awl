@@ -17,8 +17,8 @@ they cannot decide for you.
 3. **A bug fix starts with the bug.** Show it on the unfixed code first: a test or a command that
    fails, output kept. Then fix it and show the same check passing. A test written after the fix
    proves nothing until you have seen it fail: break the code on purpose, watch it fail, put it back.
-4. **A new rule is tested like code.** A lint rule gets a case in `tests/lint_test.sh`; a sandbox
-   promise gets a probe in `tests/sandbox.sh` and a line in `tests/claims.txt`.
+4. **A new sandbox promise gets its own probe** in `tests/sandbox.sh`, and its line in
+   `tests/claims.txt` names that probe: lint only checks that the line names some check.
 5. **What the scripts do not cover:** other distributions and aarch64 (CI runs them: say "not run
    here"), and a real model. Nothing here needs one; an arena run costs money or the GPU and waits
    for the user's go.

@@ -53,16 +53,15 @@ and results that the outer sandbox is the only one. Opt-in only, never a fallbac
 
 Risks, all inside Hearth's sandbox:
 
-- Commands reach the relay (by port on loopback, or via `relay.sock`, whose path is in their
-  environment). They can send any bytes to the declared model endpoint: requests with a model key
+- Commands reach the relay (by port on loopback, or via `relay.sock`, which they
+  can find under `/tmp`). They can send any bytes to the declared model endpoint: requests with a model key
   they read from awl's `/proc/<pid>/environ`, spending the user's tokens or reaching other paths on
   that host and port. The endpoint is the only host they can reach.
 - Commands can read awl's memory and environment (`/proc`, `ptrace`) and signal or kill awl.
 - Commands can connect to every socket Hearth puts in the scratch directory.
 - A model that read a prompt injection gets everything Hearth's sandbox allows, with no inner layer.
 
-If chosen, it would need at least: awl drops `HEARTH_*`-style variables it is told to (a scrub list),
-and Hearth binds no socket the commands should not use. It cannot hide awl's process from its own
+If chosen, it would need at least that Hearth binds no socket the commands should not use. It cannot hide awl's process from its own
 commands without a PID namespace, which is the thing that does not work here.
 
 ### C. awl hands each command to an outer executor (`AWL_EXEC=<program or socket>`)
@@ -89,20 +88,6 @@ filter in the forked command before `execve`, with no user namespace needed.
   connecting to pathname Unix sockets and of signals depends on the kernel's Landlock ABI version.
   That needs checking on each target kernel (Ubuntu 22.04's 5.15 has neither the TCP nor the scoping
   rules). It would be a second sandbox to maintain next to bubblewrap.
-
-## Separate finding: the session file is writable from inside
-
-Under Hearth, `XDG_STATE_HOME` is `/tmp/hearth-awl-<id>/state`. awl's `write` and `edit` tools allow
-any path under `/tmp`, and awl's command sandbox mounts `/tmp` writable. So the model can overwrite its
-own session transcript (with `write` alone, today, without running a command), and Hearth fills its
-receipts from that file. Hearth already treats the scratch directory as hostile and hashes the
-transcript, but the hash is of whatever the file holds at the end. A fix in awl, independent of the
-options above: make awl's session directory non-writable to `write`/`edit` and mount it read-only in
-the command sandbox. Found by reading `src/sandbox.zig` and `src/tools.zig`.
-
-Fixed since: commands see an empty folder in place of the session directory (only this run's view,
-read-only), and `write`/`edit` refuse every path in it, wherever it is. Both are tested in
-`tests/sandbox.sh`.
 
 ## Recommendation
 

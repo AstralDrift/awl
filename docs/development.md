@@ -6,7 +6,8 @@
     tests/push_check.sh --install    # once per clone: the commit-msg and pre-push hooks
     zig build                     # zig-out/bin/awl, ReleaseSmall
 
-The tests also need `python3`, `bubblewrap` (`/usr/bin/bwrap`), `git`, `openssl` and `file`.
+The tests also need `python3`, `bubblewrap` (`/usr/bin/bwrap`), `git`, `openssl`, `file`, `tmux` and
+poppler (`pdftotext`, `pdftoppm`).
 None of them needs a model or a GPU: every suite talks to `tests/fake_sse.py`, a scripted
 OpenAI-compatible server on a local port.
 
@@ -22,7 +23,8 @@ a time, as it does: several check how fast Ctrl-C and startup are, and fail on a
 The pre-push hook (`tests/push_check.sh`) runs lint and the unit tests on the tip of each branch a
 push changes, and stops the push when one fails, with its output and the command to run. That takes
 1 to 1.5 minutes on a machine with 4 cores, also with a warm cache. It checks only the tip: the
-commits under it are CI's, and so are the lint rules' own tests. A deletion, a tag or a commit the remote already has runs nothing.
+commits under it are CI's, and so are the lint rules' own tests. A deletion runs nothing;
+a tag, or a commit the remote already has, gets only the attribution check.
 `git push --no-verify` goes around it, and proves nothing: CI runs everything again and is what a
 merge needs.
 
@@ -82,9 +84,9 @@ lint, fails when a check is in no part, a part or a test file in no job, or a fu
 `tests/tui.py` is never called. When the halves drift apart, `python3 tests/tui_part.py zig-out/bin/awl all`
 prints the seconds each section takes, and `SECOND` in that file moves the cut.
 
-### The one check that skips
+### Checks that skip
 
-`e2e` skips "host-name URL" unless `awl-e2e.test` resolves, because awl reads `/etc/hosts` itself
+A check whose tool is missing prints a `skip` line. `e2e` also skips "host-name URL" unless `awl-e2e.test` resolves, because awl reads `/etc/hosts` itself
 and the test must not depend on outside DNS. To run it:
 
     echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
@@ -139,10 +141,5 @@ room for a quarter more than the estimate of what is new.
 Small and light is a guide, not a limit. Performance, features, experience, polish, maintainability,
 clean code and reliability come before file size. `zig build check` prints the size and never fails for
 it. Spend bytes on what earns them; do not waste them.
-
-## Commits
-
-- One identity: commits carry the repository's configured author and no co-author,
-  generated-by or session line (`tests/attribution.sh`, in lint and two hooks).
 
 Measuring a change on real tasks: [benchmarks.md](benchmarks.md). Releases: [releasing.md](releasing.md).

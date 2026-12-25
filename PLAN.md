@@ -21,12 +21,12 @@ impact. Open A/Bs: `arena/notes/2026-11-01-less-but-better.md`.
 Why: a model tried to upload to a cloud bucket during an unrelated task and used `unshare -Urm`
 to get around a refused mount; only the test sandbox's missing route stopped the upload. A
 guardrail prompt is not a boundary: the sandbox is. Anything the model can write must not decide
-what it may do. A human approves every use of the network.
+what it may do. A human approves each use of the network, or has turned the question off.
 
 Open:
 - Approve per host (only if per-call approval proves too coarse in use): an in-awl proxy that asks
   per host, with a session allowlist.
-- Resource limits. RLIMIT_NPROC counts every thread of the user even inside a user namespace, so a
+- Resource limits in the bubblewrap sandbox (the Docker one has them). RLIMIT_NPROC counts every thread of the user even inside a user namespace, so a
   cap either breaks commands or stops nothing; per-sandbox limits need cgroups.
 
 ## Later

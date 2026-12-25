@@ -65,7 +65,7 @@ v=0
 for got in \
   "$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",$/\1/p' build.zig.zon)" \
   "$(sed -n 's/^version=\(.*\)$/\1/p' scripts/release.sh)" \
-  "$(sed -n 's/.*zig-\$arch-linux-\([0-9.]*\)\/zig.*/\1/p' .github/workflows/release.yml)"; do
+  "$(sed -nE 's/.*(zig-\$arch-linux-|\(Zig )([0-9.]*[0-9]).*/\2/p' .github/workflows/release.yml | sort -u)"; do
   [ "$got" = "$want" ] || { fail "Zig version: mise.toml says $want, found '$got' (build.zig.zon, scripts/release.sh, release.yml)"; v=1; }
 done
 [ $v = 1 ] || ok "Zig $want everywhere"
@@ -167,6 +167,7 @@ fi
 # stays under its byte cap (tests/textlint.py; its own test feeds it each thing it must reject).
 if python3 tests/textlint.py; then ok "text: AGENTS.md under its cap; paths, settings and build steps in the docs exist"; else fail "stale or oversized text (tests/textlint.py)"; fi
 selftest tests/textlint_test.sh "text check rejects what it should"
+if out=$(python3 tests/facts.py --test); then ok "the docs repeat the code's values: $out"; else echo "$out"; fail "a doc and the code disagree (tests/facts.py)"; fi
 
 # CI runs the end-to-end suite as parts, in jobs of their own: every check is in one, and every part is a
 # job that the merge and the release wait for.

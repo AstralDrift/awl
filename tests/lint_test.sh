@@ -242,6 +242,12 @@ fires "src/sandbox.zig changed with another suite's test" "src/sandbox.zig chang
 echo 'See `tests/no_such_file.sh`.' >>README.md
 fires "a doc that names a file that is gone" "stale or oversized text (tests/textlint.py)"
 
+sed -i 's/"AWL_RETRIES", u32, 5/"AWL_RETRIES", u32, 6/' src/main.zig
+fires "a default that changed in the code alone" "a doc and the code disagree (tests/facts.py)"
+
+sed -i 's/(Zig 0\.16\.0,/(Zig 0.15.0,/' .github/workflows/release.yml
+fires "a Zig version in the release notes left behind" "Zig version: mise.toml says"
+
 # Every rule has a case: each `fail "..."` in lint.sh must have been printed by a case above
 # (its variables stand for anything). Not rules: a missing tool, and a self-test's own line (tests/*_test.sh).
 python3 - "$HERE/lint.sh" "$F" <<'PY' || rc=1
