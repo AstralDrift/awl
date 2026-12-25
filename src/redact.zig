@@ -83,6 +83,8 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
                 continue;
             }
             after = i + codeLen(b[i..]);
+            const x = unesc(b, i);
+            if (x.next > i + 1 and !word(x.c)) after = x.next;
         }
         if (c == '-' or i < near or (live and i < maybe) or std.ascii.isAlphabetic(c)) {
             const start = i == after or startsAfter(p2, p1);
@@ -252,13 +254,35 @@ fn skip(s: []const u8, i: usize) usize {
     }
     return j;
 }
+fn unesc(s: []const u8, i: usize) struct { c: u8, next: usize } {
+    var j = i;
+    while (j < s.len and s[j] == '\\' and j - i < escapes_max) j += 1;
+    if (j > i and j < s.len) {
+        if (s[j] == '/') return .{ .c = '/', .next = j + 1 };
+        if (s[j] == 'u' and j + 5 <= s.len) {
+            var v: u16 = 0;
+            for (s[j + 1 ..][0..4]) |h| v = v << 4 | (std.fmt.charToDigit(h, 16) catch break) else if (v < 128) return .{ .c = @intCast(v), .next = j + 5 };
+        }
+    }
+    return .{ .c = s[i], .next = i + 1 };
+}
+fn unescCut(s: []const u8) bool {
+    var j: usize = 0;
+    while (j < s.len and s[j] == '\\' and j < escapes_max) j += 1;
+    if (j == 0 or j == s.len) return j > 0;
+    return s[j] == 'u' and s.len < j + 5 and for (s[j + 1 ..]) |h| {
+        if (!std.ascii.isHex(h)) break false;
+    } else true;
+}
 /// Past `p` at `from`, color codes in it aside; null: something else is there.
 fn lit(s: []const u8, from: usize, p: []const u8) ?usize {
     var j = from;
     for (p) |c| {
         j = skip(s, j);
-        if (j >= s.len or s[j] != c) return null;
-        j += 1;
+        if (j >= s.len) return null;
+        const x = unesc(s, j);
+        if (x.c != c) return null;
+        j = x.next;
     }
     return j;
 }
@@ -280,10 +304,12 @@ fn run(s: []const u8, from: usize, max: usize, ok: *const fn (u8) bool) Run {
     var r = Run{ .end = from, .next = from };
     while (r.n < max) {
         r.next = skip(s, r.end);
-        if (r.next == s.len or !ok(s[r.next])) break;
+        if (r.next == s.len) break;
+        const x = unesc(s, r.next);
+        if (!ok(x.c)) break;
         if ((r.next > r.end or s[r.next] == '-') and head(s, r.next) != null) break; // another key, in a color of its own; BEGIN also without
-        r.digit = r.digit or std.ascii.isDigit(s[r.next]);
-        r.end = r.next + 1;
+        r.digit = r.digit or std.ascii.isDigit(x.c);
+        r.end = x.next;
         r.n += 1;
     }
     return r;
@@ -310,7 +336,14 @@ fn held(s: []const u8, ok: *const fn (u8) bool) struct { at: usize, n: usize } {
                 i = j;
                 continue;
             }
-            if (codeCut(s[i..])) return .{ .at = @min(at, i), .n = n };
+            if (codeCut(s[i..]) or unescCut(s[i..])) return .{ .at = @min(at, i), .n = n };
+            const x = unesc(s, i);
+            if (x.next > i + 1 and ok(x.c)) {
+                if (n == 0) at = i;
+                n += 1;
+                i = x.next;
+                continue;
+            }
         }
         if (!ok(s[i])) {
             at = s.len;
@@ -340,6 +373,15 @@ fn escapedByte(s: []const u8, i: usize, c: u8) ?usize {
         const hex = s[j + 1 .. @min(s.len, j + 5)];
         if (hex.len < 4) return s.len;
         if ((std.fmt.parseInt(u16, hex, 16) catch 0) == c) return j + 5;
+    }
+    if (slashes == 0 and j < s.len and s[j] == '%') {
+        var k = j + 1;
+        while (true) : (k += 2) {
+            const hex = s[k..@min(s.len, k + 2)];
+            if (hex.len < 2) return s.len;
+            if (std.ascii.isHex(hex[0]) and std.ascii.isHex(hex[1]) and (std.fmt.parseInt(u8, hex, 16) catch 0) == c) return k + 2;
+            if (!std.mem.eql(u8, hex, "25") or k - j > escapes_max) break;
+        }
     }
     if (c == '\\') return if (slashes > 0) j else null;
     if (j == s.len) return j;
@@ -457,9 +499,10 @@ fn toEnd(s: []const u8, i: usize, p: []const u8) bool {
     var j = i;
     for (p) |c| {
         j = skip(s, j);
-        if (j == s.len or codeCut(s[j..])) return true;
-        if (s[j] != c) return false;
-        j += 1;
+        if (j == s.len or codeCut(s[j..]) or unescCut(s[j..])) return true;
+        const x = unesc(s, j);
+        if (x.c != c) return false;
+        j = x.next;
     }
     return false;
 }
@@ -731,7 +774,8 @@ fn awsSecret(s: []const u8, i: usize) ?usize {
     const r = run(s, i, 40, b64);
     if (r.n < 40) return null;
     const next = if (r.end - i == 40) r.end else skip(s, r.end);
-    if (next < s.len and (word(s[next]) or b64(s[next]) or s[next] == '=')) return null;
+    const more = if (next < s.len) unesc(s, next).c else ' ';
+    if (word(more) or b64(more) or more == '=') return null;
     var up = false;
     var low = false;
     var j = i;
@@ -754,12 +798,13 @@ fn awsNamed(s: []const u8, i: usize, dead: *usize) ?Match {
     var n: usize = 0; // bytes between the name and the key, escape sequences aside
     while (v < s.len) {
         const code = codeLen(s[v..]);
+        const x = unesc(s, v);
         if (code == 0) {
-            if (n == 8 or std.mem.indexOfScalar(u8, " \t\"'\\:=", s[v]) == null) break;
-            set = set or s[v] == '=' or s[v] == ':';
+            if (n == 8 or std.mem.indexOfScalar(u8, " \t\"'\\:=", x.c) == null) break;
+            set = set or x.c == '=' or x.c == ':';
             n += 1;
         }
-        v += @max(code, 1);
+        v = if (code > 0) v + code else x.next;
     }
     return if (set) .{ .end = awsSecret(s, v) orelse return null, .kind = 1, .keep = v - i } else null;
 }
@@ -1119,11 +1164,12 @@ test "what is sure of a text cut anywhere is how the scan of the whole starts" {
     const h = "-----BEGIN RSA " ++ "PRIVATE KEY-----";
     const e = "-----END RSA " ++ "PRIVATE KEY-----";
     const parts = [_][]const u8{
-        ghp,        sk,         jw,          aws_id,                   aws_secret,   slk,                      h,                         h,                 e,                            e,
-        l,          l,          l ++ "\n",   l ++ "\n",                l[0..20],     "\n",                     "\n",                      "\n",              "\\n",                        "\r\n",
-        "\x1b[32m", grep_on,    grep_off,    "\x1b[20G",               "\\u001b[1m", "aws_secret_access_key=", "\"SecretAccessKey\": \"", " ",               ": ",                         ".",
-        "-",        "_",        "/",         "+",                      "k.pem:12:",  "     7\t",               "word",                    "the end is here", "DEK-Info: AES-128-CBC,0A1B", "-----BEGIN CERTIFICATE-----",
-        "\r",       "\\033[1m", "-----END ", "PRIVATE " ++ "KEY-----", gitlab,       "x.",
+        ghp,        sk,         jw,          aws_id,                   aws_secret,   slk,                      h,                              h,                                         e,                                              e,
+        l,          l,          l ++ "\n",   l ++ "\n",                l[0..20],     "\n",                     "\n",                           "\n",                                      "\\n",                                          "\r\n",
+        "\x1b[32m", grep_on,    grep_off,    "\x1b[20G",               "\\u001b[1m", "aws_secret_access_key=", "\"SecretAccessKey\": \"",      " ",                                       ": ",                                           ".",
+        "-",        "_",        "/",         "+",                      "k.pem:12:",  "     7\t",               "word",                         "the end is here",                         "DEK-Info: AES-128-CBC,0A1B",                   "-----BEGIN CERTIFICATE-----",
+        "\r",       "\\033[1m", "-----END ", "PRIVATE " ++ "KEY-----", gitlab,       "x.",                     "gh" ++ "p\\u005f" ++ ghp[4..], "sk\\u002dant-api03\\\\u002d" ++ sk[13..], aws_secret[0..13] ++ "\\/" ++ aws_secret[14..], "\\u003d",
+        "\\/",      "\\",
     };
     var rng = std.Random.DefaultPrng.init(43);
     const r = rng.random();
@@ -1179,6 +1225,21 @@ test "a header that is only mentioned is kept, and never reaches a later END" {
 
 test "JSON-escaped text (a resumed session): a key after \\n still starts a word" {
     try expectScan("\"AWS=x\\n" ++ aws_id ++ "\\n\"", "\"AWS=x\\n[REDACTED]\\n\"", 1);
+}
+
+test "a key that JSON escapes in part, once or twice, and one after an escaped sign" {
+    inline for (.{ "\\", "\\\\" }) |e| {
+        try expectScan("bad key gh" ++ "p" ++ e ++ "u005f" ++ ghp[4..] ++ ".", "bad key [REDACTED].", 1);
+        try expectScan("bad key sk" ++ e ++ "u002Dant-api03" ++ e ++ "u002d" ++ sk[13..] ++ ".", "bad key [REDACTED].", 1);
+        try expectScan("key" ++ e ++ "u003d" ++ google ++ e ++ "u0026x", "key" ++ e ++ "u003d[REDACTED]" ++ e ++ "u0026x", 1);
+        const secret = aws_secret[0..13] ++ e ++ "/" ++ aws_secret[14..21] ++ e ++ "u002f" ++ aws_secret[22..];
+        try expectScan("{\"SecretAccessKey\":\"" ++ secret ++ "\"}", "{\"SecretAccessKey\":\"[REDACTED]\"}", 1);
+        try expectScan("aws_secret_access_key" ++ e ++ "u003d" ++ secret, "aws_secret_access_key" ++ e ++ "u003d[REDACTED]", 1);
+        try expectScan(aws_id ++ "," ++ secret, "[REDACTED],[REDACTED]", 2);
+        try expectScan(aws_id ++ "," ++ secret ++ e ++ "/more", "[REDACTED]," ++ secret ++ e ++ "/more", 1);
+    }
+    const same = [_][]const u8{ "C:\\users\\ghp a\\/b \\u005", "\\u005fghp_short", "x\\u0041" ++ ghp };
+    for (same) |s| try expectScan(s, s, 0);
 }
 
 test "look-alikes pass unchanged" {
@@ -1241,6 +1302,26 @@ test "a secret that JSON escapes: whole and cut, also escaped twice" {
     out.reset();
     addWithheld(&out, "a path ab\\/ce, a line\\nab and " ++ "\\" ** 40, own, false);
     try t.expectEqualStrings("a path ab\\/ce, a line\\nab and " ++ "\\" ** 40, out.items());
+}
+
+test "a secret that is percent-encoded: whole and cut, also encoded twice" {
+    const own = "ab/cd+pl%in~key=77";
+    const twice = "ab/cd+plain~key=77";
+    var out = Buf.init(4096);
+    defer out.free();
+    inline for (.{ "ab%2Fcd%2Bpl%25in~key%3D77", "ab%2fcd%2bpl%25in%7ekey%3d77", "ab%252Fcd%252Bplain~key%253D77", "%61b/cd+pl%in%7Ekey=77" }, .{ own, own, twice, own }) |text, key| {
+        out.reset();
+        addWithheld(&out, "GET /x?key=" ++ text ++ "&a=1, or " ++ text ++ ".", key, false);
+        try t.expectEqualStrings("GET /x?key=[REDACTED]&a=1, or [REDACTED].", out.items());
+        for (12..text.len) |n| {
+            out.reset();
+            addWithheld(&out, ("bad key " ++ text)[0 .. 8 + n], key, false);
+            try t.expectEqualStrings("bad key [REDACTED]", out.items());
+        }
+    }
+    out.reset();
+    addWithheld(&out, "100% of a%2Fb, ab%2Fce, 5%", own, false);
+    try t.expectEqualStrings("100% of a%2Fb, ab%2Fce, 5%", out.items());
 }
 
 test "wholeMarkers: a cut never goes through a marker" {
