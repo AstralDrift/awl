@@ -31,7 +31,11 @@ pub fn repeat() void {
     retry();
 }
 
-pub fn unsent() bool {
+pub fn waits() bool {
+    return unsent() or socket_path.len > 0 and want == .working;
+}
+
+fn unsent() bool {
     return tries_left > 0 and socket_path.len > 0;
 }
 

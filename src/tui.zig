@@ -2356,7 +2356,9 @@ fn pollAgents() bool {
 }
 
 fn tellRest() void {
-    if (!dash.busy) herdr.report(if (tools.agentsAtWork()) .working else .idle);
+    if (dash.busy) return;
+    tellAgain();
+    herdr.report(if (tools.agentsAtWork()) .working else .idle);
 }
 
 fn tellAgain() void {
@@ -3129,7 +3131,9 @@ const Editor = struct {
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
-            } else while (!(http.wait(terminal.fd, if (owlDue()) |ms| ms else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy() or herdr.unsent() or tools.agentsRunning() > 0) 1000 else -1) catch return 3)) {
+            } else while (true) {
+                const ms: i32 = if (owlDue()) |due| due else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1;
+                if (http.wait(terminal.fd, if (ms < 0 and herdr.waits()) 1000 else ms) catch return 3) break;
                 if (owlDue() != null) {
                     owlTick();
                     continue;
@@ -3138,7 +3142,7 @@ const Editor = struct {
                 tellRest();
                 selcopy.expire(); // a selection still being read after 5 s is dropped
                 sys.event_fd = selcopy.pollFd();
-                if (modal) continue;
+                if (modal or ms < 0) continue;
                 // a background agent finished or needs an answer: a note above the prompt
                 self.aside();
                 _ = pollAgents();
