@@ -64,8 +64,8 @@ class Run:
         a = [sys.executable, f"{HERE}/fake_sse.py", script, "--window", str(window), "--log", log, "--ctx", str(window if reported else 0), *server]
         srv = subprocess.Popen(a + (["--refuse", refuse] if refuse else []), stdout=subprocess.PIPE, text=True)
         e = {k: v for k, v in os.environ.items() if not k.startswith("AWL_")}
-        e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent", HOME=self.d,
-                 AWL_AGY="off", AWL_MODE="full", AWL_SANDBOX="off", **(env or {}))
+        e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_CONFIG_HOME="/nonexistent", HOME=self.d,
+                 AWL_AGY="off", AWL_MODE="full", AWL_SANDBOX="off", **{"XDG_STATE_HOME": f"{self.d}/state", **(env or {})})
         try:
             for _ in range(times):  # the same server, each time a new session; the first to fail is the last
                 r = subprocess.run([awl or AWL, *args, "-p", prompt], cwd=p, env=e, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
@@ -412,6 +412,24 @@ def big_whole():
     at, to = map(int, re.search(r"lines (\d+)-(\d+)", said.rsplit("BIG-END", 1)[1]).groups())
     got = r.tools(-1)[-1]
     assert got.startswith(f"3000\n{at}:BIG-START port it\n{to}:BIG-END\n"), (at, to, got[:200])
+
+
+for state in "state", "it's $HOME/a state":
+    def one_line(state=state):
+        big = "BIG-START " + "".join(f"élan {i:05} of the paste, " for i in range(3350)) + "BIG-END"
+        n = len(big.encode())
+        turns = [{"tool_calls": [call("bash", command=f"seq {i}000 {i}800")]} for i in range(10, 16)]
+        parts = [{"tool_calls": [call("bash", command=f"$NOTED+{at} | head -c 15100")]} for at in range(1, n, 15000)]
+        r = Run(turns + parts + [{"content": "all done"}], 32768, prompt=big, server=("--bpt", "4"), env={"XDG_STATE_HOME": f"{tempfile.mkdtemp(dir=W)}/{state}"})
+        yield r
+        held(r)
+        said = text(r.reqs[r.fresh[0]]["messages"][0])
+        assert f"{n} bytes long" in said and re.search(r"use bash, sed -n '(\d+),\1p' .* \| tail -c \+1 \| head -c 15100, then tail -c \+15001, \+30001 ", said), said[-400:]
+        got = b""
+        for k in range(len(parts)):
+            got = got[:k * 15000] + r.tools(len(turns) + 1 + k)[-1].rsplit("\n[time ", 1)[0].encode()[:15100]
+        assert got.decode(errors="replace").strip() == big, f"{len(got)} of {n} bytes"
+    checks.append((f"a first prompt of one 90 KB line, window 32K, sessions in {state}: the commands the note names give all of it", one_line))
 
 
 @check("the final report after a burst at the step limit")
