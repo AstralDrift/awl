@@ -414,6 +414,32 @@ pub fn addWithheld(out: *Buf, s: []const u8, secret: []const u8, cut: bool) void
     if (on) out.truncate(at + scan(out.items()[at..]).len);
     if (cut) out.truncate(out.len - edge(out.items()[at..]));
 }
+pub fn addSaid(out: *Buf, s: []const u8) void {
+    var i: usize = 0;
+    while (i < s.len) {
+        const from = i;
+        var letters: usize = 0;
+        var digits: usize = 0;
+        while (i < s.len and (keyByte(s[i]) or s[i] == '~' or s[i] == '%' or s[i] == '\\')) : (i += 1) {
+            letters += @intFromBool(std.ascii.isAlphabetic(s[i]));
+            digits += @intFromBool(std.ascii.isDigit(s[i]));
+        }
+        const one = s[from..i];
+        const url = from > 0 and s[from - 1] == ':' and std.mem.startsWith(u8, one, "//");
+        if (url) {
+            i = from + 2 + (std.mem.indexOfScalar(u8, one[2..], '/') orelse one.len - 2);
+            out.add(s[from..i]);
+        } else out.add(if ((one.len >= 16 and digits > 0 or letters >= 32 and letters == one.len) and !ownPath(one)) marker else one);
+        if (i == from) {
+            out.byte(s[i]);
+            i += 1;
+        }
+    }
+}
+fn ownPath(s: []const u8) bool {
+    for ([_][]const u8{ "/usr/", "/bin/", "/etc/", "/home/", "/root/", "/opt/", "/var/", "/run/", "/tmp/", "/nix/", "~/" }) |d| if (std.mem.startsWith(u8, s, d)) return true;
+    return false;
+}
 pub fn wholeMarkers(s: []const u8, max: usize) []const u8 {
     if (s.len <= max) return s;
     const i = std.mem.lastIndexOf(u8, s[0..@min(s.len, max + marker.len - 1)], marker) orelse return s[0..max];
@@ -1322,6 +1348,26 @@ test "a secret that is percent-encoded: whole and cut, also encoded twice" {
     out.reset();
     addWithheld(&out, "100% of a%2Fb, ab%2Fce, 5%", own, false);
     try t.expectEqualStrings("100% of a%2Fb, ab%2Fce, 5%", out.items());
+}
+
+test "addSaid: a word of a program's error that may be a key is withheld, whatever its shape; words, paths and sites stay" {
+    var out = Buf.init(4096);
+    defer out.free();
+    for ([_][2][]const u8{
+        .{ "new key: q8Zt4Lw0Pn6Rv2Xs!", "new key: [REDACTED]!" },
+        .{ "a=9f86d081884c7d659a2feaa0c55ad015&b", "[REDACTED]&b" },
+        .{ "x nw52\\/ab%2Fcdefgh~ij, 1234567890123456", "x [REDACTED], [REDACTED]" },
+        .{ "zQpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSdFg", "[REDACTED]" },
+        .{ "https://u:q8Zt4Lw0Pn6Rv2Xs@h/q8Zt4Lw0Pn6Rv2Xs", "https://u:[REDACTED]@[REDACTED]" },
+        .{ "https://oauth2.googleapis.com/token: 403", "https://oauth2.googleapis.com/token: 403" },
+        .{ "/home/u1/.config/gcloud/key.json: No such file", "/home/u1/.config/gcloud/key.json: No such file" },
+        .{ "gcloud.auth.print-access-token: invalid_grant (exit 1)\n", "gcloud.auth.print-access-token: invalid_grant (exit 1)\n" },
+        .{ "", "" },
+    }) |c| {
+        out.reset();
+        addSaid(&out, c[0]);
+        try t.expectEqualStrings(c[1], out.items());
+    }
 }
 
 test "wholeMarkers: a cut never goes through a marker" {

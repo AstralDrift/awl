@@ -135,6 +135,10 @@
   tells the model and you how many it withheld; files keep the real values. Where a command's output, a
   line read shows, an agy answer or an MCP result is cut short, a key cut in two goes with the cut; the
   files the model attaches for the advisor are redacted too.
+  A key is known with JSON escapes in it too (`\u005f`, `\/`). The key awl sends to your model server is withheld from
+  that server's error messages whatever its shape, also with JSON escapes or percent-encoded. When `AWL_KEY_CMD` fails, awl shows its
+  error text without the words that may be a new key: 16 bytes or more with a digit in it, or 32 letters. Any
+  other word shows, so a short password does.
   A private key is known by its BEGIN line, also when each line has a number, a path, a diff mark or
   indentation before it, or by its END line after full lines of base64. `read` looks in the whole file, so a
   part of a key shows nothing either. Not known: lines from a key's middle that a command prints with neither
