@@ -43,8 +43,9 @@ killed. One exception: with `AWL_SANDBOX=off`, a job that still runs when `awl -
 server may be what the task asked for. Stopping it is then up to you: stderr has a line for each, `background job N (CMD)
 goes on without awl: pid P, output in LOG. Stop it with: kill -- -G`, with a `-G` for
 each process group of the job. A job holds neither awl's stdout nor any other
-descriptor you gave awl, so a read of awl's output ends with awl; a small awl process may go on copying a job's output to
-its log (the first 64 MB) until the job ends. A run that ends any other way (an error, SIGINT, `AWL_MAX_STEPS`,
+descriptor you gave awl, so a read of awl's output ends with awl. No awl process stays: a job started with `background: true`
+writes to its log itself, and for one left with `&` or past its timeout a `cat` copies its output there until it ends (stop that
+`cat` and the job gets a closed pipe). A run that ends any other way (an error, SIGINT, `AWL_MAX_STEPS`,
 `AWL_DEADLINE`, `AWL_BUDGET_TOKENS`) stops its jobs, and so do a sandboxed run, `--bg` and the TUI. Without a
 sandbox, `-p` and `--bg` then also stop what a command left in a session of its own (`setsid`) with its stdout or stderr
 still open. Each process gets SIGTERM once, and SIGKILL if it is still there after half a second.
@@ -55,7 +56,15 @@ Without a sandbox awl knows such a process only by the output it was given, so t
 - what holds that output as another descriptor alone (`setsid server 3>&1 >/dev/null 2>&1 &`). A program awl did not start
   can hold it that way too: ssh passes a command's descriptors to a shared connection that was open before. When `awl -p`
   ends normally it says that the job goes on, with its log and no pid;
+- what a `background: true` command left running when it ended, if it holds that output as another descriptor alone, or
+  opened the log again by its name (`>/dev/stdout`);
 - what runs as another user (`sudo`), whose descriptors awl cannot read.
+
+While awl runs, a job's log takes about 64 MB of disk at most, plus what the job writes in a quarter of a second (or while awl
+is busy with something else): past that awl keeps the first and the last 32 MB and frees the middle, which then reads as zero
+bytes (`tail` and `grep -a` work), and says so when the job ends. This needs a filesystem that can free a part of a file (ext4,
+xfs, btrfs, tmpfs; gVisor cannot, and there the log is kept whole). Once awl has ended, the log of a job that goes on
+grows with what the job prints, as with `nohup`: a server that prints much should write to a log of its own that it rotates.
 
 With `AWL_SANDBOX=off` the commands of `awl -p` get descriptors 0, 1 and 2 and no other, so in `awl -p 9<file` a command cannot
 read 9: give it the file's path. That holds for a command that ends in time too: awl cannot know which one will go on (at
@@ -276,8 +285,8 @@ when the cut is inside one line); A and B are line numbers in LOG, which holds t
 | `\n[exit N]` | Exited with code N ≠ 0 (128 + signal number if killed by one). May be followed by hint lines `[PATH does not exist. …]`. |
 | `(no output)` | Exited 0 and printed nothing. Exit 0 with output has no marker. |
 | `\n[still running after N s: it continues as background job J (pid P); its output goes on in LOG. …]` | Still running at its timeout: it was not stopped, and goes on as background job J (see below). No exit status yet. |
-| `\n[a process it started in the background still has this output open: what it writes goes on in LOG (background job J). …]` | Exited (any exit code is shown above it, `(no output)` is not), but something it started with `&` still has its stdout or stderr open (a server, or a quiet `sleep 60 &`). awl keeps reading that output into LOG, so the process does not stall on a full or closed pipe; it is job J (see below). Up to 16 are kept, apart from the 16 background jobs; past that the output is closed, as it was before. awl stops its process group on exit, but not after a normal end of `awl -p` with `AWL_SANDBOX=off`. Not under `AWL_SANDBOX=docker`, where output written after the command exits is not kept. |
-| `\n[timed out after N s; process group killed]` | Still running at its timeout while 16 background jobs were running, so it was stopped. No exit status. |
+| `\n[a process it started in the background still has this output open: what it writes goes on in LOG (background job J). …]` | Exited (any exit code is shown above it, `(no output)` is not), but something it started with `&` still has its stdout or stderr open (a server, or a quiet `sleep 60 &`). awl keeps reading that output into LOG, so the process does not stall on a full or closed pipe; it is job J (see below). However many there are, they take none of the 16 places for background jobs. awl stops its process group on exit, but not after a normal end of `awl -p` with `AWL_SANDBOX=off`. Not under `AWL_SANDBOX=docker`, where output written after the command exits is not kept. |
+| `\n[timed out after N s; process group killed]` | Still running at its timeout with no log file to go on in (`/tmp` cannot be written), so it was stopped. No exit status. |
 | `\n[interrupted by user]` | Stopped by SIGINT. No exit status. |
 | `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). `\n[ran with network, allowed by full access mode]` under `AWL_MODE=full`. |
 

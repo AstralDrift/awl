@@ -100,12 +100,21 @@ pub fn exit(code: u8) noreturn {
     linux.exit_group(code);
 }
 
+pub var chore: ?*const fn () void = null;
+const chore_ms = 250;
+var last_chore: u64 = 0;
+
 pub fn poll(fds: [*]linux.pollfd, n: linux.nfds_t, ms: i32) usize {
     const until = nowNs() + @as(u64, @intCast(@max(ms, 0))) * std.time.ns_per_ms;
     var left = ms;
     while (true) {
-        const rc = linux.poll(fds, n, left);
-        if (linux.errno(rc) != .INTR) return rc;
+        if (chore) |f| if (nowNs() -% last_chore >= chore_ms * std.time.ns_per_ms) {
+            last_chore = nowNs();
+            f();
+        };
+        const part = chore != null and (left < 0 or left > chore_ms);
+        const rc = linux.poll(fds, n, if (part) chore_ms else left);
+        if (linux.errno(rc) != .INTR and (rc != 0 or !part)) return rc;
         if (ms > 0) left = @intCast((until -| nowNs() + std.time.ns_per_ms - 1) / std.time.ns_per_ms);
     }
 }
