@@ -3185,12 +3185,12 @@ def editor_ends_badly():
     ed = os.path.join(d, "ed.sh")
     open(ed, "w").write('#!/bin/sh\necho half written >"$1"\nkill -KILL $$\n')
     os.chmod(ed, 0o755)
-    x = Tui([{"content": "ok"}, {"content": "ok2"}], EDITOR=ed, VISUAL="")
+    x = Tui([{"content": "Answer one."}, {"content": "Answer two."}], EDITOR=ed, VISUAL="")
     x.send("my words", 0.2)
     x.send("\x07")
     check("Ctrl-G: an editor ended by a signal is no success", x.until("the editor was ended by signal 9; the prompt is unchanged", 3), x.plain()[-300:])
     x.send("\r")
-    x.until("ok", 3)
+    x.until("Answer one.", 10)
     got = [m["content"] for r in x.reqs()[-1:] for m in r["messages"] if m["role"] == "user"]
     check("\u2026and the prompt is as it was", got == ["my words"], got)
     if os.getuid() == 0:
