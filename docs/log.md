@@ -147,7 +147,8 @@ records. **Records** are what awl knows about them: lines `{"awl":"<kind>","t":"
 written as each thing happens, one write each (a crash loses at most the line being written).
 Records are never sent to the model. When the file cannot be made or written (no permission, a full
 disk), awl goes on and says once that the conversation is not being saved; lines a full disk does
-not take wait in memory and are written, in their place, once there is room, and a record too long for its 64 KB buffer is left out, never cut; only `typed` may be longer.
+not take wait in memory and are written, in their place, once there is room. Lines that still wait when the conversation ends
+(`/clear`, `/new`, another session opened, awl itself ends) are tried once more, then lost. A record too long for its 64 KB buffer is left out, never cut; only `typed` may be longer.
 
 | Record | Written | Fields |
 |---|---|---|

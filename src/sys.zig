@@ -47,22 +47,31 @@ pub fn written(fd: fd_t, bytes: []const u8) usize {
     return n;
 }
 
-pub fn answer(bytes: []const u8) void {
+pub fn answer(bytes: []const u8) usize {
     var n: usize = 0;
-    while (unsent == null and n < bytes.len) {
+    while (!stdout_gone and n < bytes.len) {
         n += written(stdout, bytes[n..]);
-        if (n == bytes.len) return;
-        if (last_errno != .AGAIN) unsent = @tagName(last_errno);
+        if (n == bytes.len) break;
+        if (last_errno != .AGAIN) {
+            unsent = @tagName(last_errno);
+            stdout_gone = last_errno == .PIPE;
+            return n;
+        }
         var fds = [_]linux.pollfd{
             .{ .fd = stdout, .events = linux.POLL.OUT, .revents = 0 },
             .{ .fd = sigfd, .events = linux.POLL.IN, .revents = 0 },
         };
         const taken = linux.poll(&fds, 2, 1000);
-        if (fds[1].revents != 0) unsent = "interrupted";
-        if (taken == 0 and answer_by != 0 and nowNs() >= answer_by) unsent = "nobody read it before the deadline";
+        const late = taken == 0 and answer_by != 0 and nowNs() >= answer_by;
+        stdout_gone = late or fds[1].revents != 0;
+        if (stdout_gone) unsent = if (late) "nobody read it before the deadline" else "interrupted";
     }
+    if (!stdout_gone) unsent = null;
+    return n;
 }
+var stdout_gone = false;
 pub var unsent: ?[]const u8 = null;
+pub var unsent_before: ?[]const u8 = null;
 pub var answer_by: u64 = 0;
 
 pub fn read(fd: fd_t, buf: []u8) Error!usize {

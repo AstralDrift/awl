@@ -65,6 +65,7 @@ pub const Turn = struct {
     cached_tokens: u64 = 0, // of prompt_tokens, served from the server's prompt cache (0 when it does not say)
     reasoning_bytes: usize = 0,
     length_cut: bool = false,
+    finished: bool = false,
     whole: bool = false,
     // The reply started a call past max_calls: the stream was stopped there (a model stuck repeating near-identical
     // calls once wrote 171 in one reply, 17K tokens), and only the first max_calls run.
@@ -98,6 +99,7 @@ pub const Turn = struct {
         self.cached_tokens = 0;
         self.reasoning_bytes = 0;
         self.length_cut = false;
+        self.finished = false;
         self.whole = false;
         self.overflow = false;
         self.think_cut = false;
@@ -433,6 +435,7 @@ fn event(data: []const u8, t: *Turn) Error!void {
         spent = quotaGone(data);
         return error.Server;
     }
+    if (c.choices.len > 0) t.whole = t.finished;
     if (c.usage) |u| {
         t.whole = t.whole or c.choices.len == 0 and (t.content.len > 0 or t.n > 0);
         t.prompt_tokens = tokenCount(u.prompt_tokens);
@@ -511,7 +514,8 @@ fn event(data: []const u8, t: *Turn) Error!void {
                 lasting = filtered;
                 return error.Server;
             }
-            t.whole = t.whole or f.v.len > 0;
+            t.finished = t.finished or f.v.len > 0;
+            t.whole = t.finished;
             t.length_cut = t.length_cut or std.mem.eql(u8, f.v, "length");
         }
     }
@@ -1233,10 +1237,19 @@ test "a reply is whole with a finish_reason, or with its usage alone at the end;
     try std.testing.expect(!t.whole);
     try event(usage, &t);
     try std.testing.expect(t.whole);
+    const call = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"n\",\"arguments\":\"{\"}}]}}]}";
+    for ([_][]const u8{ text, call }) |more| {
+        try event(more, &t);
+        try std.testing.expect(!t.whole);
+        try event(usage, &t);
+        try std.testing.expect(t.whole);
+    }
     t.reset();
     try std.testing.expect(!t.whole);
-    try event("{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", &t);
-    try std.testing.expect(t.whole);
+    for ([_][]const u8{ "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", usage, "{\"choices\":[{\"delta\":{}}]}" }) |e| {
+        try event(e, &t);
+        try std.testing.expect(t.whole);
+    }
 }
 
 test "event accumulates content and split tool calls" {

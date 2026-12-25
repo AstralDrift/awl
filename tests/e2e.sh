@@ -272,22 +272,44 @@ EOF2
   stop
 done
 
-# 2b3. a file that a job writes again and again (its log, its results) is cut to nothing each time. Reading it at that
-# moment was a SIGBUS that ended awl, and the run with it
+# 2b3. a file that another program writes again (a job's log, its results) is cut short first. Reading it at that moment
+# was a SIGBUS that ended awl, and the run with it. The writer here leaves nothing to luck: it cuts the file when awl has
+# it mapped (/proc/PID/maps), and fills it again when awl has let go. 16 MB, nearly all a hole, takes awl longer to go
+# through than the writer to look, and the pause before each call is the writer's to fill it again
 mkdir -p "$W/busp"
 python3 - "$W/bus.json" <<'EOF2'
 import json, sys
 def call(name, **a): return {"name": name, "arguments": a}
-job = "seq 200000 >base; while [ -e base ]; do cat base >log.txt; done"
-reads = [call("read", path="log.txt", offset=150000 + i, limit=3) for i in range(12)]
-json.dump([{"tool_calls": [call("bash", command=job, background=True), call("bash", command="while [ ! -s log.txt ]; do sleep 0.05; done")]}]
-          + [{"tool_calls": reads + [call("edit", path="log.txt", old_string="\n199999\n", new_string="\n199999 \n")]}] * 12
-          + [{"tool_calls": [call("bash", command="rm base; sleep 0.5")]}, {"content": "bus done"}], open(sys.argv[1], "w"))
+def pair(i): return [call("read", path="log.txt", offset=150000 + i, limit=3), call("edit", path="log.txt", old_string="line one\n", new_string="line %d\n" % i)]
+json.dump([{"tool_calls": [c], "delay": 0.05} for i in range(15) for c in pair(i)] + [{"content": "bus done"}], open(sys.argv[1], "w"))
 EOF2
 serve "$W/bus.json"
-out=$(cd "$W/busp" && timeout -k 1 60 "$AWL" -p go 2>"$W/bus.err")
-rc=$?
-[ $rc -eq 0 ] && [ "${out:0:8}" = "bus done" ] && grep -q "got shorter while awl read it" "$LOG" && ok "a file that is written again while awl reads and edits it" || bad "a file cut short while it is read" "exit $rc after $(wc -l <"$LOG") requests: $out $(tail -2 "$W/bus.err")"
+n=$(cd "$W/busp" && AWL=$AWL python3 - "$LOG" 2>"$W/bus.err" <<'EOF2'
+import json, os, subprocess, sys, time
+def fill():
+    with open("log.txt", "a") as f:
+        f.truncate(16 << 20)
+with open("log.txt", "w") as f:
+    f.write("line one\n" + "more\n" * 2000)
+fill()
+p = subprocess.Popen([os.environ["AWL"], "-p", "go"], stdout=open("out", "w"))
+cut, end = False, time.time() + 60
+while p.poll() is None and time.time() < end:
+    try:
+        mapped = b"/busp/log.txt" in open("/proc/%d/maps" % p.pid, "rb").read()
+    except (FileNotFoundError, ProcessLookupError):
+        continue
+    if mapped != cut:
+        cut = mapped
+        os.truncate("log.txt", 10000) if cut else fill()
+p.kill()
+p.wait()
+t = [m["content"] for m in json.loads(open(sys.argv[1]).read().splitlines()[-1])["messages"] if m["role"] == "tool"]
+print(p.returncode, open("out").read().strip(), *[sum("got shorter while awl read it" in x for x in t[k::2]) for k in (0, 1)], sep="|")
+EOF2
+)
+IFS='|' read -r rc out reads edits <<<"$n"
+[ "$rc $out" = "0 bus done" ] && [ "$reads" -gt 0 ] && [ "$edits" -gt 0 ] && ok "a file that is written again while awl reads and edits it" || bad "a file cut short while it is read" "exit $rc after $(wc -l <"$LOG") requests, reads and edits that met it: $reads $edits; $out $(tail -2 "$W/bus.err")"
 stop
 
 # 2b4. write and edit change the file that the path names, and it stays the same file for everyone else. A folder that a
@@ -326,6 +348,19 @@ if [ -z "$got" ]; then
 else
   [ "$got" = "1:1 640
 listen 81" ] && ok "an edit by root keeps the file's owner, group and mode" || bad "an edit by root" "$got"
+fi
+stop
+# ... and where root may not rename over another user's file (a sticky folder, no CAP_FOWNER), nothing is left beside it
+mkdir -p "$W/sticky"
+echo "listen 80" >"$W/sticky/svc.conf"
+own="cd '$W/sticky' && chown 1:1 . svc.conf && chmod 1777 . && AWL_SANDBOX=off setpriv --bounding-set=-fowner '$AWL' -p go 2>/dev/null >&2; ls -A; cat svc.conf; chown 0:0 . svc.conf; rm -f svc.conf.awl-*"
+serve "$W/owner.json"
+if [ "$(id -u)" = 0 ]; then got=$(sh -c "$own"); else got=$(unshare -U --map-root-user --map-auto sh -c "$own" 2>/dev/null) || got=; fi
+if [ -z "$got" ]; then
+  skip "a refused edit in a sticky folder (no root, and no user namespace with a second user)"
+else
+  [ "$got" = "svc.conf
+listen 80" ] && grep -q 'write svc.conf: permission denied' "$LOG" && ok "a refused edit in a sticky folder leaves nothing behind" || bad "a refused edit in a sticky folder" "$got $(tail -n 1 "$LOG" | tail -c 300)"
 fi
 stop
 
@@ -2333,6 +2368,15 @@ serve "$W/finish.json"
 out=$(cd "$W" && "$AWL" -p hi 2>&1)
 [ "$out" = whole ] && ok "an unknown finish_reason ends the reply" || bad "an unknown finish_reason" "$out"
 stop
+# ... also from a server that sends its usage after each piece: usage is the end only when no text follows it
+for n in 4 7; do # cut after a piece of text; whole up to the last usage
+  echo "[{\"content\":\"half a sen\",\"running\":true,\"cut\":$n,\"end\":\"clean\"},{\"content\":\"recovered\"}]" >"$W/running.json"
+  [ $n = 4 ] && want=recovered || want="half a sen"
+  serve "$W/running.json"
+  out=$(cd "$W" && "$AWL" -p hi --output-format json 2>/dev/null)
+  python3 -c 'import json, sys; assert json.loads(sys.argv[1])["response"] == sys.argv[2]' "$out" "$want" && ok "a server that sends running usage: the reply is \"$want\" ($n)" || bad "running usage, then a cut ($n)" "$out"
+  stop
+done
 # ... and either of the two is enough: some servers leave out the one, some the other
 for cut in -1 -2; do
   echo "[{\"content\":\"whole\",\"cut\":$cut,\"end\":\"clean\"},{\"content\":\"asked again\"}]" >"$W/nodone.json"
@@ -4864,6 +4908,48 @@ EOF2
   [ "$got" = "0 1 True" ] && ok "awl $how to a pipe that does not block: the whole answer" || bad "a non-blocking stdout ($how)" "exit, last word, size: $got"
   stop
 done
+# ... and a disk that is full for a while, during steps 2 and 3 of 6, costs only the text it had no room for
+if unshare -Urm true 2>/dev/null; then
+  mkdir -p "$W/unsent/disk"
+  for end in "the answer is taken" "the answer is not"; do
+    python3 - "$W/while-full.json" "$end" <<'EOF2'
+import json, sys
+def step(text, command): return {"content": text, "tool_calls": [{"name": "bash", "arguments": {"command": command}}]}
+fill = "head -c 100000 /dev/zero >disk/filler"
+last = ("true", "the answer") if sys.argv[2] == "the answer is taken" else (fill, "the answer " + "z" * 9000)
+json.dump([step("one", fill), step("two " + "x" * 9000, "true"), step("three " + "y" * 9000, "rm disk/filler"),
+           step("four", "true"), step("five\n", last[0]), {"content": last[1]}], open(sys.argv[1], "w"))
+EOF2
+    serve "$W/while-full.json"
+    unshare -Urm sh -c "mount -t tmpfs -o size=64k tmpfs '$W/unsent/disk' && cd '$W/unsent' && { AWL_SANDBOX=off '$AWL' -p go >disk/answer.md 2>err; echo \$? >rc; cp disk/answer.md answer.md; }"
+    python3 - "$W/unsent" "$end" <<'EOF2' && ok "a disk that is full during two of six steps: later text is written, on lines of its own; $end" || bad "text to a disk that was full for a while ($end)" "exit $(cat "$W/unsent/rc"): $(cut -c1-60 "$W/unsent/answer.md") / $(grep stdout "$W/unsent/err")"
+import re, sys
+d, end = sys.argv[1:]
+got, rc = open(d + "/answer.md").read(), open(d + "/rc").read().strip()
+said = [x for x in open(d + "/err").read().splitlines() if "stdout did not take" in x]
+taken = end == "the answer is taken"
+want = r"one\ntwo x+\n(three y+\n)?four\nfive\n" + ("the answer\n" if taken else "(the answer z*)?")
+assert re.fullmatch(want, got), (len(got), got[-80:])
+assert rc == ("0" if taken else "1"), rc
+assert len(said) == 1 and said[0].endswith(("all of the text before the answer" if taken else "the whole answer") + ": NOSPC"), said
+EOF2
+    stop
+  done
+else
+  skip "a disk that is full for a while (no user namespaces for a small tmpfs)"
+fi
+echo '[{"content":"one","tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3"}}]},{"content":"two"}]' >"$W/two-texts.json"
+serve "$W/two-texts.json"
+got=$(cd "$W/unsent" && AWL=$AWL python3 - <<'EOF2'
+import os, subprocess
+p = subprocess.Popen([os.environ["AWL"], "-p", "go"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, AWL_SANDBOX="off"))
+p.stdout.read(1)
+p.stdout.close()
+print([x for x in p.stderr.read().decode().splitlines() if "stdout did not take" in x], p.wait())
+EOF2
+)
+[ "$got" = "['stdout did not take the whole answer: PIPE'] 1" ] && ok "a closed pipe stays closed: said once, exit 1" || bad "a pipe closed after the first text" "$got"
+stop
 # ... and one that nobody reads at all does not hold a run past Ctrl-C or its deadline
 serve "$W/long-answer.json"
 got=$(AWL=$AWL python3 - <<'EOF2'

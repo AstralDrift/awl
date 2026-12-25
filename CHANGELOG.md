@@ -98,7 +98,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   retry awl looks the server's name up again, so a run finds a load balancer whose address changed.
 - A reply that ends early without an error (a proxy whose own server went away ends it so) is asked for again. Half a
   sentence was the answer, with exit 0, and a tool call sent in part could run. A whole reply has a `finish_reason`,
-  `[DONE]` or its token usage at the end; one of them is enough. `awl -p` without `--output-format json` cannot ask again
+  `[DONE]` or its token usage at the end, with no text or tool call after it; one of them is enough. `awl -p` without `--output-format json` cannot ask again
   once it has printed some of the reply: it ends with exit 1, as for every connection lost there.
 - An empty reply (no text, no tool call) beside a running background job is no longer the end of an `awl -p` run. With a server
   running awl waited 30 s and ended as done, exit 0, with no answer. It still waits for the job, whose end wakes the model;
@@ -118,10 +118,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - When the folder awl was started in is removed and made again (`rm -rf app && git clone … app`), awl goes on in the new
   one. `write` made a folder named `app (deleted)` beside it and said it wrote the file.
 - After a full disk has room again, the session file and the text log the model searches after a context reset have every
-  message. What did not fit was gone, and the line numbers the model got for later results were wrong. While the log
+  message, if there is room before the conversation ends (`/clear` and `/new` end it too). What did not fit was gone, and the line numbers the model got for later results were wrong. While the log
   lacks messages, a reset makes a summary instead of naming it.
 - An answer that stdout did not take (a full disk, a closed pipe) ends `awl -p` with exit 1 and a line on stderr, not with
-  exit 0. A pipe set to not block gets the whole answer; one that nobody reads does not hold a run past its deadline.
+  exit 0. Text that a full disk did not take is tried again with each later piece of the reply; if only text before the
+  answer is missing, a line on stderr says so and the exit code is 0. A pipe set to not block gets the whole answer; one that nobody reads does not hold a run past its deadline.
 - With `/tmp` full, a cut result says how much of the output is in its log; it said the log had all of it.
 - `AWL_SUMMARY` is whole or not there. It was cut on a full disk, and past 4 MB of commands. A file size limit
   (`ulimit -f`) no longer kills awl.

@@ -2841,7 +2841,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                     else => false,
                 },
                 error.Closed, error.Timeout, error.Connect => true,
-                error.Tls => elsewhere(first_ip) or !looked and serverMoved(),
+                error.Tls => elsewhere(first_ip) or !looked and try serverMoved(),
                 // a "too long" error event: compaction's, as a 400 that says so
                 error.Server => !llm.lasting and !tooLong(e),
                 else => false,
@@ -2892,7 +2892,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 ui.warn("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
             } else ui.retrying(failure(e), attempt + 2, max_retries + 1, ms);
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
-            if (e == error.Tls and looked) cfg.url.ip = first_ip else if (e != error.Status and e != error.Server and e != error.Tls) _ = serverMoved();
+            if (e == error.Tls and looked) cfg.url.ip = first_ip else if (e != error.Status and e != error.Server and e != error.Tls) _ = try serverMoved();
             looked = true;
             attempt += 1;
             continue;
@@ -2904,9 +2904,9 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     }
 }
 
-fn serverMoved() bool {
+fn serverMoved() error{Cancel}!bool {
     const old = cfg.url.ip;
-    http.resolve(&cfg.url) catch return false;
+    http.resolve(&cfg.url) catch |e| return if (e == error.Cancel) error.Cancel else false;
     return elsewhere(old);
 }
 

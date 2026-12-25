@@ -1677,7 +1677,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         const slash = std.mem.indexOfScalarPos(u8, u_s, host_at, '/') orelse u_s.len;
         var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
         u.base = if (slash < u_s.len) u_s[slash..] else "/";
-        http.resolve(&u) catch |e| return fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
+        http.resolve(&u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
@@ -2286,11 +2286,11 @@ fn mapFile(path: []const u8) !Map {
     if (sandbox.fdPath(fd, &rb)) |real| {
         if (sandbox.hidden(real)) return error.Hidden;
     } else if (sandbox.enforce) return error.Hidden;
+    mapped.cut = false;
     if (st.size == 0) return .{ .bytes = &.{} };
     const rc = try sys.check(linux.mmap(null, st.size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0));
     mapped.at = rc;
     mapped.end = rc + std.mem.alignForward(usize, st.size, std.heap.pageSize());
-    mapped.cut = false;
     if (mapped.fd >= 0) sys.close(mapped.fd);
     mapped.fd = fd;
     mapped.size = st.size;
@@ -2659,17 +2659,19 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));
+    defer sys.close(fd);
     const same_owner = old_file and linux.errno(linux.fchown(fd, st.uid, st.gid)) == .SUCCESS;
     if (old_file and !same_owner) _ = linux.fchown(fd, std.math.maxInt(u32), st.gid);
     const filled = for (parts) |p| {
         sys.writeAll(fd, p) catch |e| break e;
     } else {};
     if (old_file) _ = linux.fchmod(fd, if (same_owner) fmode else fmode & 0o777);
-    sys.close(fd);
     const done = if (filled) sys.check(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) else |e| e;
     _ = done catch |e| {
+        const is_dir = sys.last_errno == .ISDIR;
+        if (same_owner) _ = linux.fchown(fd, linux.geteuid(), std.math.maxInt(u32));
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
-        return errMsg(out, "write", path, if (sys.last_errno == .ISDIR) error.IsDir else e);
+        return errMsg(out, "write", path, if (is_dir) error.IsDir else e);
     };
     reads.wrote(freal, parts);
     return true;
@@ -5169,6 +5171,28 @@ test "edit: a file that another program cuts short meanwhile ends the call, not 
     out.reset();
     try std.testing.expect(!editIn(p, left.bytes, &.{.{ .old = "aaaaaaaaaa\x00", .new = "b" }}, false, &out));
     try std.testing.expect(std.mem.startsWith(u8, out.items(), p) and std.mem.indexOf(u8, out.items(), "got shorter while awl read it") != null);
+}
+
+test "edit: a file cut short is said of that file alone, not of an empty one after it" {
+    var b: [2][64]u8 = undefined;
+    const cut = try std.fmt.bufPrint(&b[0], "/tmp/awl-cut-a-{d}.txt", .{linux.getpid()});
+    const empty = try std.fmt.bufPrint(&b[1], "/tmp/awl-cut-b-{d}.txt", .{linux.getpid()});
+    var zb: [2][64]u8 = undefined;
+    defer for ([_][]const u8{ cut, empty }, &zb) |p, *z| {
+        _ = linux.unlink(sys.z(z, p));
+    };
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    try std.testing.expect(write(cut, &.{"some text"}, &out) and write(empty, &.{""}, &out));
+    const m = try mapFile(cut);
+    const fd = try sys.open(cut, .{ .ACCMODE = .WRONLY }, 0);
+    _ = linux.ftruncate(fd, 1);
+    sys.close(fd);
+    try std.testing.expect(mapped.shorter());
+    m.deinit();
+    out.reset();
+    try std.testing.expect(!edit(empty, "a", "b", &out));
+    try std.testing.expect(std.mem.indexOf(u8, out.items(), "got shorter") == null and std.mem.indexOf(u8, out.items(), "not found") != null);
 }
 
 test "edit: several changes in one call, all or nothing" {
