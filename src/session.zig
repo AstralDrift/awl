@@ -405,7 +405,11 @@ pub fn whyNoFork(e: NoFork) []const u8 {
 }
 
 pub fn fork(src: []const u8, buf: []u8) NoFork![]const u8 {
-    if (src.len == 0 or (lost and std.mem.eql(u8, src, path))) return error.NotSaved;
+    if (src.len == 0) return error.NotSaved;
+    if (lost and std.mem.eql(u8, src, path)) {
+        writeLate();
+        if (fd < 0 or late.len > 0) return error.NotSaved;
+    }
     var mb = Buf.init(1 << 30);
     defer mb.free();
     {

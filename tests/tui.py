@@ -6379,7 +6379,7 @@ def fork_refused():
     t.close()
 
     # what cannot be copied whole is not copied: over the size limit, a full disk
-    t = Forks([{"content": "r1"}, {"content": "still here"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL))
+    t = Forks([{"content": "r1"}, {"content": "still here"}, {"content": "third"}, {"content": "fourth"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL))
     t.say("hello", "r1")
     saved_session(t, "20260101-000000-1", [{"role": "user", "content": "a big one"}])
     with open(os.path.join(t.sess, "20260101-000000-1.jsonl"), "r+b") as f:
@@ -6401,6 +6401,14 @@ def fork_refused():
     resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
     check("/fork on a full disk: said, and no part of a copy is left", full and len(t.files()) == n, t.plain()[-300:])
     check("... and the conversation goes on where it was", t.say("next", "still here") and "still here" in open(old).read(), t.plain()[-300:])
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (os.path.getsize(old) + 30, resource.RLIM_INFINITY))
+    t.say("while full", "third")
+    refused = t.say("/fork", "not forked: this conversation is not saved whole")
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    new = t.fork()
+    copy = open(new).read() if new else ""
+    check("/fork of what a full disk did not take: refused while it is missing; with room again the copy has it, and so has the original", refused and "while full" in copy and "third" in copy and "third" in open(old).read(), t.plain()[-300:])
+    check("... and what follows is in the copy alone, in whole lines", t.say("after it", "fourth") and "fourth" not in open(old).read() and "fourth" in [json.loads(x).get("content") for x in open(new or old)], t.plain()[-300:])
     t.close()
 
 
