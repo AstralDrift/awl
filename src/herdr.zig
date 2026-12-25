@@ -102,6 +102,15 @@ test "herdr: a state is sent once, a lost report again a second later, and relea
         arrived = false;
         tries_left = 0;
     }
+    report(.working);
+    var tries: usize = 1;
+    while (unsent()) : (tries += 1) {
+        try_at = 0;
+        retry();
+    }
+    try t.expectEqual(30, tries);
+    report(.working);
+    try t.expect(!unsent());
     report(.idle);
     try t.expect(unsent());
     const l: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0)));

@@ -11326,6 +11326,9 @@ def herdr_state():
     def bash(c, **k):
         return {"tool_calls": [{"name": "bash", "arguments": {"command": c, **k}}]}
 
+    def wakes():
+        return int(re.search(r"\nvoluntary_ctxt_switches:\s+(\d+)", open("/proc/%d/status" % x.pid).read()).group(1))
+
     gone = "pane.release_agent"
     h = Herdr()
     x = Tui([bash("echo PRIVATE-8"), {"content": "all done"}, {"status": 400, "content": "boom"}, {"delay": 30, "content": "never"}], AWL_MODE="ask", **h.env())
@@ -11413,10 +11416,11 @@ def herdr_state():
     check("herdr: idle when a turn ends behind the agents view, no key pressed", ran and h.until(want), h.states())
     x.send("\x1b", 0.6)
     x.send("/compact\r")
-    check("herdr: /compact with nothing to compact is no work", x.until("nothing to compact yet") and h.states() == want, h.states())
+    ran = x.until("nothing to compact yet")
     x.send("hang\r")
     want += ["working"]
-    ran = h.until(want)
+    ran = h.until(want) and ran
+    check("herdr: /compact with nothing to compact is no work: the next report is the next turn's", ran, h.states())
     os.kill(x.pid, signal.SIGHUP)
     want += [gone]
     check("herdr: SIGHUP gives the pane back", ran and h.until(want), h.states())
@@ -11455,7 +11459,7 @@ def herdr_state():
     check("herdr: a background agent of /bg reports nothing", x.until("\u201d finished", 15) and h.states() == ["idle"], (h.states(), x.plain()[-300:]))
     x.close()
     h = Herdr()
-    x = Tui([{"delay": 4, "content": "back again"}], run=("bash", "--norc", "--noprofile", "-i"), AWL=AWL, PS1="sh> ", INPUTRC="/dev/null", **h.env())
+    x = Tui([{"delay": 90, "content": "never"}], run=("bash", "--norc", "--noprofile", "-i"), AWL=AWL, PS1="sh> ", INPUTRC="/dev/null", **h.env())
     x.send('"$AWL"\r')
     up = h.until(["idle"])
     x.send("go\r")
@@ -11465,20 +11469,51 @@ def herdr_state():
     time.sleep(0.5)
     x.send("fg\r")
     check("herdr: after Ctrl-Z and fg the state is said again (Herdr drops it while the shell has the pane)",
-          up and h.until(["idle", "working", "working"], 3) and h.until(["idle", "working", "working", "idle"]), h.states())
+          up and h.until(["idle", "working", "working"]), h.states())
+    x.send("\x1b")
+    up = h.until(["idle", "working", "working", "idle"])
+    x.send("!touch begun; sleep 3\r")
+    end = time.time() + 8
+    while not os.path.exists(os.path.join(x.d, "begun")) and time.time() < end:
+        time.sleep(0.03)
+    x.out = b""
+    x.send("\x1a")
+    up = up and x.until("Stopped")
+    time.sleep(0.5)
+    x.send("fg\r")
+    check("herdr: so it is after a !command that was stopped", up and h.until(["idle", "working", "working", "idle", "idle"], 12), h.states())
     x.close()
 
     h = Herdr(down=True)
     x = Tui([{"content": "hi"}], **h.env())
-    time.sleep(0.5)
+    time.sleep(1.5)
+    drawn = len(x.out)
+    time.sleep(2.5)
+    check("herdr: while a report is tried again the prompt is not drawn again", len(x.out) == drawn, x.out[drawn:][-300:])
     h.up()
     check("herdr: a report that did not arrive is sent again at a prompt that nobody touches", h.until(["idle"], 4), h.states())
     time.sleep(1.5)
-    wakes = lambda: int(re.search(r"\nvoluntary_ctxt_switches:\s+(\d+)", open("/proc/%d/status" % x.pid).read()).group(1))
     before = wakes()
     time.sleep(3)
     check("herdr: once it arrived the prompt sleeps", wakes() - before <= 1, wakes() - before)
     x.close()
+
+    for where in ("in Herdr", "elsewhere"):
+        h = Herdr()
+        x = Tui([{"tool_calls": [{"name": "agent", "arguments": {"prompt": "a short one", "background": True}}]}, {"content": "it runs"},
+                 {"for": "a short one", "delay": 2, "content": "late"}, {"content": "heard it"}], **(h.env() if where == "in Herdr" else {}))
+        x.send("go\r")
+        ran = x.until("it runs")
+        x.send("a draft")
+        time.sleep(6)
+        before, drawn = wakes(), len(x.out)
+        time.sleep(3)
+        woke = wakes() - before
+        check("herdr: %s: with a draft typed, a background subagent that ended leaves the prompt asleep" % where, ran and woke <= 1 and len(x.out) == drawn
+              and h.states() == (["idle", "working", "idle"] if where == "in Herdr" else []), (woke, len(x.out) - drawn, h.states()))
+        x.send("\r")
+        check("herdr: %s: ... and its answer goes with the draft" % where, x.until("heard it"), x.plain()[-300:])
+        x.close()
 
     x = Tui([{"content": "not held up"}], **Herdr(hung=True).env())
     t0 = time.time()
