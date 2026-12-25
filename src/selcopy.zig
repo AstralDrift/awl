@@ -14,7 +14,7 @@ const agents = @import("agents.zig");
 
 var fd: sys.fd_t = -1; // the watcher's stdout
 var pid: linux.pid_t = 0;
-var cont_fd: sys.fd_t = -1; // SIGCONT: awl was stopped and continued
+var stops: ?usize = null;
 var lines: usize = 0; // change lines read; the first is the selection there was at start
 var part: [32]u8 = undefined; // a line not yet ended
 var part_n: usize = 0;
@@ -46,11 +46,8 @@ pub fn start() void {
     var wb: [4096]u8 = undefined;
     const exe = sys.systemTool("wl-paste", &pb) orelse return;
     const wc = sys.systemTool("wc", &wb) orelse return;
-    // A stop and continue is read from cont_fd: SIGCONT is blocked (it still continues awl).
-    var set = linux.sigemptyset();
-    linux.sigaddset(&set, .CONT);
-    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
-    cont_fd = @intCast(sys.check(linux.signalfd(-1, &set, linux.SFD.NONBLOCK | linux.SFD.CLOEXEC)) catch return);
+    sys.watchStops();
+    stops = sys.timesStopped();
     const p = spawn(&.{ exe.ptr, "--primary", "--watch", wc.ptr, "-c" }, true) orelse return;
     fd = p.fd;
     pid = p.pid;
@@ -141,9 +138,9 @@ fn abort() void {
 /// terminal and its focus reports: the focus is unknown and what was queued is dropped. Read
 /// before a focus report is applied, so a stale stop never undoes a newer focus in.
 pub fn resumed() void {
-    if (cont_fd < 0) return;
-    var si: [4]linux.signalfd_siginfo = undefined;
-    if (linux.errno(linux.read(cont_fd, @ptrCast(&si), @sizeOf(@TypeOf(si)))) != .SUCCESS) return;
+    const seen = stops orelse return;
+    stops = sys.timesStopped();
+    if (stops.? == seen) return;
     agents.setFocus(.unknown);
     discard();
 }

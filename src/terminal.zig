@@ -116,6 +116,7 @@ fn dropTyped() void {
 fn dropOutput() void {
     const TCOFLUSH = 1;
     _ = linux.ioctl(tty, linux.T.CFLSH, TCOFLUSH);
+    sys.screen_lost.store(true, .monotonic);
 }
 
 fn empty() void {

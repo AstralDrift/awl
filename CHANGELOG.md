@@ -4,6 +4,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+- Full-screen mode (`awl --full`) sends only the rows that changed, after a scroll of the terminal's own when the text moved. It sent
+  the whole window for every key and every piece of a reply, which a slow line (ssh from a phone, a busy uplink) showed seconds late.
+  All rows are sent again when the terminal may have lost some: a new size or the signal of one (dtach, screen), Ctrl-Z and `fg`,
+  output that Ctrl-C dropped, anything else that wrote there, and every 10 s while something changes.
+
 ## v0.8.0
 
 - Muse Glimmer 1.5 gets effort `xhigh` by default, the model's own default, where it got `high`; an effort it does not know becomes

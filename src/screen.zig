@@ -217,6 +217,7 @@ fn lineCols(l: []const u8) usize {
 pub fn reset() void {
     text.reset();
     starts.reset();
+    for (&frames) |*f| f.clear();
     toEnd();
     cr = false;
     esc = .none;
@@ -409,17 +410,114 @@ fn rowsFrom(p: [2]usize, w: usize) usize {
     return n;
 }
 
+const Frame = struct {
+    const max_rows = 2048;
+    bytes: Buf = Buf.init(1 << 20),
+    ends: *[max_rows]u32,
+    n: usize = 0,
+    w: usize = 0,
+    cursor: ?[2]usize = null,
+
+    fn clear(f: *Frame) void {
+        f.bytes.reset();
+        f.n = 0;
+    }
+
+    fn endRow(f: *Frame) void {
+        f.ends[f.n] = @intCast(f.bytes.len);
+        f.n += 1;
+    }
+
+    fn row(f: *const Frame, i: usize) []const u8 {
+        return f.bytes.items()[if (i == 0) 0 else f.ends[i - 1]..f.ends[i]];
+    }
+};
+var row_ends: [2][Frame.max_rows]u32 = undefined;
+var frames = [2]Frame{ .{ .ends = &row_ends[0] }, .{ .ends = &row_ends[1] } };
+var on_terminal: usize = 0;
+var last_whole: u64 = 0;
+const whole_every_ns = 10 * std.time.ns_per_s;
+
+fn change(o: *Buf, was: ?*const Frame, f: *const Frame, view: usize) void {
+    const old = was orelse {
+        o.add("\x1b[r");
+        for (0..f.n) |i| o.print("\x1b[{d};1H\x1b[0m{s}", .{ i + 1, f.row(i) });
+        return;
+    };
+    const by = movedUp(old, f, view);
+    if (by != 0) {
+        o.print("\x1b[0m\x1b[1;{d}r\x1b[{d};1H", .{ view, if (by > 0) view else 1 });
+        for (0..@abs(by)) |_| o.add(if (by > 0) "\n" else "\x1bM");
+        o.add("\x1b[r");
+    }
+    var above_may_have_wrapped = false;
+    for (0..f.n) |i| {
+        const from = @as(isize, @intCast(i)) + if (i < view) by else 0;
+        const kept = from >= 0 and (i >= view or from < view) and std.mem.eql(u8, f.row(i), old.row(@intCast(from)));
+        if (kept and !above_may_have_wrapped) continue;
+        o.print("\x1b[{d};1H\x1b[0m{s}", .{ i + 1, f.row(i) });
+        above_may_have_wrapped = mayWrap(f.row(i), f.w);
+    }
+}
+
+fn mayWrap(row: []const u8, w: usize) bool {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < row.len) {
+        if (row[i] == 27) {
+            i = escEnd(row, i);
+            continue;
+        }
+        n += if (row[i] < 0x80) 1 else if (row[i] >= 0xC0) 2 else 0;
+        i += 1;
+    }
+    return n > w;
+}
+
+fn movedUp(old: *const Frame, f: *const Frame, view: usize) isize {
+    var a: [Frame.max_rows]u64 = undefined;
+    var b: [Frame.max_rows]u64 = undefined;
+    var same: usize = 0;
+    for (0..view) |i| {
+        a[i] = std.hash.Wyhash.hash(0, old.row(i));
+        b[i] = std.hash.Wyhash.hash(0, f.row(i));
+        same += @intFromBool(a[i] == b[i]);
+    }
+    if (same == view) return 0;
+    var most = same + 2;
+    var by: isize = 0;
+    for (1..view) |k| {
+        if (view - k <= most) break;
+        var up: usize = 0;
+        var down: usize = 0;
+        for (0..view - k) |i| {
+            up += @intFromBool(b[i] == a[i + k]);
+            down += @intFromBool(b[i + k] == a[i]);
+        }
+        if (@max(up, down) <= most) continue;
+        most = @max(up, down);
+        by = if (up >= down) @intCast(k) else -@as(isize, @intCast(k));
+    }
+    return by;
+}
+
 /// Draw the screen: the transcript in the top rows, then `bottom` (rows already cut to
 /// the width, each with its own colors) at the foot. The cursor goes to `cursor`
 /// (row within `bottom`, column), or is hidden.
 pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
-    const h: usize = sys.termRows();
+    _ = sys.timesStopped();
+    const now = sys.nowNs();
+    const lost_before_this_frame = sys.screen_lost.swap(false, .monotonic);
+    const h: usize = @min(sys.termRows(), Frame.max_rows);
     const w: usize = sys.termCols();
     const foot = @min(bottom.len, h -| 1);
     const view = h - foot;
-    var b = Buf.init(1 << 20);
-    defer b.free();
-    b.add("\x1b[?2026h\x1b[?25l"); // draw in one frame; cursor hidden while drawing
+    const was = &frames[on_terminal];
+    const f = &frames[1 - on_terminal];
+    f.bytes.truncate(0);
+    f.n = 0;
+    f.w = w;
+    const b = &f.bytes;
     const fill = collect(view, w, &shown);
     shown_fill = fill;
     shown_view = view;
@@ -427,7 +525,6 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
     // fill the view top-down: blank rows first when the transcript is short
     var r: usize = 0;
     while (r < view) : (r += 1) {
-        b.print("\x1b[{d};1H\x1b[0m", .{r + 1});
         const from_top = view - 1 - r;
         if (from_top < fill) {
             const x = rows[from_top];
@@ -435,19 +532,30 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
             for (0..if (hang.bar) hang.cols -| 2 else hang.cols) |_| b.byte(' ');
             if (hang.bar) b.print("{s}│{s} ", .{ @import("ui.zig").sty(.quiet), "\x1b[0m" });
             b.add(x.r.sgr);
-            drawRow(&b, x.l, x.r.a, x.r.b);
+            drawRow(b, x.l, x.r.a, x.r.b);
         }
         b.add("\x1b[0m\x1b[K");
+        if (r == 0 and scroll > 0) { // where we are, top right
+            var tb: [64]u8 = undefined;
+            const t = if (unseen > 0) std.fmt.bufPrint(&tb, " ↓ {d} new · PgDn ", .{unseen}) catch "" else std.fmt.bufPrint(&tb, " ↑ {d} rows · PgDn ", .{scroll}) catch "";
+            const tw = std.unicode.utf8CountCodepoints(t) catch t.len;
+            b.print("\x1b[1;{d}H\x1b[7m{s}\x1b[0m", .{ (w -| tw) + 1, t });
+        }
+        f.endRow();
     }
-    if (scroll > 0 and view > 0) { // where we are, top right
-        var tb: [64]u8 = undefined;
-        const t = if (unseen > 0) std.fmt.bufPrint(&tb, " ↓ {d} new · PgDn ", .{unseen}) catch "" else std.fmt.bufPrint(&tb, " ↑ {d} rows · PgDn ", .{scroll}) catch "";
-        const tw = std.unicode.utf8CountCodepoints(t) catch t.len;
-        b.print("\x1b[1;{d}H\x1b[7m{s}\x1b[0m", .{ (w -| tw) + 1, t });
+    for (bottom[bottom.len - foot ..]) |row| {
+        b.print("{s}\x1b[0m\x1b[K", .{row});
+        f.endRow();
     }
-    for (bottom[bottom.len - foot ..], 0..) |row, k| {
-        b.print("\x1b[{d};1H\x1b[0m{s}\x1b[0m\x1b[K", .{ view + k + 1, row });
-    }
+    f.cursor = if (cursor) |c| .{ view + (c[0] -| (bottom.len - foot)) + 1, c[1] + 1 } else null;
+    var o = Buf.init(2 << 20);
+    defer o.free();
+    o.add("\x1b[?2026h\x1b[?25l"); // draw in one frame; cursor hidden while drawing
+    const none = o.len;
+    const whole = lost_before_this_frame or was.n != f.n or was.w != w or now -| last_whole >= whole_every_ns;
+    if (whole) last_whole = now;
+    const above_picture = h -| @import("vector.zig").cornerRows();
+    change(&o, if (whole) null else was, f, @min(view, above_picture));
     var used: [3]usize = @splat(0);
     if (h > used.len) for (&used, h - 1 - used.len..) |*u, y| {
         if (y >= view) u.* = @import("ui.zig").cellsOf(bottom[bottom.len - foot + y - view]) else if (view - 1 - y < fill) {
@@ -455,13 +563,12 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
             u.* = before(x).cols + lineCols(line(x.l)[x.r.a..x.r.b]);
         }
     };
-    @import("vector.zig").corner(&b, h, w, used);
-    if (cursor) |c| {
-        const cr_row = c[0] -| (bottom.len - foot);
-        b.print("\x1b[{d};{d}H\x1b[?25h", .{ view + cr_row + 1, c[1] + 1 });
-    }
-    b.add("\x1b[?2026l");
-    sys.writeAll(sys.stdout, b.items()) catch {};
+    @import("vector.zig").corner(&o, h, w, used);
+    on_terminal = 1 - on_terminal;
+    if (o.len == none and std.meta.eql(was.cursor, f.cursor)) return;
+    if (f.cursor) |c| o.print("\x1b[{d};{d}H\x1b[?25h", .{ c[0], c[1] });
+    o.add("\x1b[?2026l");
+    if (sys.putFrame(sys.stdout, o.items()) < o.len) sys.screen_lost.store(true, .monotonic);
 }
 
 /// The cell at screen row `y`, column `x` (1-based) of the last frame; a column past the text
@@ -780,4 +887,125 @@ test "the end of a reply line of 30,000 characters shows in a wide window" {
     _ = collect(20, 200, &rows);
     const r = rows[0];
     try tt.expect(std.mem.endsWith(u8, line(r.l)[r.r.a..r.r.b], "END"));
+}
+
+const Glass = struct {
+    const rows = 12;
+    const cols = 24;
+    cell: [rows][cols]u8 = @splat(@splat('?')),
+    y: usize = 0,
+    x: usize = 0,
+    end: usize = rows,
+
+    fn take(g: *Glass, s: []const u8) void {
+        var i: usize = 0;
+        while (i < s.len) {
+            const c = s[i];
+            if (c == 27 and s[i + 1] == 'M') {
+                if (g.y > 0) g.y -= 1 else {
+                    std.mem.copyBackwards([cols]u8, g.cell[1..g.end], g.cell[0 .. g.end - 1]);
+                    g.cell[0] = @splat(' ');
+                }
+                i += 2;
+            } else if (c == 27) {
+                const e = escEnd(s, i);
+                var it = std.mem.splitScalar(u8, s[i + 2 .. e - 1], ';');
+                const a = std.fmt.parseInt(usize, it.first(), 10) catch 0;
+                const b = std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0;
+                switch (s[e - 1]) {
+                    'H' => {
+                        g.y = @max(a, 1) - 1;
+                        g.x = @max(b, 1) - 1;
+                    },
+                    'K' => @memset(g.cell[g.y][@min(g.x, cols)..], ' '),
+                    'r' => {
+                        g.end = if (b == 0) rows else b;
+                        g.y = 0;
+                        g.x = 0;
+                    },
+                    else => {},
+                }
+                i = e;
+            } else if (c == '\n') {
+                if (g.y + 1 == g.end) {
+                    std.mem.copyForwards([cols]u8, g.cell[0 .. g.end - 1], g.cell[1..g.end]);
+                    g.cell[g.end - 1] = @splat(' ');
+                } else g.y += 1;
+                i += 1;
+            } else {
+                if (g.x == cols) {
+                    g.y += 1;
+                    g.x = 0;
+                }
+                g.cell[g.y][g.x] = c;
+                g.x += 1;
+                i += 1;
+            }
+        }
+    }
+};
+
+test "a frame sent as what changed leaves the same screen as the whole frame, after any move of the view" {
+    const t = std.testing;
+    var ends: [2][Frame.max_rows]u32 = undefined;
+    var fs = [2]Frame{ .{ .ends = &ends[0], .w = Glass.cols }, .{ .ends = &ends[1], .w = Glass.cols } };
+    defer for (&fs) |*f| f.bytes.free();
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    var prng = std.Random.DefaultPrng.init(7);
+    const r = prng.random();
+    var seen = Glass{};
+    var top: usize = 500;
+    var sent: usize = 0;
+    var all_: usize = 0;
+    for (0..3000) |k| {
+        const f = &fs[k & 1];
+        const view = 5 + r.uintLessThan(usize, Glass.rows - 4);
+        top = top + r.uintLessThan(usize, 14) - @min(top, r.uintLessThan(usize, 14));
+        f.bytes.truncate(0);
+        f.n = 0;
+        for (0..Glass.rows) |i| {
+            const l = top + i;
+            if (i >= 8) f.bytes.print("foot {d}", .{if (r.uintLessThan(u8, 9) == 0) k else 0}) else if (l % 5 != 0) f.bytes.print("line {d} {s}", .{ l, if (r.uintLessThan(u8, 9) == 0) "changed" else "" });
+            f.bytes.add("\x1b[0m\x1b[K");
+            f.endRow();
+        }
+        o.truncate(0);
+        change(&o, null, f, view);
+        all_ += o.len;
+        var want = Glass{};
+        want.take(o.items());
+        if (k > 0) {
+            o.truncate(0);
+            change(&o, &fs[1 - (k & 1)], f, view);
+        }
+        sent += o.len;
+        seen.take(o.items());
+        try t.expectEqualDeep(want.cell, seen.cell);
+        try t.expectEqual(Glass.rows, seen.end);
+    }
+    try t.expect(sent * 5 < all_ * 4);
+    o.truncate(0);
+    change(&o, &fs[0], &fs[0], 8);
+    try t.expectEqual(0, o.len);
+}
+
+test "one row further down sends one row; a row that may wrap sends the one under it too" {
+    const t = std.testing;
+    var ends: [2][Frame.max_rows]u32 = undefined;
+    var fs = [2]Frame{ .{ .ends = &ends[0], .w = 10 }, .{ .ends = &ends[1], .w = 10 } };
+    defer for (&fs) |*f| f.bytes.free();
+    for (&fs, 0..) |*f, k| for (0..10) |i| {
+        if (i < 8) f.bytes.print("r{d}", .{i + k}) else f.bytes.add("foot");
+        f.endRow();
+    };
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    change(&o, &fs[0], &fs[1], 8);
+    try t.expectEqualStrings("\x1b[0m\x1b[1;8r\x1b[8;1H\n\x1b[r\x1b[8;1H\x1b[0mr8", o.items());
+    try t.expect(mayWrap("\x1b[1m──────", 10) and !mayWrap("\x1b[38;5;200m0123456789", 10));
+    fs[1].w = 1;
+    o.truncate(0);
+    change(&o, &fs[0], &fs[1], 8);
+    try t.expect(std.mem.endsWith(u8, o.items(), "\x1b[9;1H\x1b[0mfoot\x1b[10;1H\x1b[0mfoot"));
 }

@@ -38,7 +38,14 @@ pub fn writeAll(fd: fd_t, bytes: []const u8) Error!void {
     if (written(fd, bytes) < bytes.len) return if (last_errno == .ACCES or last_errno == .PERM) error.Access else error.Sys;
 }
 
+pub var screen_lost: std.atomic.Value(bool) = .init(true);
+
 pub fn written(fd: fd_t, bytes: []const u8) usize {
+    if (fd == stdout or fd == stderr) screen_lost.store(true, .monotonic);
+    return putFrame(fd, bytes);
+}
+
+pub fn putFrame(fd: fd_t, bytes: []const u8) usize {
     var n: usize = 0;
     while (n < bytes.len) n += check(linux.write(fd, bytes[n..].ptr, bytes.len - n)) catch |e| {
         if (e == error.Interrupted) continue;
@@ -445,6 +452,25 @@ pub fn drainResize() void {
     var info: linux.signalfd_siginfo = undefined;
     while (linux.errno(linux.read(winch_fd, @ptrCast(&info), @sizeOf(@TypeOf(info)))) == .SUCCESS) {}
     if (resized) |f| f();
+}
+
+var cont_fd: fd_t = -1;
+var stops_n: usize = 0;
+pub fn watchStops() void {
+    if (cont_fd >= 0) return;
+    var set = linux.sigemptyset();
+    linux.sigaddset(&set, .CONT);
+    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+    cont_fd = @intCast(check(linux.signalfd(-1, &set, linux.SFD.NONBLOCK | linux.SFD.CLOEXEC)) catch return);
+}
+pub fn timesStopped() usize {
+    if (cont_fd < 0) return stops_n;
+    var info: linux.signalfd_siginfo = undefined;
+    while (linux.errno(linux.read(cont_fd, @ptrCast(&info), @sizeOf(@TypeOf(info)))) == .SUCCESS) {
+        stops_n += 1;
+        screen_lost.store(true, .monotonic);
+    }
+    return stops_n;
 }
 
 pub fn drainSignals() void {
