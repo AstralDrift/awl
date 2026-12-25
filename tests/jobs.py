@@ -285,6 +285,30 @@ def full():
     stopped(r, "slow")
 
 
+GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: kill "
+
+
+@check("a command past its timeout that sent its output elsewhere: the result says so, nothing copies it, and it is a job like any other")
+def elsewhere():
+    copiers = []
+
+    def during(r, pid):
+        copiers.extend(p for p in filter(str.isdigit, os.listdir("/proc")) if alive(p) and open(f"/proc/{p}/comm").read() == "joblog\n" and os.readlink(f"/proc/{p}/cwd") == r.d)
+    go = bash(f"echo begun; exec >own.log 2>&1; exec {S} srv", timeout=1)
+    r = Run(go, up("srv"), bash("touch up; sleep 1"), {"content": "kept"}, env=BRIEF, during=during)
+    try:
+        assert re.match(r"begun\n\n\[" + GONE, r.results()[0]) and not copiers, (r.results()[0], copiers)
+        assert r.rc == 0 and len(r.names()) == 1 and alive(r.pid("srv")), r.err[-400:]
+        subprocess.run(["bash", "-c", r.names()[0][2]], check=True)
+        assert gone(r.pid("srv")) and r.terms("srv") == 1
+    finally:
+        kill(r, "srv")
+    stopped(Run(go, up("srv"), FAIL), "srv")
+    for box in "off", "on":
+        r = Run(bash("exec >&- 2>&-; sleep 2; exit 3", timeout=1), {"content": "started"}, {"content": "it ended"}, env={"AWL_SANDBOX": box})
+        assert re.search(GONE, r.results()[0]) and "exited with code 3; output in /tmp/" in r.asked()[2][-1]["content"] and r.out.strip().endswith("it ended"), (box, r.results(), r.err[-400:])
+
+
 @check("nothing that goes on after awl's end is called awl, and pkill awl stops none of it")
 def no_awl():
     names = "job", "rest", "slow", "amp"

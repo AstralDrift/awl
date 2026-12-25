@@ -89,7 +89,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   on an abstract address), which are not files and so were not hidden. It takes Linux 6.12 with Landlock; on an older
   kernel they stay reachable, and awl says so once ([docs/safety.md](docs/safety.md)).
 - A command that sends its output elsewhere (`exec >log 2>&1`) or closes it and goes on running keeps its timeout, and Ctrl-C
-  stops it. awl waited for it with neither, for ever if it never ended.
+  stops it. awl waited for it with neither, for ever if it never ended. When it goes on past its timeout, the result says that
+  the log gets no more of its output; it sent the model to a file that stayed empty.
 - A command that is quiet for over a second and prints as it ends is no longer said to have left a process running, and the
   end of its output is no longer missing from the result (what came after the first 16 KB was only in the log).
 - awl started by a program that ignores SIGCHLD tells the exit codes of commands; each was told as a success.

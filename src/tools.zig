@@ -3443,9 +3443,14 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
 /// Take over a command that is still running at its timeout as a background job: a drainer process keeps copying
 /// its pipe into the log file (double-forked, so init reaps it), and the job table reports its exit like any job's.
 /// False (caller kills it) when the job table is full or there is no log file.
-fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
+fn adoptJob(pid: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log.fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot() orelse return false;
+    const pipe_fd = open_pipe orelse {
+        addJob(slot, pid, 0, log_path, argv);
+        slot.lost = log.whole != null;
+        return true;
+    };
     if (tracked()) {
         const drainer = forkDrain(pipe_fd, log) orelse return false;
         addJob(slot, pid, 0, log_path, argv);
@@ -4401,7 +4406,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap); // a last line with no \n
     // Still running at the timeout: keep it as a background job (output so far now, the rest in the log) instead of
     // killing it and losing the work; a full job table or a command run without a log file is killed as before.
-    const adopted = timed_out and adoptable and adoptJob(pid, p[0], log, log_path, argv);
+    const adopted = timed_out and adoptable and adoptJob(pid, if (eof) null else p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
     var reaped = false;
@@ -4418,7 +4423,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
     const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
     const kept = (held or escaped) and holdOutput(pid, p[0], log, log_path, argv);
-    if (!adopted and !kept) log.finish();
+    if (eof or (!adopted and !kept)) log.finish();
     if (log.fd >= 0) sys.close(log.fd);
     if (kind == .bash and log.fd >= 0) {
         shape(out, base, tn, tail_cap, dropped, total, nl, log_path, &log);
@@ -4446,7 +4451,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             const n = sys.read(pp[0], &nb) catch 0;
             shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
         }
-        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); its output goes on in {s}. Read or tail that file when you need the rest; stop it with: kill {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, log_path, if (sandbox.on) "" else "-- -", shown });
+        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: kill {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", if (sandbox.on) "" else "-- -", shown });
         if (kind == .bash) summary.ran = .{ .background = job_seq };
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
