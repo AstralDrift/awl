@@ -6,7 +6,10 @@ pub const State = enum { idle, working, blocked };
 
 var socket_path: []const u8 = "";
 var pane: []const u8 = "";
-var told: ?State = null;
+var want: ?State = null;
+var arrived = false;
+var tries_left: usize = 0;
+var try_at: u64 = 0;
 var seq: u64 = 0;
 
 pub fn start() void {
@@ -16,16 +19,44 @@ pub fn start() void {
 }
 
 pub fn report(state: State) void {
-    if (told == state) return;
+    if (want != state) {
+        want = state;
+        tryNow();
+    }
+    retry();
+}
+
+pub fn repeat() void {
+    if (want != null) tryNow();
+    retry();
+}
+
+pub fn unsent() bool {
+    return tries_left > 0 and socket_path.len > 0;
+}
+
+pub fn retry() void {
+    const state = want orelse return;
+    if (!unsent() or sys.nowNs() < try_at) return;
+    tries_left -= 1;
+    try_at = sys.nowNs() + std.time.ns_per_s;
     var b: [32]u8 = undefined;
     const field = std.fmt.bufPrint(&b, ",\"state\":\"{s}\"", .{@tagName(state)}) catch return;
-    if (send("report_agent", field)) told = state;
+    if (!send("report_agent", field)) return;
+    arrived = true;
+    tries_left = 0;
 }
 
 pub fn release() void {
-    if (told != null) _ = send("release_agent", "");
-    told = null;
+    if (arrived) _ = send("release_agent", "");
+    arrived = false;
+    want = null;
     socket_path = "";
+}
+
+fn tryNow() void {
+    tries_left = 30;
+    try_at = 0;
 }
 
 fn paneOf(inside: ?[]const u8, terminal: ?[]const u8, id: ?[]const u8) ?[]const u8 {
@@ -57,7 +88,7 @@ test "herdr: only a pane of Herdr itself, with an id that needs no quoting" {
         try t.expectEqual(null, paneOf(c[0], c[1], c[2]));
 }
 
-test "herdr: a state is sent once, a failed report is sent again, and release ends it" {
+test "herdr: a state is sent once, a lost report again a second later, and release ends it" {
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
@@ -67,10 +98,12 @@ test "herdr: a state is sent once, a failed report is sent again, and release en
     defer {
         socket_path = "";
         pane = "";
-        told = null;
+        want = null;
+        arrived = false;
+        tries_left = 0;
     }
     report(.idle);
-    try t.expectEqual(null, told);
+    try t.expect(unsent());
     const l: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0)));
     defer sys.close(l);
     var at: linux.sockaddr.un = .{ .path = @splat(0) };
@@ -78,13 +111,18 @@ test "herdr: a state is sent once, a failed report is sent again, and release en
     _ = try sys.check(linux.bind(l, @ptrCast(&at), @sizeOf(linux.sockaddr.un)));
     _ = try sys.check(linux.listen(l, 8));
     report(.idle);
+    try t.expect(unsent());
+    try_at = 0;
+    retry();
+    try t.expect(!unsent());
     report(.idle);
     report(.blocked);
+    repeat();
     release();
     release();
     report(.working);
     var last: u64 = 0;
-    for ([_][]const u8{ "pane.report_agent idle", "pane.report_agent blocked", "pane.release_agent " }) |want| {
+    for ([_][]const u8{ "pane.report_agent idle", "pane.report_agent blocked", "pane.report_agent blocked", "pane.release_agent " }) |expected| {
         const c: sys.fd_t = @intCast(try sys.check(linux.accept4(l, null, null, linux.SOCK.CLOEXEC)));
         defer sys.close(c);
         var b: [512]u8 = undefined;
@@ -92,7 +130,7 @@ test "herdr: a state is sent once, a failed report is sent again, and release en
         const got = try std.json.parseFromSlice(Got, t.allocator, b[0..try sys.read(c, &b)], .{});
         defer got.deinit();
         var wb: [64]u8 = undefined;
-        try t.expectEqualStrings(want, try std.fmt.bufPrint(&wb, "{s} {s}", .{ got.value.method, got.value.params.state }));
+        try t.expectEqualStrings(expected, try std.fmt.bufPrint(&wb, "{s} {s}", .{ got.value.method, got.value.params.state }));
         try t.expectEqualStrings("w1:p1", got.value.params.pane_id);
         try t.expect(got.value.params.seq > last);
         last = got.value.params.seq;

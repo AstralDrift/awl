@@ -205,9 +205,9 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 - The terminal title shows the folder, with `⋯` while awl works and `?` while it waits for you;
   the old title comes back on exit (`AWL_TITLE=off` leaves it alone).
 - In a pane of [Herdr](https://herdr.dev) (0.9.2 or later) awl shows there by itself, with nothing to install: *working* in a turn and while a
-  background subagent of this conversation runs, *blocked* while a question waits for you, *idle* at the prompt, also after an
+  background subagent of this conversation runs, *blocked* while a question of this conversation waits for you (not one of a `/bg` agent), *idle* at the prompt, also after an
   error and while a background command runs (it may be a server). Leaving awl clears it. `awl -p` typed in
-  a pane is *working* until it ends; one that another program runs reports nothing. `env -u HERDR_ENV awl` turns this off;
+  a pane is *working* until it ends; with stdin or stdout piped, as when another program runs it, it reports nothing. `env -u HERDR_ENV awl` turns this off;
   [safety.md](safety.md) says what is sent.
 
 ## Conversations
