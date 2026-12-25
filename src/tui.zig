@@ -1023,12 +1023,7 @@ fn askUser() tools.Answer {
             quiet_until = sys.nowNs() + quiet_ns;
             continue;
         }
-        while (std.mem.allEqual(u8, b[0..n], 27) and !ta_paste and n < 8) { // more behind it: a marker cut after its Esc
-            if (!inBurst("", 30)) return .cancel;
-            const more = terminal.read(b[n..]);
-            if (more == 0) return .cancel;
-            n += more;
-        }
+        if (escHeld(&b, &n)) return .cancel;
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
         // an arrow): pasted text is type-ahead for the draft, and no letter or newline in it allows anything.
         if (n > 1 or b[0] == 27 or ta_paste or esc != .none) {
@@ -1040,6 +1035,7 @@ fn askUser() tools.Answer {
                 }
                 if (!inBurst("", 60)) break;
                 n = terminal.read(&b);
+                if (n > 0 and esc == .none and escHeld(&b, &n)) return .cancel;
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
                 showDraft();
@@ -1080,6 +1076,16 @@ fn askUser() tools.Answer {
             else => {},
         }
     }
+}
+
+fn escHeld(b: *[512]u8, n: *usize) bool {
+    while (!ta_paste and std.mem.allEqual(u8, b[0..n.*], 27)) {
+        if (n.* > 2 or !inBurst("", 30)) return true;
+        const more = terminal.read(b[n.*..]);
+        if (more == 0) return true;
+        n.* += more;
+    }
+    return false;
 }
 
 const quiet_ns = std.time.ns_per_s;

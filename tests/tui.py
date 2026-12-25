@@ -3112,6 +3112,41 @@ def esc_esc():
 esc_esc()
 
 
+def esc_held():
+    """Escape at a question, as many as come and however they come, stops the task; keys that begin with an Escape do not, and nothing is allowed."""
+
+    def ask(keys, stops, name, shown=None):
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "went on"}], AWL_MODE="ask")
+        x.send("go\r")
+        x.until(ASKS)
+        time.sleep(READ)
+        for k, wait in keys:
+            x.send(k, wait)
+        stopped = x.until("STOPPED", 1.5 if stops else 0.6)
+        ran = os.path.exists(os.path.join(x.d, "ran-it"))
+        right = stopped == stops and not ran and "went on" not in x.plain() and (shown is None or x.until(shown, 1))
+        check("at a question: %s %s" % (name, "stops the task" if stops else "leaves it open"), right, x.plain()[-300:])
+        if not stops:
+            time.sleep(READ)
+            x.send("y")
+            check("... and the next key answers it", x.until("went on") and os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
+        x.close()
+
+    for n in (3, 7, 8, 9, 600):
+        ask([("\x1b" * n, 0)], True, "%d Escapes in one read" % n)
+    for ms in (5, 20):
+        ask([("\x1b", ms / 1000)] * (1500 // ms), True, "Escape held down, again every %d ms," % ms)
+    ask([("\x1b[A", 0.02)] + [("\x1b", 0.02)] * 60, True, "Escape held down right behind an arrow key")
+    ask([("\x1b", 0.01), ("[A", 0)], False, "an arrow key that arrives in two parts")
+    ask([("\x1b\x1b", 0.01), ("[A", 0)], False, "Alt and an arrow key in two parts")
+    ask([("\x1by", 0)], False, "Alt-y")
+    ask([("\x1b", 0.01), ("y", 0)], False, "Alt-y in two parts")
+    ask([("\x1b", 0.01), ("[200~y\ry\x1b\x1b\x1b\x1b", 0.01), ("\x1b\x1b\x1b\x1b", 0.01), ("\x1b\x1b\x1b\x1b[201~", 0)], False, "a paste with Escapes in it, in parts,", "text kept for the prompt")
+
+
+esc_held()
+
+
 def many_keys_ahead():
     """Keys typed ahead that only the prompt uses reach it, however many, and none is cut in the middle."""
     x = Tui([{"delay": 2.5, "content": "first over"}, {"content": "second over"}])
