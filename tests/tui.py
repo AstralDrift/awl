@@ -7589,13 +7589,16 @@ def effort_refused():
         def until(pat, frm, t=5):
             nonlocal out
             end = time.time() + t
-            while time.time() < end and pat not in plain(out[frm:]):
+
+            def seen():
+                return pat in (out[frm:].decode("utf-8", "replace") if "\x1b" in pat else plain(out[frm:]))
+            while time.time() < end and not seen():
                 if select.select([f], [], [], 0.05)[0]:
                     try:
                         out += os.read(f, 65536)
                     except OSError:
                         break
-            return pat in plain(out[frm:])
+            return seen()
         until("\u203a ", 0)
         for name, keys, pat in steps:
             at = len(out)
@@ -7625,7 +7628,7 @@ def effort_refused():
              ("the pasted text can be sent on", "\x1b[D" * 24 + "please \r", "r6."),
              ("a prompt that takes a while", "seven\r", "seven"), ("a level typed meanwhile waits for the turn", "/effort low\r", "effort: low (/effort low"),
              ("the prompt after that turn", "eight\r", "r8."),
-             ("/new", "/new\r", "new conversation"), ("a prompt after /new", "nine\r", "r9."),
+             ("/new", "/new\r", "new conversation\x1b"), ("a prompt after /new", "nine\r", "r9."),
              ("/fork", "/fork\r", "forked"), ("a prompt after /fork", "ten\r", "r10."),
              ("/resume", "/resume 2\r", "r9."), ("a prompt after /resume", "eleven\r", "r11."),
              ("/rewind", "/rewind\r", "eleven"), ("the prompt to go back to", "\r", "eleven"), ("a prompt after /rewind", "\r", "r12."),
@@ -9388,8 +9391,113 @@ def slash_menu():
             t.close()
         return got
 
-    jobs = [lambda: runs(False), lambda: runs(True), rows, pastes_stay, trust, low]
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    def choice():
+        """A choice made with the arrow keys lasts until a character is typed or deleted."""
+        got = []
+        down, up = "\x1b[B", "\x1b[A"
+        said = {"/mode": "Supervised", "/new": "mnew conversation\x1b", "/help": "your own: ~/.config"}
+        t = Prompt()
+
+        def clear():
+            t.type("\x1b", wait=0.1)
+            t.type("\x15", wait=0.1)
+            t.out = b""
+        for word, keys in (("/mode", ("/", down, *"mode", ENTER)), ("/mode", ("/", down, "mode" + ENTER)), ("/mode", ("/", down + "mode" + ENTER)), ("/mode", ("/" + down + "mode" + ENTER,)),
+                           ("/new", ("/", down, *"new", ENTER)), ("/new", ("/", down, down + "new" + ENTER)), ("/mode", (*"/model", down, BACK, ENTER)), ("/mode", (*"/mode", down, BACK + "e" + ENTER)),
+                           ("/mode", (*"/mode", up, ENTER)), ("/mode", (*"/mode", down, up, ENTER)), ("/mode", (*"/mode", up + ENTER))):
+            clear()
+            t.type(*keys, wait=0.05)
+            got.append(("menu: %r runs %s" % (keys, word), t.until(said[word], 2), t.line()))
+        for keys, first in ((("/", down, down, "m"), "\u25b8 /model "), ((*"/mod", down, BACK), "\u25b8 /model "), ((*"/mod", down, "\x7fd"), "\u25b8 /model "),
+                            (("see /", down, "t"), "\u25b8 /tdd "), (("see /", down + "t"), "\u25b8 /tdd "), (("see /t", down, BACK), "\u25b8 /tdd "), (("see /t", down, "\x7ft"), "\u25b8 /tdd ")):
+            clear()
+            if keys[0].startswith("see /"):
+                t.type(*keys[0], wait=0.05)
+                keys = keys[1:]
+            t.type(*keys, wait=0.05)
+            m = menu(t)
+            got.append(("menu: after %r the first row is chosen again" % (keys,), m[:1] != [] and m[0].startswith(first), m))
+        clear()
+        t.type(*"/mode", up, wait=0.05)
+        got.append(("menu: \u2191 on a whole name: its footer does not say that Enter fills in", menu(t)[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Tab fills in \u00b7 Esc closes"], menu(t)))
+        clear()
+        t.type("/", wait=0.1)
+        got.append(("menu: the footer on / alone", menu(t)[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Enter fills in \u00b7 Tab lists all \u00b7 Esc closes"], menu(t)))
+        for keys in ((ENTER,), ("/" + ENTER,)):
+            t.type(*keys)
+            got.append(("menu: / alone and %r fills in the highlighted command and sends nothing" % (keys,), t.line().rstrip() == " \u203a /help" and not t.reqs(), (t.line(), t.users())))
+            t.out = b""
+            t.type(ENTER)
+            got.append(("menu: ... and the next Enter runs it", t.until(said["/help"], 2) and not t.reqs(), (t.line(), t.users())))
+        for keys in ((*"/tdd", up), (*"/skill:tdd", up), ("s", "e", "e", " ", "/", down, *"tdd")):
+            clear()
+            t.type(*keys, wait=0.05)
+            text = t.line()[3:].rstrip()
+            u = t.enter()
+            got.append(("menu: %r and Enter sends it as typed" % (keys,), "tdd body" in u and u.endswith("</skill>" if text[0] == "/" else "</skill>\n\n" + text), u))
+        clear()
+        t.type(*"see /", wait=0.05)
+        u = t.enter()
+        got.append(("menu: / alone in the middle of a prompt: Enter sends it", u == "see /", u))
+        t.close()
+        return got
+
+    def screen(t):
+        """The whole window as it stands, and what scrolled off its top."""
+        term = Term(t.rows, t.cols)
+        term.feed(re.sub(rb"\r\x1b\[(\d+)C", lambda m: b"\x1b[%dG" % (int(m[1]) + 1), t.out))
+        return ["".join(g).rstrip() for g in term.grid], [x.rstrip() for x, _ in term.back], (term.r, term.c)
+
+    def gap(t):
+        """How many blank rows stand above the prompt."""
+        a = screen(t)[0]
+        top = max(i for i, r in enumerate(a) if r.startswith(" \u203a"))
+        return next((n for n in range(top) if a[top - 1 - n]), top)
+
+    os.makedirs(at("cfg6", "awl", "prompts"))
+    for x in "abcdef":
+        open(at("cfg6", "awl", "prompts", "new-%s.md" % x), "w").write("---\ndescription: one of six\n---\nsix\n")
+
+    def space(n):
+        """A closed menu leaves no blank rows above the prompt."""
+        got = []
+        for name, keys, said in (("/new", (*"/new", ENTER), "mnew conversation\x1b"), ("a prompt command", (*"/new-a", ENTER), "ANSWER"), ("/help", ("/", ENTER, ENTER), "your own: ~/.config"),
+                                 ("Shift-Tab at an open menu", ("/", "\x1b[Z"), "mode: "), ("Tab and Esc at an open menu", ("/", "\t", "\x1b"), "commands \u00b7 ")):
+            t = Prompt([{"content": "ANSWER"}] * 2, rows=n, cols=80, XDG_CONFIG_HOME=at("cfg6"))
+            t.type(*keys, wait=0.2)
+            seen = t.until(said, 3)
+            time.sleep(0.3)
+            most = 2 if said == "ANSWER" else 1  # any turn leaves two, one after a command
+            got.append(("menu: %s in a window of %d rows leaves no blank rows of the menu above the prompt" % (name, n), seen and gap(t) <= most, (seen, screen(t)[0])))
+            t.close()
+        return got
+
+    def lines(full):
+        """A prompt of several lines and its menu fit in a low window, and nothing of them is left in the scrollback."""
+        got = []
+        for n in (8, 7, 6, 5):
+            t = Prompt(rows=n, cols=80, args=("--full",) if full else ())
+
+            def seen():
+                """The rows, the scrollback, the cursor's row and column; full screen hides them but for the rows."""
+                if full:
+                    return grid(t.out, n, 80), [], None
+                rows_, back, (r, c) = screen(t)
+                return rows_, back, (rows_[r], c)
+            how = "a window of %d rows%s" % (n, ", --full" if full else "")
+            t.type(*["%s\x1b\r" % w for w in ("one", "two", "three")], *"four /t", wait=0.08)
+            a, back, at_ = seen()
+            got.append(("menu: under four lines in %s: the cursor's line, the choice, the keys and the status line are there" % how,
+                        "   four /t" in a and at_ in (None, ("   four /t", 10)) and any(x.startswith("\u25b8 /tdd ") for x in a) and any(x.startswith("  skills \u00b7 ") for x in a) and "fake-model" in a[-1], (a, at_)))
+            got.append(("menu: ... and no copy of the prompt scrolled off", not [x for x in back if "more lines" in x or x[3:] in ("one", "two", "three", "four /", "four /t")], back))
+            t.type("\x03", "\x1b\rone\x1b\rtwo\x1b\rthree", *["\x1b[D"] * 14, "/", "t", wait=0.08)
+            a, back, at_ = seen()
+            got.append(("menu: on the first of four lines in %s: the cursor's line and the choice are there" % how, " \u203a /t" in a and at_ in (None, (" \u203a /t", 5)) and any(x.startswith("\u25b8 /think ") for x in a), (a, at_)))
+            t.close()
+        return got
+
+    jobs = [lambda: runs(False), lambda: runs(True), rows, pastes_stay, trust, low, choice, *[(lambda n=n: space(n)) for n in (24, 8, 5)], lambda: lines(False), lambda: lines(True)]
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
         for got in pool.map(lambda job: job(), jobs):
             for name, good, why in got:
                 check(name, good, why)

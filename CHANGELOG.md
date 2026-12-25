@@ -10,14 +10,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   `off` sends none, `default` returns to `--effort`, `AWL_REASONING` and the profile, and no argument shows the
   current one. A background agent or subagent started afterwards inherits it. After a server refused an effort,
   `/effort` says so, and the next `/effort LEVEL` or `/effort default` is sent again.
+- Typing `/` at the start of a prompt opens the commands under it, as `/` after a space opens the skills: the
+  built-ins, the prompt commands and the skills, filtered as you type. ↑↓ choose, Tab fills the highlighted
+  one in, Esc closes. Enter runs a name typed in full, as before; on `/` alone, on part of a name, or after ↑↓
+  to another name, it fills in the highlighted one. Tab on `/` alone, on a name that nothing matches, or with
+  the menu closed opens the picker. A paste opens nothing that Enter could fill in: it stays text.
 
 ## v0.8.0
 
-- Typing `/` at the start of a prompt opens the commands under it, as `/` after a space opens the skills:
-  the built-ins, the prompt commands and the skills, filtered as you type. ↑↓ choose, Tab fills the
-  highlighted one in, Esc closes. Enter runs a name typed in full, as before; on part of a name, or after ↑↓,
-  it fills in the highlighted one. Tab on `/` alone, on a name that nothing matches, or with the menu closed
-  opens the picker. A paste opens nothing that Enter could fill in: it stays text.
 - Muse Glimmer 1.5 gets effort `xhigh` by default, the model's own default, where it got `high`; an effort it does not know becomes
   `xhigh` too. `--effort high` or `AWL_REASONING=high` brings the old level back.
 - `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the

@@ -171,7 +171,11 @@ fn fullDraw() void {
     const typing = ed != null and !ui.busy and ed.?.foot;
     if (typing) {
         const e = ed.?;
-        const max_rows = @max(h / 3, 3);
+        var menu = Buf.init(64 << 10);
+        defer menu.free();
+        e.offerRows(&menu, w);
+        const under = std.mem.count(u8, menu.items(), "\r\n") + @intFromBool(statusOn());
+        const max_rows = std.math.clamp(h -| (1 + under), 1, @max(h / 3, 3));
         var lb = Buf.init(e.len * 8 + 4096);
         defer lb.free();
         var folded = Buf.init(8 * e.len);
@@ -192,9 +196,7 @@ fn fullDraw() void {
             S.cut(&b, &ends, &n);
         }
         cursor = .{ first + r.cur_row - lo, r.cur_col };
-        lb.reset();
-        e.offerRows(&lb, w);
-        var offered = std.mem.splitSequence(u8, lb.items(), "\r\n");
+        var offered = std.mem.splitSequence(u8, menu.items(), "\r\n");
         _ = offered.first();
         while (offered.next()) |row| {
             b.add(row);
@@ -591,7 +593,7 @@ fn vectorRoom(p: *Play) bool {
     if (modal or ui.busy or !e.up or sys.termRows() < 18) return false;
     p.rows = vector.rows + 1;
     const up = p.up(e, p.low) orelse return false;
-    const below = ui.floor -| (1 + e.row);
+    const below = (ui.floor + e.offered) -| (1 + e.row);
     var b = Buf.init(1024);
     defer b.free();
     b.add("\x1b[?2026h");
@@ -3244,6 +3246,7 @@ const Editor = struct {
     offer_moved: bool = false,
     offer_leading: bool = false,
     offer_burst: bool = false,
+    offered: usize = 0,
     up: bool = false,
     pad: usize = 0,
     drawn_w: usize = 80,
@@ -3477,8 +3480,6 @@ const Editor = struct {
                     if (c == '/') {
                         self.offering = sys.termRows() >= least_menu_rows and (self.in_n == 1 or self.cur == 0);
                         self.offer_typed = true;
-                        self.offer_moved = false;
-                        self.offer_at = 0;
                         self.offer_burst = self.in_i < self.in_n;
                     } else if (self.in_n == 1) self.offer_burst = false;
                     self.insert(&[_]u8{c});
@@ -3717,6 +3718,7 @@ const Editor = struct {
         const held_paste = self.whole().hasPasted();
         self.cur = self.len;
         if (std.mem.eql(u8, new, std.mem.trimEnd(u8, before, "\n "))) return;
+        self.offering = false;
         var kept = Buf.init(8 * new.len + 1);
         defer kept.free();
         self.whole().addEdited(new, &kept);
@@ -3797,6 +3799,7 @@ const Editor = struct {
 
     fn insertFrom(self: *Editor, source: marked.Source, s: []const u8) void {
         const fits = @min(s.len, self.text.len - self.len);
+        self.dropChoice();
         _ = self.input().put(s[0..fits], source);
         self.dropped += s.len - fits;
     }
@@ -3805,7 +3808,13 @@ const Editor = struct {
         return .{ .text = self.text, .len = &self.len, .cur = &self.cur };
     }
 
+    fn dropChoice(self: *Editor) void {
+        self.offer_moved = false;
+        self.offer_at = 0;
+    }
+
     fn cut(self: *Editor, a: usize, b: usize) void {
+        self.dropChoice();
         self.input().cut(a, b);
     }
 
@@ -4052,9 +4061,14 @@ const Editor = struct {
 
     fn enterFills(self: *Editor, list: []const Offer) bool {
         if (list.len == 0) return false;
-        if (self.offer_moved) return true;
-        if (!self.offer_typed or self.offer_burst or self.cur == 0 or marked.isSlash(self.text[self.cur - 1])) return false;
-        return !isWhole(list[0], self.text[prompts.wordStart(self.text[0..self.cur]) + 1 .. self.cur]);
+        const typed = self.text[prompts.wordStart(self.text[0..self.cur])..self.cur];
+        if (typed.len == 0 or isWhole(list[@min(self.offer_at, list.len - 1)], typed[1..])) return false;
+        if (self.offer_moved or self.bareSlash()) return true;
+        return self.offer_typed and !self.offer_burst and typed.len > 1;
+    }
+
+    fn bareSlash(self: *const Editor) bool {
+        return self.offer_leading and self.cur == 1;
     }
 
     fn enterTakes(self: *Editor) bool {
@@ -4098,8 +4112,7 @@ const Editor = struct {
         }
         var foot = Buf.init(128);
         defer foot.free();
-        const bare = self.offer_leading and !self.offer_moved and self.cur == 1;
-        const keys = if (self.enterFills(list)) "Tab or Enter fills in" else if (bare) "Tab lists all" else "Tab fills in";
+        const keys = if (self.bareSlash() and !self.offer_moved) "Enter fills in · Tab lists all" else if (self.enterFills(list)) "Tab or Enter fills in" else "Tab fills in";
         foot.print("  {s} · ↑↓ · {s} · Esc closes", .{ if (self.offer_leading) "commands" else "skills", keys });
         offerRow(b, ui.muted(), foot.items(), w);
     }
@@ -4223,7 +4236,9 @@ const Editor = struct {
         defer offered.free();
         self.offerRows(&offered, w);
         const offered_rows = std.mem.count(u8, offered.items(), "\r\n");
-        const max_rows: usize = @max(@as(usize, sys.termRows()) -| (3 + offered_rows + @as(usize, @intFromBool(foot))), 3);
+        const under = offered_rows + @intFromBool(foot);
+        const least_rows: usize = if (offered_rows > 0) std.math.clamp(@as(usize, sys.termRows()) -| under, 2, 3) else 3;
+        const max_rows: usize = @max(@as(usize, sys.termRows()) -| (3 + under), least_rows);
         var folded = Buf.init(8 * self.len);
         defer folded.free();
         const shown = self.view(&folded);
@@ -4240,7 +4255,7 @@ const Editor = struct {
         if (play) |*p| {
             if (p.t0 != 0 and p.up(self, @max(p.low, drawn)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn);
         }
-        const room = @as(usize, sys.termRows()) -| (drawn + 1);
+        const room = @as(usize, sys.termRows()) -| (drawn + @max(offered_rows, 1));
         if (self.up) {
             ui.clearUp(&b, self.upNow());
         } else {
@@ -4272,7 +4287,8 @@ const Editor = struct {
         if (r.cur_col > 0) b.print("\x1b[{d}C", .{r.cur_col});
         self.row = cur;
         self.up = true;
-        ui.floor = last + 1;
+        ui.floor = last + 1 - offered_rows;
+        self.offered = offered_rows;
         sys.show(sys.stdout, b.items());
     }
 
