@@ -8,7 +8,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 - `/effort [LEVEL]` changes the reasoning effort for the session, from the next request on, without restarting awl:
   `off` sends none, `default` returns to `--effort`, `AWL_REASONING` and the profile, and no argument shows the
-  current one. A background agent or subagent started afterwards inherits it.
+  current one. A background agent or subagent started afterwards inherits it. After a server refused an effort,
+  `/effort` says so, and the next `/effort LEVEL` or `/effort default` is sent again.
 - `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the
   files: both work on the same ones. The agents view, `/resume`, `awl -c` and `awl -r` say what a fork is from, and
   `awl log` counts what was copied once ([docs/using.md](docs/using.md#forks), #227).
