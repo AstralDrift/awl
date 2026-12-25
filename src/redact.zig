@@ -67,6 +67,7 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
     var from = part.from;
     var after: usize = 0; // another escape sequence (a cursor move) ended here: a word starts
     var dead: Dead = @splat(0);
+    var due = Value{ .at = none };
     while (true) {
         if (live and shows == null and i >= from) shows = w;
         if (i == b.len) break;
@@ -86,7 +87,7 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
             const x = unesc(b, i);
             if (x.next > i + 1 and !word(x.c) and x.c >> 2 != 7) after = x.next;
         }
-        if (c == '-' or i < near or (live and i < maybe) or std.ascii.isAlphabetic(c)) {
+        if (c == '-' or i == due.at or i < near or (live and i < maybe) or std.ascii.isAlphabetic(c)) {
             const start = i == after or startsAfter(p2, p1);
             const inside = p1 == '/' or p1 == '+' or p1 == '='; // in a longer base64 run or a path: no secret key starts here
             if (live and i < maybe and start and !inside) if (awsSecret(b, i)) |end| { // in doubt it is passed over, not replaced: a replaced line is no private key's
@@ -94,7 +95,14 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
                 shows = null;
                 maybe = end + 160;
             };
-            if (if (c == '-') pem(b, i, b[0..w]) else if (start) match(b, i, i < near and !inside, &dead) else null) |m| {
+            if (start and i != due.at) if (awsNamed(b, i, &dead)) |v| {
+                due = v;
+            };
+            if (if (i == due.at) Match{ .end = due.end, .kind = 1 } else if (c == '-') pem(b, i, b[0..w]) else if (start) match(b, i, i < near and !inside, &dead) else null) |found| {
+                var m = found;
+                const more = inMatch(b, i, m.end);
+                m.end = more.end;
+                if (more.value.at >= m.end) due = more.value;
                 if (live and sure == null and m.end > word_at) sure = endFrom(b[0..w]);
                 p2 = b[m.end - 2];
                 p1 = b[m.end - 1];
@@ -102,14 +110,12 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
                 if (live) {
                     if (shows) |x| shows = @min(x, w) else if (m.end > from) shows = w;
                 }
-                std.mem.copyForwards(u8, b[w..][0..m.keep], b[i..][0..m.keep]); // the name before a secret key
-                w += m.keep;
                 @memcpy(b[w..][0..marker.len], marker);
                 w += marker.len;
                 i = m.end;
                 r.hits += 1;
                 r.kinds |= @as(u8, 1) << m.kind;
-                if (m.kind == 1) near = i + 160;
+                near = @max(near, if (m.kind == 1) i + 160 else more.near);
                 continue;
             }
         }
@@ -125,9 +131,8 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
     return r;
 }
 
-/// The credential ends at `end`. `keep`: bytes at its start copied as they are (a secret key's name), the rest replaced.
 /// `back`: bytes before it that go too (a private key's lines, found at their END line).
-const Match = struct { end: usize, kind: u3, keep: usize = 0, back: usize = 0 };
+const Match = struct { end: usize, kind: u3, back: usize = 0 };
 
 /// A prefix, then `min` or more bytes of `ok`. `need`: a digit among them, or a stretch without a dash of
 /// 20 or more holding one: sk-proj-…, sk-ant-api03-…, sk-or-v1-<hex> have it, "sk-learn-model-selection" not.
@@ -188,9 +193,38 @@ fn match(b: []const u8, i: usize, near: bool, dead: *Dead) ?Match {
         if (b[i] == 'A') if (awsId(b, i)) |end| return .{ .end = end, .kind = 1 };
         if (b[i] == 'e' and i >= dead[toks.len]) if (jwt(b, i, &dead[toks.len])) |end| return .{ .end = end, .kind = 5 };
     }
-    return if (std.ascii.isAlphabetic(b[i]) and i >= dead[toks.len + 1]) awsNamed(b, i, &dead[toks.len + 1]) else null; // any word: MY_AWS_SECRET_ACCESS_KEY=
+    return null;
 }
 
+const Inside = struct { end: usize, near: usize = 0, value: Value = .{} };
+const Value = struct { at: usize = 0, end: usize = 0 };
+fn inMatch(b: []const u8, i: usize, end: usize) Inside {
+    var r = Inside{ .end = end };
+    var dead: Dead = @splat(0);
+    var code: usize = 0;
+    var k = i;
+    while (k < r.end or (k == code and k < b.len)) {
+        const n = codeLen(b[k..]);
+        if (n > 0) {
+            k += n;
+            code = k;
+            continue;
+        }
+        const p = if (k > i) b[k - 1] else ' ';
+        if (std.ascii.isAlphanumeric(b[k]) and (k == code or startsAfter(b[k -| 2], p))) {
+            if (awsNamed(b, k, &dead)) |v| r.value = v;
+            if (k > i) if (match(b, k, k < r.near and p != '/' and p != '+' and p != '=', &dead)) |m| {
+                if (m.kind == 1) r.near = m.end + 160;
+                r.end = @max(r.end, m.end);
+                k = m.end;
+                continue;
+            };
+        }
+        k += 1;
+    }
+    if (r.value.at < r.end) r.end = @max(r.end, r.value.end);
+    return r;
+}
 /// A word starts after these two bytes; `\n` in JSON text (a resumed session) is no part of one.
 fn startsAfter(p2: u8, p1: u8) bool {
     return !word(p1) or (p2 == '\\' and (p1 == 'n' or p1 == 't' or p1 == 'r'));
@@ -261,7 +295,7 @@ fn unesc(s: []const u8, i: usize) struct { c: u8, next: usize } {
         if (s[j] == '/') return .{ .c = '/', .next = j + 1 };
         if (s[j] == 'u' and j + 5 <= s.len) {
             var v: u16 = 0;
-            for (s[j + 1 ..][0..4]) |h| v = v << 4 | (std.fmt.charToDigit(h, 16) catch break) else if (v < 128) return .{ .c = @intCast(v), .next = j + 5 };
+            for (s[j + 1 ..][0..4]) |h| v = v << 4 | (std.fmt.charToDigit(h, 16) catch break) else if (v < 128 and v != 0x1b) return .{ .c = @intCast(v), .next = j + 5 };
         }
     }
     return .{ .c = s[i], .next = i + 1 };
@@ -753,7 +787,7 @@ fn pem(s: []const u8, i: usize, before: []const u8) ?Match {
     if (lit(s, text.next, "-----END ")) |e| return .{ .end = pemLine(s, e, "-----") orelse e, .kind = 0 };
     if (@max(body.n, text.n) < 32) return null;
     const j = @max(if (body.n < 32) 0 else body.end, if (text.n < 32) 0 else text.end);
-    const more = j + 1 < s.len and (s[j] == '.' or s[j] == '_') and word(s[j + 1]); // it took the start of another key: the rest goes too
+    const more = j + 1 < s.len and (s[j] == '.' or s[j] == '_') and b64url(s[j + 1]); // it took the start of another key: the rest goes too
     return .{ .end = if (more) run(s, j, s.len, keyByte).end else j, .kind = 0 };
 }
 /// The plain key text from `from` on, whatever its lines look like: base64, line breaks and what header lines have,
@@ -781,7 +815,7 @@ fn pemText(s: []const u8, from: usize) struct { end: usize, n: usize, next: usiz
             end = j + 1;
         },
     };
-    if (lines and j + 1 < s.len and (s[j] == '.' or s[j] == '_') and word(s[j + 1])) return .{ .end = line_end, .n = line_n, .next = j };
+    if (lines and j + 1 < s.len and (s[j] == '.' or s[j] == '_') and b64url(s[j + 1])) return .{ .end = line_end, .n = line_n, .next = j };
     return .{ .end = end, .n = n, .next = j };
 }
 
@@ -799,25 +833,26 @@ fn upperOrDigit(c: u8) bool {
 fn awsSecret(s: []const u8, i: usize) ?usize {
     const r = run(s, i, 40, b64);
     if (r.n < 40) return null;
-    const next = if (r.end - i == 40) r.end else skip(s, r.end);
-    const more = if (next < s.len) unesc(s, next).c else ' ';
-    if (word(more) or b64(more) or more == '=') return null;
+    var next = r.end;
     var up = false;
     var low = false;
     var j = i;
     while (j < r.end) : (j += 1) {
+        if (skip(s, j) > j) next = skip(s, r.end);
         j = skip(s, j);
         up = up or std.ascii.isUpper(s[j]);
         low = low or std.ascii.isLower(s[j]);
     }
+    if (next < s.len and (word(s[next]) or b64(s[next]) or s[next] == '=')) return null;
     return if (up and low) r.end else null;
 }
 
 /// A name ending in secret access key, any case, `_` or none (AWS_SECRET_ACCESS_KEY, SecretAccessKey),
 /// then `=` or `:` (quotes and spaces around it), then the key: the name stays.
-fn awsNamed(s: []const u8, i: usize, dead: *usize) ?Match {
+fn awsNamed(s: []const u8, i: usize, dead: *Dead) ?Value {
+    if (!std.ascii.isAlphabetic(s[i]) or i < dead[toks.len + 1]) return null;
     const id = run(s, i, s.len, word);
-    dead.* = id.next;
+    dead[toks.len + 1] = id.next;
     if (!secretName(s[i..id.end])) return null;
     var v = id.end;
     var set = false;
@@ -832,7 +867,7 @@ fn awsNamed(s: []const u8, i: usize, dead: *usize) ?Match {
         }
         v = if (code > 0) v + code else x.next;
     }
-    return if (set) .{ .end = awsSecret(s, v) orelse return null, .kind = 1, .keep = v - i } else null;
+    return if (set) .{ .at = v, .end = awsSecret(s, v) orelse return null } else null;
 }
 fn secretName(s: []const u8) bool {
     if (s[s.len - 1] | 0x20 != 'y') return false; // most words, at once
@@ -1262,10 +1297,34 @@ test "a key that JSON escapes in part, once or twice, and one after an escaped s
         try expectScan("{\"SecretAccessKey\":\"" ++ secret ++ "\"}", "{\"SecretAccessKey\":\"[REDACTED]\"}", 1);
         try expectScan("aws_secret_access_key" ++ e ++ "u003d" ++ secret, "aws_secret_access_key" ++ e ++ "u003d[REDACTED]", 1);
         try expectScan(aws_id ++ "," ++ secret, "[REDACTED],[REDACTED]", 2);
-        try expectScan(aws_id ++ "," ++ secret ++ e ++ "/more", "[REDACTED]," ++ secret ++ e ++ "/more", 1);
+        try expectScan(aws_id ++ "," ++ secret ++ e ++ "/more", "[REDACTED],[REDACTED]" ++ e ++ "/more", 2);
     }
     const same = [_][]const u8{ "C:\\users\\ghp a\\/b \\u005", "\\u005fghp_short", "x\\u0041" ++ ghp, "\\\\u001f" ++ ghp };
     for (same) |s| try expectScan(s, s, 0);
+}
+
+test "no escape before or after a key, and no other key beside it, keeps it from being withheld" {
+    const keys = [_][]const u8{ ghp, sk, google, jw, slk, gitlab, aws_id, "github_" ++ "pat_" ++ "11ABCDEFG0abcdefghijkl", "hf_" ++ "a1B2" ** 9, "npm_" ++ "a1B2" ** 9, "sk_" ++ "live_" ++ "a1B2" ** 6 };
+    const before = [_][]const u8{ "", "\\u001b[2J", "\\u001b[1;1H", "\\u001B[20G", "\\\\u001b[2J", "\x1b[2J", "\\033[1;1H", "\\e[H", "^[[2J", "\\u001b[1m", "\\/", "\\\\/", "\\u003d", "\\u0022", "\\\"", "\\n", "\\\\n", "'", "/", "%22," };
+    const behind = [_][]const u8{ "", "\\/", "\\\\/", "\\u003d", "\\u0026", "\\u0022", "\\\"", "\\n", "\\u001b[2J", "\x1b[0m", "'", "/", "%22", "\\", "\\u00" };
+    for (keys) |k| for (before) |a| for (behind) |z| {
+        var b: [512]u8 = undefined;
+        const s = try std.fmt.bufPrint(&b, "{s}{s}{s}", .{ a, k, z });
+        try t.expect(std.mem.indexOf(u8, b[0..scan(s).len], k) == null);
+    };
+    for ([_][]const u8{ "aws_secret_access_key=", "\"SecretAccessKey\\\": \\\"", "AWS_SECRET_ACCESS_KEY\\u003d", "aws_secret_access_key=\\u001b[2J", "SecretAccessKey\\\":\\\\\\u001b[2J\"", aws_id ++ "\\n" }) |a| for (behind) |z| {
+        if (std.mem.eql(u8, z, "/")) continue;
+        var b: [512]u8 = undefined;
+        const s = try std.fmt.bufPrint(&b, "{s}{s}{s}", .{ a, aws_secret, z });
+        try t.expect(std.mem.indexOf(u8, b[0..scan(s).len], aws_secret) == null);
+    };
+    const named = "AWS_SECRET_ACCESS_KEY='" ++ aws_secret ++ "'";
+    const l64 = "MIIEowIBAAKCAQEA" ** 4;
+    try expectScan("\\u001b[2J" ++ ghp ++ "\\u001b[1;1H" ++ ghp ++ "\\u001b[20G" ++ ghp, "\\u001b[2J[REDACTED]\\u001b[1;1H[REDACTED]\\u001b[20G[REDACTED]", 3);
+    try expectScan("hf\\u005f" ++ "a1B2" ** 9 ++ "\x1b[0mMY_" ++ named, "[REDACTED]_AWS_SECRET_ACCESS_KEY='[REDACTED]'", 2);
+    try expectScan("AIza" ++ "a1B2\\u005f" ** 9 ++ "-" ++ aws_id ++ " " ++ aws_secret, "[REDACTED] [REDACTED]", 2);
+    try expectScan("\\n" ++ ghp ++ named, "\\n[REDACTED]_SECRET_ACCESS_KEY='[REDACTED]'", 2);
+    try expectScan("-----BEG\\u0049N RSA " ++ "PRIVATE KEY-----\n" ++ l64 ++ "\nMIIE==\nSecretAccessKey=\\u001b[1m" ++ aws_secret ++ "\n", "[REDACTED]\n", 1);
 }
 
 test "a secret that is percent-encoded: whole and cut, also encoded twice" {
