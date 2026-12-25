@@ -3692,10 +3692,10 @@ const Editor = struct {
         if (!tools.listFiles(&o)) return false;
         var names = Buf.init(20001 * @sizeOf([]const u8));
         defer names.free();
-        var it = std.mem.splitScalar(u8, o.items(), '\n');
+        var it = std.mem.splitScalar(u8, o.items(), 0);
         var n: usize = 0;
         while (it.next()) |l| {
-            if (l.len == 0 or l[0] == '[' or std.mem.eql(u8, l, "no files found")) continue;
+            if (l.len == 0 or l[0] == '[' or std.mem.eql(u8, l, "no files found") or std.mem.indexOf(u8, l, "\n[… ") != null) continue;
             const slot = names.extend(@sizeOf([]const u8));
             if (slot.len < @sizeOf([]const u8)) break;
             @as(*align(1) []const u8, @ptrCast(slot.ptr)).* = if (std.mem.startsWith(u8, l, "./")) l[2..] else l;

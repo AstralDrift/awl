@@ -356,7 +356,7 @@ pub fn ownGit(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
 /// The project's files for the @file picker (fd: respects .gitignore), one per line.
 pub fn listFiles(out: *Buf) bool {
     if (!have_fd) return false;
-    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", "20000" };
+    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", "20000", "--print0" };
     return spawn(&argv, 5_000, out, .find, false, null) catch false;
 }
 

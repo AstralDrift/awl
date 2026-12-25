@@ -3724,6 +3724,28 @@ def esc_then_ctrl_c():
 esc_then_ctrl_c()
 
 
+def newline_in_a_name():
+    """A file whose name holds a newline is one entry of the @ picker, and the word it leaves is the whole name."""
+    t = Tui([{"content": "DONE"}], rows=30, cols=100, AWL_SANDBOX="off")
+    os.mkdir(os.path.join(t.d, "src"))
+    for n in ("one\ntwo.py", "onefour.py"):
+        open(os.path.join(t.d, "src", n), "w").write("x\n")
+    t.send("x @src/on\t", 0.4)
+    t.send("\t")
+    one = t.until("attach a file") and t.until("onefour.py")
+    x = Term(t.rows, t.cols)
+    x.feed(t.out)
+    rows = [r for r in ("".join(r).rstrip() for r in x.grid) if re.search(r"one|two", r) and not r.startswith("\u203a")]
+    check("a file name with a newline is one entry in the picker", one and sorted(r[2:] for r in rows) == ["src/one two.py", "src/onefour.py"], rows)
+    t.send("two\r", 0.4)
+    t.send("\r")
+    check("and picking it names the file", t.until("DONE") and "@src/one\ntwo.py" in t.reqs()[-1]["messages"][-1]["content"], t.reqs()[-1:])
+    t.close()
+
+
+newline_in_a_name()
+
+
 def child_rows():
     """A row per running subagent and background agent above the timer line: what it does, for how long, how it ended."""
     ask = [{"name": "agent", "arguments": {"prompt": "part %d of the audit" % i}} for i in range(9)]
