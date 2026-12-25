@@ -3472,7 +3472,7 @@ fn addJob(slot: *Job, pid: linux.pid_t, grp: linux.pid_t, log_path: []const u8, 
 var spawn_t0: u64 = 0; // when the command spawn runs started
 
 pub fn sessionCopied(from: u32, upto: u32) void {
-    for (&jobs) |*j| j.session.copied(from, upto);
+    for (jobs) |*j| j.session.copied(from, upto);
     for (&bg) |*b| b.session.copied(from, upto);
 }
 
