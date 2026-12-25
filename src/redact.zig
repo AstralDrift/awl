@@ -84,7 +84,7 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
             }
             after = i + codeLen(b[i..]);
             const x = unesc(b, i);
-            if (x.next > i + 1 and !word(x.c)) after = x.next;
+            if (x.next > i + 1 and !word(x.c) and x.c >> 2 != 7) after = x.next;
         }
         if (c == '-' or i < near or (live and i < maybe) or std.ascii.isAlphabetic(c)) {
             const start = i == after or startsAfter(p2, p1);
@@ -1264,8 +1264,48 @@ test "a key that JSON escapes in part, once or twice, and one after an escaped s
         try expectScan(aws_id ++ "," ++ secret, "[REDACTED],[REDACTED]", 2);
         try expectScan(aws_id ++ "," ++ secret ++ e ++ "/more", "[REDACTED]," ++ secret ++ e ++ "/more", 1);
     }
-    const same = [_][]const u8{ "C:\\users\\ghp a\\/b \\u005", "\\u005fghp_short", "x\\u0041" ++ ghp };
+    const same = [_][]const u8{ "C:\\users\\ghp a\\/b \\u005", "\\u005fghp_short", "x\\u0041" ++ ghp, "\\\\u001f" ++ ghp };
     for (same) |s| try expectScan(s, s, 0);
+}
+
+test "a secret that is percent-encoded: whole and cut, also encoded twice" {
+    const own = "ab/cd+pl%in~key=77";
+    const twice = "ab/cd+plain~key=77";
+    var out = Buf.init(4096);
+    defer out.free();
+    inline for (.{ "ab%2Fcd%2Bpl%25in~key%3D77", "ab%2fcd%2bpl%25in%7ekey%3d77", "ab%252Fcd%252Bplain~key%253D77", "%61b/cd+pl%in%7Ekey=77" }, .{ own, own, twice, own }) |text, key| {
+        out.reset();
+        addWithheld(&out, "GET /x?key=" ++ text ++ "&a=1, or " ++ text ++ ".", key, false);
+        try t.expectEqualStrings("GET /x?key=[REDACTED]&a=1, or [REDACTED].", out.items());
+        for (12..text.len) |n| {
+            out.reset();
+            addWithheld(&out, ("bad key " ++ text)[0 .. 8 + n], key, false);
+            try t.expectEqualStrings("bad key [REDACTED]", out.items());
+        }
+    }
+    out.reset();
+    addWithheld(&out, "100% of a%2Fb, ab%2Fce, 5%", own, false);
+    try t.expectEqualStrings("100% of a%2Fb, ab%2Fce, 5%", out.items());
+}
+
+test "addSaid: a word of a program's error that may be a key is withheld, whatever its shape; words, paths and sites stay" {
+    var out = Buf.init(4096);
+    defer out.free();
+    for ([_][2][]const u8{
+        .{ "new key: q8Zt4Lw0Pn6Rv2Xs!", "new key: [REDACTED]!" },
+        .{ "a=9f86d081884c7d659a2feaa0c55ad015&b", "[REDACTED]&b" },
+        .{ "x nw52\\/ab%2Fcdefgh~ij, 1234567890123456", "x [REDACTED], [REDACTED]" },
+        .{ "zQpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSdFg", "[REDACTED]" },
+        .{ "https://u:q8Zt4Lw0Pn6Rv2Xs@h/q8Zt4Lw0Pn6Rv2Xs", "https://u:[REDACTED]@[REDACTED]" },
+        .{ "https://oauth2.googleapis.com/token: 403", "https://oauth2.googleapis.com/token: 403" },
+        .{ "/home/u1/.config/gcloud/key.json: No such file", "/home/u1/.config/gcloud/key.json: No such file" },
+        .{ "gcloud.auth.print-access-token: invalid_grant (exit 1)\n", "gcloud.auth.print-access-token: invalid_grant (exit 1)\n" },
+        .{ "", "" },
+    }) |c| {
+        out.reset();
+        addSaid(&out, c[0]);
+        try t.expectEqualStrings(c[1], out.items());
+    }
 }
 
 test "look-alikes pass unchanged" {
@@ -1328,46 +1368,6 @@ test "a secret that JSON escapes: whole and cut, also escaped twice" {
     out.reset();
     addWithheld(&out, "a path ab\\/ce, a line\\nab and " ++ "\\" ** 40, own, false);
     try t.expectEqualStrings("a path ab\\/ce, a line\\nab and " ++ "\\" ** 40, out.items());
-}
-
-test "a secret that is percent-encoded: whole and cut, also encoded twice" {
-    const own = "ab/cd+pl%in~key=77";
-    const twice = "ab/cd+plain~key=77";
-    var out = Buf.init(4096);
-    defer out.free();
-    inline for (.{ "ab%2Fcd%2Bpl%25in~key%3D77", "ab%2fcd%2bpl%25in%7ekey%3d77", "ab%252Fcd%252Bplain~key%253D77", "%61b/cd+pl%in%7Ekey=77" }, .{ own, own, twice, own }) |text, key| {
-        out.reset();
-        addWithheld(&out, "GET /x?key=" ++ text ++ "&a=1, or " ++ text ++ ".", key, false);
-        try t.expectEqualStrings("GET /x?key=[REDACTED]&a=1, or [REDACTED].", out.items());
-        for (12..text.len) |n| {
-            out.reset();
-            addWithheld(&out, ("bad key " ++ text)[0 .. 8 + n], key, false);
-            try t.expectEqualStrings("bad key [REDACTED]", out.items());
-        }
-    }
-    out.reset();
-    addWithheld(&out, "100% of a%2Fb, ab%2Fce, 5%", own, false);
-    try t.expectEqualStrings("100% of a%2Fb, ab%2Fce, 5%", out.items());
-}
-
-test "addSaid: a word of a program's error that may be a key is withheld, whatever its shape; words, paths and sites stay" {
-    var out = Buf.init(4096);
-    defer out.free();
-    for ([_][2][]const u8{
-        .{ "new key: q8Zt4Lw0Pn6Rv2Xs!", "new key: [REDACTED]!" },
-        .{ "a=9f86d081884c7d659a2feaa0c55ad015&b", "[REDACTED]&b" },
-        .{ "x nw52\\/ab%2Fcdefgh~ij, 1234567890123456", "x [REDACTED], [REDACTED]" },
-        .{ "zQpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSdFg", "[REDACTED]" },
-        .{ "https://u:q8Zt4Lw0Pn6Rv2Xs@h/q8Zt4Lw0Pn6Rv2Xs", "https://u:[REDACTED]@[REDACTED]" },
-        .{ "https://oauth2.googleapis.com/token: 403", "https://oauth2.googleapis.com/token: 403" },
-        .{ "/home/u1/.config/gcloud/key.json: No such file", "/home/u1/.config/gcloud/key.json: No such file" },
-        .{ "gcloud.auth.print-access-token: invalid_grant (exit 1)\n", "gcloud.auth.print-access-token: invalid_grant (exit 1)\n" },
-        .{ "", "" },
-    }) |c| {
-        out.reset();
-        addSaid(&out, c[0]);
-        try t.expectEqualStrings(c[1], out.items());
-    }
 }
 
 test "wholeMarkers: a cut never goes through a marker" {
