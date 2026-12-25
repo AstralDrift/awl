@@ -283,7 +283,7 @@ fn wayOut(w: *std.Io.Writer, p: []const u8, what: []const u8) !void {
 }
 
 /// A path as a shell takes it.
-const Typed = struct {
+pub const Typed = struct {
     s: []const u8,
     pub fn format(self: Typed, w: *std.Io.Writer) !void {
         for (self.s) |c| {
