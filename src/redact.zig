@@ -404,7 +404,9 @@ pub fn addSaid(out: *Buf, s: []const u8) void {
         const one = s[from..i];
         const url = from > 0 and s[from - 1] == ':' and std.mem.startsWith(u8, one, "//");
         if (url) {
-            i = from + 2 + (std.mem.indexOfScalar(u8, one[2..], '/') orelse one.len - 2);
+            const site = s[from + 2 ..][0 .. std.mem.indexOfAny(u8, s[from + 2 ..], "/ \t\r\n\"'") orelse s.len - from - 2];
+            i = from + 2;
+            if (std.mem.indexOfScalar(u8, site, '@') == null) i += std.mem.indexOfScalar(u8, one[2..], '/') orelse one.len - 2;
             out.add(s[from..i]);
         } else out.add(if ((one.len >= 16 and digits > 0 or letters >= 32 and letters == one.len) and !ownPath(one)) marker else one);
         if (i == from) {
@@ -1264,6 +1266,8 @@ test "addSaid: a word of a program's error that may be a key is withheld, whatev
         .{ "x nw52\\/ab%2Fcdefgh~ij, 1234567890123456", "x [REDACTED], [REDACTED]" },
         .{ "zQpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSdFg", "[REDACTED]" },
         .{ "https://u:q8Zt4Lw0Pn6Rv2Xs@h/q8Zt4Lw0Pn6Rv2Xs", "https://u:[REDACTED]@[REDACTED]" },
+        .{ "https://q8Zt4Lw0Pn6Rv2Xs@h/x 'https://q8Zt4Lw0Pn6Rv2Xs:x-oauth-basic@h/x'", "https://[REDACTED]@h/x 'https://[REDACTED]:x-oauth-basic@h/x'" },
+        .{ "https://q8Zt4Lw0Pn6Rv2Xs@h", "https://[REDACTED]@h" },
         .{ "https://oauth2.googleapis.com/token: 403", "https://oauth2.googleapis.com/token: 403" },
         .{ "/home/u1/.config/gcloud/key.json: No such file", "/home/u1/.config/gcloud/key.json: No such file" },
         .{ "/opt/q8Zt4Lw0/x, ./scripts/get-token-v2.sh, ec2-203-0-113-25.compute-1.amazonaws.com", "/opt/q8Zt4Lw0/x, [REDACTED], [REDACTED]" },

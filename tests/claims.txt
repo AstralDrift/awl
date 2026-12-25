@@ -117,7 +117,7 @@ src/redact.zig | test "the end of a private key whose BEGIN is not in view" | th
 src/redact.zig | test "an AWS secret key: after its name, or after a key id" | AWS secret keys are withheld
 src/redact.zig | test "Stripe, Google, GitLab, Hugging Face and npm keys" | Stripe and Google API keys and GitLab, Hugging Face and npm tokens are withheld
 src/redact.zig | test "a secret that is percent-encoded: whole and cut | the key in use is withheld from the server's error messages, percent-encoded too
-src/redact.zig | test "addSaid: a word of a program's error that may be a key | when AWL_KEY_CMD fails, a word of its error text that may be a new key is withheld: 16 bytes or more with a digit, or 32 letters
+src/redact.zig | test "addSaid: a word of a program's error that may be a key | when AWL_KEY_CMD fails, a word of its error text that may be a new key is withheld: 16 bytes or more with a digit, or 32 letters or more and nothing else, also as the user or password of a URL
 src/tools.zig | test "spawn: a key cut in two at the kept head or tail goes with the cut" | where a command's output is cut short, a key cut in two goes with the cut
 src/tools.zig | test "read: a key cut in two at a long line's cut goes with the cut" | where a line read shows is cut short, a key cut in two goes with the cut
 src/mcp.zig | a key cut in two by the cap goes with the cut | where an MCP result is cut short, a key cut in two goes with the cut
