@@ -112,8 +112,7 @@ const Page = struct {
                 if (eq(u8, by, "awl")) return;
                 p.prompts += 1;
                 const known = by.len > 0;
-                const from = if (eq(u8, by, "user") and p.meta.has("parent")) "parent" else by;
-                try p.row(e, .{ .kind = "prompt", .name = "prompt", .result = if (known) from else "not recorded", .mark = if (known) ' ' else '?', .what = if (e.stray == .no) log.afterNotes(e) else "(its text is not in the file)" });
+                try p.row(e, .{ .kind = "prompt", .name = "prompt", .result = if (known) by else "not recorded", .mark = if (known) ' ' else '?', .what = if (e.stray == .no) log.afterNotes(e) else "(its text is not in the file)" });
             },
             .reply, .request => {
                 if (e.reasoning.len > 0) try p.thought(e);
@@ -228,7 +227,7 @@ const Page = struct {
             for ([_][]const u8{ "how", "version", "cwd", "status", "by", "outcome", "end", "error", "detail", "network" }) |k| {
                 if (e.kind == .tool and k[0] == 'b' and !eq(u8, r.str("status"), "refused")) continue;
                 if (e.kind == .start and k[0] == 'n') continue;
-                if (r.opt(k)) |v| str(o, k, if (e.kind == .prompt) x.result else v);
+                if (r.opt(k)) |v| str(o, k, v);
             }
             for ([_][]const u8{ "exit", "job", "files", "http" }) |k| if (r.num(k)) |v| num(o, k, v);
             if (r.flag("agent")) o.add(",\"agent\":true");
@@ -801,14 +800,17 @@ test "a prompt of a subagent is its parent's; the network, a command that had it
     try expectView(
         \\{"awl":"0.7.1","model":"m","parent":"/s/p.jsonl","cwd":"/p"}
         \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.7.1","network":"ask","instructions":[]}
-        \\{"awl":"prompt","t":"2026-12-12T10:00:00.000Z","by":"user","note_lines":0}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:00.000Z","by":"parent","note_lines":0}
         \\{"role":"user","content":"look into it"}
         \\{"awl":"network","t":"2026-12-12T10:00:01.000Z","network":"on","by":"user"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:02.000Z","by":"user","note_lines":0}
+        \\{"role":"user","content":"typed"}
     , .review, 100, true,
-        \\{"type":"session","cwd":"/p","models":["m"],"first_record":"2026-12-12T10:00:00.000Z","last_record":"2026-12-12T10:00:01.000Z","last_record_is":"network","prompts":1,"requests":0,"requests_ms":0,"calls":0,"calls_ms":0,"answers":0,"answers_ms":0,"tokens_in":0,"tokens_cached":0,"tokens_out":0}
+        \\{"type":"session","cwd":"/p","models":["m"],"first_record":"2026-12-12T10:00:00.000Z","last_record":"2026-12-12T10:00:02.000Z","last_record_is":"prompt","prompts":2,"requests":0,"requests_ms":0,"calls":0,"calls_ms":0,"answers":0,"answers_ms":0,"tokens_in":0,"tokens_cached":0,"tokens_out":0}
         \\{"type":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.7.1"}
         \\{"type":"prompt","t":"2026-12-12T10:00:00.000Z","by":"parent","what":"look into it"}
         \\{"type":"network","t":"2026-12-12T10:00:01.000Z","by":"user","network":"on"}
+        \\{"type":"prompt","t":"2026-12-12T10:00:02.000Z","by":"user","what":"typed"}
         \\{"type":"not_in_the_record","what":"which part of a command failed, in a pipe or a list of commands: there is one exit code"}
         \\{"type":"not_in_the_record","what":"how a background job ended, when awl did not see its end"}
         \\{"type":"not_in_the_record","what":"what a command left running with none of its output open to awl (`cmd >log 2>&1 &`)"}

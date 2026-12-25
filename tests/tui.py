@@ -5070,6 +5070,17 @@ def review_rows():
     now, before = s.page(), s.page(of="2")
     check("review: a background job that ends after /clear: its end is in its own conversation", ends(now) == [] and ends(before) == [("job 1", "exit 7")], (now, before, s.out[-500:]))
 
+    turns = [{"tool_calls": [{"name": "agent", "arguments": {"prompt": "asked by the parent"}}]}, {"content": "sub done"}, {"content": "all done"}, {"content": "said again"}]
+    s = Drive(turns)
+    s.say("one", "all done")
+    s.until("\0", 0.3)
+    child = [p for p in glob.glob(s.d + ".state/awl/sessions/*.jsonl") if '"parent":' in open(p).readline()]
+    typed = subprocess.run([AWL, "-r", child[0], "-p", "typed by a person"], cwd=s.d, env=s.env, stdin=subprocess.DEVNULL, capture_output=True, text=True) if child else None
+    s.end()
+    page = s.page(of=child[0]) if child else ""
+    check("review: a subagent's prompt is its parent's, and what a person asks of its file later is the user's",
+          re.search(r"  prompt +parent +asked by the parent\n", page) and re.search(r"  prompt +user +typed by a person\n", page), page or typed)
+
 
 review_rows()
 

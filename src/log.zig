@@ -976,7 +976,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         .prompt => {
             clock(o, opts, e.t, day);
             const by = r.str("by");
-            const who = if (eq(u8, by, "steer")) "you (while it worked)" else if (eq(u8, by, "awl") or (by.len == 0 and awlNote(e.text))) "awl (a note to the model)" else "you";
+            const who = if (eq(u8, by, "steer")) "you (while it worked)" else if (eq(u8, by, "awl") or (by.len == 0 and awlNote(e.text))) "awl (a note to the model)" else if (eq(u8, by, "parent")) "its parent" else "you";
             paint(o, opts, bold, who);
             o.byte('\n');
             block(o, opts, if (e.stray == .no) e.text else "(its text is not in the file)", if (who[0] == 'a') 3 else 40, "");

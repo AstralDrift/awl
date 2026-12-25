@@ -84,7 +84,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   bare host name can look like a key, and then goes too.
 - `awl log` prints `?` for a raw byte that some terminals take for the start of an escape sequence (0x80 to 0x9F).
 - `awl log SESSION --review` fits the window from 30 columns on; a long path is cut at its start. It shows which calls had the network and
-  when `/network` changed, says `parent` for a subagent's prompt, and names the job of what `cmd &` left running
+  when `/network` changed, says `parent` for a prompt a subagent's parent gave it, and names the job of what `cmd &` left running
   ([docs/log.md](docs/log.md#a-review-of-one-session)).
 - The end of a background job is recorded in the conversation that has its call, also when it ends after `/clear`, `/resume` or `/rewind`;
   it was recorded nowhere, or after `/rewind` in a conversation without the call.

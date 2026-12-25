@@ -131,7 +131,7 @@ class Session:
 
     def turn(self, killed=False):
         r = self.r
-        self.prompt(r.choice(["user", "user", "steer"]))
+        self.prompt(r.choice(["user", "parent" if self.parent else "user", "steer"]))
         for _ in range(r.randrange(1, 4)):
             if r.random() < 0.15:
                 self.record("request", ms=r.randrange(900), model="m1", error=r.choice(["Status", "Cancel"]), http=r.choice([None, 500]), detail=r.choice([None, "boom"]))
@@ -448,7 +448,7 @@ def pages(data, name):
                 continue
             prompts += 1
             t = "(its text is not in the file)" if x is None else typed(rec, x)
-            by = "parent" if r.get("by") == "user" and "parent" in got["meta"] else r.get("by")
+            by = r.get("by")
             row(rec, kind, "prompt", by or "not recorded", " " if by else "?", what=t, by=by)
             objects[-1]["what"] = t
         elif kind == "request":
