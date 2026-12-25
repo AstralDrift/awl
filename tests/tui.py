@@ -31,8 +31,8 @@ W = tempfile.mkdtemp()
 fails = 0
 os.environ["XDG_RUNTIME_DIR"] = W  # awl writes nothing to the real /run/user/UID
 # nor reads or writes the caller's settings, sessions and keys: a home of its own, and none of the caller's AWL_*
-# (e2e.sh's fake notify-send stays)
-for k in [k for k in os.environ if k.startswith("AWL_") and k != "AWL_TOOL_DIR"]:
+# (e2e.sh's fake notify-send stays), and none of Herdr's, whose pane these awls would report to
+for k in [k for k in os.environ if k.startswith("AWL_") and k != "AWL_TOOL_DIR" or k.startswith("HERDR_")]:
     del os.environ[k]
 os.environ.update(HOME=os.path.join(W, "home"), XDG_CONFIG_HOME="/nonexistent", XDG_STATE_HOME=os.path.join(W, "state"), AWL_AGY="off")
 THEME = os.path.join(W, "home/.local/state/omarchy/current/theme")
@@ -2785,6 +2785,7 @@ class Tui:
         json.dump(turns, open(spx, "w"))
         self.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx, "--log", self.log], stdout=subprocess.PIPE)
         url = "http://127.0.0.1:" + self.srv.stdout.readline().decode().strip()
+        self.url = url
         self.sess = os.path.join(self.d, "state", "awl", "sessions")
         self.pid, self.f = pty.fork()
         if self.pid == 0:
@@ -10158,6 +10159,147 @@ def tmux_resizes():
             check("tmux from %dx%d to %s: %s once%s" % (cols, rows, ", ".join("%dx%d" % x for x in sizes), kind, ", with one old copy at most" if most > 1 else ""), good, why)
 
 
+class Herdr:
+    """Herdr's API socket: keeps each request, answers it as Herdr does. hung: a server that accepts nothing, its queue full."""
+    def __init__(self, hung=False):
+        import socket
+        import threading
+        self.path = os.path.join(tempfile.mkdtemp(), "h.sock")
+        self.raw = b""
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.bind(self.path)
+        self.s.listen(0 if hung else 16)
+        self.full = []
+        if not hung:
+            threading.Thread(target=self.serve, daemon=True).start()
+        while hung:
+            c = socket.socket(socket.AF_UNIX)
+            c.setblocking(False)
+            self.full.append(c)
+            if c.connect_ex(self.path) != 0:
+                break
+
+    def serve(self):
+        while True:
+            c = self.s.accept()[0]
+            line = b""
+            while not line.endswith(b"\n"):
+                got = c.recv(4096)
+                if not got:
+                    break
+                line += got
+            self.raw += line
+            try:
+                c.sendall(b'{"id":"x","result":{"type":"ok"}}\n')
+            except OSError:  # awl does not wait for the answer
+                pass
+            c.close()
+
+    def env(self, **extra):
+        return {"HERDR_ENV": "1", "TERM_PROGRAM": "herdr", "HERDR_PANE_ID": "w1:p2", "HERDR_SOCKET_PATH": self.path, **extra}
+
+    def reqs(self):
+        return [json.loads(x) for x in self.raw.split(b"\n")[:-1]]
+
+    def states(self):
+        return [r["params"].get("state", r["method"]) for r in self.reqs()]
+
+    def until(self, want, t=8.0):
+        end = time.time() + t
+        while self.states() != want and time.time() < end:
+            time.sleep(0.03)
+        return self.states() == want
+
+
+def herdr_state():
+    """In a pane of Herdr awl tells Herdr whether it works, waits for an answer or is idle, and nothing else (Herdr's
+    docs: Add Herdr support to your agent)."""
+    def bash(c, **k):
+        return {"tool_calls": [{"name": "bash", "arguments": {"command": c, **k}}]}
+
+    gone = "pane.release_agent"
+    h = Herdr()
+    x = Tui([bash("echo PRIVATE-8"), {"content": "all done"}, {"status": 400, "content": "boom"}, {"delay": 30, "content": "never"}], AWL_MODE="ask", **h.env())
+    want = ["idle"]
+    check("herdr: idle once the prompt is up", h.until(want), h.states())
+    x.send("do PRIVATE-7\r")
+    want += ["working", "blocked"]
+    check("herdr: working when a turn starts, blocked while a question waits", h.until(want), h.states())
+    x.until(ASKS)
+    time.sleep(READ)
+    x.send("y")
+    want += ["working", "idle"]
+    check("herdr: working again after the answer, idle when the turn ends", h.until(want), h.states())
+    x.send("fail\r")
+    want += ["working", "idle"]
+    check("herdr: idle after a turn that failed", h.until(want), h.states())
+    x.send("hang\r")
+    want += ["working"]
+    ran = h.until(want)
+    os.kill(x.pid, signal.SIGTERM)
+    want += [gone]
+    check("herdr: SIGTERM in a turn gives the pane back", ran and h.until(want), h.states())
+    file = glob.glob(os.path.join(x.sess, "*.jsonl"))[0]
+    x.close()
+    y = Tui([{"content": "here again"}], args=("--resume", file), XDG_STATE_HOME=os.path.join(x.d, "state"), **h.env())
+    want += ["idle"]
+    up = h.until(want)
+    y.send("more\r")
+    want += ["working", "idle"]
+    ran = h.until(want)
+    y.send("/quit\r")
+    want += [gone]
+    check("herdr: --resume reports as a new session does, and /quit gives the pane back", up and ran and h.until(want), h.states())
+    y.close()
+    seqs = [r["params"]["seq"] for r in h.reqs()]
+    check("herdr: each report has a higher number than the last, over a restart too", all(a < b for a, b in zip(seqs, seqs[1:])), seqs)
+    named = {"pane_id": "w1:p2", "source": "awl", "agent": "awl"}
+    bare = [{k: v for k, v in r["params"].items() if k not in ("seq", "state")} for r in h.reqs()]
+    check("herdr: a report holds the pane, awl's name, a number and the state: no prompt, command or path", bare and all(b == named for b in bare)
+          and all(set(r) == {"id", "method", "params"} for r in h.reqs()) and b"PRIVATE" not in h.raw and x.d.encode() not in h.raw, h.raw)
+
+    h = Herdr()
+    x = Tui([{"tool_calls": [{"name": "agent", "arguments": {"prompt": "a slow one", "background": True}}]}, {"content": "it runs"},
+             {"for": "a slow one", "delay": 3, "content": "late"}, {"content": "heard it"}], **h.env())
+    x.send("go\r")
+    x.until("it runs")
+    time.sleep(1)
+    held = h.states() == ["idle", "working"]
+    check("herdr: still working at the prompt while a background subagent runs, idle after it; the subagent itself reports nothing",
+          held and x.until("heard it", 15) and h.until(["idle", "working", "idle"]), h.states())
+    x.close()
+    h = Herdr()
+    x = Tui([bash("sleep 60", background=True), {"content": "server is up"}], **h.env())
+    x.send("go\r")
+    check("herdr: idle at the prompt with a background command (it may be a server)", x.until("server is up") and h.until(["idle", "working", "idle"]), h.states())
+    x.close()
+
+    h = Herdr()
+    x = Tui([{"content": "hi"}], run=("sh", "-c", 'echo rules >AGENTS.md; exec "$0"', AWL), **h.env())
+    asked = x.until("Load them?") and h.until(["blocked"])
+    x.send("y\r")
+    check("herdr: blocked while awl asks at the start whether to trust the folder", asked and h.until(["blocked", "idle"]), h.states())
+    x.close()
+
+    h = Herdr()
+    x = Tui([{"content": "one answer"}], args=("-p", "hi"), **h.env())
+    check("herdr: awl -p typed in a pane is working, then gone", x.until("one answer") and h.until(["working", gone]), h.states())
+    r = subprocess.run([AWL, "-p", "hi"], env=dict(env, AWL_URL=x.url, AWL_MODE="auto", **h.env()), cwd=x.d, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    check("herdr: awl -p that another program runs reports nothing (the pane is that program's)", b"one answer" in r.stdout and h.states() == ["working", gone], (r, h.states()))
+    x.close()
+
+    h = Herdr()
+    x = Tui([{"content": "elsewhere"}], **h.env(TERM_PROGRAM="ghostty"))
+    x.send("go\r")
+    check("herdr: nothing from another terminal that a pane started", x.until("elsewhere") and h.states() == [], h.states())
+    x.close()
+    x = Tui([{"content": "not held up"}], **Herdr(hung=True).env())
+    t0 = time.time()
+    x.send("go\r")
+    check("herdr: a Herdr that hangs holds nothing up", x.until("not held up") and time.time() - t0 < 3, x.plain()[-300:])
+    x.close()
+
+
 true_rows()
 tmux_resizes()
 resized_rows()
@@ -10177,6 +10319,7 @@ name_lookup()
 key_drops_output()
 quit_signals()
 notifications()
+herdr_state()
 copy_on_select()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)
