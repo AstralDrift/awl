@@ -188,7 +188,7 @@
   changed stays, and the rest is undone. One undo reads at most
   256 MB from it. Not tracked: without `git`, when the working directory is your home
   folder, `/` or holds awl's state folder, files over 16 MB (`/undo` names them), unreadable
-  files, files inside a nested git repository, for the rest of the session once a snapshot takes
+  files, files inside a nested git repository, what a background job changes after the turn's last command, for the rest of the session once a snapshot takes
   over 5 s (the session's first: the folder is then skipped for a day, as no command of that
   session had run yet) or 2 s (later ones), and in `-p` runs. `/undo` says once
   when the session does not track commands.
