@@ -2333,6 +2333,15 @@ serve "$W/finish.json"
 out=$(cd "$W" && "$AWL" -p hi 2>&1)
 [ "$out" = whole ] && ok "an unknown finish_reason ends the reply" || bad "an unknown finish_reason" "$out"
 stop
+# ... also from a server that sends its usage after each piece: usage is the end only when no text follows it
+for n in 4 7; do # cut after a piece of text; whole up to the last usage
+  echo "[{\"content\":\"half a sen\",\"running\":true,\"cut\":$n,\"end\":\"clean\"},{\"content\":\"recovered\"}]" >"$W/running.json"
+  [ $n = 4 ] && want=recovered || want="half a sen"
+  serve "$W/running.json"
+  out=$(cd "$W" && "$AWL" -p hi --output-format json 2>/dev/null)
+  python3 -c 'import json, sys; assert json.loads(sys.argv[1])["response"] == sys.argv[2]' "$out" "$want" && ok "a server that sends running usage: the reply is \"$want\" ($n)" || bad "running usage, then a cut ($n)" "$out"
+  stop
+done
 # ... and either of the two is enough: some servers leave out the one, some the other
 for cut in -1 -2; do
   echo "[{\"content\":\"whole\",\"cut\":$cut,\"end\":\"clean\"},{\"content\":\"asked again\"}]" >"$W/nodone.json"

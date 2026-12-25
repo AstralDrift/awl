@@ -11,6 +11,7 @@ SCRIPT is a list of turns, served in order (the last one repeats):
 "drop": the connection is closed with no reply. "cut": N, a chunked stream of the first N events (a list
 index: -3 keeps all but the finish, usage and [DONE]), then the connection closes mid-reply. With "end": "reset"
 both end in a TCP reset (a server or proxy that was killed), and a "cut" with "end": "clean" ends the body as a whole one ends.
+"running": true, a usage chunk with no choices after each piece of the text, as servers that count while they stream send.
 "hold": the turn is served again to every request that arrives within that many seconds of its first
 serving, like a rate limit window that has not reset.
 "page": a 200 whose body is that text, no event stream.
@@ -85,6 +86,8 @@ def events(turn, model, parts=False):
     c = turn.get("content", "")
     for i in range(0, len(c), 4):
         out.append(ev({"content": c[i:i + 4]}))
+        if turn.get("running"):
+            out.append({"id": "x", "choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": i // 4 + 1}})
     if turn.get("gemini"):  # Gemini's way: whole calls in one delta, no index, ids empty, a signature on calls that have "sig"
         calls = []
         for tc in turn.get("tool_calls", []):
