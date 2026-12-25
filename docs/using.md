@@ -511,7 +511,7 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
 
 `/context` shows which prompt is in use: `built-in`, or each file with its size.
 
-awl's built-in prompt is one paragraph and a short list of rules: copy what cannot be made again before changing it,
+awl's built-in prompt is one paragraph and a short list of rules: copy what cannot be made again before a risky step,
 check the result the way the task says it will be used, clean up only what the model made, check again after the last
 change, and say in the answer what was guessed or not verified. It depends on who runs:
 

@@ -6,7 +6,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-- The built-in prompt has a short list of rules for finishing a task: copy what cannot be made again before changing it, check
+- The built-in prompt has a short list of rules for finishing a task: copy what cannot be made again before a risky step, check
   the final state the way the task says it will be used, check again after a later change, clean up only what the model
   made, and say what was guessed or not verified. With `-p` and in background agents it also says that nobody will answer
   questions; a subagent gets the rules that fit it. `SYSTEM.md` and `AWL_SYSTEM` still replace all of it
