@@ -213,7 +213,7 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   timeline: [log.md](log.md).
 - Esc Esc at an empty prompt (or `/rewind`) goes back to before an earlier prompt: pick it, then
   choose whether the files changed since go back too (tracked like `/undo`). The prompt returns to the input line, and
-  the conversation as it was stays in ← as "… (before rewind)".
+  the conversation as it was stays in ← as "… (before rewind)". `/undo` there puts back its turns too, if they were not yet.
 - `/undo` puts back the files the last turn wrote, edited or changed with commands; repeat it to go
   further back ([safety.md](safety.md) says what commands' changes it covers).
 - `/diff` shows every uncommitted change, new files included, colored, then the files changed and

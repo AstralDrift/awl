@@ -46,15 +46,36 @@ pub fn conversation() u64 {
     return std.hash.Wyhash.hash(0, std.fs.path.basename(session.path));
 }
 
+const Rewound = struct { here: u64, from: u64, turn: u32, kept: u32 };
+var rewinds = Buf.init(64 << 20);
+
 pub fn mine(tn: u32) bool {
-    const all = owned();
-    return tn == 0 or tn > all.len or all[tn - 1] == conversation();
+    return reachedBack(tn, false);
 }
 
-pub fn goesOnHere(from: u64) void {
-    for (owned()) |*o| if (o.* == from) {
-        o.* = conversation();
-    };
+pub fn told(tn: u32) bool {
+    return reachedBack(tn, true);
+}
+
+fn reachedBack(tn: u32, in_messages: bool) bool {
+    const all = owned();
+    if (tn == 0 or tn > all.len) return true;
+    var here = conversation();
+    const links: []Rewound = @alignCast(std.mem.bytesAsSlice(Rewound, rewinds.items()));
+    var k = links.len;
+    while (k > 0) {
+        if (all[tn - 1] == here) return true;
+        k -= 1;
+        if (links[k].here != here) continue;
+        if (tn > if (in_messages) links[k].kept else links[k].turn) return false;
+        here = links[k].from;
+    }
+    return all[tn - 1] == here;
+}
+
+pub fn goesOnHere(from: u64, kept: u32) void {
+    if (from == conversation()) return;
+    rewinds.add(std.mem.asBytes(&Rewound{ .here = conversation(), .from = from, .turn = turn, .kept = kept }));
 }
 
 pub fn elsewhere() bool {
@@ -1697,7 +1718,7 @@ test "each conversation undoes its own turns, and leaves what another changed si
     newTurn();
     try edit(b, "4", &out);
     session.path = "/s/two-rewound.jsonl";
-    goesOnHere(was);
+    goesOnHere(was, turn);
     try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
     session.path = "/s/one.jsonl";
     try t.expect(!elsewhere());
@@ -1706,6 +1727,29 @@ test "each conversation undoes its own turns, and leaves what another changed si
     try t.expectError(error.NotFound, sys.readFile(b, &rb));
     try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
     try t.expectError(error.NotFound, sys.readFile(a, &rb));
+}
+
+test "after a rewind both the kept conversation and the one that goes on can undo the turns before it" {
+    log.reset();
+    const saved = session.path;
+    defer session.path = saved;
+    session.path = "/s/kept.jsonl";
+    const kept = conversation();
+    newTurn();
+    const first = turn;
+    newTurn();
+    session.path = "/s/rewound.jsonl";
+    goesOnHere(kept, first);
+    newTurn();
+    const again = conversation();
+    try t.expect(mine(first) and mine(first + 1) and mine(turn) and told(first) and !told(first + 1) and told(turn));
+    session.path = "/s/rewound-again.jsonl";
+    goesOnHere(again, first);
+    try t.expect(mine(first + 1) and mine(turn) and told(first) and !told(first + 1) and !told(turn));
+    session.path = "/s/kept.jsonl";
+    try t.expect(mine(first) and mine(first + 1) and !mine(turn) and told(first + 1) and !told(turn));
+    session.path = "/s/other.jsonl";
+    try t.expect(!mine(first) and !mine(turn));
 }
 
 test "an undo that left files alone can be repeated for them, and puts nothing back a second time" {

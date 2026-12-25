@@ -5579,6 +5579,44 @@ def fork_rewind_before():
 fork_rewind_before()
 
 
+def rewind_kept_original():
+    """After a rewind of the conversation only, /undo and /rewind in the conversation that was kept put its files back, and leave what the rewound one changed since."""
+    for how in ("/undo", "/rewind", "changed since"):
+        t = Forks([{"content": "r0"}, {"tool_calls": write_call("a.txt", "one\n")["tool_calls"] + write_call("b.txt", "one\n")["tool_calls"]}, {"content": "r1"}, write_call("b.txt" if how == "changed since" else "c.txt", "two\n"), {"content": "r2"}], AWL_SANDBOX="off")
+        t.say("p0", "r0")
+        t.say("p1", "r1")
+        old = t.files()[0]
+        t.say("/rewind", "rewind to before this prompt")
+        t.send("\r")
+        t.until("conversation only")
+        t.send("\x1b[B\r")
+        t.until("rewound \u00b7 ")
+        t.send("\x15", 0.2)
+        t.say("p2", "r2")
+        if how == "/undo":
+            t.say("/rewind", "rewind to before this prompt")
+            t.send("\r")
+            t.until("conversation and files")
+            t.send("\r")
+            t.until("rewound \u00b7 ")
+            check("a rewind in the conversation that went on puts back its own turn, not the ones rewound before", (t.text("a.txt"), t.text("b.txt"), t.text("c.txt")) == ("one\n", "one\n", None), t.plain()[-300:])
+            t.send("\x15", 0.2)
+        t.back(old)
+        if how == "/rewind":
+            t.say("/rewind", "rewind to before this prompt")
+            t.send("\r")
+            t.until("conversation and files")
+            t.send("\r")
+            t.until("rewound \u00b7 ")
+        else:
+            t.say("/undo", "removed a.txt")
+        check("the conversation kept by a rewind: %s puts its files back" % how, (t.text("a.txt"), t.text("b.txt")) == (None, "two\n" if how == "changed since" else None) and ("left alone (changed since in another conversation): b.txt" in t.plain()) == (how == "changed since"), t.plain()[-300:])
+        t.close()
+
+
+rewind_kept_original()
+
+
 def fork_takes_along():
     """What goes along into a fork: a background job of this awl, images, a turn that still runs; not what p allowed."""
     png = b"\x89PNG\r\n\x1a\n" + b"\0" * 40

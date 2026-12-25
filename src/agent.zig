@@ -1290,8 +1290,16 @@ pub fn message(i: usize) []const u8 {
 
 /// The /undo group of the first turn that started at or after message `i` (0: none this run).
 pub fn turnFrom(i: usize) u32 {
-    for (starts[0..n_starts]) |st| if (undo.mine(st.turn) and reaches(st, i)) return st.turn;
+    for (starts[0..n_starts]) |st| if (undo.told(st.turn) and reaches(st, i)) return st.turn;
     return 0;
+}
+
+fn turnBefore(i: usize) u32 {
+    var last: u32 = 0;
+    for (starts[0..n_starts]) |st| if (undo.told(st.turn) and !reaches(st, i)) {
+        last = st.turn;
+    };
+    return last;
 }
 
 fn reaches(st: Start, i: usize) bool {
@@ -1299,9 +1307,9 @@ fn reaches(st: Start, i: usize) bool {
     return if (line > 0) st.line >= line else st.msg >= i;
 }
 
-fn forgetStarts(from: usize) void {
+fn forgetStarts() void {
     var k: usize = 0;
-    for (starts[0..n_starts]) |st| if (!undo.mine(st.turn) or (from > 0 and !reaches(st, from))) {
+    for (starts[0..n_starts]) |st| if (!undo.mine(st.turn)) {
         starts[k] = st;
         k += 1;
     };
@@ -1321,7 +1329,8 @@ pub fn originalWorkedFrom(i: usize) bool {
 pub fn restartSessionAt(i: usize) void {
     const n = if (i < n_msgs and i < max_index) recs[i].n else 0;
     const before = undo.conversation();
-    defer undo.goesOnHere(before);
+    const kept = turnBefore(i);
+    defer undo.goesOnHere(before, kept);
     if (n > 0 and session.restartCopy(n)) return;
     session.restart();
     for (0..@min(i, n_msgs, max_index)) |j| {
@@ -1338,7 +1347,6 @@ pub fn restartSessionAt(i: usize) void {
 /// Drop message `i` and everything after it.
 pub fn rewind(i: usize) void {
     if (i >= n_msgs or i >= max_index) return;
-    forgetStarts(i);
     // A prompt that joined read's images (add): the images stay, for the tool results before them.
     var seen = Buf.init(message(i).len + 64);
     defer seen.free();
@@ -4052,7 +4060,7 @@ fn compact(most: u64) bool {
     n_msgs = noffs;
     recountImages();
     reads.clear();
-    forgetStarts(0); // message numbers changed: rewind can no longer tie turns to file changes
+    forgetStarts(); // message numbers changed: rewind can no longer tie turns to file changes
     tight_said = false;
     forgetCounts();
     estimate();
