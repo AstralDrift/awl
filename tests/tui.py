@@ -5734,32 +5734,6 @@ def fork_compacted():
 fork_compacted()
 
 
-def rewind_full_disk():
-    """A rewind while a full disk holds back the end of the conversation loses none of it."""
-    t = Forks([{"content": "r1"}, {"content": "second"}, {"content": "third"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL), AWL_SANDBOX="off")
-    t.say("hello", "r1")
-    old = t.files()[0]
-    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (os.path.getsize(old) + 30, resource.RLIM_INFINITY))
-    t.say("while full", "second")
-    t.rewind(("\r", "rewound"))
-    check("/rewind on a full disk: refused while the end of the conversation is not saved", "not rewound: the end of this conversation is not saved" in t.plain() and t.files() == [old], (t.files(), t.plain()[-300:]))
-    check("... and the conversation goes on", t.say("more", "third") and "while full" in str(t.reqs()[-1]["messages"]), t.plain()[-300:])
-    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
-    t.rewind(("\r", "rewound \u00b7 "))
-    said = [json.loads(x).get("content") for x in open(old)]
-    check("... and with room again the kept conversation is whole", len(t.files()) == 2 and [x for x in said if x in ("hello", "r1", "while full", "second", "more", "third")] == ["hello", "r1", "while full", "second", "more", "third"], (said, t.plain()[-300:]))
-    t.close()
-
-    t = Forks([{"content": "r1"}, {"content": "second"}], AWL_SANDBOX="off", XDG_STATE_HOME="/proc/none")
-    t.say("hello", "r1")
-    t.rewind(("\r", "rewound \u00b7 "))
-    check("/rewind of a conversation that was never saved does not say that it is kept", "is not kept: it was never saved" in t.plain() and "is kept in" not in t.plain(), t.plain()[-300:])
-    t.close()
-
-
-rewind_full_disk()
-
-
 def undo_two_conversations():
     """Two conversations change one file: /undo or /rewind in each puts back what was there before its own turn, with a copy of what the other left."""
     for how in ("/undo", "/rewind"):
@@ -6346,7 +6320,10 @@ def fork_takes_along():
     lines = open(old).read()
     ended = t.until("told", 8)
     last = t.reqs()[-1]["messages"]
-    check("/fork: a background job goes on, and its end is told where you are", ended and "exited with code 3" in str(last[-1]["content"]) and open(old).read() == lines, (last[-1], t.plain()[-300:]))
+    after = open(old).read()
+    added = [json.loads(x) for x in after[len(lines):].splitlines()]
+    check("/fork: a background job goes on, and its end is told where you are", ended and "exited with code 3" in str(last[-1]["content"]) and after.startswith(lines), (last[-1], t.plain()[-300:]))
+    check("... and the original gets the record of that end and no message", [(r.get("awl"), r.get("job"), r.get("exit")) for r in added] == [("job", 1, 3)], added)
     check("/fork: the images go with it", any(isinstance(m["content"], list) and any("base64," in str(p) for p in m["content"]) for m in last if m["role"] == "user"), [str(m)[:80] for m in last])
     t.close()
 
@@ -6439,6 +6416,33 @@ def fork_refused():
 
 
 fork_refused()
+
+
+def rewind_full_disk():
+    """A rewind while a full disk holds back the end of the conversation loses none of it."""
+    import resource
+    t = Forks([{"content": "r1"}, {"content": "second"}, {"content": "third"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL), AWL_SANDBOX="off")
+    t.say("hello", "r1")
+    old = t.files()[0]
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (os.path.getsize(old) + 30, resource.RLIM_INFINITY))
+    t.say("while full", "second")
+    t.rewind(("\r", "rewound"))
+    check("/rewind on a full disk: refused while the end of the conversation is not saved", "not rewound: the end of this conversation is not saved" in t.plain() and t.files() == [old], (t.files(), t.plain()[-300:]))
+    check("... and the conversation goes on", t.say("more", "third") and "while full" in str(t.reqs()[-1]["messages"]), t.plain()[-300:])
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    t.rewind(("\r", "rewound \u00b7 "))
+    said = [json.loads(x).get("content") for x in open(old)]
+    check("... and with room again the kept conversation is whole", len(t.files()) == 2 and [x for x in said if x in ("hello", "r1", "while full", "second", "more", "third")] == ["hello", "r1", "while full", "second", "more", "third"], (said, t.plain()[-300:]))
+    t.close()
+
+    t = Forks([{"content": "r1"}, {"content": "second"}], AWL_SANDBOX="off", XDG_STATE_HOME="/proc/none")
+    t.say("hello", "r1")
+    t.rewind(("\r", "rewound \u00b7 "))
+    check("/rewind of a conversation that was never saved does not say that it is kept", "is not kept: it was never saved" in t.plain() and "is kept in" not in t.plain(), t.plain()[-300:])
+    t.close()
+
+
+rewind_full_disk()
 
 
 def prompt_commands():
