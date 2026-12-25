@@ -2580,11 +2580,12 @@ pkill -f "^sleep $stag\$" 2>/dev/null
 stop
 
 # 6c3. how long a job lives, told before the model can promise a service: the tool description and the start receipt
-# say awl stops it on exit. A listener started as a job answers during the run and is refused after it. One detached
-# with setsid goes on without a sandbox and ends with awl in one, so each mode's receipt says what holds there.
+# say if awl stops it on exit. In a sandbox a listener started as a job, or detached with setsid, answers during the run and
+# is refused after it. Without one both go on after a run that ends normally (#232), and the receipt says so.
 mkdir -p "$W/life"
 cat >"$W/life/listen.py" <<'EOF2'
-import os, socket, sys
+import os, signal, socket, sys
+signal.alarm(120)  # ends by itself when this test is killed
 s = socket.create_server(("127.0.0.1", 0))
 with open(sys.argv[1] + ".tmp", "w") as f: f.write(str(s.getsockname()[1]))
 os.rename(sys.argv[1] + ".tmp", sys.argv[1])
@@ -2619,21 +2620,134 @@ EOF2
   after=$(cd "$W/life" && python3 try.py "$tag" 2>&1)
   left=$(pgrep -fa "listen.py (job|detached)-$tag\$" | grep -o '[a-z]*-'"$tag" | sort -u | tr '\n' ' ')
   pkill -f "listen.py (job|detached)-$tag\$" 2>/dev/null
-  python3 - "$LOG" "$sb" "$after" "$left" "$tag" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = served ] && ok "a background job's lifetime is told first, and it ends with awl (sandbox $sb)" || bad "background job lifetime (sandbox $sb)" "rc=$rc out=$out after=$after left=$left $(tail -3 "$W/err")"
+  python3 - "$LOG" "$sb" "$after" "$left" "$tag" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = served ] && ok "a background job's lifetime is told first, and holds after awl (sandbox $sb)" || bad "background job lifetime (sandbox $sb)" "rc=$rc out=$out after=$after left=$left $(tail -3 "$W/err")"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 sb, after, left, tag = sys.argv[2:]
 tools = [m["content"] for m in r[-1]["messages"] if m["role"] == "tool"]
 assert "job reachable\ndetached reachable" in tools[2], tools
 survives = "reachable" if sb == "off" else "ConnectionRefusedError"
-assert after == f"job ConnectionRefusedError\ndetached {survives}", after
-assert left.split() == ([f"detached-{tag}"] if sb == "off" else []), left
+assert after == f"job {survives}\ndetached {survives}", after
+assert left.split() == ([f"detached-{tag}", f"job-{tag}"] if sb == "off" else []), left
 d = [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["background"]["description"]
-assert "awl stops background jobs when it exits: detach what must keep running instead" in d and "Nothing started in the sandbox outlives awl" in d, d
+stops = "awl stops background jobs when it exits: detach what must keep running instead" in d and "Nothing started in the sandbox outlives awl" in d
+goes_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs" in d
+assert (stops, goes_on) == (sb == "on", sb == "off"), d
 want = {"on": "awl stops it on exit, like anything started in the sandbox; if it must keep running, report how to start it. Stop it with: kill",
-        "off": "awl stops it on exit; detach what must keep running instead (setsid, all I/O redirected). Stop it with: kill"}[sb]
+        "off": "awl stops it on exit only if this run fails, is stopped or runs out of steps or time; after a normal end it goes on. Stop it with: kill"}[sb]
 assert want in tools[0], tools[0]
 EOF2
+  stop
+done
+
+# 6c4. AWL_SANDBOX=off and plain -p (#232): what the model started goes on after a normal end, however it was started
+# (background: true, past its timeout, `&` with awl's output open, that in a session of its own). awl names each with a
+# pid and a command that stops it, whoever reads awl's output or holds another descriptor of awl's is not kept waiting,
+# and a server that writes more than a pipe holds after awl's end goes on. Every other end, and a background agent, stops
+# them all. A python3 that is a wrapper (pyenv, mise) gives them another command line, and the clean-up still finds them.
+mkdir -p "$W/keep"
+cat >"$W/keep/s.py" <<'EOF2'
+import http.server, os, signal, sys
+signal.alarm(120)  # ends by itself when this test is killed
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        print("served " + "x" * 200000, flush=True)
+        self.send_response(200); self.end_headers(); self.wfile.write(b"up")
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1] + ".tmp", "w").write("%d %d" % (s.server_port, os.getpid()))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+s.serve_forever()
+EOF2
+cat >"$W/keep/script.py" <<'EOF2'
+import json, sys
+t, end = sys.argv[1:3]
+bash = lambda c, **k: {"tool_calls": [{"name": "bash", "arguments": {"command": c, **k}}]}
+up = lambda n: f"for i in $(seq 200); do [ -e {n}-{t} ] && break; sleep 0.05; done; echo started"
+last = {"normal": [{"content": "kept"}], "error": [{"status": 400, "content": "no"}], "steps": [{"content": "report"}],
+        "deadline": [bash("sleep 60"), {"content": "report"}], "bg": [{"content": "kept"}], "int": [bash(f"touch now-{t}; sleep 60"), {"content": "x"}]}[end]
+print(json.dumps([bash(f"python3 s.py job-{t}", background=True), bash(f"python3 s.py slow-{t}", timeout=1), bash(f"python3 s.py amp-{t} & " + up("amp")),
+                  bash(f"setsid python3 s.py own-{t} & " + up("own")), bash(up("job") + "; " + up("slow")), *last]))
+EOF2
+cat >"$W/keep/get.py" <<'EOF2'
+import sys, urllib.request
+t = sys.argv[1]
+for _ in range(2):
+    for n in ("job", "slow", "amp", "own"):
+        try: r = urllib.request.urlopen("http://127.0.0.1:%s" % open(f"{n}-{t}").read().split()[0], timeout=5).read().decode()
+        except Exception as e: r = type(e).__name__
+        print(n, r, end=" ")
+EOF2
+mkdir -p "$W/keep/wrap"
+printf '#!/bin/sh\nexec %s "$@"\n' "$(python3 -c 'import sys; print(sys.executable)')" >"$W/keep/wrap/python3"
+chmod +x "$W/keep/wrap/python3"
+keep_pids() { pgrep -fa "python3[0-9.]* s[.]py [a-z]*-$1\$" | grep -v 'bash -c' | grep -o "^[0-9]*\|[a-z]*-$1"; }
+ktag=normal$$
+python3 "$W/keep/script.py" $ktag normal >"$W/keep.json"
+serve "$W/keep.json"
+cat >"$W/keep/run.py" <<'EOF2'
+import os, subprocess, sys, time
+r, w = os.pipe()
+os.set_inheritable(w, True)
+t0 = time.time()
+p = subprocess.Popen([sys.argv[1], "-p", "go"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, pass_fds=[w], start_new_session=True)
+os.close(w)
+out, err = p.communicate(timeout=60)
+import select
+free = bool(select.select([r], [], [], 3)[0])
+print(p.returncode, out.decode().strip(), "closed" if free else "held")
+try: os.killpg(p.pid, 9)
+except ProcessLookupError: pass
+sys.stderr.write(err.decode())
+EOF2
+out=$(cd "$W/keep" && AWL_SANDBOX=off AWL_DEADLINE=12 timeout 90 python3 run.py "$AWL" 2>"$W/err")
+[ "$out" = "0 kept closed" ] && ok "-p, sandbox off: the jobs left running hold neither awl's output nor another descriptor its caller gave it" || bad "jobs left running: awl's end" "$out $(tail -5 "$W/err")"
+got=$(cd "$W/keep" && python3 get.py $ktag)
+[ "$got" = "job up slow up amp up own up job up slow up amp up own up " ] && ok "-p, sandbox off: every job answers after a normal end, also after more output than a pipe holds" || bad "jobs left running: servers" "$got"
+python3 - "$W/err" "$W/keep" $ktag <<'EOF2' && ok "-p, sandbox off: awl names each job left running, and the command it gives stops that one" || bad "jobs left running: what awl says" "$(tail -8 "$W/err")"
+import os, re, subprocess, sys, time
+err, d, t = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3]
+said = re.findall(r"background job (\d+) \((.*)\) goes on without awl: pid (\d+), output in (/tmp/awl-\d+-(?:job)?\d+\.log)\. Stop it with: (kill -- -\d+)", err)
+assert len(said) == 4 and [int(s[0]) - int(said[0][0]) for s in said] == [0, 1, 2, 3], err  # not from 1 where /tmp has logs of an earlier awl with this pid
+assert "will stop when awl exits" not in err, err
+pids = {n: int(open(f"{d}/{n}-{t}").read().split()[1]) for n in ("job", "slow", "amp", "own")}
+def alive(p):
+    try: return open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError: return False
+for (_, cmd, pid, log, stop), n in zip(said, pids):
+    assert f"s.py {n}-{t}" in cmd and alive(int(pid)), (cmd, pid, n)
+    assert open(log).read().count("served ") == 2, (n, os.path.getsize(log))
+    assert alive(pids[n]), n
+    subprocess.run(["bash", "-c", stop], check=True)
+    for _ in range(100):
+        if not alive(pids[n]): break
+        time.sleep(0.02)
+    assert not alive(pids[n]), (n, stop)
+EOF2
+pkill -f "python3[0-9.]* s[.]py [a-z]*-$ktag\$"
+stop
+for end in error steps deadline int bg; do
+  ktag=$end$$
+  python3 "$W/keep/script.py" $ktag $end >"$W/keep.json"
+  serve "$W/keep.json"
+  lim=(AWL_DEADLINE=60)
+  how=(-p go)
+  want=1
+  [ $end = int ] && want=130
+  [ $end = bg ] && how=(--bg -p go) && lim=(AWL_DEADLINE=12) && want=0
+  [ $end = steps ] && lim=(AWL_MAX_STEPS=5)
+  [ $end = deadline ] && lim=(AWL_DEADLINE=9)
+  (cd "$W/keep" && exec env AWL_SANDBOX=off "${lim[@]}" PATH="$W/keep/wrap:$PATH" "$AWL" "${how[@]}" >/dev/null 2>"$W/err" </dev/null) &
+  kpid=$!
+  if [ $end = int ]; then
+    for _ in $(seq 400); do [ -e "$W/keep/now-$ktag" ] && break; sleep 0.05; done
+    kill -INT $kpid
+  fi
+  wait $kpid
+  rc=$?
+  left=$(keep_pids "$ktag")
+  [ $rc = $want ] && [ -s "$W/keep/slow-$ktag" ] && [ -s "$W/keep/job-$ktag" ] && [ -s "$W/keep/own-$ktag" ] && [ -z "$left" ] && ! grep -q "goes on without awl" "$W/err" && ok "sandbox off: a run that ends otherwise ($end) stops its jobs" || bad "jobs after another end ($end)" "rc=$rc left: $left $(tail -4 "$W/err")"
+  pkill -f "python3[0-9.]* s[.]py [a-z]*-$ktag\$"
   stop
 done
 

@@ -107,6 +107,7 @@ tests/sandbox.sh | ESCAPED-hardlink | a command cannot hard-link a file from out
 tests/sandbox.sh | a socket among 20000 files is still hidden | sockets under /tmp are hidden however full the folder is
 tests/sandbox.sh | more sockets than can be hidden | the sandbox refuses to start instead of starting with fewer masks
 tests/sandbox.sh | awl killed: its command and its background job die | background jobs never outlive awl
+tests/e2e.sh | a run that ends otherwise ($end) stops its jobs | without a sandbox, jobs go on only after a normal end of awl -p
 tests/e2e.sh | credentials withheld from the model, the session and the view | credentials in tool output are withheld from the model and the session file
 tests/e2e.sh | a private key with a prefix on each line, or read from its middle | a private key's lines are withheld with a number, a path or indentation before each, and when read shows part of the file
 src/redact.zig | test "a private key with something before each line: numbers, a path, a diff's marks, indentation" | a private key's lines are withheld with something before each

@@ -387,8 +387,9 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (info) |m| agent.listed_vision = m.vision;
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
     if (ctx_override > 0) agent.setWindow(ctx_override);
+    tools.jobs_outlive = prompt != null and !bg and !tools.subagent and !@import("sandbox.zig").on;
     agent.init(cwd);
-    defer tools.killJobs(); // background jobs never outlive awl
+    defer tools.killJobs();
     ui.cwd = cwd; // main's buffer lives as long as the program
 
     session.setMeta(agent.cfg.model, cwd);
@@ -447,6 +448,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         const o = agent.run();
         tools.stopBgAll(); // a run at its limit does not wait for them; what they used is in its count
         if (json) jsonResult(o, t0);
+        if (o == .done and tools.jobs_outlive) tools.leaveJobs();
         if (tools.subagent and !json) sys.writeAll(sys.stdout, switch (o) { // the parent's tool result
             .done => agent.lastText(), // empty: the parent says it ended without an answer
             .max_steps => "the subagent reached its step limit (AWL_MAX_STEPS) before it answered",
