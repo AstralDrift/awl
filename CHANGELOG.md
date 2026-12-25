@@ -80,6 +80,29 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A command that runs with the network can no longer connect to the host's abstract Unix sockets (an X server's, a D-Bus
   on an abstract address), which are not files and so were not hidden. It takes Linux 6.12 with Landlock; on an older
   kernel they stay reachable, and awl says so once ([docs/safety.md](docs/safety.md)).
+- Ctrl-C stops a clipboard tool that hangs after Ctrl-V at the prompt; awl waited up to 5 s for it. Several MCP servers that hang at
+  the start and ignore SIGTERM end within one second together; before, each took a second of its own, also when awl quit.
+- Programs that awl starts get Ctrl-C's default action back when awl itself was started with SIGINT ignored (a background job
+  of a script): git and the clipboard tool went on for seconds after Ctrl-C.
+- Dead sockets in `/tmp`, which no process holds, no longer count towards the number of paths the sandbox can hide: some
+  700 of them beside other files made it refuse to start ([docs/safety.md](docs/safety.md)).
+- When more than eight background agents end or ask at the same time, each is told; the ninth and later ones were not.
+- `awl -c` and `/resume` find a conversation in a folder whose path is very long or full of control characters.
+- The key in use is withheld from a server's error messages when it is percent-encoded too ([docs/safety.md](docs/safety.md)).
+- When `AWL_KEY_CMD` fails, a word of its error text that may be a key (16 bytes or more with a digit in it, or 32 letters or more and nothing else) is
+  withheld, whatever its shape. A path under `/home`, `/usr`, `/etc` and the like and the host of a URL stay; a relative path or a
+  bare host name can look like a key, and then goes too.
+- `awl log` prints `?` for a raw byte that some terminals take for the start of an escape sequence (0x80 to 0x9F).
+- `awl log SESSION --review` fits the window from 30 columns on; a long path is cut at its start. It shows which calls had the network and
+  when `/network` changed, says `parent` for a prompt a subagent's parent gave it, and names the job of what `cmd &` left running
+  ([docs/log.md](docs/log.md#a-review-of-one-session)).
+- The end of a background job is recorded in the conversation that has its call, also when it ends after `/clear`, `/resume` or `/rewind`;
+  it was recorded nowhere, or after `/rewind` in a conversation without the call.
+- Esc and then Ctrl-C, just as a turn ends, no longer sends a queued message and stops it: it goes back to the prompt.
+- An answer of the terminal about its colors that arrives late or in pieces is no longer typed into the prompt, unless its first
+  four bytes come in pieces: those can be keys.
+- A question shows its whole text and its long key names again when a window that was too small for it grows; a file name with a
+  newline is one entry in the file picker.
 
 ## v0.7.0 (2026-12-24)
 

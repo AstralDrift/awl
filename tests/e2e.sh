@@ -4154,9 +4154,10 @@ Instructions given to the model
 Not in the record
   which part of a command failed, in a pipe or a list of commands: there is one exit code
   how a background job ended, when awl did not see its end
+  what a command left running with none of its output open to awl (`cmd >log 2>&1 &`)
   what a subagent did, and its tokens: it has a session of its own
   whether the model followed an instruction, and whether the work is right'
-got=$(rv 1 --review | norm)
+got=$(RVW=200 rv 1 --review | norm)
 [ "$got" = "$want" ] && ok "awl log SESSION --review: what is recorded, in the order it was recorded" || bad "awl log --review" "$(diff <(echo "$want") <(echo "$got"))"
 got=$(rv 1 --review)
 [ "$(rv 1 --calls)" = "$(sed -n '/^time /p; /^[0-9:]\{8\} .\{7\} *[0-9]* .* \(write\|bash\|edit\) /p; /^[0-9:]\{8\}  . *job 1 /p; /^!  rec/p' <<<"$got")" ] &&
@@ -4168,14 +4169,14 @@ rv 1 --review --json >"$W/rv/review.json"
 python3 - "$W/rv/review.json" "$W/rv/proj/api" <<'EOF' && ok "awl log SESSION --review --json: an object a row, the same facts" || bad "awl log --review --json" "$(head -c 900 "$W/rv/review.json")"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
-assert [x["type"] for x in r] == ["session", "start", "prompt"] + ["call"] * 9 + ["job", "end"] + ["file"] * 2 + ["instruction"] * 3 + ["not_in_the_record"] * 4, r
+assert [x["type"] for x in r] == ["session", "start", "prompt"] + ["call"] * 9 + ["job", "end"] + ["file"] * 2 + ["instruction"] * 3 + ["not_in_the_record"] * 5, r
 s = r[0]
 assert (s["last_record_is"], s["prompts"], s["requests"], s["calls"]) == ("end", 1, 4, 9), s
 calls = [x for x in r if x["type"] == "call"]
 assert [(x["n"], x["status"], x.get("exit"), x.get("job")) for x in calls][3:8] == [(4, "ok", None, None), (5, "ok", 0, None), (6, "failed", 127, None), (7, "failed", None, None), (8, "background", None, 1)], calls
 assert [(x["path"], x["calls"], x["not_recorded"]) for x in r if x["type"] == "file"] == [(sys.argv[2] + "/src/a", [1, 3], []), (sys.argv[2] + "/sub/../src/a", [4], [])], r
 EOF
-got=$(for w in 60 72 80 200; do RVW=$w rv 1 --calls | sed -n '2,/^!  rec/p' | sed '$d' | awk -v w=$w '{ gsub(/…/, "."); if (length($0) > w) print w, $0 }'; done)
+got=$(for w in 30 45 60 72 80 200; do for v in calls review; do RVW=$w rv 1 --$v; done | awk -v w=$w '{ gsub(/…/, "."); if (length($0) > w) print w, $0 }'; done)
 [ -z "$got" ] && [ "$(RVW=44 rv 1 --calls --full | grep -c '^    echo x >made.txt; nosuchtool-e2e$')" = 1 ] && ! rv 1 --review | grep -q $'\e' && ok "awl log: rows fit the width there is; no escapes in a pipe" || bad "awl log width" "$got"
 # one session from two folders: each start record names its own, and a path is not taken from one to the other
 mkdir -p "$W/rv/w" "$W/rv/w2"

@@ -238,7 +238,7 @@ pub fn urlBytes(json: []const u8) struct { bytes: usize, n: usize } {
 
 /// The image on the clipboard, read into `out` (Wayland: wl-paste; X11: xclip). Null when there is
 /// none, or no tool to read it with; `why` then says which.
-pub fn clipboard(out: *Buf, why: *[]const u8) bool {
+pub fn clipboard(out: *Buf, why: *[]const u8, int: bool) bool {
     const wayland = sys.getenv("WAYLAND_DISPLAY") != null;
     const tool: []const u8 = if (wayland) "wl-paste" else "xclip";
     var pb: [4096]u8 = undefined;
@@ -251,7 +251,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     defer types.free();
     const list_wl = [_:null]?[*:0]const u8{ exe, "--list-types" };
     const list_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", "TARGETS", "-o" };
-    if (!(capture(if (wayland) &list_wl else &list_x, -1, false, false, &types, 64 << 10, 5000) catch false)) {
+    if (!(capture(if (wayland) &list_wl else &list_x, -1, false, int, &types, 64 << 10, 5000) catch false)) {
         why.* = "the clipboard could not be read";
         return false;
     }
@@ -264,7 +264,7 @@ pub fn clipboard(out: *Buf, why: *[]const u8) bool {
     };
     const get_wl = [_:null]?[*:0]const u8{ exe, "--no-newline", "--type", mime };
     const get_x = [_:null]?[*:0]const u8{ exe, "-selection", "clipboard", "-t", mime, "-o" };
-    if (!(capture(if (wayland) &get_wl else &get_x, -1, false, false, out, max_bytes + 1, 5000) catch false)) {
+    if (!(capture(if (wayland) &get_wl else &get_x, -1, false, int, out, max_bytes + 1, 5000) catch false)) {
         why.* = "the clipboard image could not be read";
         return false;
     }

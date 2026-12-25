@@ -5,7 +5,7 @@ const sys = @import("sys.zig");
 const prompts = @import("prompts.zig");
 const marked = @import("marked.zig");
 
-pub var quiet = false; // tests
+pub var quiet = @import("builtin").is_test; // tests
 pub var color = false; // stdout is a terminal
 pub var no_color = false; // NO_COLOR is set: bold and dim stay, hues go
 pub var oneshot = false;
@@ -3352,7 +3352,7 @@ fn askMake(q: *Question, w: usize) bool {
     q.tall = false;
     if (w < 11 or b.len == b.cap) return false;
     const room = if (question != null and cutOff()) h - h / 4 else h;
-    if (!q.printed) for ([_]Form{ .roomy, .tight }) |f| if (q.above + keyRowCount(q, w, f) + 5 <= room) {
+    for ([_]Form{ .roomy, .tight }) |f| if (q.above + keyRowCount(q, w, f) + 5 <= room) {
         q.form = f;
         return false;
     };

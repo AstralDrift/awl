@@ -241,6 +241,7 @@ fn cursorAnswer(s: []const u8) ?usize {
 }
 
 pub var lone_esc = false;
+var lone_at: u64 = 0;
 
 var asked_at: u64 = 0;
 
@@ -261,16 +262,18 @@ pub fn escFree(b: []u8) usize {
     if (!escHeld()) return 0;
     part_n = 0;
     lone_esc = true;
+    lone_at = sys.nowNs();
     b[0] = 0x1b;
     return 1;
 }
 
 pub fn take(b: []u8, n0: usize) usize {
     if (!asked and cursor_asks == 0) return n0;
-    if (lone_esc and awaited() and (std.mem.startsWith(u8, b[0..n0], "_G") or std.mem.startsWith(u8, b[0..n0], "]1") or std.mem.startsWith(u8, b[0..n0], "]4;"))) {
+    const late = waiting and sys.nowNs() -| lone_at < std.time.ns_per_s;
+    if (lone_esc and (awaited() or late)) for ([_][]const u8{ "_Gi=", "]10;", "]11;", "]4;" }) |start| if (std.mem.startsWith(u8, b[0..n0], start)) {
         part[0] = 0x1b;
         part_n = 1;
-    }
+    };
     lone_esc = false;
     return strip(b, n0);
 }
@@ -305,7 +308,7 @@ fn strip(b: []u8, n0: usize) usize {
 }
 
 fn answer(s: []const u8) ?usize {
-    if (s.len < 2) return if (awaited()) null else 0;
+    if (s.len < 2) return if (waiting or awaited()) null else 0;
     if (s[1] == '[') {
         if (cursor_asks > 0 and s.len > 2 and s[2] != '?') return cursorAnswer(s);
         if (!waiting) return 0;
@@ -468,6 +471,48 @@ test "answers are taken out of the keys, also in pieces; the last one ends the w
     n = take(&b, end.len);
     try t.expectEqualStrings("g\x1b[A", b[0..n]);
     try t.expectEqual(Rgb{ 0, 0xff, 0 }, hues[1]);
+}
+
+test "a color answer cut after its Esc is no text, whole or cut again, and when it comes late" {
+    const t = std.testing;
+    defer pretend(null, .{ 200, 200, 200 });
+    defer {
+        waiting = false;
+        asked = false;
+        asked_at = 0;
+    }
+    asked = true;
+    var b: [256]u8 = undefined;
+    const reply = "]11;rgb:1f1f/ffff/0000\x07";
+    for ([_]bool{ false, true }) |late| for (4..reply.len) |cut| {
+        waiting = true;
+        asked_at = if (late) 0 else sys.nowNs();
+        bg = null;
+        b[0] = 0x1b;
+        try t.expectEqual(@as(usize, 0), take(&b, 1));
+        try t.expect(escHeld() and escFree(&b) == 1);
+        for ([_][]const u8{ reply[0..cut], reply[cut..] }) |s| {
+            @memcpy(b[0..s.len], s);
+            try t.expectEqual(@as(usize, 0), take(&b, s.len));
+        }
+        try t.expectEqual(Rgb{ 0x1f, 0xff, 0 }, bg.?);
+    };
+    for ([_]bool{ false, true }) |late| for ([_][]const u8{ "]", "]1", "]4", "]11", "_", "_G" }) |keys| {
+        waiting = true;
+        asked_at = if (late) 0 else sys.nowNs();
+        graphics_waits = 1;
+        defer graphics_waits = 0;
+        b[0] = 0x1b;
+        try t.expectEqual(@as(usize, 0), take(&b, 1));
+        try t.expect(escFree(&b) == 1);
+        @memcpy(b[0..keys.len], keys);
+        try t.expectEqualStrings(keys, b[0..take(&b, keys.len)]);
+    };
+    waiting = false;
+    b[0] = 0x1b;
+    try t.expectEqual(@as(usize, 1), take(&b, 1));
+    @memcpy(b[0..3], "]11");
+    try t.expectEqual(@as(usize, 3), take(&b, 3));
 }
 
 test "text on every tint can be read, on dark and light" {

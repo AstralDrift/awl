@@ -356,7 +356,7 @@ pub fn ownGit(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
 /// The project's files for the @file picker (fd: respects .gitignore), one per line.
 pub fn listFiles(out: *Buf) bool {
     if (!have_fd) return false;
-    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", "20000" };
+    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", "20000", "--print0" };
     return spawn(&argv, 5_000, out, .find, false, null) catch false;
 }
 
@@ -1329,7 +1329,7 @@ fn halt(s: *Sub) void {
 
 // Background agents (agent with background=true): the subagent runs while the model works on; its
 // answer is a notice like a background job's exit (reapJobs). They share the jobs' ids.
-const Bg = struct { sub: Sub = undefined, id: usize = 0, session: u32 = 0, what: [60]u8 = undefined, what_n: usize = 0 };
+const Bg = struct { sub: Sub = undefined, id: usize = 0, session: session.Place = .{}, what: [60]u8 = undefined, what_n: usize = 0 };
 var bg: [8]Bg = [_]Bg{.{}} ** 8;
 
 fn keepBg(s: *Sub, prompt: []const u8, out: *Buf) bool {
@@ -1346,7 +1346,7 @@ fn keepBg(s: *Sub, prompt: []const u8, out: *Buf) bool {
     s.args = ""; // the call's arguments are freed after the call; takeSub must never match it
     verdict.job = job_seq;
     verdict.status = .background;
-    slot.* = .{ .sub = s.*, .id = job_seq, .session = session.opened };
+    slot.* = .{ .sub = s.*, .id = job_seq, .session = session.here() };
     slot.what_n = startOf(prompt, &slot.what);
     for (slot.what[0..slot.what_n]) |*c| if (c.* == '\n') {
         c.* = ' ';
@@ -1360,7 +1360,7 @@ fn stopBg(id: usize, out: *Buf) bool {
         halt(&b.sub);
         out.print("stopped background agent {d}", .{id});
         endSub(&b.sub, out);
-        jobEnded(b.id, b.session, true, null);
+        jobEnded(b.id, &b.session, true, null);
         b.id = 0;
         return true;
     };
@@ -1392,7 +1392,7 @@ fn finishBg(b: *Bg, out: *Buf) void {
     addEnd(.{ .id = b.id, .agent = true, .how = if (ok) .done else .failed }, b.what[0..b.what_n]);
     endSub(&s, out);
     out.add("\n");
-    jobEnded(b.id, b.session, true, @intFromBool(!ok));
+    jobEnded(b.id, &b.session, true, @intFromBool(!ok));
     b.id = 0;
 }
 
@@ -3045,7 +3045,7 @@ const Job = struct {
     drain: linux.pid_t = 0,
     pipe: u64 = 0,
     id: usize = 0,
-    session: u32 = 0,
+    session: session.Place = .{},
     log: [96]u8 = undefined,
     log_n: usize = 0,
     cmd: [60]u8 = undefined,
@@ -3171,7 +3171,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
     }
     const c = std.mem.span(cmd);
-    slot.* = .{ .pid = pid, .drain = drainer, .pipe = pipe, .id = job_seq, .session = session.opened, .log = slot.log, .log_n = path.len, .inner = sandbox.on and sandbox.backend == .bwrap, .t0 = sys.nowNs() };
+    slot.* = .{ .pid = pid, .drain = drainer, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .inner = sandbox.on and sandbox.backend == .bwrap, .t0 = sys.nowNs() };
     slot.command(c);
     summary.ran = .{ .background = job_seq };
     // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
@@ -3291,19 +3291,23 @@ fn inode(fd: i32) u64 {
 fn addJob(slot: *Job, pid: linux.pid_t, grp: linux.pid_t, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) void {
     job_seq += 1;
     const cmd: []const u8 = if (argv[0] != null and argv[1] != null and argv[2] != null) std.mem.span(argv[2].?) else "command";
-    slot.* = .{ .pid = pid, .grp = grp, .id = job_seq, .session = session.opened, .log_n = @min(log_path.len, slot.log.len), .t0 = spawn_t0 };
+    slot.* = .{ .pid = pid, .grp = grp, .id = job_seq, .session = session.here(), .log_n = @min(log_path.len, slot.log.len), .t0 = spawn_t0 };
     @memcpy(slot.log[0..slot.log_n], log_path[0..slot.log_n]);
     slot.command(cmd);
 }
 var spawn_t0: u64 = 0; // when the command spawn runs started
 
-fn jobEnded(id: usize, in: u32, agent: bool, exit: ?u32) void {
-    if (in != session.opened) return;
+pub fn sessionCopied(from: u32, upto: u32) void {
+    for (&jobs) |*j| j.session.copied(from, upto);
+    for (&bg) |*b| b.session.copied(from, upto);
+}
+
+fn jobEnded(id: usize, in: *const session.Place, agent: bool, exit: ?u32) void {
     const w = session.event("job", sys.wallMs()) orelse return;
     w.print(",\"job\":{d}", .{id});
     if (agent) w.add(",\"agent\":true");
     if (exit) |x| w.print(",\"end\":\"exited\",\"exit\":{d}", .{x}) else w.add(",\"end\":\"stopped\"");
-    session.eventEnd();
+    session.eventEndAt(in) catch ui.note("the end of background {s} {d} is not in its conversation's file: it could not be written", .{ if (agent) "agent" else "job", id });
 }
 
 /// Note finished background jobs and agents in `out` (and reap them): at the top of the next tool
@@ -3323,7 +3327,7 @@ pub fn reapJobs(out: *Buf, held: bool) void {
         } else if (j.grp != 0) {
             out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
         } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
-        if (j.grp == 0) jobEnded(j.id, j.session, false, if (j.stopped) null else code);
+        if (j.grp == 0) jobEnded(j.id, &j.session, false, if (j.stopped) null else code);
         addEnd(.{ .id = j.id, .how = if (j.stopped) .stopped else if (j.grp != 0) .ended else .exited, .code = code, .ms = if (j.t0 > 0) (j.end -| j.t0) / std.time.ns_per_ms else 0 }, j.line[0..j.line_n]);
         if (code > 128) hideStopped(out);
         std.mem.copyBackwards(Job, past[1..], past[0 .. past.len - 1]);
@@ -4078,6 +4082,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
     }
+    if (kept) verdict.job = job_seq;
     if (log_fd >= 0 and dropped == 0 and !kept) {
         var zb: [96]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log_path), 0);
@@ -5304,7 +5309,7 @@ test "a notice about a job or agent shows no part of a key its command or prompt
         if (pid_rc == 0) linux.exit_group(0);
         const slot = freeSlot(false).?;
         job_seq += 1;
-        slot.* = .{ .pid = @intCast(pid_rc), .id = job_seq, .session = session.opened };
+        slot.* = .{ .pid = @intCast(pid_rc), .id = job_seq, .session = session.here() };
         slot.command(cmd);
         for (0..400) |_| {
             reapJobs(&out, false);
