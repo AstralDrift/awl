@@ -5641,6 +5641,30 @@ def fork_rewind_before():
 fork_rewind_before()
 
 
+def rewind_after_compact():
+    """A turn that came after a /compact is found by its line in the file when the whole conversation is open again."""
+    big = " word" * 3000
+    t = Forks([{"content": "r1" + big}, {"content": "r2" + big}, {"content": "r3" + big}, write_call("a.txt", "one\n"), {"content": "r4"}, {"content": "r5"}], AWL_SANDBOX="off")
+    for k in (1, 2, 3):
+        t.say("p%d" % k, "r%d" % k)
+        time.sleep(0.3)
+    old = t.files()[0]
+    small = t.say("/compact", "fresh context: ")
+    t.say("p4", "r4")
+    t.fork()
+    t.say("p5", "r5")
+    t.back(old)
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    offered = t.until("conversation and files", 2)
+    t.send("\r")
+    check("/compact, a turn, /fork, back to the original: a rewind puts that turn's file back", small and offered and t.until("put back 1 file") and t.text("a.txt") is None, (small, t.plain()[-300:]))
+    t.close()
+
+
+rewind_after_compact()
+
+
 def rewind_kept_original():
     """After a rewind of the conversation only, /undo and /rewind in the conversation that was kept put its files back, and leave what the rewound one changed since."""
     for how in ("/undo", "/rewind", "changed since"):
