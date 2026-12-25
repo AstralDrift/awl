@@ -1,9 +1,34 @@
 # awl beside other harnesses
 
-Two comparisons on one RTX 4090, and one of two awl prompts. awl solved no more tasks than the best
-of the others in either comparison. The README has the summary.
+- [All of Terminal-Bench 2.1](#all-of-terminal-bench-21-beside-pis-published-result): awl solved 76 of 88 tasks, Pi 65
+  in its published result.
+- Two smaller and older tests: awl solved no more tasks than the best of the others in either.
+- [Size, start, memory and CPU time beside Pi](#awl-beside-pi-size-start-memory-and-cpu-time), measured without a model.
 
-The last section has size, start, memory and CPU time beside Pi, measured without a model.
+## All of Terminal-Bench 2.1 beside Pi's published result
+
+2026-12-24, awl at commit [868bbf3](https://github.com/AstralDrift/awl/commit/868bbf3) (shortly before v0.7.0), one attempt
+per task on one RTX 4090.
+
+| | awl | Pi 1.10.0, published |
+|---|---:|---:|
+| Solved, of 88 | 76 (86.4%) | 65 (73.9%) |
+| Solved, of the 42 tasks awl had never been run on | 34 (81.0%) | not compared |
+
+- **Pi's result** is the one on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard),
+  read on 2026-12-23. We did not run Pi on all tasks ourselves.
+- **The same settings,** as that board's page and [its runner](https://github.com/NielsRogge/harbor-hf-jobs) describe them:
+  Muse Glimmer 1.5 30B as UD-Q4_K_XL, 262,144 tokens of context, replies of up to 32,768 tokens, no reasoning effort or
+  sampling named in a request, and 2.5 times each task's time limits. The task's container was the sandbox, so awl's own was off.
+- **What differs.** The machines, and perhaps details of the model server that the board does not publish. The board nudges Pi up
+  to three times when a run ends on an empty reply; awl had no such help.
+- **How sure it is.** One run each. The lead is 12.5 points, with a 95% interval from about 1 to 24; a gap this large in either
+  direction would come up by luck about 6 times in 100 (Fisher's exact test, two-sided, p = 0.058).
+- **Development tasks.** awl had been run before on 46 of the 88 tasks, on some of them many times, and solved 42 of those.
+- **Not solved (12).** configure-git-webserver, db-wal-recovery, filter-js-from-html, gcode-to-text, large-scale-text-editing,
+  make-doom-for-mips (out of time), raman-fitting, sanitize-git-repo, torch-pipeline-parallelism, train-fasttext, and
+  qemu-startup and qemu-alpine-ssh. The checker of the last two could not run, twice each, because a package it downloads
+  is gone. They count as not solved.
 
 ## Muse Glimmer 1.5 on one RTX 4090
 
