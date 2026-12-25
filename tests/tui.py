@@ -1193,16 +1193,46 @@ def inputs():
     check("tab completes a unique /command", until(f4, "/undo"), out[0][-120:])
     out[0] = b""
     os.write(f4, b"\x15/co\t")
-    check("tab on /co opens the command picker", until(f4, "commands") and until(f4, "/compact"), out[0][-300:])
+    check("tab on /co fills the highlighted command", until(f4, "/copy") and b"fills in" not in out[0], out[0][-300:])
+    out[0] = b""
+    os.write(f4, b"\x15/")
+    until(f4, "commands")  # the live menu, then close it: Tab with no menu opens the picker
+    os.write(f4, b"\x1b")
+    time.sleep(0.2)
+    out[0] = b""
+    os.write(f4, b"co\t")
     check("the picker says what each command does", until(f4, "/copy code   copy its last code block") and until(f4, "/compact     summarize"), out[0][-400:])
     check("the picker filters on command names, not descriptions", until(f4, "commands \u00b7 4 of ") and b"/review" not in out[0], out[0][-400:])
     os.write(f4, b"\x1b")
     time.sleep(0.2)
     out[0] = b""
-    os.write(f4, b"\x15/\t")
+    os.write(f4, b"\x15/")
+    until(f4, "commands")
+    os.write(f4, b"\x1b")
+    time.sleep(0.2)
+    out[0] = b""
+    os.write(f4, b"\t")
     check("a picker with more rows than it shows says how many are below", until(f4, "Esc \u00b7 ") and until(f4, " more below"), out[0][-300:])
     os.write(f4, b"\x1b")
     time.sleep(0.2)
+    out[0] = b""
+    os.write(f4, b"\x15/")
+    check("/ at the start opens the commands menu", until(f4, "commands") and until(f4, "/help") and until(f4, "this list"), out[0][-400:])
+    out[0] = b""
+    os.write(f4, b"co")
+    check("... typing narrows it to the commands", until(f4, "/compact") and until(f4, "/copy code") and b"/help" not in out[0], out[0][-400:])
+    out[0] = b""
+    os.write(f4, b"\t")
+    check("... Tab fills in the highlighted command", until(f4, "/copy") and b"fills in" not in out[0], out[0][-200:])
+    out[0] = b""
+    os.write(f4, b"\x15/")
+    until(f4, "commands")
+    os.write(f4, b"\x1b[B")
+    until(f4, "new conversation")  # the menu row, before Enter
+    out[0] = b""
+    os.write(f4, b"\r")
+    check("... ↓ then Enter fills the second command, not send", until(f4, "/new") and b"fills in" not in out[0], out[0][-200:])
+    os.write(f4, b"\x15")
     out[0] = b""
     os.write(f4, b"\x15/hlep\r")
     check("a mistyped command names the one meant", until(f4, "unknown command /hlep \u00b7 did you mean /help?"), out[0][-200:])
@@ -1382,7 +1412,7 @@ def reset_carry():
     try:
         until("› ")
         ran = [say("TASK-ONE", "r-one"), say("TASK-TWO", "r-two"), say("TASK-THREE", "r-three"), say("/model other-model", "model: other-model"),
-               say("TASK-FOUR", "r-four"), say("/new", "new conversation"), say("TASK-FIVE", "r-five")]
+               say("TASK-FOUR", "r-four"), say("/new", "new conversation\x1b"), say("TASK-FIVE", "r-five")]
         reqs = [json.loads(l)["messages"] for l in log_lines(log)]
         notes = [b[2]["content"] for a, b in zip(reqs, reqs[1:]) if 2 < len(b) < len(a)]  # each reset's first request
         said = [(n.startswith("[Context reset:"), n.count("TASK-TWO"), n.count("TASK-THREE"), n.count("port the parser")) for n in notes]
@@ -5165,7 +5195,7 @@ def review_rows():
     s = Drive([bash_calls({"command": "sleep 2; exit 7", "background": True}), {"content": "first done"}, {"content": "job seen"}])
     s.say("one", "first done")
     s.until("\0", 0.3)
-    s.say("/clear", "new conversation")
+    s.say("/clear", "new conversation\x1b")
     s.until("job seen")
     s.end()
     now, before = s.page(), s.page(of="2")
@@ -5174,7 +5204,7 @@ def review_rows():
     s = Drive([bash_calls({"command": "sleep 9; exit 7", "background": True}), {"content": "first done"}, {"content": "job seen"}])
     s.say("one", "first done")
     s.until("\0", 0.3)
-    cleared = all([s.say("/clear", "new conversation") for _ in range(17)])
+    cleared = all([s.say("/clear", "new conversation\x1b") for _ in range(17)])
     seen = s.until("job seen", 12)
     s.end()
     now, before = s.page(), open(sorted(glob.glob(s.d + ".state/awl/sessions/*.jsonl"))[0]).read()
@@ -5742,7 +5772,7 @@ def undo_two_conversations():
         t.say("p0", "r0")
         t.say("p1", "r1")
         one = t.files()[0]
-        t.say("/new", "new conversation")
+        t.say("/new", "new conversation\x1b")
         t.say("p2", "r2")
         two = t.files()[-1]
         t.back(one)
@@ -5773,7 +5803,7 @@ def undo_after_deletion():
         t.say("p0", "r0")
         t.say("p1", "r1")
         one = t.files()[0]
-        t.say("/new", "new conversation")
+        t.say("/new", "new conversation\x1b")
         t.say("p2", "r2")
         b = t.files()[-1]
         t.back(one)
@@ -5831,7 +5861,7 @@ def undo_after_deletion():
         t.put("notes.txt", "the user's own")
         t.say("p1", "r1")
         old = t.files()[0]
-        t.say("/new", "new conversation")
+        t.say("/new", "new conversation\x1b")
         t.say("p2", "r2")
         x = t if how == "here" else beside(t)
         asked = x.delete("p1 ")
@@ -6082,7 +6112,7 @@ def undo_without_git():
     t.put("x", "the user's own")
     t.say("p1", "r1")
     one = t.files()[0]
-    t.say("/new", "new conversation")
+    t.say("/new", "new conversation\x1b")
     t.say("p2", "r2")
     two = t.files()[-1]
     t.back(one)
@@ -7559,13 +7589,16 @@ def effort_refused():
         def until(pat, frm, t=5):
             nonlocal out
             end = time.time() + t
-            while time.time() < end and pat not in plain(out[frm:]):
+
+            def seen():
+                return pat in (out[frm:].decode("utf-8", "replace") if "\x1b" in pat else plain(out[frm:]))
+            while time.time() < end and not seen():
                 if select.select([f], [], [], 0.05)[0]:
                     try:
                         out += os.read(f, 65536)
                     except OSError:
                         break
-            return pat in plain(out[frm:])
+            return seen()
         until("\u203a ", 0)
         for name, keys, pat in steps:
             at = len(out)
@@ -7595,7 +7628,7 @@ def effort_refused():
              ("the pasted text can be sent on", "\x1b[D" * 24 + "please \r", "r6."),
              ("a prompt that takes a while", "seven\r", "seven"), ("a level typed meanwhile waits for the turn", "/effort low\r", "effort: low (/effort low"),
              ("the prompt after that turn", "eight\r", "r8."),
-             ("/new", "/new\r", "new conversation"), ("a prompt after /new", "nine\r", "r9."),
+             ("/new", "/new\r", "new conversation\x1b"), ("a prompt after /new", "nine\r", "r9."),
              ("/fork", "/fork\r", "forked"), ("a prompt after /fork", "ten\r", "r10."),
              ("/resume", "/resume 2\r", "r9."), ("a prompt after /resume", "eleven\r", "r11."),
              ("/rewind", "/rewind\r", "eleven"), ("the prompt to go back to", "\r", "eleven"), ("a prompt after /rewind", "\r", "r12."),
@@ -8004,7 +8037,7 @@ def session_prefixes():
                 time.sleep(1.1)  # sessions are named by the second
                 out[0] = b""
                 os.write(f, c.encode() + b"\r")
-                moved.append(until(b"new conversation" if c == "/new" else b"resumed "))
+                moved.append(until(b"new conversation\x1b" if c == "/new" else b"resumed "))
             else:
                 got.append(turn(key))
         offers = ["allow every `" in q for q in got]
@@ -9203,6 +9236,275 @@ def pasted_completed():
 
 
 pasted_completed()
+
+
+def slash_menu():
+    """`/` at the start of a prompt lists commands, prompt commands and skills. A whole name and Enter runs it; a paste stays text."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    os.makedirs(at("cfg", "awl", "prompts"))
+    open(at("cfg", "awl", "prompts", "fix.md"), "w").write("---\ndescription: fix one thing\n---\nFix this: $ARGUMENTS\n")
+    open(at("cfg", "awl", "prompts", "fixall.md"), "w").write("---\ndescription: fix all things\n---\nFix all\n")
+    os.makedirs(at(".agents", "skills", "tidy"))
+    open(at(".agents", "skills", "tidy", "SKILL.md"), "w").write("---\nname: tidy\ndescription: about tidy\n---\ntidy body\n")
+
+    def menu(t):
+        """The rows of the menu as they stand, its footer last; [] when it is closed."""
+        rows = t.rows_()[0]
+        end = next((i for i, r in enumerate(rows) if re.match(r"  (commands|skills) \u00b7 ", r)), 0)
+        return [r for r in rows[1:end + 1] if r]
+
+    def names(t):
+        return [r[2:].split("  ")[0] for r in menu(t)[:-1]]
+
+    def runs(whole):
+        """Exact names and Enter, a key at a time or with every byte in one read."""
+        how = " in one read" if whole else ""
+        keys = (lambda word: (word + ENTER,)) if whole else (lambda word: (*word, ENTER))
+        got = []
+        t = Prompt()
+        for word, said in (("/help", "your own: ~/.config"), ("/new", "mnew conversation\x1b"), ("/clear", "mnew conversation\x1b"), ("/compact", "nothing to compact"), ("/mode", "Supervised")):
+            t.out = b""
+            t.type(*keys(word), wait=0.03)
+            got.append(("%s and Enter%s runs it" % (word, how), t.until(said, 3), t.out[-300:]))
+            t.type("\x1b", wait=0.1)
+            t.type("\x15", wait=0.1)
+        for word, said in (("/fix", "Fix this:"), ("/tdd", "tdd body"), ("/skill:tdd", "tdd body")):
+            n = len(t.reqs())
+            t.type(*keys(word), wait=0.03)
+            end = time.time() + 4
+            while time.time() < end and len(t.reqs()) == n:
+                time.sleep(0.03)
+            time.sleep(0.2)
+            u = t.users()[-1] if len(t.reqs()) == n + 1 else "%d requests" % (len(t.reqs()) - n)
+            got.append(("%s and Enter%s sends it as typed" % (word, how), said in u and u.endswith("Fix this:" if word == "/fix" else "</skill>"), u))
+        t.out = b""
+        t.type(*keys("/fork"), wait=0.03)
+        got.append(("/fork and Enter%s forks" % how, t.until("forked", 3) or t.until("copy of", 1), t.out[-300:]))
+        t.out = b""
+        t.type(*keys("/quit"), wait=0.03)
+        end = time.time() + 3
+        gone = (0, 0)
+        while time.time() < end and gone[0] == 0:
+            gone = os.waitpid(t.pid, os.WNOHANG)
+            time.sleep(0.03)
+        got.append(("/quit and Enter%s quits" % how, gone == (t.pid, 0), gone))
+        t.srv.kill()
+        if gone[0] == 0:
+            t.close()
+        return got
+
+    def rows():
+        got = []
+        t = Prompt()
+
+        def typed(text, *more):
+            t.type("\x15", *text, *more, wait=0.05)
+            time.sleep(0.1)
+            return menu(t)
+        m = typed("/mode")
+        got.append(("menu: an exact name is first", names(t)[:1] == ["/mode"] and "/model" in names(t), m))
+        got.append(("menu: its footer says Enter does not fill in a whole name", m[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Tab fills in \u00b7 Esc closes"], m))
+        t.type("\t")
+        got.append(("menu: Tab on /mode keeps /mode", t.line().rstrip() == " \u203a /mode", t.line()))
+        m = typed("/mod")
+        got.append(("menu: the footer on part of a name", m[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Tab or Enter fills in \u00b7 Esc closes"], m))
+        m = typed("/mode", "\x1b[B", ENTER)
+        got.append(("menu: \u2193 from a whole name, then Enter fills in the next one", t.line().rstrip() == " \u203a /model", t.line()))
+        m = typed("/")
+        got.append(("menu: aliases have no row", len(m) > 2 and "/clear" not in names(t), m))
+        typed("/n")
+        got.append(("menu: /n shows /new, not /clear", names(t) == ["/new", "/network"], names(t)))
+        typed("/cl")
+        got.append(("menu: /cl shows /clear", names(t) == ["/clear"], names(t)))
+        typed("/s")
+        got.append(("menu: /s does not list every skill", names(t) == [], names(t)))
+        typed("/t")
+        got.append(("menu: a skill goes by its own name", names(t) == ["/think", "/theme", "/tdd", "/tidy"], names(t)))
+        typed("/sk")
+        got.append(("menu: /sk lists the skills", names(t) == ["/skill:tdd", "/skill:tidy"], names(t)))
+        typed("/td", "\t")
+        got.append(("menu: Tab fills in a skill by its own name", t.line().rstrip() == " \u203a /tdd", t.line()))
+        typed("/for")
+        got.append(("menu: /fork is in it", names(t) == ["/fork"], names(t)))
+        t.type(ENTER)
+        got.append(("menu: Enter on part of a name fills in, and sends nothing", t.line().rstrip() == " \u203a /fork" and not t.reqs(), t.line()))
+        typed("see /t")
+        m = menu(t)
+        got.append(("menu: in the middle only the skills that match", names(t) == ["/tdd", "/tidy"] and m[-1] == "  skills \u00b7 \u2191\u2193 \u00b7 Tab or Enter fills in \u00b7 Esc closes", m))
+        t.type(*["\x1b[B"] * 5, ENTER, wait=0.05)
+        got.append(("menu: ... and \u2193 stops at the last of them", t.line().rstrip() == " \u203a see /tidy", t.line()))
+        typed("/xyz")
+        t.out = b""
+        t.type("\t", wait=0.3)
+        got.append(("menu: Tab after /xyz opens the picker", "no match" in t.plain() and "0 of " in t.plain(), t.plain()[-300:]))
+        t.type("\x1b", wait=0.2)
+        t.type("\x15")
+        t.close()
+        return got
+
+    def pastes_stay():
+        got = []
+        for mark in (True, False):
+            how = "marked" if mark else "unmarked"
+            for text in ("/nope/hosts", "/co", "/td", "/mod\nand a second line\n/td", "look in /t"):
+                t = Prompt()
+                t.type(pasted(text) if mark else text.replace("\n", "\r"), wait=0.25)
+                shown = t.line()
+                t.type(ENTER, wait=0.4)
+                sent = t.users()[-1:]
+                first = text.split("\n")[0]
+                good = shown.rstrip() == " \u203a " + first and (sent == [text] or not sent and "unknown command " + first in t.plain())
+                got.append(("menu: %r pasted at the start, %s, then Enter: stays text" % (text, how), good, (shown, sent, t.plain()[-200:])))
+                t.close()
+        return got
+
+    def trust():
+        got = []
+        setup = ("mkdir -p .agents/prompts .agents/skills/lsk; echo 'local prompt' >.agents/prompts/lpr.md; "
+                 "printf -- '---\\nname: lsk\\ndescription: a local skill\\n---\\nx\\n' >.agents/skills/lsk/SKILL.md; "
+                 "mkdir .agents/skills/long; printf -- '---\\nname: much-longer-than-the-column-is\\ndescription: a long name\\n---\\nx\\n' >.agents/skills/long/SKILL.md; exec \"$0\" \"$@\"")
+        for args, want in ((("--trust",), ["/lpr", "/lsk"]), ((), [])):
+            t = Prompt(args=args, run=("/bin/sh", "-c", setup, AWL))
+            if not args:
+                t.until("Load them?")
+                t.type("n\r")
+                t.until("\u203a ")
+            t.type("/", "l", wait=0.2)
+            a = names(t)
+            t.type("\x15", "/", "s", "k", wait=0.2)
+            got.append(("menu: a folder that is %strusted: its prompts and skills are %soffered" % (("", "") if args else ("not ", "not ")), a == want and ("/skill:lsk" in names(t)) == bool(args) and "/skill:tdd" in names(t), (a, names(t))))
+            if args:
+                got.append(("menu: a long name stands apart from its description", any("/skill:much-longer-than-the-column-is  a long name" in r for r in menu(t)), menu(t)))
+            t.close()
+        return got
+
+    def low():
+        got = []
+        for n in (8, 5, 3, 1):  # one row holds the status line alone, menu or not
+            t = Prompt(rows=n, cols=80)
+            t.type("/", "c", "o", wait=0.15)
+            rows_, (r, c) = t.rows_()
+            got.append(("menu: in a window of %d rows the prompt stays in sight" % n, n == 1 or rows_[0] == " \u203a /co" and (r, c) == (0, 6), (rows_, r, c)))
+            t.out = b""
+            t.type("mpact", ENTER, wait=0.2)
+            got.append(("menu: ... and a command runs", t.until("nothing to compact", 3), t.out[-200:]))
+            t.close()
+        return got
+
+    def choice():
+        """A choice made with the arrow keys lasts until a character is typed or deleted."""
+        got = []
+        down, up = "\x1b[B", "\x1b[A"
+        said = {"/mode": "Supervised", "/new": "mnew conversation\x1b", "/help": "your own: ~/.config"}
+        t = Prompt()
+
+        def clear():
+            t.type("\x1b", wait=0.1)
+            t.type("\x15", wait=0.1)
+            t.out = b""
+        for word, keys in (("/mode", ("/", down, *"mode", ENTER)), ("/mode", ("/", down, "mode" + ENTER)), ("/mode", ("/", down + "mode" + ENTER)), ("/mode", ("/" + down + "mode" + ENTER,)),
+                           ("/new", ("/", down, *"new", ENTER)), ("/new", ("/", down, down + "new" + ENTER)), ("/mode", (*"/model", down, BACK, ENTER)), ("/mode", (*"/mode", down, BACK + "e" + ENTER)),
+                           ("/mode", (*"/mode", up, ENTER)), ("/mode", (*"/mode", down, up, ENTER)), ("/mode", (*"/mode", up + ENTER))):
+            clear()
+            t.type(*keys, wait=0.05)
+            got.append(("menu: %r runs %s" % (keys, word), t.until(said[word], 2), t.line()))
+        for keys, first in ((("/", down, down, "m"), "\u25b8 /model "), ((*"/mod", down, BACK), "\u25b8 /model "), ((*"/mod", down, "\x7fd"), "\u25b8 /model "),
+                            (("see /", down, "t"), "\u25b8 /tdd "), (("see /", down + "t"), "\u25b8 /tdd "), (("see /t", down, BACK), "\u25b8 /tdd "), (("see /t", down, "\x7ft"), "\u25b8 /tdd ")):
+            clear()
+            if keys[0].startswith("see /"):
+                t.type(*keys[0], wait=0.05)
+                keys = keys[1:]
+            t.type(*keys, wait=0.05)
+            m = menu(t)
+            got.append(("menu: after %r the first row is chosen again" % (keys,), m[:1] != [] and m[0].startswith(first), m))
+        clear()
+        t.type(*"/mode", up, wait=0.05)
+        got.append(("menu: \u2191 on a whole name: its footer does not say that Enter fills in", menu(t)[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Tab fills in \u00b7 Esc closes"], menu(t)))
+        clear()
+        t.type("/", wait=0.1)
+        got.append(("menu: the footer on / alone", menu(t)[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Enter fills in \u00b7 Tab lists all \u00b7 Esc closes"], menu(t)))
+        for keys in ((ENTER,), ("/" + ENTER,)):
+            t.type(*keys)
+            got.append(("menu: / alone and %r fills in the highlighted command and sends nothing" % (keys,), t.line().rstrip() == " \u203a /help" and not t.reqs(), (t.line(), t.users())))
+            t.out = b""
+            t.type(ENTER)
+            got.append(("menu: ... and the next Enter runs it", t.until(said["/help"], 2) and not t.reqs(), (t.line(), t.users())))
+        for keys in ((*"/tdd", up), (*"/skill:tdd", up), ("s", "e", "e", " ", "/", down, *"tdd")):
+            clear()
+            t.type(*keys, wait=0.05)
+            text = t.line()[3:].rstrip()
+            u = t.enter()
+            got.append(("menu: %r and Enter sends it as typed" % (keys,), "tdd body" in u and u.endswith("</skill>" if text[0] == "/" else "</skill>\n\n" + text), u))
+        clear()
+        t.type(*"see /", wait=0.05)
+        u = t.enter()
+        got.append(("menu: / alone in the middle of a prompt: Enter sends it", u == "see /", u))
+        t.close()
+        return got
+
+    def screen(t):
+        """The whole window as it stands, and what scrolled off its top."""
+        term = Term(t.rows, t.cols)
+        term.feed(re.sub(rb"\r\x1b\[(\d+)C", lambda m: b"\x1b[%dG" % (int(m[1]) + 1), t.out))
+        return ["".join(g).rstrip() for g in term.grid], [x.rstrip() for x, _ in term.back], (term.r, term.c)
+
+    def gap(t):
+        """How many blank rows stand above the prompt."""
+        a = screen(t)[0]
+        top = max(i for i, r in enumerate(a) if r.startswith(" \u203a"))
+        return next((n for n in range(top) if a[top - 1 - n]), top)
+
+    os.makedirs(at("cfg6", "awl", "prompts"))
+    for x in "abcdef":
+        open(at("cfg6", "awl", "prompts", "new-%s.md" % x), "w").write("---\ndescription: one of six\n---\nsix\n")
+
+    def space(n):
+        """A closed menu leaves no blank rows above the prompt."""
+        got = []
+        for name, keys, said in (("/new", (*"/new", ENTER), "mnew conversation\x1b"), ("a prompt command", (*"/new-a", ENTER), "ANSWER"), ("/help", ("/", ENTER, ENTER), "your own: ~/.config"),
+                                 ("Shift-Tab at an open menu", ("/", "\x1b[Z"), "mode: "), ("Tab and Esc at an open menu", ("/", "\t", "\x1b"), "commands \u00b7 ")):
+            t = Prompt([{"content": "ANSWER"}] * 2, rows=n, cols=80, XDG_CONFIG_HOME=at("cfg6"))
+            t.type(*keys, wait=0.2)
+            seen = t.until(said, 3)
+            time.sleep(0.3)
+            most = 2 if said == "ANSWER" else 1  # any turn leaves two, one after a command
+            got.append(("menu: %s in a window of %d rows leaves no blank rows of the menu above the prompt" % (name, n), seen and gap(t) <= most, (seen, screen(t)[0])))
+            t.close()
+        return got
+
+    def lines(full):
+        """A prompt of several lines and its menu fit in a low window, and nothing of them is left in the scrollback."""
+        got = []
+        for n in (8, 7, 6, 5):
+            t = Prompt(rows=n, cols=80, args=("--full",) if full else ())
+
+            def seen():
+                """The rows, the scrollback, the cursor's row and column; full screen hides them but for the rows."""
+                if full:
+                    return grid(t.out, n, 80), [], None
+                rows_, back, (r, c) = screen(t)
+                return rows_, back, (rows_[r], c)
+            how = "a window of %d rows%s" % (n, ", --full" if full else "")
+            t.type(*["%s\x1b\r" % w for w in ("one", "two", "three")], *"four /t", wait=0.08)
+            a, back, at_ = seen()
+            got.append(("menu: under four lines in %s: the cursor's line, the choice, the keys and the status line are there" % how,
+                        "   four /t" in a and at_ in (None, ("   four /t", 10)) and any(x.startswith("\u25b8 /tdd ") for x in a) and any(x.startswith("  skills \u00b7 ") for x in a) and "fake-model" in a[-1], (a, at_)))
+            got.append(("menu: ... and no copy of the prompt scrolled off", not [x for x in back if "more lines" in x or x[3:] in ("one", "two", "three", "four /", "four /t")], back))
+            t.type("\x03", "\x1b\rone\x1b\rtwo\x1b\rthree", *["\x1b[D"] * 14, "/", "t", wait=0.08)
+            a, back, at_ = seen()
+            got.append(("menu: on the first of four lines in %s: the cursor's line and the choice are there" % how, " \u203a /t" in a and at_ in (None, (" \u203a /t", 5)) and any(x.startswith("\u25b8 /think ") for x in a), (a, at_)))
+            t.close()
+        return got
+
+    jobs = [lambda: runs(False), lambda: runs(True), rows, pastes_stay, trust, low, choice, *[(lambda n=n: space(n)) for n in (24, 8, 5)], lambda: lines(False), lambda: lines(True)]
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        for got in pool.map(lambda job: job(), jobs):
+            for name, good, why in got:
+                check(name, good, why)
+    close()
+
+
+slash_menu()
 
 
 def kept_apart():
@@ -10943,7 +11245,7 @@ def early_answers():
 def questions():
     """What a question allows is on the screen or said to be missing, whatever the window does: smaller, a paste, no room at all."""
     for rows, cols, r2, c2 in ((24, 100, 11, 100), (24, 100, 24, 40), (24, 100, 14, 40), (24, 100, 8, 30), (24, 100, 6, 40)):
-        t = Asked([bash(script), {"content": "ok"}], rows, cols)
+        t = Asked([bash(script), {"content": "approved-done"}], rows, cols)
         first = t.asked and t.whole()
         t.size(r2, c2)
         check("a question in a window that goes from %dx%d to %dx%d: all of it can be read, y and n are there" % (rows, cols, r2, c2), first and t.whole() and keys(t.rows_()), t.term.text()[-1500:])
@@ -10951,7 +11253,7 @@ def questions():
         check("and back: it can be read, and its keys are there", t.whole() and keys(t.rows_()), t.term.text()[-1500:])
         check("and back: it stands there whole, and no row says to scroll up", not any("scroll up" in l for l in t.rows_()) and any(re.search("  Esc  stop the task", l) for l in t.rows_()), t.term.text()[-1500:])
         t.key("y")
-        check("and y still allows it", t.until("part 3") and t.ran(), t.out[-300:])
+        check("and y still allows it", t.until("approved-done") and t.ran(), t.out[-300:])
         t.close()
 
     for size in ((24, 20), (20, 24), (11, 80)):
