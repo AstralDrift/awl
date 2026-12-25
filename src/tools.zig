@@ -3673,6 +3673,11 @@ pub fn agentsRunning() usize {
     return n;
 }
 
+pub fn agentsAtWork() bool {
+    for (&bg) |*b| if (b.id != 0 and !bgReady(b)) return true;
+    return false;
+}
+
 /// Not counted: output a command left behind (`cmd &`); nobody asked to wait for that (a server never ends).
 pub fn jobsRunning() usize {
     var n: usize = 0;

@@ -387,6 +387,8 @@ tests/sandbox.sh | tmux started while awl runs, and again after its folder was r
 tests/sandbox.sh | Herdr's socket, the project being the home folder | Herdr's control sockets are hidden where commands see its folder; one made since ends the sandbox and is hidden from the next command on; git sees no change
 tests/sandbox.sh | a Herdr session made while awl runs in the home folder | a new Herdr session's sockets are hidden from the next command on
 tests/sandbox.sh | a tmux socket deep in /tmp that TMUX names | the sockets that TMUX, HERDR_SOCKET_PATH and HERDR_CLIENT_SOCKET_PATH name are hidden wherever they are
+tests/tui.py | herdr: a report holds the pane, awl's name, a number and the state: no prompt, command or path | what awl itself sends to Herdr is the pane's id, its own name, a number and its state
+tests/tui.py | herdr: a Herdr that hangs holds nothing up | a Herdr that hangs or is gone does not hold awl up
 tests/sandbox.sh | no inotify instance left: commands run | without inotify commands run, and a new terminal socket is still hidden from the next command on
 tests/sandbox.sh | every socket there is hidden but one AWL_SANDBOX_SOCKETS names | a project that is the home folder: other programs' sockets there are hidden
 tests/tui.py | does not answer it", asks | a key within half a second of a question being drawn, or typed on from one, answers nothing and awl says so; a later one answers

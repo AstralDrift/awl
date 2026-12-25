@@ -6,6 +6,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
+  install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
+  Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
 - The built-in prompt has a short list of rules for finishing a task: copy what cannot be made again before a risky step, check
   the final state the way the task says it will be used, check again after a later change, clean up only what the model
   made, and say what was guessed or not verified. With `-p` and in background agents it also says that nobody will answer

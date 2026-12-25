@@ -48,6 +48,7 @@ fn leave() void {
 
 /// Put the terminal back the way we found it (also called on panic).
 pub fn restore() void {
+    herdr.release();
     if (!have_orig) return;
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
@@ -61,6 +62,7 @@ pub fn restore() void {
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
 }
 
+const herdr = @import("herdr.zig");
 const look = @import("look.zig");
 const vector = @import("vector.zig");
 
@@ -776,6 +778,7 @@ fn runAgent(ed: *Editor) void {
     agents.set(.running);
     defer agents.set(.idle);
     setTitle("⋯");
+    herdr.report(.working);
     tools.ask = &askUser;
     defer tools.ask = null;
     sys.tick = &tick;
@@ -965,7 +968,11 @@ fn askUser() tools.Answer {
     const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ .key = "y", .short = "yes", .long = "yes" }, .{ .key = "n", .short = "no", .long = "no, go on without it" }, .{ .key = "Esc", .short = "stop", .long = "stop the task" } }, .wider = wider[0..wider_n] };
     defer ui.answered();
     setTitle("?");
-    defer setTitle("⋯");
+    herdr.report(.blocked);
+    defer {
+        setTitle("⋯");
+        herdr.report(.working);
+    }
     // One notification per question: at once when the terminal said it lost the focus, else after
     // 30 s unanswered unless it said it has the focus (a terminal that sends no reports, tmux).
     var told = false;
@@ -2053,6 +2060,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
         ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/compact")) {
+        herdr.report(.working);
         if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
     } else if (eq(u8, text, "/usage")) {
         var o = Buf.init(256 << 10);
@@ -2300,12 +2308,13 @@ var last_poll: u64 = 0;
 var modal = false; // a picker or the dashboard owns the screen: no notes now
 
 fn watching() bool {
-    return agent_sum.running + agent_sum.waiting + tools.shellJobs() > 0 or sys.nowNs() < watch_until;
+    return agent_sum.running + agent_sum.waiting + tools.shellJobs() + tools.agentsRunning() > 0 or sys.nowNs() < watch_until;
 }
 
 /// Read the agents' status files; print a note for each one that finished or needs an
 /// answer. True when the status line changed (or a note was printed).
 fn pollAgents() bool {
+    herdr.report(if (tools.agentsAtWork()) .working else .idle);
     return pollAgentsAs(false);
 }
 

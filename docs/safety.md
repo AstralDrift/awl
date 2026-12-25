@@ -99,6 +99,9 @@
     project, that no variable of awl's names; on screen's or zellij's when they start after awl; and on
     another program's socket made in the project while awl runs. Working in a project folder, not
     in your home folder or `~/.config`, keeps Herdr's sockets out of sight altogether.
+  - *What awl itself sends:* in a pane of Herdr awl, not a command, reports to the socket in `HERDR_SOCKET_PATH` the pane's
+    id, the name `awl`, a number that grows and one word, `idle`, `working` or `blocked`, and on exit that it left. No prompt, command, path or
+    title is sent, and the answer is not read. awl closes each connection at once and waits for nothing, so a Herdr that hangs or is gone does not hold it up.
 - **A guarded file that is replaced while awl runs.** git saves `.git/config` (`git config`, `git push -u`) and many
   editors `AGENTS.md` by renaming a new file over the old one. The read-only mount goes with the old file, and
   nothing unprivileged can stop that. awl ends the sandbox when it happens, and also when you move or remove such a file or approve
