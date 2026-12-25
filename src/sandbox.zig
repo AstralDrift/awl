@@ -16,6 +16,7 @@ const linux = std.os.linux;
 const sys = @import("sys.zig");
 const session = @import("session.zig");
 const docker = @import("docker.zig");
+const unixsock = @import("unixsock.zig");
 
 const bwrap = "/usr/bin/bwrap";
 pub var on = false; // commands run in the sandbox
@@ -2302,7 +2303,7 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) vo
             if (kind == linux.DT.SOCK) {
                 if (kept(p) or a.has(p)) continue; // (two links to one socket)
                 var nb: [256]u8 = undefined;
-                if (mine and linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS) continue;
+                if (if (mine) linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS else unixsock.dead(dfd, sys.z(&nb, name), 10)) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
             } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine, true);
         }

@@ -86,7 +86,8 @@ and `/tmp/.ICE-unix`. It hides them by mounting `/dev/null` over each one, or, f
 nothing but sockets (tmux's `/tmp/tmux-<uid>`, an ssh agent's), an empty folder with the same mode over
 the whole folder, so any number of sockets there costs one mount; what a command writes into that folder
 stays in the sandbox (`tmux -L NAME` in a command starts its own server there). Sockets deeper than that, like `/tmp/DIR/SUB/NAME`, and sockets created after the sandbox
-started outside such a folder, stay reachable. This depth is tested (`tests/sandbox.sh`) and will not change without a release note.
+started outside such a folder, stay reachable. A dead socket (no process holds it, and it is over ten seconds old)
+beside other files is left as it is, since nothing can answer on it. This depth is tested (`tests/sandbox.sh`) and will not change without a release note.
 
 To give commands one socket of yours on purpose, name it: `AWL_SANDBOX_SOCKETS=/tmp/run-1/web/fetch.sock`
 (`:`-separated full paths, matched exactly). Every other socket stays hidden. Prefer this to relying on
