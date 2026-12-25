@@ -144,7 +144,7 @@ const Page = struct {
                 try p.row(e, .{ .kind = "end", .name = "end", .result = how, .ms = ms, .what = r.str("error"), .mark = if (eq(u8, how, "done")) ' ' else '!' });
             },
             .network => try p.row(e, .{ .kind = "network", .name = "network", .result = r.str("network"), .what = try p.join(&.{ "for every command, by ", r.str("by") }) }),
-            .context, .mode, .model => {},
+            .context, .mode, .model, .effort => {},
         }
     }
 
