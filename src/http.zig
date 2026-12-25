@@ -604,7 +604,36 @@ fn dropAllPacketsTo(fd: sys.fd_t) !void {
     _ = try sys.check(linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.ATTACH_FILTER, @ptrCast(&prog), @sizeOf(@TypeOf(prog))));
 }
 
+const no_namespace = 2;
+
+/// Only the admin of a socket's network may attach a filter to it.
+fn becomeAdminOfOwnNetwork() !void {
+    _ = try sys.check(linux.unshare(linux.CLONE.NEWUSER | linux.CLONE.NEWNET));
+    const s: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0)));
+    defer sys.close(s);
+    var lo = std.mem.zeroes(linux.ifreq);
+    @memcpy(lo.ifrn.name[0..2], "lo");
+    lo.ifru.flags.UP = true;
+    _ = try sys.check(linux.ioctl(s, linux.SIOCSIFFLAGS, @intFromPtr(&lo)));
+}
+
 test "a connection that died without a word is given up only when the server takes a new one" {
+    const pid = try sys.check(linux.fork());
+    if (pid == 0) {
+        becomeAdminOfOwnNetwork() catch linux.exit_group(no_namespace);
+        deadConnections() catch |e| {
+            std.debug.print("{s}\n", .{@errorName(e)});
+            linux.exit_group(1);
+        };
+        linux.exit_group(0);
+    }
+    var st: u32 = 0;
+    while (linux.errno(linux.wait4(@intCast(pid), &st, 0, null)) == .INTR) {}
+    if (linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == no_namespace) return error.SkipZigTest;
+    try std.testing.expectEqual(0, st);
+}
+
+fn deadConnections() !void {
     const was = .{ Limits.now(), mute_is_dead_ms, look_ms, may_replace_dead };
     defer {
         was[0].restore();

@@ -18,6 +18,7 @@ Prints its port. The model list is whole, but for the kind list. A model request
   list   the model list byte by byte
 """
 import ctypes
+import fcntl
 import json
 import socket
 import struct
@@ -120,6 +121,9 @@ def quiet(c):
     c.close()
 
 
+if kind == "dead":  # runs in a network of its own, whose loopback is down
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+        fcntl.ioctl(u, 0x8914, struct.pack("16sH22x", b"lo", 1))  # SIOCSIFFLAGS, IFF_UP
 s = socket.create_server(("127.0.0.1", 0))
 print(s.getsockname()[1], flush=True)
 while True:

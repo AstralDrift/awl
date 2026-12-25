@@ -2441,12 +2441,21 @@ case "$out" in *"for 1 s (AWL_TIMEOUT); giving up"*) [ $rc -eq 1 ] && [ $s -le 5
 stop
 # ... but a connection that died without a word is found long before that, and the request goes again on a new
 # one. It takes 40 s: checked at the end of this part
-mkdir -p "$W/dead"
-python3 "$HERE/drip.py" dead >"$W/dead/port" &
-deadsrv=$!
-for _ in $(seq 250); do [ -s "$W/dead/port" ] && break; sleep 0.02; done
-(cd "$W/dead" && XDG_STATE_HOME="$W/dead/state" AWL_URL="http://127.0.0.1:$(cat port)" AWL_MODEL=m timeout -k 1 300 "$AWL" -p hi >o 2>err) &
-dead=$!
+# (in a network of its own, where the server may drop a connection's packets)
+if unshare -Urn true 2>/dev/null; then
+  mkdir -p "$W/dead"
+  (cd "$W/dead" && HERE=$HERE AWL=$AWL AWL_SANDBOX=off XDG_STATE_HOME="$W/dead/state" AWL_MODEL=m exec unshare -Urn bash -c '
+    python3 "$HERE/drip.py" dead >port &
+    for _ in $(seq 250); do [ -s port ] && break; sleep 0.02; done
+    AWL_URL="http://127.0.0.1:$(cat port)" timeout -k 1 300 "$AWL" -p hi >o 2>err
+    rc=$?
+    kill $!
+    exit $rc') &
+  dead=$!
+else
+  dead=
+  skip "a dead connection (needs unprivileged user namespaces)"
+fi
 # ... and one that keeps sending and says nothing (tests/drip.py): each byte started every limit again (#298)
 drip() { # NAME KIND WANT-RC MAX-MS WANT-TEXT [ENV=VALUE...] (big: nobody reads the output for 4 s)
   local d=$W/drip.$1 kind=$2 want=$3 max=$4 text=$5 rc t0 ms p
@@ -6807,10 +6816,11 @@ EOF2
 stop
 
 # 3b2's dead connection: the default AWL_TIMEOUT is 600 s
-wait $dead
-rc=$?
-kill $deadsrv
-[ $rc -eq 0 ] && [ "$(cat "$W/dead/o")" = hello ] && grep -q "connection died.*retry 1/5" "$W/dead/err" && ok "a connection that died without a word is given up for a new one, long before AWL_TIMEOUT" || bad "dead connection" "rc=$rc $(tail -c 300 "$W/dead/o" "$W/dead/err")"
+if [ -n "$dead" ]; then
+  wait $dead
+  rc=$?
+  [ $rc -eq 0 ] && [ "$(cat "$W/dead/o")" = hello ] && grep -q "connection died.*retry 1/5" "$W/dead/err" && ok "a connection that died without a word is given up for a new one, long before AWL_TIMEOUT" || bad "dead connection" "rc=$rc $(tail -c 300 "$W/dead/o" "$W/dead/err")"
+fi
 
 # 8zz. a burst of tool results never overfills the context (windows of 32K, 128K and 512K, counted by the server)
 python3 "$HERE/context.py" "$AWL" >"$W/context.out" 2>&1 && ok "context ($(grep -c '^ok' "$W/context.out") checks)" || bad "context" "$(grep FAIL "$W/context.out" || tail -n 15 "$W/context.out")"
