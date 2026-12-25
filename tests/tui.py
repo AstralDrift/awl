@@ -5070,6 +5070,15 @@ def review_rows():
     now, before = s.page(), s.page(of="2")
     check("review: a background job that ends after /clear: its end is in its own conversation", ends(now) == [] and ends(before) == [("job 1", "exit 7")], (now, before, s.out[-500:]))
 
+    s = Drive([bash_calls({"command": "sleep 9; exit 7", "background": True}), {"content": "first done"}, {"content": "job seen"}])
+    s.say("one", "first done")
+    s.until("\0", 0.3)
+    cleared = all([s.say("/clear", "new conversation") for _ in range(17)])
+    seen = s.until("job seen", 12)
+    s.end()
+    now, before = s.page(), open(sorted(glob.glob(s.d + ".state/awl/sessions/*.jsonl"))[0]).read()
+    check("review: a background job that ends after 17 times /clear: its end is in its own conversation", cleared and seen and ends(now) == [] and '"job":1,"end":"exited","exit":7' in before, (now, before[-500:], s.out[-500:]))
+
     turns = [{"tool_calls": [{"name": "agent", "arguments": {"prompt": "asked by the parent"}}]}, {"content": "sub done"}, {"content": "all done"}, {"content": "said again"}]
     s = Drive(turns)
     s.say("one", "all done")

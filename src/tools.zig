@@ -1352,7 +1352,7 @@ fn stopBg(id: usize, out: *Buf) bool {
         halt(&b.sub);
         out.print("stopped background agent {d}", .{id});
         endSub(&b.sub, out);
-        jobEnded(b.id, b.session, true, null);
+        jobEnded(b.id, &b.session, true, null);
         b.id = 0;
         return true;
     };
@@ -1384,7 +1384,7 @@ fn finishBg(b: *Bg, out: *Buf) void {
     addEnd(.{ .id = b.id, .agent = true, .how = if (ok) .done else .failed }, b.what[0..b.what_n]);
     endSub(&s, out);
     out.add("\n");
-    jobEnded(b.id, b.session, true, @intFromBool(!ok));
+    jobEnded(b.id, &b.session, true, @intFromBool(!ok));
     b.id = 0;
 }
 
@@ -3213,7 +3213,12 @@ fn addJob(slot: *Job, pid: linux.pid_t, grp: linux.pid_t, log_path: []const u8, 
 }
 var spawn_t0: u64 = 0; // when the command spawn runs started
 
-fn jobEnded(id: usize, in: session.Place, agent: bool, exit: ?u32) void {
+pub fn sessionCopied(from: u32, upto: u32) void {
+    for (&jobs) |*j| j.session.copied(from, upto);
+    for (&bg) |*b| b.session.copied(from, upto);
+}
+
+fn jobEnded(id: usize, in: *const session.Place, agent: bool, exit: ?u32) void {
     const w = session.event("job", sys.wallMs()) orelse return;
     w.print(",\"job\":{d}", .{id});
     if (agent) w.add(",\"agent\":true");
@@ -3238,7 +3243,7 @@ pub fn reapJobs(out: *Buf, held: bool) void {
         } else if (j.grp != 0) {
             out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
         } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
-        if (j.grp == 0) jobEnded(j.id, j.session, false, if (j.stopped) null else code);
+        if (j.grp == 0) jobEnded(j.id, &j.session, false, if (j.stopped) null else code);
         addEnd(.{ .id = j.id, .how = if (j.stopped) .stopped else if (j.grp != 0) .ended else .exited, .code = code, .ms = if (j.t0 > 0) (j.end -| j.t0) / std.time.ns_per_ms else 0 }, j.line[0..j.line_n]);
         if (code > 128) hideStopped(out);
         std.mem.copyBackwards(Job, past[1..], past[0 .. past.len - 1]);
