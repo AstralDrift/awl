@@ -2708,7 +2708,7 @@ python3 - "$W/err" "$W/keep" $ktag <<'EOF2' && ok "-p, sandbox off: awl names ea
 import os, re, subprocess, sys, time
 err, d, t = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3]
 said = re.findall(r"background job (\d+) \((.*)\) goes on without awl: pid (\d+), output in (/tmp/awl-\d+-(?:job)?\d+\.log)\. Stop it with: (kill -- -\d+)", err)
-assert len(said) == 4 and [s[0] for s in said] == ["1", "2", "3", "4"], err
+assert len(said) == 4 and [int(s[0]) - int(said[0][0]) for s in said] == [0, 1, 2, 3], err  # not from 1 where /tmp has logs of an earlier awl with this pid
 assert "will stop when awl exits" not in err, err
 pids = {n: int(open(f"{d}/{n}-{t}").read().split()[1]) for n in ("job", "slow", "amp", "own")}
 def alive(p):
@@ -2724,6 +2724,7 @@ for (_, cmd, pid, log, stop), n in zip(said, pids):
         time.sleep(0.02)
     assert not alive(pids[n]), (n, stop)
 EOF2
+pkill -f "python3[0-9.]* s[.]py [a-z]*-$ktag\$"
 stop
 for end in error steps deadline int bg; do
   ktag=$end$$
