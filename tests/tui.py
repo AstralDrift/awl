@@ -9507,6 +9507,7 @@ def questions():
         check("a question in a window that goes from %dx%d to %dx%d: all of it can be read, y and n are there" % (rows, cols, r2, c2), first and t.whole() and keys(t.rows_()), t.term.text()[-1500:])
         t.size(rows, cols)
         check("and back: it can be read, and its keys are there", t.whole() and keys(t.rows_()), t.term.text()[-1500:])
+        check("and back: it stands there whole, and no row says to scroll up", not any("scroll up" in l for l in t.rows_()) and any(re.search("  Esc  stop the task", l) for l in t.rows_()), t.term.text()[-1500:])
         t.key("y")
         check("and y still allows it", t.until("part 3") and t.ran(), t.out[-300:])
         t.close()
