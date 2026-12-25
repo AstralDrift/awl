@@ -272,22 +272,44 @@ EOF2
   stop
 done
 
-# 2b3. a file that a job writes again and again (its log, its results) is cut to nothing each time. Reading it at that
-# moment was a SIGBUS that ended awl, and the run with it
+# 2b3. a file that another program writes again (a job's log, its results) is cut short first. Reading it at that moment
+# was a SIGBUS that ended awl, and the run with it. The writer here leaves nothing to luck: it cuts the file when awl has
+# it mapped (/proc/PID/maps), and fills it again when awl has let go. 16 MB, nearly all a hole, takes awl longer to go
+# through than the writer to look, and the pause before each call is the writer's to fill it again
 mkdir -p "$W/busp"
 python3 - "$W/bus.json" <<'EOF2'
 import json, sys
 def call(name, **a): return {"name": name, "arguments": a}
-job = "seq 200000 >base; while [ -e base ]; do cat base >log.txt; done"
-reads = [call("read", path="log.txt", offset=150000 + i, limit=3) for i in range(12)]
-json.dump([{"tool_calls": [call("bash", command=job, background=True), call("bash", command="while [ ! -s log.txt ]; do sleep 0.05; done")]}]
-          + [{"tool_calls": reads + [call("edit", path="log.txt", old_string="\n199999\n", new_string="\n199999 \n")]}] * 12
-          + [{"tool_calls": [call("bash", command="rm base; sleep 0.5")]}, {"content": "bus done"}], open(sys.argv[1], "w"))
+def pair(i): return [call("read", path="log.txt", offset=150000 + i, limit=3), call("edit", path="log.txt", old_string="line one\n", new_string="line %d\n" % i)]
+json.dump([{"tool_calls": [c], "delay": 0.05} for i in range(15) for c in pair(i)] + [{"content": "bus done"}], open(sys.argv[1], "w"))
 EOF2
 serve "$W/bus.json"
-out=$(cd "$W/busp" && timeout -k 1 60 "$AWL" -p go 2>"$W/bus.err")
-rc=$?
-[ $rc -eq 0 ] && [ "${out:0:8}" = "bus done" ] && grep -q "got shorter while awl read it" "$LOG" && ok "a file that is written again while awl reads and edits it" || bad "a file cut short while it is read" "exit $rc after $(wc -l <"$LOG") requests: $out $(tail -2 "$W/bus.err")"
+n=$(cd "$W/busp" && AWL=$AWL python3 - "$LOG" 2>"$W/bus.err" <<'EOF2'
+import json, os, subprocess, sys, time
+def fill():
+    with open("log.txt", "a") as f:
+        f.truncate(16 << 20)
+with open("log.txt", "w") as f:
+    f.write("line one\n" + "more\n" * 2000)
+fill()
+p = subprocess.Popen([os.environ["AWL"], "-p", "go"], stdout=open("out", "w"))
+cut, end = False, time.time() + 60
+while p.poll() is None and time.time() < end:
+    try:
+        mapped = b"/busp/log.txt" in open("/proc/%d/maps" % p.pid, "rb").read()
+    except (FileNotFoundError, ProcessLookupError):
+        continue
+    if mapped != cut:
+        cut = mapped
+        os.truncate("log.txt", 10000) if cut else fill()
+p.kill()
+p.wait()
+t = [m["content"] for m in json.loads(open(sys.argv[1]).read().splitlines()[-1])["messages"] if m["role"] == "tool"]
+print(p.returncode, open("out").read().strip(), *[sum("got shorter while awl read it" in x for x in t[k::2]) for k in (0, 1)], sep="|")
+EOF2
+)
+IFS='|' read -r rc out reads edits <<<"$n"
+[ "$rc $out" = "0 bus done" ] && [ "$reads" -gt 0 ] && [ "$edits" -gt 0 ] && ok "a file that is written again while awl reads and edits it" || bad "a file cut short while it is read" "exit $rc after $(wc -l <"$LOG") requests, reads and edits that met it: $reads $edits; $out $(tail -2 "$W/bus.err")"
 stop
 
 # 2b4. write and edit change the file that the path names, and it stays the same file for everyone else. A folder that a
