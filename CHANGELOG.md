@@ -4,7 +4,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
-## Unreleased
+## v0.8.0
 
 - `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the
   files: both work on the same ones. The agents view, `/resume`, `awl -c` and `awl -r` say what a fork is from, and
