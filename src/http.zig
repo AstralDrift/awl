@@ -75,6 +75,41 @@ pub fn unresolved(e: Error) []const u8 {
 pub var idle_ms: i32 = 600_000;
 /// Connecting: a dropped SYN would otherwise block ~2 minutes per attempt with Ctrl-C ignored.
 pub const connect_ms: i32 = 15_000;
+pub var until: u64 = 0;
+
+pub const Limits = struct {
+    idle: i32,
+    until: u64,
+
+    pub fn forCall(left_ms: ?u64) Limits {
+        const was = now();
+        idle_ms = 30_000;
+        const ms: u64 = @min(120_000, @max(left_ms orelse 120_000, 1000));
+        until = sys.nowNs() + ms * std.time.ns_per_ms;
+        return was;
+    }
+    pub fn now() Limits {
+        return .{ .idle = idle_ms, .until = until };
+    }
+    pub fn restore(was: Limits) void {
+        idle_ms = was.idle;
+        until = was.until;
+    }
+};
+
+pub fn giveUpAfter(from: u64) void {
+    if (idle_ms >= 0) until = from + @as(u64, @intCast(idle_ms)) * std.time.ns_per_ms;
+}
+
+pub fn tooLate() bool {
+    return until != 0 and sys.nowNs() >= until;
+}
+
+fn patience(ms: i32) i32 {
+    if (until == 0) return ms;
+    const left = std.math.divCeil(u64, until -| sys.nowNs(), std.time.ns_per_ms) catch unreachable;
+    return @intCast(@min(left, @as(u64, if (ms < 0) std.math.maxInt(i32) else @intCast(ms))));
+}
 
 /// Block until `fd` is readable. SIGINT (via sys.sigfd) turns into error.Cancel.
 /// timeout_ms < 0 waits forever; returns false on timeout.
@@ -124,7 +159,7 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
 
 pub fn recv(fd: sys.fd_t, buf: []u8) Error!usize {
     sys.quickAck(fd);
-    if (!try wait(fd, idle_ms)) return error.Timeout;
+    if (!try wait(fd, patience(idle_ms))) return error.Timeout;
     return sys.read(fd, buf) catch error.Closed;
 }
 
@@ -135,7 +170,7 @@ pub fn sendAll(fd: sys.fd_t, data: []const u8) Error!void {
             b = b[n..];
         } else |e| if (e != error.Interrupted) {
             if (sys.last_errno != .AGAIN) return error.Closed;
-            if (!try waitFor(fd, linux.POLL.OUT, idle_ms)) return error.Timeout;
+            if (!try waitFor(fd, linux.POLL.OUT, patience(idle_ms))) return error.Timeout;
         }
     }
 }
@@ -151,7 +186,7 @@ pub fn connect(u: Url) Error!sys.fd_t {
     _ = linux.fcntl(fd, linux.F.SETFL, fl | nonblock);
     const rc = linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.in));
     if (linux.errno(rc) == .INPROGRESS) {
-        if (!try waitFor(fd, linux.POLL.OUT, connect_ms)) return error.Connect;
+        if (!try waitFor(fd, linux.POLL.OUT, patience(connect_ms))) return error.Connect;
         var err: i32 = 0;
         var len: u32 = @sizeOf(i32);
         _ = linux.getsockopt(fd, linux.SOL.SOCKET, linux.SO.ERROR, @ptrCast(&err), &len);
@@ -272,6 +307,7 @@ pub const Response = struct {
         while (true) {
             const h = try self.rawLine();
             if (h.len == 0) break;
+            if (tooLate()) return error.Timeout;
             const c = std.mem.indexOfScalar(u8, h, ':') orelse continue;
             const name = h[0..c];
             const val = std.mem.trim(u8, h[c + 1 ..], " \t");
@@ -306,6 +342,10 @@ pub const Response = struct {
                 // the trailer section ends with an empty line: read it too, so a kept connection starts clean
                 while (self.rawLine()) |l| {
                     if (l.len == 0) break;
+                    if (tooLate()) {
+                        self.close = true;
+                        break;
+                    }
                 } else |_| self.close = true;
                 return null;
             }
@@ -349,6 +389,7 @@ pub const Response = struct {
                 return have;
             };
             self.line.add(b);
+            if (self.line.full()) return error.Http;
         }
     }
     fn consume(self: *Response) void {

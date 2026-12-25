@@ -7446,7 +7446,7 @@ def glimmer_profile():
         model = re.search(r"\nModel: (.*)\n", s).group(1)
         return r["model"], model, r.get("reasoning_effort"), kind
 
-    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "high", "shared")
+    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "xhigh", "shared")
     other = ("other-model", "other-model", "medium", "shared")
     try:
         o = run([("one", "reply 0."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("/context", "profile muse-glimmer-1.5"), ("two", "reply 1."),
@@ -7464,7 +7464,7 @@ def glimmer_profile():
         check("glimmer: a resumed session sends the head a switch gave", {k: v for k, v in r2[0].items() if k != "messages"} == {k: v for k, v in r[3].items() if k != "messages"}
               and r2[0]["messages"][0] == r[3]["messages"][0], "")
         n = len(log_lines(log))
-        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using high (AWL_PROFILE=off sends it as written)'
+        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using xhigh (AWL_PROFILE=off sends it as written)'
         other, last = ("other-model", "other-model", "minimal", "shared"), ("last-model", "last-model", "minimal", "shared")
         o = run([("a", "reply 6."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("b", "reply 7."), ("/model other-model", "model: other-model"), ("c", "reply 8."),
                  ("\x10", "model: Muse-Glimmer-1.5-30B"), ("\x10", "model: last-model"), ("d", "reply 9."), ("\x10", "model: other-model")],
@@ -10967,7 +10967,7 @@ def early_answers():
 def questions():
     """What a question allows is on the screen or said to be missing, whatever the window does: smaller, a paste, no room at all."""
     for rows, cols, r2, c2 in ((24, 100, 11, 100), (24, 100, 24, 40), (24, 100, 14, 40), (24, 100, 8, 30), (24, 100, 6, 40)):
-        t = Asked([bash(script), {"content": "ok"}], rows, cols)
+        t = Asked([bash(script), {"content": "approved-done"}], rows, cols)
         first = t.asked and t.whole()
         t.size(r2, c2)
         check("a question in a window that goes from %dx%d to %dx%d: all of it can be read, y and n are there" % (rows, cols, r2, c2), first and t.whole() and keys(t.rows_()), t.term.text()[-1500:])
@@ -10975,7 +10975,7 @@ def questions():
         check("and back: it can be read, and its keys are there", t.whole() and keys(t.rows_()), t.term.text()[-1500:])
         check("and back: it stands there whole, and no row says to scroll up", not any("scroll up" in l for l in t.rows_()) and any(re.search("  Esc  stop the task", l) for l in t.rows_()), t.term.text()[-1500:])
         t.key("y")
-        check("and y still allows it", t.until("part 3") and t.ran(), t.out[-300:])
+        check("and y still allows it", t.until("approved-done") and t.ran(), t.out[-300:])
         t.close()
 
     for size in ((24, 20), (20, 24), (11, 80)):
