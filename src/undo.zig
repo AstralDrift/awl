@@ -826,6 +826,7 @@ fn leaveOut(deadline: u64) bool {
             if (pr == .gone or pr == .small) continue;
             rm.add(p);
             rm.byte(0);
+            if (pr == .special) continue;
             if (pr != .unreadable and !inList(skipped.items(), p)) {
                 skipped.add(p);
                 skipped.byte(0);
@@ -842,7 +843,7 @@ fn leaveOut(deadline: u64) bool {
 
 /// A path ls-files named, looked at without following a link on the way (a folder a command
 /// replaced with a file or a link is gone, not unreadable).
-fn probe(p: []const u8) enum { gone, small, big, unreadable } {
+fn probe(p: []const u8) enum { gone, small, big, unreadable, special } {
     if (!plainPath(p)) return .small; // git's to judge
     const path_flags: linux.O = .{ .PATH = true, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true };
     var rc = linux.openat(linux.AT.FDCWD, work.ptr, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0);
@@ -870,6 +871,7 @@ fn probe(p: []const u8) enum { gone, small, big, unreadable } {
         .NOENT, .NOTDIR, .LOOP => return .gone,
         else => return .unreadable,
     }
+    if (!linux.S.ISREG(st.mode) and !linux.S.ISLNK(st.mode) and !linux.S.ISDIR(st.mode)) return .special;
     if (st.mode & linux.S.IFMT == linux.S.IFREG) {
         // the leaf itself, not a link a job put there since (faccessat2; a kernel before 5.8 has only faccessat)
         var e = linux.errno(linux.faccessat(fd, leaf, linux.R_OK, linux.AT.SYMLINK_NOFOLLOW));
@@ -2202,6 +2204,21 @@ test "what a command changed or deleted comes back with its setuid and setgid bi
     f.sh("stat -c '%n %a %u %g' open gone d d/in d/in/deep link link2 | diff ../$(basename $PWD).state/was - >differs");
     var rb: [400]u8 = undefined;
     try t.expectEqualStrings("", try f.read("differs", &rb));
+}
+
+test "a file that a command turned into a pipe is left alone, said, and what it was is in a copy; as a file again it is tracked" {
+    var f = Fix{};
+    try f.init("to-pipe");
+    defer f.deinit();
+    f.sh("printf mine >x; printf mine >y");
+    var out = Buf.init(8192);
+    defer out.free();
+    try t.expectEqual(@as(usize, 1), f.turnUndo("rm x; mkfifo x; printf one >y", &out));
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("mine", try copyNamed(&out, "is there now): x (a copy of what it was before that turn: ", &rb));
+    f.sh("rm x; printf again >x");
+    try t.expectEqual(@as(usize, 1), f.turnUndo("printf two >x", &out));
+    try t.expectEqualStrings("again", try f.read("x", &rb));
 }
 
 test "a folder that is made again for a written file: said when it may not be as it was" {
