@@ -511,6 +511,19 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
 
 `/context` shows which prompt is in use: `built-in`, or each file with its size.
 
+awl's built-in prompt is one paragraph and a short list of rules: copy what cannot be made again before a risky step,
+check the result the way the task says it will be used, clean up only what the model made, check again after the last
+change, and say in the answer what was guessed or not verified. It depends on who runs:
+
+- In the TUI those five rules are all of it: you are there to be asked.
+- With `-p` and in a background agent a sixth rule says that nobody will answer questions: go on until the task is
+  done or cannot be done, take the most sensible reading of what is unclear, and say so.
+- A subagent reads and answers, so it gets the rules on checking and on saying what was guessed, and that nobody will
+  answer it.
+
+A replacement (`SYSTEM.md`, `AWL_SYSTEM`) takes the place of all of this, the sixth rule too: a prompt of yours for `-p` has
+to say itself that nobody will answer.
+
 ### Muse Glimmer 1.5
 
 A model whose id contains `muse-glimmer-1.5` (case ignored, `_` or `:` as good as `-`; not `1.50`) gets a profile that
@@ -521,7 +534,7 @@ other effort names.
 - **System prompt: the shared one.** Meta advises an outline: a role, an objective, priority rules, the output format and
   when to stop. On 7 coding tasks run twice each, a prompt of awl's with that outline solved as many as the shared prompt
   (10 of 14 each) and took 37% more time and 36% more output tokens, so awl keeps the shared one. The shared prompt then
-  still asked for short reasoning.
+  still asked for short reasoning and had no rules; the one with rules has not been measured against it.
 - **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `--effort` wins,
   then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
   (`minimal`, `none`) awl uses `high` and says so once; nothing stops, and a model you switch to gets your value as
