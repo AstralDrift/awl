@@ -4,6 +4,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+- `/effort [LEVEL]` changes the reasoning effort for the session, from the next request on, without restarting awl:
+  `off` sends none, `default` returns to `--effort`, `AWL_REASONING` and the profile, and no argument shows the
+  current one. A background agent or subagent started afterwards inherits it. After a server refused an effort,
+  `/effort` says so, and the next `/effort LEVEL` or `/effort default` is sent again.
+
 ## v0.8.0
 
 - Typing `/` at the start of a prompt opens the commands under it, as `/` after a space opens the skills:

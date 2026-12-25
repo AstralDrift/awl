@@ -3523,7 +3523,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 29 of 29 \u00b7 19 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 30 of 30 \u00b7 20 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -6632,14 +6632,14 @@ def prompt_commands():
         out[0] = b""
         os.write(f, b"/help\r")
         check("/help lists prompt commands", until("/fixit") and until("/review") and until("/init"), out[0][-400:])
-        until("session ")
+        until("session /")
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/help: a prompt command's description beside its name", re.search(r"^  /fixit +fix one thing\r?$", plain, re.M), plain[-600:])
         check("/help: a skill's folded description beside its name", re.search(r"^  /skill:tdd +Write the failing test first\.\r?$", plain, re.M), plain[-600:])
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
               b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
-              re.search(r"^  /resume \[N\] +open a saved conversation +/view \[NAME\] +how much of the work shows\r?$", plain, re.M), plain[-1500:])
+              re.search(r"^  /resume \[N\] +open a saved conversation +/expand \[N\] +last output or prompt in full\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
         sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
         check("/help: keys and commands in the text color, what they do muted",
@@ -7480,6 +7480,176 @@ def glimmer_profile():
 
 
 glimmer_profile()
+
+
+def effort_command():
+    """`/effort` changes reasoning_effort for the next request: `off` sends none, `default` returns
+    to AWL_REASONING or the profile's own, and a level the profile does not take falls back."""
+    d = tempfile.mkdtemp()
+    p_ = os.path.join(d, "p")
+    os.makedirs(os.path.join(p_, ".git"))
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": f"reply {i}."} for i in range(12)], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL")}
+
+    def run(steps, **extra):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(p_)
+            os.execve(AWL, [AWL, "--trust"], dict(base, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), HOME=d, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 300, 0, 0))
+        out = b""
+
+        def until(pat, frm):
+            nonlocal out
+            end = time.time() + 5
+            while time.time() < end and pat not in plain(out[frm:]):
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 65536)
+            return pat in plain(out[frm:])
+        until("\u203a ".encode(), 0)
+        for text, pat in steps:
+            at = len(out)
+            os.write(f, text.encode() + b"\r")
+            check(f"effort: {text} shows {pat}", until(pat.encode(), at), plain(out[at:])[-300:])
+            time.sleep(0.2)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        return plain(out)
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+
+    try:
+        run([("/effort", "effort: low (AWL_REASONING=low"), ("one", "reply 0."), ("/effort high", "effort: high (/effort high for this session"),
+             ("/effort", "effort: high (/effort high for this session"), ("two", "reply 1."), ("/effort default", "effort: low (AWL_REASONING=low"),
+             ("three", "reply 2."), ("/effort off", "effort: none (/effort off for this session"), ("four", "reply 3."),
+             ("/effort bogus words", "takes one level"), ("/effort minimal", "effort: minimal (/effort minimal for this session"), ("five", "reply 4.")],
+            AWL_MODEL="fake-model", AWL_REASONING="low")
+        r = [json.loads(l) for l in log_lines(log)]
+        check("effort: /effort, default and off change the next request; an untaken name goes as written",
+              [x.get("reasoning_effort") for x in r] == ["low", "high", "low", None, "minimal"],
+              [x.get("reasoning_effort") for x in r])
+        events = []
+        for path in glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")):
+            for l in open(path):
+                rec = json.loads(l)
+                if rec.get("awl") == "effort":
+                    events.append((rec.get("from"), rec.get("to")))
+        check("effort: the session file records each change, from the value that was in force",
+              events == [("low", "high"), ("high", ""), ("low", "off"), ("off", "minimal")], events)
+        n = len(log_lines(log))
+        run([("/effort minimal", "effort: xhigh (/effort minimal for this session, but this model does not take it"), ("six", "reply 5."),
+             ("/effort low", "effort: low (/effort low for this session"), ("seven", "reply 6."),
+             ("/effort default", "effort: xhigh (muse-glimmer-1.5 profile"), ("eight", "reply 7.")],
+            AWL_MODEL="Muse-Glimmer-1.5-30B")
+        r2 = [json.loads(l) for l in log_lines(log)][n:]
+        check("effort: on Glimmer an untaken level falls back to xhigh, and default returns to the profile",
+              [x.get("reasoning_effort") for x in r2] == ["xhigh", "low", "xhigh"], [x.get("reasoning_effort") for x in r2])
+        run([("/effort", "effort: medium (default)"), ("nine", "reply 8.")], AWL_MODEL="fake-model", AWL_PROFILE="off")
+        check("effort: AWL_PROFILE=off is the default, not a profile", json.loads(log_lines(log)[-1]).get("reasoning_effort") == "medium")
+    finally:
+        srv.kill()
+
+
+effort_command()
+
+
+def effort_refused():
+    """A level the server refuses (400) is left out, `/effort` says so, and the next `/effort` is sent again; a level is
+    one line; a level typed during a turn counts after it; the level stays through /new, /fork, /rewind and /resume."""
+    d = tempfile.mkdtemp()
+    p_ = os.path.join(d, "p")
+    os.makedirs(os.path.join(p_, ".git"))
+    sp = os.path.join(d, "s.json")
+    no = {"status": 400, "content": "reasoning_effort: unknown value"}
+    turns = [no, "r0.", "r1.", no, "r2.", "r3.", no, "r4.", "r5.", "r6.",
+             {"content": "r7.", "delay": 1.5}, "r8.", "r9.", "r10.", "r11.", "r12.", "r13.", "r14."]
+    json.dump([{"content": x} if isinstance(x, str) else x for x in turns], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL")}
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b).decode("utf-8", "replace")
+
+    def run(steps, *args, **extra):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(p_)
+            os.execve(AWL, [AWL, "--trust", *args], dict(base, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), HOME=d, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 200, 0, 0))
+        out = b""
+
+        def until(pat, frm, t=5):
+            nonlocal out
+            end = time.time() + t
+            while time.time() < end and pat not in plain(out[frm:]):
+                if select.select([f], [], [], 0.05)[0]:
+                    try:
+                        out += os.read(f, 65536)
+                    except OSError:
+                        break
+            return pat in plain(out[frm:])
+        until("\u203a ", 0)
+        for name, keys, pat in steps:
+            at = len(out)
+            os.write(f, keys.encode())
+            check(f"effort: {name}", until(pat, at), plain(out[at:])[-400:])
+            until("\0", len(out), 0.2)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        return plain(out)
+
+    def sent():
+        return [json.loads(x) for x in log_lines(log)]
+
+    def efforts(rs):
+        return [r.get("reasoning_effort") for r in rs]
+
+    try:
+        run([("a level goes out", "/effort hgih\r", "effort: hgih"), ("a refused level is left out", "one\r", "r0."),
+             ("/effort says that the server refused the level", "/effort\r", "effort: none (/effort hgih for this session, but the server refused it)"),
+             ("another level after a refusal", "/effort high\r", "effort: high (/effort high for this session)"), ("the next prompt", "two\r", "r1."),
+             ("xhigh", "/effort xhigh\r", "effort: xhigh"), ("refused too", "three\r", "r2."),
+             ("the same level again after a refusal", "/effort xhigh\r", "effort: xhigh (/effort xhigh for this session)"), ("the prompt after it", "four\r", "r3."),
+             ("low", "/effort low\r", "effort: low"), ("refused as well", "five\r", "r4."),
+             ("default after a refusal", "/effort default\r", "effort: medium (default)"), ("the prompt after default", "six\r", "r5."),
+             ("a level pasted with a prompt behind it is not taken, and the text stays", "/effort high\nfix the bug\r", "/effort takes one level, on a line of its own \u00b7 not sent, your text is back in the prompt"),
+             ("the pasted text can be sent on", "\x1b[D" * 24 + "please \r", "r6."),
+             ("a prompt that takes a while", "seven\r", "seven"), ("a level typed meanwhile waits for the turn", "/effort low\r", "effort: low (/effort low"),
+             ("the prompt after that turn", "eight\r", "r8."),
+             ("/new", "/new\r", "new conversation"), ("a prompt after /new", "nine\r", "r9."),
+             ("/fork", "/fork\r", "forked"), ("a prompt after /fork", "ten\r", "r10."),
+             ("/resume", "/resume 2\r", "r9."), ("a prompt after /resume", "eleven\r", "r11."),
+             ("/rewind", "/rewind\r", "eleven"), ("the prompt to go back to", "\r", "eleven"), ("a prompt after /rewind", "\r", "r12."),
+             ], AWL_MODEL="fake-model")
+        every = sent()
+        r = every[:10]
+        check("effort: after a refusal the next level, the same level and default go out",
+              efforts(r) == ["hgih", None, "high", "xhigh", None, "xhigh", "low", None, "medium", "medium"], efforts(r))
+        check("effort: the messages before a changed effort are the same to the byte",
+              all(json.dumps(b["messages"]).startswith(json.dumps(a["messages"])[:-1]) for a, b in zip(r, r[1:])), [len(x["messages"]) for x in r])
+        check("effort: a pasted level with a prompt behind it loses no text",
+              r[-1]["messages"][-1]["content"] == "please /effort high\nfix the bug", r[-1]["messages"][-1])
+        r = every[10:]
+        check("effort: a level typed during a turn counts after it, and stays through /new, /fork, /resume and /rewind",
+              efforts(r) == ["medium"] + ["low"] * 5, efforts(r))
+        o = run([("awl -c does not bring the level back", "/effort\r", "effort: medium (default)")], "-c", AWL_MODEL="fake-model")
+        o = run([("a level the model does not take", "/effort minimal\r", "it takes only low, medium, high and xhigh"), ("a prompt with it", "thirteen\r", "r13.")],
+                AWL_MODEL="Muse-Glimmer-1.5-30B")
+        check("effort: that is said once, not in two notes", o.count("does not take") == 1, o[-1500:])
+    finally:
+        srv.kill()
+
+
+effort_refused()
 
 
 def switched_head():
@@ -11291,7 +11461,7 @@ def plain_words():
     t.close()
     t = Tui([], rows=40, cols=100)
     t.send("/help\r")
-    t.until("session ")
+    t.until("session /")
     time.sleep(0.3)
     check("no text of /help is in colour 8", b"\x1b[90m" not in t.out and b"open a saved conversation" in t.out, t.out[-300:])
     check("the names in /help are not dimmed with the descriptions beside them", re.search(rb"\x1b\[0m/resume ", t.out) is not None, t.out[-300:])
