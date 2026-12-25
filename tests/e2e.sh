@@ -2560,6 +2560,17 @@ ms=$((($(date +%s%N) - t0) / 1000000))
 [ $rc -eq 0 ] && [ "$out" = "started it" ] && [ $ms -lt 4000 ] && ok "AWL_DEADLINE: the wait for background jobs ends at the stop point (${ms} ms)" || bad "AWL_DEADLINE job wait" "rc=$rc ${ms} ms out=$out $(tail -3 "$W/dlbg/err")"
 stop
 
+# ... an empty reply beside a job is no answer there either (in the sandbox; tests/jobs.py without): the report is asked for
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 20","background":true}}]},{"content":""},{"content":"the report"}]' >"$W/dlbg.json"
+n=0
+for f in text json; do
+  serve "$W/dlbg.json"
+  out=$(cd "$W/dlbg" && AWL_DEADLINE=3 "$AWL" -p go --output-format $f 2>"$W/dlbg/err")
+  grep -q "the run.s deadline is near" "$LOG" && [[ $out == *"the report"* ]] && n=$((n + 1)) || bad "AWL_DEADLINE empty reply ($f)" "out=$out $(tail -3 "$W/dlbg/err")"
+  stop
+done
+[ $n = 2 ] && ok "AWL_DEADLINE: an empty reply beside a job waits to the stop point, then the final report is asked for"
+
 # 5a2. AWL_BUDGET_TOKENS (--budget-tokens): the meter shows the run's tokens and the limit; one wrap-up note; each
 # request's max_tokens is lowered so that it and the final report still fit, whatever AWL_MAX_TOKENS says (0 sends no
 # cap without a budget); the last result is cut to leave the report room; the run ends as `budget` within the limit.

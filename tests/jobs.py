@@ -17,7 +17,7 @@ ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 T = tempfile.TemporaryDirectory(prefix="awl-jobs.")
 W = T.name
 FAIL = {"status": 400, "content": "no"}
-# s.py NAME: a server that notes each SIGTERM and takes 0.3 s to stop; `deaf` never does. It ends by itself after 60 s
+# s.py NAME: a server that notes each SIGTERM and takes 0.3 s to stop; `deaf` never does. It ends by itself after $S s (60)
 open(f"{W}/s.py", "w").write("""import os, signal, sys, time
 name, how = (sys.argv + [""])[1:3]
 def term(*a):
@@ -28,7 +28,7 @@ def end(*a):
     os._exit(0)
 signal.signal(signal.SIGALRM, end)
 signal.signal(signal.SIGTERM, term)
-signal.alarm(60)
+signal.alarm(int(os.environ.get("S", 60)))
 open(name + ".tmp", "w").write(str(os.getpid()))
 os.rename(name + ".tmp", name)
 while True: time.sleep(60)
@@ -59,15 +59,16 @@ def gone(pid, wait=2.0):
 
 
 class Run:
-    def __init__(self, *turns, interrupt="", during=None, env=None, stdout=subprocess.PIPE, **k):
+    def __init__(self, *turns, interrupt="", during=None, env=None, stdout=subprocess.PIPE, args=(), **k):
         self.d = tempfile.mkdtemp(dir=W)
         json.dump(turns, open(f"{self.d}/script.json", "w"))
         srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", f"{self.d}/log"], stdout=subprocess.PIPE, text=True)
         e = {x: v for x, v in os.environ.items() if not x.startswith("AWL_")}
         e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent",
-                 HOME=self.d, AWL_AGY="off", AWL_SANDBOX="off", AWL_DEADLINE="14", **(env or {}))
+                 HOME=self.d, AWL_AGY="off", AWL_SANDBOX="off", AWL_DEADLINE="14")
+        e.update(env or {})
         try:
-            p = subprocess.Popen([AWL, "-p", "go"], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, **k)
+            p = subprocess.Popen([AWL, "-p", "go", *args], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, **k)
             if interrupt or during:
                 self.pid(interrupt or "up")
                 if during:
@@ -75,7 +76,7 @@ class Run:
                 if interrupt:
                     time.sleep(0.3)
                     p.send_signal(signal.SIGINT)
-            self.out, self.err = p.communicate(timeout=60)
+            self.out, self.err = p.communicate(timeout=120)
             self.rc = p.returncode
         finally:
             srv.kill()
@@ -92,6 +93,10 @@ class Run:
 
     def results(self):
         return [m["content"] for m in [json.loads(x) for x in open(f"{self.d}/log")][-1]["messages"] if m["role"] == "tool"]
+
+    def asked(self):
+        """The messages of each request."""
+        return [json.loads(x)["messages"] for x in open(f"{self.d}/log")]
 
     def names(self):
         """(job, pid, command that stops it) of each line about a job that goes on."""
@@ -206,6 +211,50 @@ def inherited():
     with open(f"{W}/s.py") as f:
         r = Run(bash(f"ls /proc/self/fd | tr '\\n' ' '; [ -e /proc/self/fd/{f.fileno()} ] && echo given"), {"content": "x"}, pass_fds=[f.fileno()])
     assert r.rc == 0 and "given" not in r.results()[0], r.results()
+
+
+EMPTY = {"content": " \n"}
+LONG = {"AWL_DEADLINE": "0"}
+
+
+@check("an empty reply beside a server is no answer: awl waits 30 s, asks again, and the task goes on (#297)")
+def empty_server():
+    t0 = time.time()
+    r = Run(bash(f"{S} srv", background=True), up("srv"), {"reasoning": "it runs", "content": ""}, bash("kill $(cat srv); echo rest >rest"), {"content": "all done"}, env=LONG)
+    assert r.rc == 0 and r.out.strip().endswith("all done") and os.path.exists(f"{r.d}/rest"), (r.rc, r.out, r.err[-500:])
+    a = r.asked()
+    assert a[3] == a[2] and time.time() - t0 > 30, (len(a), time.time() - t0)
+
+
+@check("three empty replies in a row beside a server: the run fails after three requests, and the server is stopped (#297)")
+def empty_three():
+    r = Run(bash(f"S=150 {S} srv", background=True), up("srv"), EMPTY, env=LONG, args=("--output-format", "json"))
+    stopped(r, "srv")
+    j = json.loads(r.out)
+    assert r.rc == 1 and j["status"] == "ERROR" and not j["response"] and len(r.asked()) == 5, (j, len(r.asked()))
+    assert "no text and no tool call in 3 replies in a row" in r.err, r.err[-500:]
+
+
+@check("empty replies beside a job that ends: its end wakes the model each time, and no request is sent before it")
+def empty_wakes():
+    r = Run(*[t for i in range(4) for t in (bash("sleep 1.5", background=True), EMPTY)], {"content": "built"})
+    assert r.rc == 0 and r.out.strip() == "built" and "asking again" not in r.err, (r.rc, r.out, r.err[-500:])
+    a = r.asked()
+    assert len(a) == 9 and all("exited with code 0" in m[-1]["content"] for m in a[2::2]), [m[-1] for m in a]
+
+
+@check("an empty reply beside a job at AWL_DEADLINE's stop point: the final report is asked for (#297)")
+def empty_deadline():
+    r = Run(bash(f"{S} srv", background=True), up("srv"), EMPTY, {"content": "the report"}, env={"AWL_DEADLINE": "5"})
+    a = r.asked()
+    assert r.out.strip() == "the report" and "deadline is near" in a[-1][-1]["content"], (r.rc, r.out, r.err[-500:])
+
+
+@check("Ctrl-C ends the wait of an empty reply")
+def empty_cancel():
+    r = Run(bash(f"{S} srv", background=True), EMPTY, interrupt="srv", env=LONG)
+    stopped(r, "srv", rc=130)
+    assert "waiting for 1 background job" in r.err, r.err[-500:]
 
 
 def one(c):
