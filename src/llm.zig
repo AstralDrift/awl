@@ -504,9 +504,41 @@ fn event(data: []const u8, t: *Turn) Error!void {
             }
         };
         if (ch.finish_reason) |f| {
+            const filtered = std.mem.eql(u8, f.v, "content_filter");
+            if (filtered or brokenOff(f.v)) {
+                var b: [128]u8 = undefined;
+                setDetail(std.fmt.bufPrint(&b, "{s} (finish_reason {s})", .{ if (filtered) "the server's content filter stopped the reply" else "the server broke off its reply", f.v }) catch f.v, false);
+                lasting = filtered;
+                return error.Server;
+            }
             t.whole = t.whole or f.v.len > 0;
             t.length_cut = t.length_cut or std.mem.eql(u8, f.v, "length");
         }
+    }
+}
+
+fn brokenOff(finish: []const u8) bool {
+    for ([_][]const u8{ "error", "abort", "insufficient_system_resource" }) |s| if (std.mem.eql(u8, finish, s)) return true;
+    return false;
+}
+
+test "a finish_reason that names a failure fails the reply, whole calls or not; an unknown one ends it" {
+    const t = std.testing;
+    defer detail_len = 0;
+    defer lasting = false;
+    for ([_][]const u8{ "error", "abort", "insufficient_system_resource", "content_filter", "stop", "eos", "tool_calls" }, 0..) |f, i| {
+        var turn = Turn{};
+        lasting = false;
+        var b: [256]u8 = undefined;
+        const got = event(try std.fmt.bufPrint(&b, "{{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"name\":\"n\",\"arguments\":\"{{}}\"}}}}]}},\"finish_reason\":\"{s}\"}}]}}", .{f}), &turn);
+        if (i < 4) {
+            try t.expectError(error.Server, got);
+            try t.expect(!turn.whole and std.mem.indexOf(u8, said(), f) != null);
+        } else {
+            try got;
+            try t.expect(turn.whole);
+        }
+        try t.expectEqual(i == 3, lasting);
     }
 }
 

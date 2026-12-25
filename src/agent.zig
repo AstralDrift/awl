@@ -1231,6 +1231,17 @@ pub var wait_jobs = false;
 const agent_wait_ms = 10 * std.time.ms_per_min;
 const job_wait_ms = 30 * std.time.ms_per_s;
 
+fn workWait() u64 {
+    return if (tools.agentsRunning() > 0) agent_wait_ms else job_wait_ms;
+}
+
+fn waitWork(most: u64) error{Cancel}!u64 {
+    ui.note("waiting for {d} background job(s) or agent(s) to finish", .{tools.jobsRunning()});
+    const wait_ms = @min(most, timeLeftMs() orelse most); // AWL_DEADLINE: no wait past the stop point
+    try tools.waitJobs(wait_ms, &out);
+    return wait_ms;
+}
+
 pub const no_prompt = marked.Text{ .bytes = "" };
 
 pub fn user(text: []const u8, prompt: marked.Text) void {
@@ -1737,7 +1748,20 @@ fn runSteps() Outcome {
         // work running, an empty reply waits for it as before. A tool call left in the reasoning is not empty:
         // the text-call note below asks for it (resending the same request would likely bring it back), unless
         // no reasoning goes back (AWL_KEEP_REASONING=0), where the note would name text the model cannot see.
-        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and turn.repeat == .none and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0 and (keep_reasoning == 0 or textCall() == null)) {
+        out.reset();
+        const blank = turn.n == 0 and !turn.length_cut and !turn.think_cut and turn.repeat == .none and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and (keep_reasoning == 0 or textCall() == null);
+        if (blank and wait_jobs and tools.jobsRunning() > 0) {
+            tools.reapJobs(&out, false);
+            if (out.len == 0) _ = waitWork(workWait()) catch {
+                ui.interrupted();
+                return .cancelled;
+            };
+            if (out.len == 0 and pastStop()) {
+                why = .deadline;
+                break :steps;
+            }
+        }
+        if (blank and out.len == 0 and (wait_jobs or tools.jobsRunning() == 0)) {
             empty += 1;
             if (empty > 2) {
                 ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
@@ -1828,7 +1852,7 @@ fn runSteps() Outcome {
             for (turn.calls[0..turn.n], 0..) |*c, i| pushResult(c, step, i, cut_call_note, .{ .t = sys.wallMs(), .status = .cut, .by = .awl });
             continue;
         }
-        if (turn.n == 0) if (textCall()) |tc| {
+        if (turn.n == 0 and out.len == 0) if (textCall()) |tc| {
             // The server's tool-call parser missed a call the model wrote as text: nothing ran, and
             // the reply may not be an answer. Ask again (at most twice in a row); the text never runs.
             if (session.event("text_call", sys.wallMs())) |w| { // the third one too, before the run fails
@@ -1851,13 +1875,10 @@ fn runSteps() Outcome {
         if (turn.n == 0) {
             // A background job or agent that finished is told now, and the model goes on (as Claude
             // Code does). With nobody to come back (-p, --bg, --sub), awl waits for the next one.
-            out.reset();
             tools.reapJobs(&out, false);
             if (out.len == 0 and wait_jobs and !waited_out and tools.jobsRunning() > 0) {
-                ui.note("waiting for {d} background job(s) or agent(s) to finish", .{tools.jobsRunning()});
-                const most: u64 = if (tools.agentsRunning() > 0) agent_wait_ms else job_wait_ms;
-                const wait_ms = @min(most, timeLeftMs() orelse most); // AWL_DEADLINE: no wait past the stop point
-                tools.waitJobs(wait_ms, &out) catch {
+                const most = workWait();
+                const wait_ms = waitWork(most) catch {
                     ui.interrupted();
                     return .cancelled;
                 };

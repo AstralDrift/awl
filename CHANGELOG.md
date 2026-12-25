@@ -100,6 +100,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   sentence was the answer, with exit 0, and a tool call sent in part could run. A whole reply has a `finish_reason`,
   `[DONE]` or its token usage at the end; one of them is enough. `awl -p` without `--output-format json` cannot ask again
   once it has printed some of the reply: it ends with exit 1, as for every connection lost there.
+- An empty reply (no text, no tool call) beside a running background job is no longer the end of an `awl -p` run. With a server
+  running awl waited 30 s and ended as done, exit 0, with no answer. It still waits for the job, whose end wakes the model;
+  if none ends in that time it asks again, and a third empty reply in a row fails the run (#297).
+- A reply whose `finish_reason` is `error`, `abort` or `insufficient_system_resource` is asked for again like one cut off by a
+  lost connection, and none of its tool calls run. With `content_filter` the run fails and says so. Half a sentence was the
+  answer, with exit 0 (#301).
 - An answer that the model server gives before it has the whole request (a 401, a 413, a 429) is read, not lost.
 - `AWL_TIMEOUT` and Ctrl-C work while awl sends a request. A server that stopped reading held awl for ever.
 - Reading or editing a file that another program writes again at that moment (a job's log, a results file) no longer ends awl
