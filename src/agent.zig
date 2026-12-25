@@ -4526,7 +4526,7 @@ test "an effort that is not sent: only a quote in it is called one, not a server
         effort_refused = false;
         effort_refused_by_profile = false;
         tellEffort();
-        const want = if (model.len == 1) "effort a\"b not sent: it has a quote or backslash" else "Muse-Glimmer-1.5-30B does not take the effort \"a\"b\": using high (AWL_PROFILE=off sends it as written)";
+        const want = if (model.len == 1) "effort a\"b not sent: it has a quote or backslash" else "Muse-Glimmer-1.5-30B does not take the effort \"a\"b\": using xhigh (AWL_PROFILE=off sends it as written)";
         try t.expectEqualStrings(want, std.mem.trim(u8, HeadTest.shown.items(), " \n"));
     }
 }
@@ -4613,7 +4613,7 @@ test "a model switch: the head to the letter, and an effort the server refused s
     prompt_base = .{ .path = "/SYSTEM.md", .text = "Mine.\nModel: a\n" };
     h.fresh("a", ",{\"mcp\":\",\\\"tools\\\":[\"}");
     const a = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"medium\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
-    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
+    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"xhigh\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
     const sys_a = ",{\"mcp\":\",\\\"tools\\\":[\"}],\"messages\":[{\"role\":\"system\",\"content\":\"Mine.\\nModel: a\\n\\nWorking directory: ";
     try t.expect(std.mem.startsWith(u8, head.items(), a));
     setModel("muse-glimmer-1.5");
@@ -4645,7 +4645,7 @@ test "an effort the profile does not take: its own goes out, said once; the next
     effort = "minimal";
     h.fresh("a", "");
     const a = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"minimal\",\"max_tokens\":";
-    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":";
+    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"xhigh\",\"max_tokens\":";
     try t.expect(std.mem.startsWith(u8, head.items(), a));
     try t.expectEqualStrings("", HeadTest.shown.items());
     for (0..3) |_| {
@@ -4654,7 +4654,7 @@ test "an effort the profile does not take: its own goes out, said once; the next
         setModel("a");
         try t.expect(std.mem.startsWith(u8, head.items(), a));
     }
-    try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using high (AWL_PROFILE=off sends it as written)"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using xhigh (AWL_PROFILE=off sends it as written)"));
 }
 
 test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep leaves it" {

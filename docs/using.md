@@ -568,9 +568,9 @@ other effort names.
   when to stop. On 7 coding tasks run twice each, a prompt of awl's with that outline solved as many as the shared prompt
   (10 of 14 each) and took 37% more time and 36% more output tokens, so awl keeps the shared one. The shared prompt then
   still asked for short reasoning and had no rules; the one with rules has not been measured against it.
-- **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `--effort` wins,
-  then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
-  (`minimal`, `none`) awl uses `high` and says so once; nothing stops, and a model you switch to gets your value as
+- **Effort `xhigh`.** Glimmer's own default and its highest level, for problems where depth
+  matters more than time; other models get `medium`. `--effort` wins, then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
+  (`minimal`, `none`) awl uses `xhigh` and says so once; nothing stops, and a model you switch to gets your value as
   written.
 - **Effort `low` where awl asks for no thinking**, since Glimmer's thinking cannot be switched off: `AWL_THINKING=off`,
   the request after `AWL_THINK_MAX` or a reply cut off mid-thought, the report at a deadline or a spent token budget,
