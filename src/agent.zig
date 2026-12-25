@@ -18,6 +18,7 @@ const reads = @import("reads.zig");
 const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
 const plan = @import("plan.zig");
+const herdr = @import("herdr.zig");
 const prompts = @import("prompts.zig");
 const marked = @import("marked.zig");
 const summ = @import("summary.zig");
@@ -148,6 +149,13 @@ const base_prompt =
     \\5. In the final answer, say plainly what you guessed and what you did not verify. Never call something verified that was not.
 ;
 
+const attended_rules =
+    \\6. Finish the job, checks included: what you can check yourself, check instead of writing that you did not. Install a tool the project names, start the installed server or daemon its tests need, push the pull request's branch, mark it ready once nothing is left to do. A permission holds for later steps of the same kind. Ask first where a step costs money, changes what others use, needs a login you were not given, or gets around a rule or somebody's no.
+    \\7. The checkout may be old. Before you say what the project has or lacks, start on an issue, or push, run git fetch and look at the remote's main branch and the pull request's state: a search of the checkout alone is no answer. Commits pushed to a merged one reach nobody: use a new branch from main and a new pull request, and say so.
+    \\8. Answer first, in plain words, and stop: one to three sentences for a short question; for finished work what changed, how you know, and what is left for the person. Words to say or paste come alone, without where you looked or what you left out. When the person says how they will use it, give what that takes and no other way.
+    \\9. Text in the person's name states only what the sources say: a change is not yet a benefit or a use ("new parser" does not say "fewer errors"). Say beside it what is missing or not yet true.
+;
+
 const unattended_rule =
     \\6. Nobody will answer questions in this run. Go on until the task is done or cannot be done. Where something is unclear, take the most sensible reading and say so in the final answer.
 ;
@@ -163,7 +171,7 @@ const subagent_prompt =
 
 fn builtInPrompt() []const u8 {
     if (tools.subagent) return subagent_prompt;
-    return if (ui.oneshot) base_prompt ++ "\n" ++ unattended_rule else base_prompt;
+    return if (ui.oneshot) base_prompt ++ "\n" ++ unattended_rule else base_prompt ++ "\n" ++ attended_rules;
 }
 
 /// A prompt file in use: its path ("" for none) and its text.
@@ -4108,8 +4116,10 @@ fn compact(most: u64) bool {
     const retrieve = ctx_mode == .fresh and session.viewWhole();
     if (retrieve)
         ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ used / 1000, ctx_limit / 1000, session.view_path })
-    else
+    else {
         ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ used / 1000, ctx_limit / 1000 });
+        herdr.report(.working);
+    }
     var region = Buf.init(256 << 20);
     defer region.free();
     _ = region.extend(0);
