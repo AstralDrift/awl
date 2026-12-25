@@ -2616,7 +2616,128 @@ pub fn keepText(text: []const u8, name: *[64]u8) ?[]const u8 {
     return path;
 }
 
-const log_capped = "\n[awl: log capped at 64 MB; the command went on]\n";
+const tee_flags = blk: {
+    var f = log_flags;
+    f.ACCMODE = .RDWR;
+    break :blk f;
+};
+
+const Log = struct {
+    fd: sys.fd_t = -1,
+    pos: usize = 0,
+    round: bool = false,
+    failing: bool = false,
+    lost: bool = false,
+
+    const half = log_cap / 2;
+    const cut = "\n[awl: the middle of this output is left out here; its last 32 MB follow]\n";
+    const start = half + cut.len;
+    const end = start + half;
+    const no_room = "\n[awl: the disk was full: some output is missing here]\n";
+    const unsorted = "\n[awl: this copy was stopped while it put the 32 MB above in order]\n";
+
+    fn put(l: *Log, bytes: []const u8) void {
+        if (l.fd < 0) return;
+        var s = bytes;
+        while (s.len > 0) {
+            if (l.pos == end) {
+                if (!l.round) _ = l.write(cut, half);
+                l.round = true;
+                l.pos = start;
+            }
+            const n = l.write(s[0..@min(s.len, end - l.pos)], l.pos);
+            l.pos += n;
+            s = s[n..];
+            if (n > 0) {
+                l.failing = false;
+                continue;
+            }
+            if (!l.failing and !l.round and l.pos >= no_room.len) _ = l.write(no_room, l.pos - no_room.len);
+            l.failing = true;
+            l.lost = true;
+            break;
+        }
+        if (!l.round) return;
+        var b: [200]u8 = undefined;
+        _ = l.write(std.fmt.bufPrint(&b, "\n[awl: over 64 MB: until the job ends, its newest output is not here at the end but before byte {d}: head -c {d} this file | tail]\n", .{ l.pos, l.pos }) catch return, end);
+    }
+
+    fn write(l: *const Log, s: []const u8, at: usize) usize {
+        while (true) return sys.check(linux.pwrite(l.fd, s.ptr, s.len, @intCast(at))) catch |e| {
+            if (e == error.Interrupted) continue;
+            return 0;
+        };
+    }
+
+    fn finish(l: *Log) void {
+        if (l.fd < 0 or !l.round) return;
+        l.round = false;
+        _ = l.write(unsorted, end);
+        _ = linux.ftruncate(l.fd, end + unsorted.len);
+        if (l.pos < end and !(l.reverse(start, l.pos) and l.reverse(l.pos, end) and l.reverse(start, end))) return;
+        _ = linux.ftruncate(l.fd, end);
+        l.pos = end;
+    }
+
+    fn reverse(l: *const Log, from: usize, to: usize) bool {
+        var x: [32 << 10]u8 = undefined;
+        var y: [32 << 10]u8 = undefined;
+        var a = from;
+        var b = to;
+        while (b - a > 1) {
+            const n = @min(x.len, (b - a) / 2);
+            b -= n;
+            if (!l.all(.read, x[0..n], a) or !l.all(.read, y[0..n], b)) return false;
+            std.mem.reverse(u8, x[0..n]);
+            std.mem.reverse(u8, y[0..n]);
+            if (!l.all(.write, y[0..n], a) or !l.all(.write, x[0..n], b)) return false;
+            a += n;
+        }
+        return true;
+    }
+
+    fn all(l: *const Log, how: enum { read, write }, s: []u8, at: usize) bool {
+        var i: usize = 0;
+        while (i < s.len) {
+            const off: i64 = @intCast(at + i);
+            const rc = if (how == .read) linux.pread(l.fd, s[i..].ptr, s.len - i, off) else linux.pwrite(l.fd, s[i..].ptr, s.len - i, off);
+            const n = sys.check(rc) catch |e| if (e == error.Interrupted) continue else return false;
+            if (n == 0) return false;
+            i += n;
+        }
+        return true;
+    }
+};
+
+test "Log: what is over 64 MB keeps its first and last 32 MB in order, read while it grows and at its end" {
+    var pb: [64]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-ring.log", .{linux.getpid()});
+    var l = Log{ .fd = try sys.open(path, tee_flags, 0o600) };
+    defer sys.close(l.fd);
+    _ = linux.unlink(path);
+    var chunk: [1000]u8 = undefined;
+    var n: u64 = 0;
+    const lines = 9_500_000;
+    while (n < lines) : (n += 100) {
+        for (0..100) |i| _ = std.fmt.bufPrint(chunk[i * 10 ..][0..10], "{d:0>9}\n", .{n + i}) catch unreachable;
+        l.put(&chunk);
+    }
+    var got: [Log.cut.len + 32]u8 = undefined;
+    try t.expect(l.round and l.all(.read, got[0..10], l.pos - 10));
+    try t.expectEqualStrings("009499999\n", got[0..10]);
+    l.finish();
+    try t.expect(!l.lost and !l.all(.read, got[0..1], Log.end));
+    try t.expect(l.all(.read, got[0..], Log.half - 12));
+    try t.expect(std.mem.startsWith(u8, &got, "003355442\n00" ++ Log.cut));
+    const from = lines * 10 - Log.half;
+    var at: usize = 0;
+    while (at < Log.half) : (at += 9973) {
+        try t.expect(l.all(.read, got[0..1], Log.start + at));
+        var nb: [10]u8 = undefined;
+        const line = try std.fmt.bufPrint(&nb, "{d:0>9}\n", .{(from + at) / 10});
+        try t.expectEqual(line[(from + at) % 10], got[0]);
+    }
+}
 
 /// Results start with this; context elision keeps every message that carries it.
 pub const todo_marker = "Checklist (current):";
@@ -3043,6 +3164,7 @@ const Job = struct {
     pid: linux.pid_t = 0,
     grp: linux.pid_t = 0,
     drain: linux.pid_t = 0,
+    lost: bool = false,
     pipe: u64 = 0,
     id: usize = 0,
     session: u32 = 0,
@@ -3110,7 +3232,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     var lfd: sys.fd_t = -1;
     var tries: usize = 0;
     while (tries < 8) : (tries += 1) { // a name a command planted (a link into $HOME) is skipped, never followed
-        lfd = sys.open(path, log_flags, 0o600) catch |e| {
+        lfd = sys.open(path, if (tracked()) tee_flags else log_flags, 0o600) catch |e| {
             if (e != error.Exists) return errMsg(out, "background", path, e);
             job_seq += 1;
             path = std.fmt.bufPrint(&slot.log, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), job_seq }) catch return false;
@@ -3128,7 +3250,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
             return errMsg(out, "background", "pipe", error.Sys);
         }
         pipe = inode(p[0]);
-        const d = forkDrain(p[0], lfd, 0);
+        const d = forkDrain(p[0], .{ .fd = lfd });
         sys.close(p[0]);
         sys.close(lfd);
         lfd = p[1];
@@ -3190,11 +3312,11 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
 /// Take over a command that is still running at its timeout as a background job: a drainer process keeps copying
 /// its pipe into the log file (double-forked, so init reaps it), and the job table reports its exit like any job's.
 /// False (caller kills it) when the job table is full or there is no log file.
-fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
-    if (log_fd < 0 or log_path.len == 0) return false;
+fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
+    if (log.fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot() orelse return false;
     if (tracked()) {
-        const drainer = forkDrain(pipe_fd, log_fd, logged) orelse return false;
+        const drainer = forkDrain(pipe_fd, log) orelse return false;
         addJob(slot, pid, 0, log_path, argv);
         slot.drain = drainer;
         slot.pipe = inode(pipe_fd);
@@ -3204,7 +3326,7 @@ fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path
     if (linux.errno(d) != .SUCCESS) return false;
     if (d == 0) {
         if (linux.fork() != 0) linux.exit_group(0);
-        drain(pipe_fd, log_fd, logged);
+        drain(pipe_fd, log);
     }
     var st: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(d), &st, 0, null)) == .INTR) {}
@@ -3216,30 +3338,34 @@ fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path
 /// drainer (awl's child, in a group of its own) copies that output into the log until the last writer closes it,
 /// so a server keeps working instead of dying on a closed pipe. False (the pipe is closed, as before) when the job
 /// table is full or there is no log file.
-fn holdOutput(grp: linux.pid_t, pipe_fd: i32, log_fd: i32, logged: usize, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
-    if (log_fd < 0 or log_path.len == 0) return false;
+fn holdOutput(grp: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
+    if (log.fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot() orelse return false;
-    addJob(slot, forkDrain(pipe_fd, log_fd, logged) orelse return false, grp, log_path, argv);
+    addJob(slot, forkDrain(pipe_fd, log) orelse return false, grp, log_path, argv);
     slot.pipe = inode(pipe_fd);
     return true;
 }
 
-fn forkDrain(pipe_fd: i32, log_fd: i32, logged: usize) ?linux.pid_t {
+fn forkDrain(pipe_fd: i32, log: Log) ?linux.pid_t {
     const d = linux.fork();
     if (linux.errno(d) != .SUCCESS) return null;
     if (d == 0) {
         _ = linux.setpgid(0, 0); // no Ctrl-C from awl's terminal; killJobs stops it with its group
         sys.unblockAll();
-        drain(pipe_fd, log_fd, logged);
+        drain(pipe_fd, log);
     }
     _ = linux.setpgid(@intCast(d), @intCast(d)); // as the child does: a killJobs before it runs still reaches it
     return @intCast(d);
 }
 
 fn hasEnded(pid: linux.pid_t) bool {
+    return endedWith(pid) != null;
+}
+
+fn endedWith(pid: linux.pid_t) ?u32 {
     var status: u32 = 0;
     const rc = linux.wait4(pid, &status, 1, null);
-    return linux.errno(rc) == .SUCCESS and rc != 0;
+    return if (linux.errno(rc) == .SUCCESS and rc != 0) status else null;
 }
 
 fn endsSoon(pid: linux.pid_t) bool {
@@ -3258,16 +3384,52 @@ fn holdRest(j: *Job) void {
 }
 
 fn settle(j: *Job) void {
-    if (j.drain != 0 and endsSoon(j.drain)) j.drain = 0;
+    settleLog(j);
     holdRest(j);
 }
 
-/// A drainer: copy the pipe into the log until every writer has closed it (past log_cap it reads and drops).
+const copy_lost = 1;
+
+fn settleLog(j: *Job) void {
+    if (j.drain == 0) return;
+    const status = copierEnds(j, j.drain) orelse return;
+    j.lost = status == copy_lost << 8;
+    j.drain = 0;
+}
+
+fn copierEnds(j: *const Job, copier: linux.pid_t) ?u32 {
+    const sorting = logHas(j) == .cut and findProc(.output, j.pipe) == null;
+    for (0..if (sorting) 400 else 20) |_| {
+        if (endedWith(copier)) |status| return status;
+        sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+    }
+    return null;
+}
+
+fn logHas(j: *const Job) enum { all, cut, gone } {
+    var pb: [100]u8 = undefined;
+    const rc = linux.open(sys.z(&pb, j.log[0..j.log_n]), .{ .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true }, 0);
+    if (linux.errno(rc) == .NOENT) return .gone;
+    if (linux.errno(rc) != .SUCCESS) return .all;
+    const l = Log{ .fd = @intCast(rc) };
+    defer sys.close(l.fd);
+    var b: [Log.cut.len]u8 = undefined;
+    return if (l.all(.read, &b, Log.half) and std.mem.eql(u8, &b, Log.cut)) .cut else .all;
+}
+
+fn logNote(j: *const Job) []const u8 {
+    return switch (logHas(j)) {
+        .all => if (j.lost) " (part of it is missing: the disk was full)" else "",
+        .cut => if (j.lost) " (its first and last 32 MB, and part of those is missing: the disk was full)" else " (its first and last 32 MB; the middle is left out)",
+        .gone => " (deleted since: that output is lost)",
+    };
+}
+
 /// It can outlive awl if awl is killed: holding awl's files would keep the session's lock, and a resume refused,
 /// and holding awl's stdout would keep whoever reads awl's output waiting. So it keeps only the pipe and the log.
-fn drain(pipe_fd_in: i32, log_fd_in: i32, logged: usize) noreturn {
+fn drain(pipe_fd_in: i32, log_in: Log) noreturn {
     const p_hi = linux.fcntl(pipe_fd_in, linux.F.DUPFD, 10); // above 0-2 first, so neither is lost if one is 0 or 1
-    const l_hi = linux.fcntl(log_fd_in, linux.F.DUPFD, 10);
+    const l_hi = linux.fcntl(log_in.fd, linux.F.DUPFD, 10);
     _ = linux.dup2(@intCast(p_hi), 0); // pipe and log become 0 and 1
     _ = linux.dup2(@intCast(l_hi), 1);
     const devnull = linux.open("/dev/null", .{ .ACCMODE = .WRONLY }, 0);
@@ -3276,18 +3438,16 @@ fn drain(pipe_fd_in: i32, log_fd_in: i32, logged: usize) noreturn {
         _ = linux.close(@intCast(f));
     };
     const pipe_fd = 0;
-    const log_fd = 1;
+    var log = log_in;
+    log.fd = 1;
     var b: [16384]u8 = undefined;
-    var total = logged;
     while (true) {
         const n = sys.read(pipe_fd, &b) catch 0;
         if (n == 0) break;
-        if (total >= log_cap) continue;
-        sys.writeAll(log_fd, b[0..n]) catch {};
-        total += n;
-        if (total >= log_cap) sys.writeAll(log_fd, log_capped) catch {};
+        log.put(b[0..n]);
     }
-    linux.exit_group(0);
+    log.finish();
+    linux.exit_group(if (log.lost) copy_lost else 0);
 }
 
 fn inode(fd: i32) u64 {
@@ -3324,18 +3484,24 @@ pub fn reapJobs(out: *Buf, held: bool) void {
         var status: u32 = 0;
         const rc = linux.wait4(j.pid, &status, 1, null); // WNOHANG
         if (linux.errno(rc) != .SUCCESS or rc == 0) continue;
+        if (j.grp != 0 and status == copy_lost << 8) {
+            j.lost = true;
+            status = 0;
+        }
         const code: u32 = if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f);
+        settleLog(j);
+        const note = logNote(j);
         if (j.stopped) {
-            out.print("[background job {d} ({s}) was stopped by the user; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
+            out.print("[background job {d} ({s}) was stopped by the user; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n], note });
         } else if (j.grp != 0) {
-            out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
-        } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n] });
+            out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n], note });
+        } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n], note });
         if (j.grp == 0) jobEnded(j.id, j.session, false, if (j.stopped) null else code);
         addEnd(.{ .id = j.id, .how = if (j.stopped) .stopped else if (j.grp != 0) .ended else .exited, .code = code, .ms = if (j.t0 > 0) (j.end -| j.t0) / std.time.ns_per_ms else 0 }, j.line[0..j.line_n]);
         if (code > 128) hideStopped(out);
         std.mem.copyBackwards(Job, past[1..], past[0 .. past.len - 1]);
         past[0] = j.*;
-        settle(j);
+        holdRest(j);
     }
     for (&bg) |*b| if (b.id != 0 and bgReady(b)) finishBg(b, out);
 }
@@ -3594,7 +3760,7 @@ pub fn leaveJobs() void {
             ui.note("background job {d} ({s}) goes on without awl: pid {d}, output in {s}. Stop it with: kill --{s}", .{ j.id, j.cmd[0..j.cmd_n], p, j.log[0..j.log_n], stop.items() });
             continue;
         }
-        const over = if (waited) hasEnded(j.pid) else endsSoon(j.pid);
+        const over = if (waited) hasEnded(j.pid) else copierEnds(j, j.pid) != null;
         waited = true;
         if (!over) ui.note("background job {d} ({s}) goes on without awl, output in {s}. awl does not know its pid: only descriptors other than 1 and 2 hold that output", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n] });
     }
@@ -3935,11 +4101,11 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             log_seq += 1;
             log_path = std.fmt.bufPrint(&log_b, "/tmp/awl-{d}-{d}.log", .{ linux.getpid(), log_seq }) catch "";
             if (log_path.len == 0) break;
-            log_fd = sys.open(log_path, log_flags, 0o600) catch -1;
+            log_fd = sys.open(log_path, tee_flags, 0o600) catch -1;
         }
         if (log_fd < 0) log_path = "";
     }
-    var log_total: usize = 0;
+    var log = Log{ .fd = log_fd };
     var total: usize = 0;
     var dropped: usize = 0;
     var tn: usize = 0; // bytes written into tail ring (monotonic)
@@ -4012,11 +4178,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var c = chunk[0..n];
         total += n;
         nl += std.mem.count(u8, c, "\n");
-        if (log_fd >= 0 and log_total < log_cap) { // a runaway command must not fill a RAM-backed /tmp
-            sys.writeAll(log_fd, c) catch {};
-            log_total += n;
-            if (log_total >= log_cap) sys.writeAll(log_fd, log_capped) catch {};
-        }
+        log.put(c);
         if (kind == .bash and sys.tick != null) running.feed(c, now);
         if (kind == .bash) { // progress frames (text\r) collapse to the last as they come, so they do not fill the head
             while (c.len > 0 and !in_tail and out.len - base < head_cap) : (c = c[1..]) {
@@ -4065,7 +4227,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap); // a last line with no \n
     // Still running at the timeout: keep it as a background job (output so far now, the rest in the log) instead of
     // killing it and losing the work; a full job table or a command run without a log file is killed as before.
-    const adopted = timed_out and adoptable and adoptJob(pid, p[0], log_fd, log_total, log_path, argv);
+    const adopted = timed_out and adoptable and adoptJob(pid, p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
     var reaped = false;
@@ -4081,10 +4243,11 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
     if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
     const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
-    const kept = (held or escaped) and holdOutput(pid, p[0], log_fd, log_total, log_path, argv);
+    const kept = (held or escaped) and holdOutput(pid, p[0], log, log_path, argv);
+    if (!adopted and !kept) log.finish();
     if (log_fd >= 0) sys.close(log_fd);
     if (kind == .bash and log_fd >= 0) {
-        shape(out, base, tn, tail_cap, dropped, total, nl, log_path);
+        shape(out, base, tn, tail_cap, dropped, total, nl, log_path, log.lost);
     } else if (tn > 0) {
         var tail = keptTail(tn, tail_cap);
         if (dropped > 0) { // a key cut in two by the omission matches no shape: both halves go with it
@@ -4162,7 +4325,7 @@ fn keptTail(tn: usize, cap: usize) []u8 {
 /// bash: put the tail after the head in `out`, as the model sees it. A cut lands on whole lines (or a whole
 /// UTF-8 character when a line is too long), its marker gives the omitted lines' numbers in the log with a
 /// way to read them, and a progress frame (text\r) is replaced by the one after it.
-fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, total: usize, nl: usize, log_path: []const u8) void {
+fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, total: usize, nl: usize, log_path: []const u8, lost: bool) void {
     var tail = keptTail(tn, tail_cap);
     if (dropped == 0) { // head and tail meet: nothing was cut
         out.add(tail);
@@ -4194,8 +4357,10 @@ fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, tot
     const a = head_nl + 1;
     const b = @max(a, lines -| shown);
     if (a == b) out.print("\n[… part of line {d} of {d} omitted", .{ a, lines }) else out.print("\n[… lines {d}-{d} of {d} omitted", .{ a, b, lines });
-    if (total > log_cap) { // past the cap the log stops: its last lines are not there
-        out.print(": the output ({d} KB) is in {s} up to its first 64 MB", .{ (total + 1023) / 1024, log_path });
+    if (lost) {
+        out.print(": the output ({d} KB) is in {s} but for what the full disk did not take", .{ (total + 1023) / 1024, log_path });
+    } else if (total > Log.end) {
+        out.print(": the first and the last 32 MB of the output ({d} KB) are in {s} (lines after the part left out have other numbers there)", .{ (total + 1023) / 1024, log_path });
     } else out.print(": the full output ({d} KB) is in {s}", .{ (total + 1023) / 1024, log_path });
     out.print(". Read them with sed -n '{d},{d}p' {s}, or search it with grep -n PATTERN {s}; they were not searched, so look there before you conclude something is missing …]\n", .{ a, b, log_path, log_path });
     out.add(tail);

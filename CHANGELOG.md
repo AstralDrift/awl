@@ -62,6 +62,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A server a command starts with `&` is no longer cut off from its output when 16 others run, a command past its timeout
   is no longer killed because 16 jobs run, and what a finished background job left running takes no job's place. With more
   jobs than the agents view lists, it lists the newest.
+- The log of a command or a background job over 64 MB keeps its first and last 32 MB; it stopped at 64 MB, so the end was
+  lost. The file and the notice of the job's end say so, and also when a full disk took only a part or the log was deleted.
 - A message of yours, the first one too, that awl estimates at over a third of the context window (by the server's count
   that is between a quarter and a half) no longer fills each fresh context again: a context reset carries it by its start
   and end and names the lines of the session view that hold all of it. With a first prompt of 100 KB in a 32K window a run
