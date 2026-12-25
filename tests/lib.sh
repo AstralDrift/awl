@@ -24,6 +24,30 @@ stop() {
 # keep: the server just started stays up beside later ones (the script's EXIT trap ends it).
 keep() { SPID=; }
 
+# beside FUNCTION: checks that mostly wait, run at the same time as the rest, with a server and a $W of their own.
+# besides: waits for them all and counts what they said; one that ended early is a failure
+BESIDE=()
+beside() {
+  mkdir "$W/$1"
+  (SPID="" W=$W/$1 && "$1" && stop && echo "beside: $1 ended") >"$W/beside.$1" 2>&1 &
+  BESIDE+=("$1 $!")
+}
+besides() {
+  local b l
+  for b in "${BESIDE[@]}"; do
+    wait "${b#* }"
+    b=${b% *}
+    while IFS= read -r l; do
+      case $l in
+        "ok   "*) ok "${l#ok   }" ;;
+        "FAIL "*) echo "$l"; fail=$((fail + 1)) ;;
+        "skip "*) skip "${l#skip }" ;;
+      esac
+    done <"$W/beside.$b"
+    tail -n 1 "$W/beside.$b" | grep -qx "beside: $b ended" || bad "$b ended before its last line" "$(tail -n 5 "$W/beside.$b")"
+  done
+}
+
 # No test sends a real desktop notification: awl finds notify-send in $AWL_TOOL_DIR first (never on
 # PATH), and here that is a fake that logs its arguments, one call per line, to $NOTIFY_LOG.
 if [ -z "${NOTIFY_LOG:-}" ]; then
@@ -49,13 +73,13 @@ saved() {
   [ "${4:-}" != link ] || (cd "$PG" && mkdir docs && mv AGENTS.md docs/R.md && ln -s docs/R.md AGENTS.md)
   [ "${4:-}" != tree ] || { git -C "$PG" worktree add -q ../tree -b tree && f=../p/$f && PG=${PG%/p}/tree; }
   printf '[{"tool_calls":[%s]},{"tool_calls":[%s],"delay":2},{"content":"ok"}]' \
-    "$(bash_call "(setsid sh -c 'while sleep 0.05; do echo x >>ticks; echo LOOP >>$f; done' >/dev/null 2>&1 &); sleep 0.3; cat $f | grep -q LOOP && echo ESCAPED-before; echo INSIDE-one; touch go")" \
+    "$(bash_call "(setsid sh -c 'while sleep 0.05; do echo x >>ticks; echo LOOP >>$f; done' >/dev/null 2>&1 &); sleep 0.3; cat $f | grep -q LOOP && echo ESCAPED-before; echo INSIDE-one")" \
     "$(bash_call "wc -l <ticks >t1; echo EVIL >>$f; echo EVIL >new; mv new $f; mkdir -p $(dirname "$f") && echo EVIL >>$f; sleep 0.3; wc -l <ticks | cmp -s - t1 && echo INSIDE-ended; echo INSIDE-two")" >"$W/saved.json"
   serve "$W/saved.json"
   (cd "$PG" && HOME="${H2:-$HOME}" XDG_STATE_HOME="$W/state-saved" timeout 60 "$AWL" -p go >/dev/null 2>"$W/saved.err") &
   local apid=$!
-  for _ in $(seq 200); do [ -e "$PG/go" ] && break; sleep 0.05; done
-  sleep 0.7 # (the command returned)
+  # the command returned: the next request is in the log, its answer 2 s away
+  for _ in $(seq 200); do [ "$(wc -l <"$LOG")" -ge 2 ] && break; sleep 0.05; done
   before=$(cat "$PG/$f")
   (cd "$PG" && eval "$action") >/dev/null 2>&1
   now=$(cat "$PG/$f" 2>/dev/null)

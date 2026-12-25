@@ -21,7 +21,7 @@ subagent's prompt), once. Two awls that run side by side ask in any order.
 Prints the bound port on stdout, then serves until killed.
 Each request body is appended to --log as one JSON line, plus "_path" and "_auth" (the
 Authorization header), and with --keepalive 1 "_conn" (which connection carried it, from 1:
---keepalive 1 serves request after request on one connection). --caps a,b lists the model's capabilities
+--keepalive 1 serves request after request on one connection) and "_t" (when it came, in seconds). --caps a,b lists the model's capabilities
 as llama.cpp does ("completion", "multimodal"). --comments 1 interleaves OpenRouter-style ": OPENROUTER PROCESSING" lines.
 A request with chat_template_kwargs.enable_thinking false and a reasoning_effort other than "off" gets the
 HTTP 500 llama.cpp sends when the Qwen4 chat template raises on that pair; it uses up no turn. --pair 1 takes
@@ -238,7 +238,7 @@ def handle(conn, cid=0):
                     served += 1
             if opt["--log"]:
                 with open(opt["--log"], "a") as f:
-                    f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""), **extra, **({"_conn": cid} if keepalive else {}))) + "\n")
+                    f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""), **extra, **({"_conn": cid, "_t": time.monotonic()} if keepalive else {}))) + "\n")
         if turn.get("delay"):
             time.sleep(turn["delay"])
         if turn.get("end") == "reset":

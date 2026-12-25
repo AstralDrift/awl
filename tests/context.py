@@ -258,14 +258,19 @@ def figure():
     assert f[1] < f[2] and abs(f[2] - sent[2]) <= sent[2] / 10, (f, sent)
 
 
-@check("after a fresh context the figures are the fresh context's")
+@check("after a fresh context the figures are the fresh context's, and -c starts one again: the loaded history is not the fresh context's count")
 def refigured():
     r = Run(START + fill(131072, 0.8) + [reads(16)] + END, 131072)
     yield r
     held(r)
+    kept(r)
     i = r.fresh[0]
     f = [int(x) for t in r.tools(i) for x in re.findall(r"context (\d+)k of 131k\]$", t)]
     assert f == sorted(f) and r.reqs[i]["_tokens"] // 1000 <= f[-1] <= 131 * 85 // 100 + 1, (f, r.reqs[i]["_tokens"])
+    r2 = Run([{"content": "all done"}], 131072, args=["-c"], prompt="second task", d=r.d)
+    yield r2
+    held(r2)
+    assert r2.fresh == [0], r2.fresh
 
 
 @check("the notice that room is tight comes once in a context, before its end, and not in a run with room")
@@ -551,18 +556,6 @@ def resumed_as_is(kind, usage):
 for kind in KINDS:
     checks.append((f"-c at 80% of 128K goes on as it was: {kind}", resumed_as_is(kind, True)))
     checks.append((f"a server that sends no usage, 70% of 128K, then -c: no fresh context: {kind}", resumed_as_is(kind, False)))
-
-
-@check("-c after a fresh context: the whole history is loaded, so the fresh context's count is not its count")
-def resumed_after_fresh():
-    w = 131072
-    a = Run(START + fill(w, 0.8) + [reads(16)] + END, w)
-    yield a
-    kept(a)
-    r = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d)
-    yield r
-    held(r)
-    assert r.fresh == [0], r.fresh
 
 
 @check("-c of a session with no count: prose at 60% goes on as it was; numbers past the window: refused, a fresh context, done")

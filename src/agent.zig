@@ -5100,7 +5100,7 @@ test "a reply's calls and their results go into the next request as valid JSON, 
         c.id.n = len;
         try t.expect(c.name.add("read"));
         c.args.add("{\"path\":\"");
-        @memset(c.args.extend(2 << 20), 'p');
+        @memset(c.args.extend(if (len == llm.max_id) 2 << 20 else 64 << 10), 'p');
         c.args.add("\"}");
         pushAssistant(3);
         pushResult(c, 3, 1, "ok", .{ .t = 0 });

@@ -48,6 +48,18 @@ msgs = [m for m in lines if 'role' in m]
 raw = [m['content'] for m in msgs if m['role'] == 'tool']
 results = [budget.strip(r) for r in raw]
 $1" "$LOG" "${SESSION:-}"; }
+# sumpy CODE: check the run summary, AWL_SUMMARY="$W/sum.json": one JSON object when a -p run ends (docs/embedding.md)
+sumpy() { python3 -c "import json, sys
+s = json.load(open(sys.argv[1]))
+assert s['version'] == 1, s
+assert set(s) - {'error'} == {'version', 'awl', 'status', 'exit', 'steps', 'tool_calls', 'commands', 'files_written', 'session'}, sorted(s)
+outcomes = {'exit', 'timed_out', 'interrupted', 'background', 'not_run'}
+for c in s['commands']:
+    assert len(set(c) & outcomes) == 1 and set(c) - outcomes == {'command'}, c
+    if 'not_run' in c:
+        r = c['not_run']
+        assert isinstance(r, str) and 0 < len(r) <= 300 and '\n' not in r, repr(r)
+$1" "$W/sum.json"; }
 
 # 1. A -p run: exit 0, empty AWL_KEY sent as is (no key file fallback), the session file in
 #    $XDG_STATE_HOME/awl/sessions, OpenAI-style messages, and the bash result endings.
@@ -57,7 +69,7 @@ cat >"$W/one.json" <<'EOF'
  {"content":"All done."}]
 EOF
 serve "$W/one.json"
-run -- "do it"
+run AWL_SUMMARY="$W/sum.json" -- "do it"
 [ $RC -eq 0 ] && ok "-p: exit 0 when the model finishes" || bad "-p exit" "rc=$RC $(cat "$W/err")"
 [ "$OUT" = $'Working.\nAll done.' ] && ok "-p: stdout is the model's text, one reply per line, the final reply last" || bad "-p stdout" "$OUT"
 [[ $SESSION == "$W"/state/awl/sessions/*.jsonl ]] && ok "session file in \$XDG_STATE_HOME/awl/sessions/" || bad "session path" "'$SESSION' $(find "$W/state" "$H/.local/state" -name '*.jsonl')"
@@ -106,6 +118,18 @@ assert tools == [("bash", "ok", 0), ("bash", "failed", 3), ("bash", "ok", 0), ("
 assert all(r["ms"] >= 0 for r in recs if r["awl"] == "tool"), recs
 assert recs[-1]["outcome"] == "done" and recs[-1]["ms"] >= 0, recs[-1]
 ' && ok "session records: start, prompt, request, tool and end, each with its time; a message record is the line before its message" || bad "session records" "see above"
+sumpy "
+assert s['status'] == 'done' and s['exit'] == 0 and s['steps'] == 3, s
+assert s['awl'] == '$("$AWL" --version | cut -c5-)', s['awl']
+assert s['tool_calls'] == {'bash': 5, 'write': 1, 'nope': 1}, s['tool_calls']
+cs = s['commands']
+assert cs[:3] == [{'command': 'printf hi', 'exit': 0}, {'command': 'echo out; exit 3', 'exit': 3}, {'command': 'true', 'exit': 0}], cs
+assert cs[3]['command'] is None and cs[3]['not_run'].startswith('invalid arguments for bash'), cs[3]
+assert cs[4]['command'] is None and 'not valid JSON' in cs[4]['not_run'], cs[4]
+assert s['files_written'] == ['new.txt'], s['files_written']
+assert s['session'] == '$SESSION', s['session']
+assert 'error' not in s, s
+" && ok "AWL_SUMMARY: done, steps, tool counts, each command's exit, files written, session path" || bad "AWL_SUMMARY done" "$(cat "$W/sum.json")"
 stop
 
 # 2. Without AWL_KEY the key file is the fallback (what embedders avoid by always setting it).
@@ -118,12 +142,14 @@ stop
 #    model was told how many steps were left; an unreachable model is 1; bad settings are 2.
 echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"true"}}]}]' >"$W/loop.json"
 serve "$W/loop.json"
-run AWL_MAX_STEPS=10 -- "loop"
+rm -f "$W/sum.json"
+run AWL_MAX_STEPS=10 AWL_SUMMARY="$W/sum.json" -- "loop"
 [ $RC -eq 1 ] && ok "step limit: exit 1" || bad "step limit exit" "rc=$RC"
 py '
 assert len(reqs) == 11 and reqs[-1].get("tool_choice") == "none", (len(reqs), reqs[-1].get("tool_choice"))
 assert results[8].startswith("(no output)\n[awl: you have made this exact call 9 times") and results[8].endswith("\n[awl: 1 steps are left in this run. Stop checking and polishing: finish the essential work, then end with your final report.]"), repr(results[8])
 ' && ok "step limit: wrap-up note on a result, then one report request with tool_choice none" || bad "step limit" "see above"
+sumpy "assert s['status'] == 'step_limit' and s['exit'] == 1 and s['steps'] == 11 and len(s['commands']) == 10, (s['status'], s['steps'])" && ok "AWL_SUMMARY: step_limit, exit 1" || bad "AWL_SUMMARY step limit" "$(head -c 300 "$W/sum.json")"
 stop
 # With AWL_MAX_STEPS unset the limit is a guard against a run that never ends, not a budget: a run still
 # working past 200 steps (the old default) goes on to its answer, with no wrap-up note and no report request.
@@ -188,24 +214,38 @@ stop
 cat >"$W/more.json" <<'EOF'
 [{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 5","timeout":1}},{"name":"bash","arguments":{"command":"true","background":true}},{"name":"bash","arguments":{"command":"curl https://example.com","network":true}}]},
  {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.5"}}]},
- {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 9","background":true}}]},
- {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 9","background":true}},{"name":"bash","arguments":{"command":"sleep 5","timeout":1}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 5","timeout":1}}]},
  {"content":"ok"}]
 EOF
 serve "$W/more.json"
-run -- "more"
+rm -f "$W/sum.json"
+run AWL_SUMMARY="$W/sum.json" -- "more"
 py '
 import re
 # still running at its timeout: it goes on as a background job
 assert re.search(r"\n\[still running after 1 s: it continues as background job 1 \(pid \d+\); its output goes on in /tmp/awl-\d+-\d+\.log\. ", results[0]), repr(results[0])
-assert results[1].startswith("started background job 2 (pid "), repr(results[1])
+# the first free number: a log in /tmp of a killed awl that had this pid takes one
+n = re.match(r"started background job (\d+) \(pid ", results[1])
+assert n and int(n[1]) > 1, repr(results[1])
 assert results[2].startswith("not run: the network is off in the sandbox and only the user can approve"), repr(results[2])
 # reaped at the top of the next tool result after the job ends (timing decides which)
-assert any(re.match(r"\[background job 2 \(true\) exited with code 0; output in /tmp/awl-\d+-job2\.log\]\n", r) for r in results[3:]), results[3:5]
+assert any(re.match(r"\[background job %s \(true\) exited with code 0; output in /tmp/awl-\d+-job%s\.log\]\n" % (n[1], n[1]), r) for r in results[3:]), results[3:5]
 assert results[-2] == "too many background jobs (16); stop one with kill first", repr(results[-2])
 # the limit is for new background jobs: a command still running at its timeout goes on
 assert re.search(r"\n\[still running after 1 s: it continues as background job \d+ ", results[-1]), repr(results[-1])
 ' && ok "timeout continues as a job, also beside 16 others, background job start and exit notes, job limit, network refused without a terminal" || bad "jobs and refusals" "see above"
+sumpy "
+cs = s['commands']
+assert cs[0] == {'command': 'sleep 5', 'background': 1}, cs[0]  # still running at its timeout: moved to a job
+n = cs[1].pop('background')
+assert cs[1] == {'command': 'true'} and n > 1, cs[1]
+assert cs[2]['command'] == 'curl https://example.com' and 'network' in cs[2]['not_run'], cs[2]
+assert cs[3] == {'command': 'sleep 0.5', 'exit': 0}, cs[3]
+assert any(c['command'] == 'sleep 4' and 'background jobs' in c.get('not_run', '') for c in cs), cs
+last = cs[-1].pop('background')
+assert cs[-1] == {'command': 'sleep 5'} and last >= n + 16, (cs[-1], n, last)  # beside 16 jobs too
+" && ok "AWL_SUMMARY: moved to a job, started as a job, exit, not-run reasons" || bad "AWL_SUMMARY outcomes" "$(cat "$W/sum.json")"
 stop
 echo '[{"tool_calls":[{"name":"write","arguments":{"path":"p.txt","content":"x"}}]},{"content":"ok"}]' >"$W/plan.json"
 serve "$W/plan.json"
@@ -251,50 +291,7 @@ stop
 kill $TPID 2>/dev/null
 wait $TPID 2>/dev/null
 
-# 7. AWL_SUMMARY=<path>: one JSON object when a -p run ends (docs/embedding.md, "Run summary").
-sumpy() { python3 -c "import json, sys
-s = json.load(open(sys.argv[1]))
-assert s['version'] == 1, s
-assert set(s) - {'error'} == {'version', 'awl', 'status', 'exit', 'steps', 'tool_calls', 'commands', 'files_written', 'session'}, sorted(s)
-outcomes = {'exit', 'timed_out', 'interrupted', 'background', 'not_run'}
-for c in s['commands']:
-    assert len(set(c) & outcomes) == 1 and set(c) - outcomes == {'command'}, c
-    if 'not_run' in c:
-        r = c['not_run']
-        assert isinstance(r, str) and 0 < len(r) <= 300 and '\n' not in r, repr(r)
-$1" "$W/sum.json"; }
-serve "$W/one.json"
-rm -f "$W/sum.json"
-run AWL_SUMMARY="$W/sum.json" -- "do it"
-sumpy "
-assert s['status'] == 'done' and s['exit'] == 0 and s['steps'] == 3, s
-assert s['awl'] == '$("$AWL" --version | cut -c5-)', s['awl']
-assert s['tool_calls'] == {'bash': 5, 'write': 1, 'nope': 1}, s['tool_calls']
-cs = s['commands']
-assert cs[:3] == [{'command': 'printf hi', 'exit': 0}, {'command': 'echo out; exit 3', 'exit': 3}, {'command': 'true', 'exit': 0}], cs
-assert cs[3]['command'] is None and cs[3]['not_run'].startswith('invalid arguments for bash'), cs[3]
-assert cs[4]['command'] is None and 'not valid JSON' in cs[4]['not_run'], cs[4]
-assert s['files_written'] == ['new.txt'], s['files_written']
-assert s['session'] == '$SESSION', s['session']
-assert 'error' not in s, s
-" && ok "AWL_SUMMARY: done, steps, tool counts, each command's exit, files written, session path" || bad "AWL_SUMMARY done" "$(cat "$W/sum.json")"
-stop
-serve "$W/more.json"
-run AWL_SUMMARY="$W/sum.json" -- "more"
-sumpy "
-cs = s['commands']
-assert cs[0] == {'command': 'sleep 5', 'background': 1}, cs[0]  # still running at its timeout: moved to a job
-assert cs[1] == {'command': 'true', 'background': 2}, cs[1]
-assert cs[2]['command'] == 'curl https://example.com' and 'network' in cs[2]['not_run'], cs[2]
-assert cs[3] == {'command': 'sleep 0.5', 'exit': 0}, cs[3]
-assert any(c['command'] == 'sleep 9' and 'background jobs' in c.get('not_run', '') for c in cs), cs
-assert cs[-1] == {'command': 'sleep 5', 'background': 18}, cs[-1]  # beside 16 jobs too
-" && ok "AWL_SUMMARY: moved to a job, started as a job, exit, not-run reasons" || bad "AWL_SUMMARY outcomes" "$(cat "$W/sum.json")"
-stop
-serve "$W/loop.json"
-run AWL_SUMMARY="$W/sum.json" AWL_MAX_STEPS=10 -- "loop"
-sumpy "assert s['status'] == 'step_limit' and s['exit'] == 1 and s['steps'] == 11 and len(s['commands']) == 10, (s['status'], s['steps'])" && ok "AWL_SUMMARY: step_limit, exit 1" || bad "AWL_SUMMARY step limit" "$(head -c 300 "$W/sum.json")"
-stop
+# 7. AWL_SUMMARY=<path> when a run fails, and when it is not set (1, 3 and 4 have it for runs that go on to their end)
 PORT=1
 run AWL_SUMMARY="$W/sum.json" AWL_RETRIES=0 -- "x"
 sumpy "assert s['status'] == 'error' and s['exit'] == 1 and 'cannot reach the model' in s['error'], s" && ok "AWL_SUMMARY: error with its message, exit 1" || bad "AWL_SUMMARY error" "$(cat "$W/sum.json")"

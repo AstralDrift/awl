@@ -14,7 +14,7 @@ import socket
 import threading
 import time
 
-TURNS = [{"command": "sleep 30", "background": True}, {"command": "sleep 2"}, {"command": "sleep 3"}, None]
+TURNS = [{"command": "sleep 10", "background": True}, {"command": "sleep 2"}, {"command": "sleep 3"}, None]
 served = 0
 
 
