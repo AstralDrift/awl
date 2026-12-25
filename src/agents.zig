@@ -880,6 +880,21 @@ pub const Row = struct {
         r.has_live = readRowLive(p, &r.live);
         r.readFinal(p, true); // it had a status file: it ran
     }
+    pub fn refreshFiles(r: *Row) void {
+        var pb: [600]u8 = undefined;
+        const p = r.path(&pb);
+        var zb: [600]u8 = undefined;
+        r.stat(linux.AT.FDCWD, sys.z(&zb, p), 0);
+        const ran = r.has_live or r.final.state != .idle;
+        r.has_live = readRowLive(p, &r.live);
+        r.readFinal(p, ran or r.has_live);
+    }
+    fn stat(r: *Row, fd: sys.fd_t, p: [*:0]const u8, flags: u32) void {
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(fd, p, flags, .{ .SIZE = true, .MTIME = true }, &st)) != .SUCCESS) return;
+        r.mtime = st.mtime.sec;
+        r.size = st.size;
+    }
     fn readFinal(r: *Row, p: []const u8, started: bool) void {
         r.final = if (r.has_live and (r.live.alive or r.live.kind != .bg) or !r.has_live and r.parent_n == 0) .{} else finalOf(p, started);
     }
@@ -987,6 +1002,43 @@ fn readRowLive(jsonl: []const u8, out: *Info) bool {
     return readLive(jsonl, out) and (out.alive or out.kind != .sub);
 }
 
+var foreign_hashes = Buf.init(foreign_slots * @sizeOf(u64));
+const foreign_slots = 1 << 16;
+var foreign_n: usize = 0;
+var foreign_cwd: u64 = 0;
+
+fn foreignSlot(h: u64) *align(1) u64 {
+    if (foreign_hashes.len == 0) @memset(foreign_hashes.extend(foreign_slots * @sizeOf(u64)), 0);
+    const all = std.mem.bytesAsSlice(u64, foreign_hashes.items());
+    var i: usize = @intCast(h % foreign_slots);
+    while (all[i] != 0 and all[i] != h) i = (i + 1) % foreign_slots;
+    return &all[i];
+}
+
+fn foreignHash(nm: []const u8) u64 {
+    return @max(std.hash.Wyhash.hash(0, nm), 1);
+}
+
+pub fn isForeign(cwd: []const u8, nm: []const u8) bool {
+    return foreign_hashes.len > 0 and foreign_cwd == std.hash.Wyhash.hash(0, cwd) and foreignSlot(foreignHash(nm)).* != 0;
+}
+
+fn addForeign(cwd: []const u8, nm: []const u8) void {
+    const c = std.hash.Wyhash.hash(0, cwd);
+    if (c != foreign_cwd) forgetForeign();
+    foreign_cwd = c;
+    if (foreign_n == foreign_slots / 2) return;
+    const h = foreignHash(nm);
+    const slot = foreignSlot(h);
+    if (slot.* == 0) foreign_n += 1;
+    slot.* = h;
+}
+
+pub fn forgetForeign() void {
+    foreign_hashes.free();
+    foreign_n = 0;
+}
+
 /// Sessions newest first (at most out.len), only those started in `cwd` unless it is null.
 /// Sessions with no prompt yet are skipped unless something is running in them.
 pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
@@ -1033,6 +1085,7 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
     defer head.free();
     for (slots[0..k]) |nm| {
         if (n == out.len) break;
+        if (cwd) |c| if (isForeign(c, nm)) continue;
         var pb: [600]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, nm }) catch continue;
         var r = &out[n];
@@ -1045,17 +1098,16 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         const dst = head.extend(16384);
         const got = sys.read(f, dst) catch 0;
         head.truncate(got);
-        var st: linux.Statx = undefined;
-        if (linux.errno(linux.statx(f, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .MTIME = true }, &st)) == .SUCCESS) {
-            r.mtime = st.mtime.sec;
-            r.size = st.size;
-        }
+        r.stat(f, "", linux.AT.EMPTY_PATH);
         sys.close(f);
         const text = head.items();
         const meta = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
         var folder_b: [4096]u8 = undefined;
         const folder = field(meta, "cwd", &folder_b);
-        if (cwd) |c| if (!std.mem.eql(u8, folder, c)) continue;
+        if (cwd) |c| if (!std.mem.eql(u8, folder, c)) {
+            if (meta.len < text.len) addForeign(c, nm);
+            continue;
+        };
         r.cwd_n = cutUtf8(folder, r.cwd_b.len).len;
         @memcpy(r.cwd_b[0..r.cwd_n], folder[0..r.cwd_n]);
         var parent_b: [600]u8 = undefined; // a subagent's: listed under its parent
@@ -1500,6 +1552,122 @@ test "a subagent's session: listed with its parent's name, live only while it ru
     try t.expect(readRowLive(child, &info));
     sys.close(l); // it ended (killed: the file stays) and nothing says running
     try t.expect(!readRowLive(child, &info));
+}
+
+fn testAppend(p: []const u8, text: []const u8) !void {
+    const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o600);
+    defer sys.close(f);
+    try sys.writeAll(f, text);
+}
+
+test "a scan reads a session of another folder once, and again when its first line was not whole" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-foreign-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    session.setMeta("m", "/w");
+    session.create(session.start_meta);
+    session.append("{\"role\":\"user\",\"content\":\"ours\"}\n");
+    const names = [_][]const u8{ "20200101-000000-1.jsonl", "20200101-000000-2.jsonl" };
+    var pb: [2][600]u8 = undefined;
+    var paths: [2][]const u8 = undefined;
+    for (names, 0..) |nm, i| paths[i] = try std.fmt.bufPrint(&pb[i], "{s}/awl/sessions/{s}", .{ root, nm });
+    defer {
+        forgetForeign();
+        var zb: [600]u8 = undefined;
+        for ([_][]const u8{ session.path, paths[0], paths[1] }) |p| _ = linux.unlink(sys.z(&zb, p));
+        session.close();
+        var db: [128]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&db, "{s}{s}", .{ root, sub }) catch unreachable));
+    }
+    const rest = "{\"role\":\"user\",\"content\":\"theirs\"}\n";
+    try testAppend(paths[0], "{\"awl\":\"1\",\"cwd\":\"/x\"}\n" ++ rest);
+    try testAppend(paths[1], "{\"awl\":\"1\",");
+    var rows: [8]Row = undefined;
+    try t.expectEqual(@as(usize, 1), scan("/w", &rows).len);
+    try t.expect(isForeign("/w", names[0]) and !isForeign("/w", names[1]) and !isForeign("/w", std.fs.path.basename(session.path)));
+    try t.expectEqual(@as(usize, 1), foreign_n);
+    var zb: [600]u8 = undefined;
+    _ = linux.unlink(sys.z(&zb, paths[0]));
+    try testAppend(paths[0], "{\"awl\":\"1\",\"cwd\":\"/w\"}\n" ++ rest);
+    try testAppend(paths[1], "\"cwd\":\"/w\"}\n" ++ rest);
+    const got = scan("/w", &rows);
+    try t.expectEqual(@as(usize, 2), got.len);
+    try t.expectEqualStrings(names[1], got[1].name());
+    try t.expect(!isForeign("/x", names[0]));
+    try t.expectEqual(@as(usize, 3), scan(null, &rows).len);
+    forgetForeign();
+    try t.expectEqual(@as(usize, 3), scan("/w", &rows).len);
+}
+
+test "the foreign sessions: a full table takes no more and still answers" {
+    const t = std.testing;
+    defer forgetForeign();
+    var b: [32]u8 = undefined;
+    for (0..foreign_slots / 2 + 100) |i| addForeign("/w", try std.fmt.bufPrint(&b, "s{d}.jsonl", .{i}));
+    try t.expectEqual(@as(usize, foreign_slots / 2), foreign_n);
+    try t.expect(isForeign("/w", "s0.jsonl") and isForeign("/w", "s32767.jsonl"));
+    try t.expect(!isForeign("/w", "s32768.jsonl") and !isForeign("/w", "other.jsonl"));
+    addForeign("/v", "a.jsonl");
+    try t.expect(isForeign("/v", "a.jsonl") and !isForeign("/v", "s0.jsonl") and foreign_n == 1);
+}
+
+test "refreshFiles: a row read again after each write is the row a scan gives" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-refresh-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    inline for (.{ "", ",\"parent\":\"/s/p.jsonl\"" }, .{ "bg", "sub" }) |parent, as| {
+        session.create("{\"awl\":\"1\",\"model\":\"m\",\"cwd\":\"/w\"" ++ parent ++ "}\n");
+        session.append("{\"role\":\"user\",\"content\":\"go\"}\n{\"awl\":\"start\"}\n");
+        var lb: [600]u8 = undefined;
+        const live = sidecar(session.path, ".live", &lb);
+        defer {
+            var zb: [600]u8 = undefined;
+            for ([_][]const u8{ session.path, live }) |p| _ = linux.unlink(sys.z(&zb, p));
+            session.close();
+            var db: [128]u8 = undefined;
+            for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&db, "{s}{s}", .{ root, sub }) catch unreachable));
+        }
+        var one: [1]Row = undefined;
+        try t.expectEqual(@as(usize, 1), scan(null, &one).len);
+        const r = &one[0];
+        var l: sys.fd_t = -1;
+        for ([_]enum { starts, works, killed, failed, done }{ .starts, .works, .killed, .failed, .done }) |step| {
+            switch (step) {
+                .starts => {
+                    l = try sys.open(live, .{ .ACCMODE = .RDWR, .CREAT = true }, 0o600);
+                    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.flock(l, LOCK_EX)));
+                    try sys.writeAll(l, "{\"pid\":1,\"kind\":\"" ++ as ++ "\",\"state\":\"running\",\"step\":4,\"doing\":\"\"}\n");
+                },
+                .works => session.append("{\"role\":\"assistant\",\"content\":\"working\"}\n"),
+                .killed => sys.close(l),
+                .failed => session.append("{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"failed\",\"ms\":5,\"error\":\"no\"}\n"),
+                .done => session.append("{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"done\",\"ms\":7}\n"),
+            }
+            r.refreshFiles();
+            var again: [1]Row = undefined;
+            const s = &scan(null, &again)[0];
+            try t.expectEqual(s.size, r.size);
+            try t.expectEqual(s.mtime, r.mtime);
+            try t.expectEqual(s.has_live, r.has_live);
+            try t.expectEqual(step == .starts or step == .works, r.has_live and r.live.alive);
+            if (s.has_live) try t.expectEqual(s.live.state, r.live.state);
+            try t.expectEqual(s.final.state, r.final.state);
+            try t.expectEqual(s.final.ms, r.final.ms);
+            try t.expectEqualStrings(s.final.why(), r.final.why());
+            try t.expectEqualStrings("go", r.title());
+        }
+        try t.expectEqual(State.done, r.final.state);
+    }
 }
 
 test "a title loses the spaces before it, not its end" {
