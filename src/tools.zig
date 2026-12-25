@@ -2286,11 +2286,11 @@ fn mapFile(path: []const u8) !Map {
     if (sandbox.fdPath(fd, &rb)) |real| {
         if (sandbox.hidden(real)) return error.Hidden;
     } else if (sandbox.enforce) return error.Hidden;
+    mapped.cut = false;
     if (st.size == 0) return .{ .bytes = &.{} };
     const rc = try sys.check(linux.mmap(null, st.size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0));
     mapped.at = rc;
     mapped.end = rc + std.mem.alignForward(usize, st.size, std.heap.pageSize());
-    mapped.cut = false;
     if (mapped.fd >= 0) sys.close(mapped.fd);
     mapped.fd = fd;
     mapped.size = st.size;
@@ -4912,6 +4912,28 @@ test "edit: a file that another program cuts short meanwhile ends the call, not 
     out.reset();
     try std.testing.expect(!editIn(p, left.bytes, &.{.{ .old = "aaaaaaaaaa\x00", .new = "b" }}, false, &out));
     try std.testing.expect(std.mem.startsWith(u8, out.items(), p) and std.mem.indexOf(u8, out.items(), "got shorter while awl read it") != null);
+}
+
+test "edit: a file cut short is said of that file alone, not of an empty one after it" {
+    var b: [2][64]u8 = undefined;
+    const cut = try std.fmt.bufPrint(&b[0], "/tmp/awl-cut-a-{d}.txt", .{linux.getpid()});
+    const empty = try std.fmt.bufPrint(&b[1], "/tmp/awl-cut-b-{d}.txt", .{linux.getpid()});
+    var zb: [2][64]u8 = undefined;
+    defer for ([_][]const u8{ cut, empty }, &zb) |p, *z| {
+        _ = linux.unlink(sys.z(z, p));
+    };
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    try std.testing.expect(write(cut, &.{"some text"}, &out) and write(empty, &.{""}, &out));
+    const m = try mapFile(cut);
+    const fd = try sys.open(cut, .{ .ACCMODE = .WRONLY }, 0);
+    _ = linux.ftruncate(fd, 1);
+    sys.close(fd);
+    try std.testing.expect(mapped.shorter());
+    m.deinit();
+    out.reset();
+    try std.testing.expect(!edit(empty, "a", "b", &out));
+    try std.testing.expect(std.mem.indexOf(u8, out.items(), "got shorter") == null and std.mem.indexOf(u8, out.items(), "not found") != null);
 }
 
 test "edit: several changes in one call, all or nothing" {
