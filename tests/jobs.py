@@ -512,7 +512,7 @@ def stands_more():
 @check("a job's end, then an empty reply after a tool call, a reply cut short or none: no answer stands")
 def stands_not():
     job = bash("sleep 1", background=True)
-    for turns in (job, DONE, bash("true"), EMPTY), (job, EMPTY), (job, DONE, {"content": "half", "finish": "length"}, EMPTY):
+    for turns in (job, DONE, bash("true"), EMPTY), (job, EMPTY), (job, DONE, {"content": "half", "finish": "length"}, EMPTY), (job, DONE, {"content": "partial words", "cut": 3}, EMPTY):
         r = Run(*turns, env=LONG, **JSON)
         j = json.loads(r.out)
         assert r.rc == 1 and j["status"] == "ERROR" and not j["response"] and "in 3 replies in a row" in r.err, (turns, r.rc, j, r.err[-300:])
@@ -533,12 +533,40 @@ def stands_cut():
         assert r.rc == 1 and json.loads(r.out)["status"] == status, (r.rc, r.out)
 
 
-@check("an answer stands when only a background agent's end came after it, or a reply cut off by a lost connection too")
+@check("an answer, a job's end, an empty reply, then a reply that brought text or a call and was cut: the answer does not stand, however the run goes on")
+def stands_brought():
+    job, status, said = bash("sleep 1", background=True), {"content": "The tests are running."}, "The tests are running.\n"
+    text, call = {"content": "Three tests failed, so I will", "cut": 8}, {**bash("echo rm -rf build"), "cut": 3}
+    thought, last = {"reasoning": "nothing more to say here", "content": "", "cut": 4}, {"content": "Three failed."}
+    long = {"status": 400, "content": "This model's maximum context length is 9 tokens. Your request has 10 tokens."}
+    near = {"AWL_DEADLINE": "4"}
+    cases = [((EMPTY, text), LONG, "error", said + "Three tests failed, so I wil\n"), ((EMPTY, call, FAIL), LONG, "error", said), ((EMPTY, call, last), LONG, "done", said + "Three failed.\n")]
+    for cut in text, call:
+        cases += [((EMPTY, cut, last), LONG, "done", None), ((EMPTY, cut), {**LONG, "AWL_BUDGET_TOKENS": "18000"}, "budget", None), ((EMPTY, cut, EMPTY, {**EMPTY, "delay": 9}), near, "deadline", None)]
+        cases += [((EMPTY, cut, *x), LONG, "error", None) for x in ((FAIL,), (thought, FAIL), (EMPTY, FAIL), (EMPTY,), (long,))] + [((EMPTY, *[cut] * 9), near, "deadline", None)]
+
+    def go(case):
+        after, env, end, text = case
+        r = Run(job, status, *after, env={**SUM, **env}, **({} if text else JSON))
+        what = (after, r.rc, r.out, r.err[-500:])
+        assert "the answer before it stands" not in r.err and r.rc == (end != "done") and json.load(open(f"{r.d}/sum"))["status"] == end, what
+        if text:
+            assert r.out == text, what
+        else:
+            j = json.loads(r.out)
+            assert j["status"] == ("SUCCESS" if end == "done" else "ERROR") and (end != "done" or j["response"] == last["content"]), what
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(go, cases))
+    r = Run(job, status, EMPTY, thought, FAIL, env={**SUM, **LONG}, **JSON)
+    kept(r, "The tests are running.")
+
+
+@check("an answer stands when only a background agent's end came after it, or a reply of thinking alone cut off by a lost connection too")
 def stands_agent():
     r = Run({"tool_calls": [{"name": "agent", "arguments": {"prompt": "look", "background": True}}]}, {"for": "look", "content": "Row 42.", "delay": 1}, DONE, EMPTY, env=SUM, **JSON)
     kept(r, "All done.")
     assert "Row 42." in r.asked()[-1][-1]["content"], r.asked()[-1][-1]
-    r = Run(bash("sleep 1", background=True), DONE, {"content": "partial words", "cut": 3}, EMPTY, env=SUM, **JSON)
+    r = Run(bash("sleep 1", background=True), DONE, {"reasoning": "partial thought", "content": "", "cut": 3}, EMPTY, env=SUM, **JSON)
     kept(r, "All done.")
 
 

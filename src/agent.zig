@@ -1698,6 +1698,10 @@ fn answerStands(why: []const u8) Outcome {
     return .done;
 }
 
+fn brought() bool {
+    return turn.n > 0 or std.mem.trim(u8, turn.content.items(), " \t\r\n").len > 0 or textCall() != null;
+}
+
 fn runSteps() Outcome {
     const run_t0 = sys.nowNs();
     startDeadline(run_t0);
@@ -1790,7 +1794,8 @@ fn runSteps() Outcome {
         tokens_out += turn.completion_tokens;
         out.reset();
         const blank = turn.n == 0 and !turn.length_cut and !turn.think_cut and turn.repeat == .none and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and (keep_reasoning == 0 or textCall() == null);
-        const answered = blank and answer.len > 0 and textCall() == null;
+        if (brought()) answer.reset();
+        const answered = blank and answer.len > 0;
         const ask = wait_jobs or tools.jobsRunning() == 0;
         const stands = answered and (empty >= 2 or !ask);
         if (blank and !answered and wait_jobs and tools.jobsRunning() > 0) {
@@ -2872,6 +2877,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
+            if (req_purpose.len == 0 and brought()) answer.reset();
             if (e == error.Status and llm.last_status == 401 and !reauth and auth.refreshable()) {
                 reauth = true; // refused: the token expired early or was revoked; one fresh one
                 if (!auth.fresh(&cfg.key, true)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
