@@ -486,7 +486,7 @@ fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void
         }
         if (r.kind == .absent) {
             if (folder) |fd| plan.removed(rel, x, fd, leaf) else plan.gone(rel);
-            if (r.was.folders > 0 and place == .same) made.append(plan.a, off) catch {};
+            if (r.was.folders > 0 and place == .same) made.append(plan.a, off) catch removeMade(r.path, r.was.folders);
             continue;
         }
         const copy = if (folder) |fd| plan.keepNow(rel, x, fd, leaf) catch |e| {
