@@ -16,7 +16,8 @@ const session = @import("session.zig");
 const sandbox = @import("sandbox.zig");
 const Buf = @import("buf.zig").Buf;
 
-pub const Was = struct { file: u32, folders: u32 };
+const nobody = std.math.maxInt(u32);
+pub const Was = struct { file: u32, folders: u32, uid: u32 = nobody, gid: u32 = nobody };
 pub const Write = *const fn (path: []const u8, parts: []const []const u8, was: ?Was, out: *Buf) bool;
 
 const max_file = 16 << 20; // larger files are not saved (and say so)
@@ -173,7 +174,7 @@ pub fn undoFrom(from: u32, write: Write, out: *Buf) usize {
     return n;
 }
 
-const hdr_len = 15;
+const hdr_len = 23;
 const Kind = enum(u8) { absent, text, shell, left };
 const Rec = struct { turn: u32, kind: Kind, was: Was = .{ .file = 0, .folders = 0 }, path: []const u8, bytes: []const u8, end: usize };
 
@@ -182,7 +183,22 @@ fn at(off: usize) Rec {
     const pl = std.mem.readInt(u16, b[off + 5 ..][0..2], .little);
     const n = std.mem.readInt(u32, b[off + 7 ..][0..4], .little);
     const p = off + hdr_len;
-    return .{ .turn = std.mem.readInt(u32, b[off..][0..4], .little), .kind = @enumFromInt(b[off + 4]), .was = .{ .file = std.mem.readInt(u16, b[off + 11 ..][0..2], .little), .folders = std.mem.readInt(u16, b[off + 13 ..][0..2], .little) }, .path = b[p .. p + pl], .bytes = b[p + pl .. p + pl + n], .end = p + pl + n };
+    return .{ .turn = std.mem.readInt(u32, b[off..][0..4], .little), .kind = @enumFromInt(b[off + 4]), .was = .{ .file = std.mem.readInt(u16, b[off + 11 ..][0..2], .little), .folders = std.mem.readInt(u16, b[off + 13 ..][0..2], .little), .uid = std.mem.readInt(u32, b[off + 15 ..][0..4], .little), .gid = std.mem.readInt(u32, b[off + 19 ..][0..4], .little) }, .path = b[p .. p + pl], .bytes = b[p + pl .. p + pl + n], .end = p + pl + n };
+}
+
+pub fn giveBack(fd: i32, was: Was, perm: u32, out: *Buf) void {
+    if (linux.errno(linux.fchown(fd, was.uid, was.gid)) != .SUCCESS) _ = linux.fchown(fd, nobody, was.gid);
+    var st: linux.Statx = undefined;
+    const look: linux.STATX = .{ .MODE = true, .UID = true, .GID = true };
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, look, &st)) != .SUCCESS) return out.add("its owner and permissions could not be read");
+    const other_group = was.gid != nobody and st.gid != was.gid;
+    const other_owner = other_group or (was.uid != nobody and st.uid != was.uid);
+    var mode = if (other_owner) perm & 0o777 else perm;
+    if (other_group) mode &= 0o707 | (mode & 0o7) << 3;
+    _ = linux.fchmod(fd, mode);
+    _ = linux.statx(fd, "", linux.AT.EMPTY_PATH, look, &st);
+    if (other_owner) out.print("its owner and group are {d}:{d} now, not {d}:{d}", .{ st.uid, st.gid, was.uid, was.gid });
+    if (st.mode & 0o7777 != was.file) out.print("{s}its permissions are {o} now, not {o}", .{ if (other_owner) "; " else "", st.mode & 0o7777, was.file });
 }
 
 fn foldersMode(rel: []const u8) u16 {
@@ -236,6 +252,8 @@ fn addHeader(kind: Kind, path_len: usize, len: usize, was: Was) void {
     std.mem.writeInt(u32, hdr[7..11], @intCast(len), .little);
     std.mem.writeInt(u16, hdr[11..13], @intCast(was.file), .little);
     std.mem.writeInt(u16, hdr[13..15], @intCast(was.folders), .little);
+    std.mem.writeInt(u32, hdr[15..19], was.uid, .little);
+    std.mem.writeInt(u32, hdr[19..23], was.gid, .little);
     log.add(&hdr);
 }
 
@@ -312,8 +330,8 @@ fn save(key: []const u8, known: ?Sha) bool {
     };
     defer sys.close(fd);
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .MODE = true, .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISREG(st.mode) or st.size > max_file) return false;
-    addHeader(.text, key.len, st.size, .{ .file = st.mode & 0o777, .folders = foldersMode(inWork(key)) });
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .MODE = true, .TYPE = true, .UID = true, .GID = true }, &st)) != .SUCCESS or !linux.S.ISREG(st.mode) or st.size > max_file) return false;
+    addHeader(.text, key.len, st.size, .{ .file = st.mode & 0o7777, .folders = foldersMode(inWork(key)), .uid = st.uid, .gid = st.gid });
     log.add(key);
     const dst = log.extend(st.size);
     var got: usize = 0;
@@ -420,7 +438,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
             _ = linux.unlinkat(fd, leaf, 0);
         };
         tmp.reset();
-        if (write(to, &.{r.bytes}, r.was, &tmp)) plan.did("restored", rel, x, "", copy) else {
+        if (write(to, &.{r.bytes}, r.was, &tmp)) plan.did("restored", rel, x, tmp.items(), copy) else {
             if (copy.len > 0) tmp.print("; a copy of what was there{s}: {s}", .{ asLink(x.copied_link), copy });
             plan.stays(rel, error.Failed, tmp.items(), r.bytes, false);
         }

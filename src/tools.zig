@@ -2663,28 +2663,30 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     }
     var tb: [300]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tb, "{s}.awl-{x}", .{ leaf[0..@min(leaf.len, 200)], std.mem.readInt(u32, &rnd, .little) }) catch return errMsg(out, "write", path, error.Sys);
-    var fmode: linux.mode_t = if (was) |w| w.file else 0o644;
+    var fmode: linux.mode_t = if (was != null) 0o600 else 0o644;
     var zl: [256]u8 = undefined;
     var st: linux.Statx = undefined;
     const there = linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true, .TYPE = true, .UID = true, .GID = true }, &st)) == .SUCCESS;
     const old_file = there and linux.S.ISREG(st.mode);
     if (there and linux.S.ISDIR(st.mode)) return errMsg(out, "write", path, error.IsDir);
     if (there and !old_file and (was != null or !linux.S.ISFIFO(st.mode))) return errMsg(out, "write", path, error.NotRegular);
-    if (old_file) fmode = st.mode & if (was) |w| w.file else 0o7777;
+    if (old_file and was == null) fmode = st.mode & 0o7777;
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));
     defer sys.close(fd);
-    const same_owner = old_file and linux.errno(linux.fchown(fd, st.uid, st.gid)) == .SUCCESS;
-    if (old_file and !same_owner) _ = linux.fchown(fd, std.math.maxInt(u32), st.gid);
+    const same_owner = old_file and was == null and linux.errno(linux.fchown(fd, st.uid, st.gid)) == .SUCCESS;
+    if (old_file and was == null and !same_owner) _ = linux.fchown(fd, std.math.maxInt(u32), st.gid);
     const filled = for (parts) |p| {
         sys.writeAll(fd, p) catch |e| break e;
     } else {};
-    if (old_file) _ = linux.fchmod(fd, if (same_owner) fmode else fmode & 0o777);
+    const said = out.len;
+    if (was) |w| undo.giveBack(fd, w, if (old_file) w.file & (st.mode | 0o7111) else w.file, out) else if (old_file) _ = linux.fchmod(fd, if (same_owner) fmode else fmode & 0o777);
     const done = if (filled) sys.check(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) else |e| e;
     _ = done catch |e| {
         const is_dir = sys.last_errno == .ISDIR;
-        if (same_owner) _ = linux.fchown(fd, linux.geteuid(), std.math.maxInt(u32));
+        out.truncate(said);
+        if (same_owner or was != null) _ = linux.fchown(fd, linux.geteuid(), std.math.maxInt(u32));
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
         return errMsg(out, "write", path, if (is_dir) error.IsDir else e);
     };
@@ -4928,6 +4930,9 @@ test "undo's writes: a missing file and its folders get the permissions they had
         .{ .name = "w2", .was = .{ .file = 0o400, .folders = 0o500 }, .mode = 0o400, .folder = 0o700 },
         .{ .name = "w3", .was = null, .mode = 0o644, .folder = 0o755 },
         .{ .name = "w4", .there = 0o644, .was = .{ .file = 0o600, .folders = 0o700 }, .mode = 0o600, .folder = 0o755 },
+        .{ .name = "w6", .was = .{ .file = 0o664, .folders = 0o755 }, .mode = 0o664, .folder = 0o755 },
+        .{ .name = "w7", .was = .{ .file = 0o4755, .folders = 0o755 }, .mode = 0o4755, .folder = 0o755 },
+        .{ .name = "w8", .there = 0o644, .was = .{ .file = 0o2755, .folders = 0o755 }, .mode = 0o2755 & ~@as(u32, 0o022), .folder = 0o755 },
         .{ .name = "w5", .there = 0o600, .was = .{ .file = 0o644, .folders = 0o755 }, .mode = 0o600, .folder = 0o755 },
     }) |c| {
         var pb: [200]u8 = undefined;
@@ -4937,7 +4942,9 @@ test "undo's writes: a missing file and its folders get the permissions they had
             try t.expect(write(f, &.{"other"}, &out));
             try t.expectEqual(.SUCCESS, linux.errno(linux.chmod(sys.z(&zb, f), m)));
         }
+        out.reset();
         try t.expect(writeAs(f, &.{"secret"}, c.was, &out));
+        try t.expectEqualStrings(if (c.was != null and c.was.?.file != c.mode) "its permissions are 600 now, not 644" else "", out.items());
         var rb: [16]u8 = undefined;
         try t.expectEqualStrings("secret", try sys.readFile(f, &rb));
         for ([_][]const u8{ f, f[0 .. f.len - 4], f[0 .. f.len - 7] }, [_]u32{ c.mode, c.folder, c.folder }) |p, want| {
@@ -4945,6 +4952,40 @@ test "undo's writes: a missing file and its folders get the permissions they had
             try t.expectEqual(.SUCCESS, linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, p), 0, .{ .MODE = true }, &st)));
             try t.expectEqual(want, st.mode & 0o7777);
         }
+    }
+}
+
+test "undo gives back owner, group and setuid of a written file, and without the right to it no setuid and no group's permissions" {
+    if (linux.geteuid() != 0) {
+        var db: [64]u8 = undefined;
+        const d = tmpdir(&db);
+        var out = Buf.init(1 << 16);
+        defer out.free();
+        var pb: [200]u8 = undefined;
+        const f = try std.fmt.bufPrintZ(&pb, "{s}/not-mine", .{d});
+        try t.expect(writeAs(f, &.{"x"}, .{ .file = 0o6750, .folders = 0o755, .uid = 0, .gid = 0 }, &out));
+        var st: linux.Statx = undefined;
+        _ = linux.statx(linux.AT.FDCWD, f, 0, .{ .MODE = true }, &st);
+        try t.expectEqual(@as(u32, 0o700), st.mode & 0o7777);
+        var wb: [200]u8 = undefined;
+        try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "its owner and group are {d}:{d} now, not 0:0; its permissions are 700 now, not 6750", .{ linux.geteuid(), linux.getegid() }), out.items());
+        return;
+    }
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var pb: [200]u8 = undefined;
+    const f = try std.fmt.bufPrintZ(&pb, "{s}/theirs", .{d});
+    for ([_]bool{ true, false }) |there| {
+        try t.expect(write(f, &.{"one"}, &out));
+        if (!there) _ = linux.unlink(f);
+        out.reset();
+        try t.expect(writeAs(f, &.{"x"}, .{ .file = 0o6755, .folders = 0o755, .uid = 1234, .gid = 1235 }, &out));
+        try t.expectEqualStrings("", out.items());
+        var st: linux.Statx = undefined;
+        _ = linux.statx(linux.AT.FDCWD, f, 0, .{ .MODE = true, .UID = true, .GID = true }, &st);
+        try t.expectEqual([3]u32{ 0o6755, 1234, 1235 }, [3]u32{ st.mode & 0o7777, st.uid, st.gid });
     }
 }
 

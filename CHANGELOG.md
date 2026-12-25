@@ -18,6 +18,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `/undo` has nothing to put back for a `write` or an `edit` that was refused or failed, and it never puts a file in the place of a
   device, a pipe, a socket or a folder: it leaves that alone, says so and names a copy of the text. For root, a refused `write` to a device and
   then `/undo` put an empty file in the device's place.
+- `/undo` gives a file that awl wrote its owner, group and all its permission bits back, whatever the umask; it dropped setuid and setgid.
+  Where awl may not give the owner or the group back, the file gets no setuid or setgid bit, a lost group's permissions go down to those of
+  everybody, and the answer says what the file has now and what it had.
 - `/undo` and `/rewind` put back only what the conversation you are in changed, and what a deleted one did. After `f` in the agents
   view, `/undo` in the fork took back the original's last turn; after `/new` or `/resume` it took back a turn of the conversation before.
 - Escape held down at a question stops the task, and so do many Escapes that arrive at once.
