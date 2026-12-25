@@ -83,6 +83,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   once it has printed some of the reply: it ends with exit 1, as for every connection lost there.
 - An answer that the model server gives before it has the whole request (a 401, a 413, a 429) is read, not lost.
 - `AWL_TIMEOUT` and Ctrl-C work while awl sends a request. A server that stopped reading held awl for ever.
+- Reading or editing a file that another program writes again at that moment (a job's log, a results file) no longer ends awl
+  with a bus error, and the run with it. The call says that the file got shorter meanwhile; an edit changes nothing then
+  (it could write NUL bytes in place of the lost end), and an image or a PDF is not sent.
 
 ## v0.7.0 (2026-12-24)
 

@@ -272,6 +272,24 @@ EOF2
   stop
 done
 
+# 2b3. a file that a job writes again and again (its log, its results) is cut to nothing each time. Reading it at that
+# moment was a SIGBUS that ended awl, and the run with it
+mkdir -p "$W/busp"
+python3 - "$W/bus.json" <<'EOF2'
+import json, sys
+def call(name, **a): return {"name": name, "arguments": a}
+job = "seq 200000 >base; while [ -e base ]; do cat base >log.txt; done"
+reads = [call("read", path="log.txt", offset=150000 + i, limit=3) for i in range(12)]
+json.dump([{"tool_calls": [call("bash", command=job, background=True), call("bash", command="while [ ! -s log.txt ]; do sleep 0.05; done")]}]
+          + [{"tool_calls": reads + [call("edit", path="log.txt", old_string="\n199999\n", new_string="\n199999 \n")]}] * 12
+          + [{"tool_calls": [call("bash", command="rm base; sleep 0.5")]}, {"content": "bus done"}], open(sys.argv[1], "w"))
+EOF2
+serve "$W/bus.json"
+out=$(cd "$W/busp" && timeout -k 1 60 "$AWL" -p go 2>"$W/bus.err")
+rc=$?
+[ $rc -eq 0 ] && [ "${out:0:8}" = "bus done" ] && grep -q "got shorter while awl read it" "$LOG" && ok "a file that is written again while awl reads and edits it" || bad "a file cut short while it is read" "exit $rc after $(wc -l <"$LOG") requests: $out $(tail -2 "$W/bus.err")"
+stop
+
 # 2c. what a command leaves running with `&` still writes to its output: awl keeps reading it into the log, so the
 # process lives on (it died on its next write when the pipe closed, #107), and the result says where it goes
 mkdir -p "$W/ampp"

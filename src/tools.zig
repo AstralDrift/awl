@@ -2219,14 +2219,46 @@ fn missingHints(out: *Buf, base: usize) void {
 const Map = struct {
     bytes: []const u8,
     fn deinit(m: Map) void {
+        mapped.end = 0;
+        if (mapped.fd >= 0) sys.close(mapped.fd);
+        mapped.fd = -1;
         if (m.bytes.len > 0) _ = linux.munmap(@ptrCast(@constCast(m.bytes.ptr)), m.bytes.len);
+    }
+};
+
+const mapped = struct {
+    var at: usize = 0;
+    var end: usize = 0;
+    var cut = false;
+    var fd: sys.fd_t = -1;
+    var size: u64 = 0;
+    const act = linux.Sigaction{ .handler = .{ .sigaction = &onBus }, .mask = linux.sigemptyset(), .flags = linux.SA.SIGINFO };
+
+    fn onBus(_: linux.SIG, si: *const linux.siginfo_t, _: ?*anyopaque) callconv(.c) void {
+        const page = std.mem.alignBackward(usize, @intFromPtr(si.fields.sigfault.addr), std.heap.pageSize());
+        cut = page >= at and page < end and linux.errno(linux.mmap(@ptrFromInt(page), end - page, .{ .READ = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true }, -1, 0)) == .SUCCESS;
+        if (cut) return;
+        _ = linux.sigaction(.BUS, &.{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 }, null);
+        if (si.code <= 0) _ = linux.kill(linux.getpid(), .BUS);
+    }
+
+    fn shorter() bool {
+        var st: linux.Statx = undefined;
+        if (!cut and fd >= 0 and linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) == .SUCCESS) cut = st.size < size;
+        return cut;
+    }
+
+    fn gotShorter(path: []const u8, out: *Buf) bool {
+        if (shorter()) out.print("{s} got shorter while awl read it: another program is writing it. Try again", .{path});
+        return cut;
     }
 };
 
 fn mapFile(path: []const u8) !Map {
     // NONBLOCK: a named pipe with no writer would otherwise block the open forever (Ctrl-C is masked)
     const fd = try sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
-    defer sys.close(fd);
+    var in_use = false;
+    defer if (!in_use) sys.close(fd);
     var st: linux.Statx = undefined;
     _ = try sys.check(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .TYPE = true }, &st));
     if (linux.S.ISDIR(st.mode)) return error.IsDir;
@@ -2238,6 +2270,14 @@ fn mapFile(path: []const u8) !Map {
     } else if (sandbox.enforce) return error.Hidden;
     if (st.size == 0) return .{ .bytes = &.{} };
     const rc = try sys.check(linux.mmap(null, st.size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0));
+    mapped.at = rc;
+    mapped.end = rc + std.mem.alignForward(usize, st.size, std.heap.pageSize());
+    mapped.cut = false;
+    if (mapped.fd >= 0) sys.close(mapped.fd);
+    mapped.fd = fd;
+    mapped.size = st.size;
+    in_use = true;
+    _ = linux.sigaction(.BUS, &mapped.act, null);
     return .{ .bytes = @as([*]const u8, @ptrFromInt(rc))[0..st.size] };
 }
 
@@ -2265,13 +2305,16 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) er
         out.add("(empty file)");
         return true;
     }
+    if (mapped.gotShorter(path, out)) return false;
     if (image.mimeOf(b)) |mime| return readImage(path, mime, b, out, see);
     if (std.mem.startsWith(u8, b, "%PDF-")) return readPdf(path, b, offset, limit, out, see);
-    if (std.mem.indexOfScalar(u8, b[0..@min(b.len, 8192)], 0) != null) {
-        out.print("(binary file, {d} bytes)", .{b.len});
-        return true;
-    }
-    return showLines(b, offset, limit, out);
+    const base = out.len;
+    const text = std.mem.indexOfScalar(u8, b[0..@min(b.len, 8192)], 0) == null;
+    const ok = !text or showLines(b, offset, limit, out);
+    if (mapped.shorter()) out.len = base;
+    if (mapped.gotShorter(path, out)) return false;
+    if (!text) out.print("(binary file, {d} bytes)", .{b.len});
+    return ok;
 }
 
 /// A line as read shows it, at most 2000 bytes of it.
@@ -2353,6 +2396,7 @@ fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf, see: 
         out.print("not shown: {s}", .{image.no_vision});
         return false;
     }
+    const before = image.held();
     image.attach(b, path) catch |e| {
         out.add(switch (e) {
             error.TooLarge => "not shown: over the 10 MB an image may be",
@@ -2361,6 +2405,10 @@ fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf, see: 
         });
         return false;
     };
+    if (mapped.gotShorter(path, out)) {
+        image.keepOnly(before);
+        return false;
+    }
     out.add("the image is attached below");
     if (!image.listed) out.add(image.unsure);
     return true;
@@ -2382,8 +2430,10 @@ fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *
         return false;
     };
     if (!sandboxReady(out)) return false;
-    const fd = pdfFd(b) orelse return errMsg(out, "read", path, error.Sys);
-    defer sys.close(fd);
+    const copy = pdfFd(b);
+    defer if (copy) |f| sys.close(f);
+    if (mapped.gotShorter(path, out)) return false;
+    const fd = copy orelse return errMsg(out, "read", path, error.Sys);
     var raw = Buf.init(64 << 20);
     defer raw.free();
     const av = [_:null]?[*:0]const u8{ exe.ptr, "-layout", "-q", "-", "-" };
@@ -2700,6 +2750,7 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
     const nw = f.new;
     const count = std.mem.count(u8, m.bytes, o);
     if (count == 0) {
+        if (mapped.gotShorter(path, out)) return false;
         out.print("old_string not found in {s}.", .{path});
         if (!missHint(m.bytes, o, out)) out.add(" Read the file and copy the text exactly, including whitespace.");
         return false;
@@ -2719,6 +2770,7 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
         pos = i + o.len;
     }
     body.add(m.bytes[pos..]);
+    if (mapped.gotShorter(path, out)) return false;
     if (dry) {
         ui.diff(path, m.bytes, body.items(), true);
         return true;
@@ -2843,6 +2895,7 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
     var at: [max_edits]usize = undefined; // match offset per pair
     for (pairs, 0..) |p, k| {
         const i = std.mem.indexOf(u8, bytes, p.old) orelse {
+            if (mapped.gotShorter(path, out)) return false;
             editLabel(k, pairs.len, out);
             out.print("old_string not found in {s}.", .{path});
             if (!missHint(bytes, p.old, out)) out.add(" Read the file and copy the text exactly, including whitespace.");
@@ -2887,6 +2940,7 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
     var now = Buf.init(size); // the whole new text: Buf stops adding at its size
     defer now.free();
     for (segs[0 .. ns + 1]) |x| now.add(x);
+    if (mapped.gotShorter(path, out)) return false;
     if (dry) {
         ui.diff(path, bytes, now.items(), true);
         return true;
@@ -4583,6 +4637,38 @@ test "read: no line of a private key, wherever it starts or stops; the numbers s
     out.reset();
     try t.expect(try read(f, 200, 1, &out, false));
     try t.expect(std.mem.startsWith(u8, out.items(), "200→" ++ line));
+}
+
+test "edit: a file that another program cuts short meanwhile ends the call, not awl, and no zeros are written" {
+    var b: [4096]u8 = undefined;
+    const p = try std.fmt.bufPrint(&b, "/tmp/awl-cut-{d}.txt", .{linux.getpid()});
+    var zb: [64]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    const page = std.heap.pageSize();
+    var text = Buf.init(3 * page);
+    defer text.free();
+    @memset(text.extend(3 * page), 'a');
+    try std.testing.expect(write(p, &.{text.items()}, &out));
+    const m = try mapFile(p);
+    defer m.deinit();
+    const fd = try sys.open(p, .{ .ACCMODE = .WRONLY }, 0);
+    _ = linux.ftruncate(fd, @intCast(page));
+    sys.close(fd);
+    try std.testing.expect(!mapped.cut);
+    out.reset();
+    try std.testing.expect(!editIn(p, m.bytes, &.{.{ .old = "a\x00", .new = "b" }}, false, &out));
+    try std.testing.expect(std.mem.indexOf(u8, out.items(), "got shorter while awl read it") != null);
+    const left = try mapFile(p);
+    defer left.deinit();
+    try std.testing.expectEqualStrings(text.items()[0..page], left.bytes);
+    const again = try sys.open(p, .{ .ACCMODE = .WRONLY }, 0);
+    _ = linux.ftruncate(again, 10);
+    sys.close(again);
+    out.reset();
+    try std.testing.expect(!editIn(p, left.bytes, &.{.{ .old = "aaaaaaaaaa\x00", .new = "b" }}, false, &out));
+    try std.testing.expect(std.mem.startsWith(u8, out.items(), p) and std.mem.indexOf(u8, out.items(), "got shorter while awl read it") != null);
 }
 
 test "edit: several changes in one call, all or nothing" {
