@@ -14,7 +14,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   then took back the fork's or a turn too many; after `/new` or `/resume` it took back a turn of the conversation before.
 - `/undo` and `/rewind` keep the saved copy of a file they left alone or could not write: once the reason is gone, `/undo`
   puts it back. Before, that copy was dropped with the turn, and so was what commands changed when git failed.
-- A command with the network whose start awl could not read the answer to is ended, not left to run.
 - Escape held down at a question stops the task, and so do many Escapes that arrive at once.
 - `/fork` after `/compact` goes on with the compacted context.
 - After a rewind, `/undo` works in the conversation that was kept too.
@@ -44,8 +43,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - When the kernel gives no random bytes, awl opens no TLS connection, sends no DNS query and writes no file, and says so.
   It went on with whatever was in memory.
 - A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
-- A command with the network that awl reported as not started (`spawn fork: IO`) no longer runs all the same, and no sandbox of
-  it stays behind when awl ends.
+- A command with the network that awl reported as not started (`spawn fork: IO`) no longer runs all the same, not even its first
+  step, and no sandbox of it stays behind when awl ends.
 - When a command cannot be started because the system has no process or memory left, the message names that reason (`spawn fork:
   AGAIN`). It named whatever had failed last, often `NOENT`.
 - Esc pressed twice quickly at a question stops the task, as one Esc does. When the second came 5 to 20 ms after the first, the
