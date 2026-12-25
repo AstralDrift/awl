@@ -229,6 +229,7 @@ tests/sandbox.sh | ESCAPED-undorepo | commands can neither read nor change /undo
 tests/tui.py | shell undo: edited, deleted and created file are as before the turn | /undo puts back what the turn's commands changed in the working directory
 tests/tui.py | then /undo: the original's turns are not the fork's to undo | each conversation undoes its own turns: after /fork the original's are undone in the original
 src/undo.zig | test "each conversation undoes its own turns, and leaves what another changed since" | /undo leaves alone a file that another conversation in this awl changed since
+src/undo.zig | test "an undo that left files alone can be repeated for them, and puts nothing back a second time" | an /undo that left a file alone, or could not write it, can be repeated for that file
 tests/tui.py | shell undo: private files and folders come back private | /undo gives a deleted file or folder its permissions back
 src/undo.zig | test "permissions: when they were not recorded | a file whose permissions are not known comes back readable for its owner only, and /undo says so
 tests/tui.py | the project's .git (index, HEAD, every file) is untouched | /undo of commands' changes leaves the project's .git as it is

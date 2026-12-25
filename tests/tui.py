@@ -5455,6 +5455,46 @@ def fork_undo():
 fork_undo()
 
 
+def undo_refused():
+    """An /undo that left a file alone because another conversation changed it works after that one's own /undo: the user's text comes back."""
+    for how in ("/undo", "/rewind"):
+        t = Forks([{"content": "r0"}, {"tool_calls": write_call("notes.txt", "one\n")["tool_calls"] + write_call("new.txt", "one\n")["tool_calls"]}, {"content": "r1"}, write_call("notes.txt", "two\n"), {"content": "r2"}], AWL_SANDBOX="off")
+        with open(os.path.join(t.d, "notes.txt"), "w") as f:
+            f.write("the user's own\n")
+        t.say("p0", "r0")
+        t.say("p1", "r1")
+        one = t.files()[0]
+        t.say("/new", "new conversation")
+        t.say("p2", "r2")
+        two = t.files()[-1]
+        t.back(one)
+        if how == "/undo":
+            t.say("/undo", "removed new.txt")
+        else:
+            t.say("/rewind", "rewind to before this prompt")
+            t.send("\r")
+            t.until("conversation and files")
+            t.send("\r")
+            t.until("put back 1 file")
+            t.send("\x15")
+        left = "left alone (changed since in another conversation): notes.txt" in t.plain() and t.text("notes.txt") == "two\n" and t.text("new.txt") is None
+        again = t.say("/undo", "nothing to undo") and "left alone (changed since in another conversation): notes.txt" in t.plain()
+        one = one if how == "/undo" else t.files()[-1]
+        t.back(two)
+        t.say("/undo", "restored notes.txt")
+        there = t.text("notes.txt") == "one\n"
+        with open(os.path.join(t.d, "new.txt"), "w") as f:
+            f.write("made since\n")
+        t.back(one)
+        t.say("/undo", "restored notes.txt")
+        check("%s refused for a file another conversation changed: after /undo there, /undo here gives the user's text back, and only that" % how,
+              left and again and there and (t.text("notes.txt"), t.text("new.txt")) == ("the user's own\n", "made since\n"), (left, again, there, t.text("notes.txt"), t.text("new.txt"), t.plain()[-300:]))
+        t.close()
+
+
+undo_refused()
+
+
 def fork_rewind():
     """Rewind in a fork, to its own turn and to before the fork, and then in the original."""
     t = Forks([write_call("a.txt", "one\n"), {"content": "r1"}, write_call("a.txt", "two\n"), {"content": "r2"}, write_call("b.txt", "b\n"), {"content": "r3"}], AWL_SANDBOX="off")
