@@ -2598,6 +2598,11 @@ rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ $rc -eq 1 ] && [ $ms -lt 5000 ] && grep -q "no time for a retry before the run's deadline" "$W/dlr/err" && ok "AWL_DEADLINE: a failing final report is not retried past the deadline (${ms} ms)" || bad "AWL_DEADLINE report retries" "rc=$rc ${ms} ms $(tail -3 "$W/dlr/err")"
 stop
+# a limit over 2097 s wrapped round to under a second
+echo '[{"content":"slow but fine","delay":2}]' >"$W/long.json"
+serve "$W/long.json"
+out=$(cd "$W" && AWL_TIMEOUT=2098 AWL_RETRIES=0 "$AWL" -p hi 2>&1)
+[ "$out" = "slow but fine" ] && ok "AWL_TIMEOUT=2098: a reply that takes 2 s is waited for" || bad "AWL_TIMEOUT=2098" "$out"
 # AWL_TIMEOUT=0 (no wait limit) with a deadline: the report's wait for data still ends at the deadline
 serve "$W/dlr.json"
 out=$(cd "$W/dlr" && AWL_TIMEOUT=0 AWL_DEADLINE=3 "$AWL" -p go 2>"$W/dlr/err")

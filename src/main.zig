@@ -324,7 +324,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     }
     if (sys.getenv("AWL_PRICE")) |s| agent.price = agent.parsePrice(s) orelse die("AWL_PRICE must be three prices in dollars per million tokens, input,cached,output (such as 0.5,0.05,2), not \"{s}\"", .{s});
     const timeout_s = num("AWL_TIMEOUT", u32, 600);
-    http.idle_ms = if (timeout_s == 0) -1 else @intCast(@min(timeout_s, 2_000_000) * 1000);
+    http.idle_ms = if (timeout_s == 0) -1 else @as(i32, @intCast(@min(timeout_s, 2_000_000))) * 1000;
     tui.keylog_path = sys.getenv("AWL_DEBUG_KEYS");
     if (sys.getenv("AWL_THINKING")) |s| agent.thinking = !std.mem.eql(u8, s, "off");
     if (sys.getenv("AWL_PLAN")) |s| @import("plan.zig").on = std.mem.eql(u8, s, "on");

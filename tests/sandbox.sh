@@ -1001,6 +1001,12 @@ rm "$H3/.ign-link" && printf '[user]\n\temail = work@example.com\n' >"$H3/.confi
 got=$(home_run "$(bash_call 'touch x.mine g.txt; git add -A && git commit -qm identity && echo INSIDE-commit; git config filter.demo.clean; cat ~/.gitconfig; git -c user.name=Other commit -q --allow-empty -m other')")
 grep -q INSIDE-commit <<<"$got" && [ "$(git -C "$P20" log -2 --format='%an <%ae>' | tr '\n' ,)" = 'Other <work@example.com>,Home "Q" User <work@example.com>,' ] && [ -z "$(git -C "$P20" ls-files x.mine)" ] && grep -q '^sed s/a/b/' <<<"$got" && ok "commits carry the user's name and email, ignore file and filters included" || bad "git identity" "$(git -C "$P20" log -2 --format='%an <%ae>'); $got"
 grep -q INSIDE-commit <<<"$got" && ! grep -q GITTOKEN <<<"$got" && ok "credential helpers and tokens in ~/.gitconfig stay hidden" || bad "tokens in ~/.gitconfig" "$got"
+# settings past what a pipe holds (64 KB): awl waited for git, and git for awl; the name comes after them all
+cp "$H3/.gitconfig" "$W/gitconfig.was"
+{ echo '[safe]'; for i in $(seq 3000); do echo "	directory = /home/someone/projects/checkout-number-$i"; done; cat "$W/gitconfig.was"; } >"$H3/.gitconfig"
+got=$(home_run "$(bash_call 'echo "INSIDE-name $(git config user.name)"')")
+grep -q 'INSIDE-name Home "Q" User' <<<"$got" && ok "3,000 safe.directory lines in ~/.gitconfig: commands run, and the user's name is there" || bad "long ~/.gitconfig" "$got"
+mv "$W/gitconfig.was" "$H3/.gitconfig"
 
 # Repositories that keep part of themselves elsewhere in the home still work, and what a command
 # does not see there it does not prune.

@@ -156,6 +156,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   newline is one entry in the file picker.
 - The Harbor adapter runs awl with `--output-format json`, so a trial goes on after a reply that was cut in the middle of its text; it
   ended with exit 1. The result is in `agent/answer.json`, which has the last answer only; `answer.md` is no longer written.
+- The agents view deletes the session its question was about. When the list changed while it waited, `y` deleted the one selected
+  then, also the conversation at the prompt; and a session that another awl had started on meanwhile is now kept.
+- `AWL_TIMEOUT` over 2097 seconds is kept; 2098 gave up after less than a second, 3600 after 25 minutes.
+- awl no longer hangs at the first command when `~/.gitconfig` has very many `safe.directory` or `filter` lines, and settings
+  after the first 16 KB of them, such as your name, reach the sandbox.
 
 ## v0.7.0 (2026-12-24)
 

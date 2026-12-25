@@ -2126,17 +2126,20 @@ fn gitIdentity(a: *Args) void {
     sys.close(p[1]);
     defer sys.close(p[0]);
     if (linux.errno(pid_rc) != .SUCCESS) return;
-    var ob: [16384]u8 = undefined;
-    var n: usize = 0;
-    while (n < ob.len) {
-        const got = sys.read(p[0], ob[n..]) catch break;
+    var ob: @import("buf.zig").Buf = .init(4 << 20); // (safe.directory can have thousands of lines)
+    defer ob.free();
+    while (!ob.full()) {
+        const room = ob.extend(1 << 16);
+        const got = sys.read(p[0], room) catch 0;
+        ob.truncate(ob.len - (room.len - got));
         if (got == 0) break;
-        n += got;
     }
+    var rest: [512]u8 = undefined; // the rest unread, so git is not left blocked on the pipe
+    while ((sys.read(p[0], &rest) catch 0) > 0) {}
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
     a.git_fd = aboveStdio(linux.memfd_create("gitconfig", linux.MFD.CLOEXEC)) orelse return;
-    var it = std.mem.splitScalar(u8, ob[0..n], 0); // scope, then "key\nvalue", of each setting
+    var it = std.mem.splitScalar(u8, ob.items(), 0); // scope, then "key\nvalue", of each setting
     while (it.next()) |scope| {
         const kv = it.next() orelse break;
         if (it.peek() == null or !std.mem.eql(u8, scope, "global")) continue; // (cut off; the others are read anyway)
