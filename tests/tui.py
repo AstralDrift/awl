@@ -7416,7 +7416,7 @@ def glimmer_profile():
         model = re.search(r"\nModel: (.*)\n", s).group(1)
         return r["model"], model, r.get("reasoning_effort"), kind
 
-    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "high", "shared")
+    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "xhigh", "shared")
     other = ("other-model", "other-model", "medium", "shared")
     try:
         o = run([("one", "reply 0."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("/context", "profile muse-glimmer-1.5"), ("two", "reply 1."),
@@ -7434,7 +7434,7 @@ def glimmer_profile():
         check("glimmer: a resumed session sends the head a switch gave", {k: v for k, v in r2[0].items() if k != "messages"} == {k: v for k, v in r[3].items() if k != "messages"}
               and r2[0]["messages"][0] == r[3]["messages"][0], "")
         n = len(log_lines(log))
-        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using high (AWL_PROFILE=off sends it as written)'
+        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using xhigh (AWL_PROFILE=off sends it as written)'
         other, last = ("other-model", "other-model", "minimal", "shared"), ("last-model", "last-model", "minimal", "shared")
         o = run([("a", "reply 6."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("b", "reply 7."), ("/model other-model", "model: other-model"), ("c", "reply 8."),
                  ("\x10", "model: Muse-Glimmer-1.5-30B"), ("\x10", "model: last-model"), ("d", "reply 9."), ("\x10", "model: other-model")],

@@ -1672,9 +1672,10 @@ fn mcpApproved(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!bool
 /// host or port) is followed only when `any_site`; otherwise the model is told where it leads, so a
 /// fetch of that URL is asked about on its own.
 fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
-    const keep_idle = http.idle_ms;
-    http.idle_ms = 30_000; // a stalled site ends the call, not the session
-    defer http.idle_ms = keep_idle;
+    const was = http.Limits.forCall(@import("agent.zig").timeLeftMs()); // a stalled site ends the call, not the session
+    defer was.restore();
+    const t0 = sys.nowNs();
+    var late = false;
     var ub: [2][2048]u8 = undefined;
     var url = url0;
     var raw = Buf.init(64 << 20);
@@ -1722,9 +1723,15 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
             continue;
         }
         html = resp.html;
-        while (resp.body() catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the reply broke off")) |b| {
+        while (resp.body() catch |e| blk: {
+            late = e == error.Timeout and http.tooLate() and raw.len > 0;
+            if (late) break :blk null;
+            return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the reply broke off");
+        }) |b| {
             if (raw.len + b.len > 8 << 20) break; // 8 MB is plenty of page
             raw.add(b);
+            late = http.tooLate() and !resp.done;
+            if (late) break;
         }
         break;
     }
@@ -1743,7 +1750,9 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     if (fd < 0) return fetchErr(out, url, "cannot save it under /tmp");
     sys.writeAll(fd, text.items()) catch {};
     sys.close(fd);
-    out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}]\n", .{ status, url, text.len, if (html) " as text" else "", path });
+    out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}", .{ status, url, text.len, if (html) " as text" else "", path });
+    if (late) out.print("; more was still coming after {d} s, so this is only the start of it", .{(sys.nowNs() - t0) / std.time.ns_per_s});
+    out.add("]\n");
     _ = try read(path, 1, null, out, true); // an image or a PDF fetched is shown as read shows the file
     return status < 400;
 }
