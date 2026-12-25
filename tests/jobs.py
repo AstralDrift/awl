@@ -306,7 +306,7 @@ def elsewhere():
     stopped(Run(go, up("srv"), FAIL), "srv")
     for box in "off", "on":
         r = Run(bash("exec >&- 2>&-; sleep 2; exit 3", timeout=1), {"content": "started"}, {"content": "it ended"}, env={"AWL_SANDBOX": box})
-        if box == "on" and "the sandbox did not start" in r.results()[0]:
+        if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):
             continue
         assert re.search(GONE, r.results()[0]) and "exited with code 3; output in /tmp/" in r.asked()[2][-1]["content"] and r.out.strip().endswith("it ended"), (box, r.results(), r.err[-400:])
 
