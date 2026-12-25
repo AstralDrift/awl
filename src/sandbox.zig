@@ -296,6 +296,13 @@ pub const Typed = struct {
     }
 };
 
+test "Typed: a path as a shell takes it" {
+    var b: [64]u8 = undefined;
+    for ([_][2][]const u8{ .{ "/home/a/x-1.md", "/home/a/x-1.md" }, .{ "/a b/$c", "'/a b/$c'" }, .{ "/it's", "'/it'\\''s'" } }) |c| {
+        try std.testing.expectEqualStrings(c[1], try std.fmt.bufPrint(&b, "{f}", .{Typed{ .s = c[0] }}));
+    }
+}
+
 fn addLock(p: []const u8) bool {
     for (locks[0..n_locks]) |l| if (under(p, l)) return true;
     // a writable folder that commands see elsewhere than where it is: the lock would cover one of the two
@@ -3827,6 +3834,10 @@ pub const ZStrings = struct {
 /// not the lexical "x"); the missing rest is appended with "." and ".." folded. A dangling symlink
 /// or an unreadable real path resolves to "/nonexistent" so nothing writes through it.
 pub fn resolve(abs: []const u8, out: []u8) []const u8 {
+    return realPath(abs, out).text;
+}
+
+pub fn realPath(abs: []const u8, out: []u8) struct { text: []const u8, leads_there: bool } {
     var cut = abs.len;
     while (true) {
         const head = if (cut == 0) "/" else abs[0..cut];
@@ -3837,22 +3848,32 @@ pub fn resolve(abs: []const u8, out: []u8) []const u8 {
             var zb: [64]u8 = undefined;
             var jb: [8192]u8 = undefined;
             const rc = linux.readlink(sys.z(&zb, link), &jb, jb.len);
-            if (linux.errno(rc) != .SUCCESS) return "/nonexistent";
+            if (linux.errno(rc) != .SUCCESS) return .{ .text = "/nonexistent", .leads_there = false };
             var n: usize = rc;
+            var pb: [4097]u8 = undefined;
+            const leads_there = n < pb.len and sameFile(fd, sys.z(&pb, jb[0..n]));
             const rest = abs[cut..];
             if (n == 1 and rest.len > 0) n = 0; // "/" + "/rest"
-            if (n + rest.len > jb.len) return "/nonexistent";
+            if (n + rest.len > jb.len) return .{ .text = "/nonexistent", .leads_there = false };
             @memcpy(jb[n .. n + rest.len], rest);
-            return normalize(jb[0 .. n + rest.len], "/", out);
+            return .{ .text = normalize(jb[0 .. n + rest.len], "/", out), .leads_there = leads_there };
         } else |_| {}
-        if (cut == 0) return normalize(abs, "/", out);
+        if (cut == 0) return .{ .text = normalize(abs, "/", out), .leads_there = true };
         if (cut == abs.len) { // the leaf is missing: is it a dangling symlink?
             var zb: [4096]u8 = undefined;
             var tb: [8]u8 = undefined;
-            if (linux.errno(linux.readlink(sys.z(&zb, abs), &tb, tb.len)) == .SUCCESS) return "/nonexistent";
+            if (linux.errno(linux.readlink(sys.z(&zb, abs), &tb, tb.len)) == .SUCCESS) return .{ .text = "/nonexistent", .leads_there = false };
         }
         cut = std.mem.lastIndexOfScalar(u8, abs[0..cut], '/') orelse 0;
     }
+}
+
+fn sameFile(fd: i32, path: [*:0]const u8) bool {
+    var st: [2]linux.Statx = undefined;
+    const at = linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .INO = true }, &st[0]);
+    if (linux.errno(at) != .SUCCESS) return linux.errno(at) != .NOENT;
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &st[1])) != .SUCCESS) return true;
+    return st[0].ino == st[1].ino and st[0].dev_major == st[1].dev_major and st[0].dev_minor == st[1].dev_minor;
 }
 
 /// The real path of an open descriptor (what the kernel opened), or null.
@@ -4019,6 +4040,29 @@ pub fn normalize(path: []const u8, cwd: []const u8, out: []u8) []const u8 {
 }
 
 const t = std.testing;
+
+test "realPath: a removed folder's text leads nowhere, and a folder with that very name is one" {
+    var gb: [64]u8 = undefined;
+    const gone = try std.fmt.bufPrintZ(&gb, "/tmp/awl-gone-{d}", .{linux.getpid()});
+    try t.expectEqual(@as(usize, 0), linux.mkdir(gone, 0o700));
+    const fd = try sys.open(gone, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0);
+    defer sys.close(fd);
+    var pb: [64]u8 = undefined;
+    var rb: [4096]u8 = undefined;
+    const in_it = try std.fmt.bufPrint(&pb, "/proc/self/fd/{d}/new.txt", .{fd});
+    try t.expect(realPath(in_it, &rb).leads_there);
+    try t.expectEqual(@as(usize, 0), linux.rmdir(gone));
+    const after = realPath(in_it, &rb);
+    try t.expect(!after.leads_there and std.mem.endsWith(u8, after.text, " (deleted)/new.txt"));
+    var nb: [80]u8 = undefined;
+    const named_so = try std.fmt.bufPrintZ(&nb, "{s} (deleted)", .{gone});
+    try t.expectEqual(@as(usize, 0), linux.mkdir(named_so, 0o700));
+    defer _ = linux.rmdir(named_so);
+    try t.expect(!realPath(in_it, &rb).leads_there);
+    const real = realPath(named_so, &rb);
+    try t.expect(real.leads_there);
+    try t.expectEqualStrings(named_so, real.text);
+}
 
 test "sandbox: write rule and path normalization" {
     var nb: [256]u8 = undefined;

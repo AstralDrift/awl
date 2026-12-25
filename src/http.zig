@@ -122,6 +122,24 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
     }
 }
 
+pub fn recv(fd: sys.fd_t, buf: []u8) Error!usize {
+    sys.quickAck(fd);
+    if (!try wait(fd, idle_ms)) return error.Timeout;
+    return sys.read(fd, buf) catch error.Closed;
+}
+
+pub fn sendAll(fd: sys.fd_t, data: []const u8) Error!void {
+    var b = data;
+    while (b.len > 0) {
+        if (sys.check(linux.sendto(fd, b.ptr, b.len, linux.MSG.DONTWAIT | linux.MSG.NOSIGNAL, null, 0))) |n| {
+            b = b[n..];
+        } else |e| if (e != error.Interrupted) {
+            if (sys.last_errno != .AGAIN) return error.Closed;
+            if (!try waitFor(fd, linux.POLL.OUT, idle_ms)) return error.Timeout;
+        }
+    }
+}
+
 /// A connected socket; for https the TLS handshake is done (tls.detail says why when it fails).
 pub fn connect(u: Url) Error!sys.fd_t {
     const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
@@ -142,17 +160,12 @@ pub fn connect(u: Url) Error!sys.fd_t {
     _ = linux.fcntl(fd, linux.F.SETFL, fl);
     const one: i32 = 1;
     _ = linux.setsockopt(fd, linux.IPPROTO.TCP, linux.TCP.NODELAY, std.mem.asBytes(&one), @sizeOf(i32));
-    if (u.tls) tls.connect(fd, u.name) catch |e| return switch (e) {
-        error.Cancel => error.Cancel,
-        error.Closed => error.Closed,
-        error.Timeout => error.Timeout,
-        error.Tls => error.Tls,
-    };
+    if (u.tls) try tls.connect(fd, u.name);
     return fd;
 }
 
 fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
-    if (u.tls) tls.writeAll(data) catch return error.Closed else try sys.writeAll(fd, data);
+    if (u.tls) try tls.writeAll(data) else try sendAll(fd, data);
 }
 
 /// A JSON API's request (quota.zig): its extra header lines, each ending in CRLF, and Accept:
@@ -179,7 +192,7 @@ pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]
     }
     try writeOut(fd, u, "\r\n");
     for (body) |b| try writeOut(fd, u, b);
-    if (u.tls) tls.flush() catch return error.Closed;
+    if (u.tls) try tls.flush();
 }
 
 pub const Response = struct {
@@ -212,15 +225,7 @@ pub const Response = struct {
             self.end -= self.pos;
             self.pos = 0;
         }
-        const n = if (self.tls) tls.read(self.buf[self.end..]) catch |e| return switch (e) {
-            error.Cancel => error.Cancel,
-            error.Timeout => error.Timeout,
-            else => error.Closed,
-        } else blk: {
-            sys.quickAck(self.fd);
-            if (!try wait(self.fd, idle_ms)) return error.Timeout;
-            break :blk try sys.read(self.fd, self.buf[self.end..]);
-        };
+        const n = if (self.tls) try tls.read(self.buf[self.end..]) else try recv(self.fd, self.buf[self.end..]);
         self.end += n;
         return n > 0;
     }

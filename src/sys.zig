@@ -35,15 +35,44 @@ pub fn show(terminal: fd_t, bytes: []const u8) void {
 }
 
 pub fn writeAll(fd: fd_t, bytes: []const u8) Error!void {
-    var b = bytes;
-    while (b.len > 0) {
-        const n = check(linux.write(fd, b.ptr, b.len)) catch |e| {
-            if (e == error.Interrupted) continue;
-            return e;
-        };
-        b = b[n..];
-    }
+    if (written(fd, bytes) < bytes.len) return if (last_errno == .ACCES or last_errno == .PERM) error.Access else error.Sys;
 }
+
+pub fn written(fd: fd_t, bytes: []const u8) usize {
+    var n: usize = 0;
+    while (n < bytes.len) n += check(linux.write(fd, bytes[n..].ptr, bytes.len - n)) catch |e| {
+        if (e == error.Interrupted) continue;
+        break;
+    };
+    return n;
+}
+
+pub fn answer(bytes: []const u8) usize {
+    var n: usize = 0;
+    while (!stdout_gone and n < bytes.len) {
+        n += written(stdout, bytes[n..]);
+        if (n == bytes.len) break;
+        if (last_errno != .AGAIN) {
+            unsent = @tagName(last_errno);
+            stdout_gone = last_errno == .PIPE;
+            return n;
+        }
+        var fds = [_]linux.pollfd{
+            .{ .fd = stdout, .events = linux.POLL.OUT, .revents = 0 },
+            .{ .fd = sigfd, .events = linux.POLL.IN, .revents = 0 },
+        };
+        const taken = linux.poll(&fds, 2, 1000);
+        const late = taken == 0 and answer_by != 0 and nowNs() >= answer_by;
+        stdout_gone = late or fds[1].revents != 0;
+        if (stdout_gone) unsent = if (late) "nobody read it before the deadline" else "interrupted";
+    }
+    if (!stdout_gone) unsent = null;
+    return n;
+}
+var stdout_gone = false;
+pub var unsent: ?[]const u8 = null;
+pub var unsent_before: ?[]const u8 = null;
+pub var answer_by: u64 = 0;
 
 pub fn read(fd: fd_t, buf: []u8) Error!usize {
     while (true) return check(linux.read(fd, buf.ptr, buf.len)) catch |e| {
@@ -388,7 +417,9 @@ pub fn setupSignals() void {
     var set = linux.sigemptyset();
     linux.sigaddset(&set, .INT);
     linux.sigaddset(&set, .PIPE);
+    linux.sigaddset(&set, .XFSZ);
     _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+    _ = linux.sigaction(.CHLD, &.{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 }, null);
     var only_int = linux.sigemptyset();
     linux.sigaddset(&only_int, .INT);
     sigfd = @intCast(check(linux.signalfd(-1, &only_int, linux.SFD.NONBLOCK | linux.SFD.CLOEXEC)) catch return);

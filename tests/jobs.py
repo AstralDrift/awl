@@ -19,7 +19,7 @@ W = T.name
 FAIL = {"status": 400, "content": "no"}
 BRIEF = {"AWL_DEADLINE": "7"}  # a run that ends beside a job in the background waits for it until near its deadline
 # s.py NAME: a server that notes each SIGTERM and takes 0.3 s to stop; `deaf` never does. SIGUSR1: it prints more than a
-# pipe holds, then says so in a file. It ends by itself after 60 s
+# pipe holds, then says so in a file. It ends by itself after $S s (60)
 open(f"{W}/s.py", "w").write("""import os, signal, sys, time
 name, how = (sys.argv + [""])[1:3]
 def term(*a):
@@ -34,7 +34,7 @@ def talk(*a):
     print("served " + "x" * 200000, flush=True)
     open(name + ".said", "w").close()
 signal.signal(signal.SIGUSR1, talk)
-signal.alarm(60)
+signal.alarm(int(os.environ.get("S", 60)))
 open(name + ".tmp", "w").write(str(os.getpid()))
 os.rename(name + ".tmp", name)
 while True: time.sleep(60)
@@ -98,15 +98,15 @@ def kill(r, *names):
 
 
 class Run:
-    def __init__(self, *turns, interrupt="", during=None, env=None, wrap=(), **k):
+    def __init__(self, *turns, interrupt="", during=None, env=None, stdout=subprocess.PIPE, wrap=(), args=(), **k):
         self.d = tempfile.mkdtemp(dir=W)
         json.dump(turns, open(f"{self.d}/script.json", "w"))
         srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", f"{self.d}/log"], stdout=subprocess.PIPE, text=True)
         e = {x: v for x, v in os.environ.items() if not x.startswith("AWL_")}
         e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent",
-                 HOME=self.d, AWL_AGY="off", AWL_SANDBOX="off", **{"AWL_DEADLINE": "14", **(env or {})})
+                 HOME=self.d, AWL_AGY="off", **{"AWL_SANDBOX": "off", "AWL_DEADLINE": "14", **(env or {})})
         try:
-            p = subprocess.Popen([*wrap, AWL, "-p", "go"], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **k)
+            p = subprocess.Popen([*wrap, AWL, "-p", "go", *args], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, **k)
             if interrupt or during:
                 self.pid(interrupt or "up")
                 if during:
@@ -114,7 +114,7 @@ class Run:
                 if interrupt:
                     time.sleep(0.3)
                     p.send_signal(signal.SIGINT)
-            self.out, self.err = p.communicate(timeout=60)
+            self.out, self.err = p.communicate(timeout=120)
             self.rc = p.returncode
         finally:
             srv.kill()
@@ -131,6 +131,10 @@ class Run:
 
     def results(self):
         return [m["content"] for m in [json.loads(x) for x in open(f"{self.d}/log")][-1]["messages"] if m["role"] == "tool"]
+
+    def asked(self):
+        """The messages of each request."""
+        return [json.loads(x)["messages"] for x in open(f"{self.d}/log")]
 
     def names(self):
         """(job, pid, command that stops it) of each line about a job that goes on."""
@@ -164,6 +168,12 @@ def ended():
     r = Run(bash(f"setsid {S} own & echo started", background=True), up("own"), bash("sleep 0.5"), FAIL)
     stopped(r, "own")
     assert any("exited with code 0" in x for x in r.results()), r.results()
+
+
+@check("a run whose answer stdout did not take has failed, and stops its jobs")
+def unsent():
+    with open("/dev/full", "w") as full:
+        stopped(Run(bash(f"{S} amp & setsid {S} own & echo x"), up("amp", "own"), {"content": "kept"}, stdout=full), "amp", "own")
 
 
 @check("Ctrl-C stops what the running command started in a session of its own")
@@ -275,6 +285,32 @@ def full():
     stopped(r, "slow")
 
 
+GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: kill "
+
+
+@check("a command past its timeout that sent its output elsewhere: the result says so, nothing copies it, and it is a job like any other")
+def elsewhere():
+    copiers = []
+
+    def during(r, pid):
+        copiers.extend(p for p in filter(str.isdigit, os.listdir("/proc")) if alive(p) and open(f"/proc/{p}/comm").read() == "joblog\n" and os.readlink(f"/proc/{p}/cwd") == r.d)
+    go = bash(f"echo begun; exec >own.log 2>&1; exec {S} srv", timeout=1)
+    r = Run(go, up("srv"), bash("touch up; sleep 1"), {"content": "kept"}, env=BRIEF, during=during)
+    try:
+        assert re.match(r"begun\n\n\[" + GONE, r.results()[0]) and not copiers, (r.results()[0], copiers)
+        assert r.rc == 0 and len(r.names()) == 1 and alive(r.pid("srv")), r.err[-400:]
+        subprocess.run(["bash", "-c", r.names()[0][2]], check=True)
+        assert gone(r.pid("srv")) and r.terms("srv") == 1
+    finally:
+        kill(r, "srv")
+    stopped(Run(go, up("srv"), FAIL), "srv")
+    for box in "off", "on":
+        r = Run(bash("exec >&- 2>&-; sleep 2; exit 3", timeout=1), {"content": "started"}, {"content": "it ended"}, env={"AWL_SANDBOX": box})
+        if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):
+            continue
+        assert re.search(GONE, r.results()[0]) and "exited with code 3; output in /tmp/" in r.asked()[2][-1]["content"] and r.out.strip().endswith("it ended"), (box, r.results(), r.err[-400:])
+
+
 @check("nothing that goes on after awl's end is called awl, and pkill awl stops none of it")
 def no_awl():
     names = "job", "rest", "slow", "amp"
@@ -323,8 +359,12 @@ def deleted():
     stopped(r, "own")
 
 
-# awl with a /tmp of its own of 1 MB (a mount of the test's own, in a user namespace)
-SMALL = ("unshare", "-Urm", "sh", "-c", f'mount --bind "{W}" /mnt && mount -t tmpfs -o size=1m tmpfs /tmp && mkdir -p "{W}" && mount -n --move /mnt "{W}" && cd "$PWD" && exec "$@"', "sh")
+# awl with a /tmp of its own of that size (a mount of the test's own, in a user namespace)
+def tmp_of(size):
+    return ("unshare", "-Urm", "sh", "-c", f'mount --bind "{W}" /mnt && mount -t tmpfs -o size={size} tmpfs /tmp && mkdir -p "{W}" && mount -n --move /mnt "{W}" && cd "$PWD" && exec "$@"', "sh")
+
+
+SMALL = tmp_of("1m")
 if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode == 0:
     @check("a full /tmp stops no server and no job, and what is missing is said")
     def full_disk():
@@ -339,6 +379,30 @@ if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode
         said = "\n".join(r.results())
         assert seen and "(part of it is missing: the disk was full)]" in said and "[awl: the disk was full: some output is missing here]" in said, said
         stopped(r, "amp", "slow", "job")
+
+    for box in "off", "on":
+        def refilled(box=box):
+            r = Run(bash("cat /dev/zero >/tmp/fill 2>/dev/null; echo filled"), bash("seq 60000; touch full; until [ -e room ]; do sleep 0.05; done; echo AFTER", timeout=1),
+                    bash("rm /tmp/fill; touch room; sleep 0.5"), bash("cat $(ls /tmp/awl-*.log | sort -V | head -n 2)"), FAIL, env={"AWL_SANDBOX": box}, wrap=SMALL)
+            said = "\n".join(r.results())
+            assert "exited with code 0; output in /tmp/" in said and "(part of it is missing: the disk was full)]" in said, said[-1500:]
+            assert "[awl: the disk was full: some output is missing here]\nAFTER\n" in r.results()[3], r.results()[3]
+        checks.append((f"a command past its timeout whose log got nothing until /tmp had room again: the file and the notice say so (AWL_SANDBOX={box})", refilled))
+    @check("the disk is full for a while: the result says which parts of the output are in the log, and they are")
+    def refilled_parts():
+        def lines(n):
+            return f"seq 10000000 99999999 | head -c {n}000000"
+        half = 32 << 20
+        for fill, total, want, last in ((40, 150, r": the first and the last 32 MB of the output \(\d+ KB\) are in \S+ \(lines", half), (70, 150, r" is in \S+ up to its first (9|10) MB, and its last 32 MB\. Read", half),
+                                        (40, 30, r" is in \S+ up to its first 32 MB, then part of its last 32 MB\. Read", 29000000),
+                                        (70, 50, r" is in \S+ up to its first (9|10) MB, then from where the disk had room again\. Read", 49000000), (70, 0, r" is in \S+ up to its first (9|10) MB\. Read", 0)):
+            r = Run(bash(f"head -c {fill}M /dev/zero >/tmp/fill; {lines(45)}; rm /tmp/fill; {lines(total)}"),
+                    bash(f"log=$(ls /tmp/awl-*.log | head -n 1); cmp <(head -c 9M $log) <({lines(45)} | head -c 9M) && cmp <(tail -c {last} $log) <({lines(total)} | tail -c {last}) && echo as said"),
+                    {"content": "x"}, wrap=tmp_of("80m"), env={"AWL_DEADLINE": "60"})
+            said = r.results()
+            assert re.search(want, said[0]) and "as said" in said[1], (fill, total, said[0][said[0].find("[…"):][:300], said[1])
+
+
 else:
     print("skip a full /tmp: no mount in a user namespace here")
 
@@ -350,6 +414,127 @@ def reopened():
             bash(f"{S} amp >/dev/stdout 2>&1 & true"), bash(f"{S} held 3>&1 >/dev/null 2>&1 & true"), up("name", "three", "amp", "held"), FAIL)
     assert "a\nb\nc\nd\n" in r.results()[1], r.results()[1]
     stopped(r, "name", "three", "amp", "held")
+
+
+EMPTY = {"content": " \n"}
+LONG = {"AWL_DEADLINE": "0"}
+
+
+@check("an empty reply beside a server is no answer: awl waits 30 s, asks again, and the task goes on (#297)")
+def empty_server():
+    t0 = time.time()
+    r = Run(bash(f"{S} srv", background=True), up("srv"), {"reasoning": "it runs", "content": ""}, bash("kill $(cat srv); echo rest >rest"), {"content": "all done"}, env=LONG)
+    assert r.rc == 0 and r.out.strip().endswith("all done") and os.path.exists(f"{r.d}/rest"), (r.rc, r.out, r.err[-500:])
+    a = r.asked()
+    assert a[3] == a[2] and time.time() - t0 > 30, (len(a), time.time() - t0)
+
+
+@check("three empty replies in a row beside a server: the run fails after three requests, and the server is stopped (#297)")
+def empty_three():
+    r = Run(bash(f"S=150 {S} srv", background=True), up("srv"), EMPTY, env=LONG, args=("--output-format", "json"))
+    stopped(r, "srv")
+    j = json.loads(r.out)
+    assert r.rc == 1 and j["status"] == "ERROR" and not j["response"] and len(r.asked()) == 5, (j, len(r.asked()))
+    assert "no text and no tool call in 3 replies in a row" in r.err, r.err[-500:]
+
+
+@check("empty replies beside a job that ends: its end wakes the model each time, and no request is sent before it")
+def empty_wakes():
+    r = Run(*[t for i in range(4) for t in (bash("sleep 1.5", background=True), EMPTY)], {"content": "built"})
+    assert r.rc == 0 and r.out.strip() == "built" and "asking again" not in r.err, (r.rc, r.out, r.err[-500:])
+    a = r.asked()
+    assert len(a) == 9 and all("exited with code 0" in m[-1]["content"] for m in a[2::2]), [m[-1] for m in a]
+
+
+@check("an empty reply beside a job at AWL_DEADLINE's stop point: the final report is asked for (#297)")
+def empty_deadline():
+    r = Run(bash(f"{S} srv", background=True), up("srv"), EMPTY, {"content": "the report"}, env={"AWL_DEADLINE": "5"})
+    a = r.asked()
+    assert r.out.strip() == "the report" and "deadline is near" in a[-1][-1]["content"], (r.rc, r.out, r.err[-500:])
+
+
+@check("Ctrl-C ends the wait of an empty reply")
+def empty_cancel():
+    r = Run(bash(f"{S} srv", background=True), EMPTY, interrupt="srv", env=LONG)
+    stopped(r, "srv", rc=130)
+    assert "waiting for 1 background job" in r.err, r.err[-500:]
+
+
+def kept(r, text, *servers):
+    """The run ended as done with this text as its answer, and left these servers."""
+    try:
+        j = json.loads(r.out)
+        assert r.rc == 0 and j["status"] == "SUCCESS" and j["response"] == text, (r.rc, j, r.err[-500:])
+        assert json.load(open(f"{r.d}/sum"))["status"] == "done", open(f"{r.d}/sum").read()
+        saved = [json.loads(x) for x in open(j["conversation_id"])]
+        assert [m["content"] for m in saved if m.get("role") == "assistant" and m["content"].strip()][-1] == text and saved[-1]["outcome"] == "done", saved[-3:]
+        assert len(r.names()) == len(servers) and all(alive(r.pid(n)) for n in servers), r.err[-500:]
+    finally:
+        kill(r, *servers)
+
+
+JSON = {"args": ("--output-format", "json")}
+DONE = {"content": "All done."}
+SUM = {"AWL_SUMMARY": "sum"}
+
+
+@check("an answer, a job's end, an empty reply: the answer stands")
+def stands():
+    r = Run(bash("sleep 1", background=True), DONE, EMPTY, env=SUM, **JSON)
+    kept(r, "All done.")
+    assert len(r.asked()) == 5 and r.err.count("asking again") == 2, (len(r.asked()), r.err[-500:])
+
+
+@check("an answer that waits for a job or agent, its end, an empty reply: awl asks again, and the report is the answer")
+def stands_asked():
+    agent = {"tool_calls": [{"name": "agent", "arguments": {"prompt": "look", "background": True}}]}, {"for": "look", "content": "Row 42.", "delay": 1}
+    for work in agent, (bash("sleep 1; exit 7", background=True),):
+        kept(Run(*work, {"content": "I will report when it is done."}, EMPTY, {"content": "Row 42 it is."}, env=SUM, **JSON), "Row 42 it is.")
+
+
+@check("an answer, a job's end, an empty reply beside a server: the answer stands, the server goes on")
+def stands_server():
+    r = Run({"tool_calls": [bash(c, background=True)["tool_calls"][0] for c in (f"{S} srv", "sleep 1.5")]}, up("srv"), DONE, {"reasoning": "nothing to add", "content": ""}, env={**SUM, **BRIEF}, **JSON)
+    kept(r, "All done.", "srv")
+    assert len(r.asked()) == 6, len(r.asked())
+
+
+@check("an answer, then empty replies while more jobs end: each end still wakes the model, and what it says last is the answer")
+def stands_more():
+    jobs = {"tool_calls": [bash(f"sleep {n}", background=True)["tool_calls"][0] for n in (1, 2, 3)]}
+    r = Run(jobs, DONE, EMPTY, EMPTY, env=SUM, **JSON)
+    kept(r, "All done.")
+    assert "sleep 3) exited with code 0" in r.asked()[-1][-1]["content"], [m[-1] for m in r.asked()]
+    r = Run(jobs, DONE, EMPTY, {"content": "All three ended."}, EMPTY, env=SUM, **JSON)
+    kept(r, "All three ended.")
+
+
+@check("a job's end, then an empty reply after a tool call, a reply cut short or none: no answer stands")
+def stands_not():
+    job = bash("sleep 1", background=True)
+    for turns in (job, DONE, bash("true"), EMPTY), (job, EMPTY), (job, DONE, {"content": "half", "finish": "length"}, EMPTY):
+        r = Run(*turns, env=LONG, **JSON)
+        j = json.loads(r.out)
+        assert r.rc == 1 and j["status"] == "ERROR" and not j["response"] and "in 3 replies in a row" in r.err, (turns, r.rc, j, r.err[-300:])
+
+
+@check("an answer stands when only a background agent's end came after it, or a reply cut off by a lost connection too")
+def stands_agent():
+    r = Run({"tool_calls": [{"name": "agent", "arguments": {"prompt": "look", "background": True}}]}, {"for": "look", "content": "Row 42.", "delay": 1}, DONE, EMPTY, env=SUM, **JSON)
+    kept(r, "All done.")
+    assert "Row 42." in r.asked()[-1][-1]["content"], r.asked()[-1][-1]
+    r = Run(bash("sleep 1", background=True), DONE, {"content": "partial words", "cut": 3}, EMPTY, env=SUM, **JSON)
+    kept(r, "All done.")
+
+
+@check("an answer stands when the context is reset between the job's end and the empty reply")
+def stands_reset():
+    def used(turn, n):
+        return {**turn, "usage": {"prompt_tokens": n, "completion_tokens": 500}}
+    r = Run(used(bash("sleep 1.5", background=True), 3000), used(bash("seq 9000"), 3200), used(bash("seq 9000 18000"), 9000), used(DONE, 16900), EMPTY, env={**SUM, "AWL_CTX": "20000"}, **JSON)
+    kept(r, "All done.")
+    a = r.asked()
+    assert len(a) == 7 and "exited with code 0" in a[4][-1]["content"] and a[4][2]["content"].startswith("[Context reset"), [(m["role"], m["content"][:300]) for m in a[-1][1:]]
 
 
 def one(c):

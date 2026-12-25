@@ -65,6 +65,8 @@ pub const Turn = struct {
     cached_tokens: u64 = 0, // of prompt_tokens, served from the server's prompt cache (0 when it does not say)
     reasoning_bytes: usize = 0,
     length_cut: bool = false,
+    finished: bool = false,
+    whole: bool = false,
     // The reply started a call past max_calls: the stream was stopped there (a model stuck repeating near-identical
     // calls once wrote 171 in one reply, 17K tokens), and only the first max_calls run.
     overflow: bool = false,
@@ -97,6 +99,8 @@ pub const Turn = struct {
         self.cached_tokens = 0;
         self.reasoning_bytes = 0;
         self.length_cut = false;
+        self.finished = false;
+        self.whole = false;
         self.overflow = false;
         self.think_cut = false;
         self.repeat = .none;
@@ -322,8 +326,7 @@ fn request(cfg: Cfg, method: []const u8, path: []const u8, body: []const []const
     var c = try open(cfg.url);
     var r = http.Response{ .fd = c.fd, .tls = cfg.url.tls };
     if (sendHead(cfg, &r, method, path, body)) |_| return r else |e| {
-        // the server closed it while idle: end of file (Closed), or EPIPE / ECONNRESET (Sys)
-        const stale = c.reused and r.status == 0 and (e == error.Closed or e == error.Sys);
+        const stale = c.reused and r.status == 0 and e == error.Closed;
         release(&r);
         if (!stale) return e;
     }
@@ -337,7 +340,7 @@ fn request(cfg: Cfg, method: []const u8, path: []const u8, body: []const []const
 }
 
 fn sendHead(cfg: Cfg, r: *http.Response, method: []const u8, path: []const u8, body: []const []const u8) Error!void {
-    try http.send(r.fd, cfg.url, method, path, cfg.key, body, true);
+    http.send(r.fd, cfg.url, method, path, cfg.key, body, true) catch |e| if (e != error.Closed) return e;
     try r.readHead();
 }
 
@@ -370,7 +373,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     var first: [200]u8 = undefined;
     var first_n: usize = 0;
     var first_cut = false;
-    while (try r.nextLine()) |line| {
+    while (r.nextLine() catch |e| if (t.whole and (e == error.Closed or e == error.Timeout)) null else return e) |line| {
         if (first_n == 0 and line.len > 0) {
             first_n = @min(line.len, first.len);
             @memcpy(first[0..first_n], line[0..first_n]);
@@ -380,6 +383,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         events += 1;
         const data = std.mem.trim(u8, line[5..], " ");
         if (std.mem.eql(u8, data, "[DONE]")) {
+            t.whole = true;
             // the body's end (a chunked stream's last chunk), so the connection can be kept; a body that ends
             // only when the server closes is never kept, so it is not waited for
             // A server that holds the stream open after [DONE] costs at most 250 ms: then the connection is
@@ -396,13 +400,14 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
             break;
         }
         try event(data, t);
-        if (t.overflow or t.think_cut or t.repeat != .none) break; // closing the connection makes the server stop generating
+        if (t.overflow or t.think_cut or t.repeat != .none) return; // closing the connection makes the server stop generating
     }
     if (events == 0) { // a 200 that is not an event stream (stream: true ignored, a proxy's page): not an empty reply
         var tmp: [300]u8 = undefined;
         setDetail(std.fmt.bufPrint(&tmp, "the server sent no event stream (not SSE): {s}", .{first[0..first_n]}) catch "no event stream", first_cut);
         return error.Server;
     }
+    if (!t.whole) return error.Closed;
 }
 
 /// A token count as the server gave it, 32 bits at most: every sum and product made of counts (the
@@ -430,7 +435,9 @@ fn event(data: []const u8, t: *Turn) Error!void {
         spent = quotaGone(data);
         return error.Server;
     }
+    if (c.choices.len > 0) t.whole = t.finished;
     if (c.usage) |u| {
+        t.whole = t.whole or c.choices.len == 0 and (t.content.len > 0 or t.n > 0);
         t.prompt_tokens = tokenCount(u.prompt_tokens);
         t.completion_tokens = tokenCount(u.completion_tokens);
         if (u.completion_tokens_details) |d| {
@@ -499,9 +506,43 @@ fn event(data: []const u8, t: *Turn) Error!void {
                 return error.Server;
             }
         };
-        if (ch.finish_reason) |f| if (std.mem.eql(u8, f.v, "length")) {
-            t.length_cut = true;
-        };
+        if (ch.finish_reason) |f| {
+            const filtered = std.mem.eql(u8, f.v, "content_filter");
+            if (filtered or brokenOff(f.v)) {
+                var b: [128]u8 = undefined;
+                setDetail(std.fmt.bufPrint(&b, "{s} (finish_reason {s})", .{ if (filtered) "the server's content filter stopped the reply" else "the server broke off its reply", f.v }) catch f.v, false);
+                lasting = filtered;
+                return error.Server;
+            }
+            t.finished = t.finished or f.v.len > 0;
+            t.whole = t.finished;
+            t.length_cut = t.length_cut or std.mem.eql(u8, f.v, "length");
+        }
+    }
+}
+
+fn brokenOff(finish: []const u8) bool {
+    for ([_][]const u8{ "error", "abort", "insufficient_system_resource" }) |s| if (std.mem.eql(u8, finish, s)) return true;
+    return false;
+}
+
+test "a finish_reason that names a failure fails the reply, whole calls or not; an unknown one ends it" {
+    const t = std.testing;
+    defer detail_len = 0;
+    defer lasting = false;
+    for ([_][]const u8{ "error", "abort", "insufficient_system_resource", "content_filter", "stop", "eos", "tool_calls" }, 0..) |f, i| {
+        var turn = Turn{};
+        lasting = false;
+        var b: [256]u8 = undefined;
+        const got = event(try std.fmt.bufPrint(&b, "{{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"name\":\"n\",\"arguments\":\"{{}}\"}}}}]}},\"finish_reason\":\"{s}\"}}]}}", .{f}), &turn);
+        if (i < 4) {
+            try t.expectError(error.Server, got);
+            try t.expect(!turn.whole and std.mem.indexOf(u8, said(), f) != null);
+        } else {
+            try got;
+            try t.expect(turn.whole);
+        }
+        try t.expectEqual(i == 3, lasting);
     }
 }
 
@@ -1185,6 +1226,30 @@ test "the wait an error's text names" {
         .{ .s = "overloaded", .ms = null },
     };
     for (cases) |c| try std.testing.expectEqual(c.ms, hintMs(c.s));
+}
+
+test "a reply is whole with a finish_reason, or with its usage alone at the end; usage before any text says nothing" {
+    ui.quiet = true;
+    const usage = "{\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}";
+    const text = "{\"choices\":[{\"delta\":{\"content\":\"he\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":1}}";
+    var t = Turn{};
+    for ([_][]const u8{ usage, text }) |e| try event(e, &t);
+    try std.testing.expect(!t.whole);
+    try event(usage, &t);
+    try std.testing.expect(t.whole);
+    const call = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"n\",\"arguments\":\"{\"}}]}}]}";
+    for ([_][]const u8{ text, call }) |more| {
+        try event(more, &t);
+        try std.testing.expect(!t.whole);
+        try event(usage, &t);
+        try std.testing.expect(t.whole);
+    }
+    t.reset();
+    try std.testing.expect(!t.whole);
+    for ([_][]const u8{ "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", usage, "{\"choices\":[{\"delta\":{}}]}" }) |e| {
+        try event(e, &t);
+        try std.testing.expect(t.whole);
+    }
 }
 
 test "event accumulates content and split tool calls" {

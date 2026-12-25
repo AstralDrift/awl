@@ -9,7 +9,9 @@ SCRIPT is a list of turns, served in order (the last one repeats):
 "headers" are added to a non-200 reply (Retry-After); "body" replaces its {"error": {"message": content}}.
 "error": a 200 stream whose only event is {"error": that object}, as gateways report a failure mid-stream.
 "drop": the connection is closed with no reply. "cut": N, a chunked stream of the first N events (a list
-index: -3 keeps all but the finish, usage and [DONE]), then the connection closes mid-reply.
+index: -3 keeps all but the finish, usage and [DONE]), then the connection closes mid-reply. With "end": "reset"
+both end in a TCP reset (a server or proxy that was killed), and a "cut" with "end": "clean" ends the body as a whole one ends.
+"running": true, a usage chunk with no choices after each piece of the text, as servers that count while they stream send.
 "hold": the turn is served again to every request that arrives within that many seconds of its first
 serving, like a rate limit window that has not reset.
 "page": a 200 whose body is that text, no event stream.
@@ -39,6 +41,7 @@ With --log each request then has "_tokens" and "_refused".
 import json
 import re
 import socket
+import struct
 import sys
 import threading
 import time
@@ -83,6 +86,8 @@ def events(turn, model, parts=False):
     c = turn.get("content", "")
     for i in range(0, len(c), 4):
         out.append(ev({"content": c[i:i + 4]}))
+        if turn.get("running"):
+            out.append({"id": "x", "choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": i // 4 + 1}})
     if turn.get("gemini"):  # Gemini's way: whole calls in one delta, no index, ids empty, a signature on calls that have "sig"
         calls = []
         for tc in turn.get("tool_calls", []):
@@ -236,6 +241,8 @@ def handle(conn, cid=0):
                     f.write(json.dumps(dict(req, _path=path, _auth=hdrs.get("authorization", ""), **extra, **({"_conn": cid} if keepalive else {}))) + "\n")
         if turn.get("delay"):
             time.sleep(turn["delay"])
+        if turn.get("end") == "reset":
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         if turn.get("drop"):
             conn.close()
             return False
@@ -253,6 +260,10 @@ def handle(conn, cid=0):
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
             for part in events(turn, req.get("model", ""), parts=True)[:turn["cut"]]:
                 conn.sendall(b"%x\r\n" % len(part) + part + b"\r\n")
+            if turn.get("end") == "clean":
+                conn.sendall(b"0\r\n\r\n")
+            if turn.get("end") == "reset":
+                time.sleep(0.2)  # the client reads what was sent before the reset throws it away
             conn.close()
             return False
         if turn.get("pace") and mode == "chunked":

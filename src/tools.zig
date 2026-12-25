@@ -576,6 +576,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     verdict = .{};
     guard_ok = false;
     summary.ran = .not_run;
+    _ = workdir();
     reapJobs(out, true);
     _ = sweepGuarded(out, false); // what the user made since the last call is theirs
     own_at = out.len;
@@ -591,6 +592,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const p = std.json.parseFromSliceLeaky(struct { path: Str, offset: ?Int(usize) = null, limit: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         sum(&r, name, "{s}", .{path});
+        if (cannotBePath(path, out)) return r;
         r.ok = try read(path, if (p.offset) |o| o.v else 1, if (p.limit) |l| l.v else null, out, true);
         if (r.ok) files_read.note(path);
     } else if (eq(u8, name, "write")) {
@@ -598,7 +600,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const path = p.path.v;
         const content = p.content.v;
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
-        if (outside(path, out)) return r;
+        if (cannotBePath(path, out) or outside(path, out)) return r;
         const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
         defer if (was) |m| m.deinit();
         if (showsBefore(path)) ui.diff(path, if (was) |m| m.bytes else null, content, true);
@@ -613,7 +615,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
-        if (outside(path, out)) {
+        if (cannotBePath(path, out) or outside(path, out)) {
             sum(&r, name, "{s}", .{path});
             return r;
         }
@@ -1406,12 +1408,20 @@ const summary = @import("summary.zig");
 const session = @import("session.zig");
 const agents = @import("agents.zig");
 
-fn workdir() []const u8 {
-    const S = struct {
-        var b: [4096]u8 = undefined;
+pub fn workdir() []const u8 {
+    const last_known = struct {
+        var b: [4096]u8 = .{0} ** 4096;
     };
-    const rc = linux.getcwd(&S.b, S.b.len);
-    return if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&S.b, 0) else ".";
+    const p = std.mem.sliceTo(&last_known.b, 0);
+    if (linux.errno(linux.getcwd(&last_known.b, last_known.b.len)) == .SUCCESS) return std.mem.sliceTo(&last_known.b, 0);
+    const made_again = p.len > 0 and linux.errno(linux.chdir(@ptrCast(&last_known.b))) == .SUCCESS;
+    return if (made_again) p else ".";
+}
+
+fn cannotBePath(path: []const u8, out: *Buf) bool {
+    const can = path.len < 4096 and std.mem.indexOfScalar(u8, path, 0) == null;
+    if (!can) out.add("invalid path: it is over 4095 bytes or has a NUL byte in it");
+    return !can;
 }
 
 fn deadLink(path: []const u8, out: *Buf) bool {
@@ -1667,7 +1677,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         const slash = std.mem.indexOfScalarPos(u8, u_s, host_at, '/') orelse u_s.len;
         var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
         u.base = if (slash < u_s.len) u_s[slash..] else "/";
-        http.resolve(&u) catch |e| return fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
+        http.resolve(&u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
@@ -2227,14 +2237,46 @@ fn missingHints(out: *Buf, base: usize) void {
 const Map = struct {
     bytes: []const u8,
     fn deinit(m: Map) void {
+        mapped.end = 0;
+        if (mapped.fd >= 0) sys.close(mapped.fd);
+        mapped.fd = -1;
         if (m.bytes.len > 0) _ = linux.munmap(@ptrCast(@constCast(m.bytes.ptr)), m.bytes.len);
+    }
+};
+
+const mapped = struct {
+    var at: usize = 0;
+    var end: usize = 0;
+    var cut = false;
+    var fd: sys.fd_t = -1;
+    var size: u64 = 0;
+    const act = linux.Sigaction{ .handler = .{ .sigaction = &onBus }, .mask = linux.sigemptyset(), .flags = linux.SA.SIGINFO };
+
+    fn onBus(_: linux.SIG, si: *const linux.siginfo_t, _: ?*anyopaque) callconv(.c) void {
+        const page = std.mem.alignBackward(usize, @intFromPtr(si.fields.sigfault.addr), std.heap.pageSize());
+        cut = page >= at and page < end and linux.errno(linux.mmap(@ptrFromInt(page), end - page, .{ .READ = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true }, -1, 0)) == .SUCCESS;
+        if (cut) return;
+        _ = linux.sigaction(.BUS, &.{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 }, null);
+        if (si.code <= 0) _ = linux.kill(linux.getpid(), .BUS);
+    }
+
+    fn shorter() bool {
+        var st: linux.Statx = undefined;
+        if (!cut and fd >= 0 and linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) == .SUCCESS) cut = st.size < size;
+        return cut;
+    }
+
+    fn gotShorter(path: []const u8, out: *Buf) bool {
+        if (shorter()) out.print("{s} got shorter while awl read it: another program is writing it. Try again", .{path});
+        return cut;
     }
 };
 
 fn mapFile(path: []const u8) !Map {
     // NONBLOCK: a named pipe with no writer would otherwise block the open forever (Ctrl-C is masked)
     const fd = try sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
-    defer sys.close(fd);
+    var in_use = false;
+    defer if (!in_use) sys.close(fd);
     var st: linux.Statx = undefined;
     _ = try sys.check(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .TYPE = true }, &st));
     if (linux.S.ISDIR(st.mode)) return error.IsDir;
@@ -2244,8 +2286,16 @@ fn mapFile(path: []const u8) !Map {
     if (sandbox.fdPath(fd, &rb)) |real| {
         if (sandbox.hidden(real)) return error.Hidden;
     } else if (sandbox.enforce) return error.Hidden;
+    mapped.cut = false;
     if (st.size == 0) return .{ .bytes = &.{} };
     const rc = try sys.check(linux.mmap(null, st.size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0));
+    mapped.at = rc;
+    mapped.end = rc + std.mem.alignForward(usize, st.size, std.heap.pageSize());
+    if (mapped.fd >= 0) sys.close(mapped.fd);
+    mapped.fd = fd;
+    mapped.size = st.size;
+    in_use = true;
+    _ = linux.sigaction(.BUS, &mapped.act, null);
     return .{ .bytes = @as([*]const u8, @ptrFromInt(rc))[0..st.size] };
 }
 
@@ -2273,13 +2323,16 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) er
         out.add("(empty file)");
         return true;
     }
+    if (mapped.gotShorter(path, out)) return false;
     if (image.mimeOf(b)) |mime| return readImage(path, mime, b, out, see);
     if (std.mem.startsWith(u8, b, "%PDF-")) return readPdf(path, b, offset, limit, out, see);
-    if (std.mem.indexOfScalar(u8, b[0..@min(b.len, 8192)], 0) != null) {
-        out.print("(binary file, {d} bytes)", .{b.len});
-        return true;
-    }
-    return showLines(b, offset, limit, out);
+    const base = out.len;
+    const text = std.mem.indexOfScalar(u8, b[0..@min(b.len, 8192)], 0) == null;
+    const ok = !text or showLines(b, offset, limit, out);
+    if (mapped.shorter()) out.len = base;
+    if (mapped.gotShorter(path, out)) return false;
+    if (!text) out.print("(binary file, {d} bytes)", .{b.len});
+    return ok;
 }
 
 pub fn readWhole(s: []const u8) bool {
@@ -2367,6 +2420,7 @@ fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf, see: 
         out.print("not shown: {s}", .{image.no_vision});
         return false;
     }
+    const before = image.held();
     image.attach(b, path) catch |e| {
         out.add(switch (e) {
             error.TooLarge => "not shown: over the 10 MB an image may be",
@@ -2375,6 +2429,10 @@ fn readImage(path: []const u8, mime: []const u8, b: []const u8, out: *Buf, see: 
         });
         return false;
     };
+    if (mapped.gotShorter(path, out)) {
+        image.keepOnly(before);
+        return false;
+    }
     out.add("the image is attached below");
     if (!image.listed) out.add(image.unsure);
     return true;
@@ -2396,8 +2454,10 @@ fn readPdf(path: []const u8, b: []const u8, offset: usize, limit: ?usize, out: *
         return false;
     };
     if (!sandboxReady(out)) return false;
-    const fd = pdfFd(b) orelse return errMsg(out, "read", path, error.Sys);
-    defer sys.close(fd);
+    const copy = pdfFd(b);
+    defer if (copy) |f| sys.close(f);
+    if (mapped.gotShorter(path, out)) return false;
+    const fd = copy orelse return errMsg(out, "read", path, error.Sys);
     var raw = Buf.init(64 << 20);
     defer raw.free();
     const av = [_:null]?[*:0]const u8{ exe.ptr, "-layout", "-q", "-", "-" };
@@ -2548,7 +2608,11 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
 fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Buf) bool {
     var ab: [4096]u8 = undefined;
     var rb: [4096]u8 = undefined;
-    const real = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &rb);
+    var found = sandbox.realPath(sandbox.absolute(path, workdir(), &ab), &rb);
+    for (0..3) |_| {
+        if (!found.leads_there) found = sandbox.realPath(sandbox.absolute(path, workdir(), &ab), &rb);
+    }
+    const real = found.text;
     const slash = std.mem.lastIndexOfScalar(u8, real, '/') orelse return errMsg(out, "write", path, error.Sys);
     const leaf = real[slash + 1 ..];
     if (leaf.len == 0) return errMsg(out, "write", path, error.IsDir);
@@ -2560,6 +2624,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     if (was != null and !std.mem.eql(u8, real, path)) return errMsg(out, "write", path, error.Access);
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
     if (deadLink(path, out)) return false;
+    if (!found.leads_there) return errMsg(out, "write", path, error.NotFound);
     if (sandbox.unlockable()) |why| return notLocked(out, "written", why);
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
     var rnd: [4]u8 = undefined;
@@ -2590,18 +2655,27 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     var fmode: linux.mode_t = if (was) |w| w.file else 0o644;
     var zl: [256]u8 = undefined;
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true }, &st)) == .SUCCESS) fmode = st.mode & if (was) |w| w.file else 0o7777;
+    const there = linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true, .TYPE = true, .UID = true, .GID = true }, &st)) == .SUCCESS;
+    const old_file = there and linux.S.ISREG(st.mode);
+    if (there and linux.S.ISDIR(st.mode)) return errMsg(out, "write", path, error.IsDir);
+    if (there and !old_file and !linux.S.ISFIFO(st.mode) and was == null) return errMsg(out, "write", path, error.NotRegular);
+    if (old_file) fmode = st.mode & if (was) |w| w.file else 0o7777;
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));
+    defer sys.close(fd);
+    const same_owner = old_file and linux.errno(linux.fchown(fd, st.uid, st.gid)) == .SUCCESS;
+    if (old_file and !same_owner) _ = linux.fchown(fd, std.math.maxInt(u32), st.gid);
     const filled = for (parts) |p| {
         sys.writeAll(fd, p) catch |e| break e;
     } else {};
-    sys.close(fd);
+    if (old_file) _ = linux.fchmod(fd, if (same_owner) fmode else fmode & 0o777);
     const done = if (filled) sys.check(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) else |e| e;
     _ = done catch |e| {
+        const is_dir = sys.last_errno == .ISDIR;
+        if (same_owner) _ = linux.fchown(fd, linux.geteuid(), std.math.maxInt(u32));
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
-        return errMsg(out, "write", path, if (sys.last_errno == .ISDIR) error.IsDir else e);
+        return errMsg(out, "write", path, if (is_dir) error.IsDir else e);
     };
     reads.wrote(freal, parts);
     return true;
@@ -2637,7 +2711,9 @@ const Log = struct {
     pos: usize = 0,
     round: bool = false,
     failing: bool = false,
-    lost: bool = false,
+    owed: []const u8 = "",
+    whole: ?usize = null,
+    since: usize = 0,
 
     const half = log_cap / 2;
     const cut = "\n[awl: the middle of this output is left out here; its last 32 MB follow]\n";
@@ -2652,24 +2728,38 @@ const Log = struct {
         while (s.len > 0) {
             if (l.pos == end) {
                 if (!l.round) _ = l.write(cut, half);
+                if (l.whole) |n| l.whole = @min(n, half);
                 l.round = true;
                 l.pos = start;
             }
-            const n = l.write(s[0..@min(s.len, end - l.pos)], l.pos);
+            const next = if (l.owed.len > 0) &l.owed else &s;
+            const n = l.write(next.*[0..@min(next.len, end - l.pos)], l.pos);
             l.pos += n;
-            s = s[n..];
-            if (n > 0) {
+            next.* = next.*[n..];
+            if (n == 0 and l.failing) break;
+            if (n == 0) l.miss();
+            if (next == &s and n > 0) {
                 l.failing = false;
-                continue;
+                l.since += n;
             }
-            if (!l.failing and !l.round and l.pos >= no_room.len) _ = l.write(no_room, l.pos - no_room.len);
-            l.failing = true;
-            l.lost = true;
-            break;
         }
         if (!l.round) return;
+        if (l.whole == half and l.since >= half) l.whole = null;
         var b: [200]u8 = undefined;
         _ = l.write(std.fmt.bufPrint(&b, "\n[awl: over 64 MB: until the job ends, its newest output is not here at the end but before byte {d}: head -c {d} this file | tail]\n", .{ l.pos, l.pos }) catch return, end);
+    }
+
+    fn miss(l: *Log) void {
+        l.failing = true;
+        l.since = 0;
+        l.owed = no_room;
+        l.pos -= @min(no_room.len, l.pos - if (l.round) start else 0);
+        if (l.whole == null) l.whole = if (l.round) half else l.pos;
+    }
+
+    fn afterGap(l: *const Log) []const u8 {
+        if (l.round or l.pos == end) return if (l.since >= half) ", and its last 32 MB" else ", then part of its last 32 MB";
+        return if (!l.failing and l.pos > l.whole.? + no_room.len) ", then from where the disk had room again" else "";
     }
 
     fn write(l: *const Log, s: []const u8, at: usize) usize {
@@ -2719,6 +2809,36 @@ const Log = struct {
     }
 };
 
+test "Log: what a full disk does not take is marked where it is missing, once there is room for the mark" {
+    var pb: [64]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-full.log", .{linux.getpid()});
+    var l = Log{ .fd = try sys.open(path, tee_flags, 0o600) };
+    defer sys.close(l.fd);
+    _ = linux.unlink(path);
+    var before: linux.Sigaction = undefined;
+    _ = linux.sigaction(.XFSZ, &sys.no_op, &before);
+    defer _ = linux.sigaction(.XFSZ, &before, null);
+    var limit: linux.rlimit = undefined;
+    _ = linux.getrlimit(.FSIZE, &limit);
+    const room = limit.cur;
+    defer {
+        limit.cur = room;
+        _ = linux.setrlimit(.FSIZE, &limit);
+    }
+    const mark = Log.no_room;
+    for ([_]usize{ 0, 100 + mark.len, room }, [_][]const u8{ "lost", "a" ** 300, "end\n" }) |most, said| {
+        limit.cur = most;
+        _ = linux.setrlimit(.FSIZE, &limit);
+        l.put(said);
+        l.put(said);
+    }
+    const want = mark ++ "a" ** (100 - mark.len) ++ mark ++ "end\nend\n";
+    var got: [want.len + 1]u8 = undefined;
+    try t.expectEqual(want.len, linux.pread(l.fd, &got, got.len, 0));
+    try t.expectEqualStrings(want, got[0..want.len]);
+    try t.expectEqual(@as(?usize, 0), l.whole);
+}
+
 test "Log: what is over 64 MB keeps its first and last 32 MB in order, read while it grows and at its end" {
     var pb: [64]u8 = undefined;
     const path = try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-ring.log", .{linux.getpid()});
@@ -2736,7 +2856,7 @@ test "Log: what is over 64 MB keeps its first and last 32 MB in order, read whil
     try t.expect(l.round and l.all(.read, got[0..10], l.pos - 10));
     try t.expectEqualStrings("009499999\n", got[0..10]);
     l.finish();
-    try t.expect(!l.lost and !l.all(.read, got[0..1], Log.end));
+    try t.expect(l.whole == null and !l.all(.read, got[0..1], Log.end));
     try t.expect(l.all(.read, got[0..], Log.half - 12));
     try t.expect(std.mem.startsWith(u8, &got, "003355442\n00" ++ Log.cut));
     const from = lines * 10 - Log.half;
@@ -2839,6 +2959,7 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
     const nw = f.new;
     const count = std.mem.count(u8, m.bytes, o);
     if (count == 0) {
+        if (mapped.gotShorter(path, out)) return false;
         out.print("old_string not found in {s}.", .{path});
         if (!missHint(m.bytes, o, out)) out.add(" Read the file and copy the text exactly, including whitespace.");
         return false;
@@ -2858,6 +2979,7 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
         pos = i + o.len;
     }
     body.add(m.bytes[pos..]);
+    if (mapped.gotShorter(path, out)) return false;
     if (dry) {
         ui.diff(path, m.bytes, body.items(), true);
         return true;
@@ -2982,6 +3104,7 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
     var at: [max_edits]usize = undefined; // match offset per pair
     for (pairs, 0..) |p, k| {
         const i = std.mem.indexOf(u8, bytes, p.old) orelse {
+            if (mapped.gotShorter(path, out)) return false;
             editLabel(k, pairs.len, out);
             out.print("old_string not found in {s}.", .{path});
             if (!missHint(bytes, p.old, out)) out.add(" Read the file and copy the text exactly, including whitespace.");
@@ -3026,6 +3149,7 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
     var now = Buf.init(size); // the whole new text: Buf stops adding at its size
     defer now.free();
     for (segs[0 .. ns + 1]) |x| now.add(x);
+    if (mapped.gotShorter(path, out)) return false;
     if (dry) {
         ui.diff(path, bytes, now.items(), true);
         return true;
@@ -3174,6 +3298,7 @@ const Job = struct {
     pid: linux.pid_t = 0,
     grp: linux.pid_t = 0,
     drain: linux.pid_t = 0,
+    told: ?*volatile u8 = null,
     lost: bool = false,
     pipe: u64 = 0,
     id: usize = 0,
@@ -3321,10 +3446,14 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
 
 /// Take over a command that is still running at its timeout as a background job: a drainer process keeps copying
 /// its pipe into the log file (double-forked, so init reaps it), and the job table reports its exit like any job's.
-/// False (caller kills it) when the job table is full or there is no log file.
-fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
+fn adoptJob(pid: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log.fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot() orelse return false;
+    const pipe_fd = open_pipe orelse {
+        addJob(slot, pid, 0, log_path, argv);
+        slot.lost = log.whole != null;
+        return true;
+    };
     if (tracked()) {
         const drainer = forkDrain(pipe_fd, log) orelse return false;
         addJob(slot, pid, 0, log_path, argv);
@@ -3332,22 +3461,21 @@ fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, argv
         slot.pipe = inode(pipe_fd);
         return true;
     }
+    const told = toldAt(job_seq);
     const d = linux.fork();
     if (linux.errno(d) != .SUCCESS) return false;
     if (d == 0) {
         if (linux.fork() != 0) linux.exit_group(0);
-        drain(pipe_fd, log);
+        drain(pipe_fd, log, told);
     }
     var st: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(d), &st, 0, null)) == .INTR) {}
     addJob(slot, pid, 0, log_path, argv);
+    slot.told = told;
+    slot.pipe = inode(pipe_fd);
     return true;
 }
 
-/// The command exited, but something it left running in the background (`cmd &`) still holds its output: a
-/// drainer (awl's child, in a group of its own) copies that output into the log until the last writer closes it,
-/// so a server keeps working instead of dying on a closed pipe. False (the pipe is closed, as before) when the job
-/// table is full or there is no log file.
 fn holdOutput(grp: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log.fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot() orelse return false;
@@ -3362,7 +3490,7 @@ fn forkDrain(pipe_fd: i32, log: Log) ?linux.pid_t {
     if (d == 0) {
         _ = linux.setpgid(0, 0); // no Ctrl-C from awl's terminal; killJobs stops it with its group
         sys.unblockAll();
-        drain(pipe_fd, log);
+        drain(pipe_fd, log, null);
     }
     _ = linux.setpgid(@intCast(d), @intCast(d)); // as the child does: a killJobs before it runs still reaches it
     return @intCast(d);
@@ -3399,9 +3527,22 @@ fn settle(j: *Job) void {
 }
 
 const copy_lost = 1;
+var told_page: ?[*]u8 = null;
+
+fn toldAt(n: usize) ?*volatile u8 {
+    const len = 4096;
+    if (told_page == null) {
+        const rc = linux.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .ANONYMOUS = true }, -1, 0);
+        if (linux.errno(rc) != .SUCCESS) return null;
+        told_page = @ptrFromInt(rc);
+    }
+    const at: *volatile u8 = &told_page.?[n % len];
+    at.* = 0;
+    return at;
+}
 
 fn settleLog(j: *Job) void {
-    if (j.drain == 0) return;
+    if (j.drain == 0 and j.told == null) return;
     const status = copierEnds(j, j.drain) orelse return;
     j.lost = status == copy_lost << 8;
     j.drain = 0;
@@ -3410,7 +3551,9 @@ fn settleLog(j: *Job) void {
 fn copierEnds(j: *const Job, copier: linux.pid_t) ?u32 {
     const sorting = logHas(j) == .cut and findProc(.output, j.pipe) == null;
     for (0..if (sorting) 400 else 20) |_| {
-        if (endedWith(copier)) |status| return status;
+        if (j.told) |told| {
+            if (told.* != 0) return @as(u32, told.* - 1) << 8;
+        } else if (endedWith(copier)) |status| return status;
         sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
     }
     return null;
@@ -3437,7 +3580,7 @@ fn logNote(j: *const Job) []const u8 {
 
 /// It can outlive awl if awl is killed: holding awl's files would keep the session's lock, and a resume refused,
 /// and holding awl's stdout would keep whoever reads awl's output waiting. So it keeps only the pipe and the log.
-fn drain(pipe_fd_in: i32, log_in: Log) noreturn {
+fn drain(pipe_fd_in: i32, log_in: Log, told: ?*volatile u8) noreturn {
     sys.rename("joblog");
     const p_hi = linux.fcntl(pipe_fd_in, linux.F.DUPFD, 10); // above 0-2 first, so neither is lost if one is 0 or 1
     const l_hi = linux.fcntl(log_in.fd, linux.F.DUPFD, 10);
@@ -3451,6 +3594,9 @@ fn drain(pipe_fd_in: i32, log_in: Log) noreturn {
     const pipe_fd = 0;
     var log = log_in;
     log.fd = 1;
+    var too_big = linux.sigemptyset();
+    linux.sigaddset(&too_big, .XFSZ);
+    _ = linux.sigprocmask(linux.SIG.BLOCK, &too_big, null);
     var b: [16384]u8 = undefined;
     while (true) {
         const n = sys.read(pipe_fd, &b) catch 0;
@@ -3458,7 +3604,9 @@ fn drain(pipe_fd_in: i32, log_in: Log) noreturn {
         log.put(b[0..n]);
     }
     log.finish();
-    linux.exit_group(if (log.lost) copy_lost else 0);
+    const code: u8 = if (log.whole != null) copy_lost else 0;
+    if (told) |at| at.* = 1 + code;
+    linux.exit_group(code);
 }
 
 fn inode(fd: i32) u64 {
@@ -3627,12 +3775,16 @@ pub fn endAt(text: []const u8) ?*End {
 /// Note which jobs ended, without reaping them: that is for reapJobs, which tells the model.
 fn seeEnds() void {
     for (jobs) |*j| if (j.pid != 0 and j.end == 0) {
-        var si: linux.siginfo_t = std.mem.zeroes(linux.siginfo_t);
-        if (linux.errno(linux.waitid(.PID, j.pid, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null)) != .SUCCESS or si.fields.common.first.piduid.pid != j.pid) continue;
+        j.code = endOf(j.pid) orelse continue;
         j.end = sys.nowNs();
-        const st: u32 = @bitCast(si.fields.common.second.sigchld.status);
-        j.code = if (si.code == 1) st & 0xff else 128 + (st & 0x7f); // CLD_EXITED, else a signal's number
     };
+}
+
+fn endOf(pid: linux.pid_t) ?u32 {
+    var si: linux.siginfo_t = std.mem.zeroes(linux.siginfo_t);
+    if (linux.errno(linux.waitid(.PID, pid, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null)) != .SUCCESS or si.fields.common.first.piduid.pid != pid) return null;
+    const st: u32 = @bitCast(si.fields.common.second.sigchld.status);
+    return if (si.code == 1) st & 0xff else 128 + (st & 0x7f); // CLD_EXITED, else a signal's number
 }
 
 pub const JobView = struct { id: usize, cmd: []const u8, log: []const u8, t0: u64, end: u64, code: u32, stopped: bool, held: bool };
@@ -4109,18 +4261,17 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     // bash: tee everything into a log file; kept only if the output gets cut.
     var log_b: [96]u8 = undefined;
     var log_path: []const u8 = "";
-    var log_fd: sys.fd_t = -1;
+    var log = Log{};
     if (kind == .bash) {
         var tries: usize = 0;
-        while (log_fd < 0 and tries < 8) : (tries += 1) { // a planted name (a link into $HOME) is skipped, never followed
+        while (log.fd < 0 and tries < 8) : (tries += 1) { // a planted name (a link into $HOME) is skipped, never followed
             log_seq += 1;
             log_path = std.fmt.bufPrint(&log_b, "/tmp/awl-{d}-{d}.log", .{ linux.getpid(), log_seq }) catch "";
             if (log_path.len == 0) break;
-            log_fd = sys.open(log_path, tee_flags, 0o600) catch -1;
+            log.fd = sys.open(log_path, tee_flags, 0o600) catch -1;
         }
-        if (log_fd < 0) log_path = "";
+        if (log.fd < 0) log_path = "";
     }
-    var log = Log{ .fd = log_fd };
     var total: usize = 0;
     var dropped: usize = 0;
     var tn: usize = 0; // bytes written into tail ring (monotonic)
@@ -4134,6 +4285,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     defer if (pfd >= 0) sys.close(pfd);
     var exited = false;
     var exit_t: u64 = 0;
+    var eof = false;
     var held = false; // exited, yet something it started still holds the pipe (`cmd &`)
     var nl: usize = 0; // newlines in the whole output: line numbers for the log
     var cr = false; // bash: a \r whose next byte decides (a progress frame, or \r\n)
@@ -4143,7 +4295,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var ev_off = false; // copy on select waits for the keys (see http.waitFor)
     if (kind == .bash) running.start();
     defer running.on = false;
-    while (true) {
+    while (!exited or !eof) {
         const now = sys.nowNs();
         if (now >= deadline) {
             timed_out = true;
@@ -4152,12 +4304,20 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var wait_ms: i32 = @intCast(@min((deadline - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
         if (exited) wait_ms = 100; // after exit, drain what is already buffered, then stop
+        if (pfd < 0 and !exited) {
+            wait_ms = @min(wait_ms, @as(i32, if (eof) 5 else 50));
+            if (endOf(pid) != null) {
+                exited = true;
+                exit_t = sys.nowNs();
+                continue;
+            }
+        }
         if (exited and kind == .bash and now - exit_t > std.time.ns_per_s) { // still writing a second after the exit
             held = !own_sandbox;
             break;
         }
         var fds = [5]linux.pollfd{
-            .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = if (eof) -1 else p[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (exited) -1 else pfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (sys.tick != null) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: echo it now
@@ -4184,11 +4344,14 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (fds[4].revents != 0 and !sys.runEvent()) ev_off = true;
         if (fds[2].revents != 0 and !exited) {
             exited = true;
-            exit_t = now;
+            exit_t = sys.nowNs();
         }
         if (fds[0].revents == 0) continue;
         const n = sys.read(p[0], &chunk) catch 0;
-        if (n == 0) break;
+        if (n == 0) {
+            eof = true;
+            continue;
+        }
         agents.beat();
         var c = chunk[0..n];
         total += n;
@@ -4240,9 +4403,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         for (c) |byte| ringPut(byte, &tn, &dropped, tail_cap);
     }
     for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap); // a last line with no \n
-    // Still running at the timeout: keep it as a background job (output so far now, the rest in the log) instead of
-    // killing it and losing the work; a full job table or a command run without a log file is killed as before.
-    const adopted = timed_out and adoptable and adoptJob(pid, p[0], log, log_path, argv);
+    const adopted = timed_out and adoptable and adoptJob(pid, if (eof) null else p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
     var reaped = false;
@@ -4259,10 +4420,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
     const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
     const kept = (held or escaped) and holdOutput(pid, p[0], log, log_path, argv);
-    if (!adopted and !kept) log.finish();
-    if (log_fd >= 0) sys.close(log_fd);
-    if (kind == .bash and log_fd >= 0) {
-        shape(out, base, tn, tail_cap, dropped, total, nl, log_path, log.lost);
+    if (eof or (!adopted and !kept)) log.finish();
+    if (log.fd >= 0) sys.close(log.fd);
+    if (kind == .bash and log.fd >= 0) {
+        shape(out, base, tn, tail_cap, dropped, total, nl, log_path, &log);
     } else if (tn > 0) {
         var tail = keptTail(tn, tail_cap);
         if (dropped > 0) { // a key cut in two by the omission matches no shape: both halves go with it
@@ -4287,13 +4448,13 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             const n = sys.read(pp[0], &nb) catch 0;
             shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
         }
-        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); its output goes on in {s}. Read or tail that file when you need the rest; stop it with: kill {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, log_path, if (sandbox.on) "" else "-- -", shown });
+        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: kill {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", if (sandbox.on) "" else "-- -", shown });
         if (kind == .bash) summary.ran = .{ .background = job_seq };
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
     }
     if (kept) verdict.job = job_seq;
-    if (log_fd >= 0 and dropped == 0 and !kept) {
+    if (log.fd >= 0 and dropped == 0 and !kept) {
         var zb: [96]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log_path), 0);
     }
@@ -4341,7 +4502,7 @@ fn keptTail(tn: usize, cap: usize) []u8 {
 /// bash: put the tail after the head in `out`, as the model sees it. A cut lands on whole lines (or a whole
 /// UTF-8 character when a line is too long), its marker gives the omitted lines' numbers in the log with a
 /// way to read them, and a progress frame (text\r) is replaced by the one after it.
-fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, total: usize, nl: usize, log_path: []const u8, lost: bool) void {
+fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, total: usize, nl: usize, log_path: []const u8, log: *const Log) void {
     var tail = keptTail(tn, tail_cap);
     if (dropped == 0) { // head and tail meet: nothing was cut
         out.add(tail);
@@ -4373,8 +4534,8 @@ fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, tot
     const a = head_nl + 1;
     const b = @max(a, lines -| shown);
     if (a == b) out.print("\n[… part of line {d} of {d} omitted", .{ a, lines }) else out.print("\n[… lines {d}-{d} of {d} omitted", .{ a, b, lines });
-    if (lost) {
-        out.print(": the output ({d} KB) is in {s} but for what the full disk did not take", .{ (total + 1023) / 1024, log_path });
+    if (log.whole) |n| {
+        out.print(": the output ({d} KB) is in {s} up to its first {d} {s}{s}", .{ (total + 1023) / 1024, log_path, if (n >= 1 << 20) n >> 20 else n >> 10, if (n >= 1 << 20) "MB" else "KB", log.afterGap() });
     } else if (total > Log.end) {
         out.print(": the first and the last 32 MB of the output ({d} KB) are in {s} (lines after the part left out have other numbers there)", .{ (total + 1023) / 1024, log_path });
     } else out.print(": the full output ({d} KB) is in {s}", .{ (total + 1023) / 1024, log_path });
@@ -4970,6 +5131,96 @@ test "read: no line of a private key, wherever it starts or stops; the numbers s
     out.reset();
     try t.expect(try read(f, 200, 1, &out, false));
     try t.expect(std.mem.startsWith(u8, out.items(), "200→" ++ line));
+}
+
+test "write: the file keeps its mode whatever the umask, a pipe is replaced, and a socket and what is no path are not" {
+    var b: [64]u8 = undefined;
+    const p = try std.fmt.bufPrintZ(&b, "/tmp/awl-keeps-{d}", .{linux.getpid()});
+    defer _ = linux.unlink(p);
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    try t.expect(write(p, &.{"one"}, &out));
+    var st: linux.Statx = undefined;
+    const before = linux.syscall1(.umask, 0o077);
+    defer _ = linux.syscall1(.umask, before);
+    for ([_]linux.mode_t{ 0o664, 0o777, 0o600, 0o2775, 0o4755 }) |perm| {
+        _ = linux.chmod(p, perm);
+        try t.expect(write(p, &.{"two"}, &out));
+        _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .MODE = true }, &st);
+        try t.expectEqual(perm, st.mode & 0o7777);
+    }
+    _ = linux.unlink(p);
+    _ = linux.mknodat(linux.AT.FDCWD, p, linux.S.IFIFO | 0o600, 0);
+    try t.expect(write(p, &.{"three"}, &out));
+    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
+    try t.expect(linux.S.ISREG(st.mode));
+    _ = linux.unlink(p);
+    _ = linux.mknodat(linux.AT.FDCWD, p, linux.S.IFSOCK | 0o600, 0);
+    out.reset();
+    try t.expect(!write(p, &.{"three"}, &out));
+    try t.expect(std.mem.indexOf(u8, out.items(), "is not a regular file") != null);
+    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
+    try t.expect(linux.S.ISSOCK(st.mode));
+    try t.expect(writeAs(p, &.{"as it was"}, .{ .file = 0o640, .folders = 0o755 }, &out));
+    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true, .MODE = true }, &st);
+    try t.expect(linux.S.ISREG(st.mode));
+    out.reset();
+    try t.expect(cannotBePath("AGENTS.md\x00", &out) and cannotBePath("a/" ** 2048, &out));
+    try t.expect(!cannotBePath("a b.txt", &out) and !cannotBePath("a/" ** 2047, &out));
+}
+
+test "edit: a file that another program cuts short meanwhile ends the call, not awl, and no zeros are written" {
+    var b: [4096]u8 = undefined;
+    const p = try std.fmt.bufPrint(&b, "/tmp/awl-cut-{d}.txt", .{linux.getpid()});
+    var zb: [64]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    const page = std.heap.pageSize();
+    var text = Buf.init(3 * page);
+    defer text.free();
+    @memset(text.extend(3 * page), 'a');
+    try std.testing.expect(write(p, &.{text.items()}, &out));
+    const m = try mapFile(p);
+    defer m.deinit();
+    const fd = try sys.open(p, .{ .ACCMODE = .WRONLY }, 0);
+    _ = linux.ftruncate(fd, @intCast(page));
+    sys.close(fd);
+    try std.testing.expect(!mapped.cut);
+    out.reset();
+    try std.testing.expect(!editIn(p, m.bytes, &.{.{ .old = "a\x00", .new = "b" }}, false, &out));
+    try std.testing.expect(std.mem.indexOf(u8, out.items(), "got shorter while awl read it") != null);
+    const left = try mapFile(p);
+    defer left.deinit();
+    try std.testing.expectEqualStrings(text.items()[0..page], left.bytes);
+    const again = try sys.open(p, .{ .ACCMODE = .WRONLY }, 0);
+    _ = linux.ftruncate(again, 10);
+    sys.close(again);
+    out.reset();
+    try std.testing.expect(!editIn(p, left.bytes, &.{.{ .old = "aaaaaaaaaa\x00", .new = "b" }}, false, &out));
+    try std.testing.expect(std.mem.startsWith(u8, out.items(), p) and std.mem.indexOf(u8, out.items(), "got shorter while awl read it") != null);
+}
+
+test "edit: a file cut short is said of that file alone, not of an empty one after it" {
+    var b: [2][64]u8 = undefined;
+    const cut = try std.fmt.bufPrint(&b[0], "/tmp/awl-cut-a-{d}.txt", .{linux.getpid()});
+    const empty = try std.fmt.bufPrint(&b[1], "/tmp/awl-cut-b-{d}.txt", .{linux.getpid()});
+    var zb: [2][64]u8 = undefined;
+    defer for ([_][]const u8{ cut, empty }, &zb) |p, *z| {
+        _ = linux.unlink(sys.z(z, p));
+    };
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    try std.testing.expect(write(cut, &.{"some text"}, &out) and write(empty, &.{""}, &out));
+    const m = try mapFile(cut);
+    const fd = try sys.open(cut, .{ .ACCMODE = .WRONLY }, 0);
+    _ = linux.ftruncate(fd, 1);
+    sys.close(fd);
+    try std.testing.expect(mapped.shorter());
+    m.deinit();
+    out.reset();
+    try std.testing.expect(!edit(empty, "a", "b", &out));
+    try std.testing.expect(std.mem.indexOf(u8, out.items(), "got shorter") == null and std.mem.indexOf(u8, out.items(), "not found") != null);
 }
 
 test "edit: several changes in one call, all or nothing" {

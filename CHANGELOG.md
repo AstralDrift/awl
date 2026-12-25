@@ -114,6 +114,49 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A command that runs with the network can no longer connect to the host's abstract Unix sockets (an X server's, a D-Bus
   on an abstract address), which are not files and so were not hidden. It takes Linux 6.12 with Landlock; on an older
   kernel they stay reachable, and awl says so once ([docs/safety.md](docs/safety.md)).
+- A command that sends its output elsewhere (`exec >log 2>&1`) or closes it and goes on running keeps its timeout, and Ctrl-C
+  stops it. awl waited for it with neither, for ever if it never ended. When it goes on past its timeout, the result says that
+  the log gets no more of its output; it sent the model to a file that stayed empty.
+- A command that is quiet for over a second and prints as it ends is no longer said to have left a process running, and the
+  end of its output is no longer missing from the result (what came after the first 16 KB was only in the log).
+- awl started by a program that ignores SIGCHLD tells the exit codes of commands; each was told as a success.
+- A lost connection to the model server no longer ends a run. A reset (a server that restarts, a proxy that is killed) or a
+  TLS handshake broken off was "stream failed: Sys" at once; it is retried like a closed connection. Before such a
+  retry awl looks the server's name up again, so a run finds a load balancer whose address changed.
+- A reply that ends early without an error (a proxy whose own server went away ends it so) is asked for again. Half a
+  sentence was the answer, with exit 0, and a tool call sent in part could run. A whole reply has a `finish_reason`,
+  `[DONE]` or its token usage at the end, with no text or tool call after it; one of them is enough. `awl -p` without `--output-format json` cannot ask again
+  once it has printed some of the reply: it ends with exit 1, as for every connection lost there.
+- An empty reply (no text, no tool call) beside a running background job is no longer the end of an `awl -p` run. With a server
+  running awl waited 30 s and ended as done, exit 0, with no answer. It still waits for the job, whose end wakes the model;
+  if none ends in that time it asks again, and a third empty reply in a row fails the run (#297).
+- An answer stands when a background job or agent ends after it and the model has nothing to add. awl told the model of that end,
+  took its empty reply for a missing answer, asked twice more and failed the run (exit 1, no `response`, servers stopped). It
+  still asks twice more, because the answer may have been waiting for that end.
+- A reply whose `finish_reason` is `error`, `abort` or `insufficient_system_resource` is asked for again like one cut off by a
+  lost connection, and none of its tool calls run. With `content_filter` the run fails and says so. Half a sentence was the
+  answer, with exit 0 (#301).
+- An answer that the model server gives before it has the whole request (a 401, a 413, a 429) is read, not lost.
+- `AWL_TIMEOUT` and Ctrl-C work while awl sends a request. A server that stopped reading held awl for ever.
+- Reading or editing a file that another program writes again at that moment (a job's log, a results file) no longer ends awl
+  with a bus error, and the run with it. The call says that the file got shorter meanwhile; an edit changes nothing then
+  (it could write NUL bytes in place of the lost end), and an image or a PDF is not sent.
+- `write` and `edit` keep a file's owner, group and mode. The new text went into a new file of awl's user with the umask
+  applied, so after an edit by root in a container a service could not read its own config.
+- `write` refuses a device or a socket, which it replaced with a file (`/dev/null`, for root), and a path with a NUL byte or over 4095
+  bytes, which named another file than the one awl checked and reported.
+- When the folder awl was started in is removed and made again (`rm -rf app && git clone … app`), awl goes on in the new
+  one. `write` made a folder named `app (deleted)` beside it and said it wrote the file.
+- After a full disk has room again, the session file and the text log the model searches after a context reset have every
+  message, if there is room before the conversation ends (`/clear` and `/new` end it too). What did not fit was gone, and the line numbers the model got for later results were wrong. While the log
+  lacks messages, a reset makes a summary instead of naming it.
+- An answer that stdout did not take (a full disk, a closed pipe) ends `awl -p` with exit 1 and a line on stderr, not with
+  exit 0. Text that a full disk did not take is tried again with each later piece of the reply; if only text before the
+  answer is missing, a line on stderr says so and the exit code is 0. A pipe set to not block gets the whole answer; one that nobody reads does not hold a run past its deadline.
+- With `/tmp` full, a cut result says how much of the output is in its log; it said the log had all of it. When the disk had
+  room again before the command ended, the result names the later part that is there too.
+- `AWL_SUMMARY` is whole or not there. It was cut on a full disk, and past 4 MB of commands. A file size limit
+  (`ulimit -f`) no longer kills awl.
 - Ctrl-C stops a clipboard tool that hangs after Ctrl-V at the prompt; awl waited up to 5 s for it. Several MCP servers that hang at
   the start and ignore SIGTERM end within one second together; before, each took a second of its own, also when awl quit.
 - Programs that awl starts get Ctrl-C's default action back when awl itself was started with SIGINT ignored (a background job

@@ -96,7 +96,26 @@ pub fn here() Place {
     return in(lines);
 }
 var lost = false;
-var torn = false; // the last write stopped inside a line
+pub var late = Buf.init(256 << 20);
+
+fn grow(f: sys.fd_t, rest: *Buf, bytes: []const u8, end: []const u8) void {
+    var n: usize = 0;
+    if (rest.len == 0) {
+        const iov = [_]std.posix.iovec_const{ .{ .base = bytes.ptr, .len = bytes.len }, .{ .base = end.ptr, .len = end.len } };
+        const rc = linux.writev(f, &iov, 2);
+        if (linux.errno(rc) == .SUCCESS) n = rc;
+        if (n == bytes.len + end.len) return;
+    }
+    rest.add(bytes[@min(n, bytes.len)..]);
+    rest.add(end[n -| bytes.len..]);
+    n = sys.written(f, rest.items());
+    std.mem.copyForwards(u8, rest.items(), rest.items()[n..]);
+    rest.truncate(rest.len - n);
+}
+
+pub fn writeLate() void {
+    if (lost and fd >= 0) grow(fd, &late, "", "");
+}
 
 fn notSaved() void {
     if (lost) return;
@@ -107,7 +126,7 @@ fn notSaved() void {
 fn open_(meta: []const u8) bool {
     lines = 0;
     lost = false;
-    torn = false;
+    late.reset();
     viewReset();
     fd = newFile(&path_b, &path) orelse {
         notSaved();
@@ -475,21 +494,8 @@ pub var lines: u32 = 0;
 /// One write per record, newline included: a crash can tear only the last line, never glue two.
 pub fn append(json: []const u8) void {
     if (fd < 0) return;
-    if (torn) { // end the line a full disk cut, so this one stands alone
-        sys.writeAll(fd, "\n") catch return;
-        torn = false;
-    }
-    const iov = [_]std.posix.iovec_const{ .{ .base = json.ptr, .len = json.len }, .{ .base = "\n", .len = 1 } };
-    const want = json.len + 1;
-    const rc = linux.writev(fd, &iov, 2);
-    if (linux.errno(rc) != .SUCCESS) return notSaved(); // not written (disk full, I/O error): later line numbers must not count it
-    if (rc < want) { // short write (disk full, signal): finish it
-        const rest: []const u8 = if (rc < json.len) json[rc..] else "";
-        if (sys.writeAll(fd, rest)) |_| sys.writeAll(fd, "\n") catch {
-            torn = true;
-        } else |_| torn = true;
-        if (torn) notSaved();
-    }
+    grow(fd, &late, json, "\n");
+    if (late.len > 0) notSaved();
     lines += 1;
 }
 
@@ -538,6 +544,7 @@ pub fn recordJson(json: []const u8) Rec {
 
 var view_fd: sys.fd_t = -1;
 var view_b: [512]u8 = undefined;
+var view_late = Buf.init(256 << 20);
 pub var view_path: []const u8 = "";
 pub var view_lines: u32 = 0;
 
@@ -546,6 +553,7 @@ pub var view_on = false; // set from AWL_CTX_MODE at startup: fresh (default) wr
 
 fn viewReset() void {
     view_lines = 0;
+    view_late.reset();
     if (!view_on) return;
     if (view_fd >= 0) {
         _ = linux.ftruncate(view_fd, 0);
@@ -558,6 +566,12 @@ fn viewReset() void {
     view_path = std.fmt.bufPrint(&view_b, "{s}/view-{d}.txt", .{ d, linux.getpid() }) catch return;
     view_fd = sys.open(view_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch -1;
     if (view_fd < 0) view_path = "";
+}
+
+pub fn viewWhole() bool {
+    if (fd < 0 or view_fd < 0 or !sys.exists(view_path)) return false;
+    grow(view_fd, &view_late, "", "");
+    return view_late.len == 0;
 }
 
 /// At exit: the view is a copy, the session file stays.
@@ -615,8 +629,8 @@ fn viewAdd(n: u32, m: Msg) Rec {
         w.byte('\n');
     }
     const body_lines: u32 = @intCast(std.mem.count(u8, w.items()[body_start..], "\n"));
-    sys.writeAll(view_fd, w.items()) catch return .{};
-    const r = Rec{ .at = view_lines + 2, .len = body_lines };
+    grow(view_fd, &view_late, w.items(), "");
+    const r = Rec{ .at = if (view_late.len == 0) view_lines + 2 else 0, .len = body_lines };
     view_lines += 1 + body_lines;
     return r;
 }
@@ -777,7 +791,7 @@ const Parser = struct {
 };
 
 /// The result a resumed session gives a call whose own is not in the file.
-pub const no_result = "[no result: awl was stopped (killed or crashed) before this call finished; it may have run in part or not at all. Check before running it again.]";
+pub const no_result = "[no result: awl was stopped (killed or crashed) before this call finished, or the disk was full then; it may have run in part or not at all. Check before running it again.]";
 
 /// Start a new session file holding lines 2..upto-1 of the current one (rewind): line numbers
 /// and the view stay as they were. False if the current file cannot be read.
@@ -789,6 +803,7 @@ pub fn restartCopy(upto: u32) bool {
     const whole = slurp(f, &mb) catch false;
     sys.close(f);
     if (!whole) return false; // a cut copy would lose the end: start a new file instead
+    mb.add(late.items());
     // The copy's meta line names the files it came from ("from"), so the subagents named in the
     // copied lines stay this conversation's (isChild).
     const was = mb.items()[0 .. std.mem.indexOfScalar(u8, mb.items(), '\n') orelse 0];
@@ -1079,11 +1094,11 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     path = path_b[0..@min(p.len, path_b.len)];
     @memcpy(@constCast(path), p[0..path.len]);
     lost = false;
-    torn = false;
+    late.reset();
     fd = wfd;
     opened += 1;
     if (fd < 0) notSaved();
-    if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') torn = true; // the next line closes it
+    if (fd >= 0 and mb.len > 0 and mb.items()[mb.len - 1] != '\n') late.byte('\n'); // the next line closes it
     @import("agents.zig").begin();
     if (on_start) |start| start(if (count == 0) "new" else "resume"); // 0: a subagent's first run
     return count;
@@ -1098,7 +1113,7 @@ pub fn goOnIn(p: []const u8) !void {
     path = path_b[0..@min(p.len, path_b.len)];
     @memcpy(@constCast(path), p[0..path.len]);
     lost = false;
-    torn = false;
+    late.reset();
     opened += 1;
     @import("agents.zig").begin();
     if (on_start) |start| start("resume");
@@ -1281,6 +1296,7 @@ pub fn appendHistory(entry: marked.Text) void {
 /// Stop writing to the current session file.
 pub fn close() void {
     @import("agents.zig").end();
+    writeLate();
     if (fd >= 0) sys.close(fd);
     fd = -1;
     path = "";
@@ -1321,6 +1337,64 @@ test "records: UTC stamps; a record is skipped where messages are read" {
     defer p.deinit();
     try std.testing.expect(p.msg("{\"awl\":\"tool\",\"t\":\"2026-10-22T15:26:14.007Z\",\"ms\":3,\"tool\":\"bash\",\"status\":\"ok\"}") == null);
     try std.testing.expect(p.msg("{\"awl\":\"prompt\",\"t\":\"2026-10-22T15:26:14.007Z\",\"by\":\"user\"}") == null);
+}
+
+test "a full disk: what does not fit waits, goes in once there is room, and every line keeps its number" {
+    const t = std.testing;
+    var before: linux.Sigaction = undefined;
+    _ = linux.sigaction(.XFSZ, &sys.no_op, &before);
+    defer _ = linux.sigaction(.XFSZ, &before, null);
+    var nb: [2][64]u8 = undefined;
+    for ([_]*sys.fd_t{ &fd, &view_fd }, &nb) |f, *b| {
+        const p = try std.fmt.bufPrintZ(b, "/tmp/awl-full-{d}-{d}", .{ linux.getpid(), @intFromPtr(f) });
+        f.* = try sys.open(p, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .APPEND = true }, 0o600);
+        if (f == &view_fd) view_path = p;
+    }
+    const at = lines;
+    defer {
+        for ([_]*sys.fd_t{ &fd, &view_fd }, &nb) |f, *b| {
+            sys.close(f.*);
+            f.* = -1;
+            _ = linux.unlink(@ptrCast(b));
+        }
+        lines = at;
+        view_path = "";
+        lost = false;
+    }
+    lines = 0;
+    view_lines = 0;
+    const msg = Msg{ .role = "user", .text = "one\ntwo" };
+    try t.expectEqual(@as(u32, 2), record("{\"a\":1}", msg).at);
+    var limit: linux.rlimit = undefined;
+    _ = linux.getrlimit(.FSIZE, &limit);
+    const room = limit.cur;
+    limit.cur = 12;
+    _ = linux.setrlimit(.FSIZE, &limit);
+    const torn = record("{\"b\":2}", msg);
+    const none = record("{\"c\":3}", msg);
+    const full = viewWhole();
+    limit.cur = room;
+    _ = linux.setrlimit(.FSIZE, &limit);
+    try t.expect(lost and !full);
+    try t.expectEqual([4]u32{ 2, 0, 3, 0 }, [4]u32{ torn.n, torn.at, none.n, none.at });
+    const last = record("{\"d\":4}", msg);
+    try t.expectEqual([2]u32{ 4, 11 }, [2]u32{ last.n, last.at });
+    try t.expect(viewWhole());
+    const open_file = fd;
+    fd = -1;
+    try t.expect(!viewWhole());
+    fd = open_file;
+    var b: [512]u8 = undefined;
+    _ = linux.lseek(fd, 0, linux.SEEK.SET);
+    try t.expectEqualStrings("{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n{\"d\":4}\n", b[0..try sys.read(fd, &b)]);
+    _ = linux.lseek(view_fd, 0, linux.SEEK.SET);
+    var it = std.mem.splitScalar(u8, b[0..try sys.read(view_fd, &b)], '\n');
+    for (1..5) |n| {
+        var hb: [64]u8 = undefined;
+        try t.expectEqualStrings(try std.fmt.bufPrint(&hb, "{{\"n\":{d},\"role\":\"user\"}}", .{n}), it.next().?);
+        try t.expectEqualStrings("one", it.next().?);
+        try t.expectEqualStrings("two", it.next().?);
+    }
 }
 
 test "view: a body line that looks like a record header is defused" {

@@ -154,8 +154,9 @@ assistant with its `reasoning_content` and `tool_calls`, tool results), unchange
 records. **Records** are what awl knows about them: lines `{"awl":"<kind>","t":"<UTC time, ms>",…}`,
 written as each thing happens, one write each (a crash loses at most the line being written).
 Records are never sent to the model. When the file cannot be made or written (no permission, a full
-disk), awl goes on and says once that the conversation is not being saved; a line the disk cut is
-closed before the next one, and a record too long for its 64 KB buffer is left out, never cut; only `typed` may be longer.
+disk), awl goes on and says once that the conversation is not being saved; lines a full disk does
+not take wait in memory and are written, in their place, once there is room. Lines that still wait when the conversation ends
+(`/clear`, `/new`, another session opened, awl itself ends) are tried once more, then lost. A record too long for its 64 KB buffer is left out, never cut; only `typed` may be longer.
 
 | Record | Written | Fields |
 |---|---|---|
@@ -168,7 +169,7 @@ closed before the next one, and a record too long for its 64 KB buffer is left o
 | `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on") |
 | `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
 | `model` | when `/model` or Ctrl-P switches models | `from`, `to`, `step` (model replies so far, so a run can be split at the switch) |
-| `retry` | when a reply had no text and no tool call and the same request goes again | `reason` (empty), `n` (1 or 2: the count in a row; a third empty reply writes none and the run fails) |
+| `retry` | when a reply had no text and no tool call (and no background job ended while awl waited for one) and the same request goes again | `reason` (empty), `n` (1 or 2: the count in a row; a third empty reply writes none and the run fails) |
 | `job` | when awl sees that a background job or agent ended | `job` (its number), `agent: true` for an agent, `end` (exited, stopped), `exit` (an agent: 0 done, 1 failed) |
 | `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many) |
 | `shell` | when your own `!` command ended | `ms`, `ok`. Never the command: it may hold a password. awl writes its text and output only with your next prompt, which the model gets |

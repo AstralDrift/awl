@@ -131,6 +131,18 @@ pub fn attach(bytes: []const u8, name: []const u8) (AddError || error{TooMuch})!
     n_seen += 1;
 }
 
+const Held = struct { bytes: usize, names: usize, n: usize };
+
+pub fn held() Held {
+    return .{ .bytes = seen.len, .names = seen_names.len, .n = n_seen };
+}
+
+pub fn keepOnly(h: Held) void {
+    seen.truncate(h.bytes);
+    seen_names.truncate(h.names);
+    n_seen = h.n;
+}
+
 pub fn seenCount() usize {
     return n_seen;
 }
@@ -407,6 +419,20 @@ test "attach, takeSeen: read's images as one user message, named, then forgotten
         ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/gif;base64,R0lGODlh\"}}]}", out.items());
     try t.expectEqual(@as(usize, 0), seenCount());
     try t.expectEqual(@as(usize, 2), urlBytes(out.items()).n);
+}
+
+test "keepOnly: an image taken back leaves the ones before it" {
+    dropSeen();
+    defer dropSeen();
+    try attach("\x89PNG\r\n\x1a\nfirst", "a.png");
+    const before = held();
+    try attach("\x89PNG\r\n\x1a\nsecond", "b.png");
+    keepOnly(before);
+    try std.testing.expectEqual(before, held());
+    var out = Buf.init(4096);
+    defer out.free();
+    takeSeen(&out);
+    try std.testing.expect(std.mem.indexOf(u8, out.items(), "a.png") != null and std.mem.indexOf(u8, out.items(), "b.png") == null);
 }
 
 test "strip: each image part becomes a text part; other messages unchanged" {
