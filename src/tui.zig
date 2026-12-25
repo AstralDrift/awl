@@ -1317,7 +1317,7 @@ fn key(c: u8) void {
         15 => ui.cycleView(), // Ctrl-O: how much of the work shows
         22 => { // Ctrl-V: an image on the clipboard goes with the queued message
             var mb: [16]u8 = undefined;
-            if (pasteImage(&mb)) |m| {
+            if (pasteImage(&mb, false)) |m| {
                 addDraft(m);
                 addDraft(" ");
             }
@@ -1762,11 +1762,11 @@ fn shell(cmd: []const u8) void {
 
 /// Ctrl-V: the clipboard's image, held for the next message; its `[image N]` marker (in `mb`), or
 /// null with a note saying why (no image there: the terminal's paste keys, for text).
-fn pasteImage(mb: *[16]u8) ?[]const u8 {
+fn pasteImage(mb: *[16]u8, int: bool) ?[]const u8 {
     var b = Buf.init(image.max_bytes + 1);
     defer b.free();
     var why: []const u8 = "";
-    if (!image.clipboard(&b, &why)) {
+    if (!image.clipboard(&b, &why, int)) {
         ui.note("{s} · {s}", .{ why, paste_hint });
         return null;
     }
@@ -3223,7 +3223,10 @@ const Editor = struct {
                 },
                 22 => { // Ctrl-V: an image on the clipboard; text pastes with the terminal's own keys
                     var mb: [16]u8 = undefined;
-                    if (pasteImage(&mb)) |m| {
+                    setMode(true);
+                    const got = pasteImage(&mb, true);
+                    setMode(false);
+                    if (got) |m| {
                         self.insert(m);
                         self.insert(" ");
                     } else self.aside();

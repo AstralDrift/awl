@@ -8175,7 +8175,8 @@ dropped_files()
 
 def stop_at_once():
     """Ctrl-C reacts within 100 ms wherever awl waits: while its own git, a clipboard tool or a PDF tool hangs, too.
-    What awl started for it ends, /undo that was stopped changes no file, and keys typed since then are the prompt's."""
+    What awl started for it ends, /undo that was stopped changes no file, and keys typed since then are the prompt's.
+    The same when awl was started with SIGINT ignored. Twelve MCP servers that ignore SIGTERM end within a second together."""
     d = tempfile.mkdtemp()
     tag = "72%d" % os.getpid()
     tools = os.path.join(d, "tools")
@@ -8209,9 +8210,9 @@ def stop_at_once():
         until(lambda: pat.encode() in t.out, 9)
         return (time.time() - t0) * 1000
 
-    def start(turns):
+    def start(turns, run=(AWL,)):
         hang(False)
-        return Tui(turns, AWL_TOOL_DIR=tools, AWL_SANDBOX="off", WAYLAND_DISPLAY="wayland-test", AWL_COPY_SELECT="off", XDG_STATE_HOME=tempfile.mkdtemp())  # not under the folder: /undo leaves such a folder alone
+        return Tui(turns, run=run, AWL_TOOL_DIR=tools, AWL_SANDBOX="off", WAYLAND_DISPLAY="wayland-test", AWL_COPY_SELECT="off", XDG_STATE_HOME=tempfile.mkdtemp())  # not under the folder: /undo leaves such a folder alone
 
     command = {"tool_calls": [{"name": "bash", "arguments": {"command": "echo two >a.txt"}}]}
     t = start([command, {"content": "DONE"}, {"content": "NEXT"}])
@@ -8258,6 +8259,47 @@ def stop_at_once():
     ms = stop(t, "STOPPED")
     check("Ctrl-C while a clipboard tool hangs in a turn: under 100 ms, and it ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
     t.close()
+
+    ignored = ("sh", "-c", 'trap "" INT; exec "$0"', AWL)
+    t = start([command, {"content": "NEXT"}], ignored)
+    open(os.path.join(t.d, "a.txt"), "w").write("one\n")
+    hang(True)
+    t.send("go\r")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while git runs, awl started with SIGINT ignored: under 100 ms, and git ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+
+    t = start([{"delay": 20, "content": "late"}, {"content": "NEXT"}], ignored)
+    t.send("go\r", 0.4)
+    hang(True)
+    t.send("\x16")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while a clipboard tool hangs in a turn, awl started with SIGINT ignored: under 100 ms, and it ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+
+    for how, run in (("", (AWL,)), (", awl started with SIGINT ignored", ignored)):
+        t = start([{"content": "NEXT"}], run)
+        hang(True)
+        t.send("\x16")
+        began = until(running)
+        ms = stop(t, "the clipboard could not be read")
+        ended = until(lambda: not running(), 1)
+        t.send("still here\r")
+        check("Ctrl-C while a clipboard tool hangs at the prompt%s: under 100 ms, and what is typed next is a prompt" % how, began and ms < 100 and ended and t.until("NEXT") and t.reqs()[-1]["messages"][-1]["content"].endswith("still here"), (began, ms, ended))
+        t.close()
+
+    m = tempfile.mkdtemp(dir=os.path.join(HERE, "..", ".zig-cache"))  # (as in mcp_approval)
+    json.dump({"mcpServers": {"s%d" % i: {"command": "sh", "args": ["-c", "trap '' TERM; while :; do sleep 0.2; done"]} for i in range(12)}}, open(os.path.join(m, "mcp.json"), "w"))
+    hang(False)
+    t = Tui([{"content": "NEXT"}], AWL_MCP=os.path.join(m, "mcp.json"), XDG_STATE_HOME=os.path.join(m, "state"))
+    t.send("go\r")
+    t.until("waiting for MCP servers")
+    ms = stop(t, "NEXT")
+    check("Ctrl-C while 12 MCP servers hang and ignore SIGTERM: all end within the one second", t.plain().count("start interrupted") == 12 and ms < 2000, (ms, t.plain().count("start interrupted")))
+    t.close()
+    shutil.rmtree(m)
 
     t = start([{"tool_calls": [{"name": "read", "arguments": {"path": "a.pdf"}}]}, {"content": "NEXT"}])
     open(os.path.join(t.d, "a.pdf"), "wb").write(b"%PDF-1.4\n%%EOF\n")
