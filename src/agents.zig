@@ -1079,7 +1079,8 @@ pub fn poll(events_: ?[]Event, each: ?*const fn (jsonl: []const u8, info: *const
                 if (x.name == name) break x;
             } else null;
             const changed = if (slot) |x| x.state != st else baselined;
-            if (changed and st != .running and st != .idle and ne < events.len) {
+            if (changed and st != .running and st != .idle) {
+                if (ne == events.len) continue;
                 events[ne] = .{ .state = st, .name_n = base.len };
                 @memcpy(events[ne].name_b[0..base.len], base);
                 ne += 1;
@@ -1358,6 +1359,7 @@ test "a status file read while its owner writes it is whole" {
     try t.expect(live_fd >= 0);
     const pid = linux.fork();
     if (pid == 0) while (true) {
+        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
         progress(1);
         activity("bash", "a longer line than thinking");
     };
@@ -1541,7 +1543,13 @@ test "poll: past 256 agents one that finished is told once" {
         try sys.writeAll(f, "{\"pid\":1,\"kind\":\"bg\",\"state\":\"done\",\"doing\":\"\"}\n");
         sys.close(f);
     }
-    try t.expectEqual(@as(usize, 8), poll(&evb, null).events.len);
+    var told = std.StaticBitSet(300).initEmpty();
+    for (0..38) |i| {
+        const got = poll(&evb, null).events;
+        try t.expectEqual(@as(usize, if (i < 37) 8 else 4), got.len);
+        for (got) |*e| told.set(try std.fmt.parseInt(usize, e.name_b[1..e.name_n], 10));
+    }
+    try t.expectEqual(@as(usize, 300), told.count());
     try t.expectEqual(@as(usize, 0), poll(&evb, null).events.len);
 }
 

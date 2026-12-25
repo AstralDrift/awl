@@ -677,6 +677,7 @@ test {
     _ = @import("skills.zig");
     _ = @import("tools.zig");
     _ = @import("undo.zig");
+    _ = @import("unixsock.zig");
     _ = @import("reads.zig");
     _ = @import("jint.zig");
     _ = @import("session.zig");

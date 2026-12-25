@@ -431,6 +431,7 @@ pub fn drainSignals() void {
 pub fn unblockAll() void {
     const empty = linux.sigemptyset();
     _ = linux.sigprocmask(linux.SIG.SETMASK, &empty, null);
+    _ = linux.sigaction(.INT, &.{ .handler = .{ .handler = linux.SIG.DFL }, .mask = empty, .flags = 0 }, null);
 }
 
 test "childEnvp drops AWL_* but keeps the rest" {

@@ -831,12 +831,14 @@ fn answered(ms: u64) bool {
         var all = true;
         for (fds[0..n]) |f| all = all and f.revents != 0;
         if (all or sys.nowNs() >= end) return all;
-        sys.nap(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms });
+        var stopped = [1]linux.pollfd{.{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }};
+        if ((sys.check(sys.poll(&stopped, 1, 10)) catch 0) > 0) return false;
     }
 }
 
 /// Ctrl-C while servers start: the rest are not waited for either.
 var interrupted = false;
+var stop_by: u64 = 0;
 
 /// initialize's answer, then initialized and the first tools/list request.
 fn hello(s: *Server, deadline: u64) void {
@@ -869,7 +871,11 @@ fn list(s: *Server, si: usize, deadline: u64) void {
 }
 
 fn startFailed(s: *Server, e: Err) void {
-    if (e == error.Cancel) interrupted = true;
+    if (e == error.Cancel and !interrupted) {
+        interrupted = true;
+        for (servers[0..n_servers]) |*o| if (o.state == .starting) terminate(o);
+        stop_by = sys.nowNs() + std.time.ns_per_s;
+    }
     startFailed2(s, switch (e) {
         error.Timeout => "did not answer in time (AWL_MCP_TIMEOUT)",
         error.Closed => "exited while starting",
@@ -880,7 +886,7 @@ fn startFailed(s: *Server, e: Err) void {
 
 fn startFailed2(s: *Server, what: []const u8, msg: ?[]const u8) void {
     if (s.state == .failed) return; // the first failure is the one to say
-    const st = stopOne(s);
+    const st = stopOne(s, if (interrupted and s.state == .starting) stop_by else sys.nowNs() + std.time.ns_per_s);
     var w = Buf.init(4096);
     defer w.free();
     w.add(what);
@@ -1135,7 +1141,7 @@ fn terminate(s: *const Server) void {
 
 /// Stop `s`: its stdin and stdout closed, its process group sent SIGTERM, SIGKILL after a second.
 /// Its exit status.
-fn stopOne(s: *Server) ?u32 {
+fn stopOne(s: *Server, end: u64) ?u32 {
     if (s.pid == 0) return null;
     for ([_]*i32{ &s.to, &s.from }) |f| if (f.* >= 0) {
         sys.close(f.*);
@@ -1143,7 +1149,6 @@ fn stopOne(s: *Server) ?u32 {
     };
     terminate(s);
     var st: u32 = 0;
-    const end = sys.nowNs() + 1000 * std.time.ns_per_ms;
     var done = false;
     while (!done and sys.nowNs() < end) {
         const rc = linux.wait4(s.pid, &st, linux.W.NOHANG, null);
@@ -1166,7 +1171,8 @@ pub fn stop() void {
         s.to = -1;
         terminate(s);
     };
-    for (servers[0..n_servers]) |*s| _ = stopOne(s);
+    const end = sys.nowNs() + std.time.ns_per_s;
+    for (servers[0..n_servers]) |*s| _ = stopOne(s, end);
     var db: [4096]u8 = undefined;
     var pb: [4200]u8 = undefined;
     const dir = @import("session.zig").dirPath(&db) orelse return;
@@ -1743,6 +1749,6 @@ test "stop: a server that has only just been started gets SIGTERM" {
     for (0..50) |_| {
         var s = Server{ .name = "just", .path = "/usr/bin/sleep", .argv = &argv };
         try tst.expect(spawn(&s));
-        try tst.expectEqual(@as(?u32, 128 + 15), stopOne(&s));
+        try tst.expectEqual(@as(?u32, 128 + 15), stopOne(&s, sys.nowNs() + std.time.ns_per_s));
     }
 }
