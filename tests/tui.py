@@ -2975,6 +2975,22 @@ def job_view():
     told = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] == "tool" and "stopped by the user" in m["content"]]
     check("\u2026and one tool result of the turn says so", len(told) == 1 and re.match(r"\[background job 1 \(sleep .* & echo up\) was stopped by the user; output in \S+\]\n", told[0]) is not None, told)
     x.close()
+    # more jobs than the list has room for: the newest is there, and x stops it
+    many = lambda a, b: {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 7%d%02d.25 & echo j%d" % (n, i, i)}} for i in range(a, b)]}
+    x = Tui([many(0, 15), many(15, 30), many(30, 44), {"content": "all left"}], AWL_SANDBOX="off")
+    try:
+        x.send("go\r")
+        x.until("all left", 30)
+        x.send("\x1b[D", 0.5)
+        x.send("\x1b[A", 0.4)
+        x.send("x", 0.3)
+        asked = x.seen("stop background job 44 and the processes in its group")
+        x.send("y")
+        check("44 jobs: the newest is in the list, and x stops it", asked and x.seen(r"\u25a0 sleep 7%d43.* you stopped it after" % n)
+              and subprocess.run(["pgrep", "-fc", "^sleep 7%d[0-9][0-9][.]25$" % n], capture_output=True, text=True).stdout.strip() == "43", "\n".join(x.view()))
+    finally:
+        x.close()
+        subprocess.run(["pkill", "-f", "^sleep 7%d[0-9][0-9][.]25$" % n])
     # looking changes nothing the model sees
     seen = []
     for look in (False, True):

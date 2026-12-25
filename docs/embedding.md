@@ -43,11 +43,17 @@ killed. One exception: with `AWL_SANDBOX=off`, a job that still runs when `awl -
 server may be what the task asked for. Stopping it is then up to you: stderr has a line for each, `background job N (CMD)
 goes on without awl: pid P, output in LOG. Stop it with: kill -- -G`, with a `-G` for
 each process group of the job. A job holds neither awl's stdout nor any other
-descriptor you gave awl, so a read of awl's output ends with awl; a small awl process may go on copying a job's output to
-its log (the first 64 MB) until the job ends. A run that ends any other way (an error, SIGINT, `AWL_MAX_STEPS`,
+descriptor you gave awl, so a read of awl's output ends with awl; a small process of awl's, called `joblog`, may go on copying a job's output to
+its log until the job ends (stop it and the job gets a closed pipe). A run that ends any other way (an error, SIGINT, `AWL_MAX_STEPS`,
 `AWL_DEADLINE`, `AWL_BUDGET_TOKENS`) stops its jobs, and so do a sandboxed run, `--bg` and the TUI. Without a
 sandbox, `-p` and `--bg` then also stop what a command left in a session of its own (`setsid`) with its stdout or stderr
 still open. Each process gets SIGTERM once, and SIGKILL if it is still there after half a second.
+
+A log takes 64 MB at most. Of a longer output it keeps the first and the last 32 MB, with the line `[awl: the middle of
+this output is left out here; its last 32 MB follow]` between them. While such an output goes on, its last 32 MB are written
+round and round and put in order at the end; until then the last line of the file says before which byte the newest output
+is. What a full disk does not take is dropped: the job goes on, and the file (if it has room for a line) and the notice of
+the job's end say so. The log of a sandboxed `background: true` job is written by the job itself and has no such limit.
 
 Without a sandbox awl knows such a process only by the output it was given, so these it neither stops nor names:
 
@@ -270,22 +276,22 @@ A `bash` result is the command's output (stdout and stderr together), then the e
 frame (text, then `\r` and more text on the same line) shows as its last frame, and `\r\n` as `\n`. Long output
 keeps about its first 8 KB and last 12 KB, cut on whole lines (or a whole UTF-8 character when a line is longer),
 with `\n[… lines A-B of N omitted: the full output (X KB) is in LOG. …]\n` between them (`part of line A of N`
-when the cut is inside one line); A and B are line numbers in LOG, which holds the bytes as the command wrote them.
+when the cut is inside one line); A and B are line numbers in LOG, which holds the bytes as the command wrote them (over 64 MB: `: the first and the last 32 MB of the output (X KB) are in LOG`, and lines after the part left out have other numbers there).
 
 | Ending | Meaning |
 |---|---|
 | `\n[exit N]` | Exited with code N ≠ 0 (128 + signal number if killed by one). May be followed by hint lines `[PATH does not exist. …]`. |
 | `(no output)` | Exited 0 and printed nothing. Exit 0 with output has no marker. |
 | `\n[still running after N s: it continues as background job J (pid P); its output goes on in LOG. …]` | Still running at its timeout: it was not stopped, and goes on as background job J (see below). No exit status yet. |
-| `\n[a process it started in the background still has this output open: what it writes goes on in LOG (background job J). …]` | Exited (any exit code is shown above it, `(no output)` is not), but something it started with `&` still has its stdout or stderr open (a server, or a quiet `sleep 60 &`). awl keeps reading that output into LOG, so the process does not stall on a full or closed pipe; it is job J (see below). Up to 16 are kept, apart from the 16 background jobs; past that the output is closed, as it was before. awl stops its process group on exit, but not after a normal end of `awl -p` with `AWL_SANDBOX=off`. Not under `AWL_SANDBOX=docker`, where output written after the command exits is not kept. |
-| `\n[timed out after N s; process group killed]` | Still running at its timeout while 16 background jobs were running, so it was stopped. No exit status. |
+| `\n[a process it started in the background still has this output open: what it writes goes on in LOG (background job J). …]` | Exited (any exit code is shown above it, `(no output)` is not), but something it started with `&` still has its stdout or stderr open (a server, or a quiet `sleep 60 &`). awl keeps reading that output into LOG, so the process does not stall on a full or closed pipe; it is job J (see below). However many there are, they take none of the 16 places for background jobs. awl stops its process group on exit, but not after a normal end of `awl -p` with `AWL_SANDBOX=off`. Not under `AWL_SANDBOX=docker`, where output written after the command exits is not kept. |
+| `\n[timed out after N s; process group killed]` | Still running at its timeout with no log file to go on in (`/tmp` cannot be written), so it was stopped. No exit status. |
 | `\n[interrupted by user]` | Stopped by SIGINT. No exit status. |
 | `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). `\n[ran with network, allowed by full access mode]` under `AWL_MODE=full`. |
 
 A background command's result is `started background job N (pid P); output goes to /tmp/awl-…log. …`.
 When a background job ends, the next tool result starts with one line per finished job:
 `[background job N (CMD) exited with code C; output in LOG]` (for what a command left writing to its output:
-`[background job N (CMD) ended: nothing holds its output any more; output in LOG]`). When the model's reply has ended, those
+`[background job N (CMD) ended: nothing holds its output any more; output in LOG]`). After LOG a note in parentheses says when it is not the whole output: ` (its first and last 32 MB; the middle is left out)`, ` (part of it is missing: the disk was full)` or ` (deleted since: that output is lost)`. When the model's reply has ended, those
 lines come instead as a user message of their own (a `prompt` record with `"by":"awl"`) and the run goes on;
 under `-p` a reply that ends while a job runs waits for one to finish: up to 10 minutes while a background agent runs, 30 s for bash jobs alone (a server never exits: past that the run ends and awl stops them, or with `AWL_SANDBOX=off` leaves them running; output a command left behind is not waited for) (stdout then holds
 the text of every final reply, in order). An `agent` call with `background: true` returns

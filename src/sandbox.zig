@@ -284,7 +284,7 @@ fn wayOut(w: *std.Io.Writer, p: []const u8, what: []const u8) !void {
 }
 
 /// A path as a shell takes it.
-const Typed = struct {
+pub const Typed = struct {
     s: []const u8,
     pub fn format(self: Typed, w: *std.Io.Writer) !void {
         for (self.s) |c| {
@@ -295,6 +295,13 @@ const Typed = struct {
         try w.writeByte('\'');
     }
 };
+
+test "Typed: a path as a shell takes it" {
+    var b: [64]u8 = undefined;
+    for ([_][2][]const u8{ .{ "/home/a/x-1.md", "/home/a/x-1.md" }, .{ "/a b/$c", "'/a b/$c'" }, .{ "/it's", "'/it'\\''s'" } }) |c| {
+        try std.testing.expectEqualStrings(c[1], try std.fmt.bufPrint(&b, "{f}", .{Typed{ .s = c[0] }}));
+    }
+}
 
 fn addLock(p: []const u8) bool {
     for (locks[0..n_locks]) |l| if (under(p, l)) return true;
