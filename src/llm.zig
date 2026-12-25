@@ -267,17 +267,20 @@ fn bootNs() u64 {
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 var kept_tls = false;
+pub var connected_here = false;
 var kept_port: u16 = 0;
 var kept_host_b: [256]u8 = undefined;
 var kept_host: []const u8 = "";
 
 /// A socket to the model server and whether it was kept from an earlier request.
 fn open(u: http.Url) Error!struct { fd: sys.fd_t, reused: bool } {
+    @import("listing.zig").waitForAnswer();
     if (kept_fd >= 0) {
         if (kept_tls == u.tls and kept_port == u.port and std.mem.eql(u8, kept_host, u.host) and
             (!u.tls or tls.epoch == kept_epoch) and bootNs() -| kept_at < max_idle_ns and idle(kept_fd)) return .{ .fd = kept_fd, .reused = true };
         drop();
     }
+    connected_here = true;
     const fd = try http.connect(u);
     kept_fd = fd;
     kept_epoch = tls.epoch;
@@ -287,6 +290,20 @@ fn open(u: http.Url) Error!struct { fd: sys.fd_t, reused: bool } {
     @memcpy(kept_host_b[0..n], u.host[0..n]);
     kept_host = kept_host_b[0..n];
     return .{ .fd = fd, .reused = false };
+}
+
+pub const Kept = struct { at: u64, tls: bool, port: u16, host_n: usize, host: [kept_host_b.len]u8 };
+
+pub fn lend(k: *Kept) ?sys.fd_t {
+    if (kept_fd < 0) return null;
+    k.* = .{ .at = kept_at, .tls = kept_tls, .port = kept_port, .host_n = kept_host.len, .host = kept_host_b };
+    return kept_fd;
+}
+
+pub fn adopt(fd: sys.fd_t, k: *const Kept, tls_state: *const tls.State) void {
+    if (k.tls) tls.load(tls_state, fd);
+    kept_fd, kept_epoch, kept_at, kept_tls, kept_port, kept_host_b = .{ fd, tls.epoch, k.at, k.tls, k.port, k.host };
+    kept_host = kept_host_b[0..k.host_n];
 }
 
 /// Nothing to read on a kept socket: the server has not closed it (a server ends idle connections after its
