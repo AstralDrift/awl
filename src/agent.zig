@@ -1493,10 +1493,13 @@ fn pastStop() bool {
     return stop_at != 0 and sys.nowNs() >= stop_at;
 }
 
+var late_ms: i32 = 0;
+
 /// Set the run's deadline from AWL_DEADLINE at its start (`t0`). The reserve: a tenth of it, at most 60 s.
 fn startDeadline(t0: u64) void {
     const from = if (deadline_from != 0) deadline_from else t0;
     deadline_from = 0; // a later run (a background agent's follow-up, the next prompt) counts from its own start
+    late_ms = http.idle_ms;
     end_at = 0;
     sys.answer_by = 0;
     stop_at = 0;
@@ -2873,6 +2876,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         defer field.free();
         if (!(no_think and no_think_effort)) addEffort(&field, no_think or std.mem.eql(u8, req_purpose, "summary"));
         const with_effort = field.len > 0;
+        llm.late_by = if (end_at == 0 or late_ms < 0) 0 else @max(end_at, t0) + @as(u64, @intCast(late_ms)) * std.time.ns_per_ms;
         llm.stream(cfg, &.{ h[0..from], field.items(), h[to..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;

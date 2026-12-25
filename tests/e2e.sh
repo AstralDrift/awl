@@ -2439,6 +2439,48 @@ rc=$?
 s=$(($(date +%s) - t0))
 case "$out" in *"for 1 s (AWL_TIMEOUT); giving up"*) [ $rc -eq 1 ] && [ $s -le 5 ] && ok "AWL_TIMEOUT=1: a silent model is given up on after 1 s, exit 1" || bad "AWL_TIMEOUT" "rc=$rc after $s s: $out" ;; *) bad "AWL_TIMEOUT" "rc=$rc after $s s: $out" ;; esac
 stop
+# ... and one that keeps sending and says nothing (tests/drip.py): each byte started every limit again (#298)
+drip() { # NAME KIND WANT-RC MAX-MS WANT-TEXT [ENV=VALUE...] (big: nobody reads the output for 4 s)
+  local d=$W/drip.$1 kind=$2 want=$3 max=$4 text=$5 rc t0 ms p
+  shift 5
+  mkdir -p "$d"
+  python3 "$HERE/drip.py" "$kind" >"$d/port" &
+  p=$!
+  for _ in $(seq 250); do [ -s "$d/port" ] && break; sleep 0.02; done
+  t0=$(date +%s%N)
+  (cd "$d" && env XDG_STATE_HOME="$d/state" AWL_URL="http://127.0.0.1:$(cat port)" AWL_MODEL=m AWL_RETRIES=0 AWL_TIMEOUT=2 "$@" timeout -k 1 15 "$AWL" -p hi 2>&1 | { [ "$kind" != big ] || sleep 4; cat >o; }
+    exit "${PIPESTATUS[0]}")
+  rc=$?
+  ms=$((($(date +%s%N) - t0) / 1000000))
+  kill $p
+  case $(cat "$d/o") in *"$text"*) [ $rc -eq "$want" ] && [ $ms -le "$max" ] && echo ok >"$d/r" ;; esac
+  [ -s "$d/r" ] || echo "rc=$rc after $ms ms: $(tail -c 300 "$d/o")" >"$d/r"
+}
+gone="no data from the model at 127.0.0.1"
+drips=()
+while IFS='|' read -r n k rc ms text env say; do
+  # shellcheck disable=SC2086 # no value has a blank
+  drip "$n" "$k" "$rc" "$ms" "$text" $env &
+  drips+=("$!|$n|$say")
+done <<EOF
+ping|ping|1|9000|$gone|AWL_DEADLINE=4|keep-alives and no reply end that long after the deadline
+late|late|1|5000|$gone||keep-alives do not hold a reply that has begun
+empty|empty|1|5000|$gone||empty pieces do not hold a reply that has begun
+calls|calls|1|5000|$gone||empty pieces of a tool call do not hold a reply that has begun
+usage|usage|1|5000|$gone||a reply that stops after a usage count is not taken as whole
+big|big|0|9000|line 7999 of||a pause of whoever reads the output does not cut the reply
+report|slow|1|9000|hello|AWL_DEADLINE=@1 AWL_TIMEOUT=20|a final report that begins after the deadline is not lost
+error|error|1|5000|$gone||an error text that never ends is given up
+list|list|1|9000|$gone|AWL_MODEL=|a model list that never ends is given up
+done|done|0|1900|hello||keep-alives after [DONE] do not hold the run
+slow|slow|0|9000|hello|AWL_DEADLINE=2|keep-alives hold a request until its reply begins, and the deadline does not cut it
+words|words|0|9000|w5 hello||a slow reply that takes longer is not cut
+EOF
+for x in "${drips[@]}"; do
+  IFS='|' read -r p n say <<<"$x"
+  wait "$p"
+  [ "$(cat "$W/drip.$n/r")" = ok ] && ok "AWL_TIMEOUT: $say" || bad "AWL_TIMEOUT: $say" "$(cat "$W/drip.$n/r")"
+done
 # ... and so does one that takes a request and reads none of it: writing it had no time limit and no Ctrl-C
 python3 -c 'import socket, time
 s = socket.socket()
@@ -5365,6 +5407,28 @@ assert "/spec.html; " in out and "1→Spec\nFile format\nA page & its cells.\n" 
 path = re.search(r"saved in (/tmp/awl-\d+-\d+\.txt)\]", out).group(1)
 assert open(path).read() == "Spec\nFile format\nA page & its cells.\n", open(path).read()
 EOF
+# a page that never ends, and headers that never end: the call has one end, here the run's stop point (#298)
+for kind in page head flood; do
+  python3 "$HERE/drip.py" $kind >"$W/drip.port" &
+  dpid=$!
+  for _ in $(seq 250); do [ -s "$W/drip.port" ] && break; sleep 0.02; done
+  printf '[{"tool_calls":[{"name":"fetch","arguments":{"url":"http://127.0.0.1:%s/x"}}]},{"content":"ok"}]' "$(cat "$W/drip.port")" >"$W/drip.json"
+  serve "$W/drip.json"
+  (cd "$W" && AWL_SANDBOX=off AWL_MODE=full AWL_DEADLINE=4 timeout -k 1 15 "$AWL" -p "read it" >/dev/null 2>"$W/fetch.err")
+  rc=$?
+  python3 - "$LOG" $kind $rc 2>"$W/pe" <<'EOF' && ok "fetch: a $kind that never ends is given up at the run's stop point" || bad "fetch, endless $kind" "rc=$rc $(tail -1 "$W/pe") $(tail -3 "$W/fetch.err")"
+import json, re, sys
+assert sys.argv[3] == "1", "exit " + sys.argv[3]
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+out = [x["content"] for x in m if x["role"] == "tool"][0]
+if sys.argv[2] == "page":
+    assert re.match(r"\[HTTP 200 from \S+; \d+ bytes, saved in \S+; more was still coming after \d s, so this is only the start of it\]\n1→tick\ntick\n", out), out
+else:
+    assert out.startswith("not fetched: http://127.0.0.1:") and "no HTTP reply" in out, out
+EOF
+  kill $dpid
+  rm -f "$W/drip.port"
+done
 # a redirect to another site is not followed where fetch was allowed for one URL: Plan with no terminal
 # runs fetch without asking, but its yes is not "the network runs without asking"
 rm -f "$W/web/hits"
