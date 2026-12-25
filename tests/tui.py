@@ -10252,7 +10252,7 @@ def herdr_state():
     check("herdr: --resume reports as a new session does, and /quit gives the pane back", up and ran and h.until(want), h.states())
     y.close()
     seqs = [r["params"]["seq"] for r in h.reqs()]
-    check("herdr: each report has a higher number than the last, over a restart too", all(a < b for a, b in zip(seqs, seqs[1:])), seqs)
+    check("herdr: each report has a higher number than the last, over a restart too", seqs and all(a < b for a, b in zip(seqs, seqs[1:])), seqs)
     named = {"pane_id": "w1:p2", "source": "awl", "agent": "awl"}
     bare = [{k: v for k, v in r["params"].items() if k not in ("seq", "state")} for r in h.reqs()]
     check("herdr: a report holds the pane, awl's name, a number and the state: no prompt, command or path", bare and all(b == named for b in bare)
