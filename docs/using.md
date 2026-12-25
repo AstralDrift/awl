@@ -215,7 +215,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   choose whether the files changed since go back too (tracked like `/undo`). The prompt returns to the input line, and
   the conversation as it was stays in ← as "… (before rewind)". `/undo` there puts back its turns too, if they were not yet.
 - `/undo` puts back the files the last turn wrote, edited or changed with commands; repeat it to go
-  further back ([safety.md](safety.md) says what commands' changes it covers).
+  further back ([safety.md](safety.md) says what commands' changes it covers). A file that you changed after that turn is left
+  alone and named: move it away, then `/undo` puts back what it was.
 - `/diff` shows every uncommitted change, new files included, colored, then the files changed and
   the lines added and removed. Control bytes in changed files show as `^X`.
 - `@path` attaches a small text file to the message. Tab completes the name, and picks from the
@@ -290,7 +291,8 @@ of a conversation that is not open here, send the whole conversation again, sinc
 - The fork is named `… (fork)`. The agents view says which conversation it is from (`fork of “…”`), and so do
   `/resume`, `awl -c` and `awl -r` when the name does not. `awl -c` opens the fork: it is the newest.
 - `/undo` and `/rewind` put back only what the conversation you are in changed. A file the other one changed
-  since is left alone and named, and what it was is kept: undo it there first, then `/undo` here puts it back.
+  since is left alone and named, and what it was is kept: undo it there first, then `/undo` here puts it back. If the other one is
+  deleted, move the file away, then `/undo` here puts it back. A fork of a deleted conversation can undo the turns it was copied with.
   A rewind to before the fork leaves what the original changed after that point; awl says so to you and to the model.
 - Background jobs belong to this awl window: they go on, and you and the model hear of their end where you are then.
 - Images, and what you typed or pasted, are in the copy. What you allowed with `p` asks again. A subagent is
@@ -432,7 +434,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   the reason too.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
   `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` [forks](#forks) it and opens the copy; `⌫` deletes (asks
-  first); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
+  first, and says when what the session changed in files can then no longer be undone); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
 - **Background jobs** lists this awl's background shell jobs, and what a command left running with `&`: the
   command, how long it has run (and `no output for …` after 10 s without any), and once ended its exit code. The
   last eight that ended stay listed. The preview shows the end of the output (`space` for

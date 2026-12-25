@@ -598,6 +598,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = write(path, &.{content}, out);
+        undo.wrote(path);
         if (r.ok) files_changed.note(path);
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
@@ -632,6 +633,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             if (!try gate(name, true, path, out)) return r;
             save(path);
             r.ok = replaceAll(path, pairs[0].old, pairs[0].new, out);
+            undo.wrote(path);
             if (r.ok) files_changed.note(path);
             return r;
         }
@@ -641,6 +643,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = editFile(path, pairs[0..n], out);
+        undo.wrote(path);
         if (r.ok) files_changed.note(path);
     } else if (eq(u8, name, "todo")) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);

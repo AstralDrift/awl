@@ -5593,6 +5593,147 @@ def undo_refused():
 undo_refused()
 
 
+def undo_after_deletion():
+    """Deleting a conversation: its turns hold no file back, what is on disk stays, and the user's text comes back or awl says before that it cannot."""
+    def put(t, name, text):
+        with open(os.path.join(t.d, name), "w") as f:
+            f.write(text)
+
+    def delete(t, row):
+        t.send("\x1b[D", 0.4)
+        t.send("j" * row, 0.2)
+        t.send("\x7f", 0.3)
+        asked = "\n".join(t.view())
+        t.send("y", 0.3)
+        t.send("\x1b", 0.4)
+        return asked
+
+    away = "left alone (changed since that turn): notes.txt \u00b7 move it away, then /undo puts back what it was"
+    for how in ("a write", "a command", "/rewind", "by another process"):
+        two = bash_calls("printf two >notes.txt") if how == "a command" else write_call("notes.txt", "two")
+        state = tempfile.mkdtemp()
+        t = Forks([{"content": "r0"}, bash_calls("printf one >notes.txt") if how == "a command" else write_call("notes.txt", "one"), {"content": "r1"}, two, {"content": "r2"}], AWL_SANDBOX="off", XDG_STATE_HOME=state)
+        t.sess = os.path.join(state, "awl", "sessions")
+        put(t, "notes.txt", "the user's own")
+        t.say("p0", "r0")
+        t.say("p1", "r1")
+        one = t.files()[0]
+        t.say("/new", "new conversation")
+        t.say("p2", "r2")
+        b = t.files()[-1]
+        t.back(one)
+        if how == "by another process":
+            for f in glob.glob(b[:-6] + ".*"):
+                os.unlink(f)
+            asked = "delete this session? y/n"
+        else:
+            asked = delete(t, 1)
+        t.out = b""
+        if how == "/rewind":
+            t.say("/rewind", "rewind to before this prompt")
+            t.send("\r")
+            t.until("conversation and files")
+            t.send("\r")
+            t.until("rewound \u00b7 ")
+            t.send("\x15", 0.2)
+        else:
+            t.say("/undo", "nothing to undo")
+        left = away in t.plain() and t.text("notes.txt") == "two" and not os.path.exists(b) and "delete this session? /undo" in asked if how != "by another process" else away in t.plain() and t.text("notes.txt") == "two"
+        os.rename(os.path.join(t.d, "notes.txt"), os.path.join(t.d, "kept.txt"))
+        t.say("/undo", "restored notes.txt")
+        check("another conversation that changed the file is deleted (%s): its text stays, /undo says how to go on, and the user's text comes back" % how, left and (t.text("notes.txt"), t.text("kept.txt")) == ("the user's own", "two"), (left, asked[-300:], t.text("notes.txt"), t.plain()[-300:]))
+        t.close()
+
+    t = Forks([write_call("notes.txt", "one"), {"content": "r1"}, {"content": "r2"}], AWL_SANDBOX="off")
+    put(t, "notes.txt", "the user's own")
+    t.say("p1", "r1")
+    old = t.files()[0]
+    t.fork()
+    none = t.say("/undo", "nothing to undo") and t.text("notes.txt") == "one"
+    asked = delete(t, 1)
+    t.say("/undo", "restored notes.txt")
+    check("a fork undoes the turns it was copied with once the original is deleted, and not before", none and not os.path.exists(old) and "delete this session? y/n" in asked and t.text("notes.txt") == "the user's own", (none, asked[-300:], t.plain()[-300:]))
+    t.close()
+
+    t = Forks([write_call("notes.txt", "one"), {"content": "r1"}, {"content": "r2"}], AWL_SANDBOX="off")
+    put(t, "notes.txt", "the user's own")
+    t.say("p1", "r1")
+    t.say("/new", "new conversation")
+    t.say("p2", "r2")
+    asked = delete(t, 1)
+    t.say("/undo", "nothing to undo")
+    check("deleting the only conversation that can put a file back: awl says so before, and /undo after it", "/undo can then no longer put back what it changed in files. y/n" in asked and "what a deleted one changed can no longer be undone" in t.plain(), (asked[-300:], t.plain()[-300:]))
+    t.close()
+
+
+undo_after_deletion()
+
+
+def undo_keeps_later_edits():
+    """/undo, the first and a repeated one, overwrites nothing that awl did not leave in the file."""
+    def put(t, text, name="d/x"):
+        with open(os.path.join(t.d, name), "w") as f:
+            f.write(text)
+
+    away = "left alone (changed since that turn): d/x \u00b7 move it away, then /undo puts back what it was"
+    for how in ("failed", "held", "first"):
+        t = Forks([write_call("d/x", "one"), {"content": "r1"}, write_call("d/x", "two"), {"content": "r2"}], AWL_SANDBOX="off")
+        d = os.path.join(t.d, "d")
+        os.mkdir(d)
+        put(t, "the user's own")
+        t.say("p1", "r1")
+        ready = True
+        if how == "failed":
+            os.chmod(d, 0o555)
+            ready = t.say("/undo", "could not restore d/x")
+            os.chmod(d, 0o755)
+        elif how == "held":
+            old = t.files()[0]
+            new = t.fork()
+            t.say("p2", "r2")
+            t.back(old)
+            ready = t.say("/undo", "left alone (changed since in another conversation): d/x")
+            t.back(new)
+            ready = ready and t.say("/undo", "restored d/x") and t.text("d/x") == "one"
+            t.back(old)
+        put(t, "edited by hand")
+        t.say("/undo", "nothing to undo")
+        kept = away in t.plain() and t.text("d/x") == "edited by hand"
+        os.rename(os.path.join(d, "x"), os.path.join(d, "y"))
+        t.say("/undo", "restored d/x")
+        check("an edit by hand after awl's write, then /undo (%s): the edit stays and is named, and both texts can be had" % how, ready and kept and (t.text("d/x"), t.text("d/y")) == ("the user's own", "edited by hand"), (ready, kept, t.text("d/x"), t.plain()[-300:]))
+        t.close()
+
+    t = Forks([write_call("made", "one"), {"content": "r1"}], AWL_SANDBOX="off")
+    t.say("p1", "r1")
+    put(t, "edited by hand", "made")
+    t.say("/undo", "nothing to undo")
+    check("a file awl made and the user edited since is not removed by /undo", t.text("made") == "edited by hand" and "left alone (changed since that turn): made" in t.plain(), t.plain()[-300:])
+    t.close()
+
+    t = Forks([write_call("x.env", "one"), {"content": "r1"}, bash_calls("printf two >x.env"), {"content": "r2"}], AWL_SANDBOX="off")
+    put(t, "*.env\n", ".gitignore")
+    put(t, "the user's own", "x.env")
+    t.say("p1", "r1")
+    old = t.files()[0]
+    t.fork()
+    t.say("p2", "r2")
+    t.back(old)
+    t.say("/undo", "nothing to undo")
+    check("a git-ignored file that a fork's command changed: /undo in the original leaves it alone and names it", t.text("x.env") == "two" and "left alone (changed since that turn): x.env" in t.plain(), (t.text("x.env"), t.plain()[-300:]))
+    t.close()
+
+    t = Forks([{"tool_calls": write_call("a.txt", "one")["tool_calls"] + bash_calls("printf by-command >a.txt")["tool_calls"]}, {"content": "r1"}], AWL_SANDBOX="off")
+    put(t, "the user's own", "a.txt")
+    t.say("p1", "r1")
+    t.say("/undo", "restored a.txt")
+    check("a write and then a command of the same turn: /undo puts the user's text back at once", t.text("a.txt") == "the user's own", t.plain()[-300:])
+    t.close()
+
+
+undo_keeps_later_edits()
+
+
 def fork_rewind():
     """Rewind in a fork, to its own turn and to before the fork, and then in the original."""
     t = Forks([write_call("a.txt", "one\n"), {"content": "r1"}, write_call("a.txt", "two\n"), {"content": "r2"}, write_call("b.txt", "b\n"), {"content": "r3"}], AWL_SANDBOX="off")

@@ -231,6 +231,8 @@ tests/tui.py | then /undo: the original's turns are not the fork's to undo | eac
 src/undo.zig | test "each conversation undoes its own turns, and leaves what another changed since" | /undo leaves alone a file that another conversation in this awl changed since
 src/undo.zig | test "a turn that git could not undo is undone once git works again, by /undo and after a rewind" | when git fails /undo changes nothing, and what commands changed can still be undone once git works
 src/undo.zig | test "an undo that left files alone can be repeated for them, and puts nothing back a second time" | an /undo that left a file alone, or could not write it, can be repeated for that file
+src/undo.zig | test "an undo overwrites only what awl left in the file | /undo leaves alone and names a file that changed since the turn, on the first try and on a repeated one
+tests/tui.py | another conversation that changed the file is deleted | a deleted conversation holds no file back: what it left stays until it is moved away, then /undo puts back what was there before
 tests/tui.py | shell undo: private files and folders come back private | /undo gives a deleted file or folder its permissions back
 src/undo.zig | test "permissions: when they were not recorded | a file whose permissions are not known comes back readable for its owner only, and /undo says so
 tests/tui.py | the project's .git (index, HEAD, every file) is untouched | /undo of commands' changes leaves the project's .git as it is

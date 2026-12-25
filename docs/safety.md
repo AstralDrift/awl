@@ -153,7 +153,11 @@
   repeat it to go further back. The model is told what was undone. Each conversation undoes its own
   turns: after `/new`, `/resume` or `/fork` the others' are undone in them, and a file that another
   conversation in this awl changed since is left alone. An `/undo` that left a file alone, or could not write it,
-  can be repeated for that file until awl exits: `/undo` tries it again before it goes further back. What the turn's commands
+  can be repeated for that file until awl exits: `/undo` tries it again before it goes further back. It overwrites or removes only
+  what awl left in a file: one that changed since (by you, or by a command that awl does not track) is left alone and named, on the
+  first `/undo` and on a repeated one. Move it away, then `/undo` puts back what it was. A conversation that is deleted holds no file
+  back: what it changed stays the same way. Its own turns can then be undone only in a fork of it; when there is none, the agents view
+  says so before it deletes. What the turn's commands
   changed in the working directory goes back too: before and after each command, awl records
   the working directory in a git
   repository of its own under `~/.local/state/awl/sessions/undo/` (hidden from commands, which can
@@ -166,8 +170,8 @@
   it), so a command that swaps a folder for
   a link to `~/.ssh` while git reads gets nothing into the repository. Undo puts each file the
   commands changed back as it was before the first command that changed it, but leaves alone a
-  file that changed between the turn's commands or since the turn without a write or edit of
-  the turn (by you, another session or a background job), a file that was unreadable during the
+  file that changed between the turn's commands or since the turn
+  (by you, another session or a background job), a file that was unreadable during the
   session (no permission on it or a folder above it; a folder a command replaced with a file or
   a link is not that: its files come back), a guarded file (`AGENTS.md`, `.agents`,
   the git folder) and its `.awl-refused` copy, and never removes a file that was there before the

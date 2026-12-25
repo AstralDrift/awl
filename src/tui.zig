@@ -2034,7 +2034,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         const n = tools.undoLast(&o);
         const list = std.mem.trimEnd(u8, o.items(), "\n");
         if (n == 0) {
-            ui.note("nothing to undo{s}{s}{s}", .{ if (@import("undo.zig").elsewhere()) " in this conversation" else "", ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
+            ui.note("nothing to undo{s}{s}{s}", .{ if (@import("undo.zig").deletedElsewhere()) " in this conversation; what a deleted one changed can no longer be undone" else if (@import("undo.zig").elsewhere()) " in this conversation" else "", ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
         } else {
             ui.note("{s}", .{ui.eachLine(list)});
             filesBack(n);
@@ -3429,7 +3429,8 @@ const Editor = struct {
         const named = agents.titleOf(old, &tb, &sb);
         const title = std.mem.cutSuffix(u8, named, " (before rewind)") orelse named;
         agents.nameCopy(old, old, " (before rewind)");
-        const original = agent.originalWorkedFrom(i) and (put_back or turn == 0);
+        const deleted = session.originalDeleted();
+        const original = agent.originalWorkedFrom(i) and (turn == 0 or (put_back and !(deleted and @import("undo.zig").ofDeleted(turn))));
         agent.restartSessionAt(i);
         agent.rewind(i);
         ui.clearPlan();
@@ -3443,7 +3444,7 @@ const Editor = struct {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
         }
         if (original) {
-            ui.note("not put back: what the original conversation changed after this point, before the fork (/undo it there)", .{});
+            ui.note("not put back: what the original conversation changed after this point, before the fork ({s})", .{if (deleted) "that conversation is deleted" else "/undo it there"});
             agent.pending_note.print("[The user rewound the conversation to here{s}. Files that the conversation it was forked from changed after this point were kept as they are now; read before you edit.]", .{if (put_back) ", and the files changed in it since the fork were put back" else ""});
         }
         ui.note("rewound · the conversation before it is kept in ← as “{s} (before rewind)”", .{fit.row(title, 40)});

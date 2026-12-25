@@ -325,10 +325,22 @@ pub fn origin(meta: []const u8) ?Origin {
     return .{ .file = v[0 .. std.mem.indexOf(u8, v, "\"" ++ lines_key) orelse return null], .lines = field(v, lines_key) };
 }
 
+fn forkedFrom(fb: []u8) ?Origin {
+    const text = sys.readFile(path, fb) catch return null;
+    return origin(text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse 0]);
+}
+
 pub fn copiedLines() u64 {
     var fb: [16384]u8 = undefined;
-    const text = sys.readFile(path, &fb) catch return 0;
-    return if (origin(text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse 0])) |from| from.lines else 0;
+    return if (forkedFrom(&fb)) |from| from.lines else 0;
+}
+
+pub fn originalDeleted() bool {
+    var fb: [16384]u8 = undefined;
+    var db: [400]u8 = undefined;
+    var pb: [600]u8 = undefined;
+    const from = forkedFrom(&fb) orelse return false;
+    return !sys.exists(std.fmt.bufPrint(&pb, "{s}/{s}", .{ dirPath(&db) orelse return false, from.file }) catch return false);
 }
 
 pub const NoFork = error{ Empty, Subagent, TooLarge, NotSaved, Unread, NotWritten };

@@ -14,6 +14,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   then took back the fork's or a turn too many; after `/new` or `/resume` it took back a turn of the conversation before.
 - `/undo` and `/rewind` keep the saved copy of a file they left alone or could not write: once the reason is gone, `/undo`
   puts it back. Before, that copy was dropped with the turn, and so was what commands changed when git failed.
+- `/undo` and `/rewind` overwrite or remove a file only while it is as awl left it. One that you edited after awl wrote it is left alone
+  and named, and `/undo` puts back what it was once you have moved it away; before, your edit was lost without a word.
+- Deleting a conversation in the agents view says so when `/undo` can then no longer put back what it changed in files. A fork can undo the
+  turns it was copied with once the original is deleted.
 - Escape held down at a question stops the task, and so do many Escapes that arrive at once.
 - `/fork` after `/compact` goes on with the compacted context.
 - After a rewind, `/undo` works in the conversation that was kept too.
