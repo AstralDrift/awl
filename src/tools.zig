@@ -2709,6 +2709,7 @@ const Log = struct {
     failing: bool = false,
     owed: []const u8 = "",
     whole: ?usize = null,
+    since: usize = 0,
 
     const half = log_cap / 2;
     const cut = "\n[awl: the middle of this output is left out here; its last 32 MB follow]\n";
@@ -2733,18 +2734,28 @@ const Log = struct {
             next.* = next.*[n..];
             if (n == 0 and l.failing) break;
             if (n == 0) l.miss();
-            if (next == &s and n > 0) l.failing = false;
+            if (next == &s and n > 0) {
+                l.failing = false;
+                l.since += n;
+            }
         }
         if (!l.round) return;
+        if (l.whole == half and l.since >= half) l.whole = null;
         var b: [200]u8 = undefined;
         _ = l.write(std.fmt.bufPrint(&b, "\n[awl: over 64 MB: until the job ends, its newest output is not here at the end but before byte {d}: head -c {d} this file | tail]\n", .{ l.pos, l.pos }) catch return, end);
     }
 
     fn miss(l: *Log) void {
         l.failing = true;
+        l.since = 0;
         l.owed = no_room;
         l.pos -= @min(no_room.len, l.pos - if (l.round) start else 0);
         if (l.whole == null) l.whole = if (l.round) half else l.pos;
+    }
+
+    fn afterGap(l: *const Log) []const u8 {
+        if (l.round or l.pos == end) return if (l.since >= half) ", and its last 32 MB" else ", then part of its last 32 MB";
+        return if (l.pos > l.whole.? + no_room.len) ", then from where the disk had room again" else "";
     }
 
     fn write(l: *const Log, s: []const u8, at: usize) usize {
@@ -4410,7 +4421,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (!adopted and !kept) log.finish();
     if (log.fd >= 0) sys.close(log.fd);
     if (kind == .bash and log.fd >= 0) {
-        shape(out, base, tn, tail_cap, dropped, total, nl, log_path, log.whole);
+        shape(out, base, tn, tail_cap, dropped, total, nl, log_path, &log);
     } else if (tn > 0) {
         var tail = keptTail(tn, tail_cap);
         if (dropped > 0) { // a key cut in two by the omission matches no shape: both halves go with it
@@ -4489,7 +4500,7 @@ fn keptTail(tn: usize, cap: usize) []u8 {
 /// bash: put the tail after the head in `out`, as the model sees it. A cut lands on whole lines (or a whole
 /// UTF-8 character when a line is too long), its marker gives the omitted lines' numbers in the log with a
 /// way to read them, and a progress frame (text\r) is replaced by the one after it.
-fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, total: usize, nl: usize, log_path: []const u8, whole: ?usize) void {
+fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, total: usize, nl: usize, log_path: []const u8, log: *const Log) void {
     var tail = keptTail(tn, tail_cap);
     if (dropped == 0) { // head and tail meet: nothing was cut
         out.add(tail);
@@ -4521,8 +4532,8 @@ fn shape(out: *Buf, base: usize, tn: usize, tail_cap: usize, dropped: usize, tot
     const a = head_nl + 1;
     const b = @max(a, lines -| shown);
     if (a == b) out.print("\n[… part of line {d} of {d} omitted", .{ a, lines }) else out.print("\n[… lines {d}-{d} of {d} omitted", .{ a, b, lines });
-    if (whole) |n| {
-        out.print(": the output ({d} KB) is in {s} up to its first {d} {s}", .{ (total + 1023) / 1024, log_path, if (n >= 1 << 20) n >> 20 else n >> 10, if (n >= 1 << 20) "MB" else "KB" });
+    if (log.whole) |n| {
+        out.print(": the output ({d} KB) is in {s} up to its first {d} {s}{s}", .{ (total + 1023) / 1024, log_path, if (n >= 1 << 20) n >> 20 else n >> 10, if (n >= 1 << 20) "MB" else "KB", log.afterGap() });
     } else if (total > Log.end) {
         out.print(": the first and the last 32 MB of the output ({d} KB) are in {s} (lines after the part left out have other numbers there)", .{ (total + 1023) / 1024, log_path });
     } else out.print(": the full output ({d} KB) is in {s}", .{ (total + 1023) / 1024, log_path });

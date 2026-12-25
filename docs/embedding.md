@@ -276,7 +276,7 @@ A `bash` result is the command's output (stdout and stderr together), then the e
 frame (text, then `\r` and more text on the same line) shows as its last frame, and `\r\n` as `\n`. Long output
 keeps about its first 8 KB and last 12 KB, cut on whole lines (or a whole UTF-8 character when a line is longer),
 with `\n[… lines A-B of N omitted: the full output (X KB) is in LOG. …]\n` between them (`part of line A of N`
-when the cut is inside one line); A and B are line numbers in LOG, which holds the bytes as the command wrote them (over 64 MB: `: the first and the last 32 MB of the output (X KB) are in LOG`, and lines after the part left out have other numbers there; when a full disk did not take all of it: `: the output (X KB) is in LOG up to its first N KB`).
+when the cut is inside one line); A and B are line numbers in LOG, which holds the bytes as the command wrote them (over 64 MB: `: the first and the last 32 MB of the output (X KB) are in LOG`, and lines after the part left out have other numbers there; when a full disk did not take all of it: `: the output (X KB) is in LOG up to its first N KB`, and when the disk had room again, `, and its last 32 MB`, `, then part of its last 32 MB` or `, then from where the disk had room again` after it).
 
 | Ending | Meaning |
 |---|---|

@@ -125,7 +125,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - An answer that stdout did not take (a full disk, a closed pipe) ends `awl -p` with exit 1 and a line on stderr, not with
   exit 0. Text that a full disk did not take is tried again with each later piece of the reply; if only text before the
   answer is missing, a line on stderr says so and the exit code is 0. A pipe set to not block gets the whole answer; one that nobody reads does not hold a run past its deadline.
-- With `/tmp` full, a cut result says how much of the output is in its log; it said the log had all of it.
+- With `/tmp` full, a cut result says how much of the output is in its log; it said the log had all of it. When the disk had
+  room again before the command ended, the result names the later part that is there too.
 - `AWL_SUMMARY` is whole or not there. It was cut on a full disk, and past 4 MB of commands. A file size limit
   (`ulimit -f`) no longer kills awl.
 - Ctrl-C stops a clipboard tool that hangs after Ctrl-V at the prompt; awl waited up to 5 s for it. Several MCP servers that hang at

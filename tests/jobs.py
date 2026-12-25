@@ -333,8 +333,12 @@ def deleted():
     stopped(r, "own")
 
 
-# awl with a /tmp of its own of 1 MB (a mount of the test's own, in a user namespace)
-SMALL = ("unshare", "-Urm", "sh", "-c", f'mount --bind "{W}" /mnt && mount -t tmpfs -o size=1m tmpfs /tmp && mkdir -p "{W}" && mount -n --move /mnt "{W}" && cd "$PWD" && exec "$@"', "sh")
+# awl with a /tmp of its own of that size (a mount of the test's own, in a user namespace)
+def tmp_of(size):
+    return ("unshare", "-Urm", "sh", "-c", f'mount --bind "{W}" /mnt && mount -t tmpfs -o size={size} tmpfs /tmp && mkdir -p "{W}" && mount -n --move /mnt "{W}" && cd "$PWD" && exec "$@"', "sh")
+
+
+SMALL = tmp_of("1m")
 if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode == 0:
     @check("a full /tmp stops no server and no job, and what is missing is said")
     def full_disk():
@@ -358,6 +362,21 @@ if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode
             assert "exited with code 0; output in /tmp/" in said and "(part of it is missing: the disk was full)]" in said, said[-1500:]
             assert "[awl: the disk was full: some output is missing here]\nAFTER\n" in r.results()[3], r.results()[3]
         checks.append((f"a command past its timeout whose log got nothing until /tmp had room again: the file and the notice say so (AWL_SANDBOX={box})", refilled))
+    @check("the disk is full for a while: the result says which parts of the output are in the log, and they are")
+    def refilled_parts():
+        def lines(n):
+            return f"seq 10000000 99999999 | head -c {n}000000"
+        half = 32 << 20
+        for fill, total, want, last in ((40, 150, r": the first and the last 32 MB of the output \(\d+ KB\) are in \S+ \(lines", half), (70, 150, r" is in \S+ up to its first (9|10) MB, and its last 32 MB\. Read", half),
+                                        (40, 30, r" is in \S+ up to its first 32 MB, then part of its last 32 MB\. Read", 29000000),
+                                        (70, 50, r" is in \S+ up to its first (9|10) MB, then from where the disk had room again\. Read", 49000000), (70, 0, r" is in \S+ up to its first (9|10) MB\. Read", 0)):
+            r = Run(bash(f"head -c {fill}M /dev/zero >/tmp/fill; {lines(45)}; rm /tmp/fill; {lines(total)}"),
+                    bash(f"log=$(ls /tmp/awl-*.log | head -n 1); cmp <(head -c 9M $log) <({lines(45)} | head -c 9M) && cmp <(tail -c {last} $log) <({lines(total)} | tail -c {last}) && echo as said"),
+                    {"content": "x"}, wrap=tmp_of("80m"), env={"AWL_DEADLINE": "60"})
+            said = r.results()
+            assert re.search(want, said[0]) and "as said" in said[1], (fill, total, said[0][said[0].find("[…"):][:300], said[1])
+
+
 else:
     print("skip a full /tmp: no mount in a user namespace here")
 
