@@ -261,7 +261,12 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   the accent colour when awl takes it, and one line names the skills used after you send. Type `/`
   after a space to pick from your skills: ↑↓ choose, Tab fills the name in, Esc closes. Enter fills in
   too once you have typed a letter of the name or moved with ↑↓; before that it sends the prompt as it
-  stands. At the very start of the prompt `/` opens nothing by itself: Tab does, with the commands.
+  stands. At the very start of the prompt `/` opens the commands: the built-ins, your prompt
+  commands and the skills, filtered as you type (`/sk` lists every skill as `/skill:NAME`); ↑↓ choose,
+  Tab fills the highlighted one in, Esc closes. Enter runs a name you typed in full, as it stands; on
+  `/` alone, on part of a name, or after ↑↓ to another name, it fills in the highlighted one, and the next
+  Enter runs it. Typing or deleting a character drops what ↑↓ chose. Tab on `/` alone, on a name that
+  nothing matches, or with the menu closed opens the picker.
 - A skill's name counts only as a word of its own, with a space or line start before it, and a space,
   the end or `. , ; : ! ? )` after it. Paths, URLs, names awl does not know, and code in backticks
   stay text. At the very start a command or saved prompt of that name wins; `/skill:NAME` is always

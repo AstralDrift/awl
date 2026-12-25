@@ -212,8 +212,7 @@ stop
 
 # 4. Plan mode, timeouts, background jobs and their limit, and the no-terminal network refusal.
 cat >"$W/more.json" <<'EOF'
-[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 5","timeout":1}},{"name":"bash","arguments":{"command":"true","background":true}},{"name":"bash","arguments":{"command":"curl https://example.com","network":true}}]},
- {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.5"}}]},
+[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 5","timeout":1}},{"name":"bash","arguments":{"command":"sleep 0.2","background":true}},{"name":"bash","arguments":{"command":"sleep 0.5"}},{"name":"bash","arguments":{"command":"curl https://example.com","network":true}}]},
  {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 4","background":true}}]},
  {"tool_calls":[{"name":"bash","arguments":{"command":"sleep 4","background":true}},{"name":"bash","arguments":{"command":"sleep 5","timeout":1}}]},
  {"content":"ok"}]
@@ -228,9 +227,10 @@ assert re.search(r"\n\[still running after 1 s: it continues as background job 1
 # the first free number: a log in /tmp of a killed awl that had this pid takes one
 n = re.match(r"started background job (\d+) \(pid ", results[1])
 assert n and int(n[1]) > 1, repr(results[1])
-assert results[2].startswith("not run: the network is off in the sandbox and only the user can approve"), repr(results[2])
+# the job ended while the command after it ran, so the refusal comes behind its notice
+assert re.search(r"(^|\]\n)not run: the network is off in the sandbox and only the user can approve", results[3]), repr(results[3])
 # reaped at the top of the next tool result after the job ends (timing decides which)
-assert any(re.match(r"\[background job %s \(true\) exited with code 0; output in /tmp/awl-\d+-job%s\.log\]\n" % (n[1], n[1]), r) for r in results[3:]), results[3:5]
+assert any(re.match(r"\[background job %s \(sleep 0\.2\) exited with code 0; output in /tmp/awl-\d+-job%s\.log\]\n" % (n[1], n[1]), r) for r in results[2:]), results[2:5]
 assert results[-2] == "too many background jobs (16); stop one with kill first", repr(results[-2])
 # the limit is for new background jobs: a command still running at its timeout goes on
 assert re.search(r"\n\[still running after 1 s: it continues as background job \d+ ", results[-1]), repr(results[-1])
@@ -239,9 +239,9 @@ sumpy "
 cs = s['commands']
 assert cs[0] == {'command': 'sleep 5', 'background': 1}, cs[0]  # still running at its timeout: moved to a job
 n = cs[1].pop('background')
-assert cs[1] == {'command': 'true'} and n > 1, cs[1]
-assert cs[2]['command'] == 'curl https://example.com' and 'network' in cs[2]['not_run'], cs[2]
-assert cs[3] == {'command': 'sleep 0.5', 'exit': 0}, cs[3]
+assert cs[1] == {'command': 'sleep 0.2'} and n > 1, cs[1]
+assert cs[2] == {'command': 'sleep 0.5', 'exit': 0}, cs[2]
+assert cs[3]['command'] == 'curl https://example.com' and cs[3]['not_run'].startswith('not run: the network is off'), cs[3]
 assert any(c['command'] == 'sleep 4' and 'background jobs' in c.get('not_run', '') for c in cs), cs
 last = cs[-1].pop('background')
 assert cs[-1] == {'command': 'sleep 5'} and last >= n + 16, (cs[-1], n, last)  # beside 16 jobs too

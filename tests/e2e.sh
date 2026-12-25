@@ -5424,7 +5424,7 @@ for kind in page head flood; do
   serve "$W/drip.json"
   (cd "$W" && AWL_SANDBOX=off AWL_MODE=full AWL_DEADLINE=4 timeout -k 1 15 "$AWL" -p "read it" >/dev/null 2>"$W/fetch.err")
   rc=$?
-  python3 - "$LOG" $kind $rc 2>"$W/pe" <<'EOF' && ok "fetch: a $kind that never ends is given up at the run's stop point" || bad "fetch, endless $kind" "rc=$rc $(tail -1 "$W/pe") $(tail -3 "$W/fetch.err")"
+  python3 - "$LOG" $kind $rc 2>"$W/pe" <<'EOF' && ok "fetch: a $kind that never ends is given up at the run's stop point" || bad "fetch, endless $kind" "rc=$rc $(grep -A9 AssertionError "$W/pe") $(tail -3 "$W/fetch.err")"
 import json, re, sys
 assert sys.argv[3] == "1", "exit " + sys.argv[3]
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]

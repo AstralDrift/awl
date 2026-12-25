@@ -224,6 +224,9 @@ with tempfile.TemporaryDirectory() as w:
         check("switch: first two requests keep the starting model", [u.get("model") for u in ua] == ["model-a", "model-a"], ua)
         check("switch: later request names --switch-to and keeps the transcript",
               ub and ub[0].get("model") == "model-b" and any(m.get("reasoning_content") == "old plan" for m in ub[0]["messages"]), ub[0] if ub else None)
+        end = time.time() + 5
+        while time.time() < end and open(os.path.join(out, "sw.jsonl")).read().count("\n") < 3:
+            time.sleep(0.02)  # a record is written after its reply was sent
         recs = [json.loads(l) for l in open(os.path.join(out, "sw.jsonl"))]
         check("switch: records name the model and mark the swap",
               [r.get("switched") for r in recs] == [False, False, True] and recs[2].get("model") == "model-b", recs)
