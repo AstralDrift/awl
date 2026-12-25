@@ -180,6 +180,98 @@ EOF2
 [ $(( $(date +%s) - t0 )) -le 6 ] && ok "the timed-out call returned at its timeout" || bad "timeout to background: slow" "$(( $(date +%s) - t0 )) s"
 stop
 
+# 2b2. so does one that closed its output or sent it elsewhere (exec >file): the end of the output is not the end of
+# the command. awl waited for it with no timeout and no Ctrl-C
+mkdir -p "$W/execp"
+cat >"$W/exec.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"echo begun; exec >own.log 2>&1; echo mine; sleep 4; echo end","timeout":1}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"exec >&- 2>&-; sleep 0.5; exit 3"}}]},
+ {"content":"exec done"}]
+EOF2
+serve "$W/exec.json"
+out=$(cd "$W/execp" && timeout -k 1 20 "$AWL" -p go 2>/dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" "$out" <<'EOF2' && ok "a command that sends its output elsewhere still has its timeout and its exit code" || bad "exec >file past the timeout" "$out"
+import budget, json, sys
+assert sys.argv[2].startswith("exec done"), sys.argv[2]
+r = [json.loads(l) for l in open(sys.argv[1])]
+t = [budget.strip(x["content"]) for x in r[2]["messages"] if x["role"] == "tool"]
+assert t[0].startswith("begun\n") and "still running after 1 s: it continues as background job 1 " in t[0], t[0]
+assert "[exit 3]" in t[1], t[1]
+EOF2
+stop
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch on; exec >own.log 2>&1; sleep 15"}}]},{"content":"no"}]' >"$W/execint.json"
+rm -f "$W/execp/on"
+serve "$W/execint.json"
+(cd "$W/execp" && exec timeout -k 10 25 "$AWL" -p go >/dev/null 2>&1) &
+apid=$!
+for _ in $(seq 250); do [ -e "$W/execp/on" ] && break; sleep 0.02; done
+sleep 0.3
+t0=$(date +%s%N)
+kill -INT $apid
+wait $apid
+rc=$?
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ -e "$W/execp/on" ] && [ $rc -eq 130 ] && [ $ms -le 3000 ] && ok "Ctrl-C ends a command that sends its output elsewhere ($ms ms)" || bad "Ctrl-C at exec >file" "exit $rc after $ms ms"
+stop
+
+# ... and a command that was quiet for over a second and prints as it ends has ended: awl took the time of its end from
+# before the wait, so one whose last output and exit came together "still held its output", which was cut at 16 KB.
+# awl is stopped while the command ends, so that both are there when it looks
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo $$ >pid; sleep 1.5; exec seq 9000"}}]},{"content":"quiet done"}]' >"$W/quiet.json"
+serve "$W/quiet.json"
+mkdir -p "$W/execp"
+rm -f "$W/execp/pid"
+(cd "$W/execp" && AWL_SANDBOX=off exec "$AWL" -p go >"$W/quiet.out" 2>/dev/null) &
+apid=$!
+for _ in $(seq 250); do [ -s "$W/execp/pid" ] && break; sleep 0.02; done
+sleep 0.8
+kill -STOP $apid
+sleep 1.5
+kill -CONT $apid
+wait $apid
+PYTHONPATH=$HERE python3 - "$LOG" <<'EOF2' && ok "a quiet command that prints as it ends: whole output, nothing said to run on" || bad "a quiet command that prints as it ends" "$(cat "$W/quiet.out")"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+t = [budget.strip(x["content"]) for x in r[1]["messages"] if x["role"] == "tool"][0]
+assert "still has this output open" not in t and t.rstrip().endswith("\n9000"), t[-300:]
+EOF2
+stop
+
+# ... and the same where the kernel or a container gives no pidfd, and where awl was started with SIGCHLD ignored
+python3 - "$W/ends.json" <<'EOF2'
+import json, sys
+def call(name, **a): return {"name": name, "arguments": a}
+json.dump([{"tool_calls": [call("bash", command="seq 9000 | tail -n 3000; exit 4"), call("bash", command="exec >/dev/null 2>&1; exit 5"), call("bash", command="sleep 1.2; echo late")]},
+           {"tool_calls": [call("agent", prompt="slow one"), call("agent", prompt="fast one")]},
+           {"content": "sub", "for": "slow one", "delay": 1.5}, {"content": "sub", "for": "fast one"}, {"content": "ends done"}], open(sys.argv[1], "w"))
+EOF2
+for how in no-pidfd ignored-sigchld; do
+  serve "$W/ends.json"
+  out=$(cd "$W" && AWL_SANDBOX=off timeout 30 python3 - "$how" "$AWL" <<'EOF2'
+import ctypes, os, signal, struct, sys
+if sys.argv[1] == "ignored-sigchld":
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+else:  # seccomp: pidfd_open (434 everywhere) fails with ENOSYS
+    rules = b"".join(struct.pack("HBBI", *r) for r in ((0x20, 0, 0, 0), (0x15, 0, 1, 434), (0x06, 0, 0, 0x00050000 | 38), (0x06, 0, 0, 0x7FFF0000)))
+    buf = ctypes.create_string_buffer(rules)
+    prog = ctypes.create_string_buffer(struct.pack("HxxxxxxQ", 4, ctypes.addressof(buf)))
+    c = ctypes.CDLL(None, use_errno=True)
+    assert c.prctl(38, 1, 0, 0, 0) == 0 and c.prctl(22, 2, prog, 0, 0) == 0, ctypes.get_errno()
+os.execv(sys.argv[2], [sys.argv[2], "-p", "go"])
+EOF2
+  )
+  python3 - "$LOG" "$out" <<'EOF2' && ok "commands and agents end as they should, whole and with their exit code ($how)" || bad "the end of a command ($how)" "$out"
+import json, sys
+t = [m["content"] for m in json.loads(open(sys.argv[1]).read().splitlines()[-1])["messages"] if m["role"] == "tool"]
+assert sys.argv[2] == "ends done" and len(t) == 5, (sys.argv[2], len(t))
+assert t[0].startswith("6001\n") and "\n9000\n" in t[0] and "[exit 4]" in t[0], t[0][-300:]
+assert "[exit 5]" in t[1] and t[2].startswith("late\n"), t[1:3]
+assert all(x.startswith("sub") for x in t[3:]), t[3:]
+assert not any("background" in x for x in t), t
+EOF2
+  stop
+done
+
 # 2c. what a command leaves running with `&` still writes to its output: awl keeps reading it into the log, so the
 # process lives on (it died on its next write when the pipe closed, #107), and the result says where it goes
 mkdir -p "$W/ampp"

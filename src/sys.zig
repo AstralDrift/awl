@@ -377,6 +377,7 @@ pub fn setupSignals() void {
     linux.sigaddset(&set, .INT);
     linux.sigaddset(&set, .PIPE);
     _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+    _ = linux.sigaction(.CHLD, &.{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 }, null);
     var only_int = linux.sigemptyset();
     linux.sigaddset(&only_int, .INT);
     sigfd = @intCast(check(linux.signalfd(-1, &only_int, linux.SFD.NONBLOCK | linux.SFD.CLOEXEC)) catch return);

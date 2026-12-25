@@ -3351,12 +3351,16 @@ pub fn endAt(text: []const u8) ?*End {
 /// Note which jobs ended, without reaping them: that is for reapJobs, which tells the model.
 fn seeEnds() void {
     for (&jobs) |*j| if (j.pid != 0 and j.end == 0) {
-        var si: linux.siginfo_t = std.mem.zeroes(linux.siginfo_t);
-        if (linux.errno(linux.waitid(.PID, j.pid, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null)) != .SUCCESS or si.fields.common.first.piduid.pid != j.pid) continue;
+        j.code = endOf(j.pid) orelse continue;
         j.end = sys.nowNs();
-        const st: u32 = @bitCast(si.fields.common.second.sigchld.status);
-        j.code = if (si.code == 1) st & 0xff else 128 + (st & 0x7f); // CLD_EXITED, else a signal's number
     };
+}
+
+fn endOf(pid: linux.pid_t) ?u32 {
+    var si: linux.siginfo_t = std.mem.zeroes(linux.siginfo_t);
+    if (linux.errno(linux.waitid(.PID, pid, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null)) != .SUCCESS or si.fields.common.first.piduid.pid != pid) return null;
+    const st: u32 = @bitCast(si.fields.common.second.sigchld.status);
+    return if (si.code == 1) st & 0xff else 128 + (st & 0x7f); // CLD_EXITED, else a signal's number
 }
 
 pub const JobView = struct { id: usize, cmd: []const u8, log: []const u8, t0: u64, end: u64, code: u32, stopped: bool, held: bool };
@@ -3748,6 +3752,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     defer if (pfd >= 0) sys.close(pfd);
     var exited = false;
     var exit_t: u64 = 0;
+    var eof = false;
     var held = false; // exited, yet something it started still holds the pipe (`cmd &`)
     var nl: usize = 0; // newlines in the whole output: line numbers for the log
     var cr = false; // bash: a \r whose next byte decides (a progress frame, or \r\n)
@@ -3757,7 +3762,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var ev_off = false; // copy on select waits for the keys (see http.waitFor)
     if (kind == .bash) running.start();
     defer running.on = false;
-    while (true) {
+    while (!exited or !eof) {
         const now = sys.nowNs();
         if (now >= deadline) {
             timed_out = true;
@@ -3766,12 +3771,20 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         var wait_ms: i32 = @intCast(@min((deadline - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
         if (exited) wait_ms = 100; // after exit, drain what is already buffered, then stop
+        if (pfd < 0 and !exited) {
+            wait_ms = @min(wait_ms, @as(i32, if (eof) 5 else 50));
+            if (endOf(pid) != null) {
+                exited = true;
+                exit_t = sys.nowNs();
+                continue;
+            }
+        }
         if (exited and kind == .bash and now - exit_t > std.time.ns_per_s) { // still writing a second after the exit
             held = !own_sandbox;
             break;
         }
         var fds = [5]linux.pollfd{
-            .{ .fd = p[0], .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = if (eof) -1 else p[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (exited) -1 else pfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (sys.tick != null) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: echo it now
@@ -3798,11 +3811,14 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (fds[4].revents != 0 and !sys.runEvent()) ev_off = true;
         if (fds[2].revents != 0 and !exited) {
             exited = true;
-            exit_t = now;
+            exit_t = sys.nowNs();
         }
         if (fds[0].revents == 0) continue;
         const n = sys.read(p[0], &chunk) catch 0;
-        if (n == 0) break;
+        if (n == 0) {
+            eof = true;
+            continue;
+        }
         agents.beat();
         var c = chunk[0..n];
         total += n;
