@@ -18,6 +18,7 @@ const reads = @import("reads.zig");
 const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
 const plan = @import("plan.zig");
+const herdr = @import("herdr.zig");
 const prompts = @import("prompts.zig");
 const marked = @import("marked.zig");
 const summ = @import("summary.zig");
@@ -4033,8 +4034,10 @@ fn compact(most: u64) bool {
     const retrieve = ctx_mode == .fresh and session.viewWhole();
     if (retrieve)
         ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ used / 1000, ctx_limit / 1000, session.view_path })
-    else
+    else {
         ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ used / 1000, ctx_limit / 1000 });
+        herdr.report(.working);
+    }
     var region = Buf.init(256 << 20);
     defer region.free();
     _ = region.extend(0);

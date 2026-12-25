@@ -11403,7 +11403,7 @@ def herdr_state():
     check("herdr: nothing from another terminal that a pane started", x.until("elsewhere") and h.states() == [], h.states())
     x.close()
     h = Herdr()
-    x = Tui([{"delay": 2, "content": "turn over"}, {"content": "a summary"}, {"delay": 30, "content": "never"}], **h.env())
+    x = Tui([{"delay": 2, "content": "turn over"}, {"delay": 30, "content": "never"}], **h.env())
     x.send("go\r")
     want = ["idle", "working"]
     ran = h.until(want)
@@ -11413,14 +11413,24 @@ def herdr_state():
     check("herdr: idle when a turn ends behind the agents view, no key pressed", ran and h.until(want), h.states())
     x.send("\x1b", 0.6)
     x.send("/compact\r")
-    want += ["working", "idle"]
-    check("herdr: working while /compact runs", h.until(want), h.states())
+    check("herdr: /compact with nothing to compact is no work", x.until("nothing to compact yet") and h.states() == want, h.states())
     x.send("hang\r")
     want += ["working"]
     ran = h.until(want)
     os.kill(x.pid, signal.SIGHUP)
     want += [gone]
     check("herdr: SIGHUP gives the pane back", ran and h.until(want), h.states())
+    x.close()
+    h = Herdr()
+    x = Tui([{"content": "r1 " + "word " * 3000}, {"content": "r2"}, {"delay": 1, "content": "a summary"}], AWL_CTX_MODE="compact", **h.env())
+    want = ["idle"]
+    for p in ("p1\r", "p2\r"):
+        x.send(p)
+        want += ["working", "idle"]
+        h.until(want)
+    x.send("/compact\r")
+    want += ["working", "idle"]
+    check("herdr: working while /compact has a summary written", h.until(want) and len(x.reqs()) == 3, (h.states(), len(x.reqs())))
     x.close()
     h = Herdr()
     x = Tui([{"tool_calls": [{"name": "agent", "arguments": {"prompt": "a slow one", "background": True}}]}, {"content": "it runs"},

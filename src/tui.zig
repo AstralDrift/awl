@@ -2086,7 +2086,6 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
         ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/compact")) {
-        herdr.report(.working);
         if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
     } else if (eq(u8, text, "/usage")) {
         var o = Buf.init(256 << 10);
