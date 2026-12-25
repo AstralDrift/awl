@@ -5855,6 +5855,47 @@ def undo_many():
 undo_many()
 
 
+def undo_copies():
+    """A copy's path opens as the answer shows it, whatever the file is called; awl's sweep of old copies takes only what awl made."""
+    names = [b"two\nlines", b"not\xffutf8", b"esc\x1b[2Jx", b"d\ne/x", b"two lines", "caf\u00e9".encode()]
+    state = tempfile.mkdtemp()
+    t = Forks([bash_calls(*["mkdir -p $'d\\ne'; printf cmd >$'%s'" % "".join("\\x%02x" % c for c in n) for n in names]), {"content": "r1"}], cols=200, AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    t.say("go", "r1")
+    for i, n in enumerate(names):
+        with open(os.path.join(t.d.encode(), n), "w") as f:
+            f.write("by hand %d" % i)
+    t.say("/undo", "removed two")
+    time.sleep(0.3)
+    shown = re.findall(r"a copy of what was there: ([^\n]*?)\)\r?\n", t.plain())
+    got = [open(p).read() if os.path.exists(p) else None for p in shown]
+    check("/undo of files with a line end, a control character or no UTF-8 in the name: each copy opens by the path shown", sorted(map(str, got)) == ["by hand %d" % i for i in range(len(names))], (got, shown))
+    check("... and a plain name stays as it is", any(p.endswith("/caf\u00e9") for p in shown), shown)
+    t.close()
+
+    kept = os.path.join(state, "awl", "sessions", "undo", "kept")
+    yours = ["2019-notes", "2019-10-11", "1262304000", "1262304000-5", "1262304000-5-x", "1262304000-5-1-2", "notes"]
+    for d in yours + ["1262304000-5-1"]:
+        os.makedirs(os.path.join(kept, d, "1"))
+        open(os.path.join(kept, d, "1", "x"), "w").write("kept")
+
+    def after():
+        x = Forks([bash_calls("true"), {"content": "r1"}], AWL_SANDBOX="off", XDG_STATE_HOME=state)
+        x.say("go", "r1")
+        x.close()
+        return [d for d in yours + ["1262304000-5-1"] if os.path.exists(os.path.join(kept, d, "1", "x"))]
+
+    there = after()
+    check("old copies: what you put into kept/ stays, whatever its name", set(yours) <= set(there), there)
+    check("... and so does a copy made while the clock was years behind", "1262304000-5-1" in there, there)
+    for m in glob.glob(os.path.join(kept, "1262304000-5-1", "*")):
+        os.utime(m, (time.time() - 8 * 86400,) * 2)
+    there = after()
+    check("... until awl has seen it as old for 7 days", there == yours, there)
+
+
+undo_copies()
+
+
 def undo_without_git():
     """awl's repository for commands is lost: /undo of a write needs none, and a command's changes hold nothing else back."""
     state = tempfile.mkdtemp()

@@ -1403,8 +1403,12 @@ const Plan = struct {
 
     fn keep(p: *Plan, path: []const u8, link: bool, bytes: []const u8, fd: ?i32) ?[]const u8 {
         if (p.dir.len == 0) p.dir = newKeptDir(p.a) orelse return null;
+        const name = p.a.dupe(u8, std.mem.trimStart(u8, path, "/")) catch return null;
+        if (!std.mem.eql(u8, asText(name), name)) for (name) |*c| if (c.* <= ' ' or c.* >= 0x7f) {
+            c.* = '_';
+        };
         for (1..10_000) |k| {
-            const to = std.fmt.allocPrintSentinel(p.a, "{s}/{d}/{s}", .{ p.dir, k, std.mem.trimStart(u8, path, "/") }, 0) catch return null;
+            const to = std.fmt.allocPrintSentinel(p.a, "{s}/{d}/{s}", .{ p.dir, k, name }, 0) catch return null;
             session.mkdirs(std.fs.path.dirname(to).?);
             var kb: [4096]u8 = undefined;
             const rc = if (link) linux.symlinkat(sys.z(&kb, bytes), linux.AT.FDCWD, to) else linux.openat(linux.AT.FDCWD, to, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600);
@@ -1544,19 +1548,37 @@ fn newKeptDir(a: std.mem.Allocator) ?[]const u8 {
     dropOldCopies();
     var rb: [600]u8 = undefined;
     left_seq += 1;
-    return std.fmt.allocPrint(a, "{s}/{d}-{d}-{d}", .{ keptRoot(&rb) orelse return null, sys.wallSec(), linux.getpid(), left_seq }) catch null;
+    return std.fmt.allocPrint(a, "{s}/{d:0>10}-{d}-{d}", .{ keptRoot(&rb) orelse return null, @as(u64, @intCast(@max(sys.wallSec(), 0))), linux.getpid(), left_seq }) catch null;
 }
 
 fn dropOldCopies() void {
     var pb: [600]u8 = undefined;
     eachEntry(keptRoot(&pb) orelse return, struct {
         fn f(_: i32, name: []const u8) void {
-            if (!expired(name)) return;
+            if (!keptByAwl(name) or !expired(name)) return;
             var kb: [600]u8 = undefined;
             var ab: [700]u8 = undefined;
-            removeTree(std.fmt.bufPrintZ(&ab, "{s}/{s}", .{ keptRoot(&kb) orelse return, name }) catch return);
+            var sb: [700]u8 = undefined;
+            const dir = std.fmt.bufPrintZ(&ab, "{s}/{s}", .{ keptRoot(&kb) orelse return, name }) catch return;
+            const seen_old = std.fmt.bufPrintZ(&sb, "{s}/seen-old", .{dir}) catch return;
+            var st: linux.Statx = undefined;
+            if (linux.errno(linux.statx(linux.AT.FDCWD, seen_old, 0, .{ .MTIME = true }, &st)) != .SUCCESS) {
+                _ = writeFile(seen_old, "", false);
+            } else if (sys.wallSec() - st.mtime.sec > keep_days * day) removeTree(dir);
         }
     }.f);
+}
+
+fn keptByAwl(name: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, name, '-');
+    if (parts.first().len != 10) return false;
+    parts.reset();
+    var n: usize = 0;
+    while (parts.next()) |part| : (n += 1) {
+        if (part.len == 0) return false;
+        for (part) |c| if (!std.ascii.isDigit(c)) return false;
+    }
+    return n == 3;
 }
 
 fn expired(name: []const u8) bool {
@@ -1877,7 +1899,7 @@ test "a file that a command changed first: what a later command or write met the
     }
 }
 
-test "copies are private, in awl's state folder, and removed after a week" {
+test "copies are private, in awl's state folder, and removed a week after awl first sees them as a week old" {
     var f = Fix{};
     try f.init("private");
     defer f.deinit();
@@ -1892,11 +1914,17 @@ test "copies are private, in awl's state folder, and removed after a week" {
     var kb: [600]u8 = undefined;
     var cb: [1200]u8 = undefined;
     const root = keptRoot(&kb).?;
-    f.sh(try std.fmt.bufPrint(&cb, "find {s} -type d ! -perm 700 -o -type f ! -perm 600 >wide; mkdir -p {s}/1000-1-1/1; touch {s}/1000-1-1/1/x", .{ root, root, root }));
+    f.sh(try std.fmt.bufPrint(&cb, "find {s} -type d ! -perm 700 -o -type f ! -perm 600 >wide; mkdir -p {s}/0000001000-1-1/1; touch {s}/0000001000-1-1/1/x", .{ root, root, root }));
     var rb: [64]u8 = undefined;
     try t.expectEqualStrings("", try f.read("wide", &rb));
+    var ob: [700]u8 = undefined;
+    const old = try std.fmt.bufPrint(&ob, "{s}/0000001000-1-1", .{root});
     dropOldCopies();
-    try t.expect(!sys.exists(try std.fmt.bufPrint(&cb, "{s}/1000-1-1", .{root})));
+    dropOldCopies();
+    try t.expect(sys.exists(old));
+    f.sh(try std.fmt.bufPrint(&cb, "touch -d '8 days ago' {s}/seen-old", .{old}));
+    dropOldCopies();
+    try t.expect(!sys.exists(old));
     try t.expectEqualStrings("hand", try copyNamed(&out, "d/x (a copy of what was there: ", &rb));
 }
 

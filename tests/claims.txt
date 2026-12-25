@@ -238,7 +238,7 @@ src/undo.zig | test "every text that a turn met in a file and awl's write did no
 tests/tui.py | def undo_keeps_texts | the same with an editor that saves in the middle of a turn and while a command runs
 tests/tui.py | def undo_killed | an awl killed in the middle of an /undo loses no text the user saved; what commands had changed stays in the repository
 tests/tui.py | files saved while /undo of %d runs | /undo looks at each file right before it replaces it
-src/undo.zig | test "copies are private, in awl's state folder, and removed after a week" | the copies are readable for the user only, and stay 7 days
+src/undo.zig | test "copies are private, in awl's state folder, and removed a week after awl first sees them as a week old" | the copies are readable for the user only, and stay at least 7 days
 tests/tui.py | the only conversation that changed a file is deleted | what a deleted conversation changed can be undone in the one that is open, whichever awl deleted it
 tests/tui.py | shell undo: private files and folders come back private | /undo gives a deleted file or folder its permissions back
 src/undo.zig | test "permissions: when they were not recorded | a file whose permissions are not known comes back readable for its owner only, and /undo says so
