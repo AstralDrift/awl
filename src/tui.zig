@@ -794,7 +794,7 @@ fn runAgent(ed: *Editor) void {
         secs += agent.run_secs;
         _ = pump();
         if (o != .done) break;
-        if (q_count > 0 and escEnds()) {
+        if (q_count > 0 and (escEnds() or stopWaits())) {
             o = .cancelled;
             break;
         }
@@ -1132,6 +1132,13 @@ fn escEnds() bool {
     return false;
 }
 
+fn stopWaits() bool {
+    var p = [1]linux.pollfd{.{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }};
+    if ((sys.check(sys.poll(&p, 1, 0)) catch 0) == 0) return false;
+    sys.drainSignals();
+    return true;
+}
+
 fn pump() bool {
     pollKids();
     if (dash_busy) {
@@ -1317,7 +1324,7 @@ fn key(c: u8) void {
         15 => ui.cycleView(), // Ctrl-O: how much of the work shows
         22 => { // Ctrl-V: an image on the clipboard goes with the queued message
             var mb: [16]u8 = undefined;
-            if (pasteImage(&mb)) |m| {
+            if (pasteImage(&mb, false)) |m| {
                 addDraft(m);
                 addDraft(" ");
             }
@@ -1762,11 +1769,11 @@ fn shell(cmd: []const u8) void {
 
 /// Ctrl-V: the clipboard's image, held for the next message; its `[image N]` marker (in `mb`), or
 /// null with a note saying why (no image there: the terminal's paste keys, for text).
-fn pasteImage(mb: *[16]u8) ?[]const u8 {
+fn pasteImage(mb: *[16]u8, int: bool) ?[]const u8 {
     var b = Buf.init(image.max_bytes + 1);
     defer b.free();
     var why: []const u8 = "";
-    if (!image.clipboard(&b, &why)) {
+    if (!image.clipboard(&b, &why, int)) {
         ui.note("{s} · {s}", .{ why, paste_hint });
         return null;
     }
@@ -2301,15 +2308,16 @@ fn pollAgents() bool {
 fn pollAgentsAs(quiet: bool) bool {
     last_poll = sys.nowNs();
     var evb: [8]agents.Event = undefined;
-    const r = agents.poll(&evb, null);
+    var r = agents.poll(&evb, null);
     const n_jobs = tools.shellJobs();
     const changed = r.sum.running != agent_sum.running or r.sum.waiting != agent_sum.waiting or n_jobs != jobs_seen;
     jobs_seen = n_jobs;
     agent_sum = r.sum;
     var db: [400]u8 = undefined;
     const d = session.dirPath(&db) orelse return changed;
-    if (quiet) return changed;
-    for (r.events) |*e| {
+    const news = !quiet and r.events.len > 0;
+    while (r.events.len > 0) : (r = agents.poll(&evb, null)) for (r.events) |*e| {
+        if (quiet) break;
         var pb: [600]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, e.name_b[0..e.name_n] }) catch continue;
         var tb: [160]u8 = undefined;
@@ -2326,8 +2334,8 @@ fn pollAgentsAs(quiet: bool) bool {
             .stopped => ui.note("■ agent “{s}” stopped", .{t}),
             else => {},
         }
-    }
-    return changed or r.events.len > 0;
+    };
+    return changed or news;
 }
 
 /// While a turn runs: the rows for its subagents and the background agents, once a second.
@@ -3223,7 +3231,10 @@ const Editor = struct {
                 },
                 22 => { // Ctrl-V: an image on the clipboard; text pastes with the terminal's own keys
                     var mb: [16]u8 = undefined;
-                    if (pasteImage(&mb)) |m| {
+                    setMode(true);
+                    const got = pasteImage(&mb, true);
+                    setMode(false);
+                    if (got) |m| {
                         self.insert(m);
                         self.insert(" ");
                     } else self.aside();
@@ -3681,10 +3692,10 @@ const Editor = struct {
         if (!tools.listFiles(&o)) return false;
         var names = Buf.init(20001 * @sizeOf([]const u8));
         defer names.free();
-        var it = std.mem.splitScalar(u8, o.items(), '\n');
+        var it = std.mem.splitScalar(u8, o.items(), 0);
         var n: usize = 0;
         while (it.next()) |l| {
-            if (l.len == 0 or l[0] == '[' or std.mem.eql(u8, l, "no files found")) continue;
+            if (l.len == 0 or l[0] == '[' or std.mem.eql(u8, l, "no files found") or std.mem.indexOf(u8, l, "\n[… ") != null) continue;
             const slot = names.extend(@sizeOf([]const u8));
             if (slot.len < @sizeOf([]const u8)) break;
             @as(*align(1) []const u8, @ptrCast(slot.ptr)).* = if (std.mem.startsWith(u8, l, "./")) l[2..] else l;

@@ -23,15 +23,20 @@ pub var default_cmd: ?[]const u8 = null;
 pub var detail: []const u8 = "";
 var detail_b: [600]u8 = undefined;
 
-fn fail(cut: bool, printed: []const u8, comptime f: []const u8, a: anytype) bool {
+fn fail(cut: bool, printed: []const u8, cmd: []const u8, why: []const u8, err: []const u8) bool {
     var said = Buf.init(16 << 10);
     defer said.free();
-    said.print(f, a);
     var shown = Buf.init(32 << 10);
     defer shown.free();
+    redact.addWithheld(&said, std.mem.trim(u8, err, " \r\n"), tok_b[0..tok_n], false);
+    redact.addWithheld(&shown, said.items(), printed, cut);
+    said.reset();
+    said.print("`{s}` {s}: ", .{ cmd, why });
+    redact.addSaid(&said, shown.items());
+    shown.reset();
     redact.addWithheld(&shown, said.items(), tok_b[0..tok_n], false);
     said.reset();
-    redact.addWithheld(&said, shown.items(), printed, cut);
+    redact.addWithheld(&said, shown.items(), printed, false);
     const whole = redact.wholeMarkers(said.items(), detail_b.len);
     @memcpy(detail_b[0..whole.len], whole);
     detail = detail_b[0..whole.len];
@@ -96,9 +101,9 @@ fn fromCmd(cmd: []const u8) bool {
     var err_out: [400]u8 = undefined;
     var err_n: usize = 0;
     var b: [tok_b.len]u8 = @splat(0);
-    const n = run(cmd, &b, &err_out, &err_n) orelse return fail(err_n == err_out.len, firstText(&b), "`{s}` failed: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
+    const n = run(cmd, &b, &err_out, &err_n) orelse return fail(err_n == err_out.len, firstText(&b), cmd, "failed", err_out[0..err_n]);
     const line = std.mem.trim(u8, b[0 .. std.mem.indexOfScalar(u8, b[0..n], '\n') orelse n], " \r\t");
-    if (line.len == 0) return fail(err_n == err_out.len, firstText(&b), "`{s}` printed no token: {s}", .{ cmd, std.mem.trim(u8, err_out[0..err_n], " \r\n") });
+    if (line.len == 0) return fail(err_n == err_out.len, firstText(&b), cmd, "printed no token", err_out[0..err_n]);
     @memcpy(tok_b[0..line.len], line);
     tok_n = line.len;
     expires = sys.wallSec() + 30 * 60;
@@ -334,6 +339,10 @@ test "what a key command writes to stderr is shown without the key in use or any
             std.debug.print("{s}\n", .{detail});
             return e;
         };
+    }
+    for ([_][]const u8{ "echo " ++ new ++ " >&2; exit 1", "echo 'got nw52\\/plain-token-just-made-31, refused' >&2" }) |cmd| {
+        try std.testing.expect(!fromCmd(cmd));
+        try std.testing.expect(std.mem.indexOf(u8, detail[std.mem.lastIndexOf(u8, detail, "` ").?..], "nw52") == null);
     }
     const gh = "gh" ++ "p_" ++ "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
     for ([_][]const u8{ "echo 'refused " ++ key ++ " and " ++ gh ++ "' >&2; exit 1", "echo 'refused " ++ key ++ " and " ++ gh ++ "' >&2", "printf '%0380d" ++ key ++ key ++ "' 0 >&2; exit 1" }) |cmd| {
