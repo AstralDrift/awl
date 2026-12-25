@@ -33,7 +33,7 @@ fn shortPanic(msg: []const u8, _: ?usize) noreturn {
 fn notSaved() void {
     ui.note("this conversation is not being saved: awl cannot write {s} (no permission, or the disk is full); awl log and -c will not have it{s}", .{
         if (session.path.len > 0) session.path else "a session file (no HOME)",
-        if (session.late.len > 0) ", unless there is room again before awl ends" else "",
+        if (session.late.len > 0) ", unless there is room again before it ends" else "",
     });
 }
 

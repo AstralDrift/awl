@@ -110,7 +110,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - When the folder awl was started in is removed and made again (`rm -rf app && git clone … app`), awl goes on in the new
   one. `write` made a folder named `app (deleted)` beside it and said it wrote the file.
 - After a full disk has room again, the session file and the text log the model searches after a context reset have every
-  message. What did not fit was gone, and the line numbers the model got for later results were wrong. While the log
+  message, if there is room before the conversation ends (`/clear` and `/new` end it too). What did not fit was gone, and the line numbers the model got for later results were wrong. While the log
   lacks messages, a reset makes a summary instead of naming it.
 - An answer that stdout did not take (a full disk, a closed pipe) ends `awl -p` with exit 1 and a line on stderr, not with
   exit 0. Text that a full disk did not take is tried again with each later piece of the reply; if only text before the
