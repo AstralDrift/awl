@@ -16,7 +16,7 @@ var names: [16][32]u8 = undefined; // tool name -> calls; more than 16 names sha
 var name_n: [16]u8 = undefined;
 var counts: [16]usize = .{0} ** 16;
 var n_names: usize = 0;
-var cmds = Buf.init(4 << 20); // the "commands" array's entries, comma-separated
+var cmds = Buf.init(64 << 20); // the "commands" array's entries, comma-separated
 var err_b: [1024]u8 = undefined; // the sandbox's (main.zig sandboxGate) runs to about 800
 var err_n: usize = 0;
 
@@ -135,16 +135,22 @@ pub fn write(status: Status, exit: u8, session: []const u8, files: anytype, awl:
     }
     o.add("}\n");
 
+    var z: [4200]u8 = undefined;
+    if (!put(p, o.items())) _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&z, p), 0);
+}
+
+fn put(p: []const u8, text: []const u8) bool {
     var tb: [4200]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&tb, "{s}.tmp{d}", .{ p, linux.getpid() }) catch return;
+    const tmp = std.fmt.bufPrint(&tb, "{s}.tmp{d}", .{ p, linux.getpid() }) catch return false;
     var z1: [4200]u8 = undefined;
     var z2: [4200]u8 = undefined;
     // Created fresh, never through a link: the summary may sit in a folder the model's commands
     // can write, where "<path>.tmp<pid>" could be planted as a link to another file.
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&z1, tmp), 0);
-    const fd = sys.open(tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600) catch return;
-    sys.writeAll(fd, o.items()) catch {};
+    const fd = sys.open(tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600) catch return false;
+    const whole = sys.written(fd, text) == text.len;
     sys.close(fd);
-    if (linux.errno(linux.renameat(linux.AT.FDCWD, sys.z(&z1, tmp), linux.AT.FDCWD, sys.z(&z2, p))) != .SUCCESS)
-        _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&z1, tmp), 0);
+    const in_place = whole and linux.errno(linux.renameat(linux.AT.FDCWD, sys.z(&z1, tmp), linux.AT.FDCWD, sys.z(&z2, p))) == .SUCCESS;
+    if (!in_place) _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&z1, tmp), 0);
+    return in_place;
 }

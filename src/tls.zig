@@ -10,14 +10,13 @@ const Buf = @import("buf.zig").Buf;
 const Client = std.crypto.tls.Client;
 const Bundle = std.crypto.Certificate.Bundle;
 
-pub const Error = error{ Tls, Closed, Cancel, Timeout };
+const Error = http.Error;
 
 var fd: i32 = -1;
 /// Counts handshakes: the one TLS client belongs to the connection made last, so a kept connection
 /// whose epoch is older (fetch or a token request used TLS since) cannot be read or written.
 pub var epoch: u32 = 0;
-var cancelled = false;
-var timed_out = false;
+var socket_error: ?Error = null;
 var sock_in: std.Io.Reader = undefined;
 var sock_out: std.Io.Writer = undefined;
 var in_buf: [Client.min_buffer_len]u8 = undefined;
@@ -41,41 +40,41 @@ const sock_out_vt: std.Io.Writer.VTable = .{ .drain = drainOut };
 fn streamIn(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
     _ = r;
     const dest = limit.slice(try w.writableSliceGreedy(1));
-    sys.quickAck(fd);
-    const ready = http.wait(fd, http.idle_ms) catch |e| {
-        if (e == error.Cancel) cancelled = true;
+    const n = http.recv(fd, dest) catch |e| {
+        socket_error = e;
         return error.ReadFailed;
     };
-    if (!ready) {
-        timed_out = true;
-        return error.ReadFailed;
-    }
-    const n = sys.read(fd, dest) catch return error.ReadFailed;
     if (n == 0) return error.EndOfStream;
     w.advance(n);
     return n;
 }
 
 fn drainOut(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
-    sys.writeAll(fd, w.buffered()) catch return error.WriteFailed;
+    try put(w.buffered());
     var n: usize = w.end;
     for (data[0 .. data.len - 1]) |d| {
-        sys.writeAll(fd, d) catch return error.WriteFailed;
+        try put(d);
         n += d.len;
     }
     for (0..splat) |_| {
-        sys.writeAll(fd, data[data.len - 1]) catch return error.WriteFailed;
+        try put(data[data.len - 1]);
         n += data[data.len - 1].len;
     }
     return w.consume(n);
+}
+
+fn put(d: []const u8) std.Io.Writer.Error!void {
+    http.sendAll(fd, d) catch |e| {
+        socket_error = e;
+        return error.WriteFailed;
+    };
 }
 
 /// Handshake on the connected socket `s` as a client for `host`. `detail` says why on failure.
 pub fn connect(s: i32, host: []const u8) Error!void {
     fd = s;
     epoch +%= 1;
-    cancelled = false;
-    timed_out = false;
+    socket_error = null;
     loadBundle() catch |e| {
         detail = switch (e) {
             error.NoBundle => "no CA bundle found (set AWL_CA_FILE)",
@@ -99,20 +98,21 @@ pub fn connect(s: i32, host: []const u8) Error!void {
         .realtime_now = .{ .nanoseconds = @as(i96, sys.wallSec()) * std.time.ns_per_s },
         .allow_truncation_attacks = true, // HTTP frames the body itself (Content-Length / chunked)
     }) catch |e| {
-        if (cancelled) return error.Cancel;
+        if (socket_error) |f| return f;
+        if (e == error.TlsConnectionTruncated) return error.Closed;
         detail = @errorName(e);
         return error.Tls;
     };
 }
 
 pub fn writeAll(data: []const u8) Error!void {
-    client.writer.writeAll(data) catch return error.Closed;
+    client.writer.writeAll(data) catch return socket_error orelse error.Closed;
 }
 
 /// Encrypt what is buffered and send it: the TLS writer drains into the socket writer's buffer, so both flush.
 pub fn flush() Error!void {
-    client.writer.flush() catch return error.Closed;
-    sock_out.flush() catch return error.Closed;
+    client.writer.flush() catch return socket_error orelse error.Closed;
+    sock_out.flush() catch return socket_error orelse error.Closed;
 }
 
 /// Decrypted bytes read from the socket and not yet taken.
@@ -125,7 +125,7 @@ pub fn read(dest: []u8) Error!usize {
     const r = &client.reader;
     if (r.buffered().len == 0) r.fill(1) catch |e| switch (e) {
         error.EndOfStream => return 0,
-        error.ReadFailed => return if (cancelled) error.Cancel else if (timed_out) error.Timeout else error.Closed,
+        error.ReadFailed => return socket_error orelse error.Closed,
     };
     const have = r.buffered();
     const n = @min(have.len, dest.len);

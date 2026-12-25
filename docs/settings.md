@@ -22,7 +22,7 @@ Environment variables only; `awl -h` lists them too.
 | `AWL_METER` | short | `full`: the line after each tool result has the run's tokens without a budget too, with their parts: `tokens 1.2M (in 1.2M, cached 1.1M, out 22k)`; `cached` is a part of `in`, and `~` marks a count that is mostly estimated |
 | `AWL_PRICE` | unset | `IN,CACHED,OUT` in dollars per million tokens (`0.5,0.05,2`): with `AWL_METER=full` the line ends with the run's cost, `cost $0.84`. awl has no price table. The one price is used for all of the run's tokens, a subagent's or advisor's on another model too |
 | `AWL_RETRIES` | 5 | retries for transient model errors |
-| `AWL_TIMEOUT` | 600 | seconds without data from the model before a request is given up (`0`: never) |
+| `AWL_TIMEOUT` | 600 | seconds without data from the model, or without the server taking any of the request, before the request is given up (`0`: never) |
 | `AWL_CTX` | from the server | context window in tokens, when the server does not report it or reports it for another model |
 | `AWL_CTX_MODE` | fresh | when the context fills: `fresh` (fresh context + session view) or `compact` (model-written summary; kept until the full Terminal-Bench run confirms fresh) |
 | `AWL_ELIDE` | off | `on`: old tool outputs are trimmed from 60% of the window; off, they stay, so the server's cached prompt prefix holds until the one context reset ([using.md](using.md#long-sessions)) |
