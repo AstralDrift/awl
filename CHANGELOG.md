@@ -4,6 +4,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+- `/undo` of a turn whose command changed a `.gitignore` no longer takes seconds in a project with thousands of ignored files that lie
+  beside tracked ones (`*.o`, `data/*`): with 40,000 of them the screen stood still for about 10 seconds.
+
 ## v0.8.0
 
 - Muse Glimmer 1.5 gets effort `xhigh` by default, the model's own default, where it got `high`; an effort it does not know becomes

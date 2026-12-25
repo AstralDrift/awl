@@ -954,13 +954,20 @@ fn inList(list: []const u8, p: []const u8) bool {
     return false;
 }
 
+const Left = std.StringHashMapUnmanaged(void);
+
+fn leftSet(a: std.mem.Allocator, kept_list: []const u8) !Left {
+    var set: Left = .empty;
+    try set.ensureTotalCapacity(a, @intCast(std.mem.countScalar(u8, kept_list, 0) + 1));
+    var it = std.mem.tokenizeScalar(u8, kept_list, 0);
+    while (it.next()) |e| set.putAssumeCapacity(e, {});
+    return set;
+}
+
 /// `p` is in `list` (ls-files -o --directory: what the first tree left out) or under a folder there.
-fn covered(list: []const u8, p: []const u8) bool {
-    var it = std.mem.splitScalar(u8, list, 0);
-    while (it.next()) |e| {
-        if (e.len == 0) continue;
-        if (std.mem.eql(u8, e, p) or (e[e.len - 1] == '/' and std.mem.startsWith(u8, p, e))) return true;
-    }
+fn covered(list: *const Left, p: []const u8) bool {
+    if (list.contains(p)) return true;
+    for (p, 1..) |c, k| if (c == '/' and list.contains(p[0..k])) return true;
     return false;
 }
 
@@ -1413,7 +1420,7 @@ const Plan = struct {
     blobs: Buf = Buf.init(4096),
     ignored: Buf = Buf.init(64 << 20),
     texts: std.StringHashMapUnmanaged([]const u8) = .empty,
-    lefts: std.AutoHashMapUnmanaged(usize, []const u8) = .empty,
+    lefts: std.AutoHashMapUnmanaged(usize, Left) = .empty,
     modes: std.AutoHashMapUnmanaged(usize, Modes) = .empty,
     ign: ?usize = null,
     dir: []const u8 = "",
@@ -1453,11 +1460,12 @@ const Plan = struct {
         return g.value_ptr;
     }
 
-    fn leftOut(p: *Plan, rec: usize) ![]const u8 {
-        const g = try p.lefts.getOrPut(p.a, rec);
+    fn leftOut(p: *Plan, rec: usize) !*const Left {
+        if (p.lefts.getPtr(rec)) |l| return l;
         var lb: [700]u8 = undefined;
-        if (!g.found_existing) g.value_ptr.* = readAll(p.a, leftFile(&lb, logAt(rec))) orelse return error.Git;
-        return g.value_ptr.*;
+        const set = try leftSet(p.a, readAll(p.a, leftFile(&lb, logAt(rec))) orelse return error.Git);
+        try p.lefts.put(p.a, rec, set);
+        return p.lefts.getPtr(rec).?;
     }
 
     fn read(p: *Plan, first: usize, tn: u32, commands: bool) error{ Git, TooMuch, OutOfMemory }!void {
@@ -1840,7 +1848,7 @@ fn shellRemove(p: *Plan) void {
             var dp = path;
             while (std.mem.lastIndexOfScalar(u8, dp, '/')) |k| {
                 dp = dp[0..k];
-                if (covered(p.lefts.get(x.rec.?).?, dp) or !removeFolder(dp)) break;
+                if (covered(p.lefts.getPtr(x.rec.?).?, dp) or !removeFolder(dp)) break;
             }
         },
     };
@@ -1853,7 +1861,7 @@ fn shellPut(p: *Plan) void {
     };
     var named: usize = 0;
     var ig = std.mem.tokenizeScalar(u8, p.ignored.items(), 0);
-    while (ig.next()) |f| if (!covered(p.lefts.get(p.ign.?).?, f)) {
+    while (ig.next()) |f| if (!covered(p.lefts.getPtr(p.ign.?).?, f)) {
         if (named < list_max) p.out.print("left in place (new since that turn's command changed a .gitignore that ignores it): {s}\n", .{asText(f)});
         named += 1;
     };
@@ -2378,13 +2386,50 @@ test "diff-tree and cat-file output, covered, excludeLine and plainPath" {
     try t.expectEqualStrings("x\ny", nextBlob(b, &bp).?);
     try t.expectEqualStrings("", nextBlob(b, &bp).?);
     try t.expect(nextBlob(b, &bp) == null);
-    try t.expect(covered("ign/\x00.env\x00", "ign/a/b") and covered("ign/\x00.env\x00", ".env") and !covered("ign/\x00.env\x00", "ignx") and !covered("ign/\x00", "ign"));
+    var l = try leftSet(t.allocator, "ign/\x00.env\x00");
+    defer l.deinit(t.allocator);
+    try t.expect(covered(&l, "ign/a/b") and covered(&l, ".env") and !covered(&l, "ignx") and !covered(&l, "ign"));
     var ex = Buf.init(4096);
     defer ex.free();
     try t.expect(excludeLine(&ex, "a b/*[x]?\\") and !excludeLine(&ex, "a\nb"));
     try t.expectEqualStrings("/a\\ b/\\*\\[x]\\?\\\\\n", ex.items());
     try t.expect(plainPath("a/b.txt"));
     try t.expect(!plainPath(".git/index") and !plainPath("sub/.git/HEAD") and !plainPath("a/../b") and !plainPath("a//b"));
+}
+
+test "covered says what a scan of the whole left-out list says" {
+    const scan = struct {
+        fn covered(list: []const u8, p: []const u8) bool {
+            var it = std.mem.tokenizeScalar(u8, list, 0);
+            while (it.next()) |e| if (std.mem.eql(u8, e, p) or (e[e.len - 1] == '/' and std.mem.startsWith(u8, p, e))) return true;
+            return false;
+        }
+    }.covered;
+    const share_a_start = [_][]const u8{ "ign", "ignx", "i", ".env", "a b", "x.o" };
+    var rng = std.Random.DefaultPrng.init(40);
+    const r = rng.random();
+    var yes: usize = 0;
+    var no: usize = 0;
+    for (0..400) |_| {
+        var list = Buf.init(1 << 16);
+        defer list.free();
+        for (0..r.uintLessThan(usize, 12)) |_| {
+            for (0..r.uintLessThan(usize, 3)) |_| list.print("{s}/", .{share_a_start[r.uintLessThan(usize, share_a_start.len)]});
+            list.print("{s}{s}\x00", .{ share_a_start[r.uintLessThan(usize, share_a_start.len)], if (r.boolean()) "/" else "" });
+        }
+        var set = try leftSet(t.allocator, list.items());
+        defer set.deinit(t.allocator);
+        for (0..50) |_| {
+            var p = Buf.init(4096);
+            defer p.free();
+            for (0..r.uintLessThan(usize, 4)) |_| p.print("{s}/", .{share_a_start[r.uintLessThan(usize, share_a_start.len)]});
+            p.print("{s}{s}", .{ share_a_start[r.uintLessThan(usize, share_a_start.len)], if (r.uintLessThan(u8, 4) == 0) "/" else "" });
+            const want = scan(list.items(), p.items());
+            try t.expectEqual(want, covered(&set, p.items()));
+            if (want) yes += 1 else no += 1;
+        }
+    }
+    try t.expect(yes > 1000 and no > 1000);
 }
 
 /// A fresh working directory /tmp/awl-undo-<pid>-<name> (and its state next to it) with tracking set up.
