@@ -112,10 +112,19 @@ pub var n_msgs: usize = 0;
 /// A session was resumed (-c, -r): the welcome is then no fresh start, however few messages it holds.
 pub var resumed = false;
 // Start offset of each message in `msgs` (at its leading comma), for elision.
-const max_index = 16384;
-var offs: [max_index + 1]usize = undefined;
+const max_index = 1 << 18;
+var offs_mem = Buf.init((max_index + 1) * @sizeOf(usize));
+var offs: []usize = &.{};
 // Where each message is in the session file and its view (for the elision marker; 0 = nowhere).
-var recs: [max_index]session.Rec = undefined;
+var recs_mem = Buf.init(max_index * @sizeOf(session.Rec));
+var recs: []session.Rec = &.{};
+
+fn reserveIndex() void {
+    if (offs.len > 0) return;
+    offs = @alignCast(std.mem.bytesAsSlice(usize, offs_mem.extend((max_index + 1) * @sizeOf(usize))));
+    recs = @alignCast(std.mem.bytesAsSlice(session.Rec, recs_mem.extend(max_index * @sizeOf(session.Rec))));
+    new_offs = @alignCast(std.mem.bytesAsSlice(usize, new_offs_mem.extend(max_index * @sizeOf(usize))));
+}
 
 /// The per-model profile in use (AWL_PROFILE): its match, "file", "off", or "none".
 pub var profile: []const u8 = "none";
@@ -1134,6 +1143,7 @@ fn estBytes(raw: usize) usize {
 }
 
 fn add(json: []const u8, rec: session.Rec) void {
+    reserveIndex();
     // A user message right after read's images (a steer, the step limit's note, the prompt after an
     // interrupt, a resumed session that ended there) joins that message: two user messages in a row
     // break some chat templates. Only in memory; the session file keeps both lines.
@@ -1142,11 +1152,13 @@ fn add(json: []const u8, rec: session.Rec) void {
         var m = Buf.init(json.len + message(last).len + 64);
         defer m.free();
         if (image.merge(message(last), json, &m)) {
+            const was = image.urlBytes(message(last));
+            img_bytes -= was.bytes;
+            img_n -= was.n;
+            history = minus(history, sizeOf(message(last)));
+            last_count = 0;
             msgs.truncate(offs[last]);
             n_msgs = last;
-            const base = tally.base;
-            recountImages();
-            tally.base = base;
             countImages(m.items());
             offs[last] = msgs.len;
             recs[last] = rec; // the user line's: a rewind to it keeps the images line before it (see rewind)
@@ -1210,7 +1222,8 @@ const elided_at = "[old tool output elided to save context; it is in {s} lines {
 /// again), so below the reset point it only happens when it frees at least 10% of the
 /// window; from there on, where the alternative is a context reset, any saving goes.
 /// Only with AWL_ELIDE=on: by default nothing old is edited and the one reset frees the context.
-var new_offs: [max_index]usize = undefined; // elide()'s offsets, kept only if it goes ahead
+var new_offs_mem = Buf.init(max_index * @sizeOf(usize));
+var new_offs: []usize = &.{}; // elide()'s offsets, kept only if it goes ahead
 fn elide() void {
     if (!elide_on or ctx_limit == 0 or n_msgs > max_index) return;
     const used = ctxTokens();
@@ -1551,10 +1564,13 @@ fn pastStop() bool {
     return stop_at != 0 and sys.nowNs() >= stop_at;
 }
 
+var late_ms: i32 = 0;
+
 /// Set the run's deadline from AWL_DEADLINE at its start (`t0`). The reserve: a tenth of it, at most 60 s.
 fn startDeadline(t0: u64) void {
     const from = if (deadline_from != 0) deadline_from else t0;
     deadline_from = 0; // a later run (a background agent's follow-up, the next prompt) counts from its own start
+    late_ms = http.idle_ms;
     end_at = 0;
     sys.answer_by = 0;
     stop_at = 0;
@@ -2931,6 +2947,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         defer field.free();
         if (!(no_think and no_think_effort)) addEffort(&field, no_think or std.mem.eql(u8, req_purpose, "summary"));
         const with_effort = field.len > 0;
+        llm.late_by = if (end_at == 0 or late_ms < 0) 0 else @max(end_at, t0) + @as(u64, @intCast(late_ms)) * std.time.ns_per_ms;
         llm.stream(cfg, &.{ h[0..from], field.items(), h[to..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
@@ -4307,28 +4324,38 @@ fn dropOldReasoning() void {
     if (keep_reasoning == std.math.maxInt(usize) or n_msgs > max_index) return;
     var seen: usize = 0;
     var i = n_msgs;
-    while (i > 0) {
-        i -= 1;
-        const m = message(i);
-        if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
-        const k = std.mem.indexOf(u8, m, reasoning_key) orelse continue;
+    while (i > 0) : (i -= 1) {
+        const m = message(i - 1);
+        if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"") or std.mem.indexOf(u8, m, reasoning_key) == null) continue;
         seen += 1;
-        if (seen <= keep_reasoning) continue;
-        var j = k + reasoning_key.len; // the closing quote of the escaped string
-        while (j < m.len and m[j] != '"') : (j += 1) {
-            if (m[j] == '\\') j += 1;
-        }
-        if (j >= m.len) continue;
-        const start = offs[i] + 1 + k;
-        const cut = j + 1 - k;
-        const all = msgs.items();
-        var gone = sizeOf(m[k .. j + 1]);
-        gone.reasoning = j - k - reasoning_key.len;
-        shrunkBy(gone);
-        std.mem.copyForwards(u8, all[start .. all.len - cut], all[start + cut ..]);
-        msgs.truncate(msgs.len - cut);
-        for (i + 1..n_msgs) |q| offs[q] -= cut;
+        if (seen > keep_reasoning) return stripReasoning(i);
     }
+}
+
+fn stripReasoning(upto: usize) void {
+    const all = msgs.items();
+    var to: usize = 0;
+    for (0..n_msgs) |i| {
+        var m = all[offs[i]..if (i + 1 < n_msgs) offs[i + 1] else all.len];
+        offs[i] = to;
+        if (i < upto and std.mem.startsWith(u8, m, ",{\"role\":\"assistant\"")) if (std.mem.indexOf(u8, m, reasoning_key)) |k| {
+            var j = k + reasoning_key.len; // the closing quote of the escaped string
+            while (j < m.len and m[j] != '"') : (j += 1) {
+                if (m[j] == '\\') j += 1;
+            }
+            if (j < m.len) {
+                var gone = sizeOf(m[k .. j + 1]);
+                gone.reasoning = j - k - reasoning_key.len;
+                shrunkBy(gone);
+                std.mem.copyForwards(u8, all[to..][0..k], m[0..k]);
+                to += k;
+                m = m[j + 1 ..];
+            }
+        };
+        if (all[to..].ptr != m.ptr) std.mem.copyForwards(u8, all[to..][0..m.len], m);
+        to += m.len;
+    }
+    msgs.truncate(to);
 }
 
 /// Strip `reasoning_content` from every assistant turn now in the conversation (a switch with
@@ -4340,36 +4367,10 @@ fn dropSwitchReasoning() void {
 /// Strip reasoning from the first `n` assistant messages. `n` = maxInt strips every one.
 fn dropReasoningOnFirstAssistants(n: usize) void {
     if (n_msgs > max_index) return;
-    const saved = keep_reasoning;
-    keep_reasoning = 0;
-    if (n == std.math.maxInt(usize)) {
-        dropOldReasoning();
-        keep_reasoning = saved;
-        return;
-    }
-    keep_reasoning = saved;
     var seen: usize = 0;
     var i: usize = 0;
-    while (i < n_msgs and seen < n) : (i += 1) {
-        const m = message(i);
-        if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
-        seen += 1;
-        const k = std.mem.indexOf(u8, m, reasoning_key) orelse continue;
-        var j = k + reasoning_key.len;
-        while (j < m.len and m[j] != '"') : (j += 1) {
-            if (m[j] == '\\') j += 1;
-        }
-        if (j >= m.len) continue;
-        const start = offs[i] + 1 + k;
-        const cut = j + 1 - k;
-        const all = msgs.items();
-        var gone = sizeOf(m[k .. j + 1]);
-        gone.reasoning = j - k - reasoning_key.len;
-        shrunkBy(gone);
-        std.mem.copyForwards(u8, all[start .. all.len - cut], all[start + cut ..]);
-        msgs.truncate(msgs.len - cut);
-        for (i + 1..n_msgs) |q| offs[q] -= cut;
-    }
+    while (i < n_msgs and seen < n) : (i += 1) seen += @intFromBool(std.mem.startsWith(u8, message(i), "{\"role\":\"assistant\""));
+    stripReasoning(i);
 }
 
 /// Resume: the file still holds the reasoning a drop stripped in memory. Count assistant
@@ -4585,7 +4586,7 @@ test "an effort that is not sent: only a quote in it is called one, not a server
         effort_refused = false;
         effort_refused_by_profile = false;
         tellEffort();
-        const want = if (model.len == 1) "effort a\"b not sent: it has a quote or backslash" else "Muse-Glimmer-1.5-30B does not take the effort \"a\"b\": using high (AWL_PROFILE=off sends it as written)";
+        const want = if (model.len == 1) "effort a\"b not sent: it has a quote or backslash" else "Muse-Glimmer-1.5-30B does not take the effort \"a\"b\": using xhigh (AWL_PROFILE=off sends it as written)";
         try t.expectEqualStrings(want, std.mem.trim(u8, HeadTest.shown.items(), " \n"));
     }
 }
@@ -4672,7 +4673,7 @@ test "a model switch: the head to the letter, and an effort the server refused s
     prompt_base = .{ .path = "/SYSTEM.md", .text = "Mine.\nModel: a\n" };
     h.fresh("a", ",{\"mcp\":\",\\\"tools\\\":[\"}");
     const a = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"medium\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
-    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
+    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"xhigh\",\"max_tokens\":     65536,\"tools\":[{\"type\":\"function\",";
     const sys_a = ",{\"mcp\":\",\\\"tools\\\":[\"}],\"messages\":[{\"role\":\"system\",\"content\":\"Mine.\\nModel: a\\n\\nWorking directory: ";
     try t.expect(std.mem.startsWith(u8, head.items(), a));
     setModel("muse-glimmer-1.5");
@@ -4704,7 +4705,7 @@ test "an effort the profile does not take: its own goes out, said once; the next
     effort = "minimal";
     h.fresh("a", "");
     const a = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"minimal\",\"max_tokens\":";
-    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":";
+    const g = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"xhigh\",\"max_tokens\":";
     try t.expect(std.mem.startsWith(u8, head.items(), a));
     try t.expectEqualStrings("", HeadTest.shown.items());
     for (0..3) |_| {
@@ -4713,7 +4714,7 @@ test "an effort the profile does not take: its own goes out, said once; the next
         setModel("a");
         try t.expect(std.mem.startsWith(u8, head.items(), a));
     }
-    try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using high (AWL_PROFILE=off sends it as written)"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using xhigh (AWL_PROFILE=off sends it as written)"));
 }
 
 test "/effort: setEffort rewrites the head for the next request; default returns to the profile" {
@@ -4723,7 +4724,7 @@ test "/effort: setEffort rewrites the head for the next request; default returns
     HeadTest.shown.reset();
     const medium = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"medium\",\"max_tokens\":";
     const high = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":";
-    const glim = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"max_tokens\":";
+    const glim = "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"xhigh\",\"max_tokens\":";
     const no_effort = "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":";
     h.fresh("a", "");
     try t.expect(std.mem.startsWith(u8, head.items(), medium));
@@ -4740,7 +4741,7 @@ test "/effort: setEffort rewrites the head for the next request; default returns
     try t.expect(std.mem.startsWith(u8, head.items(), "{\"model\":\"a\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"minimal\",\"max_tokens\":"));
     setModel("muse-glimmer-1.5");
     try t.expect(std.mem.startsWith(u8, head.items(), glim));
-    try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using high (AWL_PROFILE=off sends it as written)"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, HeadTest.shown.items(), "muse-glimmer-1.5 does not take the effort \"minimal\": using xhigh (AWL_PROFILE=off sends it as written)"));
     try t.expect(setEffort(null));
     try t.expect(std.mem.startsWith(u8, head.items(), "{\"model\":\"muse-glimmer-1.5\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"low\",\"max_tokens\":"));
     try t.expectEqualStrings("low", effortInfo().set.?);
@@ -4789,7 +4790,7 @@ test "/effort after the server refused one: a level, the same level or default i
     defer now.free();
     for ([_][]const u8{ "a", "muse-glimmer-1.5" }) |model| {
         h.fresh(model, ",{\"mcp\":1}");
-        const own = if (model.len == 1) ",\"reasoning_effort\":\"medium\"" else ",\"reasoning_effort\":\"high\"";
+        const own = if (model.len == 1) ",\"reasoning_effort\":\"medium\"" else ",\"reasoning_effort\":\"xhigh\"";
         _ = S.rest(&was);
         for ([_]struct { first: ?[]const u8, then: ?[]const u8, want: []const u8 }{
             .{ .first = "xhigh", .then = "low", .want = ",\"reasoning_effort\":\"low\"" },
@@ -4836,6 +4837,45 @@ test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep
     setModel("c");
     try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[]}", message(1));
     try std.testing.expectEqualStrings("{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"x\"}", message(2));
+}
+
+test "text after read's images joins them: the counts stay those of a full count, and it costs no count of all" {
+    defer clear();
+    clear();
+    const old = "{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"" ++ "some words " ** 90 ++ "\"}";
+    for (0..20_000) |_| add(old, .{});
+    const t0 = sys.nowNs();
+    for (0..300) |i| {
+        add("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Images from read: a.png]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}]}", .{});
+        const n = n_msgs;
+        add("{\"role\":\"user\",\"content\":\"look at this\"}", .{});
+        try std.testing.expectEqual(n, n_msgs);
+        if (i % 100 > 0) continue;
+        const was = .{ history, img_bytes, img_n };
+        recountImages();
+        try std.testing.expectEqual(was, .{ history, img_bytes, img_n });
+    }
+    try std.testing.expect(sys.nowNs() - t0 < 10 * std.time.ns_per_s);
+}
+
+test "the reasoning window on a long history: one pass, each message whole and in its place" {
+    const saved = keep_reasoning;
+    defer keep_reasoning = saved;
+    defer clear();
+    clear();
+    const n = 40_000;
+    var b: [128]u8 = undefined;
+    add("{\"role\":\"user\",\"content\":\"go\"}", .{});
+    for (0..n) |i| add(try std.fmt.bufPrint(&b, "{{\"role\":\"assistant\",\"content\":\"{d}\",\"reasoning_content\":\"r{d}\"}}", .{ i, i }), .{});
+    keep_reasoning = 2;
+    const t0 = sys.nowNs();
+    dropOldReasoning();
+    try std.testing.expect(sys.nowNs() - t0 < 5 * std.time.ns_per_s);
+    for (0..n) |i| {
+        const want = if (i + 2 < n) try std.fmt.bufPrint(&b, "{{\"role\":\"assistant\",\"content\":\"{d}\"}}", .{i}) else try std.fmt.bufPrint(&b, "{{\"role\":\"assistant\",\"content\":\"{d}\",\"reasoning_content\":\"r{d}\"}}", .{ i, i });
+        try std.testing.expectEqualStrings(want, message(i + 1));
+    }
+    try std.testing.expectEqual(msgs.len, history.bytes + n_msgs);
 }
 
 test "reasoning window strips the oldest turns' reasoning, escaped quotes and all" {

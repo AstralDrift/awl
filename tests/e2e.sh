@@ -1210,7 +1210,7 @@ for m in fake-model qwen3.8-27b Muse-Glimmer-1.0-30B; do gl AWL_MODEL=$m "$AWL" 
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_SYSTEM="$W/sys.txt" "$AWL" -p hi
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi
-PYTHONPATH=$HERE python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: the shared prompt and effort high, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
+PYTHONPATH=$HERE python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: the shared prompt and effort xhigh, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
 import json, prompt_text, sys
 g = sys.argv[1]
 raw = open(g + "/raw", "rb").read().split(b"\0")[:-1]
@@ -1222,7 +1222,7 @@ keys = ["model", "stream", "stream_options", "reasoning_effort", "max_tokens", "
 reqs = [json.loads(b) for b in raw]
 text = [r["messages"][0]["content"] for r in reqs]
 for b, r, s, m in zip(raw, reqs, text, ("Muse-Glimmer-1.5-30B", "muse-glimmer-1.5", "Muse-Glimmer-1.5-30B-Q4_K_M.gguf")):
-    assert b.startswith(start(m, "high")) and list(r) == keys, (b[:200], list(r))
+    assert b.startswith(start(m, "xhigh")) and list(r) == keys, (b[:200], list(r))
     assert s.startswith(shared + f"\nWorking directory: {g}/p\nModel: {m}\nDate: "), s[:2500]
 plain = raw[3]
 assert plain.startswith(start("fake-model", "medium")) and list(reqs[3]) == keys, plain[:200]
@@ -1230,7 +1230,7 @@ assert text[3].startswith(shared + f"\nWorking directory: {g}/p\nModel: fake-mod
 for b, m in zip(raw[4:7], (b"qwen3.8-27b", b"Muse-Glimmer-1.0-30B", b"Muse-Glimmer-1.5-30B")):
     assert b == plain.replace(b"fake-model", m), (m, b[:200])
 assert raw[0][raw[0].index(b'"tools":'):raw[0].index(b'"messages":')] == plain[plain.index(b'"tools":'):plain.index(b'"messages":')], "the tools differ"
-assert reqs[7]["reasoning_effort"] == "high" and text[7].startswith("CUSTOM-SYSTEM-PROMPT\n\nWorking directory: "), text[7][:200]
+assert reqs[7]["reasoning_effort"] == "xhigh" and text[7].startswith("CUSTOM-SYSTEM-PROMPT\n\nWorking directory: "), text[7][:200]
 assert reqs[8]["reasoning_effort"] == "medium" and text[8].startswith(shared + "\nPROFILE-SUFFIX-LINE\nWorking directory: "), text[8][:700]
 EOF2
 stop
@@ -1247,13 +1247,13 @@ for m in Muse-Glimmer-1.5-30B fake-model; do
 done
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off AWL_REASONING=low "$AWL" -p hi
 got=$(python3 -c "import json,sys; print(*[json.loads(l).get('reasoning_effort', '-') for l in open(sys.argv[1])])" "$LOG")
-[ "$got" = "low xhigh - - - high low xhigh - - - medium low" ] && ok "the effort: --effort, AWL_REASONING, the profile, medium, in that order" || bad "effort order" "$got"
+[ "$got" = "low xhigh - - - xhigh low xhigh - - - medium low" ] && ok "the effort: --effort, AWL_REASONING, the profile, medium, in that order" || bad "effort order" "$got"
 stop
 
 # an effort Glimmer has not never stops awl: the profile's own goes out and one line says so; a name that only
 # resembles Glimmer's, another model, a profile file and AWL_PROFILE=off send it as written, and nothing is said
 serve "$W/fl.json"
-instead() { echo "$1 does not take the effort \"$2\": using high (AWL_PROFILE=off sends it as written)"; }
+instead() { echo "$1 does not take the effort \"$2\": using xhigh (AWL_PROFILE=off sends it as written)"; }
 said=
 for e in minimal none High 'a"b'; do
   gl AWL_MODEL=Muse-Glimmer-1.5-30B "$AWL" -p hi --effort "$e"
@@ -1272,7 +1272,7 @@ gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi --effort minimal
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi --effort minimal
 [ "$? $(cat "$W/o")" = "0 " ] || said="${said}file: $(cat "$W/o") "
 got=$(python3 -c "import json,sys; print(*[json.loads(l).get('reasoning_effort', '-') for l in open(sys.argv[1])])" "$LOG")
-[ -z "$said" ] && [ "$got" = "high high high high high high minimal minimal minimal minimal minimal" ] && ok "Glimmer: an effort it has not is replaced by its own and said once; others get it as written" || bad "Glimmer: an effort it has not" "$got $said"
+[ -z "$said" ] && [ "$got" = "xhigh xhigh xhigh xhigh xhigh xhigh minimal minimal minimal minimal minimal" ] && ok "Glimmer: an effort it has not is replaced by its own and said once; others get it as written" || bad "Glimmer: an effort it has not" "$got $said"
 stop
 
 # the advisor and a subagent on Glimmer answer with such an effort too
@@ -1288,9 +1288,9 @@ tools = [m['content'].split('\n')[0] for m in r[-1]['messages'] if m['role'] == 
 print(*[x['model'][0] + ':' + x['reasoning_effort'] for x in r], *tools)" "$LOG") / "
   stop
 done
-[ "$got" = "0 main done 0 q:minimal M:high q:minimal q:minimal q:minimal ADVICE. FOUND. / 0 main done 1 M:high M:high M:high M:high M:high ADVICE. FOUND. / " ] && ok "Glimmer as the advisor and as a subagent answers whatever AWL_REASONING is" || bad "Glimmer: the advisor's and a subagent's effort" "$got $(cat "$W/o")"
+[ "$got" = "0 main done 0 q:minimal M:xhigh q:minimal q:minimal q:minimal ADVICE. FOUND. / 0 main done 1 M:xhigh M:xhigh M:xhigh M:xhigh M:xhigh ADVICE. FOUND. / " ] && ok "Glimmer as the advisor and as a subagent answers whatever AWL_REASONING is" || bad "Glimmer: the advisor's and a subagent's effort" "$got $(cat "$W/o")"
 
-# requests that ask for no thinking, and the summary, use low; the ones after them high again
+# requests that ask for no thinking, and the summary, use low; the ones after them xhigh again
 python3 -c "import json; print(json.dumps([{'reasoning': 'plan step ' * 40, 'content': 'never shown'}, {'tool_calls': [{'name': 'bash', 'arguments': {'command': 'true'}}]}, {'content': 'acted'}]))" >"$G/tm.json"
 low() { python3 -c "import json,sys; print(*[r.get('reasoning_effort', '-') + ('!' if (r.get('chat_template_kwargs') or {}).get('enable_thinking') is False else '') for r in map(json.loads, open(sys.argv[1]))])" "$LOG"; }
 serve "$G/tm.json" --pair 1
@@ -1305,7 +1305,7 @@ gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_REASONING=off "$AWL" -p go
 gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_PROFILE=off "$AWL" -p go
 gl AWL_MODEL=muse-glimmer-1.5 AWL_THINKING=off AWL_REASONING=minimal "$AWL" -p go
 think_off=$(low)
-[ "$a / $b / $think_off" = "high low! high / medium medium! medium / low! -! medium! low!" ] && ok "Glimmer: a request for no thinking uses effort low; other models keep theirs" || bad "Glimmer no-think effort" "$a / $b / $think_off"
+[ "$a / $b / $think_off" = "xhigh low! xhigh / medium medium! medium / low! -! medium! low!" ] && ok "Glimmer: a request for no thinking uses effort low; other models keep theirs" || bad "Glimmer no-think effort" "$a / $b / $think_off"
 stop
 python3 - "$G/cmp.json" <<'EOF2'
 import json, sys
@@ -1319,7 +1319,7 @@ for m in muse-glimmer-1.5 fake-model; do
   got="$got$(low) $(cat "$W/o1") / "
   stop
 done
-[ "$got" = "high high high low high done / medium medium medium medium medium done / " ] && ok "Glimmer: the summary request uses effort low" || bad "Glimmer summary effort" "$got $(cat "$W/o")"
+[ "$got" = "xhigh xhigh xhigh low xhigh done / medium medium medium medium medium done / " ] && ok "Glimmer: the summary request uses effort low" || bad "Glimmer summary effort" "$got $(cat "$W/o")"
 
 # words in the system message that beat the effort: said once, with the file; the text goes as it is
 E=$(realpath "$D")/glimfiles
@@ -1340,7 +1340,7 @@ import json, sys
 for r in map(json.loads, open(sys.argv[1])):
     s = r['messages'][0]['content']
     print(r['reasoning_effort'], s.count('\nREASONING EFFORT: low\n'), s.count('Hard bugs. Reasoning strength: 512'), s.count('\nreasoning strength: 8\n'))" "$LOG" | tr '\n' /)
-[ "$a" = "$want" ] && [ -z "$b" ] && [ "$got" = "high 1 1 1/medium 1 1 1/" ] && ok "Glimmer: text that overrides the effort is named once with its files and left as it is; other models: nothing said" || bad "Glimmer effort in the prompt" "$a | $b | $got"
+[ "$a" = "$want" ] && [ -z "$b" ] && [ "$got" = "xhigh 1 1 1/medium 1 1 1/" ] && ok "Glimmer: text that overrides the effort is named once with its files and left as it is; other models: nothing said" || bad "Glimmer effort in the prompt" "$a | $b | $got"
 stop
 
 # a skill folder's name is its author's: its control bytes reach the terminal as `?` in that note too
@@ -2439,6 +2439,48 @@ rc=$?
 s=$(($(date +%s) - t0))
 case "$out" in *"for 1 s (AWL_TIMEOUT); giving up"*) [ $rc -eq 1 ] && [ $s -le 5 ] && ok "AWL_TIMEOUT=1: a silent model is given up on after 1 s, exit 1" || bad "AWL_TIMEOUT" "rc=$rc after $s s: $out" ;; *) bad "AWL_TIMEOUT" "rc=$rc after $s s: $out" ;; esac
 stop
+# ... and one that keeps sending and says nothing (tests/drip.py): each byte started every limit again (#298)
+drip() { # NAME KIND WANT-RC MAX-MS WANT-TEXT [ENV=VALUE...] (big: nobody reads the output for 4 s)
+  local d=$W/drip.$1 kind=$2 want=$3 max=$4 text=$5 rc t0 ms p
+  shift 5
+  mkdir -p "$d"
+  python3 "$HERE/drip.py" "$kind" >"$d/port" &
+  p=$!
+  for _ in $(seq 250); do [ -s "$d/port" ] && break; sleep 0.02; done
+  t0=$(date +%s%N)
+  (cd "$d" && env XDG_STATE_HOME="$d/state" AWL_URL="http://127.0.0.1:$(cat port)" AWL_MODEL=m AWL_RETRIES=0 AWL_TIMEOUT=2 "$@" timeout -k 1 15 "$AWL" -p hi 2>&1 | { [ "$kind" != big ] || sleep 4; cat >o; }
+    exit "${PIPESTATUS[0]}")
+  rc=$?
+  ms=$((($(date +%s%N) - t0) / 1000000))
+  kill $p
+  case $(cat "$d/o") in *"$text"*) [ $rc -eq "$want" ] && [ $ms -le "$max" ] && echo ok >"$d/r" ;; esac
+  [ -s "$d/r" ] || echo "rc=$rc after $ms ms: $(tail -c 300 "$d/o")" >"$d/r"
+}
+gone="no data from the model at 127.0.0.1"
+drips=()
+while IFS='|' read -r n k rc ms text env say; do
+  # shellcheck disable=SC2086 # no value has a blank
+  drip "$n" "$k" "$rc" "$ms" "$text" $env &
+  drips+=("$!|$n|$say")
+done <<EOF
+ping|ping|1|9000|$gone|AWL_DEADLINE=4|keep-alives and no reply end that long after the deadline
+late|late|1|5000|$gone||keep-alives do not hold a reply that has begun
+empty|empty|1|5000|$gone||empty pieces do not hold a reply that has begun
+calls|calls|1|5000|$gone||empty pieces of a tool call do not hold a reply that has begun
+usage|usage|1|5000|$gone||a reply that stops after a usage count is not taken as whole
+big|big|0|9000|line 7999 of||a pause of whoever reads the output does not cut the reply
+report|slow|1|9000|hello|AWL_DEADLINE=@1 AWL_TIMEOUT=20|a final report that begins after the deadline is not lost
+error|error|1|5000|$gone||an error text that never ends is given up
+list|list|1|9000|$gone|AWL_MODEL=|a model list that never ends is given up
+done|done|0|1900|hello||keep-alives after [DONE] do not hold the run
+slow|slow|0|9000|hello|AWL_DEADLINE=2|keep-alives hold a request until its reply begins, and the deadline does not cut it
+words|words|0|9000|w5 hello||a slow reply that takes longer is not cut
+EOF
+for x in "${drips[@]}"; do
+  IFS='|' read -r p n say <<<"$x"
+  wait "$p"
+  [ "$(cat "$W/drip.$n/r")" = ok ] && ok "AWL_TIMEOUT: $say" || bad "AWL_TIMEOUT: $say" "$(cat "$W/drip.$n/r")"
+done
 # ... and so does one that takes a request and reads none of it: writing it had no time limit and no Ctrl-C
 python3 -c 'import socket, time
 s = socket.socket()
@@ -4022,6 +4064,31 @@ for mode in fresh compact; do
   (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -c -p "$second" >/dev/null 2>"$W/o")
   again $mode "$second" && ok "$mode: four resets in a resumed session keep the second task and the newest checklist" || bad "$mode: second task across resets" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
 done
+# a session past 16,384 messages, once the size of the index: no reset was made, so the request was refused (#300)
+for mode in fresh compact; do
+  mkdir -p "$W/long-$mode/awl/sessions" "$W/again"
+  python3 - "$W/long-$mode/awl/sessions/20261101-120000-9998.jsonl" "$W/again" <<'EOF'
+import json, sys
+with open(sys.argv[1], "w") as f:
+    def line(o): f.write(json.dumps(o, separators=(",", ":")) + "\n")
+    line({"awl": "0.7.0", "model": "m", "cwd": sys.argv[2]})
+    line({"role": "user", "content": "first task"})
+    for i in range(8300):
+        line({"role": "assistant", "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo %d"}' % i}}]})
+        line({"role": "tool", "tool_call_id": f"c{i}", "content": f"out {i} " * 5})
+EOF
+  echo '[{"content":"a summary that is long enough to be taken for one"}]' >"$W/long.json"
+  serve "$W/long.json" --ctx 100000 --window 100000
+  (cd "$W/again" && XDG_STATE_HOME="$W/long-$mode" AWL_CTX_MODE=$mode timeout 60 "$AWL" -c -p "next task" >/dev/null 2>"$W/o")
+  rc=$?
+  python3 - "$LOG" $rc 2>"$W/pe" <<'EOF' && ok "$mode: awl -c resets a session of 16,601 messages" || bad "$mode: awl -c on 16,601 messages" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+assert sys.argv[2] == "0" and len(m) < 5000, (sys.argv[2], len(m))
+s = json.dumps(m)
+assert "first task" in s and "next task" in s and "out 8299 " in s, s[-600:]
+EOF
+done
 # a resumed file with awl's own note after the second task, reset with the new prompt still among the kept messages
 serve "$W/again1.json" --window 100000 --bpt 4
 (cd "$W/again" && "$AWL" -p "first task" >/dev/null 2>&1)
@@ -5365,6 +5432,28 @@ assert "/spec.html; " in out and "1→Spec\nFile format\nA page & its cells.\n" 
 path = re.search(r"saved in (/tmp/awl-\d+-\d+\.txt)\]", out).group(1)
 assert open(path).read() == "Spec\nFile format\nA page & its cells.\n", open(path).read()
 EOF
+# a page that never ends, and headers that never end: the call has one end, here the run's stop point (#298)
+for kind in page head flood; do
+  python3 "$HERE/drip.py" $kind >"$W/drip.port" &
+  dpid=$!
+  for _ in $(seq 250); do [ -s "$W/drip.port" ] && break; sleep 0.02; done
+  printf '[{"tool_calls":[{"name":"fetch","arguments":{"url":"http://127.0.0.1:%s/x"}}]},{"content":"ok"}]' "$(cat "$W/drip.port")" >"$W/drip.json"
+  serve "$W/drip.json"
+  (cd "$W" && AWL_SANDBOX=off AWL_MODE=full AWL_DEADLINE=4 timeout -k 1 15 "$AWL" -p "read it" >/dev/null 2>"$W/fetch.err")
+  rc=$?
+  python3 - "$LOG" $kind $rc 2>"$W/pe" <<'EOF' && ok "fetch: a $kind that never ends is given up at the run's stop point" || bad "fetch, endless $kind" "rc=$rc $(tail -1 "$W/pe") $(tail -3 "$W/fetch.err")"
+import json, re, sys
+assert sys.argv[3] == "1", "exit " + sys.argv[3]
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+out = [x["content"] for x in m if x["role"] == "tool"][0]
+if sys.argv[2] == "page":
+    assert re.match(r"\[HTTP 200 from \S+; \d+ bytes, saved in \S+; more was still coming after \d s, so this is only the start of it\]\n1→tick\ntick\n", out), out
+else:
+    assert out.startswith("not fetched: http://127.0.0.1:") and "no HTTP reply" in out, out
+EOF
+  kill $dpid
+  rm -f "$W/drip.port"
+done
 # a redirect to another site is not followed where fetch was allowed for one URL: Plan with no terminal
 # runs fetch without asking, but its yes is not "the network runs without asking"
 rm -f "$W/web/hits"

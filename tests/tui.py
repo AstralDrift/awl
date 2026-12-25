@@ -6602,14 +6602,14 @@ def prompt_commands():
         out[0] = b""
         os.write(f, b"/help\r")
         check("/help lists prompt commands", until("/fixit") and until("/review") and until("/init"), out[0][-400:])
-        until("session ")
+        until("session /")
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/help: a prompt command's description beside its name", re.search(r"^  /fixit +fix one thing\r?$", plain, re.M), plain[-600:])
         check("/help: a skill's folded description beside its name", re.search(r"^  /skill:tdd +Write the failing test first\.\r?$", plain, re.M), plain[-600:])
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
               b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
-              re.search(r"^  /resume \[N\] +open a saved conversation +/view \[NAME\] +how much of the work shows\r?$", plain, re.M), plain[-1500:])
+              re.search(r"^  /resume \[N\] +open a saved conversation +/expand \[N\] +last output or prompt in full\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
         sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
         check("/help: keys and commands in the text color, what they do muted",
@@ -7416,7 +7416,7 @@ def glimmer_profile():
         model = re.search(r"\nModel: (.*)\n", s).group(1)
         return r["model"], model, r.get("reasoning_effort"), kind
 
-    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "high", "shared")
+    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "xhigh", "shared")
     other = ("other-model", "other-model", "medium", "shared")
     try:
         o = run([("one", "reply 0."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("/context", "profile muse-glimmer-1.5"), ("two", "reply 1."),
@@ -7434,7 +7434,7 @@ def glimmer_profile():
         check("glimmer: a resumed session sends the head a switch gave", {k: v for k, v in r2[0].items() if k != "messages"} == {k: v for k, v in r[3].items() if k != "messages"}
               and r2[0]["messages"][0] == r[3]["messages"][0], "")
         n = len(log_lines(log))
-        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using high (AWL_PROFILE=off sends it as written)'
+        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using xhigh (AWL_PROFILE=off sends it as written)'
         other, last = ("other-model", "other-model", "minimal", "shared"), ("last-model", "last-model", "minimal", "shared")
         o = run([("a", "reply 6."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("b", "reply 7."), ("/model other-model", "model: other-model"), ("c", "reply 8."),
                  ("\x10", "model: Muse-Glimmer-1.5-30B"), ("\x10", "model: last-model"), ("d", "reply 9."), ("\x10", "model: other-model")],
@@ -7513,13 +7513,13 @@ def effort_command():
         check("effort: the session file records each change, from the value that was in force",
               events == [("low", "high"), ("high", ""), ("low", "off"), ("off", "minimal")], events)
         n = len(log_lines(log))
-        run([("/effort minimal", "effort: high (/effort minimal for this session, but this model does not take it"), ("six", "reply 5."),
+        run([("/effort minimal", "effort: xhigh (/effort minimal for this session, but this model does not take it"), ("six", "reply 5."),
              ("/effort low", "effort: low (/effort low for this session"), ("seven", "reply 6."),
-             ("/effort default", "effort: high (muse-glimmer-1.5 profile"), ("eight", "reply 7.")],
+             ("/effort default", "effort: xhigh (muse-glimmer-1.5 profile"), ("eight", "reply 7.")],
             AWL_MODEL="Muse-Glimmer-1.5-30B")
         r2 = [json.loads(l) for l in log_lines(log)][n:]
-        check("effort: on Glimmer an untaken level falls back to high, and default returns to the profile",
-              [x.get("reasoning_effort") for x in r2] == ["high", "low", "high"], [x.get("reasoning_effort") for x in r2])
+        check("effort: on Glimmer an untaken level falls back to xhigh, and default returns to the profile",
+              [x.get("reasoning_effort") for x in r2] == ["xhigh", "low", "xhigh"], [x.get("reasoning_effort") for x in r2])
         run([("/effort", "effort: medium (default)"), ("nine", "reply 8.")], AWL_MODEL="fake-model", AWL_PROFILE="off")
         check("effort: AWL_PROFILE=off is the default, not a profile", json.loads(log_lines(log)[-1]).get("reasoning_effort") == "medium")
     finally:

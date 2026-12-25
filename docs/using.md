@@ -4,7 +4,7 @@ Everything the TUI does. `/help` inside awl shows the keys and commands.
 
 The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
-killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash), todo
+killed), fetch (a URL as text, saved to a file under /tmp, as much of it as came in two minutes; the same network rules as bash), todo
 (a checklist that survives context trimming) and agent (a subagent, below). Some set-ups add more: agy when
 Antigravity's agy CLI is installed ([agy.md](agy.md)), quota when a model account is set up ([quota.md](quota.md)), advisor
 when you name one ([advisor.md](advisor.md)), and the tools of your MCP servers ([settings.md](settings.md#mcp-servers)). There is no search tool: the model
@@ -569,9 +569,9 @@ other effort names.
   when to stop. On 7 coding tasks run twice each, a prompt of awl's with that outline solved as many as the shared prompt
   (10 of 14 each) and took 37% more time and 36% more output tokens, so awl keeps the shared one. The shared prompt then
   still asked for short reasoning and had no rules; the one with rules has not been measured against it.
-- **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `/effort` wins,
-  then `--effort`, then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
-  (`minimal`, `none`) awl uses `high` and says so once; nothing stops, and a model you switch to gets your value as
+- **Effort `xhigh`.** Glimmer's own default and its highest level, for problems where depth
+  matters more than time; other models get `medium`. `/effort` wins, then `--effort`, then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
+  (`minimal`, `none`) awl uses `xhigh` and says so once; nothing stops, and a model you switch to gets your value as
   written. `/effort` changes it without restarting awl, for the session only; `/effort default` returns to the
   setting awl started with. When a server refuses the effort, awl leaves it out until the next `/effort LEVEL` or
   `/effort default`, which is sent again.

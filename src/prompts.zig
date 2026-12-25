@@ -876,7 +876,7 @@ pub const Profile = struct {
 pub const ToolDesc = struct { name: []const u8, description: []const u8 };
 pub const profiles = [_]Profile{.{
     .match = "muse-glimmer-1.5",
-    .effort = "high",
+    .effort = "xhigh",
     .no_think_effort = "low",
     .efforts = &.{ "low", "medium", "high", "xhigh" },
     .prompt_sets_effort = true,
@@ -951,7 +951,7 @@ test "profiles: a match that ends in a digit is a whole number, also at a later 
 test "profiles: Muse Glimmer 1.5 by the names servers give it, and no other model" {
     for ([_][]const u8{ "muse-glimmer-1.5", "Muse-Glimmer-1.5-30B", "meta/muse-glimmer-1.5", "Muse-Glimmer-1.5-30B-Q4_K_M.gguf", "/models/muse-glimmer-1.5-30b.safetensors", "muse-glimmer:1.5", "muse_glimmer_1.5", "Muse_Glimmer-1.5:30b" }) |id| {
         const p = pick(&profiles, id).?;
-        try std.testing.expectEqualStrings("high", p.effort.?);
+        try std.testing.expectEqualStrings("xhigh", p.effort.?);
         try std.testing.expectEqualStrings("low", p.no_think_effort.?);
         for ([_][]const u8{ "low", "medium", "high", "xhigh" }) |e| try std.testing.expect(p.takes(e));
         for ([_][]const u8{ "minimal", "none", "max", "High", "" }) |e| try std.testing.expect(!p.takes(e));
