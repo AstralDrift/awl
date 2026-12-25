@@ -77,6 +77,24 @@ pub fn create(meta: []const u8) void {
 /// full disk): awl goes on, and the user knows this conversation is not being saved. Set by main.
 pub var on_lost: ?*const fn () void = null;
 pub var opened: u32 = 0;
+pub const Place = struct {
+    id: u32 = 0,
+    line: u32 = 0,
+    path: [512]u8 = undefined,
+    path_n: usize = 0,
+
+    pub fn copied(at: *Place, from: u32, upto: u32) void {
+        if (at.id == from and at.line < upto) at.* = in(at.line);
+    }
+};
+fn in(line: u32) Place {
+    var at = Place{ .id = opened, .line = line, .path_n = path.len };
+    @memcpy(at.path[0..path.len], path);
+    return at;
+}
+pub fn here() Place {
+    return in(lines);
+}
 var lost = false;
 pub var late = Buf.init(256 << 20);
 
@@ -217,6 +235,17 @@ pub fn eventEnd() void {
     if (rec.len >= rec_most) return;
     if (redact.on) rec.truncate(redact.scan(rec.items()).len);
     append(rec.items());
+}
+
+pub fn eventEndAt(at: *const Place) error{NotWritten}!void {
+    const p = at.path[0..at.path_n];
+    if (std.mem.eql(u8, p, path)) return eventEnd();
+    if (p.len == 0) return;
+    rec.add("}\n");
+    const f = sys.open(p, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0) catch |e| return if (e != error.NotFound) error.NotWritten;
+    defer sys.close(f);
+    if (linux.errno(linux.flock(f, LOCK_EX | LOCK_NB)) != .SUCCESS) return error.NotWritten;
+    return sys.writeAll(f, rec.items()) catch error.NotWritten;
 }
 
 /// A new, empty session file named for the current UTC time (`out` gets its path).
@@ -689,8 +718,9 @@ pub fn restartCopy(upto: u32) bool {
     w.byte(']');
     w.add(start_meta[k..]);
     close();
+    const from = opened;
     if (!open_(if (k < start_meta.len) w.items() else start_meta)) return true;
-    opened -= 1;
+    @import("tools.zig").sessionCopied(from, upto);
     var parser = Parser.init();
     defer parser.deinit();
     var it = std.mem.splitScalar(u8, mb.items(), '\n');
@@ -1005,7 +1035,7 @@ pub fn list(cwd: []const u8, out: []Entry) []Entry {
 fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
     var pb: [512]u8 = undefined;
     const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, name }) catch return false;
-    var fb: [16384]u8 = undefined;
+    var fb: [meta_b.len + 16384]u8 = undefined;
     const text = sys.readFile(p, &fb) catch return false;
     var it = std.mem.splitScalar(u8, text, '\n');
     const meta = it.next() orelse return false;
@@ -1302,6 +1332,37 @@ test "resume: a result that answers no open call is left out; calls that share a
     try std.testing.expect(!p.orphan);
     _ = p.msg("{\"role\":\"user\",\"content\":\"go on\"}").?;
     try std.testing.expectEqualStrings("", p.due.items());
+}
+
+test "list: a session is found by its folder, however long the folder's path is once escaped" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-list-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    const was = .{ start_meta, start_cwd };
+    defer {
+        start_meta = was[0];
+        start_cwd = was[1];
+    }
+    const folder = "/" ++ "\x01" ** 4000;
+    setMeta("m", folder);
+    create(start_meta);
+    append("{\"role\":\"user\",\"content\":\"hi\"}\n");
+    var zb: [520]u8 = undefined;
+    var pb: [128]u8 = undefined;
+    defer {
+        _ = linux.unlink(sys.z(&zb, path));
+        close();
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, sub }) catch unreachable));
+    }
+    var one: [1]Entry = undefined;
+    const found = list(folder, &one);
+    try t.expectEqual(@as(usize, 1), found.len);
+    try t.expectEqualStrings("hi", found[0].prompt());
 }
 
 test "isChild: a subagent of this conversation, named by any path to it, or after a rewind" {

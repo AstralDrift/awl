@@ -2975,6 +2975,22 @@ def job_view():
     told = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] == "tool" and "stopped by the user" in m["content"]]
     check("\u2026and one tool result of the turn says so", len(told) == 1 and re.match(r"\[background job 1 \(sleep .* & echo up\) was stopped by the user; output in \S+\]\n", told[0]) is not None, told)
     x.close()
+    # more jobs than the list has room for: the newest is there, and x stops it
+    many = lambda a, b: {"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 7%d%02d.25 & echo j%d" % (n, i, i)}} for i in range(a, b)]}
+    x = Tui([many(0, 15), many(15, 30), many(30, 44), {"content": "all left"}], AWL_SANDBOX="off")
+    try:
+        x.send("go\r")
+        x.until("all left", 30)
+        x.send("\x1b[D", 0.5)
+        x.send("\x1b[A", 0.4)
+        x.send("x", 0.3)
+        asked = x.seen("stop background job 44 and the processes in its group")
+        x.send("y")
+        check("44 jobs: the newest is in the list, and x stops it", asked and x.seen(r"\u25a0 sleep 7%d43.* you stopped it after" % n)
+              and subprocess.run(["pgrep", "-fc", "^sleep 7%d[0-9][0-9][.]25$" % n], capture_output=True, text=True).stdout.strip() == "43", "\n".join(x.view()))
+    finally:
+        x.close()
+        subprocess.run(["pkill", "-f", "^sleep 7%d[0-9][0-9][.]25$" % n])
     # looking changes nothing the model sees
     seen = []
     for look in (False, True):
@@ -3185,12 +3201,12 @@ def editor_ends_badly():
     ed = os.path.join(d, "ed.sh")
     open(ed, "w").write('#!/bin/sh\necho half written >"$1"\nkill -KILL $$\n')
     os.chmod(ed, 0o755)
-    x = Tui([{"content": "ok"}, {"content": "ok2"}], EDITOR=ed, VISUAL="")
+    x = Tui([{"content": "Answer one."}, {"content": "Answer two."}], EDITOR=ed, VISUAL="")
     x.send("my words", 0.2)
     x.send("\x07")
     check("Ctrl-G: an editor ended by a signal is no success", x.until("the editor was ended by signal 9; the prompt is unchanged", 3), x.plain()[-300:])
     x.send("\r")
-    x.until("ok", 3)
+    x.until("Answer one.", 10)
     got = [m["content"] for r in x.reqs()[-1:] for m in r["messages"] if m["role"] == "user"]
     check("\u2026and the prompt is as it was", got == ["my words"], got)
     if os.getuid() == 0:
@@ -3730,6 +3746,46 @@ class Term:
     def text(self):
         rows = self.back + [("".join(g), w) for g, w in zip(self.grid, self.wrapped)]
         return "".join(t if w else t.rstrip() + "\n" for t, w in rows)  # a wrapped row's last space is text
+
+
+def esc_then_ctrl_c():
+    """Esc, then Ctrl-C, while the turn ends between them: what was queued goes back to the prompt, and is not sent and stopped."""
+    for end in (0.6, 0.65, 0.7):
+        t = Tui([{"delay": end, "content": "END"}, {"delay": 3, "content": "NEXT"}])
+        t.send("go\r", 0.3)
+        t.send("queued words\r", 0.3)
+        t.send("\x1b", 0.09)
+        t.send("\x03", 0.8)
+        x = Term(t.rows, t.cols)
+        x.feed(t.out)
+        rows = ["".join(r).rstrip() for r in x.grid]
+        check("Esc, Ctrl-C 90 ms later, a turn of %.2f s: the queued message is back in the prompt" % end, any(r == " \u203a queued words" for r in rows) and len(t.reqs()) == 1 and "\u258c  queued words" not in rows, rows)
+        t.close()
+
+
+esc_then_ctrl_c()
+
+
+def newline_in_a_name():
+    """A file whose name holds a newline is one entry of the @ picker, and the word it leaves is the whole name."""
+    t = Tui([{"content": "DONE"}], rows=30, cols=100, AWL_SANDBOX="off")
+    os.mkdir(os.path.join(t.d, "src"))
+    for n in ("one\ntwo.py", "onefour.py"):
+        open(os.path.join(t.d, "src", n), "w").write("x\n")
+    t.send("x @src/on\t", 0.4)
+    t.send("\t")
+    one = t.until("attach a file") and t.until("onefour.py")
+    x = Term(t.rows, t.cols)
+    x.feed(t.out)
+    rows = [r for r in ("".join(r).rstrip() for r in x.grid) if re.search(r"one|two", r) and not r.startswith("\u203a")]
+    check("a file name with a newline is one entry in the picker", one and sorted(r[2:] for r in rows) == ["src/one two.py", "src/onefour.py"], rows)
+    t.send("two\r", 0.4)
+    t.send("\r")
+    check("and picking it names the file", t.until("DONE") and "@src/one\ntwo.py" in t.reqs()[-1]["messages"][-1]["content"], t.reqs()[-1:])
+    t.close()
+
+
+newline_in_a_name()
 
 
 def child_rows():
@@ -4652,6 +4708,25 @@ def agents_view():
         srv_q.kill()
 
 
+def many_agents_end():
+    """Twelve background agents that end during one turn: each is told once."""
+    t = Tui([{"delay": 1.5, "content": "DONE"}, {"content": "NEXT"}])
+    t.send("go\r", 0.4)
+    for i in range(12):
+        b = os.path.join(t.sess, "2026-01-01T00-00-%02d" % i)
+        open(b + ".jsonl", "w").write('{"awl":"0","model":"m","cwd":"/"}\n{"role":"user","content":"task %02d"}\n' % i)
+        open(b + ".live", "w").write('{"pid":1,"kind":"bg","state":"done","doing":""}\n')
+    t.until("DONE")
+    t.until("\u203a ")
+    time.sleep(0.5)
+    t.send("more\r")
+    t.until("NEXT")
+    time.sleep(0.5)
+    told = re.findall(r"agent “task (\d\d)” finished", t.plain())
+    check("twelve background agents end in one turn: each is told once", sorted(told) == ["%02d" % i for i in range(12)], told)
+    t.close()
+
+
 def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_state, b1, b2):
     wait_state(b2, "waiting", 10)  # answered just now: its command ends, then it asks again
     pid, f = pty.fork()
@@ -4762,6 +4837,7 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
 
 
 agents_view()
+many_agents_end()
 
 
 def bg_answer_latency():
@@ -4909,8 +4985,8 @@ class Drive:
         self.srv.stdout.close()
         return open(glob.glob(self.d + ".state/awl/sessions/*.jsonl")[0]).read()
 
-    def page(self, *args):
-        return subprocess.run([AWL, "log", "1", *(args or ["--review"])], env=dict(self.env, COLUMNS="400", NO_COLOR="1"), capture_output=True, text=True).stdout
+    def page(self, *args, of="1"):
+        return subprocess.run([AWL, "log", of, *(args or ["--review"])], env=dict(self.env, COLUMNS="400", NO_COLOR="1"), capture_output=True, text=True).stdout
 
 
 def bash_calls(*commands):
@@ -5010,6 +5086,51 @@ def review_rows():
     page = s.page()
     check("review: a background job that ends after /rewind: its end is in the conversation that goes on", seen and re.search(r" 1 +[\d.]+m?s +bash +background, job 1 +sleep 3; exit 7\n", page)
           and re.search(r"start +rewind .*\n[\d:]{8}  ! +job 1 +exit 7\n", page) and "second done" not in page and " two" not in page, page or s.out[-500:])
+
+    s = Drive([bash_calls({"command": "sleep 4; exit 7", "background": True}), {"content": "first done"}, bash_calls({"command": "sleep 4; exit 6", "background": True}), {"content": "second done"}, {"content": "jobs seen"}, {"content": "jobs seen"}])
+    s.say("one", "first done")
+    s.until("\0", 0.3)
+    s.say("two", "second done")
+    s.until("\0", 0.3)
+    s.say("/rewind", "rewind to before this prompt")
+    os.write(s.fd, b"\r")
+    s.until("\0", 0.5)
+    os.write(s.fd, b"\x15")
+    s.until("jobs seen")
+    s.until("\0", 1.5)
+    s.end()
+    now, before = s.page(), s.page(of="2")
+    ends = lambda page: re.findall(r"\n[\d:]{8}  ! +(job \d) +(exit \d)\n", page)
+    check("review: two background jobs end after /rewind took back the second's call: each end is in the conversation that has its call", ends(now) == [("job 1", "exit 7")] and ends(before) == [("job 2", "exit 6")], (now, before, s.out[-500:]))
+
+    s = Drive([bash_calls({"command": "sleep 2; exit 7", "background": True}), {"content": "first done"}, {"content": "job seen"}])
+    s.say("one", "first done")
+    s.until("\0", 0.3)
+    s.say("/clear", "new conversation")
+    s.until("job seen")
+    s.end()
+    now, before = s.page(), s.page(of="2")
+    check("review: a background job that ends after /clear: its end is in its own conversation", ends(now) == [] and ends(before) == [("job 1", "exit 7")], (now, before, s.out[-500:]))
+
+    s = Drive([bash_calls({"command": "sleep 9; exit 7", "background": True}), {"content": "first done"}, {"content": "job seen"}])
+    s.say("one", "first done")
+    s.until("\0", 0.3)
+    cleared = all([s.say("/clear", "new conversation") for _ in range(17)])
+    seen = s.until("job seen", 12)
+    s.end()
+    now, before = s.page(), open(sorted(glob.glob(s.d + ".state/awl/sessions/*.jsonl"))[0]).read()
+    check("review: a background job that ends after 17 times /clear: its end is in its own conversation", cleared and seen and ends(now) == [] and '"job":1,"end":"exited","exit":7' in before, (now, before[-500:], s.out[-500:]))
+
+    turns = [{"tool_calls": [{"name": "agent", "arguments": {"prompt": "asked by the parent"}}]}, {"content": "sub done"}, {"content": "all done"}, {"content": "said again"}]
+    s = Drive(turns)
+    s.say("one", "all done")
+    s.until("\0", 0.3)
+    child = [p for p in glob.glob(s.d + ".state/awl/sessions/*.jsonl") if '"parent":' in open(p).readline()]
+    typed = subprocess.run([AWL, "-r", child[0], "-p", "typed by a person"], cwd=s.d, env=s.env, stdin=subprocess.DEVNULL, capture_output=True, text=True) if child else None
+    s.end()
+    page = s.page(of=child[0]) if child else ""
+    check("review: a subagent's prompt is its parent's, and what a person asks of its file later is the user's",
+          re.search(r"  prompt +parent +asked by the parent\n", page) and re.search(r"  prompt +user +typed by a person\n", page), page or typed)
 
 
 review_rows()
@@ -8201,7 +8322,8 @@ dropped_files()
 
 def stop_at_once():
     """Ctrl-C reacts within 100 ms wherever awl waits: while its own git, a clipboard tool or a PDF tool hangs, too.
-    What awl started for it ends, /undo that was stopped changes no file, and keys typed since then are the prompt's."""
+    What awl started for it ends, /undo that was stopped changes no file, and keys typed since then are the prompt's.
+    The same when awl was started with SIGINT ignored. Twelve MCP servers that ignore SIGTERM end within a second together."""
     d = tempfile.mkdtemp()
     tag = "72%d" % os.getpid()
     tools = os.path.join(d, "tools")
@@ -8235,9 +8357,9 @@ def stop_at_once():
         until(lambda: pat.encode() in t.out, 9)
         return (time.time() - t0) * 1000
 
-    def start(turns):
+    def start(turns, run=(AWL,)):
         hang(False)
-        return Tui(turns, AWL_TOOL_DIR=tools, AWL_SANDBOX="off", WAYLAND_DISPLAY="wayland-test", AWL_COPY_SELECT="off", XDG_STATE_HOME=tempfile.mkdtemp())  # not under the folder: /undo leaves such a folder alone
+        return Tui(turns, run=run, AWL_TOOL_DIR=tools, AWL_SANDBOX="off", WAYLAND_DISPLAY="wayland-test", AWL_COPY_SELECT="off", XDG_STATE_HOME=tempfile.mkdtemp())  # not under the folder: /undo leaves such a folder alone
 
     command = {"tool_calls": [{"name": "bash", "arguments": {"command": "echo two >a.txt"}}]}
     t = start([command, {"content": "DONE"}, {"content": "NEXT"}])
@@ -8284,6 +8406,47 @@ def stop_at_once():
     ms = stop(t, "STOPPED")
     check("Ctrl-C while a clipboard tool hangs in a turn: under 100 ms, and it ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
     t.close()
+
+    ignored = ("sh", "-c", 'trap "" INT; exec "$0"', AWL)
+    t = start([command, {"content": "NEXT"}], ignored)
+    open(os.path.join(t.d, "a.txt"), "w").write("one\n")
+    hang(True)
+    t.send("go\r")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while git runs, awl started with SIGINT ignored: under 100 ms, and git ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+
+    t = start([{"delay": 20, "content": "late"}, {"content": "NEXT"}], ignored)
+    t.send("go\r", 0.4)
+    hang(True)
+    t.send("\x16")
+    began = until(running)
+    ms = stop(t, "STOPPED")
+    check("Ctrl-C while a clipboard tool hangs in a turn, awl started with SIGINT ignored: under 100 ms, and it ends", began and ms < 100 and until(lambda: not running(), 1), (began, ms, running()))
+    t.close()
+
+    for how, run in (("", (AWL,)), (", awl started with SIGINT ignored", ignored)):
+        t = start([{"content": "NEXT"}], run)
+        hang(True)
+        t.send("\x16")
+        began = until(running)
+        ms = stop(t, "the clipboard could not be read")
+        ended = until(lambda: not running(), 1)
+        t.send("still here\r")
+        check("Ctrl-C while a clipboard tool hangs at the prompt%s: under 100 ms, and what is typed next is a prompt" % how, began and ms < 100 and ended and t.until("NEXT") and t.reqs()[-1]["messages"][-1]["content"].endswith("still here"), (began, ms, ended))
+        t.close()
+
+    m = tempfile.mkdtemp(dir=os.path.join(HERE, "..", ".zig-cache"))  # (as in mcp_approval)
+    json.dump({"mcpServers": {"s%d" % i: {"command": "sh", "args": ["-c", "trap '' TERM; while :; do sleep 0.2; done"]} for i in range(12)}}, open(os.path.join(m, "mcp.json"), "w"))
+    hang(False)
+    t = Tui([{"content": "NEXT"}], AWL_MCP=os.path.join(m, "mcp.json"), XDG_STATE_HOME=os.path.join(m, "state"))
+    t.send("go\r")
+    t.until("waiting for MCP servers")
+    ms = stop(t, "NEXT")
+    check("Ctrl-C while 12 MCP servers hang and ignore SIGTERM: all end within the one second", t.plain().count("start interrupted") == 12 and ms < 2000, (ms, t.plain().count("start interrupted")))
+    t.close()
+    shutil.rmtree(m)
 
     t = start([{"tool_calls": [{"name": "read", "arguments": {"path": "a.pdf"}}]}, {"content": "NEXT"}])
     open(os.path.join(t.d, "a.pdf"), "wb").write(b"%PDF-1.4\n%%EOF\n")
@@ -9471,6 +9634,7 @@ def questions():
         check("a question in a window that goes from %dx%d to %dx%d: all of it can be read, y and n are there" % (rows, cols, r2, c2), first and t.whole() and keys(t.rows_()), t.term.text()[-1500:])
         t.size(rows, cols)
         check("and back: it can be read, and its keys are there", t.whole() and keys(t.rows_()), t.term.text()[-1500:])
+        check("and back: it stands there whole, and no row says to scroll up", not any("scroll up" in l for l in t.rows_()) and any(re.search("  Esc  stop the task", l) for l in t.rows_()), t.term.text()[-1500:])
         t.key("y")
         check("and y still allows it", t.until("part 3") and t.ran(), t.out[-300:])
         t.close()

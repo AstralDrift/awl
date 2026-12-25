@@ -345,21 +345,31 @@ fn escapedByte(s: []const u8, i: usize, c: u8) ?usize {
     if (j == s.len) return j;
     return if (s[j] == c and (slashes == 0 or !std.ascii.isAlphanumeric(c))) j + 1 else null;
 }
-fn secretEnd(s: []const u8, i: usize, secret: []const u8) ?usize {
+fn percentByte(s: []const u8, i: usize, c: u8) ?usize {
+    if (i == s.len or s[i] != '%') return null;
+    var j = i + 1;
+    while (j - i <= escapes_max) : (j += 2) {
+        const hex = s[j..@min(s.len, j + 2)];
+        if (hex.len < 2) return s.len;
+        if (std.ascii.isHex(hex[0]) and std.ascii.isHex(hex[1]) and (std.fmt.parseInt(u8, hex, 16) catch 0) == c) return j + 2;
+        if (!std.mem.eql(u8, hex, "25")) return null;
+    }
+    return null;
+}
+fn secretEnd(s: []const u8, i: usize, secret: []const u8, percent: bool) ?usize {
     if (std.mem.startsWith(u8, s[i..], secret)) return i + secret.len;
     var j = i;
     for (secret, 0..) |c, n| {
         if (j == s.len) return if (n >= 4) j else null;
-        j = escapedByte(s, j, c) orelse return null;
+        j = (if (percent) percentByte(s, j, c) else null) orelse escapedByte(s, j, c) orelse return null;
     }
     return j;
 }
-pub fn addWithheld(out: *Buf, s: []const u8, secret: []const u8, cut: bool) void {
-    const at = out.len;
+fn addWithout(out: *Buf, s: []const u8, secret: []const u8, percent: bool) void {
     var from: usize = 0;
     var i: usize = 0;
     while (secret.len >= 8 and i < s.len) {
-        const end = secretEnd(s, i, secret) orelse {
+        const end = secretEnd(s, i, secret, percent) orelse {
             i += 1;
             continue;
         };
@@ -369,8 +379,45 @@ pub fn addWithheld(out: *Buf, s: []const u8, secret: []const u8, cut: bool) void
         i = end;
     }
     out.add(s[from..]);
+}
+pub fn addWithheld(out: *Buf, s: []const u8, secret: []const u8, cut: bool) void {
+    const at = out.len;
+    if (secret.len >= 8 and std.mem.indexOfScalar(u8, s, '%') != null) {
+        var plain = Buf.init(2 * s.len + marker.len);
+        defer plain.free();
+        addWithout(&plain, s, secret, false);
+        addWithout(out, plain.items(), secret, true);
+    } else addWithout(out, s, secret, false);
     if (on) out.truncate(at + scan(out.items()[at..]).len);
     if (cut) out.truncate(out.len - edge(out.items()[at..]));
+}
+pub fn addSaid(out: *Buf, s: []const u8) void {
+    var i: usize = 0;
+    while (i < s.len) {
+        const from = i;
+        var letters: usize = 0;
+        var digits: usize = 0;
+        while (i < s.len and (keyByte(s[i]) or s[i] == '~' or s[i] == '%' or s[i] == '\\')) : (i += 1) {
+            letters += @intFromBool(std.ascii.isAlphabetic(s[i]));
+            digits += @intFromBool(std.ascii.isDigit(s[i]));
+        }
+        const one = s[from..i];
+        const url = from > 0 and s[from - 1] == ':' and std.mem.startsWith(u8, one, "//");
+        if (url) {
+            const site = s[from + 2 ..][0 .. std.mem.indexOfAny(u8, s[from + 2 ..], "/ \t\r\n\"'") orelse s.len - from - 2];
+            i = from + 2;
+            if (std.mem.indexOfScalar(u8, site, '@') == null) i += std.mem.indexOfScalar(u8, one[2..], '/') orelse one.len - 2;
+            out.add(s[from..i]);
+        } else out.add(if ((one.len >= 16 and digits > 0 or letters >= 32 and letters == one.len) and !ownPath(one)) marker else one);
+        if (i == from) {
+            out.byte(s[i]);
+            i += 1;
+        }
+    }
+}
+fn ownPath(s: []const u8) bool {
+    for ([_][]const u8{ "/usr/", "/bin/", "/etc/", "/home/", "/root/", "/opt/", "/var/", "/run/", "/tmp/", "/nix/", "~/" }) |d| if (std.mem.startsWith(u8, s, d)) return true;
+    return false;
 }
 pub fn wholeMarkers(s: []const u8, max: usize) []const u8 {
     if (s.len <= max) return s;
@@ -1179,6 +1226,59 @@ test "a header that is only mentioned is kept, and never reaches a later END" {
 
 test "JSON-escaped text (a resumed session): a key after \\n still starts a word" {
     try expectScan("\"AWS=x\\n" ++ aws_id ++ "\\n\"", "\"AWS=x\\n[REDACTED]\\n\"", 1);
+}
+
+test "a secret that is percent-encoded: whole and cut, also encoded twice" {
+    const own = "ab/cd+pl%in~key=77";
+    const twice = "ab/cd+plain~key=77";
+    var out = Buf.init(4096);
+    defer out.free();
+    inline for (.{ "ab%2Fcd%2Bpl%25in~key%3D77", "ab%2fcd%2bpl%25in%7ekey%3d77", "ab%252Fcd%252Bplain~key%253D77", "%61b/cd+pl%in%7Ekey=77" }, .{ own, own, twice, own }) |text, key| {
+        out.reset();
+        addWithheld(&out, "GET /x?key=" ++ text ++ "&a=1, or " ++ text ++ ".", key, false);
+        try t.expectEqualStrings("GET /x?key=[REDACTED]&a=1, or [REDACTED].", out.items());
+        for (12..text.len) |n| {
+            out.reset();
+            addWithheld(&out, ("bad key " ++ text)[0 .. 8 + n], key, false);
+            try t.expectEqualStrings("bad key [REDACTED]", out.items());
+        }
+    }
+    const raw = "ab%25cd%2525ef=77";
+    for (4..raw.len + 1) |n| {
+        out.reset();
+        addWithheld(&out, ("bad key " ++ raw)[0 .. 8 + n], raw, false);
+        try t.expectEqualStrings("bad key [REDACTED]", out.items());
+    }
+    out.reset();
+    addWithheld(&out, "abcd%2Fef7\\abcd\\/ef7\\ refused", "abcd/ef7\\", false);
+    try t.expectEqualStrings("[REDACTED][REDACTED] refused", out.items());
+    out.reset();
+    addWithheld(&out, "100% of a%2Fb, ab%2Fce, 5%", own, false);
+    try t.expectEqualStrings("100% of a%2Fb, ab%2Fce, 5%", out.items());
+}
+
+test "addSaid: a word of a program's error that may be a key is withheld, whatever its shape; words, paths and sites stay" {
+    var out = Buf.init(4096);
+    defer out.free();
+    for ([_][2][]const u8{
+        .{ "new key: q8Zt4Lw0Pn6Rv2Xs!", "new key: [REDACTED]!" },
+        .{ "a=9f86d081884c7d659a2feaa0c55ad015&b", "[REDACTED]&b" },
+        .{ "x nw52\\/ab%2Fcdefgh~ij, 1234567890123456", "x [REDACTED], [REDACTED]" },
+        .{ "zQpLmNbVcXzAsDfGhJkLqWeRtYuIoPaSdFg", "[REDACTED]" },
+        .{ "https://u:q8Zt4Lw0Pn6Rv2Xs@h/q8Zt4Lw0Pn6Rv2Xs", "https://u:[REDACTED]@[REDACTED]" },
+        .{ "https://q8Zt4Lw0Pn6Rv2Xs@h/x 'https://q8Zt4Lw0Pn6Rv2Xs:x-oauth-basic@h/x'", "https://[REDACTED]@h/x 'https://[REDACTED]:x-oauth-basic@h/x'" },
+        .{ "https://q8Zt4Lw0Pn6Rv2Xs@h", "https://[REDACTED]@h" },
+        .{ "https://oauth2.googleapis.com/token: 403", "https://oauth2.googleapis.com/token: 403" },
+        .{ "/home/u1/.config/gcloud/key.json: No such file", "/home/u1/.config/gcloud/key.json: No such file" },
+        .{ "/opt/q8Zt4Lw0/x, ./scripts/get-token-v2.sh, ec2-203-0-113-25.compute-1.amazonaws.com", "/opt/q8Zt4Lw0/x, [REDACTED], [REDACTED]" },
+        .{ "https://ec2-203-0-113-25.compute-1.amazonaws.com/get-token-v2.sh", "https://ec2-203-0-113-25.compute-1.amazonaws.com[REDACTED]" },
+        .{ "gcloud.auth.print-access-token: invalid_grant (exit 1)\n", "gcloud.auth.print-access-token: invalid_grant (exit 1)\n" },
+        .{ "", "" },
+    }) |c| {
+        out.reset();
+        addSaid(&out, c[0]);
+        try t.expectEqualStrings(c[1], out.items());
+    }
 }
 
 test "look-alikes pass unchanged" {

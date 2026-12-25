@@ -172,7 +172,10 @@ fn token(c: Gcp) ?[]const u8 {
         defer said.free();
         const printed = std.mem.sliceTo(&tok_b, 0);
         redact.addWithheld(&said, std.mem.trim(u8, eb[0..en], " \r\n"), std.mem.trim(u8, std.mem.sliceTo(printed, '\n'), " \r\t"), en == eb.len);
-        tok_why = std.fmt.bufPrint(&tok_why_b, "`{s}` failed: {s}", .{ c.token_cmd, said.items() }) catch "token_cmd failed";
+        var shown = Buf.init(8192);
+        defer shown.free();
+        redact.addSaid(&shown, said.items());
+        tok_why = std.fmt.bufPrint(&tok_why_b, "`{s}` failed: {s}", .{ c.token_cmd, shown.items() }) catch "token_cmd failed";
         return null;
     };
     const line = std.mem.trim(u8, tok_b[0 .. std.mem.indexOfScalar(u8, tok_b[0..n], '\n') orelse n], " \r\t");

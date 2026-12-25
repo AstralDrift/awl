@@ -129,8 +129,9 @@ def count(body):
 
 def fill(turn, body):
     """Placeholders in a turn, taken from the request's tool results and user messages: "$VIEW" (the
-    session view's path, the newest mention), "$ELIDED_OFFSET" / "$ELIDED_LIMIT" (from the first elided tool output) and
-    "$CUT_OFFSET" / "$CUT_LIMIT" (from the first result with a part left out)."""
+    session view's path, the newest mention), "$ELIDED_OFFSET" / "$ELIDED_LIMIT" (from the first elided tool output),
+    "$CUT_OFFSET" / "$CUT_LIMIT" (from the first result with a part left out) and "$NOTED" (the command a note names for
+    a long message, up to the number of its first byte)."""
     t = json.dumps(turn)
     def text(c):  # content is a string, or a list of parts (text and images)
         return c if isinstance(c, str) else "\n".join(p.get("text") or "" for p in c or [])
@@ -144,6 +145,9 @@ def fill(turn, body):
     if "$CUT_" in t:
         m = re.search(r"left out here.*?\(offset=(\d+), limit=(\d+)\)", outs)
         t = t.replace('"$CUT_OFFSET"', m.group(1) if m else "0").replace('"$CUT_LIMIT"', m.group(2) if m else "0")
+    if "$NOTED" in t:
+        m = re.search(r"use bash, (sed .*? \| tail -c )\+1 ", outs)
+        t = t.replace("$NOTED", json.dumps(m.group(1))[1:-1] if m else "false no-command-in-request ")
     return json.loads(t)
 
 

@@ -17,7 +17,9 @@ ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
 T = tempfile.TemporaryDirectory(prefix="awl-jobs.")
 W = T.name
 FAIL = {"status": 400, "content": "no"}
-# s.py NAME: a server that notes each SIGTERM and takes 0.3 s to stop; `deaf` never does. It ends by itself after 60 s
+BRIEF = {"AWL_DEADLINE": "7"}  # a run that ends beside a job in the background waits for it until near its deadline
+# s.py NAME: a server that notes each SIGTERM and takes 0.3 s to stop; `deaf` never does. SIGUSR1: it prints more than a
+# pipe holds, then says so in a file. It ends by itself after 60 s
 open(f"{W}/s.py", "w").write("""import os, signal, sys, time
 name, how = (sys.argv + [""])[1:3]
 def term(*a):
@@ -28,6 +30,10 @@ def end(*a):
     os._exit(0)
 signal.signal(signal.SIGALRM, end)
 signal.signal(signal.SIGTERM, term)
+def talk(*a):
+    print("served " + "x" * 200000, flush=True)
+    open(name + ".said", "w").close()
+signal.signal(signal.SIGUSR1, talk)
 signal.alarm(60)
 open(name + ".tmp", "w").write(str(os.getpid()))
 os.rename(name + ".tmp", name)
@@ -58,16 +64,49 @@ def gone(pid, wait=2.0):
     return not alive(pid)
 
 
+def talks(r, *names):
+    """Each server goes on after it has printed more than a pipe holds."""
+    for n in names:
+        if os.path.exists(f"{r.d}/{n}.said"):
+            os.unlink(f"{r.d}/{n}.said")
+        os.kill(r.pid(n), signal.SIGUSR1)
+    for n in names:
+        end = time.time() + 5
+        while not os.path.exists(f"{r.d}/{n}.said") and alive(r.pid(n)) and time.time() < end:
+            time.sleep(0.02)
+        assert os.path.exists(f"{r.d}/{n}.said") and alive(r.pid(n)), f"{n} ended at its next output"
+
+
+def awls(d):
+    """What a user would take for awl, by its name or its command line, of the processes in this run's folder."""
+    out = []
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.readlink(f"/proc/{p}/cwd") == d:
+                name, args = open(f"/proc/{p}/comm").read(), open(f"/proc/{p}/cmdline").read()
+                if "awl" in name or "awl" in args.replace(W, ""):
+                    out.append((int(p), name, args))
+        except OSError:
+            continue
+    return out
+
+
+def kill(r, *names):
+    for n in names:
+        if alive(r.pid(n)):
+            os.kill(r.pid(n), signal.SIGKILL)
+
+
 class Run:
-    def __init__(self, *turns, interrupt="", during=None, env=None, stdout=subprocess.PIPE, **k):
+    def __init__(self, *turns, interrupt="", during=None, env=None, stdout=subprocess.PIPE, wrap=(), **k):
         self.d = tempfile.mkdtemp(dir=W)
         json.dump(turns, open(f"{self.d}/script.json", "w"))
         srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", f"{self.d}/log"], stdout=subprocess.PIPE, text=True)
         e = {x: v for x, v in os.environ.items() if not x.startswith("AWL_")}
         e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent",
-                 HOME=self.d, AWL_AGY="off", AWL_SANDBOX="off", AWL_DEADLINE="14", **(env or {}))
+                 HOME=self.d, AWL_AGY="off", AWL_SANDBOX="off", **{"AWL_DEADLINE": "14", **(env or {})})
         try:
-            p = subprocess.Popen([AWL, "-p", "go"], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, **k)
+            p = subprocess.Popen([*wrap, AWL, "-p", "go"], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, **k)
             if interrupt or during:
                 self.pid(interrupt or "up")
                 if during:
@@ -159,7 +198,7 @@ def many():
 
 @check("a job in two sessions that goes on: the command awl names stops both")
 def two():
-    r = Run(bash(f"setsid {S} a & setsid {S} b & {S} c & echo x"), up("a", "b", "c"), bash(f"setsid {S} d & {S} e", background=True), up("d", "e"), {"content": "kept"})
+    r = Run(bash(f"setsid {S} a & setsid {S} b & {S} c & echo x"), up("a", "b", "c"), bash(f"setsid {S} d & {S} e", background=True), up("d", "e"), {"content": "kept"}, env=BRIEF)
     assert r.rc == 0 and all(alive(r.pid(n)) for n in "abcde"), r.err[-300:]
     said = r.names()
     assert len(said) == 2, r.err[-600:]
@@ -208,10 +247,122 @@ def inherited():
     assert r.rc == 0 and "given" not in r.results()[0], r.results()
 
 
+@check("what 34 finished background commands left running takes no job's place, goes on, and is stopped by a run that fails")
+def leftovers():
+    left = [f"l{i}" for i in range(34)]
+    seen = []
+
+    def during(r, pid):
+        talks(r, "two", "last", *left)
+        seen.append(r)
+    start = [{"name": "bash", "arguments": {"command": f"({S} {n}) &", "background": True}} for n in left]
+    r = Run(*[{"tool_calls": start[i:i + 12]} for i in (0, 12, 24)], up(*left), bash("true"), bash(f"{S} two & echo x"), bash(f"setsid {S} last & sleep 60", background=True), up("last", "two"),
+            bash("touch up; sleep 2"), FAIL, during=during)
+    assert seen and not [x for x in r.results() if "too many" in x], r.results()
+    stopped(r, "last", "two", *left)
+
+
+@check("what 20 commands left running with & goes on after awl's end, each one named")
+def held():
+    left = [f"l{i}" for i in range(20)]
+    r = Run(*[{"tool_calls": [{"name": "bash", "arguments": {"command": f"{S} {n} & echo x"}} for n in some]} for some in (left[:10], left[10:])], up(*left), {"content": "kept"})
+    try:
+        talks(r, *left)
+        assert r.rc == 0 and len(r.names()) == 20, r.err[-600:]
+    finally:
+        kill(r, *left)
+
+
+@check("16 jobs run: a 17th is refused, and a command past its timeout goes on")
+def full():
+    r = Run(*[{"tool_calls": [{"name": "bash", "arguments": {"command": "exec sleep 30", "background": True}}] * n} for n in (12, 5)], bash(f"{S} slow", timeout=1), up("slow"), FAIL)
+    said = r.results()
+    assert "started" in said[15] and said[16].startswith("too many background jobs (16)") and "still running after 1 s: it continues as background job" in said[17], [x[:200] for x in said[14:]]
+    stopped(r, "slow")
+
+
+@check("nothing that goes on after awl's end is called awl, and pkill awl stops none of it")
+def no_awl():
+    names = "job", "rest", "slow", "amp"
+    r = Run(bash(f"{S} job", background=True), bash(f"({S} rest) &", background=True), bash(f"{S} slow", timeout=1), bash(f"{S} amp & echo x"), up(*names), {"content": "kept"}, env=BRIEF)
+    try:
+        assert r.rc == 0 and len(r.names()) == 4, r.err[-600:]
+        assert not awls(r.d), awls(r.d)
+        copiers = [p for p in filter(str.isdigit, os.listdir("/proc")) if alive(p) and open(f"/proc/{p}/comm").read() == "joblog\n" and os.readlink(f"/proc/{p}/cwd") == r.d]
+        shown = subprocess.run(["ps", "-o", "args=", "-p", ",".join(copiers)], capture_output=True, text=True).stdout.split("\n")
+        assert len(copiers) == 4 and [x.strip() for x in shown] == ["joblog"] * 4 + [""], shown
+        talks(r, *names)
+    finally:
+        kill(r, *names)
+
+
+BIG = "echo FIRST LINE; yes 0123456789abcdefghijklmnopqrstuvwxyz | head -c 93000000; echo; sleep 1; echo FINAL RESULT 42"
+CUT = b"\n[awl: the middle of this output is left out here; its last 32 MB follow]\n"
+for how, turn in (("background: true", bash(BIG, background=True)), ("left with &", bash(f"(sleep 0.5; {BIG}) & echo x")),
+                  ("past its timeout", bash(BIG, timeout=1)), ("a command that ends", bash(BIG))):
+    def big(turn=turn, how=how):
+        r = Run(turn, bash("sleep 4; echo x"), bash("true"), {"content": "done"}, env={"AWL_DEADLINE": "30"})
+        log = re.search(r"(/tmp/awl-\S+?\.log)", r.results()[0]).group(1)
+        size = os.stat(log)
+        with open(log, "rb") as f:
+            got = f.read()
+        os.unlink(log)
+        want = (b"x\n" if "&" in how else b"") + b"FIRST LINE\n" + (b"0123456789abcdefghijklmnopqrstuvwxyz\n" * 2513514)[:93000000] + b"\nFINAL RESULT 42\n"
+        assert got == want[:32 << 20] + CUT + want[-(32 << 20):], (len(got), got[-200:])
+        assert size.st_blocks * 512 <= 65 << 20, f"{size.st_blocks * 512} bytes on disk"
+        said = "the first and the last 32 MB of the output" if how == "a command that ends" else "its first and last 32 MB; the middle is left out"
+        assert any(said in x for x in r.results()), r.results()
+    checks.append((f"an output of 93 MB keeps its start and its end in the log, in 64 MB of disk ({how})", big))
+
+
+@check("while an output over 64 MB goes on, the end of its log says where the newest is")
+def growing():
+    r = Run(bash(f"{BIG}; sleep 30", background=True), bash("sleep 3; log=$(ls /tmp/awl-$PPID-job1.log); tail -n 1 $log; head -c $(tail -n 1 $log | sed 's/.*head -c \\([0-9]*\\) .*/\\1/') $log | tail -n 1"), FAIL)
+    said = r.results()[1]
+    assert "until the job ends, its newest output is not here at the end" in said and "\nFINAL RESULT 42\n" in said, said
+
+
+@check("a job whose log was deleted goes on, and its end says so")
+def deleted():
+    r = Run(bash(f"{S} own & sleep 2; seq 100000", background=True), up("own"), bash("rm /tmp/awl-$PPID-job1.log; sleep 2.5"), bash("true"), FAIL)
+    assert any("exited with code 0; output in /tmp/" in x and "(deleted since: that output is lost)]" in x for x in r.results()), r.results()
+    stopped(r, "own")
+
+
+# awl with a /tmp of its own of 1 MB (a mount of the test's own, in a user namespace)
+SMALL = ("unshare", "-Urm", "sh", "-c", f'mount --bind "{W}" /mnt && mount -t tmpfs -o size=1m tmpfs /tmp && mkdir -p "{W}" && mount -n --move /mnt "{W}" && cd "$PWD" && exec "$@"', "sh")
+if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode == 0:
+    @check("a full /tmp stops no server and no job, and what is missing is said")
+    def full_disk():
+        seen = []
+
+        def during(r, pid):
+            talks(r, "amp", "slow", "job")
+            seen.append(r)
+        r = Run(bash("head -c 900000 /dev/zero >/tmp/fill; echo filled"), bash("seq 100000; echo END", background=True), bash("sleep 0.5; ls -s /tmp; tail -c 100 /tmp/awl-$PPID-job1.log"),
+                bash(f"{S} amp & echo x"), bash(f"{S} slow", timeout=1), bash(f"{S} job", background=True), up("amp", "slow", "job"), bash("touch up; sleep 1.5"),
+                bash("rm /tmp/fill; seq 3; sleep 0.2"), FAIL, during=during, wrap=SMALL)
+        said = "\n".join(r.results())
+        assert seen and "(part of it is missing: the disk was full)]" in said and "[awl: the disk was full: some output is missing here]" in said, said
+        stopped(r, "amp", "slow", "job")
+else:
+    print("skip a full /tmp: no mount in a user namespace here")
+
+
+@check("a job that opens its output again by name keeps its log, and is stopped by a run that fails")
+def reopened():
+    r = Run(bash("echo a; echo b >/dev/stderr; echo c >/dev/stdout; echo d", background=True), bash("sleep 0.5; cat /tmp/awl-$PPID-job1.log"),
+            bash(f"{S} name >/dev/stdout 2>&1 & true", background=True), bash(f"{S} three 3>&1 >/dev/null 2>&1 & true", background=True),
+            bash(f"{S} amp >/dev/stdout 2>&1 & true"), bash(f"{S} held 3>&1 >/dev/null 2>&1 & true"), up("name", "three", "amp", "held"), FAIL)
+    assert "a\nb\nc\nd\n" in r.results()[1], r.results()[1]
+    stopped(r, "name", "three", "amp", "held")
+
+
 def one(c):
     try:
+        t0 = time.time()
         c[1]()
-        return f"ok   {c[0]}"
+        return f"ok   {c[0]} ({time.time() - t0:.1f} s)"
     except Exception as e:
         return f"FAIL {c[0]}: {type(e).__name__}: {str(e)[:700]}"
 
