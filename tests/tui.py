@@ -6205,6 +6205,26 @@ def fork_rewind():
 fork_rewind()
 
 
+def fork_compact_rewind():
+    """A /compact in a fork takes nothing from the original: a rewind there still offers its files."""
+    t = Forks([write_call("a.txt", "one\n"), {"content": "r1 " + "word " * 3000}, {"content": "r2"}, {"content": "r3"}], AWL_SANDBOX="off")
+    t.say("first", "r1")
+    old = t.files()[0]
+    t.fork()
+    t.say("second", "r2")
+    short = t.say("/compact", "fresh context: ")
+    t.back(old)
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    offered = t.until("conversation and files")
+    t.send("\r")
+    check("/fork, /compact there, then a rewind in the original: its files are offered and put back", short and offered and t.until("put back 1 file") and t.text("a.txt") is None, (short, offered, t.plain()[-300:]))
+    t.close()
+
+
+fork_compact_rewind()
+
+
 def fork_rewind_before():
     """Rewind a fork to before the point where it was forked: the original's later changes stay, and the user and the model are told."""
     line = "not put back: what the original conversation changed after this point, before the fork (/undo it there)"
@@ -6412,6 +6432,8 @@ def fork_refused():
     copy = open(new).read() if new else ""
     check("/fork of what a full disk did not take: refused while it is missing; with room again the copy has it, and so has the original", refused and "while full" in copy and "third" in copy and "third" in open(old).read(), t.plain()[-300:])
     check("... and what follows is in the copy alone, in whole lines", t.say("after it", "fourth") and "fourth" not in open(old).read() and "fourth" in [json.loads(x).get("content") for x in open(new or old)], t.plain()[-300:])
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (os.path.getsize(new or old) + 30, resource.RLIM_INFINITY))
+    check("... and a second full disk, in the copy, is said again", t.say("full again", "this conversation is not being saved"), t.plain()[-300:])
     t.close()
 
 
