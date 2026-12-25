@@ -3429,7 +3429,8 @@ const Editor = struct {
         const i = um[um.len - 1 - k];
         const turn = agent.turnFrom(i);
         var put_back = false;
-        if (turn > 0 and @import("undo.zig").newest() >= turn) {
+        const changed = turn > 0 and @import("undo.zig").newest() >= turn;
+        if (changed) {
             const opts = [_][]const u8{ "conversation and files: put back the files changed since", "conversation only: files stay as they are now" };
             put_back = (pick("rewind", &opts, "", .{}) orelse return) == 0;
         }
@@ -3460,6 +3461,10 @@ const Editor = struct {
             ui.note("{s}put back {d} file{s}", .{ ui.eachLine(o.items()), n, if (n == 1) "" else "s" });
         } else if (turn > 0) {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
+            var o = Buf.init(1 << 20);
+            defer o.free();
+            if (!changed) @import("undo.zig").notTracked(&o);
+            if (o.len > 0) ui.note("{s}", .{ui.asIs(std.mem.trimEnd(u8, o.items(), "\n"))});
         }
         if (original) {
             ui.note("not put back: what the original conversation changed after this point, before the fork ({s})", .{if (deleted) "that conversation is deleted" else "/undo it there"});

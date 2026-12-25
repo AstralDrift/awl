@@ -26,6 +26,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   everybody, and the answer says what the file has now and what it had.
 - What a command changed or deleted comes back with its owner, group and setuid and setgid bits too, its folders as well. An `/undo` by root made
   such files root's. What awl does not know, or may not give back, the answer says.
+- `/rewind` says when the changes of the commands it goes back over were not tracked, as `/undo` does.
 - `/rewind` on a full disk no longer loses the end of the conversation it says it keeps: awl writes what waited first, and stays where it is when
   there is no room. A conversation that was never saved is no longer called kept.
 - `/undo` and `/rewind` put back only what the conversation you are in changed, and what a deleted one did. After `f` in the agents

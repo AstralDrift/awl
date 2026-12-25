@@ -6418,6 +6418,18 @@ def fork_refused():
 fork_refused()
 
 
+def rewind_untracked():
+    """A rewind past a command whose changes awl could not track says so, as /undo does."""
+    t = Forks([bash_calls("echo x >a.txt"), {"content": "r1"}], AWL_SANDBOX="off", HOME=tempfile.mkdtemp(), run=("sh", "-c", "HOME=$PWD exec \"$0\" \"$@\"", AWL))
+    t.say("p1", "r1")
+    t.rewind(("\r", "rewound \u00b7 "))
+    check("/rewind of a turn whose commands were not tracked: said, and the file stays", "changes made by commands are not tracked in this session" in t.plain() and t.text("a.txt") == "x\n", t.plain()[-400:])
+    t.close()
+
+
+rewind_untracked()
+
+
 def rewind_full_disk():
     """A rewind while a full disk holds back the end of the conversation loses none of it."""
     import resource

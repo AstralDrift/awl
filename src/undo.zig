@@ -391,7 +391,7 @@ pub fn undo(write: Write, out: *Buf) usize {
 
 var git_failed: u32 = 0;
 
-fn notTracked(out: *Buf) void {
+pub fn notTracked(out: *Buf) void {
     if (shell == .off and !shell_said) {
         out.print("(changes made by commands are not tracked in this session: {s})\n", .{shell_why});
         shell_said = true;
