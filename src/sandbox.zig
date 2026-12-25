@@ -3512,14 +3512,21 @@ const Forker = struct {
                 r.run(r.child);
             }
             defer if (linux.errno(piped) == .SUCCESS) for (gate) |end_of_gate| sys.close(end_of_gate);
-            sys.writeAll(fd, std.mem.asBytes(&pid_rc)) catch {
-                if (linux.errno(pid_rc) == .SUCCESS) endLost(@intCast(pid_rc));
+            const forked = linux.errno(pid_rc) == .SUCCESS;
+            deliver(fd, pid_rc) catch {
+                if (forked) endLost(@intCast(pid_rc));
                 return 1;
             };
-            if (linux.errno(pid_rc) == .SUCCESS) sys.writeAll(gate[1], "g") catch {
+            if (forked) sys.writeAll(gate[1], "g") catch {
                 _ = linux.kill(@intCast(pid_rc), .KILL);
             };
         }
+    }
+
+    fn deliver(fd: i32, pid_rc: usize) !void {
+        var heard: [1]u8 = undefined;
+        try sys.writeAll(fd, std.mem.asBytes(&pid_rc));
+        if (try sys.read(fd, &heard) != heard.len) return error.Closed;
     }
 
     fn endLost(pid: linux.pid_t) void {
@@ -3543,6 +3550,7 @@ const Forker = struct {
         var pid_rc: usize = undefined;
         try sys.writeAll(channel, std.mem.asBytes(&r));
         if (try sys.read(channel, std.mem.asBytes(&pid_rc)) != @sizeOf(usize)) return error.Closed;
+        try sys.writeAll(channel, &.{1});
         return pid_rc;
     }
 };

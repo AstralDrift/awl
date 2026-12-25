@@ -3229,7 +3229,7 @@ fn jobEnded(id: usize, in: u32, agent: bool, exit: ?u32) void {
 pub fn reapJobs(out: *Buf, held: bool) void {
     seeEnds();
     for (&jobs) |*j| {
-        if (j.pid == 0 or (!j.awaited() and !held)) continue;
+        if (j.pid == 0 or j.end == 0 or (!j.awaited() and !held)) continue;
         var status: u32 = 0;
         const rc = linux.wait4(j.pid, &status, 1, null); // WNOHANG
         if (linux.errno(rc) != .SUCCESS or rc == 0) continue;

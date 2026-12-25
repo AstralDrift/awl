@@ -1023,12 +1023,7 @@ fn askUser() tools.Answer {
             quiet_until = sys.nowNs() + quiet_ns;
             continue;
         }
-        while (std.mem.allEqual(u8, b[0..n], 27) and !ta_paste and n < 8) { // more behind it: a marker cut after its Esc
-            if (!inBurst("", 30)) return .cancel;
-            const more = terminal.read(b[n..]);
-            if (more == 0) return .cancel;
-            n += more;
-        }
+        if (escHeld(&b, &n)) return .cancel;
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
         // an arrow): pasted text is type-ahead for the draft, and no letter or newline in it allows anything.
         if (n > 1 or b[0] == 27 or ta_paste or esc != .none) {
@@ -1040,6 +1035,7 @@ fn askUser() tools.Answer {
                 }
                 if (!inBurst("", 60)) break;
                 n = terminal.read(&b);
+                if (n > 0 and esc == .none and escHeld(&b, &n)) return .cancel;
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
                 showDraft();
@@ -1080,6 +1076,16 @@ fn askUser() tools.Answer {
             else => {},
         }
     }
+}
+
+fn escHeld(b: *[512]u8, n: *usize) bool {
+    while (!ta_paste and std.mem.allEqual(u8, b[0..n.*], 27)) {
+        if (n.* > 2 or !inBurst("", 30)) return true;
+        const more = terminal.read(b[n.*..]);
+        if (more == 0) return true;
+        n.* += more;
+    }
+    return false;
 }
 
 const quiet_ns = std.time.ns_per_s;
@@ -1986,7 +1992,10 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
             }
             for (l, 1..) |*e, k| {
                 var ab: [32]u8 = undefined;
-                ui.note("{d:>2}  {s:<10}  {s}{s}", .{ k, e.age(&ab), e.prompt(), if (std.mem.eql(u8, e.file(), std.fs.path.basename(session.path))) "  (this one)" else "" });
+                var named = Buf.init(4096);
+                defer named.free();
+                addNamed(&named, e, 400);
+                ui.note("{d:>2}  {s:<10}  {s}", .{ k, e.age(&ab), named.items() });
             }
             ui.note("/resume N to open one", .{});
         } else {
@@ -1997,8 +2006,20 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
             }
             var pb: [512]u8 = undefined;
             const p = session.pathOf(&l[k - 1], &pb) orelse return false;
-            openSession(p);
+            openSession(p, .saved);
         }
+    } else if (eq(u8, text, "/fork") or std.mem.startsWith(u8, text, "/fork ")) {
+        if (text.len > "/fork".len) {
+            ui.note("/fork takes no words: fork first, then send them", .{});
+            if (editor) |e| e.keep(marked_text.bytes);
+            return false;
+        }
+        var pb: [600]u8 = undefined;
+        const p = dash.fork(session.path, &pb) catch |e| {
+            ui.note("{s}", .{session.whyNoFork(e)});
+            return false;
+        };
+        openSession(p, .forked_here);
     } else if (eq(u8, text, "/copy") or eq(u8, text, "/copy code")) {
         const all = ui.reply.items();
         const t = if (text.len > 5) ui.lastCodeBlock(all) orelse "" else std.mem.trim(u8, all, "\n");
@@ -2013,7 +2034,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         const n = tools.undoLast(&o);
         const list = std.mem.trimEnd(u8, o.items(), "\n");
         if (n == 0) {
-            ui.note("nothing to undo{s}{s}", .{ ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
+            ui.note("nothing to undo{s}{s}{s}", .{ if (@import("undo.zig").elsewhere()) " in this conversation" else "", ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
         } else {
             ui.note("{s}", .{ui.eachLine(list)});
             filesBack(n);
@@ -2254,7 +2275,7 @@ fn promptAt(i: usize, room: []u8, into: *Buf) marked.Text {
 
 /// Continue the session at `p` here (the current one stays saved). Refused while another
 /// awl (a background agent, or a TUI in another terminal) has it open.
-fn openSession(p: []const u8) void {
+fn openSession(p: []const u8, how: enum { saved, forked, forked_here }) void {
     if (agents.busyElsewhere(p)) |o| {
         ui.note("that session is in use by {s} (pid {d}); ← shows it", .{ if (o.kind == .bg) "a background agent" else "awl in another terminal", o.pid });
         return;
@@ -2262,6 +2283,10 @@ fn openSession(p: []const u8) void {
     var bb: [4500]u8 = undefined; // locked by an awl that keeps no status file (awl -p)
     // the conversation open here is locked by this awl itself, and close below lets it go
     if (!std.mem.eql(u8, p, session.path) and session.locked(p)) return ui.note("{s}", .{session.busyNote(p, &bb)});
+    if (how == .forked_here) if (session.goOnIn(p)) {
+        tools.endPrefixes();
+        return ui.note("forked · /resume has the original · both use the same project files", .{});
+    } else |e| return if (e == error.Busy) ui.note("{s}", .{session.busyNote(p, &bb)}) else ui.err("cannot open {s}", .{p});
     var ob: [512]u8 = undefined; // the conversation to go back to if `p` cannot be opened
     const old = ob[0..session.path.len];
     @memcpy(old, session.path);
@@ -2275,11 +2300,19 @@ fn openSession(p: []const u8) void {
         if (old.len == 0) session.restart() else _ = agent.resume_(old) catch session.restart();
         return;
     };
-    var tb: [160]u8 = undefined;
-    var sb: [16384]u8 = undefined;
-    ui.note("resumed {d} message{s} · {s}", .{ n, if (n == 1) "" else "s", agents.titleOf(p, &tb, &sb) });
+    sayResumed(p, n);
     if (session.filled > 0) ui.note("{d} call(s) had no result (awl was stopped while they ran): the model is told they may have run in part", .{session.filled});
     recap();
+    if (how != .saved) ui.note("forked · /resume has the original · both use the same project files", .{});
+}
+
+pub fn sayResumed(p: []const u8, n: usize) void {
+    var tb: [160]u8 = undefined;
+    var sb: [16384]u8 = undefined;
+    var fb: [160]u8 = undefined;
+    const title = agents.titleOf(p, &tb, &sb);
+    const from = agents.forkOf(p, title, &fb);
+    ui.note("resumed {d} message{s} · {s}{s}{s}", .{ n, if (n == 1) "" else "s", fit.row(title, tb.len), if (from.len > 0) " · " else "", fit.row(from, fb.len) });
 }
 
 // ---- background agents, seen from the prompt ----
@@ -2613,6 +2646,14 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
 }
 
 /// /resume without a number: choose from this folder's sessions.
+fn addNamed(o: *Buf, e: *const session.Entry, w: usize) void {
+    var tb: [200]u8 = undefined;
+    const from = fit.row(e.fork(), w / 2);
+    const tags = std.fmt.bufPrint(&tb, "{s}{s}{s}{s}", .{ if (from.len > 0) "  (" else "", from, if (from.len > 0) ")" else "", if (std.mem.eql(u8, e.file(), std.fs.path.basename(session.path))) "  (this one)" else "" }) catch "";
+    o.add(fit.row(e.prompt(), w -| colsOf(tags)));
+    o.add(tags);
+}
+
 fn resumePicker(l: []session.Entry) ?usize {
     var text = Buf.init(64 << 10);
     defer text.free();
@@ -2620,7 +2661,8 @@ fn resumePicker(l: []session.Entry) ?usize {
     var ends: [64]usize = undefined;
     for (l, 0..) |*e, k| {
         var ab: [32]u8 = undefined;
-        text.print("{s:<11} {s}{s}", .{ e.age(&ab), e.prompt(), if (std.mem.eql(u8, e.file(), std.fs.path.basename(session.path))) "  (this one)" else "" });
+        text.print("{s:<11} ", .{e.age(&ab)});
+        addNamed(&text, e, @as(usize, sys.termCols()) -| 15);
         ends[k] = text.len;
     }
     var start: usize = 0;
@@ -2712,6 +2754,7 @@ const commands = [_]Cmd{
     .{ .name = "/new", .also = &.{"/clear"}, .desc = "new conversation (also /clear)" },
     .{ .name = "/resume", .arg = "[N]", .desc = "open a saved conversation" },
     .{ .name = "/rewind", .desc = "go back to an earlier prompt" },
+    .{ .name = "/fork", .desc = "go on in a copy, keep this one" },
     .{ .name = "/diff", .desc = "show the uncommitted changes" },
     .{ .name = "/agents", .desc = "agents & sessions (same as ←)" },
     .{ .name = "/bg", .arg = "TASK", .desc = "background agent on TASK" },
@@ -2790,8 +2833,7 @@ const help_keys = [_][2][]const u8{
     .{ "Ctrl-P", "switch model" },
     .{ "Ctrl-O", "next view: compact, normal, detailed, behind the scenes" },
     .{ "Ctrl-T", "show or hide the task checklist" },
-    .{ "Ctrl-G", "write or read the prompt in $EDITOR" },
-    .{ "Ctrl-L", "clear the screen" },
+    .{ "Ctrl-G, Ctrl-L", "Ctrl-G: the prompt in $EDITOR; Ctrl-L clears the screen" },
     .{ "@file", "attach a file or an image (Ctrl-V: the clipboard's)" },
     .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
 };
@@ -3384,9 +3426,10 @@ const Editor = struct {
         @memcpy(old, session.path);
         var tb: [160]u8 = undefined;
         var sb: [16384]u8 = undefined;
-        const title = agents.titleOf(old, &tb, &sb);
-        var nb: [200]u8 = undefined;
-        if (!std.mem.endsWith(u8, title, "(before rewind)")) _ = agents.putSidecar(old, ".title", std.fmt.bufPrint(&nb, "{s} (before rewind)", .{cutCols(title, 150)}) catch title);
+        const named = agents.titleOf(old, &tb, &sb);
+        const title = std.mem.cutSuffix(u8, named, " (before rewind)") orelse named;
+        agents.nameCopy(old, old, " (before rewind)");
+        const original = agent.originalWorkedFrom(i) and (put_back or turn == 0);
         agent.restartSessionAt(i);
         agent.rewind(i);
         ui.clearPlan();
@@ -3398,6 +3441,10 @@ const Editor = struct {
             ui.note("{s}put back {d} file{s}", .{ ui.eachLine(o.items()), n, if (n == 1) "" else "s" });
         } else if (turn > 0) {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
+        }
+        if (original) {
+            ui.note("not put back: what the original conversation changed after this point, before the fork (/undo it there)", .{});
+            agent.pending_note.print("[The user rewound the conversation to here{s}. Files that the conversation it was forked from changed after this point were kept as they are now; read before you edit.]", .{if (put_back) ", and the files changed in it since the fork were put back" else ""});
         }
         ui.note("rewound · the conversation before it is kept in ← as “{s} (before rewind)”", .{fit.row(title, 40)});
         const n = @min(prompt_text.len, self.text.len);
@@ -3497,7 +3544,9 @@ const Editor = struct {
         modal = false;
         switch (a) {
             .close => {},
-            .open => |p| openSession(p),
+            .open => |p| openSession(p, .saved),
+            .forked => |p| openSession(p, .forked),
+            .forked_here => |p| openSession(p, .forked_here),
         }
         watch_until = sys.nowNs() + 15 * std.time.ns_per_s; // an agent may have been started
         _ = pollAgentsAs(true);
@@ -3514,7 +3563,11 @@ const Editor = struct {
         ui.hold(false);
         switch (a) {
             .close => {},
-            .open => |p| if (q_n > 0) ui.note("not opened: what you queued here runs first; open it again after that", .{}) else openSession(p),
+            .open, .forked, .forked_here => |p| if (q_n > 0) ui.note("not opened: what you queued here runs first; open it again after that", .{}) else openSession(p, switch (a) {
+                .forked => .forked,
+                .forked_here => .forked_here,
+                else => .saved,
+            }),
         }
         watch_until = sys.nowNs() + 15 * std.time.ns_per_s;
         _ = pollAgentsAs(true);

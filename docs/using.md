@@ -50,6 +50,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/new` | new conversation (also `/clear`) |
 | `/resume [N]` | open a saved conversation |
 | `/rewind` | go back to an earlier prompt |
+| `/fork` | go on in a copy of this conversation; the original stays as it is ([Forks](#forks)) |
 | `/diff` | show the uncommitted changes |
 | `/agents` | agents and sessions (same as ←) |
 | `/agy` | the agy tool: which agy awl found (or why none), its model, whether it is signed in, its quota ([agy.md](agy.md)) |
@@ -60,7 +61,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/model [NAME]` | switch model (`AWL_SWITCH_REASONING`: `keep` sends earlier reasoning to the new model, `drop` strips it) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
-| `/undo` | undo the last turn's file edits |
+| `/undo` | undo the last turn's file edits, in this conversation |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
 | `/expand [N]` | a tool output or a diff in full: the last one, or number N (a row that was cut names it) |
 | `/view [NAME]` | how much of the work shows: `compact`, `normal`, `detailed` or `behind` ([Views](#views)) |
@@ -212,7 +213,7 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   timeline: [log.md](log.md).
 - Esc Esc at an empty prompt (or `/rewind`) goes back to before an earlier prompt: pick it, then
   choose whether the files changed since go back too (tracked like `/undo`). The prompt returns to the input line, and
-  the conversation as it was stays in ← as "… (before rewind)".
+  the conversation as it was stays in ← as "… (before rewind)". `/undo` there puts back its turns too, if they were not yet.
 - `/undo` puts back the files the last turn wrote, edited or changed with commands; repeat it to go
   further back ([safety.md](safety.md) says what commands' changes it covers).
 - `/diff` shows every uncommitted change, new files included, colored, then the files changed and
@@ -277,6 +278,27 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 - The text given to `-p` counts as typed, whatever wrote it: a script that puts other text into it can
   name a skill that way. There an unknown `/skill:NAME` exits 2 before any request only at the start of
   the prompt; elsewhere it is text.
+
+## Forks
+
+`/fork` copies the conversation and goes on in the copy, to try something else from the same point; `f` in the
+agents view does the same for the selected one. The original stays as it is: `/resume` opens it again.
+**A fork copies the conversation, not the files**: both work on the same files of the project. For files of its
+own, start awl in a git worktree. After `/compact` the copy goes on with the compacted context; `/resume`, and a fork
+of a conversation that is not open here, send the whole conversation again, since only that is in the file.
+
+- The fork is named `… (fork)`. The agents view says which conversation it is from (`fork of “…”`), and so do
+  `/resume`, `awl -c` and `awl -r` when the name does not. `awl -c` opens the fork: it is the newest.
+- `/undo` and `/rewind` put back only what the conversation you are in changed. A file the other one changed
+  since is left alone and named, and what it was is kept: undo it there first, then `/undo` here puts it back.
+  A rewind to before the fork leaves what the original changed after that point; awl says so to you and to the model.
+- Background jobs belong to this awl window: they go on, and you and the model hear of their end where you are then.
+- Images, and what you typed or pasted, are in the copy. What you allowed with `p` asks again. A subagent is
+  continued only in the original.
+- Typed while a turn runs, `/fork` waits for its end, and so has the reply. Words after it are not sent: fork, then type them.
+- Not forked, and awl says so: a conversation with no message yet, one whose turn runs in another awl, a subagent
+  (its parent continues it), a session file over 1 GB, and one that could not be saved whole. When the copy does
+  not fit on the disk, nothing of it is left and you stay where you were.
 
 ## Planned steps (AWL_PLAN)
 
@@ -409,7 +431,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 - One that failed or timed out shows why, and the path of its log, in the preview; the note at the prompt gives
   the reason too.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
-  `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks
+  `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` [forks](#forks) it and opens the copy; `⌫` deletes (asks
   first); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
 - **Background jobs** lists this awl's background shell jobs, and what a command left running with `&`: the
   command, how long it has run (and `no output for …` after 10 s without any), and once ended its exit code. The
