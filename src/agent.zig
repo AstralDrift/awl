@@ -41,6 +41,7 @@ var turn = llm.Turn{};
 pub fn lastText() []const u8 {
     return std.mem.trim(u8, turn.content.items(), " \t\r\n");
 }
+var answer = Buf.init(4 << 20);
 var out = Buf.init(tools.out_cap + 4096);
 // A bash call with AWL_PLAN steps: its result and theirs, each under a header (virtual until written).
 var res_plan = Buf.init((tools.out_cap + 4096 + plan.header_max + 512) * (plan.max_steps + 1) + 8192);
@@ -847,6 +848,7 @@ fn failure(e: anyerror) []const u8 {
         error.Connect => std.fmt.bufPrint(&S.b, "cannot connect to {s}", .{cfg.url.host}) catch "cannot connect",
         error.Closed => "the server closed the connection",
         error.Timeout => "no data from the server",
+        error.Tls => @import("tls.zig").detail,
         else => @errorName(e),
     };
 }
@@ -1230,6 +1232,17 @@ pub var wait_jobs = false;
 const agent_wait_ms = 10 * std.time.ms_per_min;
 const job_wait_ms = 30 * std.time.ms_per_s;
 
+fn workWait() u64 {
+    return if (tools.agentsRunning() > 0) agent_wait_ms else job_wait_ms;
+}
+
+fn waitWork(most: u64) error{Cancel}!u64 {
+    ui.note("waiting for {d} background job(s) or agent(s) to finish", .{tools.jobsRunning()});
+    const wait_ms = @min(most, timeLeftMs() orelse most); // AWL_DEADLINE: no wait past the stop point
+    try tools.waitJobs(wait_ms, &out);
+    return wait_ms;
+}
+
 pub const no_prompt = marked.Text{ .bytes = "" };
 
 pub fn user(text: []const u8, prompt: marked.Text) void {
@@ -1454,6 +1467,7 @@ fn startDeadline(t0: u64) void {
     const from = if (deadline_from != 0) deadline_from else t0;
     deadline_from = 0; // a later run (a background agent's follow-up, the next prompt) counts from its own start
     end_at = 0;
+    sys.answer_by = 0;
     stop_at = 0;
     wrap_at = 0;
     if (deadline_at != 0) {
@@ -1462,6 +1476,7 @@ fn startDeadline(t0: u64) void {
     } else if (deadline_s > 0) {
         end_at = from + deadline_s * std.time.ns_per_s;
     } else return;
+    sys.answer_by = end_at;
     dl_from = from;
     const len = end_at -| from;
     dl_total = (len + std.time.ns_per_s / 2) / std.time.ns_per_s; // the meter's "of", counted from where its time is
@@ -1667,6 +1682,7 @@ fn runSteps() Outcome {
     var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     var looped: u8 = 0; // replies in a row stopped for repeating themselves (AWL_REPEAT)
+    answer.reset();
     ui.newTurn();
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
@@ -1677,6 +1693,7 @@ fn runSteps() Outcome {
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);
             say(text, "steer");
+            answer.reset();
         };
         if (step > 0 or ctx_mode != .compact) _ = makeRoom(false, true); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
@@ -1712,7 +1729,7 @@ fn runSteps() Outcome {
                 error.Timeout => ui.err("no data from the model at {s} for {d} s (AWL_TIMEOUT); giving up", .{ cfg.url.host, @divTrunc(http.idle_ms, 1000) }),
                 error.Tls => ui.err("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ cfg.url.host, @import("tls.zig").detail }),
                 error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), ui.asIs(if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "") }),
-                error.Closed => ui.err("the model server at {s} closed the connection", .{cfg.url.host}),
+                error.Closed => ui.err("the model server at {s} closed the connection before its reply was complete (no finish_reason, no [DONE])", .{cfg.url.host}),
                 else => ui.err("stream failed: {s}", .{@errorName(e)}),
             }
             return .failed;
@@ -1728,13 +1745,23 @@ fn runSteps() Outcome {
         forced = 0;
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
-        // No text and no call (an engine hiccup, an answer left in the reasoning) is not the model ending its turn:
-        // the same request goes again with nothing added, twice at most, then the run fails rather than end as done
-        // with no answer (-p exit 0, an empty summary). Cut replies have their own notes below; with background
-        // work running, an empty reply waits for it as before. A tool call left in the reasoning is not empty:
-        // the text-call note below asks for it (resending the same request would likely bring it back), unless
-        // no reasoning goes back (AWL_KEEP_REASONING=0), where the note would name text the model cannot see.
-        if (turn.n == 0 and !turn.length_cut and !turn.think_cut and turn.repeat == .none and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and tools.jobsRunning() == 0 and (keep_reasoning == 0 or textCall() == null)) {
+        out.reset();
+        const blank = turn.n == 0 and !turn.length_cut and !turn.think_cut and turn.repeat == .none and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and (keep_reasoning == 0 or textCall() == null);
+        const answered = blank and answer.len > 0 and textCall() == null;
+        const ask = wait_jobs or tools.jobsRunning() == 0;
+        const stands = answered and (empty >= 2 or !ask);
+        if (blank and !answered and wait_jobs and tools.jobsRunning() > 0) {
+            tools.reapJobs(&out, false);
+            if (out.len == 0) _ = waitWork(workWait()) catch {
+                ui.interrupted();
+                return .cancelled;
+            };
+            if (out.len == 0 and pastStop()) {
+                why = .deadline;
+                break :steps;
+            }
+        }
+        if (blank and !stands and out.len == 0 and ask) {
             empty += 1;
             if (empty > 2) {
                 ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
@@ -1755,6 +1782,7 @@ fn runSteps() Outcome {
             continue;
         }
         empty = 0;
+        if (!stands) answer.reset();
         // A partial tool batch cannot be replayed or sent back as assistant history.
         if (turn.repeat == .bash or turn.repeat == .args) {
             ui.reply.reset();
@@ -1776,7 +1804,7 @@ fn runSteps() Outcome {
             addUser("[awl: a repeating shell command exceeded the system argument limit. No calls from that reply ran. Use a short command or write a file instead.]", "awl");
             continue;
         }
-        pushAssistant(step);
+        if (!stands) pushAssistant(step);
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
@@ -1825,7 +1853,7 @@ fn runSteps() Outcome {
             for (turn.calls[0..turn.n], 0..) |*c, i| pushResult(c, step, i, cut_call_note, .{ .t = sys.wallMs(), .status = .cut, .by = .awl });
             continue;
         }
-        if (turn.n == 0) if (textCall()) |tc| {
+        if (turn.n == 0 and out.len == 0) if (textCall()) |tc| {
             // The server's tool-call parser missed a call the model wrote as text: nothing ran, and
             // the reply may not be an answer. Ask again (at most twice in a row); the text never runs.
             if (session.event("text_call", sys.wallMs())) |w| { // the third one too, before the run fails
@@ -1846,15 +1874,13 @@ fn runSteps() Outcome {
             continue;
         };
         if (turn.n == 0) {
+            if (!blank) answer.add(ui.reply.items());
             // A background job or agent that finished is told now, and the model goes on (as Claude
             // Code does). With nobody to come back (-p, --bg, --sub), awl waits for the next one.
-            out.reset();
             tools.reapJobs(&out, false);
             if (out.len == 0 and wait_jobs and !waited_out and tools.jobsRunning() > 0) {
-                ui.note("waiting for {d} background job(s) or agent(s) to finish", .{tools.jobsRunning()});
-                const most: u64 = if (tools.agentsRunning() > 0) agent_wait_ms else job_wait_ms;
-                const wait_ms = @min(most, timeLeftMs() orelse most); // AWL_DEADLINE: no wait past the stop point
-                tools.waitJobs(wait_ms, &out) catch {
+                const most = workWait();
+                const wait_ms = waitWork(most) catch {
                     ui.interrupted();
                     return .cancelled;
                 };
@@ -1865,6 +1891,7 @@ fn runSteps() Outcome {
                 }
             }
             if (out.len > 0) {
+                if (stands) pushAssistant(step);
                 withhold(&out);
                 const note = std.mem.trimEnd(u8, out.items(), "\n");
                 ui.background(note);
@@ -1875,6 +1902,10 @@ fn runSteps() Outcome {
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
+            if (stands) {
+                ui.reply.reset();
+                ui.reply.add(answer.items());
+            }
             return .done;
         }
         defer tools.stopAgents(); // any not reached (an interrupt)
@@ -2772,6 +2803,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     if (with_msgs) capImages();
     const sent = estBytes(head.len + (if (with_msgs) msgs.len else 0) + tail.len);
     var reauth = false;
+    const first_ip = cfg.url.ip;
+    var looked = false;
     fitCap(sent, with_msgs, tail);
     retry_past_deadline = false;
     while (true) {
@@ -2814,10 +2847,11 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                     408, 425, 429, 502...504, 506...599 => true,
                     else => false,
                 },
-                error.Closed, error.Connect, error.Timeout => true,
+                error.Closed, error.Timeout, error.Connect => true,
+                error.Tls => elsewhere(first_ip) or !looked and try serverMoved(),
                 // a "too long" error event: compaction's, as a 400 that says so
                 error.Server => !llm.lasting and !tooLong(e),
-                else => false, // Cancel; Tls, Http, Resolve, Sys: the same request would fail the same way
+                else => false,
             };
             // only a request that carries the conversation: compaction holds slices into msgs
             // llama.cpp without --mmproj answers 500 ("image input is not supported"), others 400 or 404
@@ -2865,6 +2899,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 ui.warn("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
             } else ui.retrying(failure(e), attempt + 2, max_retries + 1, ms);
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
+            if (e == error.Tls and looked) cfg.url.ip = first_ip else if (e != error.Status and e != error.Server and e != error.Tls) _ = try serverMoved();
+            looked = true;
             attempt += 1;
             continue;
         };
@@ -2873,6 +2909,16 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         if (with_msgs and img_n > 0) images_ok = true;
         return;
     }
+}
+
+fn serverMoved() error{Cancel}!bool {
+    const old = cfg.url.ip;
+    http.resolve(&cfg.url) catch |e| return if (e == error.Cancel) error.Cancel else false;
+    return elsewhere(old);
+}
+
+fn elsewhere(ip: [4]u8) bool {
+    return !std.mem.eql(u8, &ip, &cfg.url.ip);
 }
 
 /// What a request outside the step loop is for ("summary", "report"); "" for a step.
@@ -3935,7 +3981,7 @@ fn compact(most: u64) bool {
     const step_at = lastStep();
     if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(sizeOf(message(step_at))) *| used / all <= keep) k = @min(k, step_at);
     if (k <= 1 or (k == 2 and recs[1].awl)) return false;
-    const retrieve = ctx_mode == .fresh and session.view_path.len > 0;
+    const retrieve = ctx_mode == .fresh and session.viewWhole();
     if (retrieve)
         ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ used / 1000, ctx_limit / 1000, session.view_path })
     else

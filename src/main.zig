@@ -31,7 +31,10 @@ fn shortPanic(msg: []const u8, _: ?usize) noreturn {
 }
 
 fn notSaved() void {
-    ui.note("this conversation is not being saved: awl cannot write {s} (no permission, or the disk is full); awl log and -c will not have it", .{if (session.path.len > 0) session.path else "a session file (no HOME)"});
+    ui.note("this conversation is not being saved: awl cannot write {s} (no permission, or the disk is full); awl log and -c will not have it{s}", .{
+        if (session.path.len > 0) session.path else "a session file (no HOME)",
+        if (session.late.len > 0) ", unless there is room again before it ends" else "",
+    });
 }
 
 const about =
@@ -276,9 +279,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     @import("look.zig").mono = ui.no_color;
     ui.loadTheme();
 
-    var cwd_b: [4096]u8 = undefined;
-    const cwd_rc = linux.getcwd(&cwd_b, cwd_b.len);
-    const cwd = if (linux.errno(cwd_rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
+    const cwd = tools.workdir();
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
     const mcp = @import("mcp.zig");
     mcp.hide(); // awl's settings are locked, or known not to be, before any of them is read
@@ -453,22 +454,24 @@ fn run(init: std.process.Init.Minimal) u8 {
         const o = agent.run();
         tools.stopBgAll(); // a run at its limit does not wait for them; what they used is in its count
         if (json) jsonResult(o, t0);
-        if (o == .done and tools.jobs_outlive) tools.leaveJobs();
-        if (tools.subagent and !json) sys.writeAll(sys.stdout, switch (o) { // the parent's tool result
+        if (o == .done and sys.unsent == null and tools.jobs_outlive) tools.leaveJobs();
+        if (tools.subagent and !json) _ = sys.answer(switch (o) { // the parent's tool result
             .done => agent.lastText(), // empty: the parent says it ended without an answer
             .max_steps => "the subagent reached its step limit (AWL_MAX_STEPS) before it answered",
             .deadline => if (agent.lastText().len > 0) agent.lastText() else "the subagent stopped at its deadline (AWL_DEADLINE) before it answered",
             .budget => if (agent.lastText().len > 0) agent.lastText() else "the subagent stopped at its token budget (AWL_BUDGET_TOKENS) before it answered",
             .cancelled => "the subagent was stopped",
             .failed => summary.lastError(),
-        }) catch {};
+        });
+        const cut_answer = "stdout did not take the whole answer: {s}";
+        if (sys.unsent) |why| if (o == .done) ui.err(cut_answer, .{why}) else ui.warn(cut_answer, .{why}) else if (sys.unsent_before) |why| ui.warn("stdout did not take all of the text before the answer: {s}", .{why});
         const rc: u8 = switch (o) {
-            .done => 0,
+            .done => @intFromBool(sys.unsent != null),
             .cancelled => 130,
             else => 1,
         };
         summary.write(switch (o) {
-            .done => .done,
+            .done => if (sys.unsent == null) .done else .error_,
             .cancelled => .cancelled,
             .failed => .error_,
             .max_steps => .step_limit,
@@ -619,7 +622,7 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
     var plain = bufm.Buf.init(w.len * 6 + 1);
     defer plain.free();
     @import("fit.zig").addJson(&plain, w.items());
-    sys.writeAll(sys.stdout, plain.items()) catch {};
+    _ = sys.answer(plain.items());
 }
 
 /// awl -p, AWL_SANDBOX unset, in a mode that runs commands: where the sandbox cannot run them, stop

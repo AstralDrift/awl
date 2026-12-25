@@ -207,6 +207,7 @@ fn api(c: Gcp, svc: Svc, method: []const u8, target: []const u8, req: []const u8
     };
     u.base = target;
     http.resolve(&u) catch |e| {
+        if (e == error.Cancel) return error.Cancel;
         body.print("cannot resolve {s} ({s})", .{ u.name, http.unresolved(e) });
         return 0;
     };
