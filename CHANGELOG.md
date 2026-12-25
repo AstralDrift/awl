@@ -21,6 +21,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `/undo` also removes the folders that a `write` made for its file, when nothing else is in them; they stayed, and a folder that a command had
   removed before kept the permissions of the new one.
 - A `write` that fails, on a full disk for one, leaves none of the folders that it made.
+- `/undo` names the files that it did not track because commands cannot read them, once, as it does for files over 16 MB. For root these are also
+  another user's private files, which git in the sandbox cannot read: one that a command deleted was gone without a word.
 - `/undo` names a file that a command turned into a pipe, socket or device, with a copy of what it was; it said nothing about it.
 - `/undo` gives a file that awl wrote its owner, group and all its permission bits back, whatever the umask; it dropped setuid and setgid.
   Where awl may not give the owner or the group back, the file gets no setuid or setgid bit, a lost group's permissions go down to those of

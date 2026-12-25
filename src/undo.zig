@@ -402,6 +402,13 @@ pub fn notTracked(out: *Buf) void {
         while (it.next()) |p| out.print("not tracked (over 16 MB): {s}\n", .{asText(p)});
         skipped_said = skipped.len;
     }
+    if (unread.len > unread_said) {
+        var it = std.mem.splitScalar(u8, unread.items()[unread_said .. unread.len - 1], 0);
+        var n: usize = 0;
+        while (it.next()) |p| : (n += 1) if (n < list_max) out.print("not tracked (commands cannot read it): {s}\n", .{asText(p)});
+        if (n > list_max) out.print("and {d} more\n", .{n - list_max});
+        unread_said = unread.len;
+    }
 }
 
 fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
@@ -539,6 +546,8 @@ var lock_fd: i32 = -1; // shared while the session runs; a session that gets it 
 /// Files left out of tracking this session (over 16 MB), NUL-separated; /undo names them once.
 var skipped = Buf.init(1 << 20);
 var skipped_said: usize = 0;
+var unread = Buf.init(1 << 20);
+var unread_said: usize = 0;
 /// For tests: runs between opening a file's folder and acting in it.
 var race_hook: ?*const fn () void = null;
 
@@ -810,10 +819,10 @@ fn tree(tb: *[40]u8) bool {
     defer o.free();
     var pb: [700]u8 = undefined;
     var qb: [700]u8 = undefined;
-    if (leaveOut(deadline)) {
+    if (leaveOut(deadline, false)) {
         // exit 1: a file it could not read (no permission) is left out
         const add = runGit(&.{ "add", "-A", "--ignore-errors" }, null, null, deadline);
-        if (add != null and add.? <= 1 and runGit(&.{"write-tree"}, null, &o, deadline) == 0) {
+        if (add != null and add.? <= 1 and (add.? == 0 or leaveOut(deadline, true)) and runGit(&.{"write-tree"}, null, &o, deadline) == 0) {
             const h = std.mem.trimEnd(u8, o.items(), "\n");
             if (h.len == 40) {
                 @memcpy(tb, h);
@@ -835,10 +844,19 @@ fn tree(tb: *[40]u8) bool {
     return false;
 }
 
+fn deniedWithoutCaps(p: []const u8) bool {
+    var ab: [4200]u8 = undefined;
+    var st: linux.Statx = undefined;
+    const path = std.fmt.bufPrintZ(&ab, "{s}/{s}", .{ work, p }) catch return false;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .MODE = true, .UID = true, .GID = true }, &st)) != .SUCCESS or !linux.S.ISREG(st.mode)) return false;
+    const read: u32 = if (st.uid == linux.geteuid()) 0o400 else if (st.gid == linux.getegid()) 0o040 else 0o004;
+    return st.mode & read == 0;
+}
+
 /// Before add: nested repositories (never added: a gitlink in the index makes git look inside
 /// it), files over 16 MB (not copied on every command) and unreadable files go into this
 /// session's excludes, and out of the index if they are in it.
-fn leaveOut(deadline: u64) bool {
+fn leaveOut(deadline: u64, git_failed_some: bool) bool {
     var o = Buf.init(256 << 20);
     defer o.free();
     if (runGit(&.{ "ls-files", "-z", "-o", "-m", "--exclude-standard" }, null, &o, deadline) != 0) return false;
@@ -853,11 +871,16 @@ fn leaveOut(deadline: u64) bool {
         if (!nested) {
             // unreadable (or its folder is): add would keep the index's old entry for it, and undo
             // would write that back
-            const pr = probe(p);
+            const seen_by_awl = probe(p);
+            const pr = if (git_failed_some and seen_by_awl == .small and deniedWithoutCaps(p)) .unreadable else seen_by_awl;
             if (pr == .gone or pr == .small) continue;
             rm.add(p);
             rm.byte(0);
             if (pr == .special) continue;
+            if (pr == .unreadable and !inList(unread.items(), p)) {
+                unread.add(p);
+                unread.byte(0);
+            }
             if (pr != .unreadable and !inList(skipped.items(), p)) {
                 skipped.add(p);
                 skipped.byte(0);
@@ -2385,6 +2408,8 @@ const Fix = struct {
         log.reset();
         skipped.reset();
         skipped_said = 0;
+        unread.reset();
+        unread_said = 0;
         first_snap = true;
         last_tree_ok = false;
         shell = .unknown;
@@ -2734,6 +2759,7 @@ test "R2: a file made unreadable between turns is left out, not written back wit
     _ = f.turnUndo("chmod 644 x", &out);
     var rb: [64]u8 = undefined;
     try t.expectEqualStrings("v2-user\n", try f.read("x", &rb));
+    if (linux.geteuid() != 0) try t.expect(std.mem.indexOf(u8, out.items(), "not tracked (commands cannot read it): x\n") != null);
 }
 
 test "R3: a file that changes between a turn's commands, not by them, stays, and a copy is kept of one they changed too" {
