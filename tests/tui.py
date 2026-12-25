@@ -8296,6 +8296,48 @@ def stop_at_once():
     hang(False)
 
 
+def name_lookup():
+    """The server is gone, and awl looks its name up again with three name servers that never answer (2 s each):
+    keys and Esc work meanwhile, and a server that has another address by then is found."""
+    held = """
+import os, socket, subprocess, sys
+d, sse, awl = sys.argv[1:]
+servers = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(3)]
+for n, s in enumerate(servers):
+    s.bind(("127.0.0.%d" % (n + 2), 53))
+if os.fork() == 0:
+    servers[0].recv(512)
+    open(d + "/asked", "w").close()
+    os._exit(0)
+subprocess.Popen([sys.executable, sse, d + "/moved.json", "--port", "8000"], stdout=subprocess.PIPE).stdout.readline()
+os.execve(awl, [awl], dict(os.environ, AWL_URL="http://awl-moves.test:8000", AWL_MODEL="m", AWL_SANDBOX="off"))
+"""
+    for key in ("a letter", "Esc"):
+        d = tempfile.mkdtemp()
+        hosts, resolv, asked = (os.path.join(d, x) for x in ("hosts", "resolv.conf", "asked"))
+        open(hosts, "w").write("127.0.0.9 awl-moves.test\n")
+        open(resolv, "w").write("".join("nameserver 127.0.0.%d\n" % n for n in (2, 3, 4)))
+        json.dump([{"content": "FOUND AGAIN"}], open(os.path.join(d, "moved.json"), "w"))
+        t = Tui([], run=("bwrap", "--dev-bind", "/", "/", "--bind", hosts, "/etc/hosts", "--bind", resolv, os.path.realpath("/etc/resolv.conf"), "--unshare-user", "--unshare-net", "--unshare-pid",
+                         "--proc", "/proc", "--cap-add", "CAP_NET_BIND_SERVICE", "--die-with-parent", sys.executable, "-c", held, d, os.path.join(HERE, "fake_sse.py"), AWL))
+        t.send("go\r")
+        t.until("RETRYING")
+        open(hosts, "w").close()
+        end = time.time() + 6
+        while not os.path.exists(asked) and time.time() < end:
+            time.sleep(0.01)
+        began = os.path.exists(asked)
+        t0 = time.time()
+        t.send("zebra" if key == "a letter" else "\x1b")
+        shown = t.until("zebra" if key == "a letter" else "STOPPED", 9)
+        ms = (time.time() - t0) * 1000
+        check("%s while the server's name is looked up again and no name server answers: under half a second" % key, began and shown and ms < 500, (began, shown, ms, t.plain()[-300:]))
+        if key == "a letter":
+            open(hosts, "w").write("127.0.0.1 awl-moves.test\n")
+            check("... and a server that has another address by then is found", t.until("FOUND AGAIN", 20), t.plain()[-300:])
+        t.close()
+
+
 def key_drops_output():
     """What a slow terminal has not taken yet is dropped at Ctrl-C and Ctrl-Z in a turn, as the kernel does for a
     program that leaves the keys to it (not with stty noflsh). The terminal is not read at all until awl can write no
@@ -9967,6 +10009,7 @@ view_while_busy()
 log_on_a_terminal()
 interrupts()
 stop_at_once()
+name_lookup()
 key_drops_output()
 quit_signals()
 notifications()

@@ -3,9 +3,10 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
+const http = @import("http.zig");
 
 /// The IPv4 address of `name`, or null when nothing answers.
-pub fn resolve(name: []const u8) error{NoRandom}!?[4]u8 {
+pub fn resolve(name: []const u8) error{ NoRandom, Cancel }!?[4]u8 {
     if (name.len == 0 or name.len > 253) return null;
     var fb: [64 * 1024]u8 = undefined;
     if (sys.readFile("/etc/hosts", &fb)) |hosts| {
@@ -44,7 +45,7 @@ fn fromHosts(text: []const u8, name: []const u8) ?[4]u8 {
     return null;
 }
 
-fn query(ns: [4]u8, name: []const u8) error{NoRandom}!?[4]u8 {
+fn query(ns: [4]u8, name: []const u8) error{ NoRandom, Cancel }!?[4]u8 {
     var pkt: [512]u8 = undefined;
     var id: [2]u8 = undefined;
     try sys.random(&id);
@@ -63,15 +64,14 @@ fn ask(ns: [4]u8, port: u16, q: []const u8) sys.Error!sys.fd_t {
     return fd;
 }
 
-fn reply(fd: sys.fd_t, q: []const u8, ms: u64) ?[4]u8 {
+fn reply(fd: sys.fd_t, q: []const u8, ms: u64) error{Cancel}!?[4]u8 {
     const end = sys.nowNs() + ms * std.time.ns_per_ms;
     var rb: [1024]u8 = undefined;
     while (true) {
         const left = std.math.divCeil(u64, end -| sys.nowNs(), std.time.ns_per_ms) catch unreachable;
         if (left == 0) return null;
-        var p = [2]linux.pollfd{ .{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }, .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 } };
-        const ready = sys.check(sys.poll(&p, 2, @intCast(left))) catch return null;
-        if (ready == 0 or p[1].revents != 0) return null;
+        const ready = http.wait(fd, @intCast(left)) catch |e| return if (e == error.Cancel) error.Cancel else null;
+        if (!ready) return null;
         const got = sys.check(linux.recvfrom(fd, &rb, rb.len, 0, null, null)) catch |e| {
             if (e == error.Interrupted or sys.last_errno == .AGAIN) continue;
             return null;
@@ -276,8 +276,8 @@ test "dns: replies from elsewhere and to another query are passed over until the
     r[13] = 'x';
     _ = try sys.check(linux.sendto(server, &r, n, 0, @ptrCast(&to), to_len));
     r[13] = 'a';
-    try t.expect(reply(fd, q, 50) == null);
+    try t.expect(try reply(fd, q, 50) == null);
     r[n - 1] = 1;
     _ = try sys.check(linux.sendto(server, &r, n, 0, @ptrCast(&to), to_len));
-    try t.expectEqualSlices(u8, &.{ 10, 6, 6, 1 }, &reply(fd, q, 2000).?);
+    try t.expectEqualSlices(u8, &.{ 10, 6, 6, 1 }, &(try reply(fd, q, 2000)).?);
 }

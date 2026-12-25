@@ -1677,7 +1677,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         const slash = std.mem.indexOfScalarPos(u8, u_s, host_at, '/') orelse u_s.len;
         var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
         u.base = if (slash < u_s.len) u_s[slash..] else "/";
-        http.resolve(&u) catch |e| return fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
+        http.resolve(&u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
