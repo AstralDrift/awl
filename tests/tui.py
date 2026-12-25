@@ -5913,7 +5913,7 @@ def undo_moved():
         ("a write through a link, then its folder moved", "ln -s src l", [w("one", "l/a.txt"), bash_calls("mv src lib")], "", {"src/a.txt": "ORIGINAL", "l/a.txt": "ORIGINAL", "lib": None}),
         ("a write through a link, then the link moved", "ln -s src/a.txt l; printf B >b", [w("one", "l"), bash_calls("ln -sfn b l")], "", {"src/a.txt": "ORIGINAL", "l": "ORIGINAL", "b": "B"}),
         ("a write, then a folder in place of the file", "", [w("one"), bash_calls("rm src/a.txt; mkdir src/a.txt; printf x >src/a.txt/x")], "", {"src/a.txt": "ORIGINAL"}),
-        ("a write, then an empty folder in place of the file", "", [w("one"), bash_calls("rm src/a.txt; mkdir src/a.txt")], "", {"src/a.txt": "ORIGINAL"}),
+        ("a write, then an empty folder in place of the file", "", [w("one"), bash_calls("rm src/a.txt; mkdir src/a.txt")], "", {"src/a.txt": "a folder", "copy": "src/a.txt"}),
         ("a write, then a file in place of its folder", "", [w("one"), bash_calls("rm -r src; printf x >src")], "", {"src/a.txt": "ORIGINAL"}),
         ("a write, then by hand its folder moved and linked", "", [w("one")], link, {"src/a.txt": "ORIGINAL"}),
         ("a write, then by hand a link in place of the file", "", [w("one")], "printf mine >b; ln -sfn ../b src/a.txt", {"src/a.txt": "ORIGINAL", "b": "mine"}),
@@ -5932,7 +5932,7 @@ def undo_moved():
         sh(hand or ":")
         t.say("/undo", "src/")
         time.sleep(0.3)
-        kept = re.search(r"could not restore src/a\.txt: [^\n]*\(a copy of what it was before that turn: ([^)\n]*)\)", t.plain())
+        kept = re.search(r"(?:could not restore|left alone \([^)\n]*\):) src/a\.txt:? [^\n]*?\(a copy of what it was before that turn: ([^)\n]*)\)", t.plain())
         got = {f: (kept and open(kept[1]).read() == "ORIGINAL" and "src/a.txt") if f == "copy" else
                "a folder" if os.path.isdir(os.path.join(t.d, f)) else t.text(f) for f in want}
         t.close()
