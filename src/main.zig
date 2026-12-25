@@ -454,7 +454,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         tools.stopBgAll(); // a run at its limit does not wait for them; what they used is in its count
         if (json) jsonResult(o, t0);
         if (o == .done and sys.unsent == null and tools.jobs_outlive) tools.leaveJobs();
-        if (tools.subagent and !json) sys.answer(switch (o) { // the parent's tool result
+        if (tools.subagent and !json) _ = sys.answer(switch (o) { // the parent's tool result
             .done => agent.lastText(), // empty: the parent says it ended without an answer
             .max_steps => "the subagent reached its step limit (AWL_MAX_STEPS) before it answered",
             .deadline => if (agent.lastText().len > 0) agent.lastText() else "the subagent stopped at its deadline (AWL_DEADLINE) before it answered",
@@ -463,7 +463,7 @@ fn run(init: std.process.Init.Minimal) u8 {
             .failed => summary.lastError(),
         });
         const cut_answer = "stdout did not take the whole answer: {s}";
-        if (sys.unsent) |why| if (o == .done) ui.err(cut_answer, .{why}) else ui.warn(cut_answer, .{why});
+        if (sys.unsent) |why| if (o == .done) ui.err(cut_answer, .{why}) else ui.warn(cut_answer, .{why}) else if (sys.unsent_before) |why| ui.warn("stdout did not take all of the text before the answer: {s}", .{why});
         const rc: u8 = switch (o) {
             .done => @intFromBool(sys.unsent != null),
             .cancelled => 130,
@@ -621,7 +621,7 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
     var plain = bufm.Buf.init(w.len * 6 + 1);
     defer plain.free();
     @import("fit.zig").addJson(&plain, w.items());
-    sys.answer(plain.items());
+    _ = sys.answer(plain.items());
 }
 
 /// awl -p, AWL_SANDBOX unset, in a mode that runs commands: where the sandbox cannot run them, stop

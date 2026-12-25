@@ -4863,6 +4863,48 @@ EOF2
   [ "$got" = "0 1 True" ] && ok "awl $how to a pipe that does not block: the whole answer" || bad "a non-blocking stdout ($how)" "exit, last word, size: $got"
   stop
 done
+# ... and a disk that is full for a while, during steps 2 and 3 of 6, costs only the text it had no room for
+if unshare -Urm true 2>/dev/null; then
+  mkdir -p "$W/unsent/disk"
+  for end in "the answer is taken" "the answer is not"; do
+    python3 - "$W/while-full.json" "$end" <<'EOF2'
+import json, sys
+def step(text, command): return {"content": text, "tool_calls": [{"name": "bash", "arguments": {"command": command}}]}
+fill = "head -c 100000 /dev/zero >disk/filler"
+last = ("true", "the answer") if sys.argv[2] == "the answer is taken" else (fill, "the answer " + "z" * 9000)
+json.dump([step("one", fill), step("two " + "x" * 9000, "true"), step("three " + "y" * 9000, "rm disk/filler"),
+           step("four", "true"), step("five\n", last[0]), {"content": last[1]}], open(sys.argv[1], "w"))
+EOF2
+    serve "$W/while-full.json"
+    unshare -Urm sh -c "mount -t tmpfs -o size=64k tmpfs '$W/unsent/disk' && cd '$W/unsent' && { AWL_SANDBOX=off '$AWL' -p go >disk/answer.md 2>err; echo \$? >rc; cp disk/answer.md answer.md; }"
+    python3 - "$W/unsent" "$end" <<'EOF2' && ok "a disk that is full during two of six steps: later text is written, on lines of its own; $end" || bad "text to a disk that was full for a while ($end)" "exit $(cat "$W/unsent/rc"): $(cut -c1-60 "$W/unsent/answer.md") / $(grep stdout "$W/unsent/err")"
+import re, sys
+d, end = sys.argv[1:]
+got, rc = open(d + "/answer.md").read(), open(d + "/rc").read().strip()
+said = [x for x in open(d + "/err").read().splitlines() if "stdout did not take" in x]
+taken = end == "the answer is taken"
+want = r"one\ntwo x+\n(three y+\n)?four\nfive\n" + ("the answer\n" if taken else "(the answer z*)?")
+assert re.fullmatch(want, got), (len(got), got[-80:])
+assert rc == ("0" if taken else "1"), rc
+assert len(said) == 1 and said[0].endswith(("all of the text before the answer" if taken else "the whole answer") + ": NOSPC"), said
+EOF2
+    stop
+  done
+else
+  skip "a disk that is full for a while (no user namespaces for a small tmpfs)"
+fi
+echo '[{"content":"one","tool_calls":[{"name":"bash","arguments":{"command":"sleep 0.3"}}]},{"content":"two"}]' >"$W/two-texts.json"
+serve "$W/two-texts.json"
+got=$(cd "$W/unsent" && AWL=$AWL python3 - <<'EOF2'
+import os, subprocess
+p = subprocess.Popen([os.environ["AWL"], "-p", "go"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, AWL_SANDBOX="off"))
+p.stdout.read(1)
+p.stdout.close()
+print([x for x in p.stderr.read().decode().splitlines() if "stdout did not take" in x], p.wait())
+EOF2
+)
+[ "$got" = "['stdout did not take the whole answer: PIPE'] 1" ] && ok "a closed pipe stays closed: said once, exit 1" || bad "a pipe closed after the first text" "$got"
+stop
 # ... and one that nobody reads at all does not hold a run past Ctrl-C or its deadline
 serve "$W/long-answer.json"
 got=$(AWL=$AWL python3 - <<'EOF2'

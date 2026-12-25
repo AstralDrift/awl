@@ -113,7 +113,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   message. What did not fit was gone, and the line numbers the model got for later results were wrong. While the log
   lacks messages, a reset makes a summary instead of naming it.
 - An answer that stdout did not take (a full disk, a closed pipe) ends `awl -p` with exit 1 and a line on stderr, not with
-  exit 0. A pipe set to not block gets the whole answer; one that nobody reads does not hold a run past its deadline.
+  exit 0. Text that a full disk did not take is tried again with each later piece of the reply; if only text before the
+  answer is missing, a line on stderr says so and the exit code is 0. A pipe set to not block gets the whole answer; one that nobody reads does not hold a run past its deadline.
 - With `/tmp` full, a cut result says how much of the output is in its log; it said the log had all of it.
 - `AWL_SUMMARY` is whole or not there. It was cut on a full disk, and past 4 MB of commands. A file size limit
   (`ulimit -f`) no longer kills awl.

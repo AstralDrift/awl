@@ -1624,7 +1624,12 @@ pub fn content(s0: []const u8) void {
     const s = if (started) s0 else std.mem.trimStart(u8, s0, " \t\r\n");
     if (s.len == 0) return;
     const first = !started;
-    if (first) reply.reset();
+    if (first) {
+        reply.reset();
+        sys.unsent_before = sys.unsent orelse sys.unsent_before;
+        unsent_text.reset();
+        if (stdout_mid_line) unsent_text.byte('\n');
+    }
     reply.add(s);
     started = true;
     retryOver(true);
@@ -1646,13 +1651,27 @@ pub fn content(s0: []const u8) void {
         // On a terminal the reply is filtered as the TUI filters it, so text from a file the model
         // read cannot drive the terminal (OSC 52, titles); a pipe or a file gets the bytes as sent.
         if (!quiet and !json_out) {
-            if (stdoutTty()) writeSafe(sys.stdout, s) else sys.answer(s);
+            if (stdoutTty()) writeSafe(sys.stdout, s) else answerPart(s);
         }
         bol = s[s.len - 1] == '\n';
         return;
     }
     plainMd(s);
     paint();
+}
+
+var unsent_text = Buf.init(32 << 20);
+var stdout_mid_line = false;
+
+fn answerPart(s: []const u8) void {
+    const waits = unsent_text.len > 0;
+    if (waits) unsent_text.add(s);
+    const text = if (waits) unsent_text.items() else s;
+    const n = sys.answer(text);
+    if (n > 0) stdout_mid_line = text[n - 1] != '\n';
+    if (!waits) return unsent_text.add(text[n..]);
+    std.mem.copyForwards(u8, unsent_text.items(), text[n..]);
+    unsent_text.truncate(text.len - n);
 }
 
 fn plainMd(s: []const u8) void {
@@ -2427,10 +2446,11 @@ fn closeMessage() void {
     reply_text = .{};
     if (!bol) {
         if (oneshot) {
-            if (!quiet and !json_out) sys.answer("\n");
+            if (!quiet and !json_out) answerPart("\n");
         } else put("\n");
         bol = true;
     }
+    if (unsent_text.len > 0) answerPart("");
     stash(if (oneshot) sys.stderr else sys.stdout);
 }
 
