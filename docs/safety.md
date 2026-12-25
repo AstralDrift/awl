@@ -157,9 +157,31 @@
   are refused (install bubblewrap), and `awl -p` stops before it starts
   ([Running awl in a benchmark or CI container](#running-awl-in-a-benchmark-or-ci-container)); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
-- `/undo` puts back the files the last turn wrote or edited (and removes files it created);
-  repeat it to go further back. The model is told what was undone. What the turn's commands
-  changed in the working directory goes back too: before and after each command, awl records
+- `/undo` puts back what the last turn wrote, edited or changed with commands, and removes files it created;
+  repeat it to go further back. The model is told what was undone. **What `/undo` or `/rewind` overwrites or
+  removes is copied first:** if a file holds anything but what awl's own write or edit last left there (your edit, a command's output,
+  another conversation's or another awl's text), `/undo` first copies it and names the copy. An answer names at most 100
+  files put back without such a copy, 100 with one and 100 that stay as they are; for more it says how many there are, how many copies, and the folder
+  that holds them, each under its path. A line end, a control character or a byte that is no UTF-8 in a file's name makes
+  the copy's name plain ASCII with `_`, so that the path shown opens. It looks at each file right before it
+  replaces it. The same goes for a text that a write, an edit or a command of that turn met in a file that the turn had
+  changed before. If no copy can be made, or the file cannot be read, it stays and `/undo` says so; if a file cannot be
+  written, `/undo` names a copy of what it was before the turn.
+  A text goes back to the file it came from: a link there now is replaced (its target is not touched). The copy of a link is
+  a plain file that holds the link's target as text, `<name>.link-target`, and the answer says so: nothing awl puts under `kept/` is
+  a link, and awl makes each copy through a handle on the new folder, following no link. If
+  the file's folder is a link now, awl changes the file there only inside the project and only where it finds its own last text of
+  that file (the folder was moved); otherwise it leaves what is there alone and names a copy of the text.
+  Copies are in `~/.local/state/awl/sessions/undo/kept/`, readable for you only and hidden from commands. They stay at least 7 days: awl
+  removes a folder of copies 7 days after it first saw it as a week old, so a wrong clock does not cost a new one. What you put
+  into `kept/` yourself stays. If `kept/` itself is a link, awl keeps no copy there, and `/undo` leaves the file alone and says so.
+  Not kept: what is saved and overwritten again while one command runs, a text over 16 MB that a later write or command of
+  the turn replaces, what commands overwrite where they are not tracked (below), and a save in the instant between
+  that look and the replacement.
+  Each conversation undoes its own turns, and those of a deleted one, whichever awl deleted it. Until an `/undo`, what
+  the turns wrote over is in memory: it is gone when awl exits. An awl that is killed in the middle of an `/undo` leaves the
+  files after that point as they were, and they cannot be undone later; what commands had changed is still in the repository below.
+  For commands awl records, before and after each one,
   the working directory in a git
   repository of its own under `~/.local/state/awl/sessions/undo/` (hidden from commands, which can
   neither read nor change it; the project's `.git` is left as it is; `.gitignore`d files are left
@@ -170,25 +192,23 @@
   have it; started once and again whenever the commands' sandbox restarts, each git call joins
   it), so a command that swaps a folder for
   a link to `~/.ssh` while git reads gets nothing into the repository. Undo puts each file the
-  commands changed back as it was before the first command that changed it, but leaves alone a
-  file that changed between the turn's commands or since the turn without a write or edit of
-  the turn (by you, another session or a background job), a file that was unreadable during the
-  session (no permission on it or a folder above it; a folder a command replaced with a file or
-  a link is not that: its files come back), a guarded file (`AGENTS.md`, `.agents`,
-  the git folder) and its `.awl-refused` copy, and never removes a file that was there before the
-  command without being in its record (ignored, unreadable, in a nested repository).
-  A deleted file or folder gets its permissions back; when they are not known, the file is readable for you only, and undo says so.
+  commands changed back as it was before the first command that changed it. It leaves alone
+  a guarded file (`AGENTS.md`, `.agents`, the git folder) and its `.awl-refused` copy, and never removes a file that was
+  there before the command without being in its record (ignored, unreadable, in a nested repository).
+  A file or folder that is put back gets its owner, group and permissions back, no permission to read or write that it lost since. `/undo`
+  says what it could not give back (another owner takes root) and what it does not know: then the file is readable for you only. Without the
+  owner or the group it gets no setuid or setgid bit. A command that changed only an owner or a permission other than the executable bit is not seen.
   Each record is a pair of trees, before and after a command: a change made while a command runs
   (your editor, a background job, another session) counts as the command's, and undo puts it
-  back too. A file the turn created that a `.gitignore` the turn changed then ignores never
+  back too, with a copy. A file the turn created that a `.gitignore` the turn changed then ignores never
   reaches a tree: undo names it ("left in place") and does not remove it.
   It acts in each folder through a handle opened without following links, so a link swapped in
-  meanwhile does not move it outside the working directory. What it removed or overwrote, as it
-  was when you ran `/undo`, and what it wrote back stay in that repository for 7 days (`refs/undo/*`). If git fails, nothing changes; that turn's commands
-  are passed over by the next `/undo`, and rewind goes on with the turns before. One undo puts
-  back at most 256 MB. Not tracked: without `git`, when the working directory is your home
-  folder, `/` or holds awl's state folder, files over 16 MB (`/undo` names them), unreadable
-  files, files inside a nested git repository, for the rest of the session once a snapshot takes
+  meanwhile does not move it outside the working directory. What it wrote back stays in that repository for 7 days
+  (`refs/undo/*`). If git fails, nothing changes; if it fails again on the next `/undo`, or in a rewind, what that turn's commands
+  changed stays, and the rest is undone. One undo reads at most
+  256 MB from it. Not tracked: without `git`, when the working directory is your home
+  folder, `/` or holds awl's state folder, files over 16 MB and files that
+  commands cannot read (`/undo` names both), files inside a nested git repository, what a background job changes after the turn's last command, for the rest of the session once a snapshot takes
   over 5 s (the session's first: the folder is then skipped for a day, as no command of that
   session had run yet) or 2 s (later ones), and in `-p` runs. `/undo` says once
   when the session does not track commands.
