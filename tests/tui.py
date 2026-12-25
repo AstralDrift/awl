@@ -1260,14 +1260,16 @@ def inputs():
     out[0] = b""
     os.write(f4, b"co")
     check("... typing narrows it to the commands", until(f4, "/compact") and until(f4, "/copy code") and b"/help" not in out[0], out[0][-400:])
+    until(f4, "Esc closes")
     out[0] = b""
     os.write(f4, b"\t")
     check("... Tab fills in the highlighted command", until(f4, "/copy") and b"fills in" not in out[0], out[0][-200:])
     out[0] = b""
     os.write(f4, b"\x15/")
-    until(f4, "commands")
+    until(f4, "Tab lists all \u00b7 Esc closes")
+    out[0] = b""
     os.write(f4, b"\x1b[B")
-    until(f4, "new conversation")  # the menu row, before Enter
+    until(f4, "Esc closes")  # the menu drawn again, before Enter
     out[0] = b""
     os.write(f4, b"\r")
     check("... ↓ then Enter fills the second command, not send", until(f4, "/new") and b"fills in" not in out[0], out[0][-200:])
@@ -2612,7 +2614,7 @@ def todo_hidden():
     until("hidden done")
     plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
     check("hidden: a todo call prints one line, not the list", re.search(r" · plan +add a test +2 of 3 done · Ctrl-T", plain.decode()) and "► add a test".encode() not in plain, plain[-400:])
-    until("› ")
+    back_at_prompt(fx, out, d, out[0].find(b"hidden done"))
     out[0] = b""
     os.write(fx, b"\x14")
     plain_ok = until("add a test")
