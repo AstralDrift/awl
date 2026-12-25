@@ -1,7 +1,63 @@
 # awl beside other harnesses
 
-Two comparisons on one RTX 4090, and one of two awl prompts. awl solved no more tasks than the best
-of the others in either comparison. The README has the summary.
+- [All of Terminal-Bench 2.1](#all-of-terminal-bench-21-beside-pis-published-result): awl solved 76 of 88 tasks (86.4%),
+  Pi 75.0% as the average of its two published runs.
+- Two smaller and older tests: awl solved no more tasks than the best of the others in either. In the
+  [first](#muse-glimmer-15-on-one-rtx-4090) Oppi and goose solved 10 of 10, awl and Pi 8. In the
+  [second](#awl-pi-and-opencode-on-terminal-bench-20) OpenCode solved 29 of 40, Pi 27 and awl 26.
+- [Size, start, memory and CPU time beside Pi](#awl-beside-pi-size-start-memory-and-cpu-time), measured without a model.
+
+## All of Terminal-Bench 2.1 beside Pi's published result
+
+2026-12-24, awl at commit [868bbf3](https://github.com/AstralDrift/awl/commit/868bbf3) (shortly before v0.7.0), on one
+RTX 4090.
+
+| | awl | Pi 1.10.0, published |
+|---|---:|---:|
+| Solved | 76 of 88 (86.4%) | 75.0%: 65 of 87 (74.7%), then 66 of 88 (75.0%) |
+| Solved, of the 23 tasks with no earlier awl run | 18 (78.3%) | not compared |
+
+- **Pi's result** is the one on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard),
+  as it stood on 2026-12-25 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/4be7a6f45279673f331ac6a31713e76f94abf0bb/index.json),
+  row `muse15-q4`). The board averages each task over its runs first, which gives 75.0%, with a 95%
+  interval from 66.8% to 83.2%. Until 2026-12-24 the board showed
+  the first run alone, as 65 of 88. We did not run Pi on all tasks ourselves.
+- **Tasks without a score.** Since 2026-12-24 the board leaves out a task that a fault left without a score, one in Pi's first
+  run. awl had two, qemu-startup and qemu-alpine-ssh. We count them as not solved. Counted the board's way, awl has 76 of 86
+  (88.4%).
+- **What is the same,** as that board's page and [its runner](https://github.com/NielsRogge/harbor-hf-jobs) (read on
+  2026-12-25) describe it: Muse Glimmer 1.5 30B as UD-Q4_K_XL, 262,144 tokens of context, replies of up to 32,768 tokens,
+  and 2.5 times each task's time limits. No request named a reasoning effort or sampling, and the server's own defaults
+  were temperature 1.0 and top-p 0.95 [on the board](https://github.com/NielsRogge/harbor-hf-jobs/blob/20ac2ff/harbor_hf/models.yaml#L201) and here.
+  The task's container was the sandbox, so awl's own was off.
+- **What differs:**
+  - **Machine.** The board's runner names an H200 for this model; awl's model ran on an RTX 4090. awl's server also
+    used top-k 64 and a 4-bit key-value cache; the board's settings name neither.
+  - **Tasks at once.** Pi worked on 4 tasks at once, awl on one.
+  - **Draft model.** A small draft model (DFlash) sped up awl's server. The board's runner names none for this model.
+  - **Repeated tasks.** In each run one attempt per task counts, but not every task was run only once. The board's checker
+    had been at fault on 13 tasks. [The board ran those again](https://github.com/NielsRogge/harbor-hf-jobs/blob/20ac2ff/PLAN.md?plain=1#L487)
+    for every model, and also tasks that a fault had left without a score. For awl, a task
+    whose checker did not run was run once more. That was only qemu-startup and qemu-alpine-ssh.
+  - **Empty and broken replies.** The board's runner nudges Pi up to three times when a run ends on an empty reply, and by
+    now up to five times when the server cannot read a reply. awl had no such help.
+  - **After the time limit.** The board's runner stops Pi when its time is up. awl was not stopped and went on while the
+    checker ran. That happened on one task, make-doom-for-mips, which awl did not solve.
+  - **Network.** The board [blocks the benchmark's own sources](https://github.com/NielsRogge/harbor-hf-jobs/blob/20ac2ff/harbor_hf/benchmarks/terminal_bench_2_1.py#L30).
+    awl's network was not filtered. We searched awl's records of all 88 tasks afterwards: none of the 325 web addresses in its
+    commands is the benchmark's repository, its site or a task page. One web search listed a task's page among its results,
+    and awl did not open it.
+- **How sure it is.** The lead could still be luck. Against Pi's better run (66 of 88) it is 11.4 points, with a 95% interval
+  from about 0 to 23. If both were equally good, a gap this large in either direction would come up by chance about 8 times in
+  100 (Fisher's exact test, two-sided, p = 0.085). Both of Pi's runs together make luck less likely (p = 0.038), but that
+  test takes two runs of one task as two separate tasks, so it says too much.
+- **Development tasks.** awl had been run before on 65 of the 88 tasks and solved 58 of those. That counts version 2.0 of the
+  same tasks and runs that were stopped; some tasks had been run dozens of times. awl's `fetch` tool came out of one of them,
+  sqlite-db-truncate.
+- **Not solved (12).** configure-git-webserver, db-wal-recovery, filter-js-from-html, gcode-to-text, large-scale-text-editing,
+  make-doom-for-mips (out of time), raman-fitting, sanitize-git-repo, torch-pipeline-parallelism, train-fasttext, and
+  qemu-startup and qemu-alpine-ssh. The checker of the last two could not run, twice each, because a package it downloads
+  is gone. They count as not solved.
 
 ## Muse Glimmer 1.5 on one RTX 4090
 
@@ -158,3 +214,112 @@ With the model served by Omarchy Local AI, from the repository root, once per ta
 Replace `awl` with `pi` or `opencode` for the others. `TB_PI_VERSION` and `TB_OC_VERSION` pin
 their versions. Defaults are 1.10.0 and 1.19.6. The night ran two rounds with
 `arena/overnight.sh` (`ROUNDS=2`). See [benchmarks.md](benchmarks.md) for the rest.
+
+# awl beside Pi: size, start, memory and CPU time
+
+Measured on 2026-12-25 with a scripted server in place of a model, so it says nothing about how well
+either one solves tasks. Older numbers of this kind in this repository are out of date.
+`arena/beside.py` repeats all of it, and `arena/beside.json` has every sample.
+
+| | awl | awl, sandbox off | Pi 1.10.0 npm | Pi 1.10.0 release | Pi 1.11.0 npm | Pi 1.11.0 release |
+|---|---:|---:|---:|---:|---:|---:|
+| Program, bytes | 1,460,376 | 1,460,376 | 124,567,274 | 131,279,742 | 125,086,372 | 131,415,569 |
+| Files in it | 1 | 1 | 16263 | 209 | 16291 | 209 |
+| Also needed, bytes | bwrap 72,160 | nothing | node 123,571,152 | nothing | node 123,571,152 | nothing |
+| Start to first request, warm, ms | 7.95 (7.15 to 9.22) | 1.63 (1.32 to 2.15) | 306 (275 to 352) | 486 (454 to 604) | 308 (285 to 381) | 499 (462 to 659) |
+| Start to first request, cold, ms | 19.9 (15.5 to 24.5) | 8.37 (6.01 to 11.9) | 515 (425 to 599) | 580 (523 to 649) | 521 (415 to 586) | 597 (532 to 692) |
+| Start to a typed letter, warm, ms | 5.92 (4.22 to 8.02) | 6.10 (4.47 to 7.43) | 293 (265 to 348) | 504 (456 to 657) | 304 (272 to 365) | 522 (470 to 659) |
+| Start to a typed letter, cold, ms | 16.8 (11.6 to 30.6) | 17.2 (10.8 to 22.9) | 501 (412 to 552) | 638 (543 to 743) | 516 (445 to 602) | 636 (548 to 748) |
+| Between calls, `true`, calls 1 to 40, median / p95 ms | 4.56 / 6.12 | 3.21 / 3.80 | 9.93 / 15.3 | 8.00 / 16.1 | 9.95 / 14.0 | 7.96 / 17.1 |
+| Between calls, `true`, calls 101 to 140, median / p95 ms | 4.67 / 5.50 | 3.35 / 3.97 | 13.2 / 15.2 | 10.2 / 13.4 | 13.5 / 15.8 | 10.1 / 12.4 |
+| Between calls, small read, calls 1 to 40, median / p95 ms | 0.89 / 1.04 | 0.78 / 0.95 | 6.67 / 9.83 | 6.66 / 11.2 | 6.79 / 10.8 | 6.76 / 12.7 |
+| Between calls, small read, calls 101 to 140, median / p95 ms | 0.96 / 1.15 | 0.86 / 1.05 | 8.50 / 11.6 | 8.95 / 11.0 | 8.74 / 11.9 | 8.98 / 11.2 |
+| Idle at the prompt, PSS, MB | 1.40 (1.40 to 1.41) | 1.39 (1.39 to 1.41) | 105 (104 to 108) | 88.6 (87.5 to 88.7) | 106 (105 to 114) | 88.9 (87.7 to 89.3) |
+| Peak in the 100-call run, PSS, MB | 12.1 (12.0 to 12.1) | 11.3 (11.3 to 11.4) | 206 (202 to 213) | 121 (118 to 121) | 203 (202 to 205) | 121 (120 to 124) |
+| Idle at the prompt, RSS, MB | 1.41 (1.41 to 1.42) | 1.40 (1.40 to 1.41) | 107 (106 to 110) | 90.6 (89.5 to 90.8) | 108 (107 to 116) | 91.0 (89.7 to 91.3) |
+| Peak in the 100-call run, RSS, MB | 26.9 (26.8 to 27.0) | 20.1 (20.0 to 20.1) | 217 (213 to 224) | 131 (129 to 132) | 214 (213 to 216) | 132 (131 to 135) |
+| CPU time of the 100-call run, s | 1.10 (1.05 to 1.11) | 1.00 (0.96 to 1.03) | 5.08 (4.92 to 5.23) | 4.94 (4.85 to 5.11) | 5.08 (5.05 to 5.26) | 5.03 (4.89 to 5.07) |
+| Wall time of the 100-call run, s | 18.6 (18.5 to 18.6) | 18.5 (18.5 to 18.5) | 19.6 (19.5 to 19.7) | 19.7 (19.7 to 19.8) | 19.7 (19.6 to 19.7) | 19.8 (19.8 to 19.9) |
+| First request without the user's words, bytes | 5,317 | 5,141 | 5,511 | 5,385 | 5,511 | 5,385 |
+| The same, tokens | 1,175 | 1,133 | 1,164 | 1,131 | 1,164 | 1,131 |
+| Last request of the 100-call run, bytes | 253,627 | 253,451 | 246,817 | 246,691 | 246,817 | 246,691 |
+
+Single numbers are medians, with the lowest and the highest in brackets. 1 MB is 1,048,576 bytes, here and in the README.
+
+**Where Pi is better or equal.** Pi's first request has about as many tokens: 11 fewer for the npm install
+than awl with its sandbox, 2 fewer for the release build than awl without. Pi's last request in the long run is 2.7%
+smaller. The long run takes nearly the same time with both (18.5 to 19.8 s), because the server's pace
+decides most of it. A model that takes seconds per reply makes the milliseconds between calls matter less still.
+
+## What was run
+
+- **Machine.** A virtual machine (Firecracker) with 4 cores of an Intel Xeon at 2.10 GHz and 16 GB, Linux 6.18.44,
+  Ubuntu 24.04.5, Node 22.24.0, bubblewrap 0.9.0. Nothing else ran beside the test. An ordinary user, at most 1,024
+  processes and 6 GB of data per process.
+- **Versions.** awl v0.7.0, the release file with its checksum checked. Pi 1.10.0 and Pi 1.11.0 (the newest on that day),
+  each from npm and as its self-contained release build, checksums checked too.
+- **Settings.** Each program had its own home, empty at first but for the server's address, and otherwise its defaults.
+  awl: `AWL_URL`, and for one column `AWL_SANDBOX=off`. Pi has no sandbox, so that column is the closest match. Pi:
+  `PI_OFFLINE=1` (no version check, no model catalog download), a `models.json` with the server, and that model as the
+  default in `settings.json`, and `NODE_COMPILE_CACHE`, a cache folder of its own.
+  The model was described to both alike: it reasons, its window is 400,000 tokens and a
+  reply has at most 65,536. No conversation was shortened. awl has no such check to turn off.
+- **Replies.** The same text and the same tool calls for both, 25 ms after each request, about one token per event and 1 ms
+  apart. Only the names of the edit tool's arguments differ. The files at the end were the same for every program.
+- **Size.** All files as installed, documentation included. For awl the bubblewrap program is counted, for Pi from npm the
+  `node` program; not npm itself, nor the system's shared libraries that these use. Pi's release
+  build is a 56 MB download (59,061,180 bytes for 1.10.0).
+- **Start.** 20 runs each. To the arrival of the first model request in one-shot mode (`-p`), and in the terminal UI to
+  the moment a typed letter shows, with a letter typed every 5 ms. Warm: started just before. Cold: the file cache emptied first.
+- **Between calls.** From just before the server sends the last bytes of a reply to the arrival of the whole next request. 200 samples
+  per cell, from 10 sessions of 140 calls; calls 41 to 100 are ordinary work, so the late ones carry a long conversation.
+- **Memory.** The whole process tree, commands included, 5 runs. Idle: 5 seconds after the prompt was ready. Peak: looked at every 7 to
+  8 ms, so a shorter peak can be missed. awl's peak leaves out one process of the sandbox that an ordinary user cannot
+  read; in a check run as root it held 0.7 MB. Most of awl's peak is the commands: in a check run awl's own process
+  reached 2.3 MB. Pi 1.10.0's own process reached 200 MB from npm and 119 MB as the release build.
+- **CPU time.** The program and all commands, 5 runs without the memory check. The commands alone, run by a script, took 0.34 to
+  0.36 s of it.
+- **The 100-call run.** 40 reads, 40 commands, 15 edits and 5 new files in a project of 60 source files, one-shot mode. The
+  conversation grows to about 250 KB.
+- **First request.** The request body without the user's words, in an empty folder. Tokens: system text and tool
+  list counted with o200k_base (`gpt-tokenizer` 4.1.2 from npm). A model's own template and tokenizer give other counts.
+- **Order.** Changed every round, and backwards every second round.
+
+## What was corrected so that Pi is not at a disadvantage
+
+- Pi from npm keeps compiled code in Node's cache ([build-coding-agent-bundle.mjs:251](https://github.com/earendil-works/pi/blob/v1.10.0/scripts/build-coding-agent-bundle.mjs#L251)).
+  Node skips that cache without a word when its folder belongs to another user. An earlier version of this page had probably
+  measured Pi like that: 441 ms to the first request. Now each Pi has a cache folder of its own, and the script stops if Node
+  has not filled it. It was filled before any run that counts and stayed on disk for the cold ones. Killing a program loses
+  what it would have added, so every run ended with a normal quit. The release build does not use this cache.
+- At its start Pi asks the terminal for its colors and waits up to 100 ms for an answer
+  ([interactive-mode.ts:1169](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/modes/interactive/interactive-mode.ts#L1169)). The test terminal answers at once.
+- Pi downloads `fd` and `rg` when they are missing ([interactive-mode.ts:1252](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/modes/interactive/interactive-mode.ts#L1252)). Both were installed.
+- The server keeps connections open, which both use, and takes no time of its own between requests.
+- The pause before each reply could hide or add work. In a short check with awl and Pi 1.10.0, a 250 ms pause changed the
+  time between calls by less than 0.6 ms. With no pause Pi was up to 0.4 ms faster than with the usual 25 ms, and awl up to 0.2 ms.
+- For awl and Pi 1.10.0 the CPU time was compared with what the whole system counted, less what it uses at rest: within 6%.
+
+## Limits
+
+- One virtual machine and one day. An earlier run that day, on a machine of the same kind, had 14 to 23% less time between
+  calls and 13 to 18% less CPU time, for awl and Pi's release build alike. The disk is fast,
+  so a cold start from a slow disk will differ more.
+- The long run and the time between calls are from one-shot mode. The terminal UI also draws, which was not measured.
+- Real models send slower and other text. Node and Bun size their memory by the machine, so Pi's peak can differ elsewhere.
+- awl's author ran it, with a script from awl's own repository.
+
+## From the source
+
+What the code says at awl v0.7.0 and Pi 1.10.0.
+
+| | awl | Pi |
+|---|---|---|
+| License | Open Together License 1.0 ([LICENSE:1](https://github.com/AstralDrift/awl/blob/v0.7.0/LICENSE#L1)) | MIT ([package.json:89](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/package.json#L89)) |
+| Language and runtime | Zig 0.16, no libc and no runtime ([build.zig:28](https://github.com/AstralDrift/awl/blob/v0.7.0/build.zig#L28)) | TypeScript on Node 22.19 or newer ([package.json:96](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/package.json#L96)); the release build is compiled with Bun ([build-binaries.sh:137](https://github.com/earendil-works/pi/blob/v1.10.0/scripts/build-binaries.sh#L137)) |
+| Sandbox for commands | bubblewrap, on by default ([sandbox.zig:1907](https://github.com/AstralDrift/awl/blob/v0.7.0/src/sandbox.zig#L1907)) | none; commands run as the user ([bash.ts:133](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/tools/bash.ts#L133)) |
+| Asks before commands | not by default for what the sandbox allows; asks for the network and guarded files ([tools.zig:48](https://github.com/AstralDrift/awl/blob/v0.7.0/src/tools.zig#L48)); other modes ask more | no, unless an extension does ([agent-session.ts:751](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/agent-session.ts#L751)) |
+| Undo of file changes | `/undo` in the terminal UI ([tui.zig:2544](https://github.com/AstralDrift/awl/blob/v0.7.0/src/tui.zig#L2544)) | no such command in its list ([slash-commands.ts:19](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/slash-commands.ts#L19)) |
+| Background jobs | the command tool can start one ([tools.zig:698](https://github.com/AstralDrift/awl/blob/v0.7.0/src/tools.zig#L698)) | the command tool takes a command and a timeout, and waits ([bash.ts:40](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/tools/bash.ts#L40)) |
+| Telemetry | none found in the code | analytics off by default ([settings-defaults.ts:31](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/settings-defaults.ts#L31)); a version check at start, off with `PI_OFFLINE` ([version-check.ts:55](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/utils/version-check.ts#L55)) |
+| Tools offered by default | read, write, edit, bash, fetch, todo, agent ([tools.zig:414](https://github.com/AstralDrift/awl/blob/v0.7.0/src/tools.zig#L414)) | read, bash, edit, write ([settings-manager.ts:87](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/settings-manager.ts#L87)); grep, find, ls and others can be turned on ([index.ts:96](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/tools/index.ts#L96)) |
