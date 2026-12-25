@@ -21,6 +21,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `/undo` gives a file that awl wrote its owner, group and all its permission bits back, whatever the umask; it dropped setuid and setgid.
   Where awl may not give the owner or the group back, the file gets no setuid or setgid bit, a lost group's permissions go down to those of
   everybody, and the answer says what the file has now and what it had.
+- What a command changed or deleted comes back with its owner, group and setuid and setgid bits too, its folders as well. An `/undo` by root made
+  such files root's. What awl does not know, or may not give back, the answer says.
 - `/undo` and `/rewind` put back only what the conversation you are in changed, and what a deleted one did. After `f` in the agents
   view, `/undo` in the fork took back the original's last turn; after `/new` or `/resume` it took back a turn of the conversation before.
 - Escape held down at a question stops the task, and so do many Escapes that arrive at once.

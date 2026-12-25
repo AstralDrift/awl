@@ -2588,21 +2588,23 @@ fn scanned(raw: []const u8, pages: usize) bool {
 /// The folders above `path` (resolved: no link in it), made one inside the other and never
 /// through a link: a command that swaps a folder for a link while write runs gets no folder
 /// made where its link points.
-fn mkdirs(path: []const u8, perm: u32) void {
-    var fd = sys.open("/", .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return;
+fn mkdirs(path: []const u8, perm: u32) bool {
+    var made = false;
+    var fd = sys.open("/", .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return made;
     defer sys.close(fd);
-    const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return;
+    const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return made;
     var it = std.mem.tokenizeScalar(u8, path[0..slash], '/');
     while (it.next()) |name| {
         var nb: [256]u8 = undefined;
-        if (name.len >= nb.len) return;
+        if (name.len >= nb.len) return made;
         const nz = sys.z(&nb, name);
-        _ = linux.mkdirat(fd, nz, perm);
+        made = linux.errno(linux.mkdirat(fd, nz, perm)) == .SUCCESS or made;
         const next = linux.openat(fd, nz, .{ .PATH = true, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
-        if (linux.errno(next) != .SUCCESS) return;
+        if (linux.errno(next) != .SUCCESS) return made;
         sys.close(fd);
         fd = @intCast(next);
     }
+    return made;
 }
 
 /// Atomic write: temp file in the same directory, then rename over the target. The directory is
@@ -2643,7 +2645,9 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
         out.print("not written: {s}: " ++ sys.no_random, .{path});
         return false;
     };
-    mkdirs(real, if (was) |w| w.folders | 0o700 else 0o755);
+    const mask = if (was != null) linux.syscall1(.umask, 0) else 0;
+    const made = mkdirs(real, if (was) |w| w.folders & 0o777 | 0o700 else 0o755);
+    if (was != null) _ = linux.syscall1(.umask, mask);
     const dir = if (slash == 0) "/" else real[0..slash];
     const dfd = sys.open(dir, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch |e| return errMsg(out, "write", path, e);
     defer sys.close(dfd);
@@ -2690,6 +2694,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
         return errMsg(out, "write", path, if (is_dir) error.IsDir else e);
     };
+    if (was) |w| if (made) undo.folderNote(w.folders, out);
     reads.wrote(freal, parts);
     return true;
 }

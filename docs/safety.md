@@ -192,7 +192,9 @@
   commands changed back as it was before the first command that changed it. It leaves alone
   a guarded file (`AGENTS.md`, `.agents`, the git folder) and its `.awl-refused` copy, and never removes a file that was
   there before the command without being in its record (ignored, unreadable, in a nested repository).
-  A deleted file or folder gets its permissions back; when they are not known, the file is readable for you only, and undo says so.
+  A file or folder that is put back gets its owner, group and permissions back, no permission to read or write that it lost since. `/undo`
+  says what it could not give back (another owner takes root) and what it does not know: then the file is readable for you only. Without the
+  owner or the group it gets no setuid or setgid bit. A command that changed only an owner or a permission other than the executable bit is not seen.
   Each record is a pair of trees, before and after a command: a change made while a command runs
   (your editor, a background job, another session) counts as the command's, and undo puts it
   back too, with a copy. A file the turn created that a `.gitignore` the turn changed then ignores never

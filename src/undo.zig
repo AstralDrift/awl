@@ -201,19 +201,29 @@ pub fn giveBack(fd: i32, was: Was, perm: u32, out: *Buf) void {
     if (st.mode & 0o7777 != was.file) out.print("{s}its permissions are {o} now, not {o}", .{ if (other_owner) "; " else "", st.mode & 0o7777, was.file });
 }
 
+const unsure = 0o10000;
+
+pub fn folderNote(folders: u32, out: *Buf) void {
+    if (folders & unsure != 0) out.print("{s}its folder was gone: the new one may not have the owner and permissions of the old", .{if (out.len > 0) "; " else ""});
+}
+
 fn foldersMode(rel: []const u8) u16 {
     const outside = std.mem.startsWith(u8, rel, "/");
     var both: u16 = 0o777;
+    var alike = !outside;
+    var first: ?u32 = null;
     for (rel, 0..) |c, i| {
         if (c != '/' or (outside and i != std.mem.lastIndexOfScalar(u8, rel, '/').?)) continue;
         var pb: [8200]u8 = undefined;
         const sep = if (outside or work.len == 0) "" else "/";
         const p = std.fmt.bufPrintZ(&pb, "{s}{s}{s}", .{ if (outside) "" else work, sep, rel[0..@max(i, 1)] }) catch return 0o700;
         var st: linux.Statx = undefined;
-        if (linux.errno(linux.statx(linux.AT.FDCWD, p, 0, .{ .MODE = true }, &st)) != .SUCCESS) return 0o700;
+        if (linux.errno(linux.statx(linux.AT.FDCWD, p, 0, .{ .MODE = true, .UID = true, .GID = true }, &st)) != .SUCCESS) return 0o700 | unsure;
+        if (first == null) first = st.mode;
+        if (st.mode != first.? or st.mode & 0o7000 != 0 or st.uid != linux.geteuid() or st.gid != linux.getegid()) alike = false;
         both &= st.mode & 0o777;
     }
-    return both;
+    return if (alike and both & 0o700 == 0o700) both else both | unsure;
 }
 
 const Sha = [40]u8;
@@ -413,7 +423,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         var nb: [4400]u8 = undefined;
         const to = if (place == .elsewhere) movedTo(r.path, &nb) else r.path;
         if (r.kind == .text and place != .elsewhere) if (x.rec) |c| {
-            if (!guarded(rel)) if (openParent(rel, &modesOf(&plan, c))) |fd| sys.close(fd);
+            if (!guarded(rel)) if (openParent(rel, c, &plan)) |fd| sys.close(fd);
         };
         const folder = openFolder(std.fs.path.dirname(to) orelse "/") catch |e| {
             plan.stays(rel, e, "", if (r.kind == .text) r.bytes else null, false);
@@ -948,15 +958,15 @@ fn umask() u32 {
 fn addUnusualMode(out: *Buf, dfd: i32, path: []const u8, mask: u32) void {
     var zb: [4096]u8 = undefined;
     var st: linux.Statx = undefined;
-    var mode: u32 = 0;
-    if (linux.errno(linux.statx(dfd, sys.z(&zb, path), linux.AT.SYMLINK_NOFOLLOW, .{ .MODE = true, .TYPE = true }, &st)) == .SUCCESS) {
-        const folder = st.mode & linux.S.IFMT == linux.S.IFDIR;
-        if (!folder and st.mode & linux.S.IFMT != linux.S.IFREG) return;
-        mode = st.mode & @as(u32, if (folder) 0o3777 else 0o777);
-        const usual: u32 = if (folder or mode & 0o100 != 0) 0o777 else 0o666;
-        if (mode == usual & ~mask) return;
+    var was: Was = .{ .file = unsure, .folders = 0 };
+    if (linux.errno(linux.statx(dfd, sys.z(&zb, path), linux.AT.SYMLINK_NOFOLLOW, .{ .MODE = true, .TYPE = true, .UID = true, .GID = true }, &st)) == .SUCCESS) {
+        const link = linux.S.ISLNK(st.mode);
+        if (!link and !linux.S.ISDIR(st.mode) and !linux.S.ISREG(st.mode)) return;
+        was = .{ .file = st.mode & 0o7777, .folders = 0, .uid = st.uid, .gid = st.gid };
+        const usual: u32 = if (linux.S.ISDIR(st.mode) or was.file & 0o100 != 0) 0o777 else 0o666;
+        if ((link or was.file == usual & ~mask) and st.uid == linux.geteuid() and st.gid == linux.getegid()) return;
     }
-    out.print("{o} {s}\x00", .{ mode, path });
+    out.print("{o} {d} {d} {s}\x00", .{ was.file, was.uid, was.gid, path });
 }
 
 fn recordModes(tracked: []const u8, file: []const u8, deadline: u64) bool {
@@ -981,23 +991,26 @@ fn recordModes(tracked: []const u8, file: []const u8, deadline: u64) bool {
 const Modes = struct {
     known: bool = false,
     mask: u32,
-    unusual: std.StringHashMap(u32),
+    unusual: std.StringHashMap(Was),
 
     fn read(a: std.mem.Allocator, file: []const u8) Modes {
         var m = Modes{ .mask = umask(), .unusual = .init(a) };
         const text = readAll(a, file) orelse return m;
         var it = std.mem.tokenizeScalar(u8, text, 0);
         while (it.next()) |e| {
-            const sp = std.mem.indexOfScalar(u8, e, ' ') orelse return m;
-            m.unusual.put(e[sp + 1 ..], std.fmt.parseInt(u32, e[0..sp], 8) catch return m) catch return m;
+            var f = std.mem.splitScalar(u8, e, ' ');
+            const mode = std.fmt.parseInt(u32, f.first(), 8) catch return m;
+            const uid = std.fmt.parseInt(u32, f.next() orelse return m, 10) catch return m;
+            const gid = std.fmt.parseInt(u32, f.next() orelse return m, 10) catch return m;
+            m.unusual.put(f.rest(), .{ .file = mode, .folders = 0, .uid = uid, .gid = gid }) catch return m;
         }
         m.known = true;
         return m;
     }
-    fn of(m: *const Modes, path: []const u8, usual: u32) ?u32 {
+    fn of(m: *const Modes, path: []const u8, usual: u32) ?Was {
         if (!m.known) return null;
-        const mode = m.unusual.get(path) orelse return usual & ~m.mask;
-        return if (mode == 0) null else mode;
+        const was = m.unusual.get(path) orelse return .{ .file = usual & ~m.mask, .folders = 0, .uid = linux.geteuid(), .gid = linux.getegid() };
+        return if (was.file == unsure) null else was;
     }
 };
 
@@ -1224,7 +1237,7 @@ fn plainPath(p: []const u8) bool {
 /// The folder that holds `path`, opened one part at a time from the working directory and never
 /// through a link, so what follows acts in that folder even if a link is swapped in on the way
 /// meanwhile. `make`: create missing folders.
-fn openParent(path: []const u8, make: ?*const Modes) ?i32 {
+fn openParent(path: []const u8, rec: usize, make: ?*Plan) ?i32 {
     if (!plainPath(path)) return null;
     var fd: i32 = sys.open(work, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return null;
     var it = std.mem.splitScalar(u8, path, '/');
@@ -1234,12 +1247,17 @@ fn openParent(path: []const u8, make: ?*const Modes) ?i32 {
         const c = sys.z(&cb, part);
         const flags: linux.O = .{ .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true };
         var rc = linux.openat(fd, c, flags, 0);
-        if (make) |modes| if (linux.errno(rc) == .NOENT) {
+        if (make) |plan| if (linux.errno(rc) == .NOENT) {
             const folder = path[0 .. @intFromPtr(part.ptr) + part.len - @intFromPtr(path.ptr)];
-            const mode = (modes.of(folder, 0o777) orelse 0) | 0o700;
-            const made = linux.errno(linux.mkdirat(fd, c, mode & 0o777)) == .SUCCESS;
+            const made = linux.errno(linux.mkdirat(fd, c, 0o700)) == .SUCCESS;
             rc = linux.openat(fd, c, flags, 0);
-            if (made and linux.errno(rc) == .SUCCESS and mode & (modes.mask | 0o3000) != 0) _ = linux.fchmod(@intCast(rc), mode);
+            if (made and linux.errno(rc) == .SUCCESS) {
+                var note = Buf.init(4096);
+                defer note.free();
+                const modes = modesOf(plan, rec);
+                if (modes.of(folder, 0o777)) |was| giveBack(@intCast(rc), was, was.file | 0o700, &note) else note.add("its owner and permissions are not known: only you can open it now");
+                if (note.len > 0 and plan.says(.done)) plan.out.print("made the folder {s} again ({s})\n", .{ asText(folder), note.items() });
+            }
         };
         sys.close(fd);
         if (linux.errno(rc) != .SUCCESS) return null;
@@ -1258,7 +1276,7 @@ fn leafOf(path: []const u8, buf: []u8) [:0]const u8 {
 /// file renamed over the old. Keeps an existing file's permissions but for the executable bits.
 fn putBack(plan: *Plan, path: []const u8, x: *Info, bytes: []const u8) Stays!void {
     const modes = modesOf(plan, x.rec.?);
-    const dfd = openParent(path, &modes) orelse return error.Failed;
+    const dfd = openParent(path, x.rec.?, plan) orelse return error.Failed;
     defer sys.close(dfd);
     var lb: [256]u8 = undefined;
     const leaf = leafOf(path, &lb);
@@ -1266,34 +1284,37 @@ fn putBack(plan: *Plan, path: []const u8, x: *Info, bytes: []const u8) Stays!voi
     const tmp = std.fmt.bufPrintZ(&tb, ".awl-undo-{d}", .{linux.getpid()}) catch return error.Failed;
     _ = linux.unlinkat(dfd, tmp, 0);
     errdefer _ = linux.unlinkat(dfd, tmp, 0);
-    var unknown = false;
+    const exec = std.mem.eql(u8, x.mode, "100755");
+    const was = modes.of(path, if (exec) 0o777 else 0o666);
+    var note = Buf.init(4096);
+    defer note.free();
     if (x.isLink()) {
         var kb: [4096]u8 = undefined;
         if (bytes.len >= kb.len or linux.errno(linux.symlinkat(sys.z(&kb, bytes), dfd, tmp)) != .SUCCESS) return error.Failed;
+        if (was) |w| {
+            if (linux.errno(linux.fchownat(dfd, tmp, w.uid, w.gid, linux.AT.SYMLINK_NOFOLLOW)) != .SUCCESS) note.print("its owner and group were {d}:{d}", .{ w.uid, w.gid });
+        } else note.add("its owner is not known");
     } else {
-        const exec = std.mem.eql(u8, x.mode, "100755");
-        const was = modes.of(path, if (exec) 0o777 else 0o666);
-        var perm: u32 = was orelse 0o600;
         var st: linux.Statx = undefined;
-        if (linux.errno(linux.statx(dfd, leaf, linux.AT.SYMLINK_NOFOLLOW, .{ .MODE = true, .TYPE = true }, &st)) == .SUCCESS and st.mode & linux.S.IFMT == linux.S.IFREG) {
-            perm &= st.mode;
-        }
-        unknown = was == null;
-        perm = if (exec) perm | (perm & 0o444) >> 2 else perm & ~@as(u32, 0o111);
-        const rc = linux.openat(dfd, tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, perm & 0o600);
+        const there = linux.errno(linux.statx(dfd, leaf, linux.AT.SYMLINK_NOFOLLOW, .{ .MODE = true, .TYPE = true }, &st)) == .SUCCESS and linux.S.ISREG(st.mode);
+        const rc = linux.openat(dfd, tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600);
         if (linux.errno(rc) != .SUCCESS) return error.Failed;
         const fd: i32 = @intCast(rc);
         defer sys.close(fd);
         sys.writeAll(fd, bytes) catch return error.Failed;
-        _ = linux.fchmod(fd, perm);
+        if (was) |w| giveBack(fd, w, if (there) w.file & (st.mode | 0o7111) else w.file, &note) else {
+            const now: u32 = if (there) st.mode | 0o100 else 0o700;
+            _ = linux.fchmod(fd, now & @as(u32, if (exec) 0o700 else 0o600));
+            note.add("its owner and permissions are not known: only you can read it now");
+        }
     }
     const copy = try plan.keepNow(path, x, dfd, leaf);
     if (linux.errno(linux.renameat(dfd, tmp, dfd, leaf)) != .SUCCESS) return error.Failed;
-    plan.did("restored", path, x, if (unknown) "its permissions are not known: only you can read it now" else "", copy);
+    plan.did("restored", path, x, note.items(), copy);
 }
 
 fn removeFolder(path: []const u8) bool {
-    const dfd = openParent(path, null) orelse return false;
+    const dfd = openParent(path, 0, null) orelse return false;
     defer sys.close(dfd);
     var lb: [256]u8 = undefined;
     return linux.errno(linux.unlinkat(dfd, leafOf(path, &lb), linux.AT.REMOVEDIR)) == .SUCCESS;
@@ -1752,7 +1773,7 @@ fn shellUndo(p: *Plan) void {
                 if (p.says(.done)) p.out.print("{s} (created by that turn) was already gone\n", .{asText(path)});
                 continue;
             }
-            const dfd = openParent(path, null) orelse {
+            const dfd = openParent(path, 0, null) orelse {
                 p.left("could not remove", path);
                 continue;
             };
@@ -2166,6 +2187,40 @@ test "after a rewind both the kept conversation and the one that goes on can und
     try t.expect(!mine(first) and !mine(turn));
 }
 
+test "what a command changed or deleted comes back with its setuid and setgid bits, and for root with its owner and group" {
+    var f = Fix{};
+    try f.init("owner");
+    defer f.deinit();
+    const root = linux.geteuid() == 0;
+    f.sh("umask 022; mkdir -p d/in; for x in open gone d/in/deep; do echo a >$x; done; ln -s open link; ln -s gone link2; chmod 6755 open; chmod 664 gone d/in/deep; chmod 2775 d");
+    if (root) f.sh("chown -h 1234:1235 open gone d d/in d/in/deep link; chown 0:1235 d/in; chmod 6755 open; chmod 2775 d");
+    f.sh("stat -c '%n %a %u %g' open gone d d/in d/in/deep link link2 >../$(basename $PWD).state/was");
+    var out = Buf.init(8192);
+    defer out.free();
+    try t.expectEqual(@as(usize, 5), f.turnUndo("umask 077; rm -r gone d link link2; echo b >open.new; mv open.new open; chmod 755 open", &out));
+    try t.expect(std.mem.indexOf(u8, out.items(), " now") == null and std.mem.indexOf(u8, out.items(), "its ") == null);
+    f.sh("stat -c '%n %a %u %g' open gone d d/in d/in/deep link link2 | diff ../$(basename $PWD).state/was - >differs");
+    var rb: [400]u8 = undefined;
+    try t.expectEqualStrings("", try f.read("differs", &rb));
+}
+
+test "a folder that is made again for a written file: said when it may not be as it was" {
+    for ([_][]const u8{ "chmod 755 d d/in", "chmod 777 d; chmod 755 d/in", "chmod 2755 d; chmod 755 d/in" }, [_]bool{ false, true, true }) |modes, says| {
+        var f = Fix{};
+        try f.init("folder-note");
+        defer f.deinit();
+        var pb: [200]u8 = undefined;
+        f.sh("umask 022; mkdir -p d/in; echo a >d/in/x");
+        f.sh(modes);
+        const folders = foldersMode(inWork(f.path("d/in/x", &pb)));
+        var out = Buf.init(4096);
+        defer out.free();
+        folderNote(folders, &out);
+        try t.expectEqual(says, out.len > 0);
+        try t.expectEqual(@as(u32, 0o755), folders & 0o777);
+    }
+}
+
 test "undo puts no file in the place of a folder, pipe or socket, and removes none" {
     for ([_][]const u8{ "mkdir", "mkfifo", "python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])'" }, [_]u32{ linux.S.IFDIR, linux.S.IFIFO, linux.S.IFSOCK }) |make, kind| {
         var f = Fix{};
@@ -2389,12 +2444,12 @@ test "permissions: a saved file's folders count together, the ones above the pro
     try f.init("perm-folders");
     defer f.deinit();
     f.sh("umask 022; mkdir -p a/b/c; chmod 750 a; chmod 705 a/b; chmod 700 .");
-    try t.expectEqual(@as(u16, 0o700), foldersMode("a/b/c/f"));
-    try t.expectEqual(@as(u16, 0o750), foldersMode("a/f"));
-    try t.expectEqual(@as(u16, 0o777), foldersMode("f"));
-    try t.expectEqual(@as(u16, 0o700), foldersMode("gone/f"));
+    try t.expectEqual(@as(u16, 0o700), 0o777 & foldersMode("a/b/c/f"));
+    try t.expectEqual(@as(u16, 0o750), 0o777 & foldersMode("a/f"));
+    try t.expectEqual(@as(u16, 0o777), 0o777 & foldersMode("f"));
+    try t.expectEqual(@as(u16, 0o700), 0o777 & foldersMode("gone/f"));
     var pb: [200]u8 = undefined;
-    try t.expectEqual(@as(u16, 0o755), foldersMode(f.path("a/b/c/f", &pb)));
+    try t.expectEqual(@as(u16, 0o755), 0o777 & foldersMode(f.path("a/b/c/f", &pb)));
 }
 
 test "permissions: when they were not recorded, a deleted file comes back for its owner only, and undo says so" {
@@ -2415,7 +2470,7 @@ test "permissions: when they were not recorded, a deleted file comes back for it
     try f.expectMode("tool", 0o700);
     for ([_][]const u8{ "again", "d/gone", "tool" }) |n| {
         var lb: [100]u8 = undefined;
-        try t.expect(std.mem.indexOf(u8, out.items(), try std.fmt.bufPrint(&lb, "restored {s} (its permissions are not known: only you can read it now", .{n})) != null);
+        try t.expect(std.mem.indexOf(u8, out.items(), try std.fmt.bufPrint(&lb, "restored {s} (its owner and permissions are not known: only you can read it now", .{n})) != null);
     }
 }
 
