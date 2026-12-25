@@ -614,7 +614,7 @@ for w, label in (32768, "32K"), (131072, "128K"), (524288, "512K"):
 @check("one count three times too high early on does not lower a later reset: 32K, 128K, 512K")
 def one_too_high():
     for w in 32768, 131072, 524288:
-        r = nearly(w, 2, 4, high=3)
+        r = nearly(w, 2, 4, high=2 if w == 32768 else 3)  # in 32K, three times the count of turn 3 is at the limit already
         yield r
         held(r)
         ends = [a["_tokens"] / w for a, b in zip(r.reqs, r.reqs[1:]) if b["_tokens"] < a["_tokens"]]

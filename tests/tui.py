@@ -23,6 +23,7 @@ import time
 import unicodedata
 
 import budget
+import prompt_text
 
 AWL = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -6767,13 +6768,9 @@ def glimmer_profile():
     def plain(b):
         return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
 
-    shared = ("You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools."
-              " For transformations and optimizations, test a boundary case and compare the output"
-              " that must be preserved directly with the original in the same command.")
-
     def seen(r):
         s = r["messages"][0]["content"]
-        kind = "shared" if s.split("\n")[0] == shared else "?"
+        kind = "shared" if s.startswith(prompt_text.TUI + "\nWorking directory: ") else "?"
         model = re.search(r"\nModel: (.*)\n", s).group(1)
         return r["model"], model, r.get("reasoning_effort"), kind
 
