@@ -283,9 +283,25 @@ pub fn snapshot(path: []const u8) bool {
     return save(key, if (found) |o| shaIn(at(o)) else null);
 }
 
+pub fn mark() usize {
+    return log.len;
+}
+
+pub fn forget(from: usize) void {
+    log.truncate(from);
+}
+
+fn isSpecial(dfd: i32, name: []const u8) bool {
+    var zb: [4097]u8 = undefined;
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(dfd, sys.z(&zb, name), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st)) != .SUCCESS) return false;
+    return !linux.S.ISREG(st.mode) and !linux.S.ISLNK(st.mode);
+}
+
 fn save(key: []const u8, known: ?Sha) bool {
     const start = log.len;
     if (log.cap - log.len < hdr_len + key.len) return known != null;
+    if (isSpecial(linux.AT.FDCWD, key)) return false;
     // NONBLOCK: a FIFO at this path must not hang the snapshot waiting for a writer
     const fd = sys.open(key, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch |e| {
         if (known != null) return true;
@@ -296,7 +312,7 @@ fn save(key: []const u8, known: ?Sha) bool {
     };
     defer sys.close(fd);
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .MODE = true }, &st)) != .SUCCESS or st.size > max_file) return false;
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .MODE = true, .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISREG(st.mode) or st.size > max_file) return false;
     addHeader(.text, key.len, st.size, .{ .file = st.mode & 0o777, .folders = foldersMode(inWork(key)) });
     log.add(key);
     const dst = log.extend(st.size);
@@ -400,10 +416,9 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
             plan.stays(rel, e, "", r.bytes, false);
             continue;
         } else "";
-        if (folder) |fd| {
-            if (place == .link) _ = linux.unlinkat(fd, leaf, 0);
-            _ = linux.unlinkat(fd, leaf, linux.AT.REMOVEDIR);
-        }
+        if (folder) |fd| if (place == .link) {
+            _ = linux.unlinkat(fd, leaf, 0);
+        };
         tmp.reset();
         if (write(to, &.{r.bytes}, r.was, &tmp)) plan.did("restored", rel, x, "", copy) else {
             if (copy.len > 0) tmp.print("; a copy of what was there{s}: {s}", .{ asLink(x.copied_link), copy });
@@ -1171,6 +1186,7 @@ fn openFolder(full: []const u8) error{Unread}!?i32 {
 }
 
 fn holds(dfd: i32, leaf: [:0]const u8, sha: []const u8) bool {
+    if (isSpecial(dfd, leaf)) return false;
     const rc = linux.openat(dfd, leaf, .{ .CLOEXEC = true, .NONBLOCK = true, .NOFOLLOW = true }, 0);
     if (linux.errno(rc) != .SUCCESS) return false;
     const fd: i32 = @intCast(rc);
@@ -1254,7 +1270,6 @@ fn putBack(plan: *Plan, path: []const u8, x: *Info, bytes: []const u8) Stays!voi
         _ = linux.fchmod(fd, perm);
     }
     const copy = try plan.keepNow(path, x, dfd, leaf);
-    _ = linux.unlinkat(dfd, leaf, linux.AT.REMOVEDIR);
     if (linux.errno(linux.renameat(dfd, tmp, dfd, leaf)) != .SUCCESS) return error.Failed;
     plan.did("restored", path, x, if (unknown) "its permissions are not known: only you can read it now" else "", copy);
 }
@@ -1288,7 +1303,7 @@ const Info = struct {
         try x.met.append(a, m);
     }
 };
-const Stays = error{ Failed, Unread, NoCopy };
+const Stays = error{ Failed, Unread, NoCopy, Special };
 const link_suffix = ".link-target";
 
 fn asLink(link: bool) []const u8 {
@@ -1505,7 +1520,7 @@ const Plan = struct {
             else => return error.Unread,
         }
         const is_link = st.mode & linux.S.IFMT == linux.S.IFLNK;
-        if (!is_link and st.mode & linux.S.IFMT != linux.S.IFREG) return "";
+        if (!is_link and st.mode & linux.S.IFMT != linux.S.IFREG) return error.Special;
         var kb: [4096]u8 = undefined;
         var text: []const u8 = "";
         var now: Sha = undefined;
@@ -1577,6 +1592,7 @@ const Plan = struct {
         switch (e) {
             error.NoCopy => p.out.print("left alone (no copy of it could be kept): {s}", .{asText(path)}),
             error.Unread => p.out.print("left alone (it cannot be read, so no copy of it can be kept): {s}", .{asText(path)}),
+            error.Special => p.out.print("left alone (a folder, device, pipe or socket is there now): {s}", .{asText(path)}),
             error.Failed => p.out.print("could not restore {s}{s}{s}", .{ asText(path), if (why.len > 0) ": " else "", asText(why) }),
         }
         if (copy) |c| if (c.len > 0) p.out.print(" (a copy of what it was before that turn{s}: {s})", .{ asLink(link), asText(c) });
@@ -2130,6 +2146,39 @@ test "after a rewind both the kept conversation and the one that goes on can und
     try t.expect(mine(first) and mine(first + 1) and !mine(turn) and told(first + 1) and !told(turn));
     session.path = "/s/other.jsonl";
     try t.expect(!mine(first) and !mine(turn));
+}
+
+test "undo puts no file in the place of a folder, pipe or socket, and removes none" {
+    for ([_][]const u8{ "mkdir", "mkfifo", "python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])'" }, [_]u32{ linux.S.IFDIR, linux.S.IFIFO, linux.S.IFSOCK }) |make, kind| {
+        var f = Fix{};
+        try f.init("special");
+        defer f.deinit();
+        var pb: [200]u8 = undefined;
+        var zb: [200]u8 = undefined;
+        var cb: [500]u8 = undefined;
+        var rb: [64]u8 = undefined;
+        var out = Buf.init(8192);
+        defer out.free();
+        const names = [_][]const u8{ "wrote", "made", "ran", "ran-made" };
+        f.sh("printf mine >wrote; printf mine >ran");
+        newTurn();
+        try change(f.path("wrote", &pb), "one");
+        try change(f.path("made", &pb), "one");
+        command(&f, "printf one >ran; printf one >ran-made");
+        f.sh(try std.fmt.bufPrint(&cb, "for x in wrote made ran ran-made; do rm $x; {s} $x; done", .{make}));
+        try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+        for (names, 0..) |name, i| {
+            var st: linux.Statx = undefined;
+            try t.expectEqual(.SUCCESS, linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, f.path(name, &pb)), 0, .{ .TYPE = true }, &st)));
+            try t.expectEqual(kind, st.mode & linux.S.IFMT);
+            const line = try std.fmt.bufPrint(&cb, "left alone (a folder, device, pipe or socket is there now): {s}{s}", .{ name, if (i % 2 == 0) " (a copy of what it was before that turn: " else "\n" });
+            if (i % 2 == 0) try t.expectEqualStrings("mine", try copyNamed(&out, line, &rb)) else try t.expect(std.mem.indexOf(u8, out.items(), line) != null);
+        }
+        try t.expect(newest() == 0);
+        newTurn();
+        try t.expect(!snapshot(f.path("wrote", &pb)));
+        try t.expect(newest() == 0);
+    }
 }
 
 test "skipDir: /, the home folder and a folder holding awl's state are not tracked" {

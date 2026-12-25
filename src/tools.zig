@@ -333,8 +333,19 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
 }
 
 /// Snapshot `path` for /undo before it changes.
-fn save(path: []const u8) void {
-    if (!undo.snapshot(path)) ui.note("{s} is too large for /undo; the change goes ahead", .{path});
+const Saved = struct {
+    from: usize,
+    whole: bool,
+
+    fn done(s: Saved, path: []const u8, changed: bool) bool {
+        if (!changed) undo.forget(s.from) else if (!s.whole) ui.note("{s}: /undo cannot put back what was there (over 16 MB, or no regular file)", .{path});
+        return changed;
+    }
+};
+
+fn save(path: []const u8) Saved {
+    const from = undo.mark();
+    return .{ .from = from, .whole = undo.snapshot(path) };
 }
 
 /// A command the user typed with `!`: no approval, same output limits as bash.
@@ -606,8 +617,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (showsBefore(path)) ui.diff(path, if (was) |m| m.bytes else null, content, true);
         if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
-        save(path);
-        r.ok = write(path, &.{content}, out);
+        const saved = save(path);
+        r.ok = saved.done(path, write(path, &.{content}, out));
         if (r.ok) files_changed.note(path);
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
@@ -640,8 +651,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             if (showsBefore(path) and !preview(path, pairs[0..1], true, out)) return r;
             if (try guarded(name, path, out)) return r;
             if (!try gate(name, true, path, out)) return r;
-            save(path);
-            r.ok = replaceAll(path, pairs[0].old, pairs[0].new, out);
+            const saved = save(path);
+            r.ok = saved.done(path, replaceAll(path, pairs[0].old, pairs[0].new, out));
             if (r.ok) files_changed.note(path);
             return r;
         }
@@ -649,8 +660,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (showsBefore(path) and !preview(path, pairs[0..n], false, out)) return r;
         if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
-        save(path);
-        r.ok = editFile(path, pairs[0..n], out);
+        const saved = save(path);
+        r.ok = saved.done(path, editFile(path, pairs[0..n], out));
         if (r.ok) files_changed.note(path);
     } else if (eq(u8, name, "todo")) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -2658,7 +2669,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     const there = linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true, .TYPE = true, .UID = true, .GID = true }, &st)) == .SUCCESS;
     const old_file = there and linux.S.ISREG(st.mode);
     if (there and linux.S.ISDIR(st.mode)) return errMsg(out, "write", path, error.IsDir);
-    if (there and !old_file and !linux.S.ISFIFO(st.mode) and was == null) return errMsg(out, "write", path, error.NotRegular);
+    if (there and !old_file and (was != null or !linux.S.ISFIFO(st.mode))) return errMsg(out, "write", path, error.NotRegular);
     if (old_file) fmode = st.mode & if (was) |w| w.file else 0o7777;
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
@@ -4952,6 +4963,29 @@ test "undo's writes go through no link" {
     for ([_][]const u8{ "wl/real/x", "wl/real/new" }) |name| try t.expect(!sys.exists(try std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, name })));
 }
 
+test "a write or an edit that is refused or fails leaves nothing to undo" {
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    var cb: [600]u8 = undefined;
+    undo.shTest(try std.fmt.bufPrintZ(&cb, "mkdir -p {s}/no/folder && cd {s}/no && printf mine >text && ln -s nowhere dead", .{ d, d }));
+    var pb: [200]u8 = undefined;
+    _ = linux.mknodat(linux.AT.FDCWD, try std.fmt.bufPrintZ(&pb, "{s}/no/sock", .{d}), linux.S.IFSOCK | 0o600, 0);
+    const was = undo.newest();
+    undo.newTurn();
+    for ([_][]const u8{ "sock", "folder", "dead", "text/x", "n" ** 256 }) |name| {
+        try t.expect(!(try run("write", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/{s}\",\"content\":\"x\"}}", .{ d, name }), &out)).ok);
+        try t.expectEqual(was, undo.newest());
+    }
+    for ([_][]const u8{ "", ",\"replace_all\":true" }) |all| {
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/text\",\"old_string\":\"yours\",\"new_string\":\"x\"{s}}}", .{ d, all }), &out)).ok);
+        try t.expectEqual(was, undo.newest());
+    }
+    try t.expect((try run("write", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/text\",\"content\":\"x\"}}", .{d}), &out)).ok);
+    try t.expectEqual(undo.current(), undo.newest());
+}
+
 test "edit and read on a CRLF file" {
     var db: [64]u8 = undefined;
     const d = tmpdir(&db);
@@ -5161,9 +5195,13 @@ test "write: the file keeps its mode whatever the umask, a pipe is replaced, and
     try t.expect(std.mem.indexOf(u8, out.items(), "is not a regular file") != null);
     _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
     try t.expect(linux.S.ISSOCK(st.mode));
-    try t.expect(writeAs(p, &.{"as it was"}, .{ .file = 0o640, .folders = 0o755 }, &out));
-    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true, .MODE = true }, &st);
-    try t.expect(linux.S.ISREG(st.mode));
+    for ([_]u32{ linux.S.IFSOCK, linux.S.IFIFO }) |kind| {
+        _ = linux.unlink(p);
+        _ = linux.mknodat(linux.AT.FDCWD, p, kind | 0o600, 0);
+        try t.expect(!writeAs(p, &.{"as it was"}, .{ .file = 0o640, .folders = 0o755 }, &out));
+        _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true, .MODE = true }, &st);
+        try t.expectEqual(kind, st.mode & linux.S.IFMT);
+    }
     out.reset();
     try t.expect(cannotBePath("AGENTS.md\x00", &out) and cannotBePath("a/" ** 2048, &out));
     try t.expect(!cannotBePath("a b.txt", &out) and !cannotBePath("a/" ** 2047, &out));
