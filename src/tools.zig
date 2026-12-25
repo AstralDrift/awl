@@ -3442,7 +3442,6 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
 
 /// Take over a command that is still running at its timeout as a background job: a drainer process keeps copying
 /// its pipe into the log file (double-forked, so init reaps it), and the job table reports its exit like any job's.
-/// False (caller kills it) when the job table is full or there is no log file.
 fn adoptJob(pid: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log.fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot() orelse return false;
@@ -3473,10 +3472,6 @@ fn adoptJob(pid: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, a
     return true;
 }
 
-/// The command exited, but something it left running in the background (`cmd &`) still holds its output: a
-/// drainer (awl's child, in a group of its own) copies that output into the log until the last writer closes it,
-/// so a server keeps working instead of dying on a closed pipe. False (the pipe is closed, as before) when the job
-/// table is full or there is no log file.
 fn holdOutput(grp: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log.fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot() orelse return false;
@@ -4404,8 +4399,6 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         for (c) |byte| ringPut(byte, &tn, &dropped, tail_cap);
     }
     for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap); // a last line with no \n
-    // Still running at the timeout: keep it as a background job (output so far now, the rest in the log) instead of
-    // killing it and losing the work; a full job table or a command run without a log file is killed as before.
     const adopted = timed_out and adoptable and adoptJob(pid, if (eof) null else p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
