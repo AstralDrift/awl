@@ -110,8 +110,14 @@ pub fn forked(from: []const u8, copy: []const u8) void {
     rewinds.add(std.mem.asBytes(&Rewound{ .here = seen(copy), .from = seen(from), .turn = turn, .kept = turn, .fork = true }));
 }
 
+fn canBeOpened(f: *const File) bool {
+    var tb: [1024]u8 = undefined;
+    var sb: [16384]u8 = undefined;
+    return !gone(f.id) and (!f.saved or @import("agents.zig").titleOf(f.b[0..f.n], &tb, &sb).len > 0);
+}
+
 fn undoableBut(without: ?u64, tn: u32) bool {
-    for (allFiles()) |*f| if (f.id != without and !gone(f.id) and reachedBack(f.id, tn, false, without)) return true;
+    for (allFiles()) |*f| if (f.id != without and canBeOpened(f) and reachedBack(f.id, tn, false, without)) return true;
     return false;
 }
 
@@ -533,9 +539,10 @@ fn undoTurn(last: u32, write: Write, out: *Buf, without: bool) ?usize {
             continue;
         }
         if (plan.paths.get(rel)) |e| if (e.rec != null and off > e.rec.?) continue;
-        const now: Since = if (plan.later.contains(rel)) .changed else since(r);
+        const waits = plan.later.contains(rel);
+        const now: Since = if (waits) .changed else since(r);
         if (now != .same) {
-            plan.kept += 1;
+            if (r.existed or waits or now == .unread) plan.kept += 1 else plan.finished(rel);
             leftAlone(out, if (now == .unread) unread_now else since_turn, r.path, r.existed and now == .changed);
             continue;
         }
@@ -1672,7 +1679,7 @@ fn shellUndo(first: usize, tn: u32, plan: *Plan, out: *Buf) ?usize {
                 else => "unreadable during the session, not tracked",
             };
             leftAlone(out, why, x.path, had and x.act != .unsure);
-            if (had or x.act == .changed or x.act == .unsure) plan.kept += 1 else plan.finished(x.path);
+            if (had or x.act == .unsure or plan.later.contains(x.path)) plan.kept += 1 else plan.finished(x.path);
         },
         .existed => {
             out.print("left alone (it was there before that turn, untracked): {s}\n", .{asText(x.path)});
@@ -1936,7 +1943,7 @@ test "a deleted conversation holds no file back, and its fork can undo the turns
     var out = Buf.init(8192);
     defer out.free();
     var bufs: [4][200]u8 = undefined;
-    f.sh("touch one-deleted.jsonl two-deleted.jsonl three-deleted.jsonl; printf mine >x");
+    f.sh("printf '{\"role\":\"user\",\"content\":\"hi\"}\\n' | tee one-deleted.jsonl two-deleted.jsonl >three-deleted.jsonl; touch empty-deleted.jsonl; printf mine >x");
     const one = f.path("one-deleted.jsonl", &bufs[0]);
     const two = f.path("two-deleted.jsonl", &bufs[1]);
     const three = f.path("three-deleted.jsonl", &bufs[2]);
@@ -1946,6 +1953,11 @@ test "a deleted conversation holds no file back, and its fork can undo the turns
     const first = turn;
     try t.expect(snapshot(x) and fakeWrite(x, &.{"one"}, null, &out));
     try t.expect(undoableOnlyIn(one) and !undoableOnlyIn(two));
+    var eb: [200]u8 = undefined;
+    session.path = f.path("empty-deleted.jsonl", &eb);
+    goesOnHere(idOf(one), 0);
+    try t.expect(mine(first) and undoableOnlyIn(one));
+    session.path = one;
     forked(one, two);
     forked(two, three);
     try t.expect(!undoableOnlyIn(one));

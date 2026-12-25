@@ -434,7 +434,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   the reason too.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
   `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` [forks](#forks) it and opens the copy; `⌫` deletes (asks
-  first, and says when what the session changed in files can then no longer be undone); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
+  first, and says when no other saved session can undo its file changes); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
 - **Background jobs** lists this awl's background shell jobs, and what a command left running with `&`: the
   command, how long it has run (and `no output for …` after 10 s without any), and once ended its exit code. The
   last eight that ended stay listed. The preview shows the end of the output (`space` for

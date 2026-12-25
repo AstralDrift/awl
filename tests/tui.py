@@ -5638,7 +5638,7 @@ def undo_after_deletion():
             t.send("\x15", 0.2)
         else:
             t.say("/undo", "nothing to undo")
-        left = away in t.plain() and t.text("notes.txt") == "two" and not os.path.exists(b) and "delete this session? /undo" in asked if how != "by another process" else away in t.plain() and t.text("notes.txt") == "two"
+        left = away in t.plain() and t.text("notes.txt") == "two" and not os.path.exists(b) and "delete this session? No other saved one can /undo its file changes. y/n" in asked if how != "by another process" else away in t.plain() and t.text("notes.txt") == "two"
         os.rename(os.path.join(t.d, "notes.txt"), os.path.join(t.d, "kept.txt"))
         t.say("/undo", "restored notes.txt")
         check("another conversation that changed the file is deleted (%s): its text stays, /undo says how to go on, and the user's text comes back" % how, left and (t.text("notes.txt"), t.text("kept.txt")) == ("the user's own", "two"), (left, asked[-300:], t.text("notes.txt"), t.plain()[-300:]))
@@ -5655,6 +5655,27 @@ def undo_after_deletion():
     check("a fork undoes the turns it was copied with once the original is deleted, and not before", none and not os.path.exists(old) and "delete this session? y/n" in asked and t.text("notes.txt") == "the user's own", (none, asked[-300:], t.plain()[-300:]))
     t.close()
 
+    for restarted in (False, True):
+        t = Forks([write_call("notes.txt", "one"), {"content": "r1"}, {"content": "r2"}], AWL_SANDBOX="off")
+        put(t, "notes.txt", "the user's own")
+        t.say("p1", "r1")
+        new = t.fork()
+        delete(t, 1)
+        x = t
+        if restarted:
+            t.close()
+            x = Forks([{"content": "r2"}], run=("sh", "-c", "cd '%s' && exec \"$0\" \"$@\"" % t.d, AWL), args=("-r", new or "none"), AWL_SANDBOX="off", XDG_STATE_HOME=os.path.join(t.d, "state"))
+        x.say("/rewind", "rewind to before this prompt")
+        x.send("\r")
+        if not restarted:
+            x.until("conversation and files")
+            x.send("\r")
+        x.until("rewound \u00b7 ")
+        time.sleep(0.3)
+        got = (t.text("notes.txt"), "not put back: " in x.plain(), "before the fork (that conversation is deleted)" in x.plain())
+        check("a rewind to before the fork, the original deleted%s: %s" % ((", in a new awl", "awl says that its changes stay") if restarted else ("", "its files go back")), got == (("one", True, True) if restarted else ("the user's own", False, False)), (got, x.plain()[-300:]))
+        x.close()
+
     t = Forks([write_call("notes.txt", "one"), {"content": "r1"}, {"content": "r2"}], AWL_SANDBOX="off")
     put(t, "notes.txt", "the user's own")
     t.say("p1", "r1")
@@ -5662,7 +5683,7 @@ def undo_after_deletion():
     t.say("p2", "r2")
     asked = delete(t, 1)
     t.say("/undo", "nothing to undo")
-    check("deleting the only conversation that can put a file back: awl says so before, and /undo after it", "/undo can then no longer put back what it changed in files. y/n" in asked and "what a deleted one changed can no longer be undone" in t.plain(), (asked[-300:], t.plain()[-300:]))
+    check("deleting the only conversation that can put a file back: awl says so before, and /undo after it", "No other saved one can /undo its file changes. y/n" in asked and "what a deleted one changed can no longer be undone" in t.plain(), (asked[-300:], t.plain()[-300:]))
     t.close()
 
 

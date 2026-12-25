@@ -156,8 +156,8 @@
   can be repeated for that file until awl exits: `/undo` tries it again before it goes further back. It overwrites or removes only
   what awl left in a file: one that changed since (by you, or by a command that awl does not track) is left alone and named, on the
   first `/undo` and on a repeated one. Move it away, then `/undo` puts back what it was. A conversation that is deleted holds no file
-  back: what it changed stays the same way. Its own turns can then be undone only in a fork of it; when there is none, the agents view
-  says so before it deletes. What the turn's commands
+  back: what it changed stays the same way. Its own turns can then be undone only in a fork of it or in what a rewind made of it;
+  when no such session is saved, the agents view says so before it deletes. What the turn's commands
   changed in the working directory goes back too: before and after each command, awl records
   the working directory in a git
   repository of its own under `~/.local/state/awl/sessions/undo/` (hidden from commands, which can

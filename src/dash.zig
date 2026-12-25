@@ -875,7 +875,7 @@ fn draw() void {
             .new_agent => " new background agent › ",
             .message => " message › ",
             .rename => " rename › ",
-            .confirm_delete => if (delete_ends_undo) " delete this session? /undo can then no longer put back what it changed in files. y/n " else " delete this session? y/n ",
+            .confirm_delete => if (delete_ends_undo) " delete this session? No other saved one can /undo its file changes. y/n " else " delete this session? y/n ",
             .confirm_stop => std.fmt.bufPrint(&ask_b, " stop background job {d} and the processes in its group? y/n ", .{stop_id}) catch "",
             .list => "",
         };
