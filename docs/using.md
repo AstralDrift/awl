@@ -433,8 +433,8 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   says when an agent finished or is waiting.
 - A session is open in one place at a time: one in use by a background agent or another
   terminal cannot be resumed (`-r`, `-c`, `/resume`, the view) until that one is done. A plain
-  `awl -p` run neither holds nor checks that lock (it leaves no status file; scripts that resume
-  the same session from two `-p` runs at once must not).
+  `awl -p` run is no exception, though it leaves no status file: a second one that resumes the same
+  session meanwhile exits 2.
 - How it works: every running awl (a subagent too, while it runs) keeps a small `<session>.live` status file and holds a lock
   on it, so a crashed agent never shows as running. A background agent reads messages from
   `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.

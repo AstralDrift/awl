@@ -125,8 +125,8 @@ One night, 2026-12-12 to 2026-12-13: the setup, every task, and what the traces 
   API, which returned no reasoning text. opencode also caps a reply at 32,000 tokens unless
   `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` is set, so it was set to 65,536.
 - **Pinned versions.** pi 1.10.0, opencode 1.19.6, awl at commit 5e09397. A second awl arm ran
-  commit d3c995e, the facts-only system prompt that main used until v0.4.0 added the boundary-case
-  instruction.
+  commit d3c995e, with the facts-only system prompt main had then. A line asking for short reasoning
+  (2026-12-15) and the boundary-case instruction (v0.4.0) came later.
 - **One task at a time,** each with its own time limit (900 s, except 750 s for
   overfull-hbox), and harnesses in turn: round 1 ran awl,
   awl-lean, pi, opencode; round 2 ran awl-lean, pi, opencode, awl.
