@@ -237,6 +237,8 @@ tests/tui.py | a file that /undo cannot write: said, and what it was is in a nam
 src/undo.zig | test "every text that a turn met in a file and awl's write did not leave there is on disk or in a named copy" | nothing that /undo or /rewind overwrites or removes is lost, nor a text that a write or command of the turn met in a file the turn had changed
 tests/tui.py | def undo_keeps_texts | the same with an editor that saves in the middle of a turn and while a command runs
 tests/tui.py | def undo_moved | a text goes back to the file it came from; a link there is replaced, and one on the way is followed only to awl's own last text
+tests/tui.py | def undo_stays_inside | no link that a command left leads /undo or /rewind to a file outside the project, and the copy of a link is a text file with its target
+src/undo.zig | test "a copy goes through no link | awl makes each copy through a handle on the new folder, following no link
 tests/tui.py | copies, each under its path | for many files /undo says how many copies there are and names the folder that holds them
 tests/tui.py | each copy opens by the path shown | the path of a copy can be used as shown, whatever the file's name
 tests/tui.py | what you put into kept/ stays | awl removes only its own copies, 7 days after it first saw them as a week old

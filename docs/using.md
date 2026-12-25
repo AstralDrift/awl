@@ -475,7 +475,7 @@ no update check. (The agy tool runs Antigravity's agy, which talks to Google its
 | next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions |
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
-| `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days. What you put there yourself stays |
+| `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days (of a link: its target as text, in `<name>.link-target`). What you put there yourself stays |
 | `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |
 | `/tmp/awl-<pid>-*.log` | the full output of a background job, or of a command whose output was too long to send whole |
 | the file named by `AWL_SUMMARY` or `AWL_DEBUG_KEYS` | only when you set them ([Settings](settings.md)) |

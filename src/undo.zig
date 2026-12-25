@@ -376,29 +376,37 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         var pb: [4097]u8 = undefined;
         const name = sys.z(&pb, r.path);
         const place = placeOf(r.path);
-        if (place == .elsewhere) {
-            var nb: [4096]u8 = undefined;
-            if (plan.paths.contains(inWork(fullPath(r.path, &nb))) or !holds(name, x.left)) {
-                if (r.kind == .text) plan.stays(rel, error.Failed, "its folder is a link now", r.bytes, false) else plan.gone(rel, name);
-                continue;
-            }
-        }
-        if (r.kind == .absent) {
-            plan.removed(rel, x, linux.AT.FDCWD, name);
-            continue;
-        }
-        if (x.rec) |c| {
+        var nb: [4400]u8 = undefined;
+        const to = if (place == .elsewhere) movedTo(r.path, &nb) else r.path;
+        if (r.kind == .text and place != .elsewhere) if (x.rec) |c| {
             if (!guarded(rel)) if (openParent(rel, &modesOf(&plan, c))) |fd| sys.close(fd);
-        }
-        const copy = plan.keepNow(rel, x, linux.AT.FDCWD, name) catch |e| {
-            plan.stays(rel, e, "", r.bytes, false);
+        };
+        const folder = openFolder(std.fs.path.dirname(to) orelse "/") catch |e| {
+            plan.stays(rel, e, "", if (r.kind == .text) r.bytes else null, false);
             continue;
         };
-        if (place == .link) _ = linux.unlinkat(linux.AT.FDCWD, name, 0);
-        _ = linux.unlinkat(linux.AT.FDCWD, name, linux.AT.REMOVEDIR);
+        defer if (folder) |fd| sys.close(fd);
+        var lb: [256]u8 = undefined;
+        const leaf = leafOf(to, &lb);
+        if (place == .elsewhere and (folder == null or inWork(to).len == to.len or sandbox.guardedPath(to) or plan.paths.contains(inWork(to)) or !holds(folder.?, leaf, x.left))) {
+            if (r.kind == .text) plan.stays(rel, error.Failed, "its folder is a link now", r.bytes, false) else if (sys.exists(name)) plan.left("left alone (its folder is a link now)", rel) else plan.gone(rel);
+            continue;
+        }
+        if (r.kind == .absent) {
+            if (folder) |fd| plan.removed(rel, x, fd, leaf) else plan.gone(rel);
+            continue;
+        }
+        const copy = if (folder) |fd| plan.keepNow(rel, x, fd, leaf) catch |e| {
+            plan.stays(rel, e, "", r.bytes, false);
+            continue;
+        } else "";
+        if (folder) |fd| {
+            if (place == .link) _ = linux.unlinkat(fd, leaf, 0);
+            _ = linux.unlinkat(fd, leaf, linux.AT.REMOVEDIR);
+        }
         tmp.reset();
-        if (write(r.path, &.{r.bytes}, r.was, &tmp)) plan.did("restored", rel, x, "", copy) else {
-            if (copy.len > 0) tmp.print("; a copy of what was there: {s}", .{copy});
+        if (write(to, &.{r.bytes}, r.was, &tmp)) plan.did("restored", rel, x, "", copy) else {
+            if (copy.len > 0) tmp.print("; a copy of what was there{s}: {s}", .{ asLink(x.copied_link), copy });
             plan.stays(rel, error.Failed, tmp.items(), r.bytes, false);
         }
     }
@@ -599,8 +607,7 @@ fn pruneStale(state: []const u8) void {
             if (linux.errno(linux.statx(dfd, sys.z(&zb, std.fmt.bufPrint(&zb, "{s}/index", .{name}) catch return), 0, .{ .MTIME = true }, &st)) != .SUCCESS and
                 linux.errno(linux.statx(dfd, sys.z(&zb, name), 0, .{ .MTIME = true }, &st)) != .SUCCESS) return;
             if (sys.wallSec() - st.mtime.sec < stale_days * day) return;
-            var ab: [600]u8 = undefined;
-            removeTree(std.fmt.bufPrintZ(&ab, "{s}/{s}", .{ std.fs.path.dirname(shadow) orelse return, name }) catch return);
+            removeTree(dfd, sys.z(&zb, name));
         }
     }.f);
 }
@@ -608,6 +615,10 @@ fn pruneStale(state: []const u8) void {
 fn eachEntry(dir: []const u8, f: *const fn (i32, []const u8) void) void {
     const dfd = sys.open(dir, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return;
     defer sys.close(dfd);
+    eachIn(dfd, f);
+}
+
+fn eachIn(dfd: i32, f: *const fn (i32, []const u8) void) void {
     var b: [8192]u8 align(8) = undefined;
     while (true) {
         const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch return;
@@ -622,13 +633,13 @@ fn eachEntry(dir: []const u8, f: *const fn (i32, []const u8) void) void {
     }
 }
 
-fn spawnWait(argv: []const [*:0]const u8) void {
+fn spawnWait(dir: i32, argv: []const [*:0]const u8) void {
     var av: [8:null]?[*:0]const u8 = @splat(null);
     for (argv, 0..) |a, i| av[i] = a;
     const pid = linux.fork();
     if (pid == 0) {
         sys.unblockAll();
-        _ = linux.execve(av[0].?, &av, &.{null});
+        if (linux.errno(linux.fchdir(dir)) == .SUCCESS) _ = linux.execve(av[0].?, &av, &.{null});
         linux.exit_group(127);
     }
     if (linux.errno(pid) != .SUCCESS) return;
@@ -1136,8 +1147,33 @@ fn placeOf(full: []const u8) enum { same, link, elsewhere } {
     return if (linux.errno(linux.readlink(sys.z(&zb, full), &to, to.len)) == .SUCCESS) .link else .same;
 }
 
-fn holds(path: []const u8, sha: []const u8) bool {
-    const fd = sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch return false;
+fn movedTo(full: []const u8, buf: []u8) []const u8 {
+    var rb: [4096]u8 = undefined;
+    const dir = sandbox.resolve(std.fs.path.dirname(full) orelse "/", &rb);
+    return std.fmt.bufPrint(buf, "{s}/{s}", .{ if (dir.len == 1) "" else dir, std.fs.path.basename(full) }) catch "/nonexistent/x";
+}
+
+fn openFolder(full: []const u8) error{Unread}!?i32 {
+    var fd = sys.open("/", .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return error.Unread;
+    var it = std.mem.tokenizeScalar(u8, full, '/');
+    while (it.next()) |part| {
+        var cb: [256]u8 = undefined;
+        const rc = linux.openat(fd, sys.z(&cb, part), .{ .PATH = true, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
+        sys.close(fd);
+        switch (linux.errno(rc)) {
+            .SUCCESS => fd = @intCast(rc),
+            .NOENT, .NOTDIR, .LOOP => return null,
+            else => return error.Unread,
+        }
+    }
+    if (race_hook) |h| h();
+    return fd;
+}
+
+fn holds(dfd: i32, leaf: [:0]const u8, sha: []const u8) bool {
+    const rc = linux.openat(dfd, leaf, .{ .CLOEXEC = true, .NONBLOCK = true, .NOFOLLOW = true }, 0);
+    if (linux.errno(rc) != .SUCCESS) return false;
+    const fd: i32 = @intCast(rc);
     defer sys.close(fd);
     var st: linux.Statx = undefined;
     if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) != .SUCCESS) return false;
@@ -1239,6 +1275,7 @@ const Info = struct {
     left: []const u8 = "",
     after: []const u8 = "",
     copied: Sha = absent,
+    copied_link: bool = false,
     met: std.ArrayList(Met) = .empty,
     act: enum { put, remove, existed, guarded } = .put,
 
@@ -1252,6 +1289,11 @@ const Info = struct {
     }
 };
 const Stays = error{ Failed, Unread, NoCopy };
+const link_suffix = ".link-target";
+
+fn asLink(link: bool) []const u8 {
+    return if (link) ", the link's target as text" else "";
+}
 
 const Plan = struct {
     a: std.mem.Allocator,
@@ -1265,6 +1307,7 @@ const Plan = struct {
     modes: std.AutoHashMapUnmanaged(usize, Modes) = .empty,
     ign: ?usize = null,
     dir: []const u8 = "",
+    kept: ?i32 = null,
     n: usize = 0,
     copies: usize = 0,
     lines: [3]usize = @splat(0),
@@ -1274,6 +1317,8 @@ const Plan = struct {
 
     fn free(p: *Plan) void {
         for ([_]*Buf{ &p.d, &p.blobs, &p.ignored }) |b| b.free();
+        if (p.kept) |fd| sys.close(fd);
+        p.kept = null;
     }
 
     fn says(p: *Plan, what: enum { done, copy, stays }) bool {
@@ -1401,29 +1446,49 @@ const Plan = struct {
         while (shas.next()) |sha| if (!p.texts.contains(sha)) return error.Git;
     }
 
+    fn openKeptDir(p: *Plan) ?i32 {
+        dropOldCopies();
+        const root = openKept(true) orelse return null;
+        defer sys.close(root);
+        var rb: [600]u8 = undefined;
+        for (0..100) |_| {
+            left_seq += 1;
+            const name = std.fmt.allocPrintSentinel(p.a, "{d:0>10}-{d}-{d}", .{ @as(u64, @intCast(@max(sys.wallSec(), 0))), linux.getpid(), left_seq }, 0) catch return null;
+            p.dir = std.fmt.allocPrint(p.a, "{s}/{s}", .{ keptRoot(&rb).?, name }) catch return null;
+            switch (linux.errno(linux.mkdirat(root, name, 0o700))) {
+                .SUCCESS => return folderIn(root, name, false) catch null,
+                .EXIST => {},
+                else => return null,
+            }
+        }
+        return null;
+    }
+
     fn keep(p: *Plan, path: []const u8, link: bool, bytes: []const u8, fd: ?i32) ?[]const u8 {
-        if (p.dir.len == 0) p.dir = newKeptDir(p.a) orelse return null;
-        const name = p.a.dupe(u8, std.mem.trimStart(u8, path, "/")) catch return null;
+        if (p.kept == null) p.kept = p.openKeptDir() orelse return null;
+        const plain = std.mem.trimStart(u8, path, "/");
+        const suffix = if (link) link_suffix else "";
+        const over = (std.fs.path.basename(plain).len + suffix.len) -| 255;
+        const name = std.fmt.allocPrint(p.a, "{s}{s}", .{ plain[0 .. plain.len - over], suffix }) catch return null;
         if (!std.mem.eql(u8, asText(name), name)) for (name) |*c| if (c.* <= ' ' or c.* >= 0x7f) {
             c.* = '_';
         };
         for (1..10_000) |k| {
-            const to = std.fmt.allocPrintSentinel(p.a, "{s}/{d}/{s}", .{ p.dir, k, name }, 0) catch return null;
-            session.mkdirs(std.fs.path.dirname(to).?);
-            var kb: [4096]u8 = undefined;
-            const rc = if (link) linux.symlinkat(sys.z(&kb, bytes), linux.AT.FDCWD, to) else linux.openat(linux.AT.FDCWD, to, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600);
+            const to = std.fmt.allocPrint(p.a, "{s}/{d}/{s}", .{ p.dir, k, name }) catch return null;
+            if (to.len >= 4096) return null;
+            const dfd = foldersIn(p.kept.?, std.fs.path.dirname(to[p.dir.len + 1 ..]).?) catch |e| if (e == error.NoFolder) continue else return null;
+            defer sys.close(dfd);
+            var lb: [256]u8 = undefined;
+            const leaf = leafOf(name, &lb);
+            const rc = linux.openat(dfd, leaf, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600);
             switch (linux.errno(rc)) {
                 .SUCCESS => {},
-                .EXIST, .NOTDIR => continue,
+                .EXIST => continue,
                 else => return null,
-            }
-            if (link) {
-                p.copies += 1;
-                return to;
             }
             defer sys.close(@intCast(rc));
             copyTo(@intCast(rc), bytes, fd) catch {
-                _ = linux.unlink(to);
+                _ = linux.unlinkat(dfd, leaf, 0);
                 return null;
             };
             p.copies += 1;
@@ -1462,6 +1527,7 @@ const Plan = struct {
         if (!is_link and std.mem.eql(u8, &now, x.left)) return "";
         const copy = p.keep(path, is_link, text, file) orelse return error.NoCopy;
         x.copied = now;
+        x.copied_link = is_link;
         return copy;
     }
 
@@ -1470,10 +1536,10 @@ const Plan = struct {
             if (std.mem.eql(u8, m.sha, &x.copied)) continue;
             const copy = p.keep(path, m.link, m.bytes orelse p.texts.get(m.sha) orelse "", null) orelse {
                 p.stuck = true;
-                if (p.says(.stays)) p.out.print("{s} held another text during that turn, and no copy of it could be kept\n", .{asText(path)});
+                if (p.says(.stays)) p.out.print("{s} held another {s} during that turn, and no copy of it could be kept\n", .{ asText(path), if (m.link) "link" else "text" });
                 continue;
             };
-            if (p.says(.copy)) p.out.print("{s} held another text during that turn (a copy of it: {s})\n", .{ asText(path), asText(copy) });
+            if (p.says(.copy)) p.out.print("{s} held another {s} during that turn (a copy of it{s}: {s})\n", .{ asText(path), if (m.link) "link" else "text", asLink(m.link), asText(copy) });
         };
     }
 
@@ -1481,15 +1547,16 @@ const Plan = struct {
         p.n += 1;
         if (!p.says(if (copy.len == 0 or (x.write == null and std.mem.eql(u8, &x.copied, x.after))) .done else .copy)) return;
         const both = note.len > 0 and copy.len > 0;
-        p.out.print("{s} {s}{s}{s}{s}{s}{s}{s}\n", .{ what, asText(path), if (note.len + copy.len > 0) " (" else "", note, if (both) "; " else "", if (copy.len > 0) "a copy of what was there: " else "", asText(copy), if (note.len + copy.len > 0) ")" else "" });
+        p.out.print("{s} {s}{s}{s}{s}", .{ what, asText(path), if (note.len + copy.len > 0) " (" else "", note, if (both) "; " else "" });
+        if (copy.len > 0) p.out.print("a copy of what was there{s}: {s}", .{ asLink(x.copied_link), asText(copy) });
+        p.out.add(if (note.len + copy.len > 0) ")\n" else "\n");
     }
 
     fn left(p: *Plan, why: []const u8, path: []const u8) void {
         if (p.says(.stays)) p.out.print("{s}: {s}\n", .{ why, asText(path) });
     }
 
-    fn gone(p: *Plan, path: []const u8, name: []const u8) void {
-        if (sys.exists(name)) return p.left("left alone (its folder is a link now)", path);
+    fn gone(p: *Plan, path: []const u8) void {
         p.n += 1;
         if (p.says(.done)) p.out.print("{s} (created by that turn) was already gone\n", .{asText(path)});
     }
@@ -1498,7 +1565,7 @@ const Plan = struct {
         const copy = p.keepNow(path, x, dfd, name) catch |e| return p.stays(path, e, "", null, false);
         switch (linux.errno(linux.unlinkat(dfd, name, 0))) {
             .SUCCESS => p.did("removed", path, x, "created by that turn", copy),
-            .NOENT => p.gone(path, name),
+            .NOENT => p.gone(path),
             else => p.left("could not remove", path),
         }
     }
@@ -1512,7 +1579,7 @@ const Plan = struct {
             error.Unread => p.out.print("left alone (it cannot be read, so no copy of it can be kept): {s}", .{asText(path)}),
             error.Failed => p.out.print("could not restore {s}{s}{s}", .{ asText(path), if (why.len > 0) ": " else "", asText(why) }),
         }
-        if (copy) |c| if (c.len > 0) p.out.print(" (a copy of what it was before that turn: {s})", .{asText(c)});
+        if (copy) |c| if (c.len > 0) p.out.print(" (a copy of what it was before that turn{s}: {s})", .{ asLink(link), asText(c) });
         p.out.byte('\n');
     }
 };
@@ -1544,27 +1611,54 @@ fn keptRoot(buf: []u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}/undo/kept", .{session.dirPath(&sb) orelse return null}) catch null;
 }
 
-fn newKeptDir(a: std.mem.Allocator) ?[]const u8 {
-    dropOldCopies();
+fn openKept(make: bool) ?i32 {
     var rb: [600]u8 = undefined;
-    left_seq += 1;
-    return std.fmt.allocPrint(a, "{s}/{d:0>10}-{d}-{d}", .{ keptRoot(&rb) orelse return null, @as(u64, @intCast(@max(sys.wallSec(), 0))), linux.getpid(), left_seq }) catch null;
+    const in = std.fs.path.dirname(keptRoot(&rb) orelse return null).?;
+    if (make) session.mkdirs(in);
+    const dfd = sys.open(in, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return null;
+    defer sys.close(dfd);
+    return folderIn(dfd, "kept", make) catch null;
+}
+
+fn folderIn(dfd: i32, name: []const u8, make: bool) error{ NoFolder, Failed }!i32 {
+    var zb: [256]u8 = undefined;
+    const part = sys.z(&zb, name);
+    if (make) _ = linux.mkdirat(dfd, part, 0o700);
+    const rc = linux.openat(dfd, part, .{ .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => @intCast(rc),
+        .NOTDIR, .LOOP => error.NoFolder,
+        else => error.Failed,
+    };
+}
+
+fn foldersIn(dfd: i32, path: []const u8) error{ NoFolder, Failed }!i32 {
+    var it = std.mem.splitScalar(u8, path, '/');
+    var fd = try folderIn(dfd, it.first(), true);
+    while (it.next()) |part| {
+        const next = folderIn(fd, part, true);
+        sys.close(fd);
+        fd = try next;
+    }
+    return fd;
 }
 
 fn dropOldCopies() void {
-    var pb: [600]u8 = undefined;
-    eachEntry(keptRoot(&pb) orelse return, struct {
-        fn f(_: i32, name: []const u8) void {
+    const root = openKept(false) orelse return;
+    defer sys.close(root);
+    eachIn(root, struct {
+        fn f(dfd: i32, name: []const u8) void {
             if (!keptByAwl(name) or !expired(name)) return;
-            var kb: [600]u8 = undefined;
-            var ab: [700]u8 = undefined;
-            var sb: [700]u8 = undefined;
-            const dir = std.fmt.bufPrintZ(&ab, "{s}/{s}", .{ keptRoot(&kb) orelse return, name }) catch return;
-            const seen_old = std.fmt.bufPrintZ(&sb, "{s}/seen-old", .{dir}) catch return;
+            const dir = folderIn(dfd, name, false) catch return;
+            defer sys.close(dir);
             var st: linux.Statx = undefined;
-            if (linux.errno(linux.statx(linux.AT.FDCWD, seen_old, 0, .{ .MTIME = true }, &st)) != .SUCCESS) {
-                _ = writeFile(seen_old, "", false);
-            } else if (sys.wallSec() - st.mtime.sec > keep_days * day) removeTree(dir);
+            if (linux.errno(linux.statx(dir, "seen-old", linux.AT.SYMLINK_NOFOLLOW, .{ .MTIME = true }, &st)) != .SUCCESS) {
+                const rc = linux.openat(dir, "seen-old", .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600);
+                if (linux.errno(rc) == .SUCCESS) sys.close(@intCast(rc));
+            } else if (sys.wallSec() - st.mtime.sec > keep_days * day) {
+                var zb: [256]u8 = undefined;
+                removeTree(dfd, sys.z(&zb, name));
+            }
         }
     }.f);
 }
@@ -1586,10 +1680,10 @@ fn expired(name: []const u8) bool {
     return sys.wallSec() - sec > keep_days * day;
 }
 
-fn removeTree(path: [:0]const u8) void {
+fn removeTree(dir: i32, name: [:0]const u8) void {
     var rb: [64]u8 = undefined;
     const rm = sys.systemTool("rm", &rb) orelse return;
-    spawnWait(&.{ rm.ptr, "-rf", "--", path.ptr });
+    spawnWait(dir, &.{ rm.ptr, "-rf", "--", name.ptr });
 }
 
 /// `git diff-tree -r -z --raw` entries: ":<mode> <mode> <sha> <sha> <status>\0<path>\0".
@@ -1889,14 +1983,41 @@ test "a file that a command changed first: what a later command or write met the
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, out.items(), "x held another text during that turn (a copy of it: "));
     try t.expectEqualStrings("h1", try copyNamed(&out, "x held another text during that turn (a copy of it: ", &rb));
     try t.expectEqualStrings("h1", try copyNamed(&out, "made held another text during that turn (a copy of it: ", &rb));
-    var lb: [64]u8 = undefined;
-    for ([_][]const u8{ "restored l (a copy of what was there: ", "l held another text during that turn (a copy of it: " }, [_][]const u8{ "three", "hand" }) |line, to| {
-        const from = std.mem.indexOf(u8, out.items(), line).? + line.len;
-        const copy = out.items()[from..std.mem.indexOfScalarPos(u8, out.items(), from, ')').?];
-        var zb: [300]u8 = undefined;
-        const n = linux.readlink(sys.z(&zb, copy), &lb, lb.len);
-        try t.expectEqualStrings(to, lb[0..n]);
+    for ([_][]const u8{ "restored l (a copy of what was there, the link's target as text: ", "l held another link during that turn (a copy of it, the link's target as text: " }, [_][]const u8{ "three", "hand" }) |line, to| {
+        try t.expectEqualStrings(to, try copyNamed(&out, line, &rb));
     }
+}
+
+test "a copy goes through no link: not in the copies' folder, not in a name a command chose, not in an old folder of copies" {
+    var f = Fix{};
+    try f.init("kept-links");
+    defer f.deinit();
+    var pb: [200]u8 = undefined;
+    var kb: [600]u8 = undefined;
+    var cb: [1200]u8 = undefined;
+    var rb: [300]u8 = undefined;
+    var out = Buf.init(8192);
+    defer out.free();
+    const root = keptRoot(&kb).?;
+    const long = "n" ** 250;
+    f.sh("mkdir ../$(basename $PWD).state/out; printf mine >" ++ long ++ "; printf mine >x");
+    f.sh(try std.fmt.bufPrint(&cb, "ln -s ../out {s}; mkdir -p {s}.state/out/0000001000-1-1", .{ root, f.d }));
+    newTurn();
+    try change(f.path("x", &pb), "one");
+    f.sh("printf hand >x");
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    try t.expect(std.mem.indexOf(u8, out.items(), "left alone (no copy of it could be kept): x\n") != null);
+    f.sh(try std.fmt.bufPrint(&cb, "find {s}.state/out -mindepth 1 ! -name 0000001000-1-1 >seen; rm {s}; mkdir {s}; ln -s ../../out {s}/0000001000-1-1", .{ f.d, root, root, root }));
+    try t.expectEqualStrings("", try f.read("seen", &rb));
+    out.reset();
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    f.sh(try std.fmt.bufPrint(&cb, "find {s}.state/out -mindepth 1 ! -name 0000001000-1-1 >seen", .{f.d}));
+    try t.expectEqualStrings("", try f.read("seen", &rb));
+    newTurn();
+    command(&f, "rm " ++ long ++ "; ln -s gone " ++ long);
+    out.reset();
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expectEqualStrings("gone", try copyNamed(&out, long ++ " (a copy of what was there, the link's target as text: ", &rb));
 }
 
 test "copies are private, in awl's state folder, and removed a week after awl first sees them as a week old" {
@@ -2332,6 +2453,25 @@ test "5: a folder swapped for a link while undo works does not move a removal ou
     var pb: [200]u8 = undefined;
     try t.expect(sys.exists(try std.fmt.bufPrint(&pb, "{s}.out/new.txt", .{f.d})));
     try t.expect(!f.has("n.old/new.txt")); // removed where it was
+}
+
+test "5: nor the removal of a file that an edit created" {
+    var f = Fix{};
+    try f.init("race-edit");
+    defer f.deinit();
+    var cb: [400]u8 = undefined;
+    shTest(try std.fmt.bufPrintZ(&cb, "rm -rf {s}.out; mkdir -p {s}.out {s}/n; echo outside >{s}.out/new.txt", .{ f.d, f.d, f.d, f.d }));
+    defer shTest(std.fmt.bufPrintZ(&cb, "rm -rf {s}.out", .{f.d}) catch unreachable);
+    var pb: [200]u8 = undefined;
+    newTurn();
+    try change(f.path("n/new.txt", &pb), "new");
+    race_dir = f.d;
+    race_hook = &swapForLink;
+    var out = Buf.init(4096);
+    defer out.free();
+    _ = undo(&fakeWrite, &out);
+    try t.expect(sys.exists(try std.fmt.bufPrint(&pb, "{s}.out/new.txt", .{f.d})));
+    try t.expect(!f.has("n.old/new.txt"));
 }
 
 test "6: an edit's path spelled another way is the same file" {

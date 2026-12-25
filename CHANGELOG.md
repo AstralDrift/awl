@@ -11,6 +11,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   `awl log` counts what was copied once ([docs/using.md](docs/using.md#forks), #227).
 - `/undo` and `/rewind` copy what they overwrite or remove: a text that awl's own write or edit did not leave there is
   copied first, and the answer names the copy, or the folder of the copies when there are many (kept at least 7 days). So is a text of yours that a write or a command of the turn replaced.
+  The copy of a link is a text file with its target.
   Before, an edit you made after or during the turn was lost without a word.
 - `/undo` puts a text back into the file it came from when that file, or its folder, was moved or replaced by a link since. It wrote
   through the new link, into another file.

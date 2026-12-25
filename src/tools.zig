@@ -2551,6 +2551,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
         out.print("not written: {s}: a name in it is over 255 bytes; use a shorter one", .{path});
         return false;
     };
+    if (was != null and !std.mem.eql(u8, real, path)) return errMsg(out, "write", path, error.Access);
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
     if (deadLink(path, out)) return false;
     if (sandbox.unlockable()) |why| return notLocked(out, "written", why);
@@ -2568,6 +2569,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     var fb: [4400]u8 = undefined;
     const dreal = sandbox.fdPath(dfd, &db) orelse return errMsg(out, "write", path, error.Access);
     const freal = std.fmt.bufPrint(&fb, "{s}/{s}", .{ if (dreal.len == 1) "" else dreal, leaf }) catch return errMsg(out, "write", path, error.Sys);
+    if (was != null and !std.mem.eql(u8, freal, path)) return errMsg(out, "write", path, error.Access);
     if (sandbox.userHidden(freal)) return errMsg(out, "write", path, error.Hidden);
     if (!sandbox.writable(freal)) return errMsg(out, "write", path, error.Access);
     // the path was checked before the directory was opened: a link swapped in since then
@@ -4559,6 +4561,21 @@ test "undo's writes: a missing file and its folders get the permissions they had
             try t.expectEqual(want, st.mode & 0o7777);
         }
     }
+}
+
+test "undo's writes go through no link" {
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    var cb: [400]u8 = undefined;
+    undo.shTest(try std.fmt.bufPrintZ(&cb, "mkdir -p {s}/wl/real && ln -s real {s}/wl/to && ln -s real/x {s}/wl/x", .{ d, d, d }));
+    for ([_][]const u8{ "wl/to/x", "wl/to/new/x", "wl/x" }) |name| {
+        var pb: [200]u8 = undefined;
+        try t.expect(!writeAs(try std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, name }), &.{"secret"}, .{ .file = 0o600, .folders = 0o700 }, &out));
+    }
+    var pb: [200]u8 = undefined;
+    for ([_][]const u8{ "wl/real/x", "wl/real/new" }) |name| try t.expect(!sys.exists(try std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, name })));
 }
 
 test "edit and read on a CRLF file" {

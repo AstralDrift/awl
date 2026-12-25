@@ -159,12 +159,14 @@
   replaces it. The same goes for a text that a write, an edit or a command of that turn met in a file that the turn had
   changed before. If no copy can be made, or the file cannot be read, it stays and `/undo` says so; if a file cannot be
   written, `/undo` names a copy of what it was before the turn.
-  A text goes back to the file it came from: a link there now is replaced (its target is not touched, and a copy of the link is kept). If
-  the file's folder is a link now, awl writes through it only where it finds its own last text of that file (the folder was moved);
-  otherwise it leaves what is there alone and names a copy of the text.
+  A text goes back to the file it came from: a link there now is replaced (its target is not touched). The copy of a link is
+  a plain file that holds the link's target as text, `<name>.link-target`, and the answer says so: nothing awl puts under `kept/` is
+  a link, and awl makes each copy through a handle on the new folder, following no link. If
+  the file's folder is a link now, awl changes the file there only inside the project and only where it finds its own last text of
+  that file (the folder was moved); otherwise it leaves what is there alone and names a copy of the text.
   Copies are in `~/.local/state/awl/sessions/undo/kept/`, readable for you only and hidden from commands. They stay at least 7 days: awl
   removes a folder of copies 7 days after it first saw it as a week old, so a wrong clock does not cost a new one. What you put
-  into `kept/` yourself stays.
+  into `kept/` yourself stays. If `kept/` itself is a link, awl keeps no copy there, and `/undo` leaves the file alone and says so.
   Not kept: what is saved and overwritten again while one command runs, a text over 16 MB that a later write or command of
   the turn replaces, what commands overwrite where they are not tracked (below), and a save in the instant between
   that look and the replacement.

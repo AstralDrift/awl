@@ -5825,6 +5825,63 @@ def undo_moved():
 undo_moved()
 
 
+def undo_stays_inside():
+    """No link that a command left leads /undo or /rewind to a file outside the project, or its copies out of awl's own folder."""
+    w = lambda text, path="src/x": write_call(path, text)
+    evil, z, link = "printf EVIL >src/x", "printf z >src/x", "mv src lib; ln -s %s src"
+    # name, steps, files outside before the turn, src/x after /undo, the copies that must be there: name: text
+    cases = [
+        ("a folder replaced by a link outside", [bash_calls(evil, z, link)], {}, "ORIGINAL", {"src.link-target": "%s", "src/x": "EVIL"}),
+        ("the same with a relative link", [bash_calls(evil, z, link.replace("%s", "../%b"))], {}, "ORIGINAL", {"src.link-target": "../%b", "src/x": "EVIL"}),
+        ("the same with a link that leads nowhere", [bash_calls(evil, z, link.replace("%s", "%s/none"))], {}, "ORIGINAL", {"src.link-target": "%s/none", "src/x": "EVIL"}),
+        ("a file beside it that has the copy's name", [bash_calls(evil, z, link + "; printf 1 >src.link-target; printf 2 >src.link-target")], {}, "ORIGINAL", {"src.link-target": "%s", "src/x": "EVIL"}),
+        ("a write in an ignored folder, and awl's text also in the folder outside", [w("one"), bash_calls(link)], {"x": "one"}, None, {"src/x": "ORIGINAL"}),
+        ("a new file in an ignored folder, and awl's text also in the folder outside", [w("one", "src/new"), bash_calls(link)], {"new": "one"}, None, {}),
+    ]
+
+    def run(job):
+        (name, steps, there, back, want), sandbox, how = job
+        state, out = tempfile.mkdtemp(), tempfile.mkdtemp()
+        for f, text in there.items():
+            open(os.path.join(out, f), "w").write(text)
+        fill = lambda s: s.replace("%s", out).replace("%b", os.path.basename(out))
+        t = Forks(json.loads(fill(json.dumps(steps))) + [{"content": "r1"}], cols=250, XDG_STATE_HOME=state, **({} if sandbox else {"AWL_SANDBOX": "off"}))
+        t.sess = os.path.join(state, "awl", "sessions")
+        subprocess.run(["bash", "-c", "mkdir src; printf ORIGINAL >src/x; %s" % ("echo src >.gitignore" if there else ":")], cwd=t.d, check=True)
+        t.send("go\r")
+        done = t.until("r1", 30)
+        if how == "/undo":
+            t.say("/undo", "src")
+        else:
+            t.rewind(("\r", "conversation and files"), ("\r", "rewound \u00b7 "))
+        time.sleep(0.3)
+        kept = os.path.join(t.sess, "undo", "kept")
+        got = {}
+        for d, folders, files in os.walk(kept):
+            for f in folders + files:
+                p = os.path.join(d, f)
+                if os.path.islink(p):
+                    got[p] = "a link"
+                elif f in files:
+                    got.setdefault(os.path.relpath(p, kept).split("/", 2)[2], []).append(open(p).read())
+        outside = {f: open(os.path.join(out, f)).read() for f in os.listdir(out)}
+        said = t.plain()
+        good = done and outside == there and "a link" not in got.values() and all(fill(text) in got.get(f, []) for f, text in want.items())
+        good = good and "no copy" not in said and (back is None or t.text("src/x") == back)
+        if "src.link-target" in want:
+            named = re.search(r"src [^\n]*a copy of what was there, the link's target as text: ([^)\n]*/src\.link-target)\)", said)
+            good = good and named and open(named[1]).read() == fill(want["src.link-target"])
+        t.close()
+        return "%s after %s (sandbox %s): nothing outside the project differs, and no copy is a link" % (how, name, "on" if sandbox else "off"), good, (outside, got, said[-700:])
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for name, good, detail in pool.map(run, [(c, sandbox, how) for c in cases for sandbox in (True, False) for how in ("/undo", "/rewind")]):
+            check(name, good, detail)
+
+
+undo_stays_inside()
+
+
 def undo_many():
     """A turn that writes many files: the next command starts at once, and /undo answers in few lines that say where every copy is."""
     n = 1200
