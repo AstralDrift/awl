@@ -141,6 +141,14 @@ It prints three sections.
    A refusal the model worked around stands out.
    The same "what followed" is what a desire-path report looks for.
 
+**A fork** (`/fork`, `f` in the agents view) is a file of its own: the first line of the original with
+`"fork"` (the original's file name) and `"fork_lines"` (how many lines the original had, the first among them) before `"cwd"`,
+then those lines as they were, then what the fork adds, from a `start` record (`resume`) on. The name `… (fork)` is in
+`<name>.title`. An older awl opens it as any other session. The list marks a fork `[fork]`, and counts and times only
+what came after the copied lines, so a request and its tokens count once, in the original; so do the totals
+of `awl log FORK`, which shows the copied lines too and says how many they are, and `--approvals`. `--json` has `fork`,
+the original's name. `--review` counts all that is in the file.
+
 The file holds two kinds of lines. **Messages** are the conversation as the model gets it (user,
 assistant with its `reasoning_content` and `tool_calls`, tool results), unchanged since before
 records. **Records** are what awl knows about them: lines `{"awl":"<kind>","t":"<UTC time, ms>",…}`,
@@ -161,6 +169,7 @@ not take wait in memory and are written, in their place, once there is room. Lin
 | `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on") |
 | `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
 | `model` | when `/model` or Ctrl-P switches models | `from`, `to`, `step` (model replies so far, so a run can be split at the switch) |
+| `effort` | when `/effort` changes the session's effort | `from`, `to` (empty: the default, from `--effort`, `AWL_REASONING` or the profile), `step` (model replies so far) |
 | `retry` | when a reply had no text and no tool call (and no background job ended while awl waited for one) and the same request goes again | `reason` (empty), `n` (1 or 2: the count in a row; a third empty reply writes none and the run fails) |
 | `job` | when awl sees that a background job or agent ended | `job` (its number), `agent: true` for an agent, `end` (exited, stopped), `exit` (an agent: 0 done, 1 failed) |
 | `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many) |
@@ -204,7 +213,7 @@ in the tool result, not a field); the system prompt's text (only its size, and w
 that was interrupted or failed mid-stream (its `request` record remains, its partial text does
 not); which files a command changed (only `write` and `edit` name theirs; the trees say whether the files in them changed while it ran, and awl prunes the trees themselves); the end of a background
 job that still ran when awl ended (one that ends after you opened another session is in the file of its own conversation, after `/rewind` in the one that has its call); the fresh-context note awl sends after a reset (it is derived from the file); keys
-you pressed, `/commands` other than `/mode`, `/network`, `/model` and `/undo`, and anything shown only on screen.
+you pressed, `/commands` other than `/mode`, `/network`, `/model`, `/effort` and `/undo`, and anything shown only on screen.
 
 **Sessions from before records** (and ones written by other tools in the same format) still list,
 show and resume: times read `--:--:--`, tokens `-`, and a call's status is read off its result

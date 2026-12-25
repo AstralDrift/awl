@@ -9,6 +9,7 @@ const sys = @import("sys.zig");
 const ui = @import("ui.zig");
 const agents = @import("agents.zig");
 const session = @import("session.zig");
+const undo = @import("undo.zig");
 const tools = @import("tools.zig");
 const screen = @import("screen.zig");
 const fit = @import("fit.zig");
@@ -19,7 +20,7 @@ const Buf = @import("buf.zig").Buf;
 const Row = agents.Row;
 
 pub const Key = union(enum) { none, eof, char: u8, ctrl: u8, up, down, left, right, enter, esc, back, del, tab, pgup, pgdn, home, end, paste_start, paste_end };
-pub const Action = union(enum) { close, open: []const u8 };
+pub const Action = union(enum) { close, open: []const u8, forked: []const u8, forked_here: []const u8 };
 /// Reads the next key, or .none after `ms` with no input.
 pub const Next = *const fn (ms: i32) Key;
 
@@ -508,11 +509,16 @@ fn key(k: Key) ?Action {
                     flash(true, "this session is still working: fork when its turn ends", .{});
                     return null;
                 }
-                const p = fork(x.path(&pb), x.title()) orelse {
-                    flash(true, "could not fork", .{});
+                const src = x.path(&pb);
+                if (!isThis(x) and (if (x.has_live and x.live.alive) x.live.state == .running or x.live.state == .waiting else session.locked(src))) {
+                    flash(true, "that session is still working: fork when its turn ends", .{});
+                    return null;
+                }
+                const p = fork(if (isThis(x)) session.path else src, &open_b) catch |e| {
+                    flash(true, "{s}", .{session.whyNoFork(e)});
                     return null;
                 };
-                return .{ .open = p };
+                return if (isThis(x)) .{ .forked_here = p } else .{ .forked = p };
             },
             'x' => if (r) |x| {
                 if (watchable(x) and x.live.pid > 0) {
@@ -690,23 +696,10 @@ fn submit() ?Action {
 }
 
 /// Copy a session to a new file (named for now) with the title "… (fork)". Returns its path.
-fn fork(src: []const u8, title: []const u8) ?[]const u8 {
-    var body = Buf.init(256 << 20);
-    defer body.free();
-    const f = sys.open(src, .{ .CLOEXEC = true }, 0) catch return null;
-    while (true) {
-        const dst = body.extend(1 << 16);
-        const got = sys.read(f, dst) catch 0;
-        body.truncate(body.len - (dst.len - got));
-        if (got == 0) break;
-    }
-    sys.close(f);
-    var p: []const u8 = "";
-    const nf = session.newFile(&open_b, &p) orelse return null;
-    defer sys.close(nf);
-    sys.writeAll(nf, body.items()) catch return null;
-    var tb: [200]u8 = undefined;
-    _ = agents.putSidecar(p, ".title", std.fmt.bufPrint(&tb, "{s} (fork)", .{cutCols(title, 150)}) catch title);
+pub fn fork(src: []const u8, buf: []u8) session.NoFork![]const u8 {
+    const p = try session.fork(src, buf);
+    undo.forked(src, p);
+    agents.nameCopy(p, src, agents.fork_mark);
     return p;
 }
 
@@ -981,7 +974,8 @@ fn listLine(o: *Out, li: usize, w: usize, title_col: usize) void {
         return;
     }
     const r = &rows[l.row];
-    const lk = look(r, &lb);
+    var lk = look(r, &lb);
+    if (lk.detail.len == 0 and !r.fork_said) lk.detail = r.fork();
     o.sgr(ui.accent());
     o.text(if (is_sel) " ▌" else "  ", 2);
     if (l.child) {
@@ -1021,7 +1015,11 @@ fn listLine(o: *Out, li: usize, w: usize, title_col: usize) void {
     if (is_sel) o.sgr(bold());
     const start = o.col;
     if (l.child) o.text(child_mark, title_w);
-    o.text(shownTitle(r), title_w -| (2 + o.col - start));
+    const room = title_w -| (2 + o.col - start);
+    const title = shownTitle(r);
+    const mark = if (cols(title) > room and room > 2 * agents.fork_mark.len and std.mem.endsWith(u8, title, agents.fork_mark)) agents.fork_mark else "";
+    o.text(title[0 .. title.len - mark.len], room - mark.len);
+    o.text(mark, mark.len);
     o.sgr(ui.plain());
     o.pad(start + title_w);
     if (detail_w > 0) {
@@ -1466,7 +1464,7 @@ fn loadPreview(r: *Row) void {
         if (n == 0) break;
         got += n;
     }
-    var text = dst[0..if (redact.on) redact.scan(dst[0..got]).len else got]; // written before redaction, or with it off
+    var text = dst[0..session.masked(dst[0..got])]; // written before redaction, or with it off
     if (from > 0) text = text[(std.mem.indexOfScalar(u8, text, '\n') orelse text.len) -| 0..];
     var it = std.mem.splitScalar(u8, text, '\n');
     var cb: [8192]u8 = undefined;
@@ -1551,6 +1549,8 @@ fn entry(style: u8, text: []const u8) void {
     pv.byte(0);
 }
 
+const user_mark = "›";
+
 /// Word-wrap `text` to `w` columns; each row goes to `rows_out` as style byte, text, '\n'.
 fn wrap(rows_out: *Buf, style: u8, text: []const u8, w: usize, first_prefix: []const u8, prefix: []const u8) void {
     if (w < 8) return;
@@ -1589,7 +1589,12 @@ fn wrap(rows_out: *Buf, style: u8, text: []const u8, w: usize, first_prefix: []c
             }
             rows_out.byte(style);
             rows_out.add(pre);
-            rows_out.add(take);
+            const text_at = std.mem.indexOfNone(u8, take, " ") orelse take.len;
+            if (style == 'a' and std.mem.startsWith(u8, take[text_at..], user_mark)) {
+                rows_out.add(take[0..text_at]);
+                rows_out.byte('>');
+                rows_out.add(take[text_at + user_mark.len ..]);
+            } else rows_out.add(take);
             rows_out.byte('\n');
             l = std.mem.trimStart(u8, l[take.len..], " ");
         }
@@ -1634,6 +1639,7 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
     var mb: [1200]u8 = undefined;
     const meta = std.fmt.bufPrint(&mb, "{s} {s} · {s} · {s} · {s}", .{ lk.icon, lk.word, if (r.model().len > 0) r.model() else "?", tailPath(homeShort(r.cwd(), &hb), 36, &tb), if (watchable(r)) dur(r.live.elapsed(), &ab) else ago(sys.wallSec() - r.mtime, &ab) }) catch "";
     wrap(&rb, 'S', meta, w, "", "  ");
+    if (r.fork_n > 0) wrap(&rb, 'S', r.fork(), w, "  ", "  ");
     if (r.has_live and r.live.alive and r.live.state == .waiting) {
         var pb: [600]u8 = undefined;
         const q = agents.readQuestion(r.path(&pb), &q_mem);
@@ -1691,7 +1697,7 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
         const t = e[1..];
         if (st == 'u' and prev != 0) cv.add("_\n");
         switch (st) {
-            'u' => wrap(&cv, 'u', cutLines(t, 8), w, "› ", "  "),
+            'u' => wrap(&cv, 'u', cutLines(t, 8), w, user_mark ++ " ", "  "),
             'a' => wrap(&cv, 'a', t, w, "", ""),
             else => { // one row: the tool and what it worked on
                 cv.add("t  ▸ ");
@@ -1746,9 +1752,9 @@ fn pvRow(b: *Buf, x: usize, y: usize, w: usize, l: []const u8) void {
         'S', 't' => o.sgr(ui.muted()),
         'Q', 'q' => o.sgr(ui.yellow()),
         'u' => {
-            if (std.mem.startsWith(u8, t, "› ")) {
+            if (std.mem.startsWith(u8, t, user_mark ++ " ")) {
                 o.sgr(ui.accent());
-                o.text("› ", 2);
+                o.text(user_mark ++ " ", 2);
                 o.sgr(ui.fg());
                 o.sgr(bold());
                 o.text(t[4..], w -| 2);
@@ -1888,6 +1894,36 @@ test "the preview of a session written with a key in it withholds the key" {
     _ = agents.putSidecar(session.path, ".title", "a" ** 140 ++ " sk-" ++ "proj-" ++ "A1b2C3d4E5f6G7h8J9k0" ** 2);
     defer _ = agents.putSidecar(session.path, ".title", "");
     try t.expectEqualStrings("a" ** 140 ++ " [REDACTED]", agents.titleOf(session.path, &ob, &sb));
+}
+
+test "the preview of a prompt whose message is not in view withholds a key right behind a pasted slash" {
+    const t = std.testing;
+    const was = redact.on;
+    redact.on = true;
+    defer redact.on = was;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-pt-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    session.setMeta("m", "/w");
+    session.create(session.start_meta);
+    defer {
+        var zb: [600]u8 = undefined;
+        _ = linux.unlink(sys.z(&zb, session.path));
+        session.close();
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&eb, "{s}{s}", .{ root, sub }) catch ""));
+    }
+    session.append("{\"awl\":\"typed\",\"t\":\"\",\"typed\":\"see \\u001fgh" ++ "p_" ++ "Ab1" ** 12 ++ " \\u001fx\"}");
+    var r = Row{};
+    const name = std.fs.path.basename(session.path);
+    @memcpy(r.name_b[0..name.len], name);
+    r.name_n = name.len;
+    loadPreview(&r);
+    defer pv.reset();
+    try t.expectEqualStrings("usee /[REDACTED] /x\x00", pv.items());
 }
 
 test "a status file seen before its first line is read again once it has one" {

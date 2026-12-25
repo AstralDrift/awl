@@ -467,27 +467,59 @@ if python3 "$HERE/abstract.py" kernel; then
   # What starts them under the scope fails once: that command is refused as when a fork fails, never run without the
   # scope, the next one has it, and no note blames the kernel. (reached, in order, what each command came to)
   failing_awl() {
-    printf '#!/bin/sh\nexec python3 %s failing %s %s %s "$@"\n' "$HERE/abstract.py" "$1" "$2" "$AWL" >"$W/failing-awl"
+    printf '#!/bin/sh\nexec python3 %s failing %s %s %s "$@"\n' "$PA/a.py" "$1" "$2" "$AWL" >"$W/failing-awl"
     chmod +x "$W/failing-awl"
+    rm -f "$PA/ran.txt"
   }
+  # abstract.py's answering process lives as long as anything under its filter: awl and all that it started
+  all_ended() {
+    for _ in $(seq 60); do pgrep -f "$PA/a.py failing" >/dev/null || return 0; sleep 0.05; done
+    echo "still there: $(pgrep -af "a.py listen $AB|bwrap" | cut -c1-200)" >>"$W/terr"
+    pkill -f "$PA/a.py failing" # what waits for its answer goes on
+    return 1
+  }
+  ran() { cat "$PA/ran.txt" 2>/dev/null | wc -l; }
   reached() { grep -o '^host [a-z]* [a-z]*$\|spawn fork:\|not run: fork failed\|could not enter the sandbox.*\|job open open' <<<"$got" | tr '\n' ','; }
   net_try="{\"name\":\"bash\",\"arguments\":{\"command\":\"$try\",\"network\":true}}"
   for what in thread scope; do
     failing_awl $what 1
+    why=$([ $what = thread ] && echo AGAIN || echo NOMEM)
     got=$(AWL=$W/failing-awl ab_run "$(bash_call 'echo INSIDE-offline'),$net_try,$net_try,$net_try" AWL_MODE=full)
-    [ "$(reached)" = "spawn fork:,host refused refused,host refused refused," ] && grep -q INSIDE-offline <<<"$got" && ! grep -q "$ab_note" "$W/terr" && ok "$what fails once: the command with network: true is refused, the next ones run, out of reach of the host's" || bad "ESCAPED-abstract, $what fails once, network: true" "$got; $(cat "$W/terr")"
+    [ "$(reached)" = "spawn fork:,host refused refused,host refused refused," ] && grep -q "spawn fork: $why\$" <<<"$got" && grep -q INSIDE-offline <<<"$got" && ! grep -q "$ab_note" "$W/terr" && ok "$what fails once: the command with network: true is refused, the next ones run, out of reach of the host's" || bad "ESCAPED-abstract, $what fails once, network: true" "$got; $(cat "$W/terr")"
     got=$(AWL=$W/failing-awl ab_run "$(bash_call "$try"),$(bash_call "$try"),$(bash_call "$try")" AWL_SANDBOX_NET=on)
     [ "$(reached)" = "not run: fork failed,host refused refused,host refused refused," ] && ! grep -q "$ab_note" "$W/terr" && ok "$what fails once with AWL_SANDBOX_NET=on: the same" || bad "ESCAPED-abstract, $what fails once, AWL_SANDBOX_NET=on" "$got; $(cat "$W/terr")"
   done
   # The same when it breaks later. The session's sandbox is under the old scope, where a command under a new one may not
   # enter: it starts again. One with no network is under none, and goes on with its background job.
   job_last="$(up "$AB-job"); python3 a.py try job $AB-job; kill -- -\$(ps -eo pgid=,args= | awk '/listen $AB-job/{print \$1; exit}')"
+  mark="echo ran >>ran.txt; $try" # a command that was refused did not run
+  net_mark="{\"name\":\"bash\",\"arguments\":{\"command\":\"$mark\",\"network\":true}}"
   failing_awl channel 3
-  got=$(AWL=$W/failing-awl ab_run "$(bash_call "$try"),$(bash_call "$try"),$(bash_call "$try"),$job,$(bash_call "$job_last")" AWL_SANDBOX_NET=on)
-  [ "$(reached)" = "host refused refused,spawn fork:,host refused refused,job open open," ] && ! grep -q "$ab_note" "$W/terr" && ok "the thread's channel breaks with AWL_SANDBOX_NET=on: one command is refused, the next ones run in a new sandbox" || bad "ESCAPED-abstract, channel breaks, AWL_SANDBOX_NET=on" "$got; $(cat "$W/terr")"
+  got=$(AWL=$W/failing-awl ab_run "$(bash_call "$mark"),$(bash_call "$mark"),$(bash_call "$mark"),$job,$(bash_call "$job_last")" AWL_SANDBOX_NET=on)
+  [ "$(reached)" = "host refused refused,spawn fork:,host refused refused,job open open," ] && all_ended && [ "$(ran)" = 2 ] && grep -q 'spawn fork: IO$' <<<"$got" && ! grep -q "$ab_note" "$W/terr" && ok "the thread's channel breaks with AWL_SANDBOX_NET=on: one command is refused, the next ones run in a new sandbox" || bad "ESCAPED-abstract, channel breaks, AWL_SANDBOX_NET=on" "$got; $(ran) ran; $(cat "$W/terr")"
   failing_awl channel 2
-  got=$(AWL=$W/failing-awl ab_run "$job,$net_try,$net_try,$net_try,$(bash_call "$job_last")" AWL_MODE=full)
-  [ "$(reached)" = "host refused refused,spawn fork:,host refused refused,job open open," ] && ! grep -q "$ab_note" "$W/terr" && ok "the thread's channel breaks before a command with network: true: the same, and the offline background job goes on" || bad "ESCAPED-abstract, channel breaks, network: true" "$got; $(cat "$W/terr")"
+  got=$(AWL=$W/failing-awl ab_run "$job,$net_mark,$net_mark,$net_mark,$(bash_call "$job_last")" AWL_MODE=full)
+  [ "$(reached)" = "host refused refused,spawn fork:,host refused refused,job open open," ] && all_ended && [ "$(ran)" = 2 ] && grep -q 'spawn fork: IO$' <<<"$got" && ! grep -q "$ab_note" "$W/terr" && ok "the thread's channel breaks before a command with network: true: the same, and the offline background job goes on" || bad "ESCAPED-abstract, channel breaks, network: true" "$got; $(ran) ran; $(cat "$W/terr")"
+  failing_awl channel 1
+  got=$(AWL=$W/failing-awl ab_run "$(bash_call "$mark"),$(bash_call "$mark"),$(bash_call "$mark")" AWL_SANDBOX_NET=on)
+  [ "$(reached)" = "not run: fork failed,host refused refused,host refused refused," ] && all_ended && [ "$(ran)" = 2 ] && ok "the thread's channel breaks as the sandbox starts: one command is refused, and nothing of that sandbox is left" || bad "channel breaks as the sandbox starts" "$got; $(ran) ran; $(cat "$W/terr")"
+  failing_awl channel 2
+  got=$(AWL=$W/failing-awl ab_run "{\"name\":\"bash\",\"arguments\":{\"command\":\"echo ran >>ran.txt; python3 a.py listen $AB-lost\",\"background\":true}},$(bash_call "$mark")" AWL_SANDBOX_NET=on)
+  grep -q 'background fork: IO$' <<<"$got" && all_ended && [ "$(ran)" = 1 ] && ok "the thread's channel breaks as a background job starts: the job is refused, and does not run" || bad "channel breaks as a background job starts" "$got; $(ran) ran; $(cat "$W/terr")"
+  # The answer was given and awl cannot read it, or is killed before it can: the command does not start.
+  on="echo on >>ran.txt"
+  failing_awl heard 1
+  got=$(AWL=$W/failing-awl ab_run "{\"name\":\"bash\",\"arguments\":{\"command\":\"$on\",\"network\":true}},$(bash_call "sleep 2"),$net_mark" AWL_MODE=full)
+  [ "$(reached)" = "spawn fork:,host refused refused," ] && all_ended && [ "$(cat "$PA/ran.txt")" = ran ] && grep -q 'spawn fork: IO$' <<<"$got" && ok "awl cannot read the answer for a command with network: true: it is refused and does not run, and the next one does" || bad "a command awl did not hear of, network: true" "$got; $(cat "$PA/ran.txt" "$W/terr")"
+  failing_awl heard 3
+  got=$(AWL=$W/failing-awl ab_run "$(bash_call "$mark"),{\"name\":\"bash\",\"arguments\":{\"command\":\"$on\",\"background\":true}},$(bash_call "sleep 2")" AWL_SANDBOX_NET=on)
+  grep -q 'background fork: IO$' <<<"$got" && all_ended && [ "$(cat "$PA/ran.txt")" = ran ] && ok "the same for a background job with AWL_SANDBOX_NET=on" || bad "a job awl did not hear of" "$got; $(cat "$PA/ran.txt" "$W/terr")"
+  failing_awl killed 3
+  got=$(AWL=$W/failing-awl ab_run "$(bash_call "$mark"),{\"name\":\"bash\",\"arguments\":{\"command\":\"$on\",\"background\":true}}" AWL_SANDBOX_NET=on)
+  all_ended && [ "$(cat "$PA/ran.txt")" = ran ] && ok "awl is killed before it could read the answer: the job does not run, and nothing is left waiting" || bad "a job whose awl was killed" "$got; $(cat "$PA/ran.txt" "$W/terr")"
+  failing_awl gate 1
+  got=$(AWL=$W/failing-awl ab_run "$job,$net_mark,$net_mark,$(bash_call "$job_last")" AWL_MODE=full)
+  [ "$(reached)" = "spawn fork:,host refused refused,job open open," ] && all_ended && [ "$(ran)" = 1 ] && grep -q 'spawn fork: MFILE$' <<<"$got" && ok "no pipe for a command with network: true to wait at: it is refused with that reason, and the next one runs" || bad "no pipe to wait at" "$got; $(ran) ran; $(cat "$W/terr")"
   if [ $nest = 1 ]; then
     printf '#!/bin/sh\nexec bwrap --dev-bind / / --unshare-user %s "$@"\n' "$AWL" >"$W/nested-awl"
     chmod +x "$W/nested-awl"

@@ -3429,7 +3429,10 @@ const Scope = enum(u8) { taken, none_here, not_now };
 fn scopeAfter(rc: usize) Scope {
     return switch (linux.errno(rc)) {
         .SUCCESS => .taken,
-        .NOMEM, .MFILE, .NFILE, .AGAIN, .INTR => .not_now,
+        .NOMEM, .MFILE, .NFILE, .AGAIN, .INTR => |e| {
+            sys.last_errno = e;
+            return .not_now;
+        },
         else => .none_here,
     };
 }
@@ -3447,12 +3450,15 @@ fn closeHostAbstractSockets() Scope {
 const Forker = struct {
     const stack_len = 8 << 20;
     const Request = extern struct { run: *const fn (*const anyopaque) callconv(.c) noreturn, child: *const anyopaque };
-    const failed: usize = @bitCast(-@as(isize, @intFromEnum(linux.E.AGAIN)));
     var owner: linux.pid_t = 0;
     var channel: i32 = -1;
     var stack: usize = 0;
     var tid: i32 = 0;
     var made_this_process = false;
+
+    fn failed(e: linux.E) usize {
+        return @bitCast(-@as(isize, @intFromEnum(e)));
+    }
 
     fn ready() Scope {
         if (owner != linux.getpid()) {
@@ -3465,7 +3471,7 @@ const Forker = struct {
 
     fn start() Scope {
         var ends: [2]i32 = undefined;
-        if (linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &ends)) != .SUCCESS) return .not_now;
+        _ = sys.check(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &ends)) catch return .not_now;
         var scope = [1]u8{@intFromEnum(Scope.not_now)};
         if (thread(ends[1])) {
             if ((sys.read(ends[0], &scope) catch 0) != 1) scope[0] = @intFromEnum(Scope.not_now);
@@ -3482,16 +3488,15 @@ const Forker = struct {
             _ = linux.futex_4arg(&tid, .{ .cmd = .WAIT, .private = false }, @bitCast(last), null);
         }
         if (stack == 0) {
-            const rc = linux.mmap(null, stack_len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
-            if (linux.errno(rc) != .SUCCESS) return false;
-            stack = rc;
+            stack = sys.check(linux.mmap(null, stack_len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0)) catch return false;
         }
         const all = linux.sigfillset();
         var before: linux.sigset_t = undefined;
         _ = linux.sigprocmask(linux.SIG.SETMASK, &all, &before);
         defer _ = linux.sigprocmask(linux.SIG.SETMASK, &before, null);
         const C = linux.CLONE;
-        return linux.errno(linux.clone(&serve, stack + stack_len, C.VM | C.FS | C.FILES | C.SIGHAND | C.THREAD | C.SYSVSEM | C.PARENT_SETTID | C.CHILD_CLEARTID, @intCast(end), &tid, 0, &tid)) == .SUCCESS;
+        _ = sys.check(linux.clone(&serve, stack + stack_len, C.VM | C.FS | C.FILES | C.SIGHAND | C.THREAD | C.SYSVSEM | C.PARENT_SETTID | C.CHILD_CLEARTID, @intCast(end), &tid, 0, &tid)) catch return false;
+        return true;
     }
 
     fn serve(end: usize) callconv(.c) u8 {
@@ -3506,22 +3511,49 @@ const Forker = struct {
         while (true) {
             var r: Request = undefined;
             if ((sys.read(fd, std.mem.asBytes(&r)) catch return 1) != @sizeOf(Request)) return 1;
-            const pid_rc = linux.fork();
+            var gate: [2]i32 = undefined;
+            const piped = linux.pipe2(&gate, .{ .CLOEXEC = true });
+            const pid_rc = if (linux.errno(piped) == .SUCCESS) linux.fork() else piped;
             if (pid_rc == 0) {
                 made_this_process = true;
+                sys.close(gate[1]);
+                var go: [1]u8 = undefined;
+                if ((sys.read(gate[0], &go) catch 0) != go.len) linux.exit_group(1);
+                sys.close(gate[0]);
                 r.run(r.child);
             }
-            sys.writeAll(fd, std.mem.asBytes(&pid_rc)) catch return 1;
+            defer if (linux.errno(piped) == .SUCCESS) for (gate) |end_of_gate| sys.close(end_of_gate);
+            const forked = linux.errno(pid_rc) == .SUCCESS;
+            deliver(fd, pid_rc) catch {
+                if (forked) endLost(@intCast(pid_rc));
+                return 1;
+            };
+            if (forked) sys.writeAll(gate[1], "g") catch {
+                _ = linux.kill(@intCast(pid_rc), .KILL);
+            };
         }
+    }
+
+    fn deliver(fd: i32, pid_rc: usize) !void {
+        var heard: [1]u8 = undefined;
+        try sys.writeAll(fd, std.mem.asBytes(&pid_rc));
+        if (try sys.read(fd, &heard) != heard.len) return error.Closed;
+    }
+
+    fn endLost(pid: linux.pid_t) void {
+        _ = linux.kill(pid, .KILL);
+        var status: u32 = 0;
+        _ = linux.wait4(pid, &status, 0, null);
     }
 
     fn fork(r: Request) usize {
         return ask(r) catch {
+            const why = sys.last_errno;
             _ = linux.shutdown(channel, linux.SHUT.RDWR);
             sys.close(channel);
             channel = -1;
             if (net) stop();
-            return failed;
+            return failed(why);
         };
     }
 
@@ -3529,6 +3561,7 @@ const Forker = struct {
         var pid_rc: usize = undefined;
         try sys.writeAll(channel, std.mem.asBytes(&r));
         if (try sys.read(channel, std.mem.asBytes(&pid_rc)) != @sizeOf(usize)) return error.Closed;
+        try sys.writeAll(channel, &.{1});
         return pid_rc;
     }
 };
@@ -3547,9 +3580,10 @@ pub fn forkCommand(host_net: bool, child: anytype) usize {
                 @as(@TypeOf(child), @ptrCast(@alignCast(p))).run();
             }
         };
+        sys.last_errno = .AGAIN;
         switch (Forker.ready()) {
             .taken => return Forker.fork(.{ .run = &Run.run, .child = child }),
-            .not_now => return Forker.failed,
+            .not_now => return Forker.failed(sys.last_errno),
             .none_here => abstract_reachable = .unsaid,
         }
     }

@@ -4,7 +4,7 @@ Everything the TUI does. `/help` inside awl shows the keys and commands.
 
 The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
-killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash), todo
+killed), fetch (a URL as text, saved to a file under /tmp, as much of it as came in two minutes; the same network rules as bash), todo
 (a checklist that survives context trimming) and agent (a subagent, below). Some set-ups add more: agy when
 Antigravity's agy CLI is installed ([agy.md](agy.md)), quota when a model account is set up ([quota.md](quota.md)), advisor
 when you name one ([advisor.md](advisor.md)), and the tools of your MCP servers ([settings.md](settings.md#mcp-servers)). There is no search tool: the model
@@ -51,6 +51,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/new` | new conversation (also `/clear`) |
 | `/resume [N]` | open a saved conversation |
 | `/rewind` | go back to an earlier prompt |
+| `/fork` | go on in a copy of this conversation; the original stays as it is ([Forks](#forks)) |
 | `/diff` | show the uncommitted changes |
 | `/agents` | agents and sessions (same as ←) |
 | `/agy` | the agy tool: which agy awl found (or why none), its model, whether it is signed in, its quota ([agy.md](agy.md)) |
@@ -59,10 +60,11 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/mcp` | the MCP servers: the config files read, each server's state and tool count, why one failed or was left out ([settings.md](settings.md#mcp-servers)) |
 | `/bg TASK` | start a background agent on TASK |
 | `/model [NAME]` | switch model (`AWL_SWITCH_REASONING`: `keep` sends earlier reasoning to the new model, `drop` strips it) |
+| `/effort [LEVEL]` | reasoning effort for this session, from the next request on (`off` sends none; `default` returns to `--effort`, `AWL_REASONING` and the profile; no argument shows the current one, and says when the server refused it). A level typed while awl works counts after that turn, for what you typed behind it too. It lasts through `/new`, `/resume`, `/rewind` and `/fork` until awl exits; `awl -c` and `awl -r` start without it |
 | `/advisor [NAME]` | the advisor and the calls left for this prompt; NAME changes its model, `on` and `off` allow or refuse calls ([advisor.md](advisor.md)) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
-| `/undo` | undo the last turn's file edits |
+| `/undo` | undo the last turn's file edits, in this conversation |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
 | `/expand [N]` | a tool output or a diff in full: the last one, or number N (a row that was cut names it) |
 | `/view [NAME]` | how much of the work shows: `compact`, `normal`, `detailed` or `behind` ([Views](#views)) |
@@ -214,9 +216,11 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   timeline: [log.md](log.md).
 - Esc Esc at an empty prompt (or `/rewind`) goes back to before an earlier prompt: pick it, then
   choose whether the files changed since go back too (tracked like `/undo`). The prompt returns to the input line, and
-  the conversation as it was stays in ← as "… (before rewind)".
+  the conversation as it was stays in ← as "… (before rewind)". `/undo` there puts back its turns too, if they were not yet.
 - `/undo` puts back the files the last turn wrote, edited or changed with commands; repeat it to go
-  further back ([safety.md](safety.md) says what commands' changes it covers).
+  further back ([safety.md](safety.md) says what commands' changes it covers). If a file holds a text
+  that is not awl's own, such as an edit you made since, `/undo` first makes a copy of it and names the copy
+  (for many files: how many, and the folder that holds them).
 - `/diff` shows every uncommitted change, new files included, colored, then the files changed and
   the lines added and removed. Control bytes in changed files show as `^X`.
 - `@path` attaches a small text file to the message. Tab completes the name, and picks from the
@@ -279,6 +283,27 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 - The text given to `-p` counts as typed, whatever wrote it: a script that puts other text into it can
   name a skill that way. There an unknown `/skill:NAME` exits 2 before any request only at the start of
   the prompt; elsewhere it is text.
+
+## Forks
+
+`/fork` copies the conversation and goes on in the copy, to try something else from the same point; `f` in the
+agents view does the same for the selected one. The original stays as it is: `/resume` opens it again.
+**A fork copies the conversation, not the files**: both work on the same files of the project. For files of its
+own, start awl in a git worktree. After `/compact` the copy goes on with the compacted context; `/resume`, and a fork
+of a conversation that is not open here, send the whole conversation again, since only that is in the file.
+
+- The fork is named `… (fork)`. The agents view says which conversation it is from (`fork of “…”`), and so do
+  `/resume`, `awl -c` and `awl -r` when the name does not. `awl -c` opens the fork: it is the newest.
+- `/undo` and `/rewind` put back only what the conversation you are in changed, and what a deleted one did. If the other one
+  changed a file since, `/undo` here names a copy of what it held.
+  A rewind to before the fork leaves what the original changed after that point; awl says so to you and to the model.
+- Background jobs belong to this awl window: they go on, and you and the model hear of their end where you are then.
+- Images, and what you typed or pasted, are in the copy. What you allowed with `p` asks again. A subagent is
+  continued only in the original.
+- Typed while a turn runs, `/fork` waits for its end, and so has the reply. Words after it are not sent: fork, then type them.
+- Not forked, and awl says so: a conversation with no message yet, one whose turn runs in another awl, a subagent
+  (its parent continues it), a session file over 1 GB, and one that could not be saved whole. When the copy does
+  not fit on the disk, nothing of it is left and you stay where you were.
 
 ## Planned steps (AWL_PLAN)
 
@@ -412,8 +437,8 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 - One that failed or timed out shows why, and the path of its log, in the preview; the note at the prompt gives
   the reason too.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
-  `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` forks a copy and opens it; `⌫` deletes (asks
-  first); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
+  `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` [forks](#forks) it and opens the copy; `⌫` deletes (asks
+  first; what it changed can then be undone in the conversation you are in); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
 - **Background jobs** lists this awl's background shell jobs, and what a command left running with `&`: the
   command, how long it has run (and `no output for …` after 10 s without any), and once ended its exit code. The
   last eight that ended stay listed. The preview shows the end of the output (`space` for
@@ -454,7 +479,8 @@ talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 | `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation: the messages, and between them records of when each prompt, request and tool call happened, how it ended and who decided (`awl log` reads them back, [log.md](log.md)). Credentials in tool output are `[REDACTED]` ([safety.md](safety.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
 | next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions |
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
-| `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo undid stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
+| `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
+| `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days (of a link: its target as text, in `<name>.link-target`). What you put there yourself stays |
 | `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |
 | `/tmp/awl-<pid>-*.log` | the full output of a background job, or of a command whose output was too long to send whole |
 | `/tmp/awl-<pid>-<n>.txt` | a page the model fetched, or a long paste you kept with Ctrl-F |
@@ -543,10 +569,12 @@ other effort names.
   when to stop. On 7 coding tasks run twice each, a prompt of awl's with that outline solved as many as the shared prompt
   (10 of 14 each) and took 37% more time and 36% more output tokens, so awl keeps the shared one. The shared prompt then
   still asked for short reasoning and had no rules; the one with rules has not been measured against it.
-- **Effort `high`.** Meta's level for hard debugging and long tool loops; other models get `medium`. `--effort` wins,
-  then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
-  (`minimal`, `none`) awl uses `high` and says so once; nothing stops, and a model you switch to gets your value as
-  written.
+- **Effort `xhigh`.** Glimmer's own default and its highest level, for problems where depth
+  matters more than time; other models get `medium`. `/effort` wins, then `--effort`, then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
+  (`minimal`, `none`) awl uses `xhigh` and says so once; nothing stops, and a model you switch to gets your value as
+  written. `/effort` changes it without restarting awl, for the session only; `/effort default` returns to the
+  setting awl started with. When a server refuses the effort, awl leaves it out until the next `/effort LEVEL` or
+  `/effort default`, which is sent again.
 - **Effort `low` where awl asks for no thinking**, since Glimmer's thinking cannot be switched off: `AWL_THINKING=off`,
   the request after `AWL_THINK_MAX` or a reply cut off mid-thought, the report at a deadline or a spent token budget,
   and the summary of `AWL_CTX_MODE=compact`. This holds for an effort you set too; with the effort `off` they send none.
@@ -610,7 +638,8 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
   the request goes again: a long build costs at most three requests (about 90 s), then the run fails. If `AWL_DEADLINE`'s stop point comes
   during the wait, awl asks for the final report. When the model had already answered (text, no tool call) and only awl's
   notices about jobs or agents came after that, awl asks again twice all the same (that answer may have been waiting for them);
-  after the third empty reply the answer stands and the run ends as done. awl first waits for the jobs that still run, as after any
+  after the third empty reply the answer stands and the run ends as done. So it does when the deadline's stop point, the token
+  budget or a server error comes before awl has asked twice more. awl first waits for the jobs that still run, as after any
   answer. In the TUI an empty reply beside a running job gives the prompt back.
 - A reply with no tool calls whose text ends with one (the server's tool-call parser missed it: `<tool_call>{"name": …}</tool_call>`, GLM's `<tool_call>NAME<arg_key>…`, `<function=NAME>…</function>`, Mistral's `[TOOL_CALLS]NAME[ARGS]{…}`, or a JSON object or array alone on its lines or after `[TOOL_CALLS]` or `<|python_tag|>`, fenced or not, with `name` and `arguments` (or `parameters`), naming a tool awl offers or an MCP server's; or, with no text, its reasoning ends with one) is not taken as the answer: nothing in it runs, and awl asks the model to make the call through the tools interface or give its answer again. A third such reply in a row fails the run with a note about the server's tool-call parser. An example followed by prose, a `<tool_call>` example in a code fence, a tool's schema or a JSON answer without `arguments` or `parameters` is still an answer; an answer that must end with call-shaped JSON should end with a line of prose after it. The session file gets a `text_call` record each time.
 - A reply stuck repeating itself (local models loop most in their reasoning; a Qwen reply once ran 69K tokens) is stopped as it streams instead of running on to the token limit: when the reasoning or the text, before any tool call, ends with the same block of 200 bytes or more said at least 4 times back to back over 4 KB or more, awl closes the connection (the server stops generating), keeps that reply up to the block's first copy, and tells the model it was repeating itself and to go on. After a loop in the reasoning the next request asks for no thinking, as after `AWL_THINK_MAX`. A third such reply in a row fails the run (`-p` exits 1). Text that repeats lines but not a whole passage word for word (a table, similar lines of code, a log quoted once) is not a loop; text made of a unit under 200 bytes said over and over (one line or one byte, a JSON array of one object, a blank grid) passes for one only past 16 KB. A tool call written as text over and over is answered as a call written as text (it did not run), not as a loop. Under `awl -p` the looping text already printed stays on stdout (`--output-format json` gives only the final answer). A repeating bash command that has already reached the Linux limit for one argument (32 pages including the terminating zero) also stops the stream. This check recognizes the literal `command` key in any field order and counts escaped characters conservatively. So does a call to any tool once its arguments end with 256 KB or more of one block of at most 8 KB repeated exactly; shorter runs of zeros, spaces or equal lines, and rows that differ, are data and run as sent. No tool from that reply runs, nothing of it is sent back, and the model is told to make the call again without the repetition. The session file gets a `repeat` record each time. `AWL_REPEAT=off` turns this off.

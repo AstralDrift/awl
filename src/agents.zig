@@ -13,6 +13,7 @@ const redact = @import("redact.zig");
 const session = @import("session.zig");
 const tools = @import("tools.zig");
 const Buf = @import("buf.zig").Buf;
+const fit = @import("fit.zig");
 const marked = @import("marked.zig");
 const bufm = @import("buf.zig");
 
@@ -167,7 +168,7 @@ fn write() void {
 /// the current model and `mode`, the advisor's server and key when `srv` names them, and
 /// --effort, since the child starts as plain `awl`, and AWL_AGY_MODEL when /agy model set one;
 /// a subagent (`sub`) also gets AWL_NETWORK=off. The strings live in `c`.
-pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [64]u8 = undefined, db: [40]u8 = undefined, tb: [48]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined, gb: [230]u8 = undefined };
+pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [272]u8 = undefined, db: [40]u8 = undefined, tb: [48]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined, gb: [230]u8 = undefined };
 /// The advisor's server and key (AWL_ADVISOR_URL, AWL_ADVISOR_KEY, AWL_ADVISOR_KEY_CMD), for childEnv.
 /// With a url of its own, none of this awl's server settings or keys reach the child: a key goes
 /// only to the server it was given for. --effort was for this awl's model, so the child gets none.
@@ -182,7 +183,7 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
     const url_e: ?[:0]const u8 = if (srv) |x| (if (x.url) |u| std.fmt.bufPrintZ(&c.ub, "AWL_URL={s}", .{u}) catch return null else null) else null;
     const key_e: ?[:0]const u8 = if (srv) |x| (if (x.key) |k| std.fmt.bufPrintZ(&c.kb, "AWL_KEY={s}", .{k}) catch return null else null) else null;
     const cmd_e: ?[:0]const u8 = if (srv) |x| (if (x.key_cmd) |k| std.fmt.bufPrintZ(&c.cb, "AWL_KEY_CMD={s}", .{k}) catch return null else null) else null;
-    const effort_e: ?[:0]const u8 = if (srv != null) null else if (@import("agent.zig").effort) |e| std.fmt.bufPrintZ(&c.eb, "AWL_REASONING={s}", .{e}) catch null else null;
+    const effort_e: ?[:0]const u8 = if (srv != null) null else if (@import("agent.zig").sessionEffort()) |e| std.fmt.bufPrintZ(&c.eb, "AWL_REASONING={s}", .{e}) catch null else null;
     // /agy model: a background agent runs agy on this session's model, as /model and /mode carry over.
     const agy_e = @import("agy.zig").childEnv(&c.gb);
     // AWL_DEADLINE: a subagent (the agent tool, the advisor) ends before this run's steps stop, not on a clock of its own
@@ -713,6 +714,45 @@ pub fn titleOf(jsonl: []const u8, out: []u8, scratch: []u8) []const u8 {
     return firstPrompt(text, out);
 }
 
+pub fn forkNote(meta: []const u8, shown: []const u8, out: []u8) []const u8 {
+    const from = session.origin(meta) orelse return out[0..0];
+    var db: [400]u8 = undefined;
+    var pb: [600]u8 = undefined;
+    var tb: [120]u8 = undefined;
+    var sb: [16384]u8 = undefined;
+    const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ session.dirPath(&db) orelse "", from.file }) catch "";
+    const title = titleOf(p, &tb, &sb);
+    if (title.len == 0) return std.fmt.bufPrint(out, "fork of a deleted conversation", .{}) catch out[0..0];
+    if (std.mem.cutSuffix(u8, shown, fork_mark)) |name| if (std.mem.startsWith(u8, title, name[0..@min(name.len, title.len)])) return out[0..0];
+    if (shown.len > 0 and std.mem.startsWith(u8, title, shown[0..@min(shown.len, title.len)])) return std.fmt.bufPrint(out, "fork", .{}) catch out[0..0];
+    return std.fmt.bufPrint(out, "fork of “{s}”", .{title}) catch out[0..0];
+}
+pub const fork_mark = " (fork)";
+
+pub fn nameCopy(jsonl: []const u8, of: []const u8, mark: []const u8) void {
+    var ob: [1024]u8 = undefined;
+    var sb: [16384]u8 = undefined;
+    const title = titleOf(of, &ob, &sb);
+    const name = std.mem.cutSuffix(u8, title, mark) orelse title;
+    const dots = "…";
+    const room = title_max - mark.len;
+    var cols: usize = 150;
+    var n = fit.prefix(name, cols);
+    while (cols > 1 and n + (if (n < name.len) dots.len else 0) > room) {
+        cols -= 1;
+        n = fit.prefix(name, cols);
+    }
+    var tb: [title_max]u8 = undefined;
+    _ = putSidecar(jsonl, ".title", std.fmt.bufPrint(&tb, "{s}{s}{s}", .{ std.mem.cutSuffix(u8, name[0..n], "\u{200d}") orelse name[0..n], if (n < name.len) dots else "", mark }) catch mark);
+}
+const title_max = 160;
+
+pub fn forkOf(jsonl: []const u8, shown: []const u8, out: []u8) []const u8 {
+    var fb: [16384]u8 = undefined;
+    const text = sys.readFile(jsonl, &fb) catch return out[0..0];
+    return forkNote(text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse 0], shown, out);
+}
+
 /// The name in a session's title file, or "".
 fn titleFile(jsonl: []const u8, out: []u8) []const u8 {
     var pb: [600]u8 = undefined;
@@ -794,7 +834,7 @@ test "a title withholds a key, whole or cut by the title's end" {
 pub const Row = struct {
     name_b: [72]u8 = undefined,
     name_n: usize = 0,
-    title_b: [160]u8 = undefined,
+    title_b: [title_max]u8 = undefined,
     title_n: usize = 0,
     cwd_b: [300]u8 = undefined,
     cwd_n: usize = 0,
@@ -802,6 +842,9 @@ pub const Row = struct {
     model_n: usize = 0,
     parent_b: [72]u8 = undefined, // a subagent's: its parent session's file name
     parent_n: usize = 0,
+    fork_b: [160]u8 = undefined,
+    fork_n: usize = 0,
+    fork_said: bool = false,
     mtime: i64 = 0,
     size: u64 = 0,
     has_live: bool = false,
@@ -821,6 +864,9 @@ pub const Row = struct {
     }
     pub fn parent(r: *const Row) []const u8 {
         return r.parent_b[0..r.parent_n];
+    }
+    pub fn fork(r: *const Row) []const u8 {
+        return r.fork_b[0..r.fork_n];
     }
     pub fn path(r: *const Row, buf: []u8) []const u8 {
         var db: [400]u8 = undefined;
@@ -1023,6 +1069,8 @@ pub fn scan(cwd: ?[]const u8, out: []Row) []Row {
         const named = titleFile(p, &r.title_b);
         r.title_n = if (named.len > 0) named.len else firstPrompt(text, &r.title_b).len;
         if (r.title_n == 0 and !(r.has_live and r.live.alive)) continue;
+        r.fork_said = forkNote(meta, r.title(), &r.fork_b).len == 0;
+        r.fork_n = forkNote(meta, "", &r.fork_b).len;
         n += 1;
     }
     return out[0..n];
@@ -1304,6 +1352,47 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.byte('\n');
     }
     try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
+}
+
+test "childEnv: an effort named for this awl reaches the child as AWL_REASONING, over the inherited one" {
+    const agent = @import("agent.zig");
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    const saved_effort = agent.effort;
+    defer agent.effort = saved_effort;
+    defer _ = agent.setEffort(null);
+    const e = [_][*:0]const u8{ "HOME=/h", "AWL_REASONING=low" };
+    sys.envp = &e;
+    var got = Buf.init(1 << 16);
+    defer got.free();
+    for ([_]struct { flag: ?[]const u8, set: ?[]const u8, child: []const u8 }{
+        .{ .flag = "xhigh", .set = null, .child = "xhigh" },
+        .{ .flag = null, .set = "xhigh", .child = "xhigh" },
+        .{ .flag = "high", .set = "xhigh", .child = "xhigh" },
+        .{ .flag = "high", .set = "off", .child = "off" },
+        .{ .flag = null, .set = "l" ** 65, .child = "l" ** 65 },
+        .{ .flag = null, .set = "l" ** 256, .child = "l" ** 256 },
+        .{ .flag = "high", .set = null, .child = "high" },
+        .{ .flag = null, .set = null, .child = "" },
+    }) |x| {
+        agent.effort = x.flag;
+        try std.testing.expect(agent.setEffort(x.set));
+        var c: ChildEnv = .{};
+        const env = childEnv(&c, "m", "auto", false).?;
+        got.truncate(0);
+        var i: usize = 0;
+        while (env[i]) |v| : (i += 1) {
+            got.add(std.mem.span(v));
+            got.byte('\n');
+        }
+        var want = Buf.init(1024);
+        defer want.free();
+        want.add("HOME=/h\n");
+        if (x.child.len == 0) want.add("AWL_REASONING=low\n");
+        want.add("AWL_MODEL=m\nAWL_MODE=auto\n");
+        if (x.child.len > 0) want.print("AWL_REASONING={s}\n", .{x.child});
+        try std.testing.expectEqualStrings(want.items(), got.items());
+    }
 }
 
 const StatusDir = struct {

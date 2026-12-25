@@ -79,7 +79,7 @@ awl reads only its environment; it has no config file. An embedder sets:
 | `AWL_MODEL` | Model name. Unset, awl uses the first model `/v1/models` lists. |
 | `AWL_MODE` | `auto` (the default), `ask`, `edits`, `full`, or `plan` (files read-only); the table in [safety.md](safety.md) has what each allows. Under `-p` nobody can approve, so what a mode would ask about is refused: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), `edits` every command (`not run: edits mode needs…`), every mode but `full` a command with `network: true` and `fetch`, and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
 | `AWL_MAX_STEPS` | Model replies per run (default 10000, a guard against a run that never ends rather than a budget; set it to cap a run). |
-| `AWL_DEADLINE` | Seconds the run may take, counted from awl's start (also `--deadline S`). Set it a little under your own timeout for awl, so the run ends with its final report instead of being killed: the model sees the time left, is told to wrap up at 80% (`AWL_DEADLINE_WRAP`), and with a tenth of the time left (at most 60 s) no more tools run and awl asks for the report. The run then ends as `deadline` (exit 1). A model request under way at that point is not cut, so leave a margin. Unset: no deadline. |
+| `AWL_DEADLINE` | Seconds the run may take, counted from awl's start (also `--deadline S`). Set it a little under your own timeout for awl, so the run ends with its final report instead of being killed: the model sees the time left, is told to wrap up at 80% (`AWL_DEADLINE_WRAP`), and with a tenth of the time left (at most 60 s) no more tools run and awl asks for the report. The run then ends as `deadline` (exit 1). A model request under way at that point is not cut (it is given up `AWL_TIMEOUT` seconds after the deadline when no reply has begun), so leave a margin. Unset: no deadline. |
 | `AWL_BUDGET_TOKENS` | Tokens the run may use, prompts and replies, subagents included (also `--budget-tokens N`). The model sees what is used, is told to wrap up, and awl lowers each request's `max_tokens` so the run ends with its final report inside the limit, as `budget` (exit 1). When not even the first request fits, nothing is sent. `--output-format json` then also has `"budget":{"limit_tokens":N,"used_tokens":M}`, where `used_tokens` counts every request, those of a background subagent that the run's end stops too; `usage` leaves out the final report and failed tries. A `max_tokens` is then sent even with `AWL_MAX_TOKENS=0`. [settings.md](settings.md) says what is estimated. Unset: no limit. |
 | `AWL_NETWORK` | `off`: a command that asks for the network (`network: true`) is refused at once, with `not run: AWL_NETWORK=off: …` as its result, and `AWL_SANDBOX_NET=on` is ignored. The model is told in its system prompt. Any other value, or unset: the default (no network for commands; under `-p` a `network: true` command is refused because nobody can approve it). |
 | `AWL_SUMMARY` | A file path. When the `-p` run ends, awl writes one JSON object there saying how it went (see [Run summary](#run-summary)). |
@@ -201,11 +201,12 @@ the run's own exit status stands. Without the variable nothing is written. Field
 
 ## The session file
 
-One file per run, `$XDG_STATE_HOME/awl/sessions/<YYYYMMDD-HHMMSS>-<pid>.jsonl` (`_1`, `_2` appended
-when the same process starts two in one second: `/new`, a rewind). The newest name sorts last. One JSON object per line:
+One file per run, `$XDG_STATE_HOME/awl/sessions/<YYYYMMDD-HHMMSS>-<pid>.jsonl` (the pid with leading zeros,
+seven digits; `_1`, `_2` appended when the same process starts two in one second: `/new`, a rewind). The newest name sorts last. One JSON object per line:
 
 1. A meta line: `{"awl":"0.1.0","model":"…","cwd":"…"}`. Before `"cwd"`, a subagent's has `"parent"` (its
    parent's session path) and a rewound copy's `"from"` (the file names it was copied from, oldest first).
+   A fork's has `"fork"` (the file name it was copied from) and `"fork_lines"` (lines 1 to that number are the copy).
 2. OpenAI chat messages, in order, as sent to the model:
    - `{"role":"user","content":"…"}`
    - `{"role":"assistant","content":"…","tool_calls":[{"id":"…","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}]}`.
@@ -287,7 +288,7 @@ when the cut is inside one line); A and B are line numbers in LOG, which holds t
 | `(no output)` | Exited 0 and printed nothing. Exit 0 with output has no marker. |
 | `\n[still running after N s: it continues as background job J (pid P); its output goes on in LOG. …]` | Still running at its timeout: it was not stopped, and goes on as background job J (see below). No exit status yet. When the command closed its output or sent it elsewhere (`exec >FILE 2>&1`), `it closed this output or sent it elsewhere, so LOG gets no more of it` stands in place of `its output goes on in LOG`. |
 | `\n[a process it started in the background still has this output open: what it writes goes on in LOG (background job J). …]` | Exited (any exit code is shown above it, `(no output)` is not), but something it started with `&` still has its stdout or stderr open (a server, or a quiet `sleep 60 &`). awl keeps reading that output into LOG, so the process does not stall on a full or closed pipe; it is job J (see below). However many there are, they take none of the 16 places for background jobs. awl stops its process group on exit, but not after a normal end of `awl -p` with `AWL_SANDBOX=off`. Not under `AWL_SANDBOX=docker`, where output written after the command exits is not kept. |
-| `\n[timed out after N s; process group killed]` | Still running at its timeout with no log file to go on in (`/tmp` cannot be written), so it was stopped. No exit status. |
+| `\n[timed out after N s; process group killed]` | Still running at its timeout and stopped: in Plan mode with the sandbox on, with the network allowed for this one command, or with no log file to go on in (`/tmp` cannot be written). No exit status. |
 | `\n[interrupted by user]` | Stopped by SIGINT. No exit status. |
 | `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). `\n[ran with network, allowed by full access mode]` under `AWL_MODE=full`. |
 

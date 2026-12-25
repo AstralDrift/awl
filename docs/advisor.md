@@ -47,7 +47,7 @@ follow-up question can continue that session (`session` in the call), as an agen
 
 When `AWL_ADVISOR_URL` names another server, awl's own `AWL_KEY`, `AWL_KEY_CMD` and
 `AWL_CTX` are not passed to the advisor: a key goes only to the server it was given for.
-`--effort` applies to awl's model, not the advisor's.
+`--effort` and `/effort` apply to awl's model, not the advisor's.
 
 ## A headless command
 

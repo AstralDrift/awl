@@ -211,9 +211,8 @@ fn api(c: Gcp, svc: Svc, method: []const u8, target: []const u8, req: []const u8
         body.print("cannot resolve {s} ({s})", .{ u.name, http.unresolved(e) });
         return 0;
     };
-    const keep_idle = http.idle_ms;
-    http.idle_ms = 30_000;
-    defer http.idle_ms = keep_idle;
+    const was = http.Limits.forCall(@import("agent.zig").timeLeftMs());
+    defer was.restore();
     var hb: [300]u8 = undefined;
     http.api_head = std.fmt.bufPrint(&hb, "X-Goog-User-Project: {s}\r\n", .{c.project}) catch "";
     defer http.api_head = "";

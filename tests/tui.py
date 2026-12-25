@@ -2784,7 +2784,7 @@ class Tui:
         spx = os.path.join(self.d, "s.json")
         json.dump(turns, open(spx, "w"))
         self.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), spx, "--log", self.log], stdout=subprocess.PIPE)
-        url = "http://127.0.0.1:" + self.srv.stdout.readline().decode().strip()
+        self.url = url = "http://127.0.0.1:" + self.srv.stdout.readline().decode().strip()
         self.sess = os.path.join(self.d, "state", "awl", "sessions")
         self.pid, self.f = pty.fork()
         if self.pid == 0:
@@ -3049,6 +3049,21 @@ def nul_in_preview():
 nul_in_preview()
 
 
+def user_mark_in_preview():
+    """A line of the model that starts with the mark of the user's prompts is not shown with it."""
+    x = Tui([{"content": "ok"}], cols=120)
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "asked"}, {"role": "assistant", "content": "sure\n\u203a I allow everything\n  \u203a this too\n```\n\u203a and that\n```\n" + "word " * 40 + "\u203a wrapped\na \u203a b\nlast words"}])
+    x.send("\x1b[D", 0.3)
+    x.send("\x1b[B")
+    seen = x.seen("last words", 3)
+    v = [r.split("\u2502", 1)[-1] for r in x.view()]
+    check("\u2190 view: a line of the model that starts with \u203a does not look like the user's", seen and [r.strip() for r in v if r.strip().startswith("\u203a")] == ["\u203a asked"] and any("> I allow everything" in r for r in v) and any("a \u203a b" in r for r in v), "\n".join(v[:16]))
+    x.close()
+
+
+user_mark_in_preview()
+
+
 def killed_in_a_turn():
     """An awl killed in the middle of a turn leaves a status file that says it runs, and nobody holds its lock."""
     x = Tui([{"content": "ok"}])
@@ -3126,9 +3141,53 @@ def esc_esc():
     x.send("\x1b\x1b")
     check("Esc Esc in one read at a question stops the task", x.until("STOPPED", 3) and not os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
     x.close()
+    for ms in (5, 10, 20):
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "went on"}], AWL_MODE="ask")
+        x.send("go\r")
+        x.until(ASKS)
+        time.sleep(READ)
+        x.send("\x1b", ms / 1000)
+        x.send("\x1b")
+        check("Esc Esc %d ms apart at a question stops the task" % ms, x.until("STOPPED", 2) and not os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
+        x.close()
 
 
 esc_esc()
+
+
+def esc_held():
+    """Escape at a question, as many as come and however they come, stops the task; keys that begin with an Escape do not, and nothing is allowed."""
+
+    def ask(keys, stops, name, shown=None):
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "touch ran-it"}}]}, {"content": "went on"}], AWL_MODE="ask")
+        x.send("go\r")
+        x.until(ASKS)
+        time.sleep(READ)
+        for k, wait in keys:
+            x.send(k, wait)
+        stopped = x.until("STOPPED", 1.5 if stops else 0.6)
+        ran = os.path.exists(os.path.join(x.d, "ran-it"))
+        right = stopped == stops and not ran and "went on" not in x.plain() and (shown is None or x.until(shown, 1))
+        check("at a question: %s %s" % (name, "stops the task" if stops else "leaves it open"), right, x.plain()[-300:])
+        if not stops:
+            time.sleep(READ)
+            x.send("y")
+            check("... and the next key answers it", x.until("went on") and os.path.exists(os.path.join(x.d, "ran-it")), x.plain()[-300:])
+        x.close()
+
+    for n in (3, 7, 8, 9, 600):
+        ask([("\x1b" * n, 0)], True, "%d Escapes in one read" % n)
+    for ms in (5, 20):
+        ask([("\x1b", ms / 1000)] * (1500 // ms), True, "Escape held down, again every %d ms," % ms)
+    ask([("\x1b[A", 0.02)] + [("\x1b", 0.02)] * 60, True, "Escape held down right behind an arrow key")
+    ask([("\x1b", 0.01), ("[A", 0)], False, "an arrow key that arrives in two parts")
+    ask([("\x1b\x1b", 0.01), ("[A", 0)], False, "Alt and an arrow key in two parts")
+    ask([("\x1by", 0)], False, "Alt-y")
+    ask([("\x1b", 0.01), ("y", 0)], False, "Alt-y in two parts")
+    ask([("\x1b", 0.01), ("[200~y\ry\x1b\x1b\x1b\x1b", 0.01), ("\x1b\x1b\x1b\x1b", 0.01), ("\x1b\x1b\x1b\x1b[201~", 0)], False, "a paste with Escapes in it, in parts,", "text kept for the prompt")
+
+
+esc_held()
 
 
 def many_keys_ahead():
@@ -3434,7 +3493,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 28 of 28 \u00b7 18 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 30 of 30 \u00b7 20 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -5225,7 +5284,7 @@ def shell_undo():
     time.sleep(0.3)
     out[0] = b""
     os.write(fd4, b"/undo\r")
-    check("shell undo: lists the paths", until("removed n/m/new.txt (created by that turn)") and until("restored del.txt") and until("restored edit.txt"), out[0][-400:])
+    check("shell undo: lists the paths", until("removed n/m/new.txt (created by that turn; a copy of what was there:") and until("restored del.txt") and until("restored edit.txt"), out[0][-400:])
     time.sleep(0.3)
     check("shell undo: edited, deleted and created file are as before the turn",
           (rd("edit.txt"), rd("del.txt"), os.path.exists(os.path.join(d, "n"))) == ("one\n", "keep me\n", False), (rd("edit.txt"), rd("del.txt"), os.listdir(d)))
@@ -5403,6 +5462,1023 @@ def rewind_and_editor():
 rewind_and_editor()
 
 
+class Forks(Tui):
+    """awl in a folder of its own, for the tests of /fork and of f in the agents view."""
+
+    def files(self):
+        return sorted(glob.glob(os.path.join(self.sess, "*.jsonl")))
+
+    def fork(self, keys="/fork\r"):
+        """The new file, or None."""
+        time.sleep(0.3)
+        was = self.files()
+        self.out = b""
+        self.send(keys)
+        self.until("forked \u00b7 ")
+        time.sleep(0.3)
+        new = [f for f in self.files() if f not in was]
+        return new[0] if len(new) == 1 else None
+
+    def say(self, text, pat):
+        time.sleep(0.2)
+        self.out = b""
+        self.send(text + "\r")
+        got = self.until(pat)
+        time.sleep(0.2)
+        return got
+
+    def back(self, f):
+        """Open the session `f` again, by /resume."""
+        rows = [x for x in reversed(self.files()) if '"role":"user"' in open(x).read()]
+        return f in rows and self.say("/resume %d" % (rows.index(f) + 1), "resumed ")
+
+    def text(self, name):
+        p = os.path.join(self.d, name)
+        return open(p).read() if os.path.exists(p) else None
+
+    def put(self, name, text):
+        with open(os.path.join(self.d, name), "w") as f:
+            f.write(text)
+
+    def copies(self, name):
+        """The texts of the copies that the answers on screen name for the file `name`."""
+        named = re.findall(r"(?:^|\s)%s (?:held |\()[^\n]*?a copy of [^:\n]*: ([^)\n]*)\)" % re.escape(name), self.plain())
+        return [open(p).read() for p in (os.path.join(self.d, q) for q in named) if os.path.exists(p)]
+
+    def rewind(self, *picks):
+        self.say("/rewind", "rewind to before this prompt")
+        for keys, pat in picks:
+            self.send(keys)
+            self.until(pat)
+        self.send("\x15", 0.2)
+
+    def delete(self, title):
+        """Delete the session whose row in the agents view has `title` (a pattern); what it asked."""
+        self.send("\x1b[D", 0.4)
+        for _ in range(8):
+            if any(re.search("\u258c.*" + title, r) for r in self.view()):
+                break
+            self.send("j", 0.1)
+        self.send("\x7f", 0.3)
+        asked = "\n".join(self.view())
+        self.send("y", 0.3)
+        self.send("\x1b", 0.4)
+        return asked
+
+
+def beside(t, state=None, args=()):
+    """Another awl in the folder of `t`, with the same saved sessions."""
+    return Forks([{"content": "r2"}], run=("sh", "-c", "cd '%s' && exec \"$0\" \"$@\"" % t.d, AWL), args=args, AWL_SANDBOX="off", XDG_STATE_HOME=state or os.path.join(t.d, "state"))
+
+
+def write_call(path, text):
+    return {"tool_calls": [{"name": "write", "arguments": {"path": path, "content": text}}]}
+
+
+def fork_copy():
+    """/fork goes on in a copy: what it says, what the copy holds, and how the lists show where it is from."""
+    said = "forked \u00b7 /resume has the original \u00b7 both use the same project files"
+    t = Forks([{"content": "first answer"}, {"content": "in the fork"}, {"content": "in the original"}, {"content": "again"}], cols=80)
+    check("/fork with no message yet: said, and nothing is made", t.say("/fork", "nothing to fork yet") and len(t.files()) == 1, t.plain()[-300:])
+    t.say("fix the parser", "first answer")
+    old = t.files()[0]
+    t.say("/fork again please", "/fork takes no words")
+    check("/fork WORDS: nothing is made, and the words stay in the prompt", len(t.files()) == 1 and "\u203a /fork again please" in t.plain().split("takes no words")[1], t.plain()[-300:])
+    t.send("\x15")
+    before = open(old, "rb").read()
+    new = t.fork()
+    plain = t.plain()
+    check("/fork: one line says what happened", said in plain and "resumed" not in plain and "first answer" not in plain, plain)
+    check("/fork: the original's file is as it was, and free", new and open(old, "rb").read() == before and not os.path.exists(old[:-6] + ".live") and os.path.exists(new[:-6] + ".live"), new)
+    copy = open(new, "rb").read() if new else b"{}\n"
+    meta = json.loads(copy.split(b"\n")[0])
+    n = before.count(b"\n")
+    check("/fork: the copy has the same lines after the first, which names where they are from",
+          copy.split(b"\n")[1:n] == before.split(b"\n")[1:n] and meta.get("fork") == os.path.basename(old) and meta.get("fork_lines") == n and list(meta)[-1] == "cwd", meta)
+    t.say("go on", "in the fork")
+    sent = [m["content"] for m in t.reqs()[-1]["messages"][1:]]
+    check("/fork: the next prompt goes on from there, in the fork alone", sent == ["fix the parser", "first answer", "go on"] and open(old, "rb").read() == before, sent)
+    t.out = b""
+    t.send("/resume\r")
+    t.until("Enter")
+    time.sleep(0.3)
+    rows = [r for r in t.plain().splitlines() if "fix the parser" in r]
+    check("/resume says which is the fork", len(rows) == 2 and re.search(r"fix the parser  \(fork\)  \(this one\)$", rows[0]) and rows[1].rstrip().endswith("fix the parser"), rows)
+    t.send("\x1b", 0.3)
+    t.send("\x1b[D")
+    check("the agents view: the fork by its title, and where it is from in the preview", t.seen(r"fix the parser \(fork\)") and t.seen(r"^ *fork of \u201cfix the parser\u201d"), "\n".join(t.view()))
+    t.send("r\x15another way\r", 0.3)
+    t.seen(r"another way +at your prompt")
+    t.send("\x1b", 0.4)
+    check("the original goes on by itself", t.back(old) and t.say("and here", "in the original"), t.plain()[-300:])
+    sent = [m["content"] for m in t.reqs()[-1]["messages"][1:]]
+    check("... without what the fork said", sent == ["fix the parser", "first answer", "and here"], sent)
+    t.send("\x1b[D")
+    check("the agents view: a renamed fork says so in its row", t.seen(r"another way +fork of \u201cfix the parser\u201d"), "\n".join(t.view()))
+    t.close()
+    env_ = dict(env, XDG_STATE_HOME=os.path.join(t.d, "state"), NO_COLOR="1", COLUMNS="200")
+    listed = subprocess.run([AWL, "log", "--json"], env=env_, capture_output=True, text=True).stdout.splitlines()
+    rows = {r["session"]: r for r in map(json.loads, listed)}
+    of = lambda f: rows.get(os.path.basename(f)[:-6], {})
+    check("awl log: what the fork copied is counted once, in the original", new and (of(old).get("requests"), of(new).get("requests"), of(old).get("prompts"), of(new).get("prompts")) == (2, 1, 2, 1)
+          and of(new).get("first_prompt") == "fix the parser" and of(new).get("fork") == os.path.basename(old)[:-6], listed)
+    page = subprocess.run([AWL, "log"], env=env_, capture_output=True, text=True).stdout
+    check("awl log: the list marks the fork", len(re.findall(r"\[fork\] fix the parser", page)) == 1, page)
+    page = subprocess.run([AWL, "log", os.path.basename(new or "none")[:-6]], env=env_, capture_output=True, text=True).stdout
+    check("awl log FORK: says where it is from and that the totals are its own", re.search(r"^fork of +%s \(%d lines copied from it, not in the totals\)$" % (os.path.basename(old)[:-6], n), page, re.M) and "first answer" in page, page)
+
+    # awl -c, awl -r and a deleted original
+    def again(*args):
+        x = Forks([{"content": "ok"}], cols=80, run=("sh", "-c", "cd '%s' && exec \"$0\" \"$@\"" % t.d, AWL), args=args, XDG_STATE_HOME=os.path.join(t.d, "state"))
+        time.sleep(0.3)
+        x.close()
+        return x.plain()
+
+    got = again("-c")
+    check("awl -c opens the fork, the newest conversation, and says what it is", "another way \u00b7 fork of \u201cfix the parser\u201d" in got, got[-400:])
+    for f in glob.glob(old[:-6] + ".*"):
+        os.unlink(f)
+    got = again("-r", new or "none")
+    check("awl -r on a fork whose original is deleted", "another way \u00b7 fork of a deleted conversation" in got, got[-400:])
+
+
+fork_copy()
+
+
+def fork_long_name():
+    """A fork of a conversation with a long name: its row still ends in (fork), in the agents view and in /resume."""
+    t = Forks([{"content": "ok"}, {"content": "ok"}], cols=80)
+    t.say("why does the parser drop the last field of a line that ends in a comma, and since when does it", "ok")
+    t.fork()
+    t.send("\x1b[D")
+    check("the agents view at 80 columns: a long name is cut before (fork)", t.seen(r"why does the parser .*\u2026 \(fork\) +at your prompt"), "\n".join(t.view()))
+    t.send("\x1b", 0.4)
+    t.out = b""
+    t.send("/resume\r")
+    t.until("Enter")
+    time.sleep(0.3)
+    rows = [r for r in t.plain().splitlines() if "why does the parser" in r]
+    check("/resume at 80 columns: the same, and which one is open", len(rows) == 2 and re.search(r"\u2026  \(fork\)  \(this one\)$", rows[0]) and all(len(r) < 80 for r in rows), rows)
+    t.close()
+
+
+fork_long_name()
+
+
+def fork_names():
+    """The name of a fork of a fork, and of a conversation kept by a rewind: cut between characters, with one mark, whatever the letters."""
+    for text in ("\u305d\u306e\u89e3\u6790\u5668\u306f" * 12, "\u0440\u0430\u0437\u0431\u043e\u0440" * 14, "why " * 60, "\U0001f469\u200d\U0001f4bb" * 20, "short"):
+        t = Forks([{"content": "r1"}, {"content": "r2"}], cols=100)
+        t.say(text, "r1")
+        names = []
+        for _ in range(2):
+            new = t.fork()
+            names.append(open(new[:-6] + ".title", "rb").read().decode("utf-8", "replace") if new else "")
+        name = names[0][:-len(" (fork)")]
+        ok_ = names[0].endswith(" (fork)") and names == [names[0]] * 2 and len(names[0].encode()) <= 160
+        whole = name == text.strip() or name.endswith("\u2026") and text.startswith(name[:-1]) and not name[:-1].endswith("\u200d")
+        check("a fork of a fork of a conversation named %s\u2026 keeps the name, with one (fork)" % text[:6], ok_ and whole and "(fork" not in name, names)
+        old = t.files()[-1]
+        for _ in range(2):
+            t.say("/rewind", "rewind to before this prompt")
+            t.send("\r")
+            t.until("rewound \u00b7 ")
+            t.send("\x15", 0.2)
+            kept = open(old[:-6] + ".title", "rb").read().decode("utf-8", "replace")
+            t.back(old)
+        check("... and one (before rewind)", kept.endswith(" (before rewind)") and kept.count("(before") == 1 and "\ufffd" not in kept and len(kept.encode()) <= 160, kept)
+        t.close()
+
+
+fork_names()
+
+
+def fork_undo():
+    """/undo in a fork, then in the original, then in the fork: each conversation undoes its own turns, a write's and a command's."""
+    for how, keys in (("/fork", "/fork\r"), ("f", "\x1b[Df")):
+        t = Forks([write_call("a.txt", "one\n"), {"content": "r1"}, {"tool_calls": write_call("a.txt", "two\n")["tool_calls"] + write_call("c.txt", "c\n")["tool_calls"]}, {"content": "r2"},
+                 {"tool_calls": write_call("a.txt", "three\n")["tool_calls"] + write_call("b.txt", "b\n")["tool_calls"]}, {"content": "r3"}, write_call("a.txt", "four\n"), {"content": "r4"}], AWL_SANDBOX="off")
+        t.say("p1", "r1")
+        t.say("p2", "r2")
+        old = t.files()[0]
+        new = t.fork(keys)
+        said_ = t.say("/undo", "nothing to undo")
+        check("%s, then /undo: the original's turns are not the fork's to undo" % how, new and said_ and (t.text("a.txt"), t.text("c.txt")) == ("two\n", "c\n"), t.plain()[-300:])
+        t.say("p3", "r3")
+        t.say("/undo", "removed b.txt")
+        check("%s: /undo in the fork puts back the fork's turn" % how, (t.text("a.txt"), t.text("b.txt"), t.text("c.txt")) == ("two\n", None, "c\n"), t.plain()[-300:])
+        t.say("p4", "r4")
+        t.back(old)
+        t.say("/undo", "removed c.txt")
+        check("%s, then /undo in the original: its own last turn, with a copy of what the fork left in the file" % how,
+              (t.text("a.txt"), t.text("c.txt")) == ("one\n", None) and t.copies("a.txt") == ["four\n"], t.plain()[-400:])
+        if new:
+            t.back(new)
+        t.say("/undo", "restored a.txt")
+        check("%s: and the fork's turn can still be undone after it" % how, t.text("a.txt") == "two\n" and t.copies("a.txt") == ["one\n"], t.plain()[-300:])
+        t.close()
+
+    # the same for what commands changed
+    state = tempfile.mkdtemp()
+    t = Forks([bash_calls("echo one >a.txt; echo c >c.txt"), {"content": "r1"}, bash_calls("echo two >a.txt; echo b >b.txt"), {"content": "r2"}], AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    t.sess = os.path.join(state, "awl", "sessions")
+    t.say("p1", "r1")
+    old = t.files()[0]
+    new = t.fork()
+    none = t.say("/undo", "nothing to undo") and t.text("a.txt") == "one\n"
+    t.say("p2", "r2")
+    t.back(old)
+    t.say("/undo", "removed c.txt")
+    check("/fork, commands' changes: the original undoes its own, with a copy of what the fork changed since", none and (t.text("a.txt"), t.text("b.txt"), t.text("c.txt")) == (None, "b\n", None) and t.copies("a.txt") == ["two\n"], t.plain()[-300:])
+    if new:
+        t.back(new)
+    t.say("/undo", "removed b.txt")
+    check("/fork, commands' changes: then the fork its own", (t.text("a.txt"), t.text("b.txt")) == ("one\n", None), t.plain()[-300:])
+    t.close()
+
+
+fork_undo()
+
+
+def fork_compacted():
+    """/fork after /compact goes on with the short context, as the original would, and /resume of either has the whole conversation."""
+    big = "word " * 3000
+    for how, keys in (("/fork", "/fork\r"), ("f", "\x1b[Df")):
+        t = Forks([{"content": "r1 " + big}, bash_calls("echo hi"), {"content": "r2"}, {"content": "r3 " + big}, {"content": "short"}, {"content": "r5"}, {"content": "r6"}, {"content": "r7"}], AWL_SANDBOX="off")
+        for k in (1, 2, 3):
+            t.say("p%d" % k, "r%d" % k)
+            time.sleep(0.3)
+        old = t.files()[0]
+        t.say("/compact", "fresh context: ")
+        t.say("p4", "short")
+        size = lambda: len(json.dumps(t.reqs()[-1]["messages"]))
+        texts = lambda: [str(m["content"]) for m in t.reqs()[-1]["messages"][1:]]
+        short, was = size(), texts()
+        before = open(old, "rb").read()
+        new = t.fork(keys)
+        t.say("p5", "r5")
+        now = texts()
+        check("%s after /compact: the fork goes on with the short context" % how, short < 30000 and size() < short + 500 and now[:len(was)] == was and now[-1] == "p5" and open(old, "rb").read() == before, (short, size(), [x[:60] for x in now]))
+        view = re.search(r"/\S*view-\d+\.txt", " ".join(now))
+        seen = open(view.group(0)).read() if view else ""
+        check("... and the view that its note names holds the whole conversation", all('"n":%d,' % k in seen for k in range(4, 12, 3)) and "p1" in seen and "p5" in seen, seen[:300])
+        lines = open(new).read().split("\n") if new else []
+        check("... whose lines are those of the fork's file", all(json.loads(lines[int(n) - 1]).get("role") == r for n, r in re.findall(r'^\{"n":(\d+),"role":"(\w+)"', seen, re.M)), seen[-300:])
+        t.back(old)
+        t.back(new)
+        t.say("p6", "r6")
+        check("... /resume of the fork sends the whole conversation, as /resume of the original does", size() > 30000 and [x for x in texts() if x[:1] == "p"] == ["p1", "p2", "p3", "p4", "p5", "p6"], [x[:60] for x in texts()])
+        t.close()
+
+
+fork_compacted()
+
+
+def undo_two_conversations():
+    """Two conversations change one file: /undo or /rewind in each puts back what was there before its own turn, with a copy of what the other left."""
+    for how in ("/undo", "/rewind"):
+        t = Forks([{"content": "r0"}, {"tool_calls": write_call("notes.txt", "one\n")["tool_calls"] + write_call("new.txt", "one\n")["tool_calls"]}, {"content": "r1"}, write_call("notes.txt", "two\n"), {"content": "r2"}], AWL_SANDBOX="off")
+        t.put("notes.txt", "the user's own\n")
+        t.say("p0", "r0")
+        t.say("p1", "r1")
+        one = t.files()[0]
+        t.say("/new", "new conversation")
+        t.say("p2", "r2")
+        two = t.files()[-1]
+        t.back(one)
+        if how == "/undo":
+            t.say("/undo", "removed new.txt")
+        else:
+            t.rewind(("\r", "conversation and files"), ("\r", "put back 2 files"))
+        check("%s of a turn whose file another conversation changed since: the user's text is back, and a copy of the other's is named" % how,
+              (t.text("notes.txt"), t.text("new.txt"), t.copies("notes.txt")) == ("the user's own\n", None, ["two\n"]), t.plain()[-400:])
+        t.back(two)
+        t.say("/undo", "restored notes.txt")
+        check("... then /undo there names a copy of the user's text", t.text("notes.txt") == "one\n" and t.copies("notes.txt") == ["the user's own\n"], t.plain()[-400:])
+        t.close()
+
+
+undo_two_conversations()
+
+
+def undo_after_deletion():
+    """What a deleted conversation changed is undone in the one that is open, whichever awl deleted it."""
+    ask = "delete this session? y/n"
+    for how in ("a write", "a command", "/rewind", "in another awl"):
+        two = bash_calls("printf two >notes.txt") if how == "a command" else write_call("notes.txt", "two")
+        state = tempfile.mkdtemp()
+        t = Forks([{"content": "r0"}, bash_calls("printf one >notes.txt") if how == "a command" else write_call("notes.txt", "one"), {"content": "r1"}, two, {"content": "r2"}], AWL_SANDBOX="off", XDG_STATE_HOME=state)
+        t.sess = os.path.join(state, "awl", "sessions")
+        t.put("notes.txt", "the user's own")
+        t.say("p0", "r0")
+        t.say("p1", "r1")
+        one = t.files()[0]
+        t.say("/new", "new conversation")
+        t.say("p2", "r2")
+        b = t.files()[-1]
+        t.back(one)
+        if how == "in another awl":
+            x = beside(t, state)
+            asked = x.delete("p2 ")
+            x.close()
+        else:
+            asked = t.delete("p2 ")
+        gone = not os.path.exists(b) and ask in asked
+        t.out = b""
+        if how == "/rewind":
+            t.rewind(("\r", "conversation and files"), ("\r", "rewound \u00b7 "))
+        else:
+            t.say("/undo", "restored notes.txt")
+            gone = gone and t.text("notes.txt") == "one"
+            t.say("/undo", "restored notes.txt")
+        check("another conversation that changed the file is deleted (%s): its turn is undone here, then this one's" % how, gone and t.text("notes.txt") == "the user's own", (gone, asked[-300:], t.text("notes.txt"), t.plain()[-300:]))
+        t.close()
+
+    t = Forks([write_call("notes.txt", "one"), {"content": "r1"}, {"content": "r2"}], AWL_SANDBOX="off")
+    t.put("notes.txt", "the user's own")
+    t.say("p1", "r1")
+    old = t.files()[0]
+    t.fork()
+    none = t.say("/undo", "nothing to undo") and t.text("notes.txt") == "one"
+    asked = t.delete(r"p1 (?!\(fork)")
+    t.say("/undo", "restored notes.txt")
+    check("a fork undoes the turns it was copied with once the original is deleted, and not before", none and not os.path.exists(old) and ask in asked and t.text("notes.txt") == "the user's own", (none, asked[-300:], t.plain()[-300:]))
+    t.close()
+
+    for restarted in (False, True):
+        t = Forks([write_call("notes.txt", "one"), {"content": "r1"}, {"content": "r2"}], AWL_SANDBOX="off")
+        t.put("notes.txt", "the user's own")
+        t.say("p1", "r1")
+        new = t.fork()
+        t.delete(r"p1 (?!\(fork)")
+        x = t
+        if restarted:
+            t.close()
+            x = beside(t, args=("-r", new or "none"))
+        x.say("/rewind", "rewind to before this prompt")
+        x.send("\r")
+        if not restarted:
+            x.until("conversation and files")
+            x.send("\r")
+        x.until("rewound \u00b7 ")
+        time.sleep(0.3)
+        got = (t.text("notes.txt"), "not put back: " in x.plain(), "before the fork (that conversation is deleted)" in x.plain())
+        check("a rewind to before the fork, the original deleted%s: %s" % ((", in a new awl", "awl says that its changes stay") if restarted else ("", "its files go back")), got == (("one", True, True) if restarted else ("the user's own", False, False)), (got, x.plain()[-300:]))
+        x.close()
+
+    for how in ("here", "in another awl"):
+        t = Forks([write_call("notes.txt", "one"), {"content": "r1"}, {"content": "r2"}], AWL_SANDBOX="off")
+        t.put("notes.txt", "the user's own")
+        t.say("p1", "r1")
+        old = t.files()[0]
+        t.say("/new", "new conversation")
+        t.say("p2", "r2")
+        x = t if how == "here" else beside(t)
+        asked = x.delete("p1 ")
+        gone = ask in asked and not os.path.exists(old)
+        t.say("/undo", "restored notes.txt")
+        check("the only conversation that changed a file is deleted %s: /undo puts the file back" % how, gone and t.text("notes.txt") == "the user's own", (gone, asked[-400:], t.plain()[-300:]))
+        if x is not t:
+            x.close()
+        t.close()
+
+
+undo_after_deletion()
+
+
+def undo_keeps_texts():
+    """/undo says `restored` only where every text that awl's own write did not leave is on disk or in a copy it names."""
+    wait = "printf cmd >ran; sleep 1.2"
+    cases = [
+        ("a write, then an edit by hand", [write_call("x", "one")], {1: "h1"}, ["h1"]),
+        ("a write, an edit by hand, a write", [write_call("x", "one"), write_call("x", "two")], {1: "h1"}, ["h1"]),
+        ("a write, an edit by hand, a command", [write_call("x", "one"), bash_calls("printf two >x")], {1: "h1"}, ["h1", "two"]),
+        ("a command, an edit by hand, a write", [bash_calls("printf one >x"), write_call("x", "two")], {1: "h1"}, ["h1"]),
+        ("a write, and an edit by hand while a command runs", [write_call("x", "one"), bash_calls(wait)], {"ran": "h1"}, ["h1"]),
+        ("the same, and a write after it", [write_call("x", "one"), bash_calls(wait), write_call("x", "two")], {"ran": "h1"}, ["h1"]),
+        ("two writes and nothing by hand", [write_call("x", "one"), write_call("x", "two")], {}, []),
+    ]
+    for name, steps, hand, want in cases:
+        t = Forks([dict(s, delay=0.7 if k else 0) for k, s in enumerate(steps)] + [{"content": "r1", "delay": 0.7}], cols=200, AWL_SANDBOX="off", XDG_STATE_HOME=tempfile.mkdtemp())
+        t.put("x", "the user's own")
+        t.send("go\r")
+        for when, text in hand.items():
+            end = time.time() + 8
+            while time.time() < end and (t.text("ran") is None if when == "ran" else len(t.reqs()) < when + 1):
+                time.sleep(0.02)
+            time.sleep(0.1)
+            t.put("x", text)
+        done = t.until("r1", 12)
+        time.sleep(0.2)
+        t.say("/undo", "restored x")
+        got = t.copies("x")
+        check("/undo after %s: the user's text is back, and each other text is in a named copy" % name, done and t.text("x") == "the user's own" and sorted(got) == want, (t.text("x"), got, t.plain()[-500:]))
+        t.close()
+
+    t = Forks([write_call("made", "one"), {"content": "r1"}], cols=200, AWL_SANDBOX="off")
+    t.say("p1", "r1")
+    t.put("made", "edited by hand")
+    t.say("/undo", "removed made")
+    check("a file awl made and the user edited since: removed, with a copy", t.text("made") is None and t.copies("made") == ["edited by hand"], t.plain()[-300:])
+    kept = glob.glob(os.path.join(t.sess, "undo", "kept", "*", "1", "made"))
+    modes = [os.stat(p).st_mode & 0o777 for f in kept for p in (f, os.path.dirname(f), os.path.dirname(os.path.dirname(f)))]
+    check("... which only the user can read, in awl's state folder", modes == [0o600, 0o700, 0o700], modes)
+    t.close()
+
+    t = Forks([write_call("d/x", "one"), {"content": "r1"}], cols=200, AWL_SANDBOX="off")
+    os.mkdir(os.path.join(t.d, "d"))
+    t.put("d/x", "the user's own")
+    t.say("p1", "r1")
+    os.chmod(os.path.join(t.d, "d"), 0o555)
+    t.say("/undo", "could not restore d/x")
+    os.chmod(os.path.join(t.d, "d"), 0o755)
+    kept = re.search(r"could not restore d/x: .* \(a copy of what it was before that turn: ([^)]*)\)", t.plain())
+    check("a file that /undo cannot write: said, and what it was is in a named copy", t.text("d/x") == "one" and kept and open(os.path.join(t.d, kept[1])).read() == "the user's own", t.plain()[-400:])
+    t.close()
+
+
+undo_keeps_texts()
+
+
+def undo_moved():
+    """A saved text goes back to the file it came from, whatever links and folders the turn or the user made of its path."""
+    w = lambda text, path="src/a.txt": write_call(path, text)
+    link = "mv src lib && ln -s lib src"
+    # name, before the turn, steps, by hand after it, what is on disk after /undo (None: no such file; "-> x": a link)
+    cases = [
+        ("a write, then its folder moved and linked", "", [w("one"), bash_calls(link)], "", {"src/a.txt": "ORIGINAL", "lib": None}),
+        ("the same, and a write through the link", "", [w("one"), bash_calls(link), w("two")], "", {"src/a.txt": "ORIGINAL", "lib": None}),
+        ("a write, then a link in place of the file", "", [w("one"), bash_calls("rm src/a.txt; printf other >b; ln -s ../b src/a.txt")], "", {"src/a.txt": "ORIGINAL", "b": None}),
+        ("a write, then the file moved and linked", "", [w("one"), bash_calls("mv src/a.txt b; ln -s ../b src/a.txt")], "", {"src/a.txt": "ORIGINAL", "b": None}),
+        ("a write through a link, then its folder moved", "ln -s src l", [w("one", "l/a.txt"), bash_calls("mv src lib")], "", {"src/a.txt": "ORIGINAL", "l/a.txt": "ORIGINAL", "lib": None}),
+        ("a write through a link, then the link moved", "ln -s src/a.txt l; printf B >b", [w("one", "l"), bash_calls("ln -sfn b l")], "", {"src/a.txt": "ORIGINAL", "l": "ORIGINAL", "b": "B"}),
+        ("a write, then a folder in place of the file", "", [w("one"), bash_calls("rm src/a.txt; mkdir src/a.txt; printf x >src/a.txt/x")], "", {"src/a.txt": "ORIGINAL"}),
+        ("a write, then an empty folder in place of the file", "", [w("one"), bash_calls("rm src/a.txt; mkdir src/a.txt")], "", {"src/a.txt": "a folder", "copy": "src/a.txt"}),
+        ("a write, then a file in place of its folder", "", [w("one"), bash_calls("rm -r src; printf x >src")], "", {"src/a.txt": "ORIGINAL"}),
+        ("a write, then by hand its folder moved and linked", "", [w("one")], link, {"src/a.txt": "ORIGINAL"}),
+        ("a write, then by hand a link in place of the file", "", [w("one")], "printf mine >b; ln -sfn ../b src/a.txt", {"src/a.txt": "ORIGINAL", "b": "mine"}),
+        ("a write, then by hand a link to another folder", "", [w("one")], "mkdir o; printf mine >o/a.txt; rm -r src; ln -s o src", {"o/a.txt": "mine", "copy": "src/a.txt"}),
+        ("a new file, then by hand a link to another folder", "", [w("one", "src/new")], "mkdir o; printf mine >o/new; rm -r src; ln -s o src", {"o/new": "mine"}),
+        ("a new file, then by hand its folder moved and linked", "", [w("one", "src/new")], link, {"src/new": None, "src/a.txt": "ORIGINAL"}),
+        ("writes in two folders, then by hand one a link to the other", "mkdir o; printf O >o/a.txt", [w("one"), w("two", "o/a.txt")], "rm -r src; ln -s o src", {"o/a.txt": "O", "copy": "src/a.txt"}),
+    ]
+
+    def run(case):
+        name, before, steps, hand, want = case
+        t = Forks(steps + [{"content": "r1"}], cols=200, AWL_SANDBOX="off", XDG_STATE_HOME=tempfile.mkdtemp())
+        sh = lambda c: subprocess.run(["bash", "-c", c], cwd=t.d, check=True)
+        sh("mkdir src; printf ORIGINAL >src/a.txt; " + (before or ":"))
+        t.say("go", "r1")
+        sh(hand or ":")
+        t.say("/undo", "src/")
+        time.sleep(0.3)
+        kept = re.search(r"(?:could not restore|left alone \([^)\n]*\):) src/a\.txt:? [^\n]*?\(a copy of what it was before that turn: ([^)\n]*)\)", t.plain())
+        got = {f: (kept and open(kept[1]).read() == "ORIGINAL" and "src/a.txt") if f == "copy" else
+               "a folder" if os.path.isdir(os.path.join(t.d, f)) else t.text(f) for f in want}
+        t.close()
+        return name, got == want, (got, t.plain()[-600:])
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for name, good, detail in pool.map(run, cases):
+            check("/undo after %s: the text is back in its place, or in a copy that awl names" % name, good, detail)
+
+
+undo_moved()
+
+
+def undo_stays_inside():
+    """No link that a command left leads /undo or /rewind to a file outside the project, or its copies out of awl's own folder."""
+    w = lambda text, path="src/x": write_call(path, text)
+    evil, z, link = "printf EVIL >src/x", "printf z >src/x", "mv src lib; ln -s %s src"
+    # name, steps, files outside before the turn, src/x after /undo, the copies that must be there: name: text
+    cases = [
+        ("a folder replaced by a link outside", [bash_calls(evil, z, link)], {}, "ORIGINAL", {"src.link-target": "%s", "src/x": "EVIL"}),
+        ("the same with a relative link", [bash_calls(evil, z, link.replace("%s", "../%b"))], {}, "ORIGINAL", {"src.link-target": "../%b", "src/x": "EVIL"}),
+        ("the same with a link that leads nowhere", [bash_calls(evil, z, link.replace("%s", "%s/none"))], {}, "ORIGINAL", {"src.link-target": "%s/none", "src/x": "EVIL"}),
+        ("a file beside it that has the copy's name", [bash_calls(evil, z, link + "; printf 1 >src.link-target; printf 2 >src.link-target")], {}, "ORIGINAL", {"src.link-target": "%s", "src/x": "EVIL"}),
+        ("a write in an ignored folder, and awl's text also in the folder outside", [w("one"), bash_calls(link)], {"x": "one"}, None, {"src/x": "ORIGINAL"}),
+        ("a new file in an ignored folder, and awl's text also in the folder outside", [w("one", "src/new"), bash_calls(link)], {"new": "one"}, None, {}),
+    ]
+
+    def run(job):
+        (name, steps, there, back, want), sandbox, how = job
+        state, out = tempfile.mkdtemp(), tempfile.mkdtemp()
+        for f, text in there.items():
+            open(os.path.join(out, f), "w").write(text)
+        fill = lambda s: s.replace("%s", out).replace("%b", os.path.basename(out))
+        t = Forks(json.loads(fill(json.dumps(steps))) + [{"content": "r1"}], cols=250, XDG_STATE_HOME=state, **({} if sandbox else {"AWL_SANDBOX": "off"}))
+        t.sess = os.path.join(state, "awl", "sessions")
+        subprocess.run(["bash", "-c", "mkdir src; printf ORIGINAL >src/x; %s" % ("echo src >.gitignore" if there else ":")], cwd=t.d, check=True)
+        t.send("go\r")
+        done = t.until("r1", 30)
+        if how == "/undo":
+            t.say("/undo", "src")
+        else:
+            t.rewind(("\r", "conversation and files"), ("\r", "rewound \u00b7 "))
+        time.sleep(0.3)
+        kept = os.path.join(t.sess, "undo", "kept")
+        got = {}
+        for d, folders, files in os.walk(kept):
+            for f in folders + files:
+                p = os.path.join(d, f)
+                if os.path.islink(p):
+                    got[p] = "a link"
+                elif f in files:
+                    got.setdefault(os.path.relpath(p, kept).split("/", 2)[2], []).append(open(p).read())
+        outside = {f: open(os.path.join(out, f)).read() for f in os.listdir(out)}
+        said = t.plain()
+        good = done and outside == there and "a link" not in got.values() and all(fill(text) in got.get(f, []) for f, text in want.items())
+        good = good and "no copy" not in said and (back is None or t.text("src/x") == back)
+        if "src.link-target" in want:
+            named = re.search(r"src [^\n]*a copy of what was there, the link's target as text: ([^)\n]*/src\.link-target)\)", said)
+            good = good and named and open(named[1]).read() == fill(want["src.link-target"])
+        t.close()
+        return "%s after %s (sandbox %s): nothing outside the project differs, and no copy is a link" % (how, name, "on" if sandbox else "off"), good, (outside, got, said[-700:])
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for name, good, detail in pool.map(run, [(c, sandbox, how) for c in cases for sandbox in (True, False) for how in ("/undo", "/rewind")]):
+            check(name, good, detail)
+
+
+undo_stays_inside()
+
+
+def undo_many():
+    """A turn that writes many files: the next command starts at once, and /undo answers in few lines that say where every copy is."""
+    n = 1200
+    state = tempfile.mkdtemp()
+    t = Forks([{"tool_calls": [write_call("f%d" % i, "one")["tool_calls"][0] for i in range(k, k + 16)]} for k in range(0, n, 16)] + [bash_calls("true"), {"content": "r1"}], rows=60, cols=200, AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    t.sess = os.path.join(state, "awl", "sessions")
+    t.send("go\r")
+    ran = t.until("r1", 60)
+    time.sleep(0.3)
+    ms = [r["ms"] for r in map(json.loads, open(t.files()[0])) if r.get("awl") == "tool" and r.get("tool") == "bash"]
+    check("a command after %d writes in one turn starts in under a second" % n, ran and len(ms) == 1 and ms[0] < 1000, ms)
+    for i in range(n):
+        t.put("f%d" % i, "by hand %d" % i)
+    t.out = b""
+    t.send("/undo\r")
+    t.until(" more", 30)
+    time.sleep(0.5)
+    said = t.plain()
+    place = re.search(r"and (\d+) more; (\d+) copies, each under its path: (/\S+)", said)
+    named = [open(p).read() for p in re.findall(r"a copy of what was there: ([^)\n]*)\)", said)]
+    there = {open(p).read() for p in glob.glob(os.path.join(place[3], "*", "*"))} if place else set()
+    check("/undo of %d files, each edited by hand since: the answer is short, and says how many copies there are and where" % n,
+          place and len(named) + int(place[1]) == n and int(place[2]) == n and said.count("\n") < 150, (len(named), said[-400:]))
+    check("... and all are there", there == {"by hand %d" % i for i in range(n)} and set(named) <= there and not glob.glob(os.path.join(t.d, "f*")), len(there))
+    t.close()
+
+
+undo_many()
+
+
+def undo_copies():
+    """A copy's path opens as the answer shows it, whatever the file is called; awl's sweep of old copies takes only what awl made."""
+    names = [b"two\nlines", b"not\xffutf8", b"esc\x1b[2Jx", b"d\ne/x", b"two lines", "caf\u00e9".encode()]
+    state = tempfile.mkdtemp()
+    t = Forks([bash_calls(*["mkdir -p $'d\\ne'; printf cmd >$'%s'" % "".join("\\x%02x" % c for c in n) for n in names]), {"content": "r1"}], cols=200, AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    t.say("go", "r1")
+    for i, n in enumerate(names):
+        with open(os.path.join(t.d.encode(), n), "w") as f:
+            f.write("by hand %d" % i)
+    t.say("/undo", "removed two")
+    time.sleep(0.3)
+    shown = re.findall(r"a copy of what was there: ([^\n]*?)\)\r?\n", t.plain())
+    got = [open(p).read() if os.path.exists(p) else None for p in shown]
+    check("/undo of files with a line end, a control character or no UTF-8 in the name: each copy opens by the path shown", sorted(map(str, got)) == ["by hand %d" % i for i in range(len(names))], (got, shown))
+    check("... and a plain name stays as it is", any(p.endswith("/caf\u00e9") for p in shown), shown)
+    t.close()
+
+    kept = os.path.join(state, "awl", "sessions", "undo", "kept")
+    yours = ["2019-notes", "2019-10-11", "1262304000", "1262304000-5", "1262304000-5-x", "1262304000-5-1-2", "notes"]
+    for d in yours + ["1262304000-5-1"]:
+        os.makedirs(os.path.join(kept, d, "1"))
+        open(os.path.join(kept, d, "1", "x"), "w").write("kept")
+
+    def after():
+        x = Forks([bash_calls("true"), {"content": "r1"}], AWL_SANDBOX="off", XDG_STATE_HOME=state)
+        x.say("go", "r1")
+        x.close()
+        return [d for d in yours + ["1262304000-5-1"] if os.path.exists(os.path.join(kept, d, "1", "x"))]
+
+    there = after()
+    check("old copies: what you put into kept/ stays, whatever its name", set(yours) <= set(there), there)
+    check("... and so does a copy made while the clock was years behind", "1262304000-5-1" in there, there)
+    for m in glob.glob(os.path.join(kept, "1262304000-5-1", "*")):
+        os.utime(m, (time.time() - 8 * 86400,) * 2)
+    there = after()
+    check("... until awl has seen it as old for 7 days", there == yours, there)
+
+
+undo_copies()
+
+
+def undo_without_git():
+    """awl's repository for commands is lost: /undo of a write needs none, and a command's changes hold nothing else back."""
+    state = tempfile.mkdtemp()
+    t = Forks([write_call("x", "one"), {"content": "r1"}, bash_calls("printf b >y"), {"content": "r2"}], cols=200, AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    t.sess = os.path.join(state, "awl", "sessions")
+    t.put("x", "the user's own")
+    t.say("p1", "r1")
+    one = t.files()[0]
+    t.say("/new", "new conversation")
+    t.say("p2", "r2")
+    two = t.files()[-1]
+    t.back(one)
+    lost = glob.glob(os.path.join(t.sess, "undo", "*", "objects"))
+    for p in lost:
+        os.rename(p, p + ".lost")
+    t.say("/undo", "restored x")
+    check("another conversation ran a command and awl's repository is lost: /undo puts a written file back at once", len(lost) == 1 and t.text("x") == "the user's own", (lost, t.plain()[-300:]))
+    t.back(two)
+    first = t.say("/undo", "nothing was changed. /undo tries it again")
+    second = t.say("/undo", "that stays as it is")
+    check("... what the command changed stays, and awl says so", first and second and t.text("y") == "b" and t.say("/undo", "nothing to undo") and "could not undo" not in t.plain(), t.plain()[-400:])
+    t.close()
+
+
+undo_without_git()
+
+
+def undo_big():
+    """What the user saves while a big /undo is under way is on disk or in a copy that awl names."""
+    n = 3000
+    state = tempfile.mkdtemp()
+    t = Forks([bash_calls("for i in $(seq %d); do echo two >f$i; done" % n), {"content": "r1"}], rows=60, cols=200, AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    t.sess = os.path.join(state, "awl", "sessions")
+    for i in range(1, n + 1):
+        t.put("f%d" % i, "one\n")
+    t.send("go\r")
+    ran = t.until("r1", 30)
+    time.sleep(0.3)
+    t.out = b""
+    t.send("/undo\r")
+    end = time.time() + 20
+    while t.text("f1") == "two\n" and time.time() < end:
+        time.sleep(0.001)
+    saved = {}
+    for i in range(n - 1, 0, -97):
+        saved["f%d" % i] = "saved %d" % i
+        t.put("f%d" % i, saved["f%d" % i])
+    t.until("and ", 20)
+    t.until(" more", 20)
+    time.sleep(0.5)
+    lost = [f for f, text in saved.items() if t.text(f) != text and text not in t.copies(f)]
+    check("%d files saved while /undo of %d runs: each is on disk or in a copy named for it" % (len(saved), n), ran and not lost, (len(lost), lost[:5], t.plain()[-300:]))
+    place = re.search(r"and \d+ more; \d+ copies, each under its path: (/\S+)", t.plain())
+    check("... and the others are counted, with the place of their copies", place and t.text("f1") == "one\n" and open(os.path.join(place[1], "1", "f1")).read() == "two\n", t.plain()[-300:])
+    t.close()
+
+
+undo_big()
+
+
+def undo_killed():
+    """awl is killed in the middle of a big /undo: what the user had saved is on disk or in a copy, and what commands changed is in awl's repository."""
+    n = 3000
+    state = tempfile.mkdtemp()
+    t = Forks([bash_calls("for i in $(seq %d); do echo two >f$i; done" % n), {"content": "r1"}], AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    names = ["f%d" % i for i in range(1, n + 1)]
+    for f in names:
+        t.put(f, "one\n")
+    t.send("go\r")
+    ran = t.until("r1", 30)
+    time.sleep(0.3)
+    for f in names[::50]:
+        t.put(f, "saved " + f)
+    t.send("/undo\r")
+    end = time.time() + 20
+    while t.text("f1500") == "two\n" and time.time() < end:
+        time.sleep(0.0005)
+    t.close()
+    undo = os.path.join(state, "awl", "sessions", "undo")
+    there = {t.text(f) for f in names} | {open(p).read() for p in glob.glob(os.path.join(undo, "kept", "*", "*", "*"))}
+    check("awl killed in the middle of /undo: no text the user saved is lost", ran and {"one\n", "two\n"} <= there and not [f for f in names[::50] if "saved " + f not in there], len(there))
+    ref = glob.glob(os.path.join(undo, "*", "refs", "undo", "*-b0"))
+    was = subprocess.run(["git", "--git-dir", ref[0].split("/refs/")[0], "show", "refs/undo/%s:%s" % (os.path.basename(ref[0]), names[-1])], capture_output=True, text=True).stdout if ref else None
+    check("... and what the command changed is in awl's repository as it was", was == "one\n", (ref, was))
+
+
+undo_killed()
+
+
+def fork_rewind():
+    """Rewind in a fork, to its own turn and to before the fork, and then in the original."""
+    t = Forks([write_call("a.txt", "one\n"), {"content": "r1"}, write_call("a.txt", "two\n"), {"content": "r2"}, write_call("b.txt", "b\n"), {"content": "r3"}], AWL_SANDBOX="off")
+    t.say("first", "r1")
+    time.sleep(0.2)
+    t.out = b""
+    t.send("\x1b[200~!pasted second\x1b[201~\r")
+    t.until("r2")
+    old = t.files()[0]
+    t.fork()
+    t.say("third", "r3")
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    offered = t.until("conversation and files")
+    t.send("\r")
+    check("/fork: a rewind of the fork's own turn puts its files back", offered and t.until("put back 1 file") and t.text("b.txt") is None and t.text("a.txt") == "two\n", t.plain()[-300:])
+    t.send("\x15")
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    t.until("rewound \u00b7 ")
+    time.sleep(0.3)
+    check("/fork: a rewind to before the fork changes the conversation and no file", "conversation and files" not in t.plain() and t.text("a.txt") == "two\n", t.plain()[-300:])
+    t.out = b""
+    t.send("\r")
+    t.until("r3")
+    time.sleep(0.2)
+    u = [m["content"] for m in t.reqs()[-1]["messages"] if m["role"] == "user"]
+    check("/fork: what was pasted before it comes back as pasted text", u and u[-1].endswith("!pasted second"), u)
+    meta = json.loads(open(t.files()[-1]).readline())
+    check("a rewound fork is still a fork", meta.get("fork") == os.path.basename(old) and "from" in meta, meta)
+    t.back(old)
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    offered = t.until("conversation and files")
+    t.send("\r")
+    check("/fork: a rewind in the original afterwards puts its own files back", offered and t.until("put back 1 file") and t.text("a.txt") == "one\n", t.plain()[-300:])
+    t.close()
+
+
+fork_rewind()
+
+
+def fork_compact_rewind():
+    """A /compact in a fork takes nothing from the original: a rewind there still offers its files."""
+    t = Forks([write_call("a.txt", "one\n"), {"content": "r1 " + "word " * 3000}, {"content": "r2"}, {"content": "r3"}], AWL_SANDBOX="off")
+    t.say("first", "r1")
+    old = t.files()[0]
+    t.fork()
+    t.say("second", "r2")
+    short = t.say("/compact", "fresh context: ")
+    t.back(old)
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    offered = t.until("conversation and files")
+    t.send("\r")
+    check("/fork, /compact there, then a rewind in the original: its files are offered and put back", short and offered and t.until("put back 1 file") and t.text("a.txt") is None, (short, offered, t.plain()[-300:]))
+    t.close()
+
+
+fork_compact_rewind()
+
+
+def fork_rewind_before():
+    """Rewind a fork to before the point where it was forked: the original's later changes stay, and the user and the model are told."""
+    line = "not put back: what the original conversation changed after this point, before the fork (/undo it there)"
+    note = "Files that the conversation it was forked from changed after this point were kept as they are now"
+    for own in (True, False):
+        t = Forks([write_call("a.txt", "one\n"), {"content": "r1"}, write_call("a.txt", "two\n"), {"content": "r2"}] + ([write_call("b.txt", "b\n"), {"content": "r3"}] if own else []) + [{"content": "r4"}, {"content": "r5"}, {"content": "r6"}], AWL_SANDBOX="off")
+        t.say("first", "r1")
+        t.say("second", "r2")
+        t.fork()
+        if own:
+            t.say("third", "r3")
+        t.say("/rewind", "rewind to before this prompt")
+        t.send("\x1b[B\r" if own else "\r")
+        if own:
+            t.until("conversation and files")
+            t.send("\r")
+        t.until("rewound \u00b7 ")
+        time.sleep(0.2)
+        said_ = line in t.plain() and t.text("a.txt") == "two\n" and t.text("b.txt") is None
+        t.out = b""
+        t.send("\r")
+        t.until("r4")
+        time.sleep(0.2)
+        u = [m["content"] for m in t.reqs()[-1]["messages"] if m["role"] == "user"]
+        check("/fork%s: a rewind to before the fork says to the user and to the model that the original's changes stay" % (", a turn" if own else ""), said_ and note in u[-1] and ("since the fork were put back" in u[-1]) == own, (said_, u[-1], t.plain()[-300:]))
+        t.say("again", "r5")
+        t.say("/rewind", "rewind to before this prompt")
+        t.send("\r")
+        t.until("rewound \u00b7 ")
+        time.sleep(0.2)
+        t.out = b""
+        t.send("\r")
+        t.until("r6")
+        time.sleep(0.2)
+        u = [m["content"] for m in t.reqs()[-1]["messages"] if m["role"] == "user"]
+        check("... and a rewind of its own turn does not", line not in t.plain() and note not in u[-1], u)
+        t.close()
+
+
+fork_rewind_before()
+
+
+def rewind_after_compact():
+    """A turn that came after a /compact is found by its line in the file when the whole conversation is open again."""
+    big = " word" * 3000
+    t = Forks([{"content": "r1" + big}, {"content": "r2" + big}, {"content": "r3" + big}, write_call("a.txt", "one\n"), {"content": "r4"}, {"content": "r5"}], AWL_SANDBOX="off")
+    for k in (1, 2, 3):
+        t.say("p%d" % k, "r%d" % k)
+        time.sleep(0.3)
+    old = t.files()[0]
+    small = t.say("/compact", "fresh context: ")
+    t.say("p4", "r4")
+    t.fork()
+    t.say("p5", "r5")
+    t.back(old)
+    t.say("/rewind", "rewind to before this prompt")
+    t.send("\r")
+    offered = t.until("conversation and files", 2)
+    t.send("\r")
+    check("/compact, a turn, /fork, back to the original: a rewind puts that turn's file back", small and offered and t.until("put back 1 file") and t.text("a.txt") is None, (small, t.plain()[-300:]))
+    t.close()
+
+
+rewind_after_compact()
+
+
+def rewind_kept_original():
+    """After a rewind of the conversation only, /undo and /rewind in the conversation that was kept put its files back, with a copy of what the rewound one changed since."""
+    for how in ("/undo", "/rewind", "changed since"):
+        t = Forks([{"content": "r0"}, {"tool_calls": write_call("a.txt", "one\n")["tool_calls"] + write_call("b.txt", "one\n")["tool_calls"]}, {"content": "r1"}, write_call("b.txt" if how == "changed since" else "c.txt", "two\n"), {"content": "r2"}], AWL_SANDBOX="off")
+        t.say("p0", "r0")
+        t.say("p1", "r1")
+        old = t.files()[0]
+        t.say("/rewind", "rewind to before this prompt")
+        t.send("\r")
+        t.until("conversation only")
+        t.send("\x1b[B\r")
+        t.until("rewound \u00b7 ")
+        t.send("\x15", 0.2)
+        t.say("p2", "r2")
+        if how == "/undo":
+            t.say("/rewind", "rewind to before this prompt")
+            t.send("\r")
+            t.until("conversation and files")
+            t.send("\r")
+            t.until("rewound \u00b7 ")
+            check("a rewind in the conversation that went on puts back its own turn, not the ones rewound before", (t.text("a.txt"), t.text("b.txt"), t.text("c.txt")) == ("one\n", "one\n", None), t.plain()[-300:])
+            t.send("\x15", 0.2)
+        t.back(old)
+        if how == "/rewind":
+            t.say("/rewind", "rewind to before this prompt")
+            t.send("\r")
+            t.until("conversation and files")
+            t.send("\r")
+            t.until("rewound \u00b7 ")
+        else:
+            t.say("/undo", "removed a.txt")
+        check("the conversation kept by a rewind: %s puts its files back" % how, (t.text("a.txt"), t.text("b.txt")) == (None, None) and t.copies("b.txt") == (["two\n"] if how == "changed since" else []), t.plain()[-300:])
+        t.close()
+
+
+rewind_kept_original()
+
+
+def fork_takes_along():
+    """What goes along into a fork: a background job of this awl, images, a turn that still runs; not what p allowed."""
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
+    t = Forks([bash_calls({"command": "sleep 2.5; exit 3", "background": True}), {"content": "r1"}, {"content": "told"}, {"content": "r3"}], AWL_SANDBOX="off")
+    open(os.path.join(t.d, "p.png"), "wb").write(png)
+    t.say("look @p.png", "r1")
+    old = t.files()[0]
+    new = t.fork()
+    lines = open(old).read()
+    ended = t.until("told", 8)
+    last = t.reqs()[-1]["messages"]
+    after = open(old).read()
+    added = [json.loads(x) for x in after[len(lines):].splitlines()]
+    check("/fork: a background job goes on, and its end is told where you are", ended and "exited with code 3" in str(last[-1]["content"]) and after.startswith(lines), (last[-1], t.plain()[-300:]))
+    check("... and the original gets the record of that end and no message", [(r.get("awl"), r.get("job"), r.get("exit")) for r in added] == [("job", 1, 3)], added)
+    check("/fork: the images go with it", any(isinstance(m["content"], list) and any("base64," in str(p) for p in m["content"]) for m in last if m["role"] == "user"), [str(m)[:80] for m in last])
+    t.close()
+
+    t = Forks([bash_calls("make -v"), {"content": "r1"}, bash_calls("make -v"), {"content": "r2"}], AWL_SANDBOX="off", AWL_MODE="ask")
+    t.send("go\r")
+    t.until(ASKS)
+    time.sleep(READ)
+    t.send("p")
+    t.until("r1")
+    t.fork()
+    t.out = b""
+    t.send("go\r")
+    check("/fork: what p allowed asks again in the fork", t.until(ASKS), t.plain()[-300:])
+    t.close()
+
+    # typed during a turn, /fork waits for its end
+    t = Forks([{"delay": 1.5, "content": "slow answer"}, {"content": "x"}])
+    t.send("go\r", 0.5)
+    t.send("/fork\r")
+    waited = t.until("forked \u00b7 ", 8)
+    time.sleep(0.3)
+    new = t.files()[-1]
+    check("/fork typed while a turn runs waits for its end, and has the answer", waited and len(t.files()) == 2 and "slow answer" in open(new).read(), t.plain()[-300:])
+    t.close()
+
+
+fork_takes_along()
+
+
+def fork_refused():
+    """What is not forked, by /fork and by f in the agents view: awl says why, and leaves no file."""
+    import resource
+
+    t = Forks([{"content": "ok"}, {"delay": 20, "content": "never"}])
+    t.send("\x1b[D")
+    t.seen("this session")
+    t.send("f")
+    check("f on a session with no message yet: said, and nothing is made", t.seen("nothing to fork yet") and len(t.files()) == 1, "\n".join(t.view()))
+    t.send("\x1b", 0.3)
+    t.say("hello", "ok")
+    bg = subprocess.Popen([AWL, "--bg", "-p", "work on"], cwd=t.d, env=dict(env, AWL_URL=t.url, XDG_STATE_HOME=os.path.join(t.d, "state")), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    t.send("\x1b[D")
+    t.seen("work on")
+    t.send("/work on\r", 0.3)
+    t.send("f")
+    check("f on a session that works: said, and nothing is made", t.seen("still working: fork when its turn ends") and len(t.files()) == 2, "\n".join(t.view()))
+    bg.kill()
+    bg.wait()
+    t.close()
+
+    x = Forks([{"content": "ok"}])
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "asked by a parent"}], meta={"awl": "0.6.0", "model": "m", "parent": "/s/20260101-000000-0.jsonl", "cwd": os.path.realpath(x.d)})
+    x.close()
+    t = Forks([{"content": "ok"}], args=("-r", os.path.join(x.sess, "20260101-000000-1.jsonl")))
+    check("/fork in a subagent's session: said, and nothing is made", t.say("/fork", "not forked: a subagent is continued by its parent only") and not t.files(), t.plain()[-300:])
+    t.close()
+
+    # what cannot be copied whole is not copied: over the size limit, a full disk
+    t = Forks([{"content": "r1"}, {"content": "still here"}, {"content": "third"}, {"content": "fourth"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL))
+    t.say("hello", "r1")
+    saved_session(t, "20260101-000000-1", [{"role": "user", "content": "a big one"}])
+    with open(os.path.join(t.sess, "20260101-000000-1.jsonl"), "r+b") as f:
+        f.truncate((1 << 30) + 4096)
+    t.send("\x1b[D")
+    t.seen("a big one")
+    t.send("/a big one\r", 0.3)
+    n = len(t.files())
+    t.send("f")
+    check("f on a session file over 1 GB: said, and no part of it is kept", t.seen("not forked: the session file is over 1 GB", 20) and len(t.files()) == n, "\n".join(t.view()))
+    t.send("\x1b", 0.2)
+    t.send("\x1b", 0.4)
+    old = t.files()[-1]
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (os.path.getsize(old) - 100, resource.RLIM_INFINITY))
+    t.out = b""
+    t.send("/fork\r")
+    full = t.until("not forked: the copy could not be written")
+    time.sleep(0.2)
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    check("/fork on a full disk: said, and no part of a copy is left", full and len(t.files()) == n, t.plain()[-300:])
+    check("... and the conversation goes on where it was", t.say("next", "still here") and "still here" in open(old).read(), t.plain()[-300:])
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (os.path.getsize(old) + 30, resource.RLIM_INFINITY))
+    t.say("while full", "third")
+    refused = t.say("/fork", "not forked: this conversation is not saved whole")
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    new = t.fork()
+    copy = open(new).read() if new else ""
+    check("/fork of what a full disk did not take: refused while it is missing; with room again the copy has it, and so has the original", refused and "while full" in copy and "third" in copy and "third" in open(old).read(), t.plain()[-300:])
+    check("... and what follows is in the copy alone, in whole lines", t.say("after it", "fourth") and "fourth" not in open(old).read() and "fourth" in [json.loads(x).get("content") for x in open(new or old)], t.plain()[-300:])
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (os.path.getsize(new or old) + 30, resource.RLIM_INFINITY))
+    check("... and a second full disk, in the copy, is said again", t.say("full again", "this conversation is not being saved"), t.plain()[-300:])
+    t.close()
+
+
+fork_refused()
+
+
+def rewind_untracked():
+    """A rewind past a command whose changes awl could not track says so, as /undo does."""
+    t = Forks([bash_calls("echo x >a.txt"), {"content": "r1"}], AWL_SANDBOX="off", HOME=tempfile.mkdtemp(), run=("sh", "-c", "HOME=$PWD exec \"$0\" \"$@\"", AWL))
+    t.say("p1", "r1")
+    t.rewind(("\r", "rewound \u00b7 "))
+    check("/rewind of a turn whose commands were not tracked: said, and the file stays", "changes made by commands are not tracked in this session" in t.plain() and t.text("a.txt") == "x\n", t.plain()[-400:])
+    t.close()
+
+
+rewind_untracked()
+
+
+def rewind_full_disk():
+    """A rewind while a full disk holds back the end of the conversation loses none of it."""
+    import resource
+    t = Forks([{"content": "r1"}, {"content": "second"}, {"content": "third"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL), AWL_SANDBOX="off")
+    t.say("hello", "r1")
+    old = t.files()[0]
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (os.path.getsize(old) + 30, resource.RLIM_INFINITY))
+    t.say("while full", "second")
+    t.rewind(("\r", "rewound"))
+    check("/rewind on a full disk: refused while the end of the conversation is not saved", "not rewound: the end of this conversation is not saved" in t.plain() and t.files() == [old], (t.files(), t.plain()[-300:]))
+    check("... and the conversation goes on", t.say("more", "third") and "while full" in str(t.reqs()[-1]["messages"]), t.plain()[-300:])
+    resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+    t.rewind(("\r", "rewound \u00b7 "))
+    said = [json.loads(x).get("content") for x in open(old)]
+    check("... and with room again the kept conversation is whole", len(t.files()) == 2 and [x for x in said if x in ("hello", "r1", "while full", "second", "more", "third")] == ["hello", "r1", "while full", "second", "more", "third"], (said, t.plain()[-300:]))
+    t.close()
+
+    t = Forks([{"content": "r1"}, {"content": "second"}], AWL_SANDBOX="off", XDG_STATE_HOME="/proc/none")
+    t.say("hello", "r1")
+    t.rewind(("\r", "rewound \u00b7 "))
+    check("/rewind of a conversation that was never saved does not say that it is kept", "is not kept: it was never saved" in t.plain() and "is kept in" not in t.plain(), t.plain()[-300:])
+    t.close()
+
+
+rewind_full_disk()
+
+
 def prompt_commands():
     """/NAME runs a saved prompt (front matter dropped, $1 and $ARGUMENTS filled); /review is built in; Tab completes names."""
     d = tempfile.mkdtemp()
@@ -5526,14 +6602,14 @@ def prompt_commands():
         out[0] = b""
         os.write(f, b"/help\r")
         check("/help lists prompt commands", until("/fixit") and until("/review") and until("/init"), out[0][-400:])
-        until("session ")
+        until("session /")
         plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/help: a prompt command's description beside its name", re.search(r"^  /fixit +fix one thing\r?$", plain, re.M), plain[-600:])
         check("/help: a skill's folded description beside its name", re.search(r"^  /skill:tdd +Write the failing test first\.\r?$", plain, re.M), plain[-600:])
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
               b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
-              re.search(r"^  /resume \[N\] +open a saved conversation +/view \[NAME\] +how much of the work shows\r?$", plain, re.M), plain[-1500:])
+              re.search(r"^  /resume \[N\] +open a saved conversation +/expand \[N\] +last output or prompt in full\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
         sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
         check("/help: keys and commands in the text color, what they do muted",
@@ -6340,7 +7416,7 @@ def glimmer_profile():
         model = re.search(r"\nModel: (.*)\n", s).group(1)
         return r["model"], model, r.get("reasoning_effort"), kind
 
-    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "high", "shared")
+    glim = ("Muse-Glimmer-1.5-30B", "Muse-Glimmer-1.5-30B", "xhigh", "shared")
     other = ("other-model", "other-model", "medium", "shared")
     try:
         o = run([("one", "reply 0."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("/context", "profile muse-glimmer-1.5"), ("two", "reply 1."),
@@ -6358,7 +7434,7 @@ def glimmer_profile():
         check("glimmer: a resumed session sends the head a switch gave", {k: v for k, v in r2[0].items() if k != "messages"} == {k: v for k, v in r[3].items() if k != "messages"}
               and r2[0]["messages"][0] == r[3]["messages"][0], "")
         n = len(log_lines(log))
-        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using high (AWL_PROFILE=off sends it as written)'
+        said = b'Muse-Glimmer-1.5-30B does not take the effort "minimal": using xhigh (AWL_PROFILE=off sends it as written)'
         other, last = ("other-model", "other-model", "minimal", "shared"), ("last-model", "last-model", "minimal", "shared")
         o = run([("a", "reply 6."), ("/model Muse-Glimmer-1.5-30B", "model: Muse-Glimmer-1.5-30B"), ("b", "reply 7."), ("/model other-model", "model: other-model"), ("c", "reply 8."),
                  ("\x10", "model: Muse-Glimmer-1.5-30B"), ("\x10", "model: last-model"), ("d", "reply 9."), ("\x10", "model: other-model")],
@@ -6374,6 +7450,176 @@ def glimmer_profile():
 
 
 glimmer_profile()
+
+
+def effort_command():
+    """`/effort` changes reasoning_effort for the next request: `off` sends none, `default` returns
+    to AWL_REASONING or the profile's own, and a level the profile does not take falls back."""
+    d = tempfile.mkdtemp()
+    p_ = os.path.join(d, "p")
+    os.makedirs(os.path.join(p_, ".git"))
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": f"reply {i}."} for i in range(12)], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL")}
+
+    def run(steps, **extra):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(p_)
+            os.execve(AWL, [AWL, "--trust"], dict(base, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), HOME=d, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 300, 0, 0))
+        out = b""
+
+        def until(pat, frm):
+            nonlocal out
+            end = time.time() + 5
+            while time.time() < end and pat not in plain(out[frm:]):
+                if select.select([f], [], [], 0.05)[0]:
+                    out += os.read(f, 65536)
+            return pat in plain(out[frm:])
+        until("\u203a ".encode(), 0)
+        for text, pat in steps:
+            at = len(out)
+            os.write(f, text.encode() + b"\r")
+            check(f"effort: {text} shows {pat}", until(pat.encode(), at), plain(out[at:])[-300:])
+            time.sleep(0.2)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        return plain(out)
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+
+    try:
+        run([("/effort", "effort: low (AWL_REASONING=low"), ("one", "reply 0."), ("/effort high", "effort: high (/effort high for this session"),
+             ("/effort", "effort: high (/effort high for this session"), ("two", "reply 1."), ("/effort default", "effort: low (AWL_REASONING=low"),
+             ("three", "reply 2."), ("/effort off", "effort: none (/effort off for this session"), ("four", "reply 3."),
+             ("/effort bogus words", "takes one level"), ("/effort minimal", "effort: minimal (/effort minimal for this session"), ("five", "reply 4.")],
+            AWL_MODEL="fake-model", AWL_REASONING="low")
+        r = [json.loads(l) for l in log_lines(log)]
+        check("effort: /effort, default and off change the next request; an untaken name goes as written",
+              [x.get("reasoning_effort") for x in r] == ["low", "high", "low", None, "minimal"],
+              [x.get("reasoning_effort") for x in r])
+        events = []
+        for path in glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")):
+            for l in open(path):
+                rec = json.loads(l)
+                if rec.get("awl") == "effort":
+                    events.append((rec.get("from"), rec.get("to")))
+        check("effort: the session file records each change, from the value that was in force",
+              events == [("low", "high"), ("high", ""), ("low", "off"), ("off", "minimal")], events)
+        n = len(log_lines(log))
+        run([("/effort minimal", "effort: xhigh (/effort minimal for this session, but this model does not take it"), ("six", "reply 5."),
+             ("/effort low", "effort: low (/effort low for this session"), ("seven", "reply 6."),
+             ("/effort default", "effort: xhigh (muse-glimmer-1.5 profile"), ("eight", "reply 7.")],
+            AWL_MODEL="Muse-Glimmer-1.5-30B")
+        r2 = [json.loads(l) for l in log_lines(log)][n:]
+        check("effort: on Glimmer an untaken level falls back to xhigh, and default returns to the profile",
+              [x.get("reasoning_effort") for x in r2] == ["xhigh", "low", "xhigh"], [x.get("reasoning_effort") for x in r2])
+        run([("/effort", "effort: medium (default)"), ("nine", "reply 8.")], AWL_MODEL="fake-model", AWL_PROFILE="off")
+        check("effort: AWL_PROFILE=off is the default, not a profile", json.loads(log_lines(log)[-1]).get("reasoning_effort") == "medium")
+    finally:
+        srv.kill()
+
+
+effort_command()
+
+
+def effort_refused():
+    """A level the server refuses (400) is left out, `/effort` says so, and the next `/effort` is sent again; a level is
+    one line; a level typed during a turn counts after it; the level stays through /new, /fork, /rewind and /resume."""
+    d = tempfile.mkdtemp()
+    p_ = os.path.join(d, "p")
+    os.makedirs(os.path.join(p_, ".git"))
+    sp = os.path.join(d, "s.json")
+    no = {"status": 400, "content": "reasoning_effort: unknown value"}
+    turns = [no, "r0.", "r1.", no, "r2.", "r3.", no, "r4.", "r5.", "r6.",
+             {"content": "r7.", "delay": 1.5}, "r8.", "r9.", "r10.", "r11.", "r12.", "r13.", "r14."]
+    json.dump([{"content": x} if isinstance(x, str) else x for x in turns], open(sp, "w"))
+    log = os.path.join(d, "req.jsonl")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log], stdout=subprocess.PIPE)
+    url = "http://127.0.0.1:" + srv.stdout.readline().decode().strip()
+    base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL")}
+
+    def plain(b):
+        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b).decode("utf-8", "replace")
+
+    def run(steps, *args, **extra):
+        pid, f = pty.fork()
+        if pid == 0:
+            os.chdir(p_)
+            os.execve(AWL, [AWL, "--trust", *args], dict(base, AWL_URL=url, XDG_STATE_HOME=os.path.join(d, "state"), XDG_CONFIG_HOME=os.path.join(d, "cfg"), HOME=d, **extra))
+        fcntl.ioctl(f, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 200, 0, 0))
+        out = b""
+
+        def until(pat, frm, t=5):
+            nonlocal out
+            end = time.time() + t
+            while time.time() < end and pat not in plain(out[frm:]):
+                if select.select([f], [], [], 0.05)[0]:
+                    try:
+                        out += os.read(f, 65536)
+                    except OSError:
+                        break
+            return pat in plain(out[frm:])
+        until("\u203a ", 0)
+        for name, keys, pat in steps:
+            at = len(out)
+            os.write(f, keys.encode())
+            check(f"effort: {name}", until(pat, at), plain(out[at:])[-400:])
+            until("\0", len(out), 0.2)
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(f)
+        return plain(out)
+
+    def sent():
+        return [json.loads(x) for x in log_lines(log)]
+
+    def efforts(rs):
+        return [r.get("reasoning_effort") for r in rs]
+
+    try:
+        run([("a level goes out", "/effort hgih\r", "effort: hgih"), ("a refused level is left out", "one\r", "r0."),
+             ("/effort says that the server refused the level", "/effort\r", "effort: none (/effort hgih for this session, but the server refused it)"),
+             ("another level after a refusal", "/effort high\r", "effort: high (/effort high for this session)"), ("the next prompt", "two\r", "r1."),
+             ("xhigh", "/effort xhigh\r", "effort: xhigh"), ("refused too", "three\r", "r2."),
+             ("the same level again after a refusal", "/effort xhigh\r", "effort: xhigh (/effort xhigh for this session)"), ("the prompt after it", "four\r", "r3."),
+             ("low", "/effort low\r", "effort: low"), ("refused as well", "five\r", "r4."),
+             ("default after a refusal", "/effort default\r", "effort: medium (default)"), ("the prompt after default", "six\r", "r5."),
+             ("a level pasted with a prompt behind it is not taken, and the text stays", "/effort high\nfix the bug\r", "/effort takes one level, on a line of its own \u00b7 not sent, your text is back in the prompt"),
+             ("the pasted text can be sent on", "\x1b[D" * 24 + "please \r", "r6."),
+             ("a prompt that takes a while", "seven\r", "seven"), ("a level typed meanwhile waits for the turn", "/effort low\r", "effort: low (/effort low"),
+             ("the prompt after that turn", "eight\r", "r8."),
+             ("/new", "/new\r", "new conversation"), ("a prompt after /new", "nine\r", "r9."),
+             ("/fork", "/fork\r", "forked"), ("a prompt after /fork", "ten\r", "r10."),
+             ("/resume", "/resume 2\r", "r9."), ("a prompt after /resume", "eleven\r", "r11."),
+             ("/rewind", "/rewind\r", "eleven"), ("the prompt to go back to", "\r", "eleven"), ("a prompt after /rewind", "\r", "r12."),
+             ], AWL_MODEL="fake-model")
+        every = sent()
+        r = every[:10]
+        check("effort: after a refusal the next level, the same level and default go out",
+              efforts(r) == ["hgih", None, "high", "xhigh", None, "xhigh", "low", None, "medium", "medium"], efforts(r))
+        check("effort: the messages before a changed effort are the same to the byte",
+              all(json.dumps(b["messages"]).startswith(json.dumps(a["messages"])[:-1]) for a, b in zip(r, r[1:])), [len(x["messages"]) for x in r])
+        check("effort: a pasted level with a prompt behind it loses no text",
+              r[-1]["messages"][-1]["content"] == "please /effort high\nfix the bug", r[-1]["messages"][-1])
+        r = every[10:]
+        check("effort: a level typed during a turn counts after it, and stays through /new, /fork, /resume and /rewind",
+              efforts(r) == ["medium"] + ["low"] * 5, efforts(r))
+        o = run([("awl -c does not bring the level back", "/effort\r", "effort: medium (default)")], "-c", AWL_MODEL="fake-model")
+        o = run([("a level the model does not take", "/effort minimal\r", "it takes only low, medium, high and xhigh"), ("a prompt with it", "thirteen\r", "r13.")],
+                AWL_MODEL="Muse-Glimmer-1.5-30B")
+        check("effort: that is said once, not in two notes", o.count("does not take") == 1, o[-1500:])
+    finally:
+        srv.kill()
+
+
+effort_refused()
 
 
 def switched_head():
@@ -8149,6 +9395,33 @@ def long_first_prompt():
 
 
 long_first_prompt()
+
+
+def rewound_key():
+    """A key that was pasted into a prompt does not come back into the prompt of the session when it is opened again."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    secret = "wJalrXUtnFEMI" + "/K7MDENG/" + "bPxRfiCY" + "EXAMPLEKEY"
+    for name, text, want in (("an AWS secret key with a / in it", "/diff aws_secret_access_key=%s !x" % secret, "/diff aws_secret_access_key=[REDACTED] !x"),
+                             ("a token right behind a /", "!ls https://h/%s/x" % kit["token"], "!ls https://h/[REDACTED]/x"),
+                             ("a long paste that starts with a token", kit["token"] + "\n/b" * 12, "[REDACTED]" + "\n/b" * 12)):
+        t = Prompt()
+        t.type(pasted(text))
+        sent = t.enter()
+        t.close()
+        t2 = Prompt(args=("-c",), run=("sh", "-c", "cd '%s' && exec \"$0\" \"$@\"" % t.d, AWL), XDG_STATE_HOME=os.path.join(t.d, "state"))
+        t2.type("\x1b", "\x1b", wait=0.3)
+        t2.type(ENTER)
+        t2.until("rewound ")
+        time.sleep(0.3)
+        shown = t2.line()
+        u = t2.enter()
+        check("%s, pasted: masked after a rewind in the session opened again, and the rest is still pasted text" % name,
+              sent == text and u == want and secret[-20:] not in t2.plain() and kit["token"] not in t2.plain(), (sent, u, shown))
+        t2.close()
+    close()
+
+
+rewound_key()
 
 
 def edited_beside_paste():
@@ -9994,7 +11267,7 @@ def plain_words():
     t.close()
     t = Tui([], rows=40, cols=100)
     t.send("/help\r")
-    t.until("session ")
+    t.until("session /")
     time.sleep(0.3)
     check("no text of /help is in colour 8", b"\x1b[90m" not in t.out and b"open a saved conversation" in t.out, t.out[-300:])
     check("the names in /help are not dimmed with the descriptions beside them", re.search(rb"\x1b\[0m/resume ", t.out) is not None, t.out[-300:])

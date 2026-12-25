@@ -52,7 +52,7 @@ const usage =
     \\  -c          continue the latest session started in this directory; also --continue
     \\  -r FILE     resume a session file; also --conversation FILE
     \\  --model M   the model (AWL_MODEL)
-    \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, xhigh, off
+    \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, xhigh, off; /effort changes it in a session
     \\  --deadline S  seconds a run may take (AWL_DEADLINE): a wrap-up note at 80%, then a final report
     \\  --budget-tokens N  tokens a run may use, prompts and replies, subagents too (AWL_BUDGET_TOKENS): the same
     \\  --output-format text|json  with -p: the reply as text, or one JSON result line on stdout
@@ -408,11 +408,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         if (agents.busyElsewhere(p)) |o| die("that session is in use by another awl (pid {d}{s}); open awl and press ← to see it", .{ o.pid, if (o.kind == .bg) ", a background agent" else "" });
         var bb: [4500]u8 = undefined; // locked by an awl that keeps no status file (awl -p)
         const n = agent.resume_(p) catch |e| if (e == error.Busy) die("{s}", .{session.busyNote(p, &bb)}) else die("cannot read session {s}", .{p});
-        if (!ui.oneshot) {
-            var tb: [160]u8 = undefined;
-            var sb: [16384]u8 = undefined;
-            ui.note("resumed {d} message{s} · {s}", .{ n, if (n == 1) "" else "s", @import("fit.zig").row(agents.titleOf(p, &tb, &sb), tb.len) });
-        }
+        if (!ui.oneshot) tui.sayResumed(p, n);
         if (session.filled > 0) ui.note("{d} call(s) had no result (awl was stopped while they ran): the model is told they may have run in part", .{session.filled});
     } else {
         session.create(session.start_meta);
