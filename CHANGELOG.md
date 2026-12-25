@@ -88,6 +88,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - An awl that was killed in the middle of a turn shows as ended unexpectedly in the agents view, not as running.
 - A background job whose command starts with hundreds of spaces has a readable title in the agents view.
 - A background job that ends just as awl looks is shown with the time it took; now and then the time was missing.
+- An answer stands, with exit 0, when the model's replies after it are empty and the deadline's stop point, the token budget or a server error
+  comes before awl has asked twice more; with `AWL_SANDBOX=off` a server the run started goes on.
 - `awl -p` with `AWL_SANDBOX=off` leaves background jobs running when it ends normally: a server the task asked for was
   stopped with awl. awl says which jobs go on, with a pid and the command that stops each. A run that fails, is stopped
   with Ctrl-C or runs out of steps, time or tokens stops them as before, and so do sandboxed runs, `--bg` and the TUI (#232).

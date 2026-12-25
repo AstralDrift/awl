@@ -518,6 +518,21 @@ def stands_not():
         assert r.rc == 1 and j["status"] == "ERROR" and not j["response"] and "in 3 replies in a row" in r.err, (turns, r.rc, j, r.err[-300:])
 
 
+@check("an answer, a job's end, empty replies, then the stop point, the budget or an error before awl has asked twice more: the answer stands, the server goes on")
+def stands_cut():
+    work = {"tool_calls": [bash(c, background=True)["tool_calls"][0] for c in ("sleep 1", f"{S} srv")]}
+    slow, status, big = {"content": "", "delay": 1.6}, {"content": "status."}, {"prompt_tokens": 60000, "completion_tokens": 10}
+    for after, env, why in (((slow,), {"AWL_DEADLINE": "4"}, "AWL_DEADLINE"), ((EMPTY, FAIL), LONG, "HTTP 400: no"), ((EMPTY, {"drop": True}), LONG, "Closed"),
+                            (({**EMPTY, "usage": big},), {**LONG, "AWL_BUDGET_TOKENS": "61000"}, "AWL_BUDGET_TOKENS")):
+        r = Run(work, up("srv"), status, *after, env={**SUM, **env}, **JSON)
+        kept(r, "status.", "srv")
+        assert f"no other reply came ({why}" in r.err and r.err.count("asking again") in (1, 2), (why, r.err[-500:])
+    for after, env, status in ((slow, {"AWL_DEADLINE": "4"}, "ERROR"), (FAIL, LONG, "ERROR")):
+        r = Run(work, up("srv"), after, env=env, **JSON)
+        stopped(r, "srv")
+        assert r.rc == 1 and json.loads(r.out)["status"] == status, (r.rc, r.out)
+
+
 @check("an answer stands when only a background agent's end came after it, or a reply cut off by a lost connection too")
 def stands_agent():
     r = Run({"tool_calls": [{"name": "agent", "arguments": {"prompt": "look", "background": True}}]}, {"for": "look", "content": "Row 42.", "delay": 1}, DONE, EMPTY, env=SUM, **JSON)

@@ -1691,6 +1691,13 @@ fn addMcpTools() void {
     setPart(.mcp, t.items());
 }
 
+fn answerStands(why: []const u8) Outcome {
+    ui.note("no other reply came ({s}); the answer before it stands", .{why});
+    ui.reply.reset();
+    ui.reply.add(answer.items());
+    return .done;
+}
+
 fn runSteps() Outcome {
     const run_t0 = sys.nowNs();
     startDeadline(run_t0);
@@ -1718,6 +1725,7 @@ fn runSteps() Outcome {
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
         if (pastStop()) {
+            if (empty > 0 and answer.len > 0) return answerStands("AWL_DEADLINE");
             why = .deadline;
             break;
         }
@@ -1735,6 +1743,8 @@ fn runSteps() Outcome {
         streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
             const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out; // -p text already on stdout: no second reply after it
             ui.endMessage();
+            const stood = empty > 0 and answer.len > 0;
+            if (stood and e == error.Budget) return answerStands("AWL_BUDGET_TOKENS");
             if (e == error.Budget) { // AWL_BUDGET_TOKENS: no room for another step, only for the report
                 why = .budget;
                 break :steps;
@@ -1748,9 +1758,11 @@ fn runSteps() Outcome {
             }
             if (retry_past_deadline) { // AWL_DEADLINE: no time for the next retry; the reserve is for the report
                 retry_past_deadline = false;
+                if (stood) return answerStands("AWL_DEADLINE");
                 why = .deadline;
                 break :steps;
             }
+            if (stood and e != error.Cancel) return answerStands(if (e == error.Status or e == error.Server) llm.said() else @errorName(e));
             switch (e) {
                 error.Cancel => {
                     ui.interrupted();
