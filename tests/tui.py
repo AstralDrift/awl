@@ -1412,7 +1412,7 @@ def reset_carry():
     try:
         until("› ")
         ran = [say("TASK-ONE", "r-one"), say("TASK-TWO", "r-two"), say("TASK-THREE", "r-three"), say("/model other-model", "model: other-model"),
-               say("TASK-FOUR", "r-four"), say("/new", "new conversation"), say("TASK-FIVE", "r-five")]
+               say("TASK-FOUR", "r-four"), say("/new", "new conversation\x1b"), say("TASK-FIVE", "r-five")]
         reqs = [json.loads(l)["messages"] for l in log_lines(log)]
         notes = [b[2]["content"] for a, b in zip(reqs, reqs[1:]) if 2 < len(b) < len(a)]  # each reset's first request
         said = [(n.startswith("[Context reset:"), n.count("TASK-TWO"), n.count("TASK-THREE"), n.count("port the parser")) for n in notes]
@@ -5195,7 +5195,7 @@ def review_rows():
     s = Drive([bash_calls({"command": "sleep 2; exit 7", "background": True}), {"content": "first done"}, {"content": "job seen"}])
     s.say("one", "first done")
     s.until("\0", 0.3)
-    s.say("/clear", "new conversation")
+    s.say("/clear", "new conversation\x1b")
     s.until("job seen")
     s.end()
     now, before = s.page(), s.page(of="2")
@@ -5204,7 +5204,7 @@ def review_rows():
     s = Drive([bash_calls({"command": "sleep 9; exit 7", "background": True}), {"content": "first done"}, {"content": "job seen"}])
     s.say("one", "first done")
     s.until("\0", 0.3)
-    cleared = all([s.say("/clear", "new conversation") for _ in range(17)])
+    cleared = all([s.say("/clear", "new conversation\x1b") for _ in range(17)])
     seen = s.until("job seen", 12)
     s.end()
     now, before = s.page(), open(sorted(glob.glob(s.d + ".state/awl/sessions/*.jsonl"))[0]).read()
@@ -5772,7 +5772,7 @@ def undo_two_conversations():
         t.say("p0", "r0")
         t.say("p1", "r1")
         one = t.files()[0]
-        t.say("/new", "new conversation")
+        t.say("/new", "new conversation\x1b")
         t.say("p2", "r2")
         two = t.files()[-1]
         t.back(one)
@@ -5803,7 +5803,7 @@ def undo_after_deletion():
         t.say("p0", "r0")
         t.say("p1", "r1")
         one = t.files()[0]
-        t.say("/new", "new conversation")
+        t.say("/new", "new conversation\x1b")
         t.say("p2", "r2")
         b = t.files()[-1]
         t.back(one)
@@ -5861,7 +5861,7 @@ def undo_after_deletion():
         t.put("notes.txt", "the user's own")
         t.say("p1", "r1")
         old = t.files()[0]
-        t.say("/new", "new conversation")
+        t.say("/new", "new conversation\x1b")
         t.say("p2", "r2")
         x = t if how == "here" else beside(t)
         asked = x.delete("p1 ")
@@ -6112,7 +6112,7 @@ def undo_without_git():
     t.put("x", "the user's own")
     t.say("p1", "r1")
     one = t.files()[0]
-    t.say("/new", "new conversation")
+    t.say("/new", "new conversation\x1b")
     t.say("p2", "r2")
     two = t.files()[-1]
     t.back(one)
@@ -7864,7 +7864,7 @@ def session_prefixes():
                 time.sleep(1.1)  # sessions are named by the second
                 out[0] = b""
                 os.write(f, c.encode() + b"\r")
-                moved.append(until(b"new conversation" if c == "/new" else b"resumed "))
+                moved.append(until(b"new conversation\x1b" if c == "/new" else b"resumed "))
             else:
                 got.append(turn(key))
         offers = ["allow every `" in q for q in got]
