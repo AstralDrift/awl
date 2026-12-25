@@ -202,7 +202,7 @@ stop
 echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch on; exec >own.log 2>&1; sleep 15"}}]},{"content":"no"}]' >"$W/execint.json"
 rm -f "$W/execp/on"
 serve "$W/execint.json"
-(cd "$W/execp" && exec timeout -k 10 25 "$AWL" -p go >/dev/null 2>&1) &
+(cd "$W/execp" && exec "$AWL" -p go >/dev/null 2>&1) &
 apid=$!
 for _ in $(seq 250); do [ -e "$W/execp/on" ] && break; sleep 0.02; done
 sleep 0.3
@@ -2458,7 +2458,7 @@ out=$(cd "$W" && AWL_URL=http://127.0.0.1:$(cat "$W/deaf.port") AWL_MODEL=m AWL_
 rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ $rc -eq 1 ] && [ $ms -le 9000 ] && ok "AWL_TIMEOUT=1: a server that does not read the request is given up on ($ms ms)" || bad "AWL_TIMEOUT while sending" "rc=$rc after $ms ms: ${out:0:300}"
-(cd "$W" && AWL_URL=http://127.0.0.1:$(cat "$W/deaf.port") AWL_MODEL=m AWL_CTX=9000000 exec timeout -k 10 20 "$AWL" --sub <"$W/big.txt" >/dev/null 2>&1) &
+(cd "$W" && AWL_URL=http://127.0.0.1:$(cat "$W/deaf.port") AWL_MODEL=m AWL_CTX=9000000 AWL_TIMEOUT=20 exec "$AWL" --sub <"$W/big.txt" >/dev/null 2>&1) &
 apid=$!
 sleep 1.5
 t0=$(date +%s%N)
