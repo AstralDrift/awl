@@ -930,6 +930,11 @@ pub fn finalOf(jsonl: []const u8, started: bool) Final {
         @memcpy(out.why_b[0..m.len], m);
         out.why_n = m.len;
     }
+    if (eq(u8, o, "stuck") and out.why_n == 0) {
+        const m = "it kept making the same call (AWL_REPEAT_STOP)";
+        @memcpy(out.why_b[0..m.len], m);
+        out.why_n = m.len;
+    }
     return out;
 }
 
@@ -965,6 +970,7 @@ test "finalOf: a run's end record is its state; none is a killed one" {
         .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"failed\",\"ms\":5,\"error\":\"model error: HTTP 400\"}\n", .failed, "model error: HTTP 400" },
         .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"failed\",\"ms\":5,\"error\":\"no data for 2 s (AWL_TIMEOUT); giving up\"}\n", .timed_out, "no data for 2 s (AWL_TIMEOUT); giving up" },
         .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"max_steps\",\"ms\":5}\n", .failed, "it reached its step limit (AWL_MAX_STEPS)" },
+        .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"stuck\",\"ms\":5}\n", .failed, "it kept making the same call (AWL_REPEAT_STOP)" },
         .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"deadline\",\"ms\":5}\n", .timed_out, "" },
         .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"cancelled\",\"ms\":5}\n", .stopped, "" },
         .{ "{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"cancelled\",\"ms\":1799990}\n", .timed_out, "" }, // its parent's 30 minutes

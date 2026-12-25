@@ -19,7 +19,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_AGY_MODELS AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_SWITCH_REASONING AWL_CHANGES AWL_PLAN AWL_ACCOUNTS AWL_BUDGET_TOKENS AWL_METER AWL_PRICE
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_AGY_MODELS AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_SWITCH_REASONING AWL_CHANGES AWL_PLAN AWL_OPEN_ITEMS AWL_REPEAT_STOP AWL_COMPACT_PROMPT AWL_ACCOUNTS AWL_BUDGET_TOKENS AWL_METER AWL_PRICE
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -2909,6 +2909,44 @@ out=$(cd "$W" && "$AWL" -p go 2>"$W/closed.err")
 [ "$out" = complete ] && [ "$(wc -l <"$LOG")" = 3 ] && ! grep -q 'checklist still has' "$W/closed.err" && ok "completed checklist clears notice" || bad "completed checklist" "$(tail -3 "$W/closed.err")"
 stop
 
+# AWL_OPEN_ITEMS=ask: the model gets its open items once, and the answer after that ends the run
+python3 - "$W" <<'EOF2'
+import json, sys
+def todo(*st): return {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": t, "status": s} for t, s in st]}}]}
+o = todo(("write it", "done"), ("check output", "doing"), ("clean up", "pending"))
+s = {"open1": [o, {"content": "early"}, todo(("write it", "done"), ("check output", "done"), ("clean up", "skip")), {"content": "full report"}],
+     "open2": [o, {"content": "early"}, {"content": "still open"}, {"content": "never asked for"}],
+     "open3": [todo(("write it", "done")), {"content": "report"}, {"content": "never asked for"}]}
+for k, v in s.items(): json.dump(v, open(f"{sys.argv[1]}/{k}.json", "w"))
+EOF2
+serve "$W/open1.json"
+out=$(cd "$W" && AWL_OPEN_ITEMS=ask "$AWL" --output-format json -p go 2>"$W/open.err")
+python3 - "$LOG" "$out" <<'EOF2' && ! grep -q 'checklist still has.*items$' "$W/open.err" && ok "AWL_OPEN_ITEMS=ask: open items go back to the model, which finishes them" || bad "open items asked" "$out $(tail -3 "$W/open.err")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 4 and json.loads(sys.argv[2])["response"] == "full report", (len(r), sys.argv[2])
+m = r[2]["messages"]
+assert m[-2] == {"role": "assistant", "content": "early"} and m[-1]["role"] == "user", m[-2:]
+assert m[-1]["content"].startswith("[awl: your checklist still has 2 open items:\n[>] check output\n[ ] clean up\nFinish each one."), m[-1]
+EOF2
+stop
+serve "$W/open2.json"
+out=$(cd "$W" && AWL_OPEN_ITEMS=ask "$AWL" -p go 2>"$W/open.err"); rc=$?
+[ $rc = 0 ] && [ "$(wc -l <"$LOG")" = 3 ] && [ "${out##*$'\n'}" = "still open" ] && grep -q 'checklist still has 2 open items$' "$W/open.err" && ok "AWL_OPEN_ITEMS=ask: asked once, then the run ends as before" || bad "open items asked once" "rc=$rc $out $(tail -3 "$W/open.err")"
+stop
+serve "$W/open3.json"
+out=$(cd "$W" && AWL_OPEN_ITEMS=ask "$AWL" -p go 2>/dev/null)
+[ "$out" = report ] && [ "$(wc -l <"$LOG")" = 2 ] && ok "AWL_OPEN_ITEMS=ask: a finished checklist costs no request" || bad "no open items" "$out"
+stop
+serve "$W/open1.json" # near the step limit the model was told to finish: nothing more is asked of it
+out=$(cd "$W" && AWL_OPEN_ITEMS=ask AWL_MAX_STEPS=2 "$AWL" -p go 2>"$W/open.err"); rc=$?
+[ $rc = 0 ] && [ "$out" = early ] && [ "$(wc -l <"$LOG")" = 2 ] && ok "AWL_OPEN_ITEMS=ask: not at the step limit" || bad "open items at the step limit" "rc=$rc $out"
+stop
+serve "$W/open1.json"
+(cd "$W" && AWL_OPEN_ITEMS=yes "$AWL" -p go >/dev/null 2>"$W/open.err"); rc=$?
+[ $rc = 2 ] && grep -q 'AWL_OPEN_ITEMS must be note or ask' "$W/open.err" && [ ! -s "$LOG" ] && ok "AWL_OPEN_ITEMS: another value is exit 2" || bad "AWL_OPEN_ITEMS value" "rc=$rc"
+stop
+
 # 6c2. a job that never exits (a server): -p waits 30 s for it, then ends as before, with no request
 # to say so, and stops it
 stag=$((RANDOM + 900000))
@@ -3247,6 +3285,17 @@ ids = {c["id"] for x in m if x["role"] == "assistant" for c in x.get("tool_calls
 assert all(x["tool_call_id"] in ids for x in m if x["role"] == "tool"), "orphan tool result"
 EOF
 [ "$out" = "done" ] && grep -q "compacted:" "$W/o" && ok "compaction transparent to -p" || bad "compaction -p" "$out"
+stop
+
+serve "$W/cmp.json" --ctx 15000
+out=$(cd "$W" && AWL_CTX_MODE=compact AWL_COMPACT_PROMPT=handoff "$AWL" -p "go port it" 2>"$W/o")
+python3 - "$LOG" <<'EOF' && [ "$out" = "done" ] && ok "AWL_COMPACT_PROMPT=handoff: the summary asks for proof and rejected approaches" || bad "handoff prompt" "$out $(tail -3 "$W/o")"
+import json, sys
+t = [json.loads(l) for l in open(sys.argv[1])][-2]["messages"][-1]["content"]
+want = ["## Goal", "## Done, do not redo", "## Tried and rejected, do not retry", "## Findings", "## State", "## Next step", "<conversation>", "[User]: go port it"]
+at = [t.index(w) for w in want]
+assert at == sorted(at) and "Key Decisions" not in t, at
+EOF
 stop
 
 # 8c2. compaction with a bigger window keeps recent messages, starting at an assistant turn
@@ -3663,6 +3712,34 @@ flag = "exact call"
 assert [flag in x for x in greps] == [False, False, True, True], greps
 assert not any(flag in x for x in dates), dates
 EOF2
+stop
+# AWL_REPEAT_STOP=6: a firm note at the 4th and 5th identical call, a final report instead of the calls after the 6th
+python3 - "$W" <<'EOF2'
+import json, sys
+def b(c): return {"name": "bash", "arguments": {"command": c}}
+w = sys.argv[1]
+g = b("grep -n needle_rep rep.txt")
+json.dump([{"tool_calls": [g]}] * 5 + [{"tool_calls": [g, b("touch after6")]}, {"content": "stuck report"}, {"content": "never"}], open(w + "/stuck.json", "w"))
+work = [x for i in range(7) for x in ({"tool_calls": [b(f"echo {i} >>work.txt")]}, {"tool_calls": [g]})]
+json.dump(work + [{"tool_calls": [b("sleep 1; echo not ready")]}] * 7 + [{"content": "worked"}], open(w + "/unstuck.json", "w"))
+EOF2
+serve "$W/stuck.json"
+out=$(cd "$W" && AWL_REPEAT_STOP=6 AWL_SUMMARY="$W/stuck.sum" "$AWL" -p go 2>"$W/o"); rc=$?
+python3 - "$LOG" "$out" "$W/stuck.sum" <<'EOF2' && [ $rc = 1 ] && [ ! -e "$W/after6" ] && grep -q 'AWL_REPEAT_STOP' "$W/o" && ok "AWL_REPEAT_STOP: the 6th identical call ends the run with a report" || bad "AWL_REPEAT_STOP" "rc=$rc $out $(tail -3 "$W/o")"
+import json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert len(r) == 7 and sys.argv[2] == "stuck report" and r[-1]["tool_choice"] == "none", (len(r), sys.argv[2])
+assert json.load(open(sys.argv[3]))["status"] == "stuck"
+res = [m["content"] for m in r[-1]["messages"] if m["role"] == "tool"]
+assert len(res) == 7 and res[6].startswith("[not run: the run ends here"), res[6:]
+assert ["or try a different approach" in x for x in res[:6]] == [False, False, True, False, False, False], res
+assert ["materially different approach" in x for x in res[:6]] == [False, False, False, True, True, False], res
+assert "2 more calls like it" in res[3] and "1 more call like it" in res[4], res[3:5]
+EOF2
+stop
+serve "$W/unstuck.json"
+out=$(cd "$W" && AWL_REPEAT_STOP=6 "$AWL" -p go 2>"$W/o"); rc=$?
+[ $rc = 0 ] && [ "$out" = worked ] && [ "$(wc -l <"$LOG")" = 22 ] && [ "$(wc -l <"$W/work.txt")" = 7 ] && ok "AWL_REPEAT_STOP: the same check after each edit, and polling with a sleep, go on" || bad "AWL_REPEAT_STOP on work" "rc=$rc $out $(tail -3 "$W/o")"
 stop
 # a runaway reply (a stuck model once wrote 171 near-identical calls): the stream stops at call 17, 16 run, the model is told
 python3 -c "import json; print(json.dumps([{'tool_calls': [{'name': 'bash', 'arguments': {'command': 'echo run%d >> runaway.txt' % i}} for i in range(20)]}, {'content': 'calmer'}]))" > "$W/runaway.json"

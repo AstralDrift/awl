@@ -183,7 +183,7 @@ the run's own exit status stands. Without the variable nothing is written. Field
 |---|---|
 | `version` | The format version, `1`. New fields may be added in a version; a changed or removed field bumps it. |
 | `awl` | The build, as `--version` prints it without the leading `awl `: `0.1.0 (8d7c9ae)`. |
-| `status` | `done` (exit 0), `step_limit` (exit 1), `deadline` (exit 1), `budget` (exit 1), `error` (exit 1 or 2), `cancelled` (exit 130). |
+| `status` | `done` (exit 0), `step_limit` (exit 1), `deadline` (exit 1), `budget` (exit 1), `stuck` (exit 1: `AWL_REPEAT_STOP`), `error` (exit 1 or 2), `cancelled` (exit 130). |
 | `exit` | The exit status, as in the table above. |
 | `steps` | Model replies received. |
 | `tool_calls` | An object: tool name (as the model wrote it, unknown names included, cut at 32 bytes) to how many times it was called. Past 16 different names, the last entry counts all the others under the latest one's name. |
@@ -248,7 +248,7 @@ may appear; a changed or removed one is a breaking change.
 | `text_call` | The model's reply wrote a tool call as text (the server's tool-call parser missed it), so nothing ran and awl asked for the call again: `format` (`tool_call`, `tool_call+glm`, `tool_call+function`, `tool_calls+args`, `function` or `json`) and `name` (the tool it named). The `prompt` record of awl's note follows. |
 | `repeat` | A reply was stuck repeating itself (`AWL_REPEAT`): awl stopped it, kept it up to the repeated block's first copy, and told the model to go on: `in` (`reasoning`, `content`, `bash` or `args`. An oversized repeating bash command, or a call whose arguments repeat for 256 KB, drops the whole batch before dispatch) and `block` (the repeated block's length in bytes). The `prompt` record of awl's note follows. |
 | `context` | `action`: `elide` (`outputs` cut from what is sent), `reset` or `summary` (`dropped` messages); `tokens` estimated afterwards. |
-| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`, `deadline`, `budget`), `ms`, `error` when it failed. |
+| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`, `deadline`, `budget`, `stuck`), `ms`, `error` when it failed. |
 
 `status`: `ok`, `failed` (a bash exit code ≠ 0 is in `exit`; another tool's error is in its result),
 `timeout`, `background`, `interrupted`, `refused`, `declined`, `invalid`, `unknown`, `skipped`, `cut`.
@@ -329,7 +329,8 @@ their parts too, and the cost when `AWL_PRICE` is set: `…, tokens 1.2M (in 1.2
 `AWL_CTX_MODE=compact` leaves it out.
 
 Notes awl adds at the end of a result, each on its own line, for the model's sake:
-`[awl: you have made this exact call N times …]`, `[awl stopped your reply here: at most 16 tool calls
+`[awl: you have made this exact call N times …]` (with `AWL_REPEAT_STOP=N`, before the last two calls it allows, it says to change
+something and when the run ends), `[awl stopped your reply here: at most 16 tool calls
 run per reply …]`, `[awl: N steps are left in this run. …]`, `[awl: T are left before this run's deadline
 stops its tools. …]` (once, at `AWL_DEADLINE_WRAP`), `[awl: N tokens, room for about K more replies at this context size, are left
 before this run's token budget stops its tools. …]` (once), `[awl: the rest of this result is left out: the run's

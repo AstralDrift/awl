@@ -1133,7 +1133,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         .end => {
             clock(o, opts, e.t, day);
             const oc = r.str("outcome");
-            paint(o, opts, if (eq(u8, oc, "failed")) red else dim, if (eq(u8, oc, "done")) "run finished" else if (eq(u8, oc, "cancelled")) "run stopped by the user" else if (eq(u8, oc, "max_steps")) "run stopped at the step limit" else if (eq(u8, oc, "deadline")) "run stopped at its deadline" else if (eq(u8, oc, "budget")) "run stopped at its token budget" else "run failed");
+            paint(o, opts, if (eq(u8, oc, "failed")) red else dim, if (eq(u8, oc, "done")) "run finished" else if (eq(u8, oc, "cancelled")) "run stopped by the user" else if (eq(u8, oc, "max_steps")) "run stopped at the step limit" else if (eq(u8, oc, "deadline")) "run stopped at its deadline" else if (eq(u8, oc, "budget")) "run stopped at its token budget" else if (eq(u8, oc, "stuck")) "run stopped: the same call kept giving the same result" else "run failed");
             if (r.opt("error")) |err| {
                 o.add(": ");
                 oneLine(o, err, 300);

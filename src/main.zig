@@ -101,11 +101,14 @@ const usage =
     \\     AWL_KEEP_REASONING (N: send only the newest N turns' reasoning back; 0: none)
     \\     AWL_SWITCH_REASONING (keep: old reasoning crosses /model; drop: strip it; default keep)
     \\     AWL_PLAN (on: bash takes `then`, commands awl runs next while their guards hold)
+    \\     AWL_OPEN_ITEMS (ask: -p sends open checklist items back to the model once; note: only says so)
+    \\     AWL_REPEAT_STOP=N (end a run at the Nth identical call that brings nothing new; default 0, never)
     \\     AWL_CHANGES (on: after a command, list files it created, changed or deleted)
     \\     AWL_VIEW (compact, normal, detailed or behind: how much of the work shows; Ctrl-O cycles)
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default: the view's)
     \\     AWL_THINK_ROWS (reasoning rows at most in peek, 0: off; default: from the window's height)
     \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
+    \\     AWL_COMPACT_PROMPT (handoff: the summary also asks for proof and rejected approaches; default sections)
     \\     AWL_ELIDE (on: trim old tool outputs from 60%; default off, so the cache prefix lasts to the reset)
     \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 85)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
@@ -328,6 +331,14 @@ fn run(init: std.process.Init.Minimal) u8 {
     tui.keylog_path = sys.getenv("AWL_DEBUG_KEYS");
     if (sys.getenv("AWL_THINKING")) |s| agent.thinking = !std.mem.eql(u8, s, "off");
     if (sys.getenv("AWL_PLAN")) |s| @import("plan.zig").on = std.mem.eql(u8, s, "on");
+    if (sys.getenv("AWL_OPEN_ITEMS")) |s| {
+        if (std.mem.eql(u8, s, "ask")) agent.ask_open = true else if (!std.mem.eql(u8, s, "note")) die("AWL_OPEN_ITEMS must be note or ask, not \"{s}\"", .{s});
+    }
+    agent.repeat_stop = num("AWL_REPEAT_STOP", u32, 0);
+    if (agent.repeat_stop != 0 and agent.repeat_stop < agent.repeat_stop_min) die("AWL_REPEAT_STOP must be 0 (never) or at least {d}", .{agent.repeat_stop_min});
+    if (sys.getenv("AWL_COMPACT_PROMPT")) |s| {
+        if (std.mem.eql(u8, s, "handoff")) agent.compact_handoff = true else if (!std.mem.eql(u8, s, "sections")) die("AWL_COMPACT_PROMPT must be sections or handoff, not \"{s}\"", .{s});
+    }
     if (sys.getenv("AWL_CHANGES")) |s| @import("undo.zig").changes_on = std.mem.eql(u8, s, "on");
     if (sys.getenv("AWL_REPEAT")) |s| llm.repeat_on = !std.mem.eql(u8, s, "off");
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
@@ -455,6 +466,7 @@ fn run(init: std.process.Init.Minimal) u8 {
             .done => agent.lastText(), // empty: the parent says it ended without an answer
             .max_steps => "the subagent reached its step limit (AWL_MAX_STEPS) before it answered",
             .deadline => if (agent.lastText().len > 0) agent.lastText() else "the subagent stopped at its deadline (AWL_DEADLINE) before it answered",
+            .stuck => if (agent.lastText().len > 0) agent.lastText() else "the subagent kept making the same call (AWL_REPEAT_STOP) and gave no answer",
             .budget => if (agent.lastText().len > 0) agent.lastText() else "the subagent stopped at its token budget (AWL_BUDGET_TOKENS) before it answered",
             .cancelled => "the subagent was stopped",
             .failed => summary.lastError(),
@@ -473,6 +485,7 @@ fn run(init: std.process.Init.Minimal) u8 {
             .max_steps => .step_limit,
             .deadline => .deadline,
             .budget => .budget,
+            .stuck => .stuck,
         }, rc, session.path, &tools.files_changed, version_line);
         if (sys.getenv("AWL_RSS") != null) { // budget probe: peak RSS of this process
             var b: [48]u8 = undefined;
@@ -607,7 +620,7 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
     bufm.str(&w, ui.reply.items());
     if (o != .done) {
         w.add(",\"error\":");
-        bufm.str(&w, if (o == .max_steps) "the step limit was reached (AWL_MAX_STEPS)" else if (o == .deadline) "the run's deadline was reached (AWL_DEADLINE)" else if (o == .budget) "the run's token budget was reached (AWL_BUDGET_TOKENS)" else summary.lastError());
+        bufm.str(&w, if (o == .max_steps) "the step limit was reached (AWL_MAX_STEPS)" else if (o == .deadline) "the run's deadline was reached (AWL_DEADLINE)" else if (o == .budget) "the run's token budget was reached (AWL_BUDGET_TOKENS)" else if (o == .stuck) "the same call kept giving the same result (AWL_REPEAT_STOP)" else summary.lastError());
     }
     const ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
     w.print(",\"duration_seconds\":{d}.{d:0>2},\"num_turns\":1,\"usage\":{{\"input_tokens\":{d},\"output_tokens\":{d},\"total_tokens\":{d}}}", .{
