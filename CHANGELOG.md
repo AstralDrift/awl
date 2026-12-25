@@ -56,6 +56,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `awl -p` with `AWL_SANDBOX=off` leaves background jobs running when it ends normally: a server the task asked for was
   stopped with awl. awl says which jobs go on, with a pid and the command that stops each. A run that fails, is stopped
   with Ctrl-C or runs out of steps, time or tokens stops them as before, and so do sandboxed runs, `--bg` and the TUI (#232).
+  Without a sandbox, a `-p` or `--bg` run that stops its jobs also ends what a command started with `setsid` and left
+  writing to its output; it stayed.
+- A message of yours that takes more than a third of the context window no longer fills each fresh context again: a
+  context reset carries it by its start and end and names the lines of the session view that hold all of it. With 76 KB in
+  a 32K window a run of 41 requests reset 12 times and now 4; with 60 KB in a 20K window it reset at every request (#220).
 - Under `NO_COLOR` the details in the agents view's list are dim again.
 - Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
 - `/diff` shows what is staged in a repository with no commit yet.

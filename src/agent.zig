@@ -3767,6 +3767,32 @@ fn clipMiddle(w: *Buf, s: []const u8, max: usize) void {
     w.add(s[b..]);
 }
 
+fn addNewest(w: *Buf, s: []const u8, r: session.Rec, win: u64) void {
+    const n = textTokens(s);
+    if (n <= win / 3) return w.add(s);
+    clipMiddle(w, s, @max(128, std.math.lossyCast(usize, @as(u128, s.len) * (win / 8) / n)));
+    w.print("\n[awl: this message is {d} bytes long; all of it is in {s}", .{ s.len, session.view_path });
+    if (r.at > 0) w.print(" lines {d}-{d}: read it there (offset={d}, limit={d})", .{ r.at, r.at + r.len - 1, r.at, r.len });
+    w.add("]");
+}
+
+test "addNewest: whole up to a third of the window, past that its ends and where all of it is" {
+    const saved = .{ session.view_path, seen_rate };
+    defer session.view_path, seen_rate = saved;
+    session.view_path = "/s/view-1.txt";
+    seen_rate = null;
+    var w = Buf.init(1 << 20);
+    defer w.free();
+    const s = "START " ++ "word " ** 4000 ++ "END";
+    const n = textTokens(s);
+    addNewest(&w, s, .{ .at = 11, .len = 1 }, 3 * n);
+    try std.testing.expectEqualStrings(s, w.items());
+    w.reset();
+    addNewest(&w, s, .{ .at = 11, .len = 1 }, 3 * n - 3);
+    try std.testing.expect(std.mem.startsWith(u8, w.items(), "START word ") and w.len < s.len / 2);
+    try std.testing.expect(std.mem.endsWith(u8, w.items(), " END\n[awl: this message is 20009 bytes long; all of it is in /s/view-1.txt lines 11-11: read it there (offset=11, limit=1)]"));
+}
+
 test "Said: the newest whole, a long earlier one by its ends, the oldest go first when room runs out" {
     var w = Said{ .left = 1024 };
     defer w.b.free();
@@ -3860,7 +3886,8 @@ test "reset note: the note's markers in the model's words are defused" {
 /// model greps the view for what it needs. In compact mode (or with no view) the note is a
 /// summary the model writes from the conversation serialized to text instead.
 fn compact(most: u64) bool {
-    if (n_msgs < 4 or n_msgs > max_index) return false;
+    if (n_msgs < 3 or n_msgs > max_index) return false;
+    if (n_msgs == 3 and (recs[2].awl or !std.mem.startsWith(u8, message(2), "{\"role\":\"user\""))) return false;
     const used = ctxTokens();
     const items = msgs.items();
     const msgAt = struct {
@@ -3969,7 +3996,15 @@ fn compact(most: u64) bool {
         const m = msgAt(items, u);
         if (!std.mem.startsWith(u8, m, "{\"role\":\"user\"") or recs[u].awl or std.mem.startsWith(u8, m, image.seen_json)) continue; // awl's notes, an earlier reset's too, and read's images
         const t = std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true }) catch continue;
-        said.add(if (t.content) |c| c.v else "");
+        const s = if (t.content) |c| c.v else "";
+        if (said.n > 0 or !retrieve) {
+            said.add(s);
+            continue;
+        }
+        var nb = Buf.init(s.len + 8192);
+        defer nb.free();
+        addNewest(&nb, s, recs[u], if (ctx_limit > 0) ctx_limit else most *| 4);
+        said.add(nb.items());
     }
     for (0..note_said.n) |i_| said.add(note_said.at(i_));
     note_said.b.free();

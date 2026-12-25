@@ -349,6 +349,50 @@ def resumed_burst():
     assert "second task" in text(r.reqs[-1]["messages"][1]) or any(text(m) == "second task" for m in r.reqs[-1]["messages"])
 
 
+def big_second(w, size, n=40, **k):
+    """A second prompt of `size` bytes, then `n` commands of 4 KB; the server counts a token for 4 bytes."""
+    a = Run([{"content": "first done"}], w, server=("--bpt", "4"))
+    big = "BIG-START port it\n" + PROSE * ((size - 40) // len(PROSE)) + "BIG-END"
+    turns = [{"tool_calls": [call("bash", command=f"seq {i}000 {i}800")]} for i in range(10, 10 + n)]
+    return a, big, Run(turns + [{"content": "all done"}], w, args=["-c"], prompt=big, d=a.d, server=("--bpt", "4"), **k)
+
+
+for w, size, most in (32768, 76000, 4), (20480, 60000, 6), (20480, 76000, 6), (32768, 40000, 4):  # 40 KB: under a third of the window
+    def second(w=w, size=size, most=most):
+        a, big, r = big_second(w, size)
+        yield a
+        yield r
+        r.answered()
+        n = r.err.count("fresh context: ")
+        assert (r.rc, r.out) == (0, "all done") and r.refused <= (size > w * 7 // 2), "outcome"  # one refusal: it does not fit at all
+        assert len(r.reqs) == 41 + r.refused and 1 <= n <= most, f"{n} resets"
+        whole = size * 3 < w * 4
+        for q in r.reqs[r.fresh[0]:]:
+            said = [text(m) for m in q["messages"] if "BIG-START" in text(m)]
+            assert len(said) == 1 and "BIG-END" in said[0], "the message is gone"
+            if whole:
+                assert big in said[0], "not carried whole"
+            else:
+                assert len(said[0]) < size // 2 and re.search(r"BIG-END\n\[awl: .* bytes long; all of it is in \S+/view-\d+\.txt lines \d+-\d+", said[0]), said[0][-300:]
+    checks.append((f"a second prompt of {size // 1000} KB, window {w // 1024}K: few resets, and it stays", second))
+
+
+@check("a second prompt that nearly fills the window: the file and the lines the note names hold all of it")
+def big_whole():
+    w = 32768
+    a = Run([{"content": "first done"}], w, server=("--bpt", "4"))
+    yield a
+    big = "BIG-START port it\n" + "".join(f"line {i:05} of the paste\n" for i in range(3000)) + "BIG-END"
+    look = {"tool_calls": [call("bash", command="grep -c 'of the paste$' $VIEW; grep -n '^BIG-START port it$' $VIEW; grep -n '^BIG-END$' $VIEW")]}
+    r = Run([{"tool_calls": [call("bash", command=f"seq {i}000 {i}800")]} for i in range(10, 26)] + [look, {"content": "all done"}], w, args=["-c"], prompt=big, d=a.d, server=("--bpt", "4"))
+    yield r
+    held(r)
+    said = next(text(m) for m in r.reqs[-1]["messages"] if "BIG-START" in text(m) and "BIG-END" in text(m))
+    at, to = map(int, re.search(r"lines (\d+)-(\d+)", said.rsplit("BIG-END", 1)[1]).groups())
+    got = r.tools(-1)[-1]
+    assert got.startswith(f"3000\n{at}:BIG-START port it\n{to}:BIG-END\n"), (at, to, got[:200])
+
+
 @check("the final report after a burst at the step limit")
 def report():
     w = 32768
