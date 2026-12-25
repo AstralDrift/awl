@@ -22,14 +22,16 @@ Start Muse Glimmer 1.5 in Local AI, then, in the repository:
        python3 arena/flaky.py $(ls -t arena/results/*.jsonl | head -4)            # look first
        python3 arena/flaky.py $(ls -t arena/results/*.jsonl | head -4) --write    # then fix the sets
 
-2. The service task: the proof with a scripted model (needs a build from before `c1d600d`; `git worktree add ../awl-old 868bbf3`), then the task that
-   Terminal-Bench run failed, with the old and the new build:
+2. The service task: the proof with a scripted model with the build of the 76 of 88 beside this one, then the task that
+   Terminal-Bench run failed, with each build:
 
+       git worktree add ../awl-old 868bbf3 && (cd ../awl-old && mise trust && mise exec -- zig build -Doptimize=ReleaseSmall)
        bash arena/harbor/check_service.sh zig-out/bin/awl ../awl-old/zig-out/bin/awl
        TB_TAG=old AWL_BIN=$PWD/../awl-old/zig-out/bin/awl arena/tb.sh awl -i configure-git-webserver -k 3
        TB_TAG=new arena/tb.sh awl -i configure-git-webserver -k 3
 
-3. The rules. All against none first. Only if none does as well are the single ones worth their runs, or if all wins and you want to know which carry it:
+3. The rules. All against none first. The single ones are worth their runs only if all beats none, to see which rules carry it. If none does as well,
+   the tie goes to the shorter prompt, but see the note on rules 1, 3 and 5 below:
 
        arena/run.py flaky --h "awl-rules-full awl-rules-none" --repeat 3
        arena/run.py flaky --h "awl-rules-full awl-rules-no1 awl-rules-no2 awl-rules-no3 awl-rules-no4 awl-rules-no5 awl-rules-no6" --repeat 3

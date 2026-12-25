@@ -16,7 +16,7 @@ told the time it has and writes its final report before the runner kills it. Off
 deadline runs the same tier with and without it.
 
 --h also takes the names in arena/arms.txt: awl with the settings of that line, so the arms of an A/B are one binary
-  arena/run.py t3 --h "awl awl-ask" --repeat 3 --reasoning high
+  arena/run.py t3 --h "awl awl-ask" --repeat 3
 
 --upstream openrouter reads the key from ~/.local/state/awl-arena/openrouter.key (or
 OPENROUTER_API_KEY). --budget (USD, default 1.50 there) stops starting new runs once the
