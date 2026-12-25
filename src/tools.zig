@@ -2755,7 +2755,7 @@ const Log = struct {
 
     fn afterGap(l: *const Log) []const u8 {
         if (l.round or l.pos == end) return if (l.since >= half) ", and its last 32 MB" else ", then part of its last 32 MB";
-        return if (l.pos > l.whole.? + no_room.len) ", then from where the disk had room again" else "";
+        return if (!l.failing and l.pos > l.whole.? + no_room.len) ", then from where the disk had room again" else "";
     }
 
     fn write(l: *const Log, s: []const u8, at: usize) usize {

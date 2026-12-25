@@ -1747,8 +1747,10 @@ fn runSteps() Outcome {
         tokens_out += turn.completion_tokens;
         out.reset();
         const blank = turn.n == 0 and !turn.length_cut and !turn.think_cut and turn.repeat == .none and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and (keep_reasoning == 0 or textCall() == null);
-        const stands = blank and answer.len > 0 and textCall() == null;
-        if (blank and !stands and wait_jobs and tools.jobsRunning() > 0) {
+        const answered = blank and answer.len > 0 and textCall() == null;
+        const ask = wait_jobs or tools.jobsRunning() == 0;
+        const stands = answered and (empty >= 2 or !ask);
+        if (blank and !answered and wait_jobs and tools.jobsRunning() > 0) {
             tools.reapJobs(&out, false);
             if (out.len == 0) _ = waitWork(workWait()) catch {
                 ui.interrupted();
@@ -1759,7 +1761,7 @@ fn runSteps() Outcome {
                 break :steps;
             }
         }
-        if (blank and !stands and out.len == 0 and (wait_jobs or tools.jobsRunning() == 0)) {
+        if (blank and !stands and out.len == 0 and ask) {
             empty += 1;
             if (empty > 2) {
                 ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
@@ -1886,7 +1888,6 @@ fn runSteps() Outcome {
                 // An agent: said once, and the next reply that ends the run ends it.
                 if (out.len == 0 and most == agent_wait_ms) {
                     out.print("[{d} background job(s) or agent(s) still running after {d} s of waiting. When this run ends awl stops {s}.]", .{ tools.jobsRunning(), wait_ms / std.time.ms_per_s, if (tools.jobs_outlive) "the agents; a job goes on if it ends normally" else "them" });
-                    answer.reset();
                 }
             }
             if (out.len > 0) {
