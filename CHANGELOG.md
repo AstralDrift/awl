@@ -10,6 +10,40 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   the built-ins, the prompt commands and the skills (as `/skill:NAME`), filtered as you type. ↑↓ choose,
   Tab fills the highlighted one in, Enter too once you have typed a letter or moved; Esc closes.
   Tab with the menu closed still opens the picker.
+- `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the
+  files: both work on the same ones. The agents view, `/resume`, `awl -c` and `awl -r` say what a fork is from, and
+  `awl log` counts what was copied once ([docs/using.md](docs/using.md#forks), #227).
+- `/undo` and `/rewind` copy what they overwrite or remove: a text that awl's own write or edit did not leave there is
+  copied first, and the answer names the copy, or the folder of the copies when there are many (kept at least 7 days). So is a text of yours that a write or a command of the turn replaced.
+  The copy of a link is a text file with its target.
+  Before, an edit you made after or during the turn was lost without a word.
+- `/undo` puts a text back into the file it came from when that file, or its folder, was moved or replaced by a link since. It wrote
+  through the new link, into another file.
+- `/undo` has nothing to put back for a `write` or an `edit` that was refused or failed, and it never puts a file in the place of a
+  device, a pipe, a socket or a folder: it leaves that alone, says so and names a copy of the text. For root, a refused `write` to a device and
+  then `/undo` put an empty file in the device's place.
+- `/undo` also removes the folders that a `write` made for its file, when nothing else is in them; they stayed, and a folder that a command had
+  removed before kept the permissions of the new one.
+- A `write` that fails, on a full disk for one, leaves none of the folders that it made.
+- `/undo` names the files that it did not track because commands cannot read them, once, as it does for files over 16 MB. For root these are also
+  another user's private files, which git in the sandbox cannot read: one that a command deleted was gone without a word.
+- `/undo` names a file that a command turned into a pipe, socket or device, with a copy of what it was; it said nothing about it.
+- `/undo` gives a file that awl wrote its owner, group and all its permission bits back, whatever the umask; it dropped setuid and setgid.
+  Where awl may not give the owner or the group back, the file gets no setuid or setgid bit, a lost group's permissions go down to those of
+  everybody, and the answer says what the file has now and what it had.
+- What a command changed or deleted comes back with its owner, group and setuid and setgid bits too, its folders as well. An `/undo` by root made
+  such files root's. What awl does not know, or may not give back, the answer says.
+- `/rewind` says when the changes of the commands it goes back over were not tracked, as `/undo` does.
+- `/rewind` on a full disk no longer loses the end of the conversation it says it keeps: awl writes what waited first, and stays where it is when
+  there is no room. A conversation that was never saved is no longer called kept.
+- `/undo` and `/rewind` put back only what the conversation you are in changed, and what a deleted one did. After `f` in the agents
+  view, `/undo` in the fork took back the original's last turn; after `/new` or `/resume` it took back a turn of the conversation before.
+- Escape pressed twice quickly, or held down, at a question stops the task, as one Escape does. The question stayed, and the next key could
+  be lost (#275).
+- `/fork` after `/compact` goes on with the compacted context.
+- After a rewind, `/undo` works in the conversation that was kept too.
+- `f` in the agents view no longer cuts a session of more than 256 MB, leaves no part of a copy on a full disk, and refuses
+  a session that is still working in another awl or has no message yet.
 - The built-in prompt has a short list of rules for finishing a task: copy what cannot be made again before a risky step, check
   the final state the way the task says it will be used, check again after a later change, clean up only what the model
   made, and say what was guessed or not verified. With `-p` and in background agents it also says that nobody will answer
@@ -26,6 +60,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   paste is an item again. A pasted `!command` or `/quit` ran after a rewind once the text before it was deleted. The session file
   keeps this in a record after each prompt (`typed`), so a conversation that starts with a long prompt is found and
   named as before; a prompt from an older session comes back as pasted text ([docs/safety.md](docs/safety.md)).
+- A key that you pasted into a prompt is masked too when Esc Esc or `/rewind` brings that prompt back in a session you opened
+  again, and in the preview of the agents view. An AWS secret key or a private key with a `/` in it came back whole, and so did
+  any key pasted right behind a `/`, `@` or `!`, or at the start of a long paste.
 - A large paste in front of another large text takes no time that you notice; 128 KB before 128 KB took 6 to 11 seconds.
   A key beside 4 MB of opened plain ASCII text takes about 15 ms; it took about 80. Text with accents (about 130 ms) or in
   Chinese (200 to 250 ms) is as slow as it was.
@@ -36,6 +73,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - When the kernel gives no random bytes, awl opens no TLS connection, sends no DNS query and writes no file, and says so.
   It went on with whatever was in memory.
 - A subagent, and the process that watches the sandbox, no longer outlive an awl that is killed just as it starts them.
+- A command with the network that awl reported as not started (`spawn fork: IO`) no longer runs all the same, not even its first
+  step, and no sandbox of it stays behind when awl ends.
+- When a command cannot be started because the system has no process or memory left, the message names that reason (`spawn fork:
+  AGAIN`). It named whatever had failed last, often `NOENT`.
+- In the preview of the agents view a line of the model that starts with `›` shows `>` there: `›` is the mark of what you wrote (#275).
 - A prompt is sent whole whatever waits before it: with notices waiting (background work, `!` output, `/undo`) the end of
   a long one was cut without a word. Notices too long for one message are cut with a note.
 - The output of a `!command` reaches the model with its end; past 16 KB the last lines were dropped without a word.
@@ -57,6 +99,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - An awl that was killed in the middle of a turn shows as ended unexpectedly in the agents view, not as running.
 - A background job whose command starts with hundreds of spaces has a readable title in the agents view.
 - A background job that ends just as awl looks is shown with the time it took; now and then the time was missing.
+- An answer stands, with exit 0, when the model's replies after it are empty and the deadline's stop point, the token budget or a server error
+  comes before awl has asked twice more; with `AWL_SANDBOX=off` a server the run started goes on.
 - `awl -p` with `AWL_SANDBOX=off` leaves background jobs running when it ends normally: a server the task asked for was
   stopped with awl. awl says which jobs go on, with a pid and the command that stops each. A run that fails, is stopped
   with Ctrl-C or runs out of steps, time or tokens stops them as before, and so do sandboxed runs, `--bg` and the TUI (#232).
@@ -79,7 +123,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Under `NO_COLOR` the details in the agents view's list are dim again.
 - Text pasted into the agents view keeps every character of what looks like the start of a paste's end.
 - `/diff` shows what is staged in a repository with no commit yet.
-- Escape pressed twice very fast at a question stops the task, as one Escape does.
 - Arrow and other keys pressed while awl works are all kept for the prompt; past 256 bytes they were lost, and the last
   one could be cut in the middle.
 - A stray first byte of a character at the prompt no longer takes the next Ctrl keys, Enter or Backspace as text.

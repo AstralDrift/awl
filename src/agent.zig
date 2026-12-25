@@ -1293,15 +1293,16 @@ fn begin(text: []const u8, by: []const u8, prompt: marked.Text) void {
     named.trial = named.window > 0 and !named.sure;
     startTurnUse(text);
     undo.newTurn();
+    const first = n_msgs;
+    addTyped(text, by, prompt);
     if (n_starts < starts.len) {
-        starts[n_starts] = .{ .msg = n_msgs, .turn = undo.current() };
+        starts[n_starts] = .{ .msg = first, .line = session.lines, .turn = undo.current() };
         n_starts += 1;
     }
-    addTyped(text, by, prompt);
 }
 
 /// Where each turn of this run started: its first message and its /undo group (for rewind).
-const Start = struct { msg: usize, turn: u32 };
+const Start = struct { msg: usize, line: u32, turn: u32 };
 var starts: [512]Start = undefined;
 var n_starts: usize = 0;
 
@@ -1328,14 +1329,47 @@ pub fn message(i: usize) []const u8 {
 
 /// The /undo group of the first turn that started at or after message `i` (0: none this run).
 pub fn turnFrom(i: usize) u32 {
-    for (starts[0..n_starts]) |st| if (st.msg >= i) return st.turn;
+    for (starts[0..n_starts]) |st| if (undo.told(st.turn) and reaches(st, i)) return st.turn;
     return 0;
+}
+
+fn turnBefore(i: usize) u32 {
+    var last: u32 = 0;
+    for (starts[0..n_starts]) |st| if (undo.told(st.turn) and !reaches(st, i)) {
+        last = st.turn;
+    };
+    return last;
+}
+
+fn reaches(st: Start, i: usize) bool {
+    const line = if (i < n_msgs and i < max_index) recs[i].n else 0;
+    return if (line > 0) st.line >= line else st.msg >= i;
+}
+
+fn forgetStarts() void {
+    var k: usize = 0;
+    for (starts[0..n_starts]) |st| if (!undo.mine(st.turn)) {
+        starts[k] = st;
+        k += 1;
+    };
+    n_starts = k;
+}
+
+pub fn originalWorkedFrom(i: usize) bool {
+    const copied = session.copiedLines();
+    for (i..@min(n_msgs, max_index)) |j| {
+        if (recs[j].n > 0 and recs[j].n <= copied and std.mem.startsWith(u8, message(j), "{\"role\":\"tool\"")) return true;
+    }
+    return false;
 }
 
 /// Rewind: a new session file with the old one's lines before message `i`, so the file and its
 /// view keep their line numbers (elided outputs still point at the right lines). The old file stays.
 pub fn restartSessionAt(i: usize) void {
     const n = if (i < n_msgs and i < max_index) recs[i].n else 0;
+    const before = undo.conversation();
+    const kept = turnBefore(i);
+    defer undo.goesOnHere(before, kept);
     if (n > 0 and session.restartCopy(n)) return;
     session.restart();
     for (0..@min(i, n_msgs, max_index)) |j| {
@@ -1366,9 +1400,6 @@ pub fn rewind(i: usize) void {
     if (seen.len > 0) add(seen.items(), .{});
     recountImages();
     image.dropSeen();
-    var k: usize = 0;
-    while (k < n_starts and starts[k].msg < i) k += 1;
-    n_starts = k;
     tight_said = false;
     recall();
 }
@@ -1660,6 +1691,17 @@ fn addMcpTools() void {
     setPart(.mcp, t.items());
 }
 
+fn answerStands(why: []const u8) Outcome {
+    ui.note("no other reply came ({s}); the answer before it stands", .{why});
+    ui.reply.reset();
+    ui.reply.add(answer.items());
+    return .done;
+}
+
+fn brought() bool {
+    return turn.n > 0 or std.mem.trim(u8, turn.content.items(), " \t\r\n").len > 0 or textCall() != null;
+}
+
 fn runSteps() Outcome {
     const run_t0 = sys.nowNs();
     startDeadline(run_t0);
@@ -1687,6 +1729,7 @@ fn runSteps() Outcome {
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
         if (pastStop()) {
+            if (empty > 0 and answer.len > 0) return answerStands("AWL_DEADLINE");
             why = .deadline;
             break;
         }
@@ -1704,6 +1747,8 @@ fn runSteps() Outcome {
         streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
             const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out; // -p text already on stdout: no second reply after it
             ui.endMessage();
+            const stood = empty > 0 and answer.len > 0;
+            if (stood and e == error.Budget) return answerStands("AWL_BUDGET_TOKENS");
             if (e == error.Budget) { // AWL_BUDGET_TOKENS: no room for another step, only for the report
                 why = .budget;
                 break :steps;
@@ -1717,9 +1762,11 @@ fn runSteps() Outcome {
             }
             if (retry_past_deadline) { // AWL_DEADLINE: no time for the next retry; the reserve is for the report
                 retry_past_deadline = false;
+                if (stood) return answerStands("AWL_DEADLINE");
                 why = .deadline;
                 break :steps;
             }
+            if (stood and e != error.Cancel) return answerStands(if (e == error.Status or e == error.Server) llm.said() else @errorName(e));
             switch (e) {
                 error.Cancel => {
                     ui.interrupted();
@@ -1747,7 +1794,8 @@ fn runSteps() Outcome {
         tokens_out += turn.completion_tokens;
         out.reset();
         const blank = turn.n == 0 and !turn.length_cut and !turn.think_cut and turn.repeat == .none and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and (keep_reasoning == 0 or textCall() == null);
-        const answered = blank and answer.len > 0 and textCall() == null;
+        if (brought()) answer.reset();
+        const answered = blank and answer.len > 0;
         const ask = wait_jobs or tools.jobsRunning() == 0;
         const stands = answered and (empty >= 2 or !ask);
         if (blank and !answered and wait_jobs and tools.jobsRunning() > 0) {
@@ -2829,6 +2877,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
+            if (req_purpose.len == 0 and brought()) answer.reset();
             if (e == error.Status and llm.last_status == 401 and !reauth and auth.refreshable()) {
                 reauth = true; // refused: the token expired early or was revoked; one fresh one
                 if (!auth.fresh(&cfg.key, true)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
@@ -4161,7 +4210,7 @@ fn compact(most: u64) bool {
     n_msgs = noffs;
     recountImages();
     reads.clear();
-    n_starts = 0; // message numbers changed: rewind can no longer tie turns to file changes
+    forgetStarts(); // message numbers changed: rewind can no longer tie turns to file changes
     tight_said = false;
     forgetCounts();
     estimate();

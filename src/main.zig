@@ -408,11 +408,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         if (agents.busyElsewhere(p)) |o| die("that session is in use by another awl (pid {d}{s}); open awl and press ← to see it", .{ o.pid, if (o.kind == .bg) ", a background agent" else "" });
         var bb: [4500]u8 = undefined; // locked by an awl that keeps no status file (awl -p)
         const n = agent.resume_(p) catch |e| if (e == error.Busy) die("{s}", .{session.busyNote(p, &bb)}) else die("cannot read session {s}", .{p});
-        if (!ui.oneshot) {
-            var tb: [160]u8 = undefined;
-            var sb: [16384]u8 = undefined;
-            ui.note("resumed {d} message{s} · {s}", .{ n, if (n == 1) "" else "s", @import("fit.zig").row(agents.titleOf(p, &tb, &sb), tb.len) });
-        }
+        if (!ui.oneshot) tui.sayResumed(p, n);
         if (session.filled > 0) ui.note("{d} call(s) had no result (awl was stopped while they ran): the model is told they may have run in part", .{session.filled});
     } else {
         session.create(session.start_meta);

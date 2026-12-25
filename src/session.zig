@@ -23,7 +23,7 @@ fn dir(buf: []u8) ?[]const u8 {
 }
 
 pub fn mkdirs(p: []const u8) void {
-    var zb: [512]u8 = undefined;
+    var zb: [4096]u8 = undefined;
     var i: usize = 1;
     while (i <= p.len) : (i += 1) {
         if (i < p.len and p[i] != '/') continue;
@@ -117,6 +117,11 @@ pub fn writeLate() void {
     if (lost and fd >= 0) grow(fd, &late, "", "");
 }
 
+pub fn savedWhole() bool {
+    writeLate();
+    return !lost or (fd >= 0 and late.len == 0);
+}
+
 fn notSaved() void {
     if (lost) return;
     lost = true;
@@ -174,6 +179,7 @@ pub fn keepPrompt(text: marked.Text) []const u8 {
 }
 
 const typed_key = ",\"typed\":";
+const typed_line = "{\"awl\":\"typed\",";
 
 pub fn typedRecord(text: marked.Text) void {
     if (text.bytes.len == 0 or event("typed", sys.wallMs()) == null) return;
@@ -192,7 +198,7 @@ fn addTyped(text: marked.Text) void {
 }
 
 fn promptIn(line: []const u8) []const u8 {
-    if (!std.mem.startsWith(u8, line, "{\"awl\":\"typed\",") or !endsWhole(line)) return "";
+    if (!std.mem.startsWith(u8, line, typed_line) or !endsWhole(line)) return "";
     const at = std.mem.indexOf(u8, line, typed_key ++ "\"") orelse return "";
     const text = line[at + typed_key.len + 1 ..];
     var b = Buf.init(text.len);
@@ -227,13 +233,30 @@ pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
     return &rec;
 }
 
+pub fn masked(b: []u8) usize {
+    if (!redact.on) return b.len;
+    var w: usize = 0;
+    var from: usize = 0;
+    while (from < b.len) {
+        const typed = std.mem.startsWith(u8, b[from..], typed_line);
+        const next = if (typed) std.mem.indexOfScalarPos(u8, b, from, '\n') else std.mem.indexOfPos(u8, b, from, "\n" ++ typed_line);
+        const end = if (next) |i| i + @intFromBool(!typed) else b.len;
+        const part = b[from..end];
+        const n = if (typed) redact.scanMarked(part) else redact.scan(part).len;
+        std.mem.copyForwards(u8, b[w..][0..n], part[0..n]);
+        w += n;
+        from = end;
+    }
+    return w;
+}
+
 /// Close the record begun by `event` and append it: one write, like a message. Credentials in it
 /// (an error text from the server) are replaced as in tool results. A record that does not fit
 /// the buffer (a model name of many kilobytes) is left out: a line cut short is not JSON.
 pub fn eventEnd() void {
     rec.byte('}');
     if (rec.len >= rec_most) return;
-    if (redact.on) rec.truncate(redact.scan(rec.items()).len);
+    rec.truncate(masked(rec.items()));
     append(rec.items());
 }
 
@@ -343,6 +366,89 @@ fn fromList(meta: []const u8) []const u8 {
     const i = std.mem.indexOf(u8, meta, ",\"from\":[") orelse return "";
     const v = meta[i + 9 ..];
     return v[0 .. std.mem.indexOfScalar(u8, v, ']') orelse 0];
+}
+
+pub const Origin = struct { file: []const u8, lines: u64 };
+
+pub fn origin(meta: []const u8) ?Origin {
+    if (!std.mem.startsWith(u8, meta, "{\"awl\":")) return null;
+    const key = ",\"fork\":\"";
+    const v = meta[(std.mem.indexOf(u8, meta, key) orelse return null) + key.len ..];
+    const lines_key = ",\"fork_lines\":";
+    return .{ .file = v[0 .. std.mem.indexOf(u8, v, "\"" ++ lines_key) orelse return null], .lines = field(v, lines_key) };
+}
+
+fn forkedFrom(fb: []u8) ?Origin {
+    const text = sys.readFile(path, fb) catch return null;
+    return origin(text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse 0]);
+}
+
+pub fn copiedLines() u64 {
+    var fb: [16384]u8 = undefined;
+    return if (forkedFrom(&fb)) |from| from.lines else 0;
+}
+
+pub fn originalDeleted() bool {
+    var fb: [16384]u8 = undefined;
+    var db: [400]u8 = undefined;
+    var pb: [600]u8 = undefined;
+    const from = forkedFrom(&fb) orelse return false;
+    return !sys.exists(std.fmt.bufPrint(&pb, "{s}/{s}", .{ dirPath(&db) orelse return false, from.file }) catch return false);
+}
+
+pub const NoFork = error{ Empty, Subagent, TooLarge, NotSaved, Unread, NotWritten };
+
+pub fn whyNoFork(e: NoFork) []const u8 {
+    return switch (e) {
+        error.Empty => "nothing to fork yet: this conversation has no message",
+        error.Subagent => "not forked: a subagent is continued by its parent only",
+        error.TooLarge => "not forked: the session file is over 1 GB",
+        error.NotSaved => "not forked: this conversation is not saved whole (no permission, or the disk was full)",
+        error.Unread => "not forked: the session file cannot be read",
+        error.NotWritten => "not forked: the copy could not be written (no permission, or the disk is full)",
+    };
+}
+
+pub fn fork(src: []const u8, buf: []u8) NoFork![]const u8 {
+    if (src.len == 0) return error.NotSaved;
+    if (std.mem.eql(u8, src, path) and !savedWhole()) return error.NotSaved;
+    var mb = Buf.init(1 << 30);
+    defer mb.free();
+    {
+        const f = sys.open(src, .{ .CLOEXEC = true }, 0) catch return error.Unread;
+        defer sys.close(f);
+        if (!(slurp(f, &mb) catch return error.Unread)) return error.TooLarge;
+    }
+    const text = mb.items();
+    const user = "{\"role\":\"user\"";
+    if (!std.mem.startsWith(u8, text, user) and std.mem.indexOf(u8, text, "\n" ++ user) == null) return error.Empty;
+    const end = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
+    const meta = text[0..end];
+    var w = Buf.init(meta.len + src.len + 128);
+    defer w.free();
+    if (std.mem.startsWith(u8, meta, "{\"awl\":")) if (std.mem.lastIndexOf(u8, meta, ",\"cwd\":")) |cwd| {
+        if (std.mem.indexOf(u8, meta, ",\"parent\":\"") != null) return error.Subagent;
+        var keep = cwd;
+        for ([_][]const u8{ ",\"from\":[", ",\"fork\":\"" }) |key| if (std.mem.indexOf(u8, meta, key)) |i| {
+            keep = @min(keep, i);
+        };
+        w.add(meta[0..keep]);
+        w.add(",\"fork\":");
+        bufm.str(&w, baseName(src));
+        w.print(",\"fork_lines\":{d}", .{std.mem.count(u8, text, "\n") + @intFromBool(text[text.len - 1] != '\n')});
+        w.add(meta[cwd..]);
+    };
+    if (w.len == 0) w.add(meta);
+    var p: []const u8 = "";
+    const f = newFile(buf, &p) orelse return error.NotWritten;
+    defer sys.close(f);
+    errdefer {
+        var zb: [600]u8 = undefined;
+        _ = linux.unlink(sys.z(&zb, p));
+    }
+    sys.writeAll(f, w.items()) catch return error.NotWritten;
+    sys.writeAll(f, text[end..]) catch return error.NotWritten;
+    return p;
 }
 
 pub fn size(p: []const u8) u64 {
@@ -706,8 +812,9 @@ pub fn restartCopy(upto: u32) bool {
     mb.add(late.items());
     // The copy's meta line names the files it came from ("from"), so the subagents named in the
     // copied lines stay this conversation's (isChild).
-    const old = fromList(mb.items()[0 .. std.mem.indexOfScalar(u8, mb.items(), '\n') orelse 0]);
-    var w = Buf.init(start_meta.len + old.len + path.len * 6 + 32);
+    const was = mb.items()[0 .. std.mem.indexOfScalar(u8, mb.items(), '\n') orelse 0];
+    const old = fromList(was);
+    var w = Buf.init(start_meta.len + was.len + path.len * 6 + 64);
     defer w.free();
     const k = std.mem.lastIndexOf(u8, start_meta, ",\"cwd\":") orelse start_meta.len;
     w.add(start_meta[0..k]);
@@ -716,6 +823,7 @@ pub fn restartCopy(upto: u32) bool {
     if (old.len > 0) w.byte(',');
     bufm.str(&w, baseName(path));
     w.byte(']');
+    if (origin(was)) |from| w.print(",\"fork\":\"{s}\",\"fork_lines\":{d}", .{ from.file, @min(from.lines, upto - 1) });
     w.add(start_meta[k..]);
     close();
     const from = opened;
@@ -840,6 +948,65 @@ test "a prompt's record gives back what was typed and what was pasted" {
     for (0..rec.len) |cut_at| try t.expectEqualStrings("", promptIn(rec.items()[0..cut_at]));
 }
 
+test "a prompt's record is masked as its message is, wherever the key was pasted, and what was typed or pasted around it stays" {
+    const t = std.testing;
+    const was = redact.on;
+    redact.on = true;
+    defer redact.on = was;
+    defer forgetPrompts();
+    const secret = "wJalrXUtnFEMI" ++ "/K7MDENG/" ++ "bPxRfiCY" ++ "EXAMPLEKEY";
+    const token = "gh" ++ "p_" ++ "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A";
+    const line = "q7Bz/9f+aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5AbC7dq7Bz/9f+aB3dE5fG";
+    const pem = "-----BEGIN RSA " ++ "PRIVATE KEY-----\n" ++ line ++ "\n" ++ line ++ "\nab/cd=\n-----END RSA " ++ "PRIVATE KEY-----";
+    const Case = struct { typed: []const u8 = "", pasted: []const u8, want: []const u8 };
+    for ([_]Case{
+        .{ .typed = "/a !b ", .pasted = "/c @d aws_secret_access_key=\"" ++ secret ++ "\" !e", .want = "/a !b \xffc \xfdd aws_secret_access_key=\"[REDACTED]\" \xfee" },
+        .{ .pasted = "AK" ++ "IA" ++ "Z3QX7M2LPNW4RTY6," ++ secret ++ "\n/x", .want = "[REDACTED],[REDACTED]\n\xffx" },
+        .{ .typed = "is ", .pasted = "\xfc" ++ pem ++ "\xfc @x", .want = "is \xfc[REDACTED]\xfc \xfdx" },
+        .{ .typed = "see ", .pasted = "https://h/" ++ token ++ "/x", .want = "see https:\xff\xffh\xff[REDACTED]\xffx" },
+        .{ .pasted = "@" ++ token ++ " !" ++ token, .want = "\xfd[REDACTED] \xfe[REDACTED]" },
+        .{ .typed = "a ", .pasted = "\xfc" ++ token ++ "\xfc,\xfc" ++ token ++ " /b\xfc", .want = "a \xfc[REDACTED]\xfc,\xfc[REDACTED] \xffb\xfc" },
+        .{ .typed = token[0..9], .pasted = "\xfc" ++ token[9..] ++ "\n/b\xfc", .want = "\xfc[REDACTED]\n\xffb\xfc" },
+        .{ .typed = token[0..9], .pasted = "\xfc" ++ token[9..30] ++ "\xfc" ++ token[30..] ++ " /b", .want = "[REDACTED] \xffb" },
+        .{ .pasted = "a \\u001f/ \\\\" ++ token, .want = "a \\u001f\xff \\\\[REDACTED]" },
+        .{ .pasted = "/" ++ "Ab1" ** 12, .want = "\xff" ++ "Ab1" ** 12 },
+        .{ .pasted = "[REDACTED]/ " ++ token, .want = "[REDACTED]\xff [REDACTED]" },
+    }) |c| {
+        var b = Buf.init(8192);
+        defer b.free();
+        b.add(c.typed);
+        for (c.pasted) |x| if (x == 0xfc) b.byte(x) else {
+            var one = [1]u8{x};
+            b.add(marked.enter(&one, .pasted).bytes);
+        };
+        var plain = Buf.init(8192);
+        defer plain.free();
+        (marked.Text{ .bytes = b.items() }).addPlain(&plain);
+        var file = Buf.init(16384);
+        defer file.free();
+        file.add("{\"role\":\"user\",\"content\":");
+        bufm.str(&file, plain.items());
+        rec.reset();
+        rec.add("{\"awl\":\"typed\",\"t\":\"\"");
+        addTyped(.{ .bytes = b.items() });
+        rec.byte('}');
+        file.print("}}\n{s}\n{{\"role\":\"tool\",\"content\":\"{s}\"}}", .{ rec.items(), token });
+        file.truncate(masked(file.items()));
+        var it = std.mem.splitScalar(u8, file.items(), '\n');
+        const message = it.next().?;
+        const kept = promptIn(it.next().?);
+        try t.expectEqualStrings(c.want, kept);
+        try t.expectEqualStrings("{\"role\":\"tool\",\"content\":\"[REDACTED]\"}", it.next().?);
+        plain.reset();
+        (marked.Text{ .bytes = kept }).addPlain(&plain);
+        b.reset();
+        b.add("{\"role\":\"user\",\"content\":");
+        bufm.str(&b, plain.items());
+        b.byte('}');
+        try t.expectEqualStrings(b.items(), message);
+    }
+}
+
 test "slurp: a file that fits is read whole; one that does not is reported cut" {
     var p: [2]i32 = undefined;
     try std.testing.expect(linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) == .SUCCESS);
@@ -879,7 +1046,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     defer sys.close(f);
     cut = !try slurp(f, &mb);
     // a session written before redaction, or with AWL_REDACT=off: its keys stay on disk, not in the request
-    if (redact.on) mb.truncate(redact.scan(mb.items()).len);
+    mb.truncate(masked(mb.items()));
     viewReset();
     var parser = Parser.init();
     defer parser.deinit();
@@ -943,11 +1110,31 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     return count;
 }
 
+pub fn goOnIn(p: []const u8) !void {
+    const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0);
+    errdefer sys.close(f);
+    if (linux.errno(linux.flock(f, LOCK_EX | LOCK_NB)) == .AGAIN) return error.Busy;
+    close();
+    fd = f;
+    path = path_b[0..@min(p.len, path_b.len)];
+    @memcpy(@constCast(path), p[0..path.len]);
+    lost = false;
+    late.reset();
+    opened += 1;
+    @import("agents.zig").begin();
+    if (on_start) |start| start("resume");
+}
+
 pub const Entry = struct {
     name: [64]u8 = undefined,
     name_n: usize = 0,
     first: [96]u8 = undefined, // first user prompt, one line
     first_n: usize = 0,
+    fork_b: [160]u8 = undefined,
+    fork_n: usize = 0,
+    pub fn fork(e: *const Entry) []const u8 {
+        return e.fork_b[0..e.fork_n];
+    }
     pub fn file(e: *const Entry) []const u8 {
         return e.name[0..e.name_n];
     }
@@ -1052,6 +1239,7 @@ fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
     if (first.len == 0) return false;
     @memcpy(e.first[0..first.len], first);
     e.first_n = first.len;
+    e.fork_n = @import("agents.zig").forkNote(meta, first, &e.fork_b).len;
     @memcpy(e.name[0..name.len], name);
     e.name_n = name.len;
     return true;
@@ -1412,6 +1600,52 @@ test "isChild: a subagent of this conversation, named by any path to it, or afte
     keep(&made[n], &made_n[n], path);
     n += 1;
     try std.testing.expect(!isChild(child, path));
+}
+
+test "fork: the copy names its source and its lines; what the source was itself copied from is left out" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-fork-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    var zb: [520]u8 = undefined;
+    var pb: [128]u8 = undefined;
+    defer for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| {
+        _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, sub }) catch unreachable));
+    };
+    var sb: [96]u8 = undefined;
+    const src = try std.fmt.bufPrint(&sb, "/tmp/awl-test-fork-{d}-src.jsonl", .{linux.getpid()});
+    defer _ = linux.unlink(sys.z(&zb, src));
+    const said = "\n{\"role\":\"user\",\"content\":\"hi\"}\n{\"role\":\"assistant\",\"content\":\"ho\"}";
+    const name = std.fs.path.basename(src);
+    var wb: [512]u8 = undefined;
+    for ([_]struct { []const u8, []const u8, u64, ?NoFork }{
+        .{ "{\"awl\":\"0.7.0\",\"model\":\"m\",\"cwd\":\"/w\"}", said ++ "\n", 3, null },
+        .{ "{\"awl\":\"0.7.0\",\"model\":\"m\",\"cwd\":\"/w\"}", said, 3, null },
+        .{ "{\"awl\":\"0.7.0\",\"model\":\"m\",\"from\":[\"a.jsonl\"],\"fork\":\"b.jsonl\",\"fork_lines\":2,\"cwd\":\"/w\"}", said ++ "\n{\"ro", 4, null },
+        .{ "{\"awl\":\"0.7.0\",\"model\":\"m\",\"parent\":\"/s/p.jsonl\",\"cwd\":\"/w\"}", said, 0, error.Subagent },
+        .{ "{\"awl\":\"0.7.0\",\"model\":\"m\",\"cwd\":\"/w\"}", "\n{\"awl\":\"start\"}\n", 0, error.Empty },
+    }) |c| {
+        const f = try sys.open(src, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
+        try sys.writeAll(f, c[0]);
+        try sys.writeAll(f, c[1]);
+        sys.close(f);
+        var ob: [512]u8 = undefined;
+        if (c[3]) |want| {
+            try t.expectError(want, fork(src, &ob));
+            continue;
+        }
+        const p = try fork(src, &ob);
+        defer _ = linux.unlink(sys.z(&zb, p));
+        var fb: [1024]u8 = undefined;
+        const got = try sys.readFile(p, &fb);
+        try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "{{\"awl\":\"0.7.0\",\"model\":\"m\",\"fork\":\"{s}\",\"fork_lines\":{d},\"cwd\":\"/w\"}}{s}", .{ name, c[2], c[1] }), got);
+        try t.expectEqualDeep(@as(?Origin, .{ .file = name, .lines = c[2] }), origin(got));
+    }
+    try t.expect(origin("{\"awl\":\"0.7.0\",\"cwd\":\"/w\"}") == null and origin("{\"role\":\"user\"}") == null);
 }
 
 test "the first line stays whole JSON for any folder and any model name" {
