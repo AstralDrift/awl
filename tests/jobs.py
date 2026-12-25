@@ -104,7 +104,7 @@ class Run:
         srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", f"{self.d}/log"], stdout=subprocess.PIPE, text=True)
         e = {x: v for x, v in os.environ.items() if not x.startswith("AWL_")}
         e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent",
-                 HOME=self.d, AWL_AGY="off", AWL_SANDBOX="off", **{"AWL_DEADLINE": "14", **(env or {})})
+                 HOME=self.d, AWL_AGY="off", **{"AWL_SANDBOX": "off", "AWL_DEADLINE": "14", **(env or {})})
         try:
             p = subprocess.Popen([*wrap, AWL, "-p", "go"], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, **k)
             if interrupt or during:
@@ -345,6 +345,15 @@ if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode
         said = "\n".join(r.results())
         assert seen and "(part of it is missing: the disk was full)]" in said and "[awl: the disk was full: some output is missing here]" in said, said
         stopped(r, "amp", "slow", "job")
+
+    for box in "off", "on":
+        def refilled(box=box):
+            r = Run(bash("cat /dev/zero >/tmp/fill 2>/dev/null; echo filled"), bash("seq 60000; touch full; until [ -e room ]; do sleep 0.05; done; echo AFTER", timeout=1),
+                    bash("rm /tmp/fill; touch room; sleep 0.5"), bash("cat $(ls /tmp/awl-*.log | sort -V | head -n 2)"), FAIL, env={"AWL_SANDBOX": box}, wrap=SMALL)
+            said = "\n".join(r.results())
+            assert "exited with code 0; output in /tmp/" in said and "(part of it is missing: the disk was full)]" in said, said[-1500:]
+            assert "[awl: the disk was full: some output is missing here]\nAFTER\n" in r.results()[3], r.results()[3]
+        checks.append((f"a command past its timeout whose log got nothing until /tmp had room again: the file and the notice say so (AWL_SANDBOX={box})", refilled))
 else:
     print("skip a full /tmp: no mount in a user namespace here")
 

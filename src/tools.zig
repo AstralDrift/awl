@@ -2792,6 +2792,36 @@ const Log = struct {
     }
 };
 
+test "Log: what a full disk does not take is marked where it is missing, once there is room for the mark" {
+    var pb: [64]u8 = undefined;
+    const path = try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-full.log", .{linux.getpid()});
+    var l = Log{ .fd = try sys.open(path, tee_flags, 0o600) };
+    defer sys.close(l.fd);
+    _ = linux.unlink(path);
+    var before: linux.Sigaction = undefined;
+    _ = linux.sigaction(.XFSZ, &sys.no_op, &before);
+    defer _ = linux.sigaction(.XFSZ, &before, null);
+    var limit: linux.rlimit = undefined;
+    _ = linux.getrlimit(.FSIZE, &limit);
+    const room = limit.cur;
+    defer {
+        limit.cur = room;
+        _ = linux.setrlimit(.FSIZE, &limit);
+    }
+    const mark = Log.no_room;
+    for ([_]usize{ 0, 100 + mark.len, room }, [_][]const u8{ "lost", "a" ** 300, "end\n" }) |most, said| {
+        limit.cur = most;
+        _ = linux.setrlimit(.FSIZE, &limit);
+        l.put(said);
+        l.put(said);
+    }
+    const want = mark ++ "a" ** (100 - mark.len) ++ mark ++ "end\nend\n";
+    var got: [want.len + 1]u8 = undefined;
+    try t.expectEqual(want.len, linux.pread(l.fd, &got, got.len, 0));
+    try t.expectEqualStrings(want, got[0..want.len]);
+    try t.expectEqual(@as(?usize, 0), l.whole);
+}
+
 test "Log: what is over 64 MB keeps its first and last 32 MB in order, read while it grows and at its end" {
     var pb: [64]u8 = undefined;
     const path = try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-ring.log", .{linux.getpid()});
@@ -3251,6 +3281,7 @@ const Job = struct {
     pid: linux.pid_t = 0,
     grp: linux.pid_t = 0,
     drain: linux.pid_t = 0,
+    told: ?*volatile u8 = null,
     lost: bool = false,
     pipe: u64 = 0,
     id: usize = 0,
@@ -3409,15 +3440,18 @@ fn adoptJob(pid: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, argv
         slot.pipe = inode(pipe_fd);
         return true;
     }
+    const told = toldAt(job_seq);
     const d = linux.fork();
     if (linux.errno(d) != .SUCCESS) return false;
     if (d == 0) {
         if (linux.fork() != 0) linux.exit_group(0);
-        drain(pipe_fd, log);
+        drain(pipe_fd, log, told);
     }
     var st: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(d), &st, 0, null)) == .INTR) {}
     addJob(slot, pid, 0, log_path, argv);
+    slot.told = told;
+    slot.pipe = inode(pipe_fd);
     return true;
 }
 
@@ -3439,7 +3473,7 @@ fn forkDrain(pipe_fd: i32, log: Log) ?linux.pid_t {
     if (d == 0) {
         _ = linux.setpgid(0, 0); // no Ctrl-C from awl's terminal; killJobs stops it with its group
         sys.unblockAll();
-        drain(pipe_fd, log);
+        drain(pipe_fd, log, null);
     }
     _ = linux.setpgid(@intCast(d), @intCast(d)); // as the child does: a killJobs before it runs still reaches it
     return @intCast(d);
@@ -3476,9 +3510,22 @@ fn settle(j: *Job) void {
 }
 
 const copy_lost = 1;
+var told_page: ?[*]u8 = null;
+
+fn toldAt(n: usize) ?*volatile u8 {
+    const len = 4096;
+    if (told_page == null) {
+        const rc = linux.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .ANONYMOUS = true }, -1, 0);
+        if (linux.errno(rc) != .SUCCESS) return null;
+        told_page = @ptrFromInt(rc);
+    }
+    const at: *volatile u8 = &told_page.?[n % len];
+    at.* = 0;
+    return at;
+}
 
 fn settleLog(j: *Job) void {
-    if (j.drain == 0) return;
+    if (j.drain == 0 and j.told == null) return;
     const status = copierEnds(j, j.drain) orelse return;
     j.lost = status == copy_lost << 8;
     j.drain = 0;
@@ -3487,7 +3534,9 @@ fn settleLog(j: *Job) void {
 fn copierEnds(j: *const Job, copier: linux.pid_t) ?u32 {
     const sorting = logHas(j) == .cut and findProc(.output, j.pipe) == null;
     for (0..if (sorting) 400 else 20) |_| {
-        if (endedWith(copier)) |status| return status;
+        if (j.told) |told| {
+            if (told.* != 0) return @as(u32, told.* - 1) << 8;
+        } else if (endedWith(copier)) |status| return status;
         sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
     }
     return null;
@@ -3514,7 +3563,7 @@ fn logNote(j: *const Job) []const u8 {
 
 /// It can outlive awl if awl is killed: holding awl's files would keep the session's lock, and a resume refused,
 /// and holding awl's stdout would keep whoever reads awl's output waiting. So it keeps only the pipe and the log.
-fn drain(pipe_fd_in: i32, log_in: Log) noreturn {
+fn drain(pipe_fd_in: i32, log_in: Log, told: ?*volatile u8) noreturn {
     sys.rename("joblog");
     const p_hi = linux.fcntl(pipe_fd_in, linux.F.DUPFD, 10); // above 0-2 first, so neither is lost if one is 0 or 1
     const l_hi = linux.fcntl(log_in.fd, linux.F.DUPFD, 10);
@@ -3538,7 +3587,9 @@ fn drain(pipe_fd_in: i32, log_in: Log) noreturn {
         log.put(b[0..n]);
     }
     log.finish();
-    linux.exit_group(if (log.whole != null) copy_lost else 0);
+    const code: u8 = if (log.whole != null) copy_lost else 0;
+    if (told) |at| at.* = 1 + code;
+    linux.exit_group(code);
 }
 
 fn inode(fd: i32) u64 {

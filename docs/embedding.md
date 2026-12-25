@@ -52,7 +52,7 @@ still open. Each process gets SIGTERM once, and SIGKILL if it is still there aft
 A log takes 64 MB at most. Of a longer output it keeps the first and the last 32 MB, with the line `[awl: the middle of
 this output is left out here; its last 32 MB follow]` between them. While such an output goes on, its last 32 MB are written
 round and round and put in order at the end; until then the last line of the file says before which byte the newest output
-is. What a full disk does not take is dropped: the job goes on, and the file (if it has room for a line) and the notice of
+is. What a full disk does not take is dropped: the job goes on, and the file (once it has room for a line) and the notice of
 the job's end say so. The log of a sandboxed `background: true` job is written by the job itself and has no such limit.
 
 Without a sandbox awl knows such a process only by the output it was given, so these it neither stops nor names:
@@ -276,7 +276,7 @@ A `bash` result is the command's output (stdout and stderr together), then the e
 frame (text, then `\r` and more text on the same line) shows as its last frame, and `\r\n` as `\n`. Long output
 keeps about its first 8 KB and last 12 KB, cut on whole lines (or a whole UTF-8 character when a line is longer),
 with `\n[… lines A-B of N omitted: the full output (X KB) is in LOG. …]\n` between them (`part of line A of N`
-when the cut is inside one line); A and B are line numbers in LOG, which holds the bytes as the command wrote them (over 64 MB: `: the first and the last 32 MB of the output (X KB) are in LOG`, and lines after the part left out have other numbers there).
+when the cut is inside one line); A and B are line numbers in LOG, which holds the bytes as the command wrote them (over 64 MB: `: the first and the last 32 MB of the output (X KB) are in LOG`, and lines after the part left out have other numbers there; when a full disk did not take all of it: `: the output (X KB) is in LOG up to its first N KB`).
 
 | Ending | Meaning |
 |---|---|
