@@ -7,9 +7,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 ## Unreleased
 
 - Typing `/` at the start of a prompt opens the commands under it, as `/` after a space opens the skills:
-  the built-ins, the prompt commands and the skills (as `/skill:NAME`), filtered as you type. ↑↓ choose,
-  Tab fills the highlighted one in, Enter too once you have typed a letter or moved; Esc closes.
-  Tab with the menu closed still opens the picker.
+  the built-ins, the prompt commands and the skills, filtered as you type. ↑↓ choose, Tab fills the
+  highlighted one in, Esc closes. Enter runs a name typed in full, as before; on part of a name, or after ↑↓,
+  it fills in the highlighted one. Tab on `/` alone, on a name that nothing matches, or with the menu closed
+  opens the picker. A paste opens nothing that Enter could fill in: it stays text.
 - `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the
   files: both work on the same ones. The agents view, `/resume`, `awl -c` and `awl -r` say what a fork is from, and
   `awl log` counts what was copied once ([docs/using.md](docs/using.md#forks), #227).

@@ -1216,12 +1216,7 @@ def inputs():
     os.write(f4, b"\x1b")
     time.sleep(0.2)
     out[0] = b""
-    os.kill(p4, signal.SIGKILL)
-    os.waitpid(p4, 0)
-    p4, f4 = start()  # a fresh prompt: the picker above left no key behind
-    until(f4, "› ")
-    out[0] = b""
-    os.write(f4, b"/")
+    os.write(f4, b"\x15/")
     check("/ at the start opens the commands menu", until(f4, "commands") and until(f4, "/help") and until(f4, "this list"), out[0][-400:])
     out[0] = b""
     os.write(f4, b"co")
@@ -9068,6 +9063,170 @@ def pasted_completed():
 
 
 pasted_completed()
+
+
+def slash_menu():
+    """`/` at the start of a prompt lists commands, prompt commands and skills. A whole name and Enter runs it; a paste stays text."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    os.makedirs(at("cfg", "awl", "prompts"))
+    open(at("cfg", "awl", "prompts", "fix.md"), "w").write("---\ndescription: fix one thing\n---\nFix this: $ARGUMENTS\n")
+    open(at("cfg", "awl", "prompts", "fixall.md"), "w").write("---\ndescription: fix all things\n---\nFix all\n")
+    os.makedirs(at(".agents", "skills", "tidy"))
+    open(at(".agents", "skills", "tidy", "SKILL.md"), "w").write("---\nname: tidy\ndescription: about tidy\n---\ntidy body\n")
+
+    def menu(t):
+        """The rows of the menu as they stand, its footer last; [] when it is closed."""
+        rows = t.rows_()[0]
+        end = next((i for i, r in enumerate(rows) if re.match(r"  (commands|skills) \u00b7 ", r)), 0)
+        return [r for r in rows[1:end + 1] if r]
+
+    def names(t):
+        return [r[2:].split("  ")[0] for r in menu(t)[:-1]]
+
+    def runs(whole):
+        """Exact names and Enter, a key at a time or with every byte in one read."""
+        how = " in one read" if whole else ""
+        keys = (lambda word: (word + ENTER,)) if whole else (lambda word: (*word, ENTER))
+        got = []
+        t = Prompt()
+        for word, said in (("/help", "your own: ~/.config"), ("/new", "mnew conversation\x1b"), ("/clear", "mnew conversation\x1b"), ("/compact", "nothing to compact"), ("/mode", "Supervised")):
+            t.out = b""
+            t.type(*keys(word), wait=0.03)
+            got.append(("%s and Enter%s runs it" % (word, how), t.until(said, 3), t.out[-300:]))
+            t.type("\x1b", wait=0.1)
+            t.type("\x15", wait=0.1)
+        for word, said in (("/fix", "Fix this:"), ("/tdd", "tdd body"), ("/skill:tdd", "tdd body")):
+            n = len(t.reqs())
+            t.type(*keys(word), wait=0.03)
+            end = time.time() + 4
+            while time.time() < end and len(t.reqs()) == n:
+                time.sleep(0.03)
+            time.sleep(0.2)
+            u = t.users()[-1] if len(t.reqs()) == n + 1 else "%d requests" % (len(t.reqs()) - n)
+            got.append(("%s and Enter%s sends it as typed" % (word, how), said in u and u.endswith("Fix this:" if word == "/fix" else "</skill>"), u))
+        t.out = b""
+        t.type(*keys("/fork"), wait=0.03)
+        got.append(("/fork and Enter%s forks" % how, t.until("forked", 3) or t.until("copy of", 1), t.out[-300:]))
+        t.out = b""
+        t.type(*keys("/quit"), wait=0.03)
+        end = time.time() + 3
+        gone = (0, 0)
+        while time.time() < end and gone[0] == 0:
+            gone = os.waitpid(t.pid, os.WNOHANG)
+            time.sleep(0.03)
+        got.append(("/quit and Enter%s quits" % how, gone == (t.pid, 0), gone))
+        t.srv.kill()
+        if gone[0] == 0:
+            t.close()
+        return got
+
+    def rows():
+        got = []
+        t = Prompt()
+
+        def typed(text, *more):
+            t.type("\x15", *text, *more, wait=0.05)
+            time.sleep(0.1)
+            return menu(t)
+        m = typed("/mode")
+        got.append(("menu: an exact name is first", names(t)[:1] == ["/mode"] and "/model" in names(t), m))
+        got.append(("menu: its footer says Enter does not fill in a whole name", m[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Tab fills in \u00b7 Esc closes"], m))
+        t.type("\t")
+        got.append(("menu: Tab on /mode keeps /mode", t.line().rstrip() == " \u203a /mode", t.line()))
+        m = typed("/mod")
+        got.append(("menu: the footer on part of a name", m[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Tab or Enter fills in \u00b7 Esc closes"], m))
+        m = typed("/mode", "\x1b[B", ENTER)
+        got.append(("menu: \u2193 from a whole name, then Enter fills in the next one", t.line().rstrip() == " \u203a /model", t.line()))
+        m = typed("/")
+        got.append(("menu: aliases have no row", len(m) > 2 and "/clear" not in names(t), m))
+        typed("/n")
+        got.append(("menu: /n shows /new, not /clear", names(t) == ["/new", "/network"], names(t)))
+        typed("/cl")
+        got.append(("menu: /cl shows /clear", names(t) == ["/clear"], names(t)))
+        typed("/s")
+        got.append(("menu: /s does not list every skill", names(t) == [], names(t)))
+        typed("/t")
+        got.append(("menu: a skill goes by its own name", names(t) == ["/think", "/theme", "/tdd", "/tidy"], names(t)))
+        typed("/sk")
+        got.append(("menu: /sk lists the skills", names(t) == ["/skill:tdd", "/skill:tidy"], names(t)))
+        typed("/td", "\t")
+        got.append(("menu: Tab fills in a skill by its own name", t.line().rstrip() == " \u203a /tdd", t.line()))
+        typed("/for")
+        got.append(("menu: /fork is in it", names(t) == ["/fork"], names(t)))
+        t.type(ENTER)
+        got.append(("menu: Enter on part of a name fills in, and sends nothing", t.line().rstrip() == " \u203a /fork" and not t.reqs(), t.line()))
+        typed("see /t")
+        m = menu(t)
+        got.append(("menu: in the middle only the skills that match", names(t) == ["/tdd", "/tidy"] and m[-1] == "  skills \u00b7 \u2191\u2193 \u00b7 Tab or Enter fills in \u00b7 Esc closes", m))
+        t.type(*["\x1b[B"] * 5, ENTER, wait=0.05)
+        got.append(("menu: ... and \u2193 stops at the last of them", t.line().rstrip() == " \u203a see /tidy", t.line()))
+        typed("/xyz")
+        t.out = b""
+        t.type("\t", wait=0.3)
+        got.append(("menu: Tab after /xyz opens the picker", "no match" in t.plain() and "0 of " in t.plain(), t.plain()[-300:]))
+        t.type("\x1b", wait=0.2)
+        t.type("\x15")
+        t.close()
+        return got
+
+    def pastes_stay():
+        got = []
+        for mark in (True, False):
+            how = "marked" if mark else "unmarked"
+            for text in ("/nope/hosts", "/co", "/td", "/mod\nand a second line\n/td", "look in /t"):
+                t = Prompt()
+                t.type(pasted(text) if mark else text.replace("\n", "\r"), wait=0.25)
+                shown = t.line()
+                t.type(ENTER, wait=0.4)
+                sent = t.users()[-1:]
+                first = text.split("\n")[0]
+                good = shown.rstrip() == " \u203a " + first and (sent == [text] or not sent and "unknown command " + first in t.plain())
+                got.append(("menu: %r pasted at the start, %s, then Enter: stays text" % (text, how), good, (shown, sent, t.plain()[-200:])))
+                t.close()
+        return got
+
+    def trust():
+        got = []
+        setup = ("mkdir -p .agents/prompts .agents/skills/lsk; echo 'local prompt' >.agents/prompts/lpr.md; "
+                 "printf -- '---\\nname: lsk\\ndescription: a local skill\\n---\\nx\\n' >.agents/skills/lsk/SKILL.md; "
+                 "mkdir .agents/skills/long; printf -- '---\\nname: much-longer-than-the-column-is\\ndescription: a long name\\n---\\nx\\n' >.agents/skills/long/SKILL.md; exec \"$0\" \"$@\"")
+        for args, want in ((("--trust",), ["/lpr", "/lsk"]), ((), [])):
+            t = Prompt(args=args, run=("/bin/sh", "-c", setup, AWL))
+            if not args:
+                t.until("Load them?")
+                t.type("n\r")
+                t.until("\u203a ")
+            t.type("/", "l", wait=0.2)
+            a = names(t)
+            t.type("\x15", "/", "s", "k", wait=0.2)
+            got.append(("menu: a folder that is %strusted: its prompts and skills are %soffered" % (("", "") if args else ("not ", "not ")), a == want and ("/skill:lsk" in names(t)) == bool(args) and "/skill:tdd" in names(t), (a, names(t))))
+            if args:
+                got.append(("menu: a long name stands apart from its description", any("/skill:much-longer-than-the-column-is  a long name" in r for r in menu(t)), menu(t)))
+            t.close()
+        return got
+
+    def low():
+        got = []
+        for n in (8, 5, 3, 1):  # one row holds the status line alone, menu or not
+            t = Prompt(rows=n, cols=80)
+            t.type("/", "c", "o", wait=0.15)
+            rows_, (r, c) = t.rows_()
+            got.append(("menu: in a window of %d rows the prompt stays in sight" % n, n == 1 or rows_[0] == " \u203a /co" and (r, c) == (0, 6), (rows_, r, c)))
+            t.out = b""
+            t.type("mpact", ENTER, wait=0.2)
+            got.append(("menu: ... and a command runs", t.until("nothing to compact", 3), t.out[-200:]))
+            t.close()
+        return got
+
+    jobs = [lambda: runs(False), lambda: runs(True), rows, pastes_stay, trust, low]
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        for got in pool.map(lambda job: job(), jobs):
+            for name, good, why in got:
+                check(name, good, why)
+    close()
+
+
+slash_menu()
 
 
 def kept_apart():
