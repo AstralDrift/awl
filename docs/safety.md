@@ -670,7 +670,8 @@ The ways on, for the person who runs the benchmark:
   `AWL_SANDBOX_HIDE` names; credentials in tool output are withheld; and the mode decides what runs. So
   mount nothing into the container that the run should not change, put no credential in it that matters
   outside the run (give awl a key that a proxy swaps, as the arena does), and do not give it the Docker
-  socket. Never set it on your own machine to get past this check.
+  socket. Never set it on your own machine to get past this check. Background jobs still running when `awl -p` ends
+  normally go on in the container until you stop them or it.
 - **`AWL_SANDBOX=docker`**, where the job can reach a Docker engine: the commands run in a container of
   their own with the same rules ([The Docker sandbox](#the-docker-sandbox)).
 - **A container where bubblewrap can start**: bubblewrap installed and user namespaces allowed (this

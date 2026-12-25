@@ -126,8 +126,33 @@ var effort_files = Buf.init(1 << 16);
 var effort_files_told = false;
 
 const base_prompt =
-    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
+    \\
+    \\## Rules
+    \\1. Before a step that could damage something that cannot be made again (deleting or overwriting it, or opening it with a program that may change it), copy it and work on the copy; change the original only where the task asks for it. An ordinary edit and what git has committed need no copy. Remove your copies once the result is checked.
+    \\2. Check the result the way the task says it will be used or checked. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
+    \\3. Clean up only what you made. Remove access and data you added only for testing, or name them in the final answer.
+    \\4. You are done when every requirement of the task has been checked in the final state, or named as one you could not check: after the last change and the clean-up, with everything that was asked for still there. A change after a check means checking again. Keep this in proportion: a plain question needs no such check, a small edit needs one.
+    \\5. In the final answer, say plainly what you guessed and what you did not verify. Never call something verified that was not.
 ;
+
+const unattended_rule =
+    \\6. Nobody will answer questions in this run. Go on until the task is done or cannot be done. Where something is unclear, take the most sensible reading and say so in the final answer.
+;
+
+const subagent_prompt =
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
+    \\
+    \\## Rules
+    \\1. Before you answer, check your answer against every point of the task. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.
+    \\2. In the final answer, say plainly what you guessed and what you did not verify. Never call something verified that was not.
+    \\3. Nobody will answer questions in this run. Go on until the task is done or cannot be done. Where something is unclear, take the most sensible reading and say so in the final answer.
+;
+
+fn builtInPrompt() []const u8 {
+    if (tools.subagent) return subagent_prompt;
+    return if (ui.oneshot) base_prompt ++ "\n" ++ unattended_rule else base_prompt;
+}
 
 /// A prompt file in use: its path ("" for none) and its text.
 pub const PromptFile = struct { path: []const u8 = "", text: []const u8 = "" };
@@ -168,6 +193,7 @@ fn passedOver(as: []const u8, name: []const u8, by: []const u8) void {
 pub noinline fn loadPrompt() ?[]const u8 {
     var why: []const u8 = undefined;
     given.reset();
+    prompt_base = .{ .text = builtInPrompt() };
     const sv = sys.getenv("AWL_SYSTEM");
     if (sv != null) passedOver("system", "awl/SYSTEM.md", "AWL_SYSTEM is set");
     const sp = sv orelse userPrompt("SYSTEM.md", 0); // set but empty: the built-in prompt, whatever files there are
@@ -1833,10 +1859,9 @@ fn runSteps() Outcome {
                     return .cancelled;
                 };
                 waited_out = out.len == 0;
-                // Bash jobs alone: the run ends here, as before, and awl stops them (no request to say so).
                 // An agent: said once, and the next reply that ends the run ends it.
                 if (out.len == 0 and most == agent_wait_ms) {
-                    out.print("[{d} background job(s) or agent(s) still running after {d} s of waiting. When this run ends awl stops them.]", .{ tools.jobsRunning(), wait_ms / std.time.ms_per_s });
+                    out.print("[{d} background job(s) or agent(s) still running after {d} s of waiting. When this run ends awl stops {s}.]", .{ tools.jobsRunning(), wait_ms / std.time.ms_per_s, if (tools.jobs_outlive) "the agents; a job goes on if it ends normally" else "them" });
                 }
             }
             if (out.len > 0) {
@@ -1847,7 +1872,7 @@ fn runSteps() Outcome {
                 continue;
             }
             if (open_items != 0) ui.note("checklist still has {d} open item{s}", .{ open_items, if (open_items == 1) "" else "s" });
-            if (wait_jobs and waited_out and tools.jobsRunning() != 0)
+            if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
             return .done;
@@ -3742,6 +3767,46 @@ fn clipMiddle(w: *Buf, s: []const u8, max: usize) void {
     w.add(s[b..]);
 }
 
+fn addNewest(w: *Buf, s: []const u8, r: session.Rec, win: u64) void {
+    const n = textTokens(s);
+    if (n <= win / 3) return w.add(s);
+    clipMiddle(w, s, @max(128, std.math.lossyCast(usize, @as(u128, s.len) * (win / 8) / n)));
+    w.print("\n[awl: this message is {d} bytes long; all of it is in {s}", .{ s.len, session.view_path });
+    if (r.at > 0) w.print(" lines {d}-{d}: read it there (offset={d}, limit={d})", .{ r.at, r.at + r.len - 1, r.at, r.len });
+    w.add("]");
+}
+
+fn shortenFirst(b: *Buf, a: std.mem.Allocator, win: u64) void {
+    const p = std.json.parseFromSliceLeaky(session.Json, a, b.items()[1..], .{ .ignore_unknown_fields = true }) catch return;
+    const s = if (p.content) |c| c.v else return;
+    var t = Buf.init(s.len + 8192);
+    defer t.free();
+    addNewest(&t, s, recs[0], win);
+    if (t.len >= s.len) return;
+    recs[0].cut.gone = s.len - t.len;
+    b.truncate(1);
+    b.add("{\"role\":\"user\",\"content\":");
+    bufm.str(b, t.items());
+    b.byte('}');
+}
+
+test "addNewest: whole up to a third of the window, past that its ends and where all of it is" {
+    const saved = .{ session.view_path, seen_rate };
+    defer session.view_path, seen_rate = saved;
+    session.view_path = "/s/view-1.txt";
+    seen_rate = null;
+    var w = Buf.init(1 << 20);
+    defer w.free();
+    const s = "START " ++ "word " ** 4000 ++ "END";
+    const n = textTokens(s);
+    addNewest(&w, s, .{ .at = 11, .len = 1 }, 3 * n);
+    try std.testing.expectEqualStrings(s, w.items());
+    w.reset();
+    addNewest(&w, s, .{ .at = 11, .len = 1 }, 3 * n - 3);
+    try std.testing.expect(std.mem.startsWith(u8, w.items(), "START word ") and w.len < s.len / 2);
+    try std.testing.expect(std.mem.endsWith(u8, w.items(), " END\n[awl: this message is 20009 bytes long; all of it is in /s/view-1.txt lines 11-11: read it there (offset=11, limit=1)]"));
+}
+
 test "Said: the newest whole, a long earlier one by its ends, the oldest go first when room runs out" {
     var w = Said{ .left = 1024 };
     defer w.b.free();
@@ -3835,7 +3900,8 @@ test "reset note: the note's markers in the model's words are defused" {
 /// model greps the view for what it needs. In compact mode (or with no view) the note is a
 /// summary the model writes from the conversation serialized to text instead.
 fn compact(most: u64) bool {
-    if (n_msgs < 4 or n_msgs > max_index) return false;
+    if (n_msgs < 3 or n_msgs > max_index) return false;
+    if (n_msgs == 3 and (recs[2].awl or !std.mem.startsWith(u8, message(2), "{\"role\":\"user\""))) return false;
     const used = ctxTokens();
     const items = msgs.items();
     const msgAt = struct {
@@ -3944,7 +4010,15 @@ fn compact(most: u64) bool {
         const m = msgAt(items, u);
         if (!std.mem.startsWith(u8, m, "{\"role\":\"user\"") or recs[u].awl or std.mem.startsWith(u8, m, image.seen_json)) continue; // awl's notes, an earlier reset's too, and read's images
         const t = std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true }) catch continue;
-        said.add(if (t.content) |c| c.v else "");
+        const s = if (t.content) |c| c.v else "";
+        if (said.n > 0 or !retrieve) {
+            said.add(s);
+            continue;
+        }
+        var nb = Buf.init(s.len + 8192);
+        defer nb.free();
+        addNewest(&nb, s, recs[u], if (ctx_limit > 0) ctx_limit else most *| 4);
+        said.add(nb.items());
     }
     for (0..note_said.n) |i_| said.add(note_said.at(i_));
     note_said.b.free();
@@ -4007,6 +4081,7 @@ fn compact(most: u64) bool {
     noffs += 1;
     nb.byte(',');
     _ = image.strip(copy.items()[oo[0] + 1 .. if (n_msgs > 1) oo[1] else copy.len], image_gone, &nb); // the first message's images: markers
+    if (retrieve and recs[0].cut.gone == 0) shortenFirst(&nb, fba.allocator(), if (ctx_limit > 0) ctx_limit else most *| 4);
     offs[noffs] = nb.len;
     // the reset note is derived from the session file, so it is not added to it; a summary is
     if (!retrieve) promptRecord("awl", 0);
@@ -4288,6 +4363,46 @@ const HeadTest = struct {
         sys.envp = h.env;
     }
 };
+
+test "the built-in prompt by who runs: only a run nobody watches is told so, a subagent has its own, SYSTEM.md replaces each" {
+    const t = std.testing;
+    const h = HeadTest.start();
+    defer h.end();
+    const shot = ui.oneshot;
+    defer ui.oneshot = shot;
+    defer tools.subagent = false;
+    const S = struct {
+        fn sent() []const u8 {
+            const from = std.mem.indexOf(u8, head.items(), "\"content\":\"").? + "\"content\":\"".len;
+            return head.items()[from..std.mem.indexOfPos(u8, head.items(), from, "\\nWorking directory: ").?];
+        }
+    };
+    const nobody = "Nobody will answer questions in this run.";
+    const boundary = "test a boundary case and compare the output that must be preserved directly with the original";
+    for ([_]struct { oneshot: bool, sub: bool, nobody: usize, copy: usize }{
+        .{ .oneshot = false, .sub = false, .nobody = 0, .copy = 1 },
+        .{ .oneshot = true, .sub = false, .nobody = 1, .copy = 1 },
+        .{ .oneshot = true, .sub = true, .nobody = 1, .copy = 0 },
+    }) |c| {
+        ui.oneshot = c.oneshot;
+        tools.subagent = c.sub;
+        try t.expectEqual(null, loadPrompt());
+        h.fresh("a", "");
+        try t.expect(std.mem.startsWith(u8, S.sent(), "You are awl, a coding agent in a terminal."));
+        try t.expectEqual(c.nobody, std.mem.count(u8, S.sent(), nobody));
+        try t.expectEqual(c.copy, std.mem.count(u8, S.sent(), "work on the copy"));
+        try t.expectEqual(1, std.mem.count(u8, S.sent(), boundary));
+        try t.expectEqual(1, std.mem.count(u8, S.sent(), "Never call something verified that was not."));
+        var own = Buf.init(1 << 16);
+        defer own.free();
+        own.add(S.sent());
+        setModel("Muse-Glimmer-1.5-30B");
+        try t.expectEqualStrings(own.items(), S.sent());
+        prompt_base = .{ .path = "/SYSTEM.md", .text = "Mine." };
+        h.fresh("a", "");
+        try t.expectEqualStrings("Mine.", S.sent());
+    }
+}
 
 test "an effort that is not sent: only a quote in it is called one, not a server that takes no effort" {
     const t = std.testing;

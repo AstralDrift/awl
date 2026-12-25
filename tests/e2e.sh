@@ -93,8 +93,8 @@ rc=$?
 [ $rc -eq 0 ] && ok "loop exit 0" || bad "loop exit" "rc=$rc $(cat "$W/err")"
 [ "$(cat "$W/proj/hello.txt")" = "hello awl" ] && ok "edit applied" || bad "edit applied" "$(cat "$W/proj/hello.txt")"
 case "$out" in *Done.) ok "final reply" ;; *) bad "final reply" "$out" ;; esac
-python3 - "$LOG" <<'EOF' && ok "request history" || bad "request history" "see above"
-import json, re, sys
+PYTHONPATH=$HERE python3 - "$LOG" <<'EOF' && ok "request history" || bad "request history" "see above"
+import json, prompt_text, re, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
 assert len(reqs) == 3, len(reqs)
 m = reqs[-1]["messages"]
@@ -110,9 +110,9 @@ names = [t["function"]["name"] for t in reqs[0]["tools"]]
 assert names == ["read", "write", "edit", "bash", "fetch", "todo", "agent"], names  # no grep/find tools: the model searches through bash
 bash = [t["function"]["description"] for t in reqs[0]["tools"] if t["function"]["name"] == "bash"][0]
 assert "search files too (ls, grep, rg, find)" in bash, bash
-# the system prompt says what awl is and where it runs; how to work is left to the model
-lines = m[0]["content"].split("\n")
-assert lines[0] == "You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command." and lines[1].startswith("Working directory: "), m[0]["content"]
+# the system prompt: what awl is, the rules that always hold, then where it runs
+assert m[0]["content"].startswith(prompt_text.PRINT + "\nWorking directory: "), m[0]["content"]
+lines = m[0]["content"][len(prompt_text.PRINT):].split("\n")
 assert lines[2] == "Model: " + reqs[0]["model"], lines[2]
 assert "advisor" not in m[0]["content"], m[0]["content"]  # no AWL_ADVISOR: no advisor line, no advisor tool
 assert not any(l.startswith("- ") for l in lines[:5]), m[0]["content"]  # awl's own lines (skills and AGENTS.md may follow)
@@ -912,14 +912,14 @@ serve "$W/pf.json"
 (cd "$W" && AWL_PROFILE=off "$AWL" -p hi >/dev/null 2>&1)
 (cd "$W" && XDG_STATE_HOME=$W/pstate AWL_PROFILE=$W/prof.txt "$AWL" -p hi >/dev/null 2>&1)
 (cd "$W" && AWL_PROFILE=$W/no-such-profile "$AWL" -p hi >/dev/null 2>"$W/o")
-python3 - "$LOG" "$W"/pstate/awl/sessions/*.jsonl <<'EOF' 2>"$W/pe" && grep -q "AWL_PROFILE: cannot read" "$W/o" && ok "AWL_PROFILE: auto sends what off sends; a file ends the system prompt; a missing file is said" || bad "AWL_PROFILE" "$(tail -1 "$W/pe") $(cat "$W/o")"
-import json, sys
+PYTHONPATH=$HERE python3 - "$LOG" "$W"/pstate/awl/sessions/*.jsonl <<'EOF' 2>"$W/pe" && grep -q "AWL_PROFILE: cannot read" "$W/o" && ok "AWL_PROFILE: auto sends what off sends; a file ends the system prompt; a missing file is said" || bad "AWL_PROFILE" "$(tail -1 "$W/pe") $(cat "$W/o")"
+import json, prompt_text, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 4, len(r)
 assert r[0] == r[1], "auto and off differ"
 assert r[3] == r[0], "an unreadable profile changed the request"
 s = r[2]["messages"][0]["content"]
-assert s.startswith("You are awl, a coding agent in a terminal.") and "same command.\nPROFILE-SUFFIX-LINE\nWorking directory: " in s, s[:400]
+assert s.startswith(prompt_text.PRINT + "\nPROFILE-SUFFIX-LINE\nWorking directory: "), s[:3000]
 start = [j for j in map(json.loads, open(sys.argv[2])) if j.get("awl") == "start"]
 assert len(start) == 1 and start[0]["profile"] == "file", start
 EOF
@@ -972,14 +972,14 @@ up XDG_CONFIG_HOME="$D/spc"
 up -u XDG_CONFIG_HOME
 up XDG_CONFIG_HOME="$D/spc" AWL_SYSTEM="$W/sys.txt" AWL_PROFILE="$W/prof.txt"
 up XDG_CONFIG_HOME="$D/spc" AWL_SYSTEM= AWL_PROFILE=auto
-python3 - "$LOG" <<'EOF2' && [ ! -s "$W/up.err" ] && ok "SYSTEM.md replaces the prompt and APPEND_SYSTEM.md adds to it (XDG_CONFIG_HOME, else ~/.config); a set variable wins; no project file is a prompt" || bad "user prompt files" "$(cat "$W/up.err")"
-import json, sys
+PYTHONPATH=$HERE python3 - "$LOG" <<'EOF2' && [ ! -s "$W/up.err" ] && ok "SYSTEM.md replaces the prompt and APPEND_SYSTEM.md adds to it (XDG_CONFIG_HOME, else ~/.config); a set variable wins; no project file is a prompt" || bad "user prompt files" "$(cat "$W/up.err")"
+import json, prompt_text, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 5, len(r)
 s = [x["messages"][0]["content"] for x in r]
-builtin = "You are awl, a coding agent in a terminal."
-assert s[0].startswith(builtin) and "same command.\nWorking directory: " in s[0], s[0][:500]
+assert s[0].startswith(prompt_text.PRINT + "\nWorking directory: "), s[0][:3000]
 assert s[1].startswith("USER-SYSTEM\n\nUSER-APPEND\nWorking directory: "), s[1][:300]
+assert not any("## Rules" in x or "Nobody will answer" in x for x in s[1:4]), "a rule of awl's own beside the user's prompt"
 assert s[2].startswith("HOME-SYSTEM\n\nWorking directory: "), s[2][:300]
 assert s[3].startswith("CUSTOM-SYSTEM-PROMPT\n\nPROFILE-SUFFIX-LINE\nWorking directory: ") and "USER-" not in s[3], s[3][:300]
 assert r[4] == r[0], "set but empty/auto variables: not the built-in prompt"
@@ -999,6 +999,17 @@ assert "go" in u and "look" in u and "in the background" in u, u
 assert all(x["messages"][0]["content"].startswith("USER-SYSTEM\n\nUSER-APPEND\nWorking directory: ") for x in r)
 EOF2
 stop
+# without prompt files: a subagent has rules of its own, -p and a background agent the same ones
+serve "$W/spa.json"
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$D/spn "$AWL" -p go >/dev/null 2>&1)
+(cd "$U" && HOME=$D/sph XDG_CONFIG_HOME=$D/spn "$AWL" --bg -p "in the background" >/dev/null 2>&1 </dev/null)
+PYTHONPATH=$HERE python3 - "$LOG" <<'EOF2' && ok "the built-in prompt: -p and a background agent are told that nobody answers, a subagent gets the rules that fit it" || bad "built-in prompt by who runs" "$(head -c 300 "$LOG")"
+import json, prompt_text, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+seen = {[m["content"] for m in x["messages"] if m["role"] == "user"][0]: x["messages"][0]["content"].split("\nWorking directory: ")[0] for x in r}
+assert seen == {"go": prompt_text.PRINT, "look": prompt_text.SUBAGENT, "in the background": prompt_text.PRINT}, seen
+EOF2
+stop
 
 # 2e5. the Muse Glimmer 1.5 profile: the shared system prompt and its own effort; every other model, Glimmer 1.0 and
 # AWL_PROFILE=off get the request without a profile, byte for byte
@@ -1011,13 +1022,12 @@ for m in fake-model qwen3.8-27b Muse-Glimmer-1.0-30B; do gl AWL_MODEL=$m "$AWL" 
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE=off "$AWL" -p hi
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_SYSTEM="$W/sys.txt" "$AWL" -p hi
 gl AWL_MODEL=Muse-Glimmer-1.5-30B AWL_PROFILE="$W/prof.txt" "$AWL" -p hi
-python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: the shared prompt and effort high, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
-import json, sys
+PYTHONPATH=$HERE python3 - "$G" <<'EOF2' 2>"$W/pe" && ok "Muse Glimmer 1.5: the shared prompt and effort high, to the letter; any other model and AWL_PROFILE=off: the request without a profile, byte for byte" || bad "Glimmer's request" "$(grep Error "$W/pe") $(cat "$W/o")"
+import json, prompt_text, sys
 g = sys.argv[1]
 raw = open(g + "/raw", "rb").read().split(b"\0")[:-1]
 assert len(raw) == 9, len(raw)
-shared = ("You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. For transformations and optimizations, test a boundary case and compare the output that must be preserved "
-          "directly with the original in the same command.")
+shared = prompt_text.PRINT
 def start(model, effort):
     return ('{"model":"%s","stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"%s","max_tokens":     65536,"tools":[{"type":"function",' % (model, effort)).encode()
 keys = ["model", "stream", "stream_options", "reasoning_effort", "max_tokens", "tools", "messages"]  # no stop, no sampling
@@ -2570,11 +2580,12 @@ pkill -f "^sleep $stag\$" 2>/dev/null
 stop
 
 # 6c3. how long a job lives, told before the model can promise a service: the tool description and the start receipt
-# say awl stops it on exit. A listener started as a job answers during the run and is refused after it. One detached
-# with setsid goes on without a sandbox and ends with awl in one, so each mode's receipt says what holds there.
+# say if awl stops it on exit. In a sandbox a listener started as a job, or detached with setsid, answers during the run and
+# is refused after it. Without one both go on after a run that ends normally (#232), and the receipt says so.
 mkdir -p "$W/life"
 cat >"$W/life/listen.py" <<'EOF2'
-import os, socket, sys
+import os, signal, socket, sys
+signal.alarm(120)  # ends by itself when this test is killed
 s = socket.create_server(("127.0.0.1", 0))
 with open(sys.argv[1] + ".tmp", "w") as f: f.write(str(s.getsockname()[1]))
 os.rename(sys.argv[1] + ".tmp", sys.argv[1])
@@ -2609,21 +2620,134 @@ EOF2
   after=$(cd "$W/life" && python3 try.py "$tag" 2>&1)
   left=$(pgrep -fa "listen.py (job|detached)-$tag\$" | grep -o '[a-z]*-'"$tag" | sort -u | tr '\n' ' ')
   pkill -f "listen.py (job|detached)-$tag\$" 2>/dev/null
-  python3 - "$LOG" "$sb" "$after" "$left" "$tag" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = served ] && ok "a background job's lifetime is told first, and it ends with awl (sandbox $sb)" || bad "background job lifetime (sandbox $sb)" "rc=$rc out=$out after=$after left=$left $(tail -3 "$W/err")"
+  python3 - "$LOG" "$sb" "$after" "$left" "$tag" <<'EOF2' && [ $rc -eq 0 ] && [ "$out" = served ] && ok "a background job's lifetime is told first, and holds after awl (sandbox $sb)" || bad "background job lifetime (sandbox $sb)" "rc=$rc out=$out after=$after left=$left $(tail -3 "$W/err")"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 sb, after, left, tag = sys.argv[2:]
 tools = [m["content"] for m in r[-1]["messages"] if m["role"] == "tool"]
 assert "job reachable\ndetached reachable" in tools[2], tools
 survives = "reachable" if sb == "off" else "ConnectionRefusedError"
-assert after == f"job ConnectionRefusedError\ndetached {survives}", after
-assert left.split() == ([f"detached-{tag}"] if sb == "off" else []), left
+assert after == f"job {survives}\ndetached {survives}", after
+assert left.split() == ([f"detached-{tag}", f"job-{tag}"] if sb == "off" else []), left
 d = [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["background"]["description"]
-assert "awl stops background jobs when it exits: detach what must keep running instead" in d and "Nothing started in the sandbox outlives awl" in d, d
+stops = "awl stops background jobs when it exits: detach what must keep running instead" in d and "Nothing started in the sandbox outlives awl" in d
+goes_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs" in d
+assert (stops, goes_on) == (sb == "on", sb == "off"), d
 want = {"on": "awl stops it on exit, like anything started in the sandbox; if it must keep running, report how to start it. Stop it with: kill",
-        "off": "awl stops it on exit; detach what must keep running instead (setsid, all I/O redirected). Stop it with: kill"}[sb]
+        "off": "awl stops it on exit only if this run fails, is stopped or runs out of steps or time; after a normal end it goes on. Stop it with: kill"}[sb]
 assert want in tools[0], tools[0]
 EOF2
+  stop
+done
+
+# 6c4. AWL_SANDBOX=off and plain -p (#232): what the model started goes on after a normal end, however it was started
+# (background: true, past its timeout, `&` with awl's output open, that in a session of its own). awl names each with a
+# pid and a command that stops it, whoever reads awl's output or holds another descriptor of awl's is not kept waiting,
+# and a server that writes more than a pipe holds after awl's end goes on. Every other end, and a background agent, stops
+# them all. A python3 that is a wrapper (pyenv, mise) gives them another command line, and the clean-up still finds them.
+mkdir -p "$W/keep"
+cat >"$W/keep/s.py" <<'EOF2'
+import http.server, os, signal, sys
+signal.alarm(120)  # ends by itself when this test is killed
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        print("served " + "x" * 200000, flush=True)
+        self.send_response(200); self.end_headers(); self.wfile.write(b"up")
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1] + ".tmp", "w").write("%d %d" % (s.server_port, os.getpid()))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+s.serve_forever()
+EOF2
+cat >"$W/keep/script.py" <<'EOF2'
+import json, sys
+t, end = sys.argv[1:3]
+bash = lambda c, **k: {"tool_calls": [{"name": "bash", "arguments": {"command": c, **k}}]}
+up = lambda n: f"for i in $(seq 200); do [ -e {n}-{t} ] && break; sleep 0.05; done; echo started"
+last = {"normal": [{"content": "kept"}], "error": [{"status": 400, "content": "no"}], "steps": [{"content": "report"}],
+        "deadline": [bash("sleep 60"), {"content": "report"}], "bg": [{"content": "kept"}], "int": [bash(f"touch now-{t}; sleep 60"), {"content": "x"}]}[end]
+print(json.dumps([bash(f"python3 s.py job-{t}", background=True), bash(f"python3 s.py slow-{t}", timeout=1), bash(f"python3 s.py amp-{t} & " + up("amp")),
+                  bash(f"setsid python3 s.py own-{t} & " + up("own")), bash(up("job") + "; " + up("slow")), *last]))
+EOF2
+cat >"$W/keep/get.py" <<'EOF2'
+import sys, urllib.request
+t = sys.argv[1]
+for _ in range(2):
+    for n in ("job", "slow", "amp", "own"):
+        try: r = urllib.request.urlopen("http://127.0.0.1:%s" % open(f"{n}-{t}").read().split()[0], timeout=5).read().decode()
+        except Exception as e: r = type(e).__name__
+        print(n, r, end=" ")
+EOF2
+mkdir -p "$W/keep/wrap"
+printf '#!/bin/sh\nexec %s "$@"\n' "$(python3 -c 'import sys; print(sys.executable)')" >"$W/keep/wrap/python3"
+chmod +x "$W/keep/wrap/python3"
+keep_pids() { pgrep -fa "python3[0-9.]* s[.]py [a-z]*-$1\$" | grep -v 'bash -c' | grep -o "^[0-9]*\|[a-z]*-$1"; }
+ktag=normal$$
+python3 "$W/keep/script.py" $ktag normal >"$W/keep.json"
+serve "$W/keep.json"
+cat >"$W/keep/run.py" <<'EOF2'
+import os, subprocess, sys, time
+r, w = os.pipe()
+os.set_inheritable(w, True)
+t0 = time.time()
+p = subprocess.Popen([sys.argv[1], "-p", "go"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, pass_fds=[w], start_new_session=True)
+os.close(w)
+out, err = p.communicate(timeout=60)
+import select
+free = bool(select.select([r], [], [], 3)[0])
+print(p.returncode, out.decode().strip(), "closed" if free else "held")
+try: os.killpg(p.pid, 9)
+except ProcessLookupError: pass
+sys.stderr.write(err.decode())
+EOF2
+out=$(cd "$W/keep" && AWL_SANDBOX=off AWL_DEADLINE=12 timeout 90 python3 run.py "$AWL" 2>"$W/err")
+[ "$out" = "0 kept closed" ] && ok "-p, sandbox off: the jobs left running hold neither awl's output nor another descriptor its caller gave it" || bad "jobs left running: awl's end" "$out $(tail -5 "$W/err")"
+got=$(cd "$W/keep" && python3 get.py $ktag)
+[ "$got" = "job up slow up amp up own up job up slow up amp up own up " ] && ok "-p, sandbox off: every job answers after a normal end, also after more output than a pipe holds" || bad "jobs left running: servers" "$got"
+python3 - "$W/err" "$W/keep" $ktag <<'EOF2' && ok "-p, sandbox off: awl names each job left running, and the command it gives stops that one" || bad "jobs left running: what awl says" "$(tail -8 "$W/err")"
+import os, re, subprocess, sys, time
+err, d, t = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3]
+said = re.findall(r"background job (\d+) \((.*)\) goes on without awl: pid (\d+), output in (/tmp/awl-\d+-(?:job)?\d+\.log)\. Stop it with: (kill -- -\d+)", err)
+assert len(said) == 4 and [int(s[0]) - int(said[0][0]) for s in said] == [0, 1, 2, 3], err  # not from 1 where /tmp has logs of an earlier awl with this pid
+assert "will stop when awl exits" not in err, err
+pids = {n: int(open(f"{d}/{n}-{t}").read().split()[1]) for n in ("job", "slow", "amp", "own")}
+def alive(p):
+    try: return open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError: return False
+for (_, cmd, pid, log, stop), n in zip(said, pids):
+    assert f"s.py {n}-{t}" in cmd and alive(int(pid)), (cmd, pid, n)
+    assert open(log).read().count("served ") == 2, (n, os.path.getsize(log))
+    assert alive(pids[n]), n
+    subprocess.run(["bash", "-c", stop], check=True)
+    for _ in range(100):
+        if not alive(pids[n]): break
+        time.sleep(0.02)
+    assert not alive(pids[n]), (n, stop)
+EOF2
+pkill -f "python3[0-9.]* s[.]py [a-z]*-$ktag\$"
+stop
+for end in error steps deadline int bg; do
+  ktag=$end$$
+  python3 "$W/keep/script.py" $ktag $end >"$W/keep.json"
+  serve "$W/keep.json"
+  lim=(AWL_DEADLINE=60)
+  how=(-p go)
+  want=1
+  [ $end = int ] && want=130
+  [ $end = bg ] && how=(--bg -p go) && lim=(AWL_DEADLINE=12) && want=0
+  [ $end = steps ] && lim=(AWL_MAX_STEPS=5)
+  [ $end = deadline ] && lim=(AWL_DEADLINE=9)
+  (cd "$W/keep" && exec env AWL_SANDBOX=off "${lim[@]}" PATH="$W/keep/wrap:$PATH" "$AWL" "${how[@]}" >/dev/null 2>"$W/err" </dev/null) &
+  kpid=$!
+  if [ $end = int ]; then
+    for _ in $(seq 400); do [ -e "$W/keep/now-$ktag" ] && break; sleep 0.05; done
+    kill -INT $kpid
+  fi
+  wait $kpid
+  rc=$?
+  left=$(keep_pids "$ktag")
+  [ $rc = $want ] && [ -s "$W/keep/slow-$ktag" ] && [ -s "$W/keep/job-$ktag" ] && [ -s "$W/keep/own-$ktag" ] && [ -z "$left" ] && ! grep -q "goes on without awl" "$W/err" && ok "sandbox off: a run that ends otherwise ($end) stops its jobs" || bad "jobs after another end ($end)" "rc=$rc left: $left $(tail -4 "$W/err")"
+  pkill -f "python3[0-9.]* s[.]py [a-z]*-$ktag\$"
   stop
 done
 

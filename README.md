@@ -13,7 +13,7 @@ model. Say it "owl".*
 - **Use the model you want.** awl works with any OpenAI-compatible server: a model on your own GPU, or a hosted API.
 - **Fewer questions.** Commands run in a sandbox, so awl doesn't ask before each one. It asks when a command
   needs the network.
-- **Little to install.** One program of under 2 MB, plus bubblewrap for the sandbox. No telemetry.
+- **Little to install.** One program of about 1.4 MB, plus bubblewrap for the sandbox. No telemetry.
 
 ## Install
 
@@ -100,15 +100,36 @@ The sandbox has limits:
 
 ## How it compares
 
-So far, awl has not solved more tasks than the best of the others. Tasks solved on one RTX 4090:
+**Terminal-Bench 2.1, all 88 tasks, with Muse Glimmer 1.5 (4-bit) on one GPU:**
 
-| Test | awl | Others |
-|---|---|---|
-| Terminal-Bench 2.1, 10 tasks once each, with Muse Glimmer 1.5 | 8 of 10 | Pi 8, Oppi 10, goose 10 |
-| Terminal-Bench 2.0, 20 tasks twice each, with Inkling 2 Mini | 26 of 40 | Pi 27, OpenCode 29 |
+| | awl | Pi 1.10.0 |
+|---|---:|---:|
+| Tasks solved | **76 (86.4%)** | 75.0% (65 of 87, then 66 of 88) |
 
-These are small samples, run by awl's author, and awl had been tuned on the first set.
-[docs/comparison.md](docs/comparison.md) has the tokens, the times, every task and how to run them again.
+Pi's result is the average of its two runs on the
+[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard) on 2026-12-25; we ran awl once,
+with that board's settings, on another machine. The lead could still be luck: if both were equally good, a gap as large as
+the one to Pi's better run would come up by chance about 8 times in 100 (p = 0.085). awl had been run
+before on most of the tasks, and developed with some. On the 23 that we find no earlier awl run of, it solved 18.
+
+**The program itself, awl v0.7.0 and Pi 1.11.0 on one machine, without a model:**
+
+| | awl | Pi |
+|---|---:|---:|
+| Size, with what it needs | **1.5 MB** | 125 MB |
+| Start to the first request | **8 ms** | 308 ms |
+| Between model calls, after a short command | **4.6 ms** | 8.0 ms |
+| Between model calls, after reading a file | **0.9 ms** | 6.8 ms |
+| Memory, waiting for you | **1.4 MB** | 89 MB |
+| Memory, peak in a run of 100 calls | **12 MB** | 121 MB |
+| CPU time of that run | **1.1 s** | 5.0 s |
+
+awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. The first request is about
+equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
+
+[docs/comparison.md](docs/comparison.md) has how each number was measured, what differed, and where Pi is
+equal or better. In two smaller, older tests others solved more tasks than awl: Oppi and goose 10 of 10, awl and Pi 8;
+OpenCode 29 of 40, Pi 27, awl 26.
 
 ## More
 

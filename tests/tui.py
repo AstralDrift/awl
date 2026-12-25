@@ -23,6 +23,7 @@ import time
 import unicodedata
 
 import budget
+import prompt_text
 
 AWL = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -2886,6 +2887,29 @@ def child_ends():
 child_ends()
 
 
+def job_procs(awl):
+    """What the kernel says of awl's children and theirs (#288: a job shown as running after its end)."""
+    kids, out, todo = {}, [], [awl]
+    for p in glob.glob("/proc/[0-9]*/stat"):
+        try:
+            pid, rest = open(p).read().split(" (", 1)
+            kids.setdefault(int(rest.rsplit(")", 1)[1].split()[1]), []).append(int(pid))
+        except OSError:
+            continue
+    while todo:
+        q = todo.pop()
+        todo += kids.get(q, [])
+        for f in ("cmdline", "status", "wchan", "syscall", "stack"):
+            try:
+                s = open("/proc/%d/%s" % (q, f)).read().replace("\0", " ")
+            except OSError as e:
+                s = e.strerror
+            if f == "status":
+                s = " ".join(r for r in s.split("\n") if re.match("State|PPid|NSpid|Sig|Shd", r))
+            out.append("%d %s: %s" % (q, f, s.strip()[-300:]))
+    return "\n".join(out)
+
+
 def job_view():
     """Background shell jobs in the \u2190 view: what they print (credentials withheld, control codes out), how they ended, and
     x to stop one: its whole process group and nothing else, no request for it, and the model told who stopped it."""
@@ -2907,7 +2931,10 @@ def job_view():
     x = Tui([bash(noisy, background=True), bash("sleep 6%d.25" % n, background=True), bash("echo out; exit 3", background=True), {"content": "all started"}, {"content": "carried on"}, {"content": "carried on"}])
     x.send("go\r")
     x.until("all started")
-    x.until("exited with code 3")
+    end = time.time() + 6
+    while not (told := b"exited with code 3" in open(x.log, "rb").read()) and time.time() < end:
+        time.sleep(0.05)
+    check("a short job's end is told to the model at once", told, "" if told else job_procs(x.pid) + "".join("\n%s: %r" % (f, open(f, "rb").read()[-300:]) for f in glob.glob("/tmp/awl-%d-*" % x.pid)))
     check("the status line counts the jobs that run", x.until("\u25c6 2 jobs running \u00b7 \u2190"), x.plain()[-300:])
     time.sleep(0.5)
     x.send("\x1b[D")
@@ -6186,13 +6213,9 @@ def glimmer_profile():
     def plain(b):
         return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
 
-    shared = ("You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools."
-              " For transformations and optimizations, test a boundary case and compare the output"
-              " that must be preserved directly with the original in the same command.")
-
     def seen(r):
         s = r["messages"][0]["content"]
-        kind = "shared" if s.split("\n")[0] == shared else "?"
+        kind = "shared" if s.startswith(prompt_text.TUI + "\nWorking directory: ") else "?"
         model = re.search(r"\nModel: (.*)\n", s).group(1)
         return r["model"], model, r.get("reasoning_effort"), kind
 
