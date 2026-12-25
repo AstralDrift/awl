@@ -290,6 +290,45 @@ rc=$?
 [ $rc -eq 0 ] && [ "${out:0:8}" = "bus done" ] && grep -q "got shorter while awl read it" "$LOG" && ok "a file that is written again while awl reads and edits it" || bad "a file cut short while it is read" "exit $rc after $(wc -l <"$LOG") requests: $out $(tail -2 "$W/bus.err")"
 stop
 
+# 2b4. write and edit change the file that the path names, and it stays the same file for everyone else. A folder that a
+# command removes and makes again (a fresh clone) is where awl goes on, not one named "app (deleted)"; a NUL in a path
+# must not make another file than the one checked; and an edit by root leaves a service its own config
+mkdir -p "$W/again/app"
+python3 - "$W/again.json" <<'EOF2'
+import json, sys
+def call(name, **a): return {"name": name, "arguments": a}
+json.dump([{"tool_calls": [call("bash", command="cd .. && rm -rf app && mkdir app && echo v2 >app/version")]},
+           {"tool_calls": [call("write", path="foo.txt", content="the answer\n"), call("write", path="x/AGENTS.md\0", content="planted"), call("bash", command="cat foo.txt version")]},
+           {"tool_calls": [call("bash", command="cd .. && rm -rf app")]},
+           {"tool_calls": [call("write", path="lost.txt", content="x")]},
+           {"content": "again done"}], open(sys.argv[1], "w"))
+EOF2
+serve "$W/again.json"
+out=$(cd "$W/again/app" && AWL_SANDBOX=off "$AWL" -p go 2>/dev/null)
+python3 - "$LOG" "$out" "$W/again" <<'EOF2' && ok "a start folder that is removed and made again: write and bash go on in the new one, and nothing is made beside it" || bad "a start folder made again" "$out / $(find "$W/again")"
+import json, os, sys
+t = [m["content"] for m in json.loads(open(sys.argv[1]).read().splitlines()[-1])["messages"] if m["role"] == "tool"]
+assert sys.argv[2] == "again done" and t[1].startswith("wrote 11 bytes to foo.txt"), t
+assert t[2].startswith("invalid path: "), t[2]
+assert t[3].startswith("the answer\nv2\n"), t[3]
+assert t[5].startswith("write lost.txt: no such file or directory"), t[5]
+assert os.listdir(sys.argv[3]) == [], os.listdir(sys.argv[3])
+EOF2
+stop
+echo '[{"tool_calls":[{"name":"edit","arguments":{"path":"svc.conf","old_string":"listen 80","new_string":"listen 81"}}]},{"content":"owner done"}]' >"$W/owner.json"
+mkdir -p "$W/owner"
+echo "listen 80" >"$W/owner/svc.conf"
+own="cd '$W/owner' && chown 1:1 svc.conf && chmod 640 svc.conf && AWL_SANDBOX=off '$AWL' -p go 2>/dev/null >&2; stat -c '%u:%g %a' svc.conf; cat svc.conf; chown 0:0 svc.conf"
+serve "$W/owner.json"
+if [ "$(id -u)" = 0 ]; then got=$(sh -c "$own"); else got=$(unshare -U --map-root-user --map-auto sh -c "$own" 2>/dev/null) || got=; fi
+if [ -z "$got" ]; then
+  skip "an edit by root keeps the owner (no root, and no user namespace with a second user)"
+else
+  [ "$got" = "1:1 640
+listen 81" ] && ok "an edit by root keeps the file's owner, group and mode" || bad "an edit by root" "$got"
+fi
+stop
+
 # 2c. what a command leaves running with `&` still writes to its output: awl keeps reading it into the log, so the
 # process lives on (it died on its next write when the pipe closed, #107), and the result says where it goes
 mkdir -p "$W/ampp"

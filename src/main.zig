@@ -278,9 +278,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     @import("look.zig").mono = ui.no_color;
     ui.loadTheme();
 
-    var cwd_b: [4096]u8 = undefined;
-    const cwd_rc = linux.getcwd(&cwd_b, cwd_b.len);
-    const cwd = if (linux.errno(cwd_rc) == .SUCCESS) std.mem.sliceTo(&cwd_b, 0) else ".";
+    const cwd = tools.workdir();
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
     const mcp = @import("mcp.zig");
     mcp.hide(); // awl's settings are locked, or known not to be, before any of them is read

@@ -568,6 +568,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     verdict = .{};
     guard_ok = false;
     summary.ran = .not_run;
+    _ = workdir();
     reapJobs(out, true);
     _ = sweepGuarded(out, false); // what the user made since the last call is theirs
     own_at = out.len;
@@ -583,6 +584,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const p = std.json.parseFromSliceLeaky(struct { path: Str, offset: ?Int(usize) = null, limit: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         sum(&r, name, "{s}", .{path});
+        if (cannotBePath(path, out)) return r;
         r.ok = try read(path, if (p.offset) |o| o.v else 1, if (p.limit) |l| l.v else null, out, true);
         if (r.ok) files_read.note(path);
     } else if (eq(u8, name, "write")) {
@@ -590,7 +592,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const path = p.path.v;
         const content = p.content.v;
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
-        if (outside(path, out)) return r;
+        if (cannotBePath(path, out) or outside(path, out)) return r;
         const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
         defer if (was) |m| m.deinit();
         if (showsBefore(path)) ui.diff(path, if (was) |m| m.bytes else null, content, true);
@@ -605,7 +607,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
-        if (outside(path, out)) {
+        if (cannotBePath(path, out) or outside(path, out)) {
             sum(&r, name, "{s}", .{path});
             return r;
         }
@@ -1398,12 +1400,20 @@ const summary = @import("summary.zig");
 const session = @import("session.zig");
 const agents = @import("agents.zig");
 
-fn workdir() []const u8 {
-    const S = struct {
-        var b: [4096]u8 = undefined;
+pub fn workdir() []const u8 {
+    const last_known = struct {
+        var b: [4096]u8 = .{0} ** 4096;
     };
-    const rc = linux.getcwd(&S.b, S.b.len);
-    return if (linux.errno(rc) == .SUCCESS) std.mem.sliceTo(&S.b, 0) else ".";
+    const p = std.mem.sliceTo(&last_known.b, 0);
+    if (linux.errno(linux.getcwd(&last_known.b, last_known.b.len)) == .SUCCESS) return std.mem.sliceTo(&last_known.b, 0);
+    const made_again = p.len > 0 and linux.errno(linux.chdir(@ptrCast(&last_known.b))) == .SUCCESS;
+    return if (made_again) p else ".";
+}
+
+fn cannotBePath(path: []const u8, out: *Buf) bool {
+    const can = path.len < 4096 and std.mem.indexOfScalar(u8, path, 0) == null;
+    if (!can) out.add("invalid path: it is over 4095 bytes or has a NUL byte in it");
+    return !can;
 }
 
 fn deadLink(path: []const u8, out: *Buf) bool {
@@ -2582,7 +2592,11 @@ fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
 fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Buf) bool {
     var ab: [4096]u8 = undefined;
     var rb: [4096]u8 = undefined;
-    const real = sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &rb);
+    var found = sandbox.realPath(sandbox.absolute(path, workdir(), &ab), &rb);
+    for (0..3) |_| {
+        if (!found.leads_there) found = sandbox.realPath(sandbox.absolute(path, workdir(), &ab), &rb);
+    }
+    const real = found.text;
     const slash = std.mem.lastIndexOfScalar(u8, real, '/') orelse return errMsg(out, "write", path, error.Sys);
     const leaf = real[slash + 1 ..];
     if (leaf.len == 0) return errMsg(out, "write", path, error.IsDir);
@@ -2593,6 +2607,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     };
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
     if (deadLink(path, out)) return false;
+    if (!found.leads_there) return errMsg(out, "write", path, error.NotFound);
     if (sandbox.unlockable()) |why| return notLocked(out, "written", why);
     if (!sandbox.writable(real)) return errMsg(out, "write", path, error.Access); // before any folder is made
     var rnd: [4]u8 = undefined;
@@ -2622,13 +2637,20 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     var fmode: linux.mode_t = if (was) |w| w.file else 0o644;
     var zl: [256]u8 = undefined;
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true }, &st)) == .SUCCESS) fmode = st.mode & if (was) |w| w.file else 0o7777;
+    const there = linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true, .TYPE = true, .UID = true, .GID = true }, &st)) == .SUCCESS;
+    const old_file = there and linux.S.ISREG(st.mode);
+    if (there and linux.S.ISDIR(st.mode)) return errMsg(out, "write", path, error.IsDir);
+    if (there and !old_file and !linux.S.ISFIFO(st.mode) and was == null) return errMsg(out, "write", path, error.NotRegular);
+    if (old_file) fmode = st.mode & if (was) |w| w.file else 0o7777;
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));
+    const same_owner = old_file and linux.errno(linux.fchown(fd, st.uid, st.gid)) == .SUCCESS;
+    if (old_file and !same_owner) _ = linux.fchown(fd, std.math.maxInt(u32), st.gid);
     const filled = for (parts) |p| {
         sys.writeAll(fd, p) catch |e| break e;
     } else {};
+    if (old_file) _ = linux.fchmod(fd, if (same_owner) fmode else fmode & 0o777);
     sys.close(fd);
     const done = if (filled) sys.check(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) else |e| e;
     _ = done catch |e| {
@@ -4651,6 +4673,42 @@ test "read: no line of a private key, wherever it starts or stops; the numbers s
     out.reset();
     try t.expect(try read(f, 200, 1, &out, false));
     try t.expect(std.mem.startsWith(u8, out.items(), "200→" ++ line));
+}
+
+test "write: the file keeps its mode whatever the umask, a pipe is replaced, and a socket and what is no path are not" {
+    var b: [64]u8 = undefined;
+    const p = try std.fmt.bufPrintZ(&b, "/tmp/awl-keeps-{d}", .{linux.getpid()});
+    defer _ = linux.unlink(p);
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    try t.expect(write(p, &.{"one"}, &out));
+    var st: linux.Statx = undefined;
+    const before = linux.syscall1(.umask, 0o077);
+    defer _ = linux.syscall1(.umask, before);
+    for ([_]linux.mode_t{ 0o664, 0o777, 0o600, 0o2775, 0o4755 }) |perm| {
+        _ = linux.chmod(p, perm);
+        try t.expect(write(p, &.{"two"}, &out));
+        _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .MODE = true }, &st);
+        try t.expectEqual(perm, st.mode & 0o7777);
+    }
+    _ = linux.unlink(p);
+    _ = linux.mknodat(linux.AT.FDCWD, p, linux.S.IFIFO | 0o600, 0);
+    try t.expect(write(p, &.{"three"}, &out));
+    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
+    try t.expect(linux.S.ISREG(st.mode));
+    _ = linux.unlink(p);
+    _ = linux.mknodat(linux.AT.FDCWD, p, linux.S.IFSOCK | 0o600, 0);
+    out.reset();
+    try t.expect(!write(p, &.{"three"}, &out));
+    try t.expect(std.mem.indexOf(u8, out.items(), "is not a regular file") != null);
+    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
+    try t.expect(linux.S.ISSOCK(st.mode));
+    try t.expect(writeAs(p, &.{"as it was"}, .{ .file = 0o640, .folders = 0o755 }, &out));
+    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true, .MODE = true }, &st);
+    try t.expect(linux.S.ISREG(st.mode));
+    out.reset();
+    try t.expect(cannotBePath("AGENTS.md\x00", &out) and cannotBePath("a/" ** 2048, &out));
+    try t.expect(!cannotBePath("a b.txt", &out) and !cannotBePath("a/" ** 2047, &out));
 }
 
 test "edit: a file that another program cuts short meanwhile ends the call, not awl, and no zeros are written" {

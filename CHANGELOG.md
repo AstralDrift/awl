@@ -86,6 +86,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Reading or editing a file that another program writes again at that moment (a job's log, a results file) no longer ends awl
   with a bus error, and the run with it. The call says that the file got shorter meanwhile; an edit changes nothing then
   (it could write NUL bytes in place of the lost end), and an image or a PDF is not sent.
+- `write` and `edit` keep a file's owner, group and mode. The new text went into a new file of awl's user with the umask
+  applied, so after an edit by root in a container a service could not read its own config.
+- `write` refuses a device or a socket, which it replaced with a file (`/dev/null`, for root), and a path with a NUL byte or over 4095
+  bytes, which named another file than the one awl checked and reported.
+- When the folder awl was started in is removed and made again (`rm -rf app && git clone … app`), awl goes on in the new
+  one. `write` made a folder named `app (deleted)` beside it and said it wrote the file.
 - After a full disk has room again, the session file and the text log the model searches after a context reset have every
   message. What did not fit was gone, and the line numbers the model got for later results were wrong. While the log
   lacks messages, a reset makes a summary instead of naming it.
