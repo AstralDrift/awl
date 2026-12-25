@@ -141,6 +141,14 @@ It prints three sections.
    A refusal the model worked around stands out.
    The same "what followed" is what a desire-path report looks for.
 
+**A fork** (`/fork`, `f` in the agents view) is a file of its own: the first line of the original with
+`"fork"` (the original's file name) and `"fork_lines"` (how many lines the original had, the first among them) before `"cwd"`,
+then those lines as they were, then what the fork adds, from a `start` record (`resume`) on. The name `… (fork)` is in
+`<name>.title`. An older awl opens it as any other session. The list marks a fork `[fork]`, and counts and times only
+what came after the copied lines, so a request and its tokens count once, in the original; so do the totals
+of `awl log FORK`, which shows the copied lines too and says how many they are, and `--approvals`. `--json` has `fork`,
+the original's name. `--review` counts all that is in the file.
+
 The file holds two kinds of lines. **Messages** are the conversation as the model gets it (user,
 assistant with its `reasoning_content` and `tool_calls`, tool results), unchanged since before
 records. **Records** are what awl knows about them: lines `{"awl":"<kind>","t":"<UTC time, ms>",…}`,

@@ -142,6 +142,7 @@ pub const Event = struct {
     status: []const u8 = "", // tool: recorded, else read off the result where that is certain, else ""
     exit: ?u32 = null,
     stray: enum { no, guessed, alone } = .no,
+    copied: bool = false,
 };
 pub const Call = struct { name: []const u8, args: []const u8, id: []const u8 = "" };
 
@@ -155,6 +156,8 @@ pub const Reader = struct {
     calls: []Call = &.{},
     next_call: usize = 0,
     first: bool = true,
+    line: u64 = 0,
+    copies: u64 = 0,
     torn: usize = 0,
     first_rec: Rec = .{},
     last_rec: Rec = .{},
@@ -171,9 +174,16 @@ pub const Reader = struct {
     }
 
     pub fn next(r: *Reader) ?Event {
+        var e = r.read() orelse return null;
+        e.copied = r.line - @intFromBool(r.redo != null) <= r.copies;
+        return e;
+    }
+
+    fn read(r: *Reader) ?Event {
         const eq = std.mem.eql;
         while (true) {
             const line = r.redo orelse r.it.next() orelse return r.unanswered() orelse r.takeAlone();
+            r.line += @intFromBool(r.redo == null);
             r.redo = null;
             const was_first = r.first;
             r.first = false;
@@ -189,6 +199,7 @@ pub const Reader = struct {
                 const l = Rec{ .raw = line, .mem = &r.fba, .clean = r.clean };
                 const k = l.str("awl");
                 if (!l.has("t")) { // the meta line
+                    if (was_first) r.copies = l.num("fork_lines") orelse 0;
                     if (was_first or l.has("cwd")) return .{ .kind = .session, .rec = l };
                     r.torn += 1;
                     continue;
@@ -399,6 +410,8 @@ pub const Stats = struct {
     cwd: []const u8 = "",
     ui: []const u8 = "",
     first_prompt: []const u8 = "",
+    fork: []const u8 = "",
+    with_copied: bool = false,
 
     fn openRun(st: *Stats) void {
         st.run_open = true;
@@ -410,6 +423,10 @@ pub const Stats = struct {
         const eq = std.mem.eql;
         const retry_from = st.retry_from;
         st.retry_from = null;
+        if (e.copied and !st.with_copied and e.kind != .session) {
+            if (e.kind == .prompt and st.first_prompt.len == 0 and !byAwl(e)) st.first_prompt = afterNotes(e);
+            return;
+        }
         if (e.t) |t| {
             if (st.start == null) st.start = t;
             st.last = t + @as(i64, @intCast(if (e.kind == .end) 0 else @min(e.rec.num("ms") orelse 0, 1 << 40))); // an end record is stamped at the end
@@ -418,6 +435,8 @@ pub const Stats = struct {
             .session => {
                 st.cwd = e.rec.str("cwd");
                 st.model = e.rec.str("model");
+                const from = e.rec.str("fork");
+                st.fork = std.mem.cutSuffix(u8, from, ".jsonl") orelse from;
             },
             .start => {
                 st.was_open = st.run_open;
@@ -427,8 +446,7 @@ pub const Stats = struct {
                 if (e.rec.opt("model")) |m| st.model = m;
             },
             .prompt => {
-                const note = if (e.rec.opt("by")) |by| eq(u8, by, "awl") else awlNote(e.text);
-                if (note) return;
+                if (byAwl(e)) return;
                 if (e.rec.raw.len > 0 and !st.run_open) st.openRun();
                 st.prompts += 1;
                 if (st.first_prompt.len == 0) st.first_prompt = afterNotes(e);
@@ -536,6 +554,10 @@ fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
         if (w.len > 0) return w;
     };
     return null;
+}
+
+fn byAwl(e: *const Event) bool {
+    return if (e.rec.opt("by")) |by| std.mem.eql(u8, by, "awl") else awlNote(e.text);
 }
 
 /// A user message awl wrote itself, in a session without records to say so.
@@ -1522,6 +1544,7 @@ pub const Approvals = struct {
         var pending: ?Pending = null;
         var wait_next: ?usize = null; // last -p refusal still looking for the next call
         while (rd.next()) |e| {
+            if (e.copied) continue;
             switch (e.kind) {
                 .start => print_ui = eq(u8, e.rec.str("ui"), "print"),
                 .approval => {
@@ -1930,11 +1953,14 @@ fn show(o: *Buf, nm: []const u8, p: []const u8, file: *File, opts: Opts, json: b
     var rd: Reader = undefined;
     rd.init(file.text.items());
     rd.clean = !json;
-    var st = Stats{};
+    var st = Stats{ .with_copied = true };
+    var own_files: [512][]const u8 = undefined;
+    var own = Stats{ .files = &own_files };
     var day: i64 = std.math.minInt(i64);
     var header = false;
     while (rd.next()) |e| {
         st.add(&e, rd.fba.allocator());
+        own.add(&e, rd.fba.allocator());
         if (json) {
             if (e.kind == .session) {
                 o.add("{\"type\":\"session\",\"session\":");
@@ -1956,6 +1982,7 @@ fn show(o: *Buf, nm: []const u8, p: []const u8, file: *File, opts: Opts, json: b
                 o.print(" {s}\n", .{nm});
                 o.print("file    {s}\n", .{p});
                 if (e.kind == .session) o.print("folder  {s}\n", .{e.rec.str("cwd")});
+                if (own.fork.len > 0) o.print("fork of {s} ({d} lines copied from it, not in the totals)\n", .{ own.fork, rd.copies });
                 var tb: [32]u8 = undefined;
                 var zb: [16]u8 = undefined;
                 if (nameTime(nm)) |t| o.print("started {s} {s}\n", .{ opts.zone.fmt(t, true, &tb), opts.zone.name(t, &zb) });
@@ -1966,11 +1993,11 @@ fn show(o: *Buf, nm: []const u8, p: []const u8, file: *File, opts: Opts, json: b
         }
         flush(o, false);
     }
-    if (st.run_open) st.no_end += 1;
+    if (own.run_open) own.no_end += 1;
     if (!json) {
         if (!header) o.print("{s}: no session lines\n", .{p}) else {
             if (st.run_open) noEnd(o, opts);
-            footer(o, &st, opts);
+            footer(o, &own, opts);
         }
     }
     flush(o, true);
@@ -2018,6 +2045,7 @@ pub fn row(o: *Buf, opts: Opts, index: usize, st: *const Stats, t0: ?i64, t1: ?i
     o.add("  ");
     if (std.mem.eql(u8, st.ui, "bg")) o.add("[agent] ");
     if (std.mem.eql(u8, st.ui, "sub")) o.add("[sub] ");
+    if (st.fork.len > 0) o.add("[fork] ");
     oneLine(o, std.mem.trim(u8, st.first_prompt, " \t\r\n"), 72);
     // what went wrong, each kind that happened: [2 failed, 1 refused, stopped mid-run]
     var sep: []const u8 = "  [";
@@ -2046,6 +2074,10 @@ fn jsonRow(o: *Buf, nm: []const u8, p: []const u8, st: *const Stats, t0: ?i64, t
     bufm.str(o, st.model);
     o.add(",\"ui\":");
     bufm.str(o, st.ui);
+    if (st.fork.len > 0) {
+        o.add(",\"fork\":");
+        bufm.str(o, st.fork);
+    }
     o.print(",\"recorded\":{s},\"prompts\":{d},\"tool_calls\":{d},\"commands\":{d},\"failed\":{d},\"timed_out\":{d},\"refused\":{d},\"declined\":{d},\"approvals\":{d},\"network_approvals\":{d},\"requests\":{d},\"tokens_in\":{d},\"tokens_out\":{d},\"tokens_cached\":{d},\"worked_ms\":{d},\"model_ms\":{d},\"first_token_ms\":{?d},\"tool_ms\":{d},\"approval_ms\":{d},\"retry_ms\":{d},\"other_ms\":{?d},\"compact_ms\":{d},\"unfinished\":{d},\"no_end\":{d},\"files_written\":[", .{ if (st.start != null) "true" else "false", st.prompts, st.tools, st.commands, st.failed, st.timed_out, st.refused, st.declined, st.yes, st.net_yes, st.requests, st.in, st.out, st.cached, st.worked_ms, st.model_ms, if (st.first_missing > 0) null else st.first_ms, st.tool_ms, st.asked_ms, st.retry_ms, otherMs(st), st.compact_ms, st.unfinished, st.no_end });
     for (st.files[0..st.n_files], 0..) |f, i| {
         if (i > 0) o.byte(',');

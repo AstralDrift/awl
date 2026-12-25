@@ -11,6 +11,7 @@
 //! matcher reads through it (`lit`, `run`). A code inside a key goes with the key.
 const std = @import("std");
 const Buf = @import("buf.zig").Buf;
+const marked = @import("marked.zig");
 
 pub const marker = "[REDACTED]";
 pub var on = true;
@@ -31,6 +32,56 @@ pub const Part = struct {
     open: bool = false, // more may follow
     from: usize = 0, // what is shown starts here (0: at the start); the bytes before it are read all the same
     near: usize = 0, // text before `b` was dropped: up to here an AWS key id or name in it may count
+    hits: ?*Buf = null,
+};
+
+const Hit = struct { from: usize, to: usize };
+
+pub fn scanMarked(json: []u8) usize {
+    if (std.mem.indexOf(u8, json, "\\u001") == null) return scan(json).len;
+    var plain = Buf.init(json.len);
+    defer plain.free();
+    var it = Pieces{ .json = json };
+    while (it.next()) |x| plain.add(x.shown);
+    var hits = Buf.init((json.len / marker.len + 1) * @sizeOf(Hit));
+    defer hits.free();
+    if (pass(false, plain.items(), .{ .hits = &hits }).hits == 0) return json.len;
+    var w: usize = 0;
+    var at: usize = 0;
+    var left: []const Hit = @alignCast(std.mem.bytesAsSlice(Hit, hits.items()));
+    var ends: usize = 0;
+    it.i = 0;
+    while (it.next()) |x| {
+        if (left.len > 0 and at > left[0].from and x.shown.len == 0) {
+            ends += 1;
+        } else if (left.len == 0 or at + x.shown.len <= left[0].from) {
+            std.mem.copyForwards(u8, json[w..][0..x.bytes.len], x.bytes);
+            w += x.bytes.len;
+        }
+        at += x.shown.len;
+        if (left.len == 0 or at < left[0].to) continue;
+        for ([_][]const u8{ if (ends % 2 == 1) marked.item_in_json else "", marker }) |s| {
+            @memcpy(json[w..][0..s.len], s);
+            w += s.len;
+        }
+        ends = 0;
+        left = left[1..];
+    }
+    return w;
+}
+
+const Pieces = struct {
+    json: []const u8,
+    i: usize = 0,
+
+    fn next(self: *Pieces) ?struct { bytes: []const u8, shown: []const u8 } {
+        const rest = self.json[self.i..];
+        if (rest.len == 0) return null;
+        const as = marked.inJson(rest);
+        const n: usize = if (as != null) marked.in_json_len else if (std.mem.startsWith(u8, rest, "\\\\")) 2 else 1;
+        self.i += n;
+        return .{ .bytes = rest[0..n], .shown = as orelse rest[0..n] };
+    }
 };
 
 /// Replace each credential in `b` with `marker`, moving the rest down. Returns the new length
@@ -93,6 +144,7 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
                 maybe = end + 160;
             };
             if (if (c == '-') pem(b, i, b[0..w]) else if (start) match(b, i, i < near and !inside, &dead) else null) |m| {
+                if (part.hits) |hits| hits.add(std.mem.asBytes(&Hit{ .from = i + m.keep, .to = m.end }));
                 if (live and sure == null and m.end > word_at) sure = endFrom(b[0..w]);
                 p2 = b[m.end - 2];
                 p1 = b[m.end - 1];
@@ -1341,6 +1393,24 @@ test "a secret that JSON escapes: whole and cut, also escaped twice" {
     out.reset();
     addWithheld(&out, "a path ab\\/ce, a line\\nab and " ++ "\\" ** 40, own, false);
     try t.expectEqualStrings("a path ab\\/ce, a line\\nab and " ++ "\\" ** 40, out.items());
+}
+
+test "scanMarked: the marks of a prompt's record are read as what they stand for, and those around a key stay" {
+    const slash = "\\u001f";
+    const item = "\\u001c";
+    for ([_][2][]const u8{
+        .{ "aws_secret_access_key=" ++ aws_secret[0..13] ++ slash ++ aws_secret[14..21] ++ slash ++ aws_secret[22..] ++ "\\u001d", "aws_secret_access_key=[REDACTED]\\u001d" },
+        .{ slash ++ ghp ++ "\\u001d " ++ "\\u001e" ++ slk, slash ++ "[REDACTED]\\u001d \\u001e[REDACTED]" },
+        .{ item ++ ghp ++ "\\nb" ++ item, item ++ "[REDACTED]\\nb" ++ item },
+        .{ ghp[0..8] ++ item ++ ghp[8..] ++ " b" ++ item, item ++ "[REDACTED] b" ++ item },
+        .{ ghp[0..8] ++ item ++ ghp[8..20] ++ item ++ ghp[20..], "[REDACTED]" },
+        .{ slash ++ "a \\\\u001f" ++ ghp, slash ++ "a \\\\u001f" ++ ghp },
+        .{ "key " ++ ghp, "key [REDACTED]" },
+    }) |c| {
+        var b: [1024]u8 = undefined;
+        @memcpy(b[0..c[0].len], c[0]);
+        try t.expectEqualStrings(c[1], b[0..scanMarked(b[0..c[0].len])]);
+    }
 }
 
 test "wholeMarkers: a cut never goes through a marker" {
