@@ -6,6 +6,10 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- Typing `/` at the start of a prompt opens the commands under it, as `/` after a space opens the skills:
+  the built-ins, the prompt commands and the skills (as `/skill:NAME`), filtered as you type. ↑↓ choose,
+  Tab fills the highlighted one in, Enter too once you have typed a letter or moved; Esc closes.
+  Tab with the menu closed still opens the picker.
 - The built-in prompt has a short list of rules for finishing a task: copy what cannot be made again before a risky step, check
   the final state the way the task says it will be used, check again after a later change, clean up only what the model
   made, and say what was guessed or not verified. With `-p` and in background agents it also says that nobody will answer

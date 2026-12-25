@@ -1193,16 +1193,51 @@ def inputs():
     check("tab completes a unique /command", until(f4, "/undo"), out[0][-120:])
     out[0] = b""
     os.write(f4, b"\x15/co\t")
-    check("tab on /co opens the command picker", until(f4, "commands") and until(f4, "/compact"), out[0][-300:])
+    check("tab on /co fills the highlighted command", until(f4, "/copy") and b"fills in" not in out[0], out[0][-300:])
+    out[0] = b""
+    os.write(f4, b"\x15/")
+    until(f4, "commands")  # the live menu, then close it: Tab with no menu opens the picker
+    os.write(f4, b"\x1b")
+    time.sleep(0.2)
+    out[0] = b""
+    os.write(f4, b"co\t")
     check("the picker says what each command does", until(f4, "/copy code   copy its last code block") and until(f4, "/compact     summarize"), out[0][-400:])
     check("the picker filters on command names, not descriptions", until(f4, "commands \u00b7 4 of ") and b"/review" not in out[0], out[0][-400:])
     os.write(f4, b"\x1b")
     time.sleep(0.2)
     out[0] = b""
-    os.write(f4, b"\x15/\t")
+    os.write(f4, b"\x15/")
+    until(f4, "commands")
+    os.write(f4, b"\x1b")
+    time.sleep(0.2)
+    out[0] = b""
+    os.write(f4, b"\t")
     check("a picker with more rows than it shows says how many are below", until(f4, "Esc \u00b7 ") and until(f4, " more below"), out[0][-300:])
     os.write(f4, b"\x1b")
     time.sleep(0.2)
+    out[0] = b""
+    os.kill(p4, signal.SIGKILL)
+    os.waitpid(p4, 0)
+    p4, f4 = start()  # a fresh prompt: the picker above left no key behind
+    until(f4, "› ")
+    out[0] = b""
+    os.write(f4, b"/")
+    check("/ at the start opens the commands menu", until(f4, "commands") and until(f4, "/help") and until(f4, "this list"), out[0][-400:])
+    out[0] = b""
+    os.write(f4, b"co")
+    check("... typing narrows it to the commands", until(f4, "/compact") and until(f4, "/copy code") and b"/help" not in out[0], out[0][-400:])
+    out[0] = b""
+    os.write(f4, b"\t")
+    check("... Tab fills in the highlighted command", until(f4, "/copy") and b"fills in" not in out[0], out[0][-200:])
+    out[0] = b""
+    os.write(f4, b"\x15/")
+    until(f4, "commands")
+    os.write(f4, b"\x1b[B")
+    until(f4, "new conversation")  # the menu row, before Enter
+    out[0] = b""
+    os.write(f4, b"\r")
+    check("... ↓ then Enter fills the second command, not send", until(f4, "/new") and b"fills in" not in out[0], out[0][-200:])
+    os.write(f4, b"\x15")
     out[0] = b""
     os.write(f4, b"\x15/hlep\r")
     check("a mistyped command names the one meant", until(f4, "unknown command /hlep \u00b7 did you mean /help?"), out[0][-200:])
