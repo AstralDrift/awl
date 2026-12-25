@@ -285,7 +285,7 @@ when the cut is inside one line); A and B are line numbers in LOG, which holds t
 | `(no output)` | Exited 0 and printed nothing. Exit 0 with output has no marker. |
 | `\n[still running after N s: it continues as background job J (pid P); its output goes on in LOG. …]` | Still running at its timeout: it was not stopped, and goes on as background job J (see below). No exit status yet. |
 | `\n[a process it started in the background still has this output open: what it writes goes on in LOG (background job J). …]` | Exited (any exit code is shown above it, `(no output)` is not), but something it started with `&` still has its stdout or stderr open (a server, or a quiet `sleep 60 &`). awl keeps reading that output into LOG, so the process does not stall on a full or closed pipe; it is job J (see below). However many there are, they take none of the 16 places for background jobs. awl stops its process group on exit, but not after a normal end of `awl -p` with `AWL_SANDBOX=off`. Not under `AWL_SANDBOX=docker`, where output written after the command exits is not kept. |
-| `\n[timed out after N s; process group killed]` | Still running at its timeout with no log file to go on in (`/tmp` cannot be written), so it was stopped. No exit status. |
+| `\n[timed out after N s; process group killed]` | Still running at its timeout and stopped: in Plan mode, or with no log file to go on in (`/tmp` cannot be written). No exit status. |
 | `\n[interrupted by user]` | Stopped by SIGINT. No exit status. |
 | `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). `\n[ran with network, allowed by full access mode]` under `AWL_MODE=full`. |
 

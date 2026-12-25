@@ -5984,7 +5984,7 @@ for how in "a save by a rename" "a file moved away and made anew" "a folder made
     *save*) echo /mine2 >"$L/new" && mv "$L/new" "$C/trusted" ;;
     *file*) mv "$C/trusted" "$C/trusted~" && echo /mine2 >"$C/trusted" ;;
     *moved*) mv "$L/.config" "$L/.config~" && mkdir -p "$C" && echo /mine2 >"$C/trusted" ;;
-    *) rm -r "$C" && mkdir "$C" && echo /mine2 >"$C/trusted" ;;
+    *) rm -r "$C" && mkdir -p "$C" && echo /mine2 >"$C/trusted" ;;
   esac
   wait $p1
   { [ $((SECONDS - t0)) -lt 15 ] && grep -q "sandbox stopped: a file that is read-only to commands" "$LOG" && grep -q "Read-only file system.nRAN" "$LOG" && [ "$(cat "$C/trusted")" = /mine2 ]; } || cfgbad="$cfgbad $how: $((SECONDS - t0)) s, $(cat "$C/trusted"), $(tail -c 500 "$LOG");"
