@@ -270,11 +270,10 @@ pub fn escFree(b: []u8) usize {
 pub fn take(b: []u8, n0: usize) usize {
     if (!asked and cursor_asks == 0) return n0;
     const late = waiting and sys.nowNs() -| lone_at < std.time.ns_per_s;
-    const cut = awaited() and std.mem.eql(u8, b[0..n0], "]");
-    if (lone_esc and (awaited() or late) and (cut or std.mem.startsWith(u8, b[0..n0], "_G") or std.mem.startsWith(u8, b[0..n0], "]1") or std.mem.startsWith(u8, b[0..n0], "]4;"))) {
+    if (lone_esc and (awaited() or late)) for ([_][]const u8{ "_Gi=", "]10;", "]11;", "]4;" }) |start| if (std.mem.startsWith(u8, b[0..n0], start)) {
         part[0] = 0x1b;
         part_n = 1;
-    }
+    };
     lone_esc = false;
     return strip(b, n0);
 }
@@ -485,8 +484,7 @@ test "a color answer cut after its Esc is no text, whole or cut again, and when 
     asked = true;
     var b: [256]u8 = undefined;
     const reply = "]11;rgb:1f1f/ffff/0000\x07";
-    for ([_]bool{ false, true }) |late| for (1..reply.len) |cut| {
-        if (late and cut == 1) continue;
+    for ([_]bool{ false, true }) |late| for (4..reply.len) |cut| {
         waiting = true;
         asked_at = if (late) 0 else sys.nowNs();
         bg = null;
@@ -498,6 +496,17 @@ test "a color answer cut after its Esc is no text, whole or cut again, and when 
             try t.expectEqual(@as(usize, 0), take(&b, s.len));
         }
         try t.expectEqual(Rgb{ 0x1f, 0xff, 0 }, bg.?);
+    };
+    for ([_]bool{ false, true }) |late| for ([_][]const u8{ "]", "]1", "]4", "]11", "_", "_G" }) |keys| {
+        waiting = true;
+        asked_at = if (late) 0 else sys.nowNs();
+        graphics_waits = 1;
+        defer graphics_waits = 0;
+        b[0] = 0x1b;
+        try t.expectEqual(@as(usize, 0), take(&b, 1));
+        try t.expect(escFree(&b) == 1);
+        @memcpy(b[0..keys.len], keys);
+        try t.expectEqualStrings(keys, b[0..take(&b, keys.len)]);
     };
     waiting = false;
     b[0] = 0x1b;

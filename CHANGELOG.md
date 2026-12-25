@@ -89,7 +89,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - The end of a background job is recorded in the conversation that has its call, also when it ends after `/clear`, `/resume` or `/rewind`;
   it was recorded nowhere, or after `/rewind` in a conversation without the call.
 - Esc and then Ctrl-C, just as a turn ends, no longer sends a queued message and stops it: it goes back to the prompt.
-- An answer of the terminal about its colors that arrives late or in pieces is no longer typed into the prompt.
+- An answer of the terminal about its colors that arrives late or in pieces is no longer typed into the prompt, unless its first
+  four bytes come in pieces: those can be keys.
 - A question shows its whole text and its long key names again when a window that was too small for it grows; a file name with a
   newline is one entry in the file picker.
 
