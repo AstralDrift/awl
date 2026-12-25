@@ -6,6 +6,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
+  install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
+  Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
 - `/effort [LEVEL]` changes the reasoning effort for the session, from the next request on, without restarting awl:
   `off` sends none, `default` returns to `--effort`, `AWL_REASONING` and the profile, and no argument shows the
   current one. A background agent or subagent started afterwards inherits it. After a server refused an effort,
