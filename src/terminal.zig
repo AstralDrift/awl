@@ -8,6 +8,7 @@ pub const paste_start = "\x1b[200~";
 pub const paste_end = "\x1b[201~";
 
 pub var fd: sys.fd_t = -1;
+pub var continued = false;
 pub var log: *const fn ([]const u8) void = undefined;
 var tty: sys.fd_t = sys.stdin;
 var filled: sys.fd_t = -1;
@@ -275,6 +276,7 @@ const Sorter = struct {
     fn send(self: *Sorter, signal: linux.SIG) void {
         if (self.drops_output) dropOutput();
         _ = linux.kill(0, signal);
+        if (signal == .TSTP) continued = true;
     }
 };
 
