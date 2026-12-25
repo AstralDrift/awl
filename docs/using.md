@@ -284,7 +284,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 `/fork` copies the conversation and goes on in the copy, to try something else from the same point; `f` in the
 agents view does the same for the selected one. The original stays as it is: `/resume` opens it again.
 **A fork copies the conversation, not the files**: both work on the same files of the project. For files of its
-own, start awl in a git worktree.
+own, start awl in a git worktree. After `/compact` the copy goes on with the compacted context; `/resume`, and a fork
+of a conversation that is not open here, send the whole conversation again, since only that is in the file.
 
 - The fork is named `… (fork)`. The agents view says which conversation it is from (`fork of “…”`), and so do
   `/resume`, `awl -c` and `awl -r` when the name does not. `awl -c` opens the fork: it is the newest.

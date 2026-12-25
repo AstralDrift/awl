@@ -14,6 +14,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   then took back the fork's or a turn too many; after `/new` or `/resume` it took back a turn of the conversation before.
 - `/undo` and `/rewind` keep the saved copy of a file they left alone or could not write: once the reason is gone, `/undo`
   puts it back. Before, that copy was dropped with the turn, and so was what commands changed when git failed.
+- `/fork` after `/compact` goes on with the compacted context.
 - After a rewind, `/undo` works in the conversation that was kept too.
 - `f` in the agents view no longer cuts a session of more than 256 MB, leaves no part of a copy on a full disk, and refuses
   a session that is still working in another awl or has no message yet.

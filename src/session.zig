@@ -1047,6 +1047,21 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     return count;
 }
 
+pub fn goOnIn(p: []const u8) !void {
+    const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0);
+    errdefer sys.close(f);
+    if (linux.errno(linux.flock(f, LOCK_EX | LOCK_NB)) == .AGAIN) return error.Busy;
+    close();
+    fd = f;
+    path = path_b[0..@min(p.len, path_b.len)];
+    @memcpy(@constCast(path), p[0..path.len]);
+    lost = false;
+    torn = false;
+    opened += 1;
+    @import("agents.zig").begin();
+    if (on_start) |start| start("resume");
+}
+
 pub const Entry = struct {
     name: [64]u8 = undefined,
     name_n: usize = 0,

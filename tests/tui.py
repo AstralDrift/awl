@@ -5483,6 +5483,40 @@ def fork_undo():
 fork_undo()
 
 
+def fork_compacted():
+    """/fork after /compact goes on with the short context, as the original would, and /resume of either has the whole conversation."""
+    big = "word " * 3000
+    for how, keys in (("/fork", "/fork\r"), ("f", "\x1b[Df")):
+        t = Forks([{"content": "r1 " + big}, bash_calls("echo hi"), {"content": "r2"}, {"content": "r3 " + big}, {"content": "short"}, {"content": "r5"}, {"content": "r6"}, {"content": "r7"}], AWL_SANDBOX="off")
+        for k in (1, 2, 3):
+            t.say("p%d" % k, "r%d" % k)
+            time.sleep(0.3)
+        old = t.files()[0]
+        t.say("/compact", "fresh context: ")
+        t.say("p4", "short")
+        size = lambda: len(json.dumps(t.reqs()[-1]["messages"]))
+        texts = lambda: [str(m["content"]) for m in t.reqs()[-1]["messages"][1:]]
+        short, was = size(), texts()
+        before = open(old, "rb").read()
+        new = t.fork(keys)
+        t.say("p5", "r5")
+        now = texts()
+        check("%s after /compact: the fork goes on with the short context" % how, short < 30000 and size() < short + 500 and now[:len(was)] == was and now[-1] == "p5" and open(old, "rb").read() == before, (short, size(), [x[:60] for x in now]))
+        view = re.search(r"/\S*view-\d+\.txt", " ".join(now))
+        seen = open(view.group(0)).read() if view else ""
+        check("... and the view that its note names holds the whole conversation", all('"n":%d,' % k in seen for k in range(4, 12, 3)) and "p1" in seen and "p5" in seen, seen[:300])
+        lines = open(new).read().split("\n") if new else []
+        check("... whose lines are those of the fork's file", all(json.loads(lines[int(n) - 1]).get("role") == r for n, r in re.findall(r'^\{"n":(\d+),"role":"(\w+)"', seen, re.M)), seen[-300:])
+        t.back(old)
+        t.back(new)
+        t.say("p6", "r6")
+        check("... /resume of the fork sends the whole conversation, as /resume of the original does", size() > 30000 and [x for x in texts() if x[:1] == "p"] == ["p1", "p2", "p3", "p4", "p5", "p6"], [x[:60] for x in texts()])
+        t.close()
+
+
+fork_compacted()
+
+
 def undo_refused():
     """An /undo that left a file alone because another conversation changed it works after that one's own /undo: the user's text comes back."""
     for how in ("/undo", "/rewind"):

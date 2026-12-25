@@ -2277,6 +2277,10 @@ fn openSession(p: []const u8, how: enum { saved, forked, forked_here }) void {
     var bb: [4500]u8 = undefined; // locked by an awl that keeps no status file (awl -p)
     // the conversation open here is locked by this awl itself, and close below lets it go
     if (!std.mem.eql(u8, p, session.path) and session.locked(p)) return ui.note("{s}", .{session.busyNote(p, &bb)});
+    if (how == .forked_here) if (session.goOnIn(p)) {
+        tools.endPrefixes();
+        return ui.note("forked · /resume has the original · both use the same project files", .{});
+    } else |e| return if (e == error.Busy) ui.note("{s}", .{session.busyNote(p, &bb)}) else ui.err("cannot open {s}", .{p});
     var ob: [512]u8 = undefined; // the conversation to go back to if `p` cannot be opened
     const old = ob[0..session.path.len];
     @memcpy(old, session.path);
@@ -2290,9 +2294,9 @@ fn openSession(p: []const u8, how: enum { saved, forked, forked_here }) void {
         if (old.len == 0) session.restart() else _ = agent.resume_(old) catch session.restart();
         return;
     };
-    if (how != .forked_here) sayResumed(p, n);
+    sayResumed(p, n);
     if (session.filled > 0) ui.note("{d} call(s) had no result (awl was stopped while they ran): the model is told they may have run in part", .{session.filled});
-    if (how != .forked_here) recap();
+    recap();
     if (how != .saved) ui.note("forked · /resume has the original · both use the same project files", .{});
 }
 
