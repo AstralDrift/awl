@@ -606,7 +606,6 @@ fn dropAllPacketsTo(fd: sys.fd_t) !void {
 
 const no_namespace = 2;
 
-/// Only the admin of a socket's network may attach a filter to it.
 fn becomeAdminOfOwnNetwork() !void {
     _ = try sys.check(linux.unshare(linux.CLONE.NEWUSER | linux.CLONE.NEWNET));
     const s: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0)));
