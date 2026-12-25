@@ -2029,7 +2029,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
             copy(t);
         }
     } else if (eq(u8, text, "/undo")) {
-        var o = Buf.init(64 << 10);
+        var o = Buf.init(4 << 20);
         defer o.free();
         const n = tools.undoLast(&o);
         const list = std.mem.trimEnd(u8, o.items(), "\n");
@@ -3435,7 +3435,7 @@ const Editor = struct {
         agent.rewind(i);
         ui.clearPlan();
         if (put_back) {
-            var o = Buf.init(64 << 10);
+            var o = Buf.init(4 << 20);
             defer o.free();
             const n = tools.undoFrom(turn, &o);
             if (n > 0) filesBack(n);

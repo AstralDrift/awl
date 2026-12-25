@@ -5825,6 +5825,36 @@ def undo_moved():
 undo_moved()
 
 
+def undo_many():
+    """A turn that writes many files: the next command starts at once, and /undo answers in few lines that say where every copy is."""
+    n = 1200
+    state = tempfile.mkdtemp()
+    t = Forks([{"tool_calls": [write_call("f%d" % i, "one")["tool_calls"][0] for i in range(k, k + 16)]} for k in range(0, n, 16)] + [bash_calls("true"), {"content": "r1"}], rows=60, cols=200, AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    t.sess = os.path.join(state, "awl", "sessions")
+    t.send("go\r")
+    ran = t.until("r1", 60)
+    time.sleep(0.3)
+    ms = [r["ms"] for r in map(json.loads, open(t.files()[0])) if r.get("awl") == "tool" and r.get("tool") == "bash"]
+    check("a command after %d writes in one turn starts in under a second" % n, ran and len(ms) == 1 and ms[0] < 1000, ms)
+    for i in range(n):
+        t.put("f%d" % i, "by hand %d" % i)
+    t.out = b""
+    t.send("/undo\r")
+    t.until(" more", 30)
+    time.sleep(0.5)
+    said = t.plain()
+    place = re.search(r"and (\d+) more; (\d+) copies, each under its path: (/\S+)", said)
+    named = [open(p).read() for p in re.findall(r"a copy of what was there: ([^)\n]*)\)", said)]
+    there = {open(p).read() for p in glob.glob(os.path.join(place[3], "*", "*"))} if place else set()
+    check("/undo of %d files, each edited by hand since: the answer is short, and says how many copies there are and where" % n,
+          place and len(named) + int(place[1]) == n and int(place[2]) == n and said.count("\n") < 150, (len(named), said[-400:]))
+    check("... and all are there", there == {"by hand %d" % i for i in range(n)} and set(named) <= there and not glob.glob(os.path.join(t.d, "f*")), len(there))
+    t.close()
+
+
+undo_many()
+
+
 def undo_without_git():
     """awl's repository for commands is lost: /undo of a write needs none, and a command's changes hold nothing else back."""
     state = tempfile.mkdtemp()
@@ -5877,7 +5907,7 @@ def undo_big():
     time.sleep(0.5)
     lost = [f for f, text in saved.items() if t.text(f) != text and text not in t.copies(f)]
     check("%d files saved while /undo of %d runs: each is on disk or in a copy named for it" % (len(saved), n), ran and not lost, (len(lost), lost[:5], t.plain()[-300:]))
-    place = re.search(r"and \d+ more; copies of what was there, each under its path: (/\S+)", t.plain())
+    place = re.search(r"and \d+ more; \d+ copies, each under its path: (/\S+)", t.plain())
     check("... and the others are counted, with the place of their copies", place and t.text("f1") == "one\n" and open(os.path.join(place[1], "1", "f1")).read() == "two\n", t.plain()[-300:])
     t.close()
 

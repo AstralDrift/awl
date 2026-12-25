@@ -240,13 +240,28 @@ fn addHeader(kind: Kind, path_len: usize, len: usize, was: Was) void {
 }
 
 fn commandStarts() void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    var newest_of: std.StringArrayHashMapUnmanaged(struct { rec: usize, written: bool }) = .empty;
     var off: usize = 0;
-    const end = log.len;
-    while (off < end) {
+    while (off < log.len) {
         const r = at(off);
-        if (r.turn == turn and r.kind == .left and placeOf(r.path) == .same) _ = snapshot(r.path);
-        off = r.end;
+        defer off = r.end;
+        if (r.turn != turn or r.kind == .shell) continue;
+        const g = newest_of.getOrPut(arena.allocator(), r.path) catch return;
+        g.value_ptr.* = .{ .rec = off, .written = r.kind == .left or (g.found_existing and g.value_ptr.written) };
     }
+    for (newest_of.keys(), newest_of.values()) |path, v| if (v.written and placeOf(path) == .same) {
+        _ = save(path, shaIn(at(v.rec)));
+    };
+}
+
+fn shaIn(r: Rec) Sha {
+    return switch (r.kind) {
+        .left => r.bytes[0..40].*,
+        .text => shaOf(&.{r.bytes}),
+        else => absent,
+    };
 }
 
 /// Save `path` as it is now, unless this turn already saved it. Returns false when
@@ -258,17 +273,17 @@ pub fn snapshot(path: []const u8) bool {
     const key = fullPath(path, &kb);
     if (std.mem.eql(u8, key, "/nonexistent")) return true;
     if (key.len > std.math.maxInt(u16)) return false;
-    var known: ?Sha = null;
+    var found: ?usize = null;
     var off: usize = 0;
     while (off < log.len) {
         const r = at(off);
-        if (r.turn == turn and r.kind != .shell and std.mem.eql(u8, r.path, key)) known = switch (r.kind) {
-            .left => r.bytes[0..40].*,
-            .text => shaOf(&.{r.bytes}),
-            else => absent,
-        };
+        if (r.turn == turn and r.kind != .shell and std.mem.eql(u8, r.path, key)) found = off;
         off = r.end;
     }
+    return save(key, if (found) |o| shaIn(at(o)) else null);
+}
+
+fn save(key: []const u8, known: ?Sha) bool {
     const start = log.len;
     if (log.cap - log.len < hdr_len + key.len) return known != null;
     // NONBLOCK: a FIFO at this path must not hang the snapshot waiting for a writer
@@ -328,7 +343,8 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
     while (at(first).turn != tn) first = at(first).end;
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    var plan = Plan{ .a = arena.allocator(), .out = out };
+    const lines: [3]usize = @splat(std.mem.count(u8, out.items(), "\n"));
+    var plan = Plan{ .a = arena.allocator(), .out = out, .lines = lines };
     defer plan.free();
     plan.read(first, tn, true) catch |e| {
         const why = if (e == error.TooMuch) std.fmt.comptimePrint("more than {d} MB to put back at once", .{restore_max >> 20}) else "git failed";
@@ -340,7 +356,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         git_failed = tn;
         out.print("could not undo what commands changed in that turn ({s}): that stays as it is\n", .{why});
         plan.free();
-        plan = .{ .a = arena.allocator(), .out = out };
+        plan = .{ .a = arena.allocator(), .out = out, .lines = lines };
         plan.read(first, tn, false) catch {
             out.add("could not undo that turn: no memory left; nothing was changed\n");
             return 0;
@@ -387,7 +403,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         }
     }
     plan.keepMet();
-    if (plan.unsaid > 0) out.print("and {d} more{s}{s}\n", .{ plan.unsaid, if (plan.dir.len > 0) "; copies of what was there, each under its path: " else "", asText(plan.dir) });
+    plan.saysRest();
     if (plan.stuck) {
         out.add("nothing is lost: /undo tries that turn again\n");
         return plan.n;
@@ -1250,11 +1266,30 @@ const Plan = struct {
     ign: ?usize = null,
     dir: []const u8 = "",
     n: usize = 0,
+    copies: usize = 0,
+    lines: [3]usize = @splat(0),
     unsaid: usize = 0,
+    unsaid_stays: usize = 0,
     stuck: bool = false,
 
     fn free(p: *Plan) void {
         for ([_]*Buf{ &p.d, &p.blobs, &p.ignored }) |b| b.free();
+    }
+
+    fn says(p: *Plan, what: enum { done, copy, stays }) bool {
+        p.lines[@intFromEnum(what)] += 1;
+        if (p.lines[@intFromEnum(what)] <= list_max) return true;
+        p.unsaid += 1;
+        p.unsaid_stays += @intFromBool(what == .stays);
+        return false;
+    }
+
+    fn saysRest(p: *Plan) void {
+        if (p.unsaid == 0) return;
+        p.out.print("and {d} more", .{p.unsaid});
+        if (p.unsaid_stays > 0) p.out.print(" ({d} of them not put back)", .{p.unsaid_stays});
+        if (p.copies > 0) p.out.print("; {d} copies, each under its path: {s}", .{ p.copies, asText(p.dir) });
+        p.out.byte('\n');
     }
 
     fn at(p: *Plan, path: []const u8) !*Info {
@@ -1378,12 +1413,16 @@ const Plan = struct {
                 .EXIST, .NOTDIR => continue,
                 else => return null,
             }
-            if (link) return to;
+            if (link) {
+                p.copies += 1;
+                return to;
+            }
             defer sys.close(@intCast(rc));
             copyTo(@intCast(rc), bytes, fd) catch {
                 _ = linux.unlink(to);
                 return null;
             };
+            p.copies += 1;
             return to;
         }
         return null;
@@ -1427,27 +1466,28 @@ const Plan = struct {
             if (std.mem.eql(u8, m.sha, &x.copied)) continue;
             const copy = p.keep(path, m.link, m.bytes orelse p.texts.get(m.sha) orelse "", null) orelse {
                 p.stuck = true;
-                p.out.print("{s} held another text during that turn, and no copy of it could be kept\n", .{asText(path)});
+                if (p.says(.stays)) p.out.print("{s} held another text during that turn, and no copy of it could be kept\n", .{asText(path)});
                 continue;
             };
-            p.out.print("{s} held another text during that turn (a copy of it: {s})\n", .{ asText(path), asText(copy) });
+            if (p.says(.copy)) p.out.print("{s} held another text during that turn (a copy of it: {s})\n", .{ asText(path), asText(copy) });
         };
     }
 
     fn did(p: *Plan, what: []const u8, path: []const u8, x: *const Info, note: []const u8, copy: []const u8) void {
         p.n += 1;
-        if (p.n > list_max and x.write == null and (copy.len == 0 or std.mem.eql(u8, &x.copied, x.after))) {
-            p.unsaid += 1;
-            return;
-        }
+        if (!p.says(if (copy.len == 0 or (x.write == null and std.mem.eql(u8, &x.copied, x.after))) .done else .copy)) return;
         const both = note.len > 0 and copy.len > 0;
         p.out.print("{s} {s}{s}{s}{s}{s}{s}{s}\n", .{ what, asText(path), if (note.len + copy.len > 0) " (" else "", note, if (both) "; " else "", if (copy.len > 0) "a copy of what was there: " else "", asText(copy), if (note.len + copy.len > 0) ")" else "" });
     }
 
+    fn left(p: *Plan, why: []const u8, path: []const u8) void {
+        if (p.says(.stays)) p.out.print("{s}: {s}\n", .{ why, asText(path) });
+    }
+
     fn gone(p: *Plan, path: []const u8, name: []const u8) void {
-        if (sys.exists(name)) return p.out.print("left alone (its folder is a link now): {s}\n", .{asText(path)});
+        if (sys.exists(name)) return p.left("left alone (its folder is a link now)", path);
         p.n += 1;
-        p.out.print("{s} (created by that turn) was already gone\n", .{asText(path)});
+        if (p.says(.done)) p.out.print("{s} (created by that turn) was already gone\n", .{asText(path)});
     }
 
     fn removed(p: *Plan, path: []const u8, x: *Info, dfd: i32, name: [:0]const u8) void {
@@ -1455,18 +1495,19 @@ const Plan = struct {
         switch (linux.errno(linux.unlinkat(dfd, name, 0))) {
             .SUCCESS => p.did("removed", path, x, "created by that turn", copy),
             .NOENT => p.gone(path, name),
-            else => p.out.print("could not remove {s}\n", .{asText(path)}),
+            else => p.left("could not remove", path),
         }
     }
 
     fn stays(p: *Plan, path: []const u8, e: Stays, why: []const u8, before: ?[]const u8, link: bool) void {
+        const copy = if (before) |bytes| p.keep(path, link, bytes, null) else "";
+        p.stuck = p.stuck or e == error.NoCopy or copy == null;
+        if (!p.says(.stays)) return;
         switch (e) {
             error.NoCopy => p.out.print("left alone (no copy of it could be kept): {s}", .{asText(path)}),
             error.Unread => p.out.print("left alone (it cannot be read, so no copy of it can be kept): {s}", .{asText(path)}),
             error.Failed => p.out.print("could not restore {s}{s}{s}", .{ asText(path), if (why.len > 0) ": " else "", asText(why) }),
         }
-        const copy = if (before) |bytes| p.keep(path, link, bytes, null) else "";
-        p.stuck = p.stuck or e == error.NoCopy or copy == null;
         if (copy) |c| if (c.len > 0) p.out.print(" (a copy of what it was before that turn: {s})", .{asText(c)});
         p.out.byte('\n');
     }
@@ -1554,15 +1595,15 @@ fn shellUndo(p: *Plan) void {
     // removals first: a folder that became a file (or a link) frees its place
     for (p.paths.keys(), p.paths.values()) |path, *x| if (x.write == null and x.rec != null) switch (x.act) {
         .put => {},
-        .existed => p.out.print("left alone (it was there before that turn, untracked): {s}\n", .{asText(path)}),
-        .guarded => p.out.print("left alone (guarded): {s}\n", .{asText(path)}),
+        .existed => p.left("left alone (it was there before that turn, untracked)", path),
+        .guarded => p.left("left alone (guarded)", path),
         .remove => {
             if (isMissing(path)) {
-                p.out.print("{s} (created by that turn) was already gone\n", .{asText(path)});
+                if (p.says(.done)) p.out.print("{s} (created by that turn) was already gone\n", .{asText(path)});
                 continue;
             }
             const dfd = openParent(path, null) orelse {
-                p.out.print("could not remove {s}\n", .{asText(path)});
+                p.left("could not remove", path);
                 continue;
             };
             defer sys.close(dfd);
