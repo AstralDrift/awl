@@ -220,9 +220,11 @@ fn startSha(len: u64) std.crypto.hash.Sha1 {
 
 pub fn wrote(path: []const u8, parts: []const []const u8) void {
     const sha = shaOf(parts);
-    if (path.len > std.math.maxInt(u16) or log.cap - log.len < hdr_len + path.len + sha.len) return;
-    addHeader(.left, path.len, sha.len, .{ .file = 0, .folders = 0 });
-    log.add(path);
+    var kb: [4096]u8 = undefined;
+    const key = fullPath(path, &kb);
+    if (key.len > std.math.maxInt(u16) or log.cap - log.len < hdr_len + key.len + sha.len) return;
+    addHeader(.left, key.len, sha.len, .{ .file = 0, .folders = 0 });
+    log.add(key);
     log.add(&sha);
 }
 
@@ -242,7 +244,7 @@ fn commandStarts() void {
     const end = log.len;
     while (off < end) {
         const r = at(off);
-        if (r.turn == turn and r.kind == .left) _ = snapshot(r.path);
+        if (r.turn == turn and r.kind == .left and placeOf(r.path) == .same) _ = snapshot(r.path);
         off = r.end;
     }
 }
@@ -250,16 +252,17 @@ fn commandStarts() void {
 /// Save `path` as it is now, unless this turn already saved it. Returns false when
 /// the file is too large to save (the change still happens).
 pub fn snapshot(path: []const u8) bool {
-    if (path.len > std.math.maxInt(u16)) return false;
     // One file named two ways in a turn ("a.zig" and its absolute path, "./a.zig", a link to it) is
     // saved once: a second copy, taken after the turn's first change, would be put back last and win.
     var kb: [4096]u8 = undefined;
-    const key = relPath(path, &kb);
+    const key = fullPath(path, &kb);
+    if (std.mem.eql(u8, key, "/nonexistent")) return true;
+    if (key.len > std.math.maxInt(u16)) return false;
     var known: ?Sha = null;
     var off: usize = 0;
     while (off < log.len) {
         const r = at(off);
-        if (r.turn == turn and r.kind != .shell and sameFile(r.path, path, key)) known = switch (r.kind) {
+        if (r.turn == turn and r.kind != .shell and std.mem.eql(u8, r.path, key)) known = switch (r.kind) {
             .left => r.bytes[0..40].*,
             .text => shaOf(&.{r.bytes}),
             else => absent,
@@ -267,20 +270,20 @@ pub fn snapshot(path: []const u8) bool {
         off = r.end;
     }
     const start = log.len;
-    if (log.cap - log.len < hdr_len + path.len) return known != null;
+    if (log.cap - log.len < hdr_len + key.len) return known != null;
     // NONBLOCK: a FIFO at this path must not hang the snapshot waiting for a writer
-    const fd = sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch |e| {
+    const fd = sys.open(key, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch |e| {
         if (known != null) return true;
         if (e != error.NotFound) return false;
-        addHeader(.absent, path.len, 0, .{ .file = 0, .folders = 0 });
-        log.add(path);
+        addHeader(.absent, key.len, 0, .{ .file = 0, .folders = 0 });
+        log.add(key);
         return true;
     };
     defer sys.close(fd);
     var st: linux.Statx = undefined;
     if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .MODE = true }, &st)) != .SUCCESS or st.size > max_file) return false;
-    addHeader(.text, path.len, st.size, .{ .file = st.mode & 0o777, .folders = foldersMode(key) });
-    log.add(path);
+    addHeader(.text, key.len, st.size, .{ .file = st.mode & 0o777, .folders = foldersMode(inWork(key)) });
+    log.add(key);
     const dst = log.extend(st.size);
     var got: usize = 0;
     while (got < dst.len) {
@@ -351,12 +354,19 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         const r = at(off);
         defer off = r.end;
         if (r.turn != tn or (r.kind != .text and r.kind != .absent)) continue;
-        var rb: [4096]u8 = undefined;
-        const rel = relPath(r.path, &rb);
-        const x = plan.paths.getPtr(rel) orelse continue;
+        const rel = inWork(r.path);
+        const x = plan.paths.getPtr(rel).?;
         if (x.write != off) continue;
-        var pb: [4096]u8 = undefined;
+        var pb: [4097]u8 = undefined;
         const name = sys.z(&pb, r.path);
+        const place = placeOf(r.path);
+        if (place == .elsewhere) {
+            var nb: [4096]u8 = undefined;
+            if (plan.paths.contains(inWork(fullPath(r.path, &nb))) or !holds(name, x.left)) {
+                if (r.kind == .text) plan.stays(rel, error.Failed, "its folder is a link now", r.bytes, false) else plan.gone(rel, name);
+                continue;
+            }
+        }
         if (r.kind == .absent) {
             plan.removed(rel, x, linux.AT.FDCWD, name);
             continue;
@@ -364,12 +374,17 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         if (x.rec) |c| {
             if (!guarded(rel)) if (openParent(rel, &modesOf(&plan, c))) |fd| sys.close(fd);
         }
-        const copy = plan.keepNow(rel, x, linux.AT.FDCWD, name, true) catch |e| {
+        const copy = plan.keepNow(rel, x, linux.AT.FDCWD, name) catch |e| {
             plan.stays(rel, e, "", r.bytes, false);
             continue;
         };
+        if (place == .link) _ = linux.unlinkat(linux.AT.FDCWD, name, 0);
+        _ = linux.unlinkat(linux.AT.FDCWD, name, linux.AT.REMOVEDIR);
         tmp.reset();
-        if (write(r.path, &.{r.bytes}, r.was, &tmp)) plan.did("restored", rel, x, "", copy) else plan.stays(rel, error.Failed, tmp.items(), r.bytes, false);
+        if (write(r.path, &.{r.bytes}, r.was, &tmp)) plan.did("restored", rel, x, "", copy) else {
+            if (copy.len > 0) tmp.print("; a copy of what was there: {s}", .{copy});
+            plan.stays(rel, error.Failed, tmp.items(), r.bytes, false);
+        }
     }
     plan.keepMet();
     if (plan.unsaid > 0) out.print("and {d} more{s}{s}\n", .{ plan.unsaid, if (plan.dir.len > 0) "; copies of what was there, each under its path: " else "", asText(plan.dir) });
@@ -1008,7 +1023,7 @@ pub fn copyLast(tb: *[40]u8) bool {
 
 /// `p` as git names it in the shadow repository (relative to the working directory).
 pub fn gitName(p: []const u8, buf: []u8) []const u8 {
-    return relPath(p, buf);
+    return inWork(fullPath(p, buf));
 }
 
 const note_max = 20; // paths listed in one change note; the rest are counted
@@ -1076,28 +1091,41 @@ fn nextName(d: []const u8, pos: *usize) ?struct { st: u8, path: []const u8, path
     return .{ .st = st, .path = path, .path2 = path2 };
 }
 
-/// A path the write and edit tools saved, as git names it: resolved like the tools resolve it
-/// ("a//b", "x/../b", a link on the way), relative to the working directory.
-fn relPath(p: []const u8, buf: []u8) []const u8 {
+fn baseDir(buf: []u8) ?[]const u8 {
+    if (work.len > 0) return work;
+    return if (linux.errno(linux.getcwd(buf.ptr, buf.len)) == .SUCCESS) std.mem.sliceTo(buf, 0) else null;
+}
+
+fn fullPath(p: []const u8, buf: []u8) []const u8 {
     // `work` is set when commands are first tracked; before that (or without git, or in -p) a
     // relative path is the process's own, as the file tools open it
     var cb: [4096]u8 = undefined;
-    const base: []const u8 = if (work.len > 0) work else if (linux.errno(linux.getcwd(&cb, cb.len)) == .SUCCESS) std.mem.sliceTo(&cb, 0) else return p;
     var ab: [4096]u8 = undefined;
-    const r = sandbox.resolve(sandbox.absolute(p, base, &ab), buf);
-    if (std.mem.startsWith(u8, r, base) and r.len > base.len and r[base.len] == '/') return r[base.len + 1 ..];
-    return r;
+    return sandbox.resolve(sandbox.absolute(p, baseDir(&cb) orelse return p, &ab), buf);
 }
 
-/// Did this turn save `path` already as `saved`? Compared as written, then resolved (`key` is
-/// relPath of `path`). A path that does not resolve ("/nonexistent": a dangling link) is compared
-/// only as written, so two such paths are never taken for one file. Names resolve as they are now:
-/// a link saved while it led nowhere, written through since, is one file with where it now leads.
-fn sameFile(saved: []const u8, path: []const u8, key: []const u8) bool {
-    if (std.mem.eql(u8, saved, path)) return true;
-    if (std.mem.eql(u8, key, "/nonexistent")) return false;
+fn inWork(full: []const u8) []const u8 {
+    var cb: [4096]u8 = undefined;
+    const base = baseDir(&cb) orelse return full;
+    if (std.mem.startsWith(u8, full, base) and full.len > base.len and full[base.len] == '/') return full[base.len + 1 ..];
+    return full;
+}
+
+fn placeOf(full: []const u8) enum { same, link, elsewhere } {
     var rb: [4096]u8 = undefined;
-    return std.mem.eql(u8, relPath(saved, &rb), key);
+    var zb: [4097]u8 = undefined;
+    var to: [1]u8 = undefined;
+    const dir = std.fs.path.dirname(full) orelse "/";
+    if (!std.mem.eql(u8, sandbox.resolve(dir, &rb), dir)) return .elsewhere;
+    return if (linux.errno(linux.readlink(sys.z(&zb, full), &to, to.len)) == .SUCCESS) .link else .same;
+}
+
+fn holds(path: []const u8, sha: []const u8) bool {
+    const fd = sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch return false;
+    defer sys.close(fd);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true }, &st)) != .SUCCESS) return false;
+    return std.mem.eql(u8, &(shaOfFile(fd, st.size) catch return false), sha);
 }
 
 /// A relative path with no ".git", "..", "." or empty part.
@@ -1173,7 +1201,8 @@ fn putBack(plan: *Plan, path: []const u8, x: *Info, bytes: []const u8) Stays!voi
         sys.writeAll(fd, bytes) catch return error.Failed;
         _ = linux.fchmod(fd, perm);
     }
-    const copy = try plan.keepNow(path, x, dfd, leaf, false);
+    const copy = try plan.keepNow(path, x, dfd, leaf);
+    _ = linux.unlinkat(dfd, leaf, linux.AT.REMOVEDIR);
     if (linux.errno(linux.renameat(dfd, tmp, dfd, leaf)) != .SUCCESS) return error.Failed;
     plan.did("restored", path, x, if (unknown) "its permissions are not known: only you can read it now" else "", copy);
 }
@@ -1248,11 +1277,10 @@ const Plan = struct {
             const r = logAt(o);
             defer o = r.end;
             if (r.turn != tn) continue;
-            var rb: [4096]u8 = undefined;
             switch (r.kind) {
-                .left => (try p.at(try p.a.dupe(u8, relPath(r.path, &rb)))).left = r.bytes,
+                .left => (try p.at(inWork(r.path))).left = r.bytes,
                 .text, .absent => {
-                    const x = try p.at(try p.a.dupe(u8, relPath(r.path, &rb)));
+                    const x = try p.at(inWork(r.path));
                     const sha: []const u8 = if (r.kind == .text) try p.a.dupe(u8, &shaOf(&.{r.bytes})) else &absent;
                     if (x.write == null and x.rec == null) {
                         x.write = o;
@@ -1361,10 +1389,9 @@ const Plan = struct {
         return null;
     }
 
-    fn keepNow(p: *Plan, path: []const u8, x: *Info, dfd: i32, name: [:0]const u8, through: bool) Stays![]const u8 {
-        const flags: u32 = if (through) 0 else linux.AT.SYMLINK_NOFOLLOW;
+    fn keepNow(p: *Plan, path: []const u8, x: *Info, dfd: i32, name: [:0]const u8) Stays![]const u8 {
         var st: linux.Statx = undefined;
-        switch (linux.errno(linux.statx(dfd, name, flags, .{ .TYPE = true, .SIZE = true }, &st))) {
+        switch (linux.errno(linux.statx(dfd, name, linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .SIZE = true }, &st))) {
             .SUCCESS => {},
             .NOENT, .NOTDIR => return "",
             else => return error.Unread,
@@ -1382,7 +1409,7 @@ const Plan = struct {
             text = kb[0..n];
             now = shaOf(&.{text});
         } else {
-            const rc = linux.openat(dfd, name, .{ .CLOEXEC = true, .NONBLOCK = true, .NOFOLLOW = !through }, 0);
+            const rc = linux.openat(dfd, name, .{ .CLOEXEC = true, .NONBLOCK = true, .NOFOLLOW = true }, 0);
             if (linux.errno(rc) != .SUCCESS) return error.Unread;
             file = @intCast(rc);
             now = shaOfFile(file.?, st.size) catch return error.Unread;
@@ -1417,14 +1444,17 @@ const Plan = struct {
         p.out.print("{s} {s}{s}{s}{s}{s}{s}{s}\n", .{ what, asText(path), if (note.len + copy.len > 0) " (" else "", note, if (both) "; " else "", if (copy.len > 0) "a copy of what was there: " else "", asText(copy), if (note.len + copy.len > 0) ")" else "" });
     }
 
+    fn gone(p: *Plan, path: []const u8, name: []const u8) void {
+        if (sys.exists(name)) return p.out.print("left alone (its folder is a link now): {s}\n", .{asText(path)});
+        p.n += 1;
+        p.out.print("{s} (created by that turn) was already gone\n", .{asText(path)});
+    }
+
     fn removed(p: *Plan, path: []const u8, x: *Info, dfd: i32, name: [:0]const u8) void {
-        const copy = p.keepNow(path, x, dfd, name, false) catch |e| return p.stays(path, e, "", null, false);
+        const copy = p.keepNow(path, x, dfd, name) catch |e| return p.stays(path, e, "", null, false);
         switch (linux.errno(linux.unlinkat(dfd, name, 0))) {
             .SUCCESS => p.did("removed", path, x, "created by that turn", copy),
-            .NOENT => {
-                p.n += 1;
-                p.out.print("{s} (created by that turn) was already gone\n", .{asText(path)});
-            },
+            .NOENT => p.gone(path, name),
             else => p.out.print("could not remove {s}\n", .{asText(path)}),
         }
     }

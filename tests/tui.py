@@ -5779,6 +5779,52 @@ def undo_keeps_texts():
 undo_keeps_texts()
 
 
+def undo_moved():
+    """A saved text goes back to the file it came from, whatever links and folders the turn or the user made of its path."""
+    w = lambda text, path="src/a.txt": write_call(path, text)
+    link = "mv src lib && ln -s lib src"
+    # name, before the turn, steps, by hand after it, what is on disk after /undo (None: no such file; "-> x": a link)
+    cases = [
+        ("a write, then its folder moved and linked", "", [w("one"), bash_calls(link)], "", {"src/a.txt": "ORIGINAL", "lib": None}),
+        ("the same, and a write through the link", "", [w("one"), bash_calls(link), w("two")], "", {"src/a.txt": "ORIGINAL", "lib": None}),
+        ("a write, then a link in place of the file", "", [w("one"), bash_calls("rm src/a.txt; printf other >b; ln -s ../b src/a.txt")], "", {"src/a.txt": "ORIGINAL", "b": None}),
+        ("a write, then the file moved and linked", "", [w("one"), bash_calls("mv src/a.txt b; ln -s ../b src/a.txt")], "", {"src/a.txt": "ORIGINAL", "b": None}),
+        ("a write through a link, then its folder moved", "ln -s src l", [w("one", "l/a.txt"), bash_calls("mv src lib")], "", {"src/a.txt": "ORIGINAL", "l/a.txt": "ORIGINAL", "lib": None}),
+        ("a write through a link, then the link moved", "ln -s src/a.txt l; printf B >b", [w("one", "l"), bash_calls("ln -sfn b l")], "", {"src/a.txt": "ORIGINAL", "l": "ORIGINAL", "b": "B"}),
+        ("a write, then a folder in place of the file", "", [w("one"), bash_calls("rm src/a.txt; mkdir src/a.txt; printf x >src/a.txt/x")], "", {"src/a.txt": "ORIGINAL"}),
+        ("a write, then an empty folder in place of the file", "", [w("one"), bash_calls("rm src/a.txt; mkdir src/a.txt")], "", {"src/a.txt": "ORIGINAL"}),
+        ("a write, then a file in place of its folder", "", [w("one"), bash_calls("rm -r src; printf x >src")], "", {"src/a.txt": "ORIGINAL"}),
+        ("a write, then by hand its folder moved and linked", "", [w("one")], link, {"src/a.txt": "ORIGINAL"}),
+        ("a write, then by hand a link in place of the file", "", [w("one")], "printf mine >b; ln -sfn ../b src/a.txt", {"src/a.txt": "ORIGINAL", "b": "mine"}),
+        ("a write, then by hand a link to another folder", "", [w("one")], "mkdir o; printf mine >o/a.txt; rm -r src; ln -s o src", {"o/a.txt": "mine", "copy": "src/a.txt"}),
+        ("a new file, then by hand a link to another folder", "", [w("one", "src/new")], "mkdir o; printf mine >o/new; rm -r src; ln -s o src", {"o/new": "mine"}),
+        ("a new file, then by hand its folder moved and linked", "", [w("one", "src/new")], link, {"src/new": None, "src/a.txt": "ORIGINAL"}),
+        ("writes in two folders, then by hand one a link to the other", "mkdir o; printf O >o/a.txt", [w("one"), w("two", "o/a.txt")], "rm -r src; ln -s o src", {"o/a.txt": "O", "copy": "src/a.txt"}),
+    ]
+
+    def run(case):
+        name, before, steps, hand, want = case
+        t = Forks(steps + [{"content": "r1"}], cols=200, AWL_SANDBOX="off", XDG_STATE_HOME=tempfile.mkdtemp())
+        sh = lambda c: subprocess.run(["bash", "-c", c], cwd=t.d, check=True)
+        sh("mkdir src; printf ORIGINAL >src/a.txt; " + (before or ":"))
+        t.say("go", "r1")
+        sh(hand or ":")
+        t.say("/undo", "src/")
+        time.sleep(0.3)
+        kept = re.search(r"could not restore src/a\.txt: [^\n]*\(a copy of what it was before that turn: ([^)\n]*)\)", t.plain())
+        got = {f: (kept and open(kept[1]).read() == "ORIGINAL" and "src/a.txt") if f == "copy" else
+               "a folder" if os.path.isdir(os.path.join(t.d, f)) else t.text(f) for f in want}
+        t.close()
+        return name, got == want, (got, t.plain()[-600:])
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for name, good, detail in pool.map(run, cases):
+            check("/undo after %s: the text is back in its place, or in a copy that awl names" % name, good, detail)
+
+
+undo_moved()
+
+
 def undo_without_git():
     """awl's repository for commands is lost: /undo of a write needs none, and a command's changes hold nothing else back."""
     state = tempfile.mkdtemp()
