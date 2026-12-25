@@ -211,6 +211,32 @@ state's lessons never mix objectives; a state from before has the wall-time obje
 as many tasks with fewer prompt tokens; the steps that ran are the `tool` records with `"then"` in each run's
 session file.
 
+## Arms, the flaky set and what passes every time
+
+`arena/run.py --h` takes the names in [arena/arms.txt](../arena/arms.txt) beside the adapters: awl's own binary with the settings of
+that line, so the arms of an A/B differ by those settings alone. `arena/rule_arms.py` cuts the prompt arms from the built-in
+prompt (all rules, none, each one left out).
+
+    arena/run.py t3 --h "awl awl-ask" --repeat 3
+    python3 arena/flaky.py arena/results/*.jsonl          # which tasks pass sometimes; --write fixes the sets
+
+Beside the pass rate `arena/report.py` prints how many tasks a harness passed every time, over those with three or more scored
+runs. A task that always or never passes says nothing about a change: `arena/flaky.py --write` puts the ones that pass
+sometimes into two tiers, `flaky` to tune on and `flaky-held`, which is run once, for the arm that won. The open
+experiments, their commands in order and their rules for deciding: [arena/notes/2026-12-25-glimmer-experiments.md](../arena/notes/2026-12-25-glimmer-experiments.md).
+
+## Questions about a repository (tier `qa`)
+
+Ten questions on five pinned Python packages, fetched from PyPI by hash when a task is set up. The answer is a JSON file: named values, each with
+one or two `path:line` places. A script scores it (`arena/qa_tasks.py`), no judge model: a point for a right value, one for evidence at the
+deciding line, and a wrong value, a claim nobody asked for or a changed file fails the task. The answers were checked by running the
+packages. Our own questions, not taken from a public benchmark.
+
+## Services that outlive the run (`arena/harbor/tasks/service-survives`)
+
+A Harbor task whose checker talks to a service after awl has exited, as some Terminal-Bench tasks do. `arena/harbor/check_service.sh
+NEW_AWL OLD_AWL` proves it with a scripted model: a build from before `c1d600d` must fail and the current one pass.
+
 ## Recording a result
 
 Add a row to [arena/LOG.md](../arena/LOG.md) for every experiment, kept or not. A decision that

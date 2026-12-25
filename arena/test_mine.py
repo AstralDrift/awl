@@ -327,6 +327,34 @@ try:
     # question step is the final reply, not a tool call
     qh = hits_of(q, "question")
     check("question cites the final step", qh and qh[0]["step"] == 2, str(qh))
+
+    # the calls AWL_REPEAT_STOP=6 would have stopped: same call, same result, nothing new in between
+    def same(k, first=1, meter=False):
+        return [{"calls": [(f"s{first + i}", "bash", {"command": "make"}, "failed",
+                            "error: x" + (f"\n[time {i} s of 900 s]" if meter else ""))]} for i in range(k)]
+
+    def stuck(name, turns):
+        p = os.path.join(d, name + ".jsonl")
+        return hits_of(session(p, "/tmp/awl-arena/ts/awl-flaky-0", "m1", "print", turns), "stuck"), p
+
+    check("five same calls are not stuck", stuck("st5", same(5))[0] == [])
+    six, six_path = stuck("st6", same(7))
+    check("the sixth same call is stuck, once", [h["step"] for h in six] == [6], str(six))
+    check("the meter line of a run with a deadline is not a new result", len(stuck("stm", same(6, meter=True))[0]) == 1)
+    check("a new result in between starts the count again", stuck("stn", same(5) + [
+        {"calls": [("n1", "read", {"path": "a.py"}, "ok", "1 a")]}] + same(5, 10))[0] == [])
+    waits = os.path.join(d, "waits.jsonl")
+    write_jsonl(waits, [dict(json.loads(x), ms=1500) if '"ms": 1,' in x else json.loads(x) for x in open(six_path)])
+    check("calls that wait a second are polling, not stuck", hits_of(waits, "stuck") == [])
+
+    def ended(name, lists, outcome="done"):
+        p = os.path.join(d, name + ".jsonl")
+        turns = [{"calls": [(f"t{i}", "todo", {"items": "x"}, "ok", "Checklist (current):\n" + x)]} for i, x in enumerate(lists)]
+        return hits_of(session(p, "/tmp/awl-arena/ts/awl-flaky-0", "m1", "print", turns + [{"reply": "done"}], outcome=outcome), "open-end")
+
+    check("a run that ends with open items is a hit", [h["detail"] for h in ended("oe", ["[>] a\n[ ] b\n[x] c\n"])] == ["2 open"])
+    check("a list finished or skipped later is not", ended("oe2", ["[ ] a\n[ ] b\n", "[x] a\n[-] b\n"]) == [])
+    check("a run cut off with open items is not", ended("oe3", ["[ ] a\n"], "max_steps") == [])
 finally:
     for name in os.listdir(d):
         os.remove(os.path.join(d, name))

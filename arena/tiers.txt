@@ -5,3 +5,4 @@ t4: server biglog migrate wrongfix rules
 t5: issues logapi calc
 t6: twins rollout farcause watcher vendored homonym
 ctx: recall migrate
+qa: qa-backoff qa-callbacks qa-exitcode qa-hookorder qa-lexer qa-redirect-auth qa-redirect-method qa-sources qa-split qa-teardown

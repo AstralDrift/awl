@@ -122,6 +122,9 @@ jobs:
       - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
         if: matrix.part == 'core'
         run: bash arena/test_night.sh
+      - name: Offline arena arms test (prompt arms, arms.txt, the flaky sets, the scorer of the Q&A tasks)
+        if: matrix.part == 'core'
+        run: python3 arena/test_arms.py "$PWD/zig-out/bin/awl"
 
   # The name the ruleset for main requires, for all parts together. It runs whatever happened to
   # them (a skipped job would count as passed) and fails unless every one passed.
