@@ -3500,21 +3500,30 @@ const Forker = struct {
         while (true) {
             var r: Request = undefined;
             if ((sys.read(fd, std.mem.asBytes(&r)) catch return 1) != @sizeOf(Request)) return 1;
-            const pid_rc = linux.fork();
+            var gate: [2]i32 = undefined;
+            const piped = linux.pipe2(&gate, .{ .CLOEXEC = true });
+            const pid_rc = if (linux.errno(piped) == .SUCCESS) linux.fork() else piped;
             if (pid_rc == 0) {
                 made_this_process = true;
+                sys.close(gate[1]);
+                var go: [1]u8 = undefined;
+                if ((sys.read(gate[0], &go) catch 0) != go.len) linux.exit_group(1);
+                sys.close(gate[0]);
                 r.run(r.child);
             }
+            defer if (linux.errno(piped) == .SUCCESS) for (gate) |end_of_gate| sys.close(end_of_gate);
             sys.writeAll(fd, std.mem.asBytes(&pid_rc)) catch {
                 if (linux.errno(pid_rc) == .SUCCESS) endLost(@intCast(pid_rc));
                 return 1;
+            };
+            if (linux.errno(pid_rc) == .SUCCESS) sys.writeAll(gate[1], "g") catch {
+                _ = linux.kill(@intCast(pid_rc), .KILL);
             };
         }
     }
 
     fn endLost(pid: linux.pid_t) void {
         _ = linux.kill(pid, .KILL);
-        _ = linux.kill(-pid, .KILL);
         var status: u32 = 0;
         _ = linux.wait4(pid, &status, 0, null);
     }

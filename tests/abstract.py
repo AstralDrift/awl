@@ -8,7 +8,8 @@ kernel           exit 0 when this kernel has the Landlock scope for abstract soc
 without CMD...   run CMD where asking for that scope fails with E2BIG, as on a Linux before 6.12
 failing WHAT N CMD...   run CMD where the N-th call of a kind fails once, in it or in what it starts:
                  thread (a new thread: EAGAIN, as at a process limit), scope (asking for the scope: ENOMEM) or
-                 channel (a thread that is not its process's first writes 8 bytes, the answer of awl's: EIO)
+                 channel (a thread that is not its process's first writes 8 bytes, the answer of awl's: EIO, after
+                 half a second, in which a command that did not wait for that answer has run)
 """
 import array
 import ctypes
@@ -116,6 +117,8 @@ def answer(its, what, nth, code):
             counts = what != "channel" or "\nTgid:\t%d\n" % tid not in open("/proc/%d/status" % tid).read()
             seen += counts
             hit = counts and seen == nth
+            if hit and what == "channel":
+                time.sleep(0.5)
             fcntl.ioctl(listener, 0xC0182101, struct.pack("QqiI", ident, 0, -code if hit else 0, 0 if hit else 1))
         except OSError:  # the caller was killed meanwhile
             continue
