@@ -186,5 +186,9 @@ later()
 sys.exit(0)
 PY
 ends "an early exit 0 in tui.py" "ended before its last line" python3 -B "$T/e/tests/tui_run.py" /bin/true
+sed -i 's/^def early.*/def early(): print("ran early")/; s/^def later.*/def later(): print("ran later")/' "$T/e/tests/tui.py"
+ends "a section tui.py does not have" "no section nosuch" python3 -B "$T/e/tests/tui_run.py" /bin/true early nosuch
+if [ "$(python3 -B "$T/e/tests/tui_run.py" /bin/true later | grep '^ran')" = "ran later" ]; then echo "ok  one section of tui.py runs alone"
+else echo "FAIL one section of tui.py does not run alone"; rc=1; fi
 [ $rc = 0 ] && echo "PARTS TEST PASS"
 exit $rc

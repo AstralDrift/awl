@@ -48,6 +48,7 @@ fn leave() void {
 
 /// Put the terminal back the way we found it (also called on panic).
 pub fn restore() void {
+    herdr.release();
     if (!have_orig) return;
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
@@ -61,6 +62,7 @@ pub fn restore() void {
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
 }
 
+const herdr = @import("herdr.zig");
 const look = @import("look.zig");
 const vector = @import("vector.zig");
 
@@ -778,6 +780,7 @@ fn runAgent(ed: *Editor) void {
     agents.set(.running);
     defer agents.set(.idle);
     setTitle("⋯");
+    herdr.report(.working);
     tools.ask = &askUser;
     defer tools.ask = null;
     sys.tick = &tick;
@@ -967,13 +970,18 @@ fn askUser() tools.Answer {
     const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ .key = "y", .short = "yes", .long = "yes" }, .{ .key = "n", .short = "no", .long = "no, go on without it" }, .{ .key = "Esc", .short = "stop", .long = "stop the task" } }, .wider = wider[0..wider_n] };
     defer ui.answered();
     setTitle("?");
-    defer setTitle("⋯");
+    herdr.report(.blocked);
+    defer {
+        setTitle("⋯");
+        herdr.report(.working);
+    }
     // One notification per question: at once when the terminal said it lost the focus, else after
     // 30 s unanswered unless it said it has the focus (a terminal that sends no reports, tmux).
     var told = false;
     const asked_at = sys.nowNs();
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
+        tellAgain();
         var now = [2]u16{ sys.termRows(), sys.termCols() };
         if (size == null or !std.mem.eql(u16, &now, &size.?)) {
             if (size != null and !screen.on) {
@@ -1156,6 +1164,7 @@ fn stopWaits() bool {
 }
 
 fn pump() bool {
+    tellAgain();
     pollKids();
     if (dash_busy) {
         busyDash();
@@ -2353,7 +2362,19 @@ fn watching() bool {
 /// Read the agents' status files; print a note for each one that finished or needs an
 /// answer. True when the status line changed (or a note was printed).
 fn pollAgents() bool {
+    tellRest();
     return pollAgentsAs(false);
+}
+
+fn tellRest() void {
+    if (dash.busy) return;
+    tellAgain();
+    herdr.report(if (tools.agentsAtWork()) .working else .idle);
+}
+
+fn tellAgain() void {
+    if (terminal.continued) herdr.repeat() else herdr.retry();
+    terminal.continued = false;
 }
 
 /// `quiet`: just catch up (the dashboard already showed what changed).
@@ -2429,6 +2450,7 @@ fn dashWait(ms: i32) sys.Error!bool {
 /// The dashboard reads keys through the editor's input buffer.
 fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
+    tellRest();
     if (paste.left.len > 0) return pastedKey();
     if (ed.in_i == ed.in_n) {
         const ready = if (dash.waitFd() < 0) http.wait(terminal.fd, ms) catch return .eof else dashWait(ms) catch return .eof;
@@ -3268,6 +3290,7 @@ const Editor = struct {
                 var size = [2]u16{ sys.termRows(), sys.termCols() };
                 while (!(http.wait(terminal.fd, 250) catch return 3)) {
                     if (self.woken()) return null;
+                    tellRest();
                     selcopy.expire();
                     sys.event_fd = selcopy.pollFd();
                     const now = [2]u16{ sys.termRows(), sys.termCols() };
@@ -3276,15 +3299,18 @@ const Editor = struct {
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
-            } else while (!(http.wait(terminal.fd, if (owlDue()) |ms| ms else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
+            } else while (true) {
+                const ms: i32 = if (owlDue()) |due| due else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1;
+                if (http.wait(terminal.fd, if (ms < 0 and herdr.waits()) 1000 else ms) catch return 3) break;
                 if (owlDue() != null) {
                     owlTick();
                     continue;
                 }
                 if (self.woken()) return null;
+                tellRest();
                 selcopy.expire(); // a selection still being read after 5 s is dropped
                 sys.event_fd = selcopy.pollFd();
-                if (modal) continue;
+                if (modal or ms < 0) continue;
                 // a background agent finished or needs an answer: a note above the prompt
                 self.aside();
                 _ = pollAgents();

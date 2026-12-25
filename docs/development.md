@@ -18,6 +18,12 @@ OpenAI-compatible server on a local port.
     tests/verify.sh                     # the suites for what your branch changed over main
     tests/verify.sh --all               # every suite but tests/docker.sh and arena/test_night.sh, and the lint self-test
 
+While you work, from the fastest:
+
+    zig build types                                   # compile errors only
+    zig build test -Dtest-filter='redact.test.'       # the unit tests with that in "file.test.name"
+    python3 tests/tui_run.py zig-out/bin/awl pastes   # one section of tests/tui.py; --list all names them
+
 One suite alone, against any binary:
 
     bash tests/e2e.sh zig-out/bin/awl            # everything; with core or tui after it, that part

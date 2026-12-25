@@ -47,6 +47,7 @@ besides() {
     tail -n 1 "$W/beside.$b" | grep -qx "beside: $b ended" || bad "$b ended before its last line" "$(tail -n 5 "$W/beside.$b")"
   done
 }
+unset HERDR_ENV # no awl of a test reports to the pane the tests run in
 
 # No test sends a real desktop notification: awl finds notify-send in $AWL_TOOL_DIR first (never on
 # PATH), and here that is a fake that logs its arguments, one call per line, to $NOTIFY_LOG.
