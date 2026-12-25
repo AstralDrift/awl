@@ -2126,7 +2126,7 @@ fn gitIdentity(a: *Args) void {
     sys.close(p[1]);
     defer sys.close(p[0]);
     if (linux.errno(pid_rc) != .SUCCESS) return;
-    var ob: @import("buf.zig").Buf = .init(4 << 20); // (safe.directory can have thousands of lines)
+    var ob: @import("buf.zig").Buf = .init(4 << 20);
     defer ob.free();
     while (!ob.full()) {
         const room = ob.extend(1 << 16);
@@ -2134,8 +2134,8 @@ fn gitIdentity(a: *Args) void {
         ob.truncate(ob.len - (room.len - got));
         if (got == 0) break;
     }
-    var rest: [512]u8 = undefined; // the rest unread, so git is not left blocked on the pipe
-    while ((sys.read(p[0], &rest) catch 0) > 0) {}
+    var past_cap: [512]u8 = undefined;
+    while ((sys.read(p[0], &past_cap) catch 0) > 0) {}
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
     a.git_fd = aboveStdio(linux.memfd_create("gitconfig", linux.MFD.CLOEXEC)) orelse return;

@@ -34,8 +34,8 @@ var n_lines: usize = 0;
 var sel: usize = 0; // index into lines; always a session line when there is one
 var sel_name_b: [72]u8 = undefined;
 var sel_name_n: usize = 0;
-var del_name_b: [72]u8 = undefined; // the session the delete question is about
-var del_name_n: usize = 0;
+var asked_delete_b: [72]u8 = undefined;
+var asked_delete_n: usize = 0;
 var top: usize = 0; // first list line shown
 var all_folders = false;
 var filter_b: [128]u8 = undefined;
@@ -564,17 +564,15 @@ fn startInput(m: Mode, text: []const u8) void {
 
 fn askDelete(r: *const Row) void {
     const name = r.name();
-    del_name_n = if (name.len <= del_name_b.len) name.len else 0;
-    @memcpy(del_name_b[0..del_name_n], name[0..del_name_n]);
+    asked_delete_n = if (name.len <= asked_delete_b.len) name.len else 0;
+    @memcpy(asked_delete_b[0..asked_delete_n], name[0..asked_delete_n]);
     startInput(.confirm_delete, "");
 }
 
-/// Delete the session the question was about, not the selected one: while the question waited, the
-/// list may have changed under it, or another awl may have started on that session.
 fn deleteAsked() void {
     rescan();
     const x = for (rows) |*r| {
-        if (std.mem.eql(u8, r.name(), del_name_b[0..del_name_n])) break r;
+        if (std.mem.eql(u8, r.name(), asked_delete_b[0..asked_delete_n])) break r;
     } else return flash(true, "that session is no longer in the list: nothing deleted", .{});
     if (isThis(x) or (x.has_live and x.live.alive)) return flash(true, "in use: stop it first", .{});
     flash(false, "deleted “{s}”", .{short(x.title(), 40)});
@@ -2020,19 +2018,18 @@ test "y deletes the session the question was about, or nothing" {
         var zb: [600]u8 = undefined;
         for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&eb, "{s}{s}", .{ root, sub }) catch ""));
     }
-    _ = agents.putSidecar(kept, ".title", "kept"); // (a session with no prompt and no title is not listed)
+    _ = agents.putSidecar(kept, ".title", "kept");
     selectName(std.fs.path.basename(kept));
     sel_job = 0;
     rescan();
     defer rows_mem.free();
     try t.expectEqual(@as(usize, 1), rows.len);
-    // the session asked about has left the list, and the selection fell on another
     askDelete(selected().?);
-    del_name_b[0] ^= 1;
+    const gone_from_the_list = &asked_delete_b[0];
+    gone_from_the_list.* ^= 1;
     _ = inputKey(.{ .char = 'y' });
     try t.expect(sys.exists(kept));
     try t.expectEqualStrings("that session is no longer in the list: nothing deleted", flash_b[0..flash_n]);
-    // it became the one at the prompt while the question waited
     askDelete(selected().?);
     const was = this_name;
     defer this_name = was;
