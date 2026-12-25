@@ -9,6 +9,7 @@ No model runs. A scripted server (this file, `serve`) gives every program the sa
 the tool calls in them have the same effect: only the argument names differ (`dialect`). Run it as an ordinary
 user, with nothing else running. `--drop CMD` names a command that empties the file cache (it needs root); without
 it the files of each program are dropped with posix_fadvise, which leaves folders and shared libraries cached.
+Each Pi has a compile cache folder of its own in its home: Node skips one that belongs to another user without a word.
 Needs Linux, bubblewrap, git, fd and ripgrep (Pi downloads the last two when they are missing).
 """
 import argparse
@@ -244,6 +245,8 @@ class Arm:
         self.name, self.cmd, self.dialect, self.parts = name, cmd, dialect, parts
         self.home = os.path.join(base, "home-" + name.replace(" ", "-"))
         self.extra = env
+        self.cache = os.path.join(self.home, "compile-cache") if dialect == "pi" else None
+        self.node = "npm" in name  # runs on Node, whose compile cache Pi's launcher turns on; the release build is made with Bun
 
     def fresh(self, url):
         """An empty home, but for the one setting each program cannot do without: where the server is."""
@@ -254,6 +257,8 @@ class Arm:
         if self.dialect == "awl":
             self.env["AWL_URL"] = url
         else:
+            os.makedirs(self.cache)
+            self.env["NODE_COMPILE_CACHE"] = self.cache
             a = os.path.join(self.home, ".pi", "agent")
             os.makedirs(a)
             model = {"id": "bench", "reasoning": True, "contextWindow": CTX, "maxTokens": 65536}
@@ -262,6 +267,14 @@ class Arm:
                                                    "models": [model]}}}, f)
             with open(os.path.join(a, "settings.json"), "w") as f:
                 json.dump({"defaultProvider": "bench", "defaultModel": "bench"}, f)
+
+
+    def cached(self):
+        """What the compile cache holds. Without it Pi on Node starts slower, and nothing says so: that ends the script."""
+        s = size(self.cache)
+        if self.node and (not s["bytes"] or any(os.stat(f).st_uid != os.getuid() for f in files(self.cache))):
+            sys.exit("%s: Node's compile cache in %s is empty or another user's" % (self.name, self.cache))
+        return s
 
 
 def arms(base):
@@ -294,8 +307,7 @@ def drop(arm, cmd):
     if cmd:
         subprocess.run(cmd, shell=True, check=True)
         return
-    cache = os.path.join(tempfile.gettempdir(), "node-compile-cache")
-    for f in [f for p in [*arm.parts, cache] for f in files(p) if os.access(f, os.R_OK)]:  # the cache holds other users' files too
+    for f in [f for p in [*arm.parts, arm.cache] if p for f in files(p)]:
         fd = os.open(f, os.O_RDONLY)
         os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
         os.close(fd)
@@ -528,6 +540,7 @@ def run(o):
         r = shot(a, srv, [DONE], empty, prompt=ASK)
         raw[a.name]["first"] = first_request(base, r["bodies"][0], ASK)
         screen(a, srv, empty, idle=2.0, save=os.path.join(tmp, "screen-" + a.name.replace(" ", "-")))  # first-use work done once
+    out["compile_cache"] = {a.name: a.cached() for a in todo if a.cache}
     say("start")
     for i in range(starts):
         for a in order(todo, i):
@@ -588,6 +601,7 @@ def run(o):
             gap = [[(y[1] - x[2]) / 1e6, (y[0] - x[2]) / 1e6] for x, y in zip(r, r[1:])]  # to the last byte, to the first
             raw[a.name]["gaps"].append({"true_early": gap[0:40:2], "read_early": gap[1:40:2],
                                         "true_late": gap[100:140:2], "read_late": gap[101:140:2]})
+    out["compile_cache_after"] = {a.name: a.cached() for a in todo if a.cache}
     say("done")
     srv.p.kill()
     srv.p.wait()
@@ -600,7 +614,7 @@ def run(o):
     out["method"] = {"cold": o.drop or "posix_fadvise on the program's files", "think_ms": THINK * 1000, "pace_ms": PACE * 1000, "context": CTX,
                      "tokenizer": TOKENIZER + " o200k_base", "starts": starts, "long_runs": longs, "sessions": sessions,
                      "events_long_run": sum(len(events(t, 0, "awl")) for t in turns),
-                     "env": {a.name: {k: x for k, x in a.env.items() if k not in ("HOME", "PATH")} for a in todo}}
+                     "env": {a.name: {k: x for k, x in a.env.items() if k not in ("HOME", "PATH", "NODE_COMPILE_CACHE")} for a in todo}}
     out["raw"] = raw
     shutil.rmtree(tmp, ignore_errors=True)
     text = json.dumps(json.loads(json.dumps(out), parse_float=lambda x: round(float(x), 2)), separators=(",", ":"), ensure_ascii=False)
