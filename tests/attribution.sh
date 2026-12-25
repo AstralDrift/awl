@@ -67,7 +67,7 @@ while IFS=$'\t' read -r tag tagger; do
 done < <(git for-each-ref refs/tags --format='%(refname:short)%09%(taggername) %(taggeremail)')
 [ "${CI:-}" = true ] || identity
 if [ "${CI:-}" != true ] && [ $# -eq 0 ]; then # the whole-history run, as lint makes it: is this clone guarded?
-  cmp -s tests/attribution.sh "$hooks/awl/attribution.sh" && [ -x "$hooks/commit-msg" ] && [ -x "$hooks/pre-push" ] ||
+  cmp -s tests/attribution.sh "$hooks/awl/attribution.sh" && tests/push_check.sh --installed ||
     bad "the commit-msg and pre-push hooks are missing or out of date in this clone: run tests/attribution.sh --install"
 fi
 [ $rc = 0 ] && echo "attribution: $n commits and every tag name only the project's own identity"

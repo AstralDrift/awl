@@ -657,7 +657,9 @@ def cut_twice():
         was, now = (x[:x.rindex("[time ")] for x in (was, now))
         head, n, tail = cut_parts(now)
         assert (head and tail or not whole[0].startswith(was)) and was.startswith(head) and was.endswith(tail), (head[-80:], tail[:80])
-        assert len(was.encode()) == len(head.encode()) + n + len(tail.encode()), (len(was.encode()), len(head.encode()), n, len(tail.encode()))
+        # awl ends the line it cuts: at a line's very end that newline is its own, and the result's is among those left out
+        extra = len(head.encode()) + n + len(tail.encode()) - len(was.encode())
+        assert extra == 0 or extra == 1 and head.endswith("\n"), (len(was.encode()), len(head.encode()), n, len(tail.encode()))
 
 
 def nearly(window, share, bpt, srv=(), high=None, **k):

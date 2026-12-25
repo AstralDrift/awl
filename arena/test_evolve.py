@@ -133,6 +133,14 @@ try:
             f.write(json.dumps(r) + "\n")
     found = evolve.sessions_for([{"harness": "awl", "task": "flaky", "rep": 0, "success": True}], rundir)
     check("sessions_for finds a run by workdir", len(found) == 1 and found[0]["verdict"] is True, str(found))
+    homes = os.path.join(td, "homes")
+    own = os.path.join(homes, "ts1", "awl-flaky-0.home", ".local/state/awl-arena/awl/awl/sessions")
+    os.makedirs(own)
+    os.rename(os.path.join(rundir, "sessions", "run.jsonl"), os.path.join(own, "run.jsonl"))
+    was, evolve.RUN_HOMES = evolve.RUN_HOMES, homes
+    found = evolve.sessions_for([{"harness": "awl", "task": "flaky", "rep": 0, "success": True}], rundir)
+    evolve.RUN_HOMES = was
+    check("sessions_for finds a session in the run's own home", len(found) == 1 and found[0]["verdict"] is True, str(found))
 finally:
     shutil.rmtree(td)
 

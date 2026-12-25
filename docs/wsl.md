@@ -26,7 +26,7 @@ combined sandbox (run 5). WSL1 is not supported.
   project on `/mnt/c` could write `../x` into the tmpfs that stands in for the drive (not onto
   the drive). The masks are read-only since, and run 4 passed that control too.
 - **The masks are on `main`** (since `5af0213`, merged with the other sandbox work of that
-  week). The run on that combined tree is recorded below when it has happened.
+  week). Run 5, below, tested that combined tree.
 - **WSL1 is not supported.** awl refuses the model's commands there (kernel
   `4.4.0-26100-Microsoft`) and the refusal names WSL1 and `wsl.exe --set-version <distro> 2`;
   before the change it was bubblewrap's own error. `AWL_SANDBOX=off` is no way around it: the
@@ -136,9 +136,6 @@ What the masks cost a user: commands the model runs cannot see `/mnt/c` or start
 programs (`explorer.exe`, `clip.exe`, `code`) unless the project itself is on that drive or the
 folder is named in `AWL_SANDBOX_WRITE`. Your own `!` command (`!ls`) is not sandboxed.
 
-The job summary of each matrix leg has the facts of that WSL (kernel, `wsl.conf`, mounts,
-`/run/WSL`, `/mnt/wslg`) and the result block of `tests/wsl.sh`.
-
 ## Running it by hand
 
 On any WSL machine, with an awl binary:
@@ -158,9 +155,8 @@ user names are replaced by `<user>`.
 
 ## Limits
 
-- GitHub Actions is the only WSL the project can reach; nobody ran this on a Windows desktop.
-  If hosted runners stop offering WSL2, the first step fails and says so: dispatch the workflow
-  with a self-hosted runner label (the `runner` input) or run the script by hand.
+- Nobody ran this on a Windows desktop, only on GitHub's hosted runners, and CI no longer runs it: the only
+  way to test now is `tests/wsl.sh` by hand.
 - WSLg was present on the hosted runner, so the `wslg-*` probes ran. No desktop app was open
   there; what a connected X11 or Wayland client can do to a real desktop session was not tried.
 - `tests/tui.py` opens its own Linux pty. It checks the TUI on the WSL kernel, not through conpty

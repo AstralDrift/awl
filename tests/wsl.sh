@@ -13,9 +13,9 @@
 # (awl turns a command into a background job at its timeout) is a failure, not a pass.
 #
 # Usage: tests/wsl.sh [path/to/awl]        (docs/wsl.md)
-#   WSL_REQUIRE="interop drvfs"  probe-name prefixes that must not end untested (CI sets it)
+#   WSL_REQUIRE="interop drvfs"  probe-name prefixes that must not end untested
 #   WSL_PLANT_HOME=1             also plant a probe file in the Windows profile's .ssh and .aws
-#                                (CI; by hand the script only lists those folders if they exist)
+#                                (without it the script only lists those folders if they exist)
 #   WSL_SKIP_TUI=1               skip tests/tui.py
 # Exit: 0 nothing escaped; 1 an escape or a failed control; 2 not WSL (nothing was tested);
 #       3 nothing escaped but a required probe was untested.

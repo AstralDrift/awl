@@ -136,6 +136,6 @@ Arena runs need the user's go.
    - Experiment: same-model planner vs stronger OpenRouter planner vs off, on the TB subset, 3 seeds. Metrics: solved and extra tokens.
 
 Free wins, no benchmark needed:
-- Escape role labels in `serialize()` (2610.29869).
+- Done: role labels inside message content are escaped in `serialize()` (2610.29869).
 - Add the code-precedence sentence (2610.30571).
 - After compaction, point the model to the session log for grep (2610.20003).

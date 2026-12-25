@@ -5,8 +5,9 @@ Everything the TUI does. `/help` inside awl shows the keys and commands.
 The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
 killed), fetch (a URL as text, saved to a file under /tmp; the same network rules as bash), todo
-(a checklist that survives context trimming) and agent (a subagent, below), and an eighth, agy, when
-Antigravity's agy CLI is installed ([agy.md](agy.md)). There is no search tool: the model
+(a checklist that survives context trimming) and agent (a subagent, below). Some set-ups add more: agy when
+Antigravity's agy CLI is installed ([agy.md](agy.md)), quota when a model account is set up ([quota.md](quota.md)), advisor
+when you name one ([advisor.md](advisor.md)), and the tools of your MCP servers ([settings.md](settings.md#mcp-servers)). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
 for the v0.7.0 release: 0.2 ms, 1.4 MB idle and 2.2 MB peak over 50 turns, without the commands it runs;
@@ -58,6 +59,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/mcp` | the MCP servers: the config files read, each server's state and tool count, why one failed or was left out ([settings.md](settings.md#mcp-servers)) |
 | `/bg TASK` | start a background agent on TASK |
 | `/model [NAME]` | switch model (`AWL_SWITCH_REASONING`: `keep` sends earlier reasoning to the new model, `drop` strips it) |
+| `/advisor [NAME]` | the advisor and the calls left for this prompt; NAME changes its model, `on` and `off` allow or refuse calls ([advisor.md](advisor.md)) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits |
@@ -431,8 +433,8 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   says when an agent finished or is waiting.
 - A session is open in one place at a time: one in use by a background agent or another
   terminal cannot be resumed (`-r`, `-c`, `/resume`, the view) until that one is done. A plain
-  `awl -p` run neither holds nor checks that lock (it leaves no status file; scripts that resume
-  the same session from two `-p` runs at once must not).
+  `awl -p` run is no exception, though it leaves no status file: a second one that resumes the same
+  session meanwhile exits 2.
 - How it works: every running awl (a subagent too, while it runs) keeps a small `<session>.live` status file and holds a lock
   on it, so a crashed agent never shows as running. A background agent reads messages from
   `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.
@@ -442,8 +444,10 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 
 ## What awl saves
 
-Your conversation goes to the server in `AWL_URL` and to no one else: there is no telemetry and
-no update check. (The agy tool runs Antigravity's agy, which talks to Google itself: [agy.md](agy.md).) On disk it writes:
+Your conversation goes to the server in `AWL_URL`; there is no telemetry and no update check. Three
+things you can set up get what the model sends them, not the conversation: an advisor
+([advisor.md](advisor.md)), MCP servers ([settings.md](settings.md#mcp-servers)) and the agy tool, which
+talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 
 | Where | What |
 |---|---|
@@ -453,6 +457,9 @@ no update check. (The agy tool runs Antigravity's agy, which talks to Google its
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo undid stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
 | `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |
 | `/tmp/awl-<pid>-*.log` | the full output of a background job, or of a command whose output was too long to send whole |
+| `/tmp/awl-<pid>-<n>.txt` | a page the model fetched, or a long paste you kept with Ctrl-F |
+| `~/.local/state/awl/sessions/mcp-<name>.log` | what an MCP server wrote to its stderr |
+| `~/.config/awl/trusted` | the folders you answered "always" for |
 | the file named by `AWL_SUMMARY` or `AWL_DEBUG_KEYS` | only when you set them ([Settings](settings.md)) |
 
 `XDG_STATE_HOME` moves `~/.local/state`. The files `/undo` can put back are held in memory and

@@ -7,7 +7,8 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+U=
+trap 'rm -rf "$T" ${U:+"$U"}' EXIT
 rc=0
 
 check() { # check DIR [FILE]: the parts of the tree in DIR lose nothing, FILE's side of it alone if named (prints why not, exit 1)
@@ -154,7 +155,12 @@ ends() { # ends NAME TEXT COMMAND...: the command fails and says TEXT
 }
 mkdir -p "$T/e/tests" && cp "$HERE"/{lib.sh,tui_part.py} "$T/e/tests/"
 sed 's/^if \[ "$PART" = all .*core.*/exit 0\n&/' "$HERE/e2e.sh" >"$T/e/tests/e2e.sh"
+sed -i '/^case $HERE\/ in \/tmp\//d' "$T/e/tests/e2e.sh" # this copy may be in /tmp
 ends "an early exit 0 in e2e.sh" "ended before its last line" bash "$T/e/tests/e2e.sh" /bin/true
+U=$(mktemp -d /tmp/awl-parts.XXXXXX)
+cp "$HERE"/{e2e,sandbox}.sh "$U/"
+ends "e2e.sh from a checkout in /tmp" "this checkout is in /tmp" bash "$U/e2e.sh" /bin/true
+ends "sandbox.sh from a checkout in /tmp" "this checkout is in /tmp" bash "$U/sandbox.sh" /bin/true
 cat >"$T/e/tests/tui.py" <<'PY'
 import sys
 class pty: fork = staticmethod(lambda: (0, 0))

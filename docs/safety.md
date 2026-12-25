@@ -5,7 +5,7 @@
   (git root or cwd), `/tmp`, build caches and `AWL_SANDBOX_WRITE` dirs. Hidden from them: your home folder, but for the project and the few
   things a build needs ([below](#your-home-folder)), awl's session files (all but this run's
   view, read-only), `/run/user` (D-Bus, Hyprland, keyring
-  sockets), sockets under `/tmp` (two levels deep; one that no process holds any more, over ten seconds old, is left as it is: nothing can answer on it), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), every other socket the kernel lists with a path (`/proc/net/unix`) that you could connect to, at any depth (lxd's and incus's under `/var`, which give root to their group; not SSSD's name lookups in `/var/lib/sss/pipes`), other processes, and any environment variable not on
+  sockets), sockets under `/tmp` (two levels deep; one that no process holds any more, over ten seconds old, is left as it is: nothing can answer on it), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), every other socket outside `/tmp`, `/run` and the project that the kernel lists with a path (`/proc/net/unix`) and that you could connect to, at any depth (lxd's and incus's under `/var`, which give root to their group; not SSSD's name lookups in `/var/lib/sss/pipes`; the project's own sockets too where the project holds `~/.config`), other processes, and any environment variable not on
   a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They cannot create user
   namespaces, and cannot use the kernel keyring: `add_key`, `keyctl` and `request_key` fail with EPERM, for
   32-bit and x32 programs too (other 32-bit calls work), in every mode, in the sandbox's own long-lived processes
@@ -268,7 +268,7 @@
   - *Every call asks*, for that call only, in every mode but Full access, Plan included;
     the question shows the tool and all of its arguments, offers no prefix and no "all", and
     `/network on` does not answer it. With no terminal (`awl -p`, or a prompt given as an argument)
-    no server starts at all, as no call could be approved; a background agent's calls wait in the
+    no server starts in any mode but Full access, as no call could be approved; a background agent's calls wait in the
     agents view. **Full access runs them
     unasked**, as it runs the network.
   - *`AWL_NETWORK=off` starts no server* and offers no MCP tool (nor does `AWL_MCP=off`, nor a
@@ -418,8 +418,7 @@
   `AWL_SANDBOX_WRITE` or `XDG_STATE_HOME` pointing there or at `/tmp`, `-r` with a file in the project, a
   skill that is a link into the project, `AWL_SANDBOX=off`). `~/.config/awl` is the exception: where
   commands could write it, it is read-only to them and to `write` and `edit` (its `trusted`,
-  `AGENTS.md` and prompts too), unless it is the project or holds it.
-  `AGENTS.md` and prompts too), unless it is the project (above).
+  `AGENTS.md` and prompts too), unless that folder is the project or holds it.
 - **Text you paste** never becomes a command and never attaches a file. Only a `/`, `!` or `@` that you type, or a name that
   you pick from a list or drop as a file, runs, loads or attaches; the same characters in a paste are text. This holds when you
   cut the paste down to them, let Tab complete them, open it with Tab, change it in the editor, bring it back with ↑ or Esc Esc, queue it while awl
@@ -599,7 +598,7 @@ goes there whatever a context change says. Those calls get `HOME`, a fixed `PATH
 process limits (or a CPU quota when one is set), one that runs containers without a seccomp profile, a
 rootless or `userns-remap` engine (your user id would not be yours there), an image that is not a Linux
 image, and a path to show or hide with a line break in its name. The docker CLI must be at
-`/usr/bin/docker` or `/usr/local/bin/docker` (never found through `PATH`). Docker 23 or later.
+`/usr/bin/docker`, `/usr/local/bin/docker` or `/bin/docker` (never found through `PATH`). Docker 23 or later.
 An image of another architecture than this machine's (`docker image inspect` against `uname -m`) is
 refused too: with qemu's handlers installed it would run without a word, its programs 10 to 40 times
 slower. The refusal names both architectures and the `docker pull --platform` that gets the right image;
@@ -639,7 +638,7 @@ Berry's settings and awl's:
 | `--tmpfs /tmp` (64 MiB) | the host's `/tmp`, or a tmpfs of `AWL_SANDBOX_TMP` MiB |
 | `--shm-size 1m` | 64 MiB (browsers and test runners need more than 1) |
 | `--user uid:gid` | the same |
-| the workspace at `/workspace`, `bind-propagation=rprivate`, `bind-recursive=disabled`, paths with `,` or a newline refused | the project and the paths awl shows at their own paths, the same bind options (`bind-recursive` from Docker 25), such paths quoted |
+| the workspace at `/workspace`, `bind-propagation=rprivate`, `bind-recursive=disabled`, paths with `,` or a newline refused | the project and the paths awl shows at their own paths, the same bind options (`bind-recursive` from Docker 25), paths with `,` quoted, paths with a line break refused |
 | the environment through a private `--env-file` | through a memory file (`--env-file /proc/self/fd/N`); a value with a line break is left out |
 | a local `unix://` endpoint, pinned; the caller's environment does not configure the client | the same: the docker CLI gets `HOME`, a fixed `PATH`, the pinned `DOCKER_HOST` and an empty config of awl's own |
 | `docker info`: Linux, memory, pids and CPU limits | the same (CPU only when `AWL_SANDBOX_CPUS` is set), and a seccomp profile |
@@ -697,7 +696,7 @@ mirror or registry outage does not block a merge.
 
 | Where | What is checked |
 |---|---|
-| Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build; on `main` and nightly, the same suites on the release binary |
+| Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build; on `main` (x86_64) and nightly (both), the end-to-end, embedding and sandbox suites on the release binary |
 | Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with Ubuntu's own bubblewrap profile, but for the checks that put awl inside a second bubblewrap, which that profile forbids |
 | Ubuntu 26.04, x86_64 | every suite; and the sandbox suite with its protection on and no set-up |
 | Arch Linux | the sandbox suite |

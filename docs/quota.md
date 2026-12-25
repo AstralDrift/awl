@@ -79,7 +79,7 @@ Each part fails on its own: a part that cannot be read says why and the rest sti
 3. BigQuery: the view can be queried (a dry run, which costs nothing)
 4. Cloud Monitoring: the project's metrics can be read
 5. Service Usage: Vertex AI is enabled in the project and its quotas can be read
-6. agy: installed and signed in, and `agy usage`
+6. agy, if installed: signed in (`agy login --status`)
 
 A refusal from VPC Service Controls is named as one: the fix is your organization's perimeter
 (access level or ingress rule), not your IAM role.
@@ -111,8 +111,9 @@ and the busiest quota, so the model can say how close to the limit you are inste
 ## Vertex AI as awl's own model server
 
 `AWL_URL=gcp` sends awl's own requests to Vertex AI in the account file's project and `location`
-(`https://aiplatform.googleapis.com/v1/projects/PROJECT/locations/LOCATION/endpoints/openapi`), with a
-token from `token_cmd` unless `AWL_KEY` or `AWL_KEY_CMD` is set. Model ids are Vertex's, such as
+(`https://HOST/v1/projects/PROJECT/locations/LOCATION/endpoints/openapi`; HOST is `aiplatform.googleapis.com`
+for `global`, `aiplatform.LOCATION.rep.googleapis.com` for `us` and `eu`, and
+`LOCATION-aiplatform.googleapis.com` for any other), with a token from `token_cmd` unless `AWL_KEY` or `AWL_KEY_CMD` is set. Model ids are Vertex's, such as
 `google/gemini-3-pro`.
 
 This is per-token Vertex AI usage, billed to the project. It is not a Gemini Enterprise seat: the

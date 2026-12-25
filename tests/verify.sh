@@ -74,6 +74,9 @@ if touched '^(arena/(atif|test_atif)\.py|arena/harbor/awl_agent\.py|tests/e2e\.s
   [ -f .zig-cache/atif-e2e-session.jsonl ] && sess=.zig-cache/atif-e2e-session.jsonl
   run atif python3 arena/test_atif.py $sess
 fi
+for t in stats frontier mine paths; do
+  if touched "^arena/($t|test_$t)\.py|^arena/fixtures/"; then run "$t" python3 "arena/test_$t.py"; fi
+done
 if [ $rc = 0 ]; then
   rm -rf "$out"
   echo "VERIFY PASS"

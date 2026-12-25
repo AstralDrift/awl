@@ -28,7 +28,7 @@ written, tokens) and where the time went: `time: model 2.6s (1.3s to first token
 Whatever a session holds is printed as text: a control character in it (an escape sequence in a
 command's output, in a tool or model name) shows as `?` or a space and never reaches your terminal.
 `--json` prints one object per session, or per event. A background agent's session is in the list
-too, marked `[agent]`.
+too, marked `[agent]`, and a subagent's, marked `[sub]`.
 
 ### A review of one session
 
@@ -152,7 +152,7 @@ not take wait in memory and are written, in their place, once there is room. Lin
 
 | Record | Written | Fields |
 |---|---|---|
-| `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg), `endpoint` (scheme and host; no path, query or key), `cwd` (the folder this process runs in: `awl -r` may open the file from another), `model`, `profile`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `context`, `window`, `system_bytes`, `elide`, `reset_at`, `git_branch`, `git_commit` (the project's, in a repository), `instructions` (last; what the process gave the model or left out, up to 24 KB of it: objects with `as` (system, append, agents, skills), `file` (empty: built in), `bytes`, `state` (sent, out), then `why` for one left out, `hash` of the text of a file that was sent, and for a skills folder `found`, `listed` and `names`, the first 40) |
+| `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg, sub), `endpoint` (scheme and host; no path, query or key), `cwd` (the folder this process runs in: `awl -r` may open the file from another), `model`, `profile`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `context`, `window`, `system_bytes`, `elide`, `reset_at`, `git_branch`, `git_commit` (the project's, in a repository), `instructions` (last; what the process gave the model or left out, up to 24 KB of it: objects with `as` (system, append, agents, skills), `file` (empty: built in), `bytes`, `state` (sent, out), then `why` for one left out, `hash` of the text of a file that was sent, and for a skills folder `found`, `listed` and `names`, the first 40) |
 | `prompt` | before a user message | `by`: user, steer (typed while the agent worked), parent (a subagent's, from the agent that started it) or awl (a note awl wrote: a cut-off reply, the step limit, a summary); `note_lines`: how many lines at the start of the message are awl's (what you did with `/undo`, `/mode` or `!`, a background job that ended), 0 when none |
 | `typed` | after a user message sent from the terminal interface | `typed`: the prompt as you typed and pasted it, for a rewind ([embedding.md](embedding.md)) |
 | `request` | per model request, each retry included; before the assistant message it produced | `ms`, `ttft_ms` (until the first thinking, text or call arrived: connecting, the server's queue and reading the prompt; `null` when none did), `last_ms` (until the last one), `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `reasoning_tokens` (of `out`, when the server counts it; `reasoning_hidden: true` when less than a byte a token was streamed), `purpose` (summary, report), `error`, `http`, `detail` when it failed |

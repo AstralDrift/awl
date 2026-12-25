@@ -43,8 +43,8 @@ expect pass "an AGENTS.md at the cap passes"
 
 tree
 # shellcheck disable=SC2016
-echo 'The loop lives in `src/gone.zig`.' >PLAN.md
-expect fail "a path to a file that is gone is rejected" 'PLAN.md names `src/gone.zig`, which does not exist'
+echo 'The loop lives in `src/gone.zig`.' >docs/plan.md
+expect fail "a path to a file that is gone is rejected" 'docs/plan.md names `src/gone.zig`, which does not exist'
 
 tree
 echo 'See [setup](setup.md).' >>docs/guide.md
@@ -75,7 +75,7 @@ sed -i 's/^## Next/| `model` | the model |\n\n## Next/' docs/embedding.md
 expect fail "a documented summary field the code does not write is rejected" 'lists `model`, which src/summary.zig does not write'
 
 tree
-echo 'See [the site](https://example.com/x.md), [mail](mailto:a@example.com) and [below](#run-summary).' >>README.md
+echo 'See [the site](https://example.com/x.md), [mail](mailto:a@example.com) and [above](#top).' >>README.md
 expect pass "web, mail and same-page links are not files"
 
 tree
@@ -156,5 +156,44 @@ expect fail "a build.zig in which no step is found is rejected" "no build step f
 tree
 rm build.zig
 expect fail "a missing build.zig is rejected" "no build step found in build.zig"
+
+tree
+echo 'See [there](docs/guide.md#nowhere).' >>README.md
+expect fail "a link to a heading that is gone is rejected" "README.md links to docs/guide.md#nowhere"
+
+tree
+# shellcheck disable=SC2016
+printf '## The `awl -p` (one) run\n' >>docs/guide.md
+echo 'See [there](docs/guide.md#the-awl--p-one-run).' >>README.md
+expect pass "a link to a heading passes"
+
+# A skill of this repository: awl drops or cuts a bad one without a word.
+skill() { # skill NAME DESCRIPTION: the tree with one skill, in the folder prove
+  tree
+  mkdir -p .agents/skills/prove
+  echo 'pub const max_desc = 160;' >src/skills.zig
+  printf -- '---\nname: %s\ndescription: %s\n---\nBody\n' "$1" "$2" >.agents/skills/prove/SKILL.md
+}
+long=$(head -c 160 /dev/zero | tr '\0' x)
+skill prove "$long"
+expect pass "a skill with a description at the cap passes"
+skill prove "${long}x"
+expect fail "a skill description awl would cut is rejected" "has a description of 161 B"
+skill prove ">-
+  ${long}
+  x"
+expect fail "a folded description is measured whole" "has a description of 162 B"
+skill prove ""
+expect fail "a skill without a description is rejected" "has no description"
+skill other "d"
+# shellcheck disable=SC2016
+expect fail "a skill not named after its folder is rejected" 'is named `other`'
+skill prove "d"
+# shellcheck disable=SC2016
+echo 'Run `tests/gone.sh`.' >>.agents/skills/prove/SKILL.md
+expect fail "a path in a skill is checked" 'SKILL.md names `tests/gone.sh`, which does not exist'
+skill prove "d"
+echo >src/skills.zig
+expect fail "a src/skills.zig in which no cap is found is rejected" "no max_desc found"
 
 exit $rc

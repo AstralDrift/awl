@@ -66,6 +66,10 @@ git add -A && git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm
 rm $H/pre-push
 says "installs" pass "hooks installed" tests/attribution.sh --install
 if [ -x $H/pre-push ] && [ -x $H/commit-msg ] && cmp -s tests/push_check.sh $H/awl/push_check.sh; then yes "one installer: the older command installs the push's checks"; else no "one installer" "$(ls -R $H)"; fi
+cp $H/pre-push "$T/pre-push" && printf '#!/bin/sh\nexec tests/attribution.sh "$@"\n' >$H/pre-push
+says "an older installer's hook in its place is noticed" fail "missing or out of date" env -u CI tests/attribution.sh # (under CI no clone needs hooks)
+cp "$T/pre-push" $H/pre-push
+says "and the check passes once it is back" pass "attribution: " env -u CI tests/attribution.sh
 git config core.hooksPath "$T/elsewhere"
 says "a core.hooksPath that git uses instead is named" fail "core.hooksPath is $T/elsewhere" tests/push_check.sh --install
 git config --unset core.hooksPath

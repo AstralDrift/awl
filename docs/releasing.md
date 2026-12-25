@@ -40,8 +40,8 @@ Each binary also has `awl-linux-<arch>.debug` beside it: the same link before
 The binary has no symbols and no unwind tables, so gdb unwinds a core from it only with this
 file: `gdb awl-linux-x86_64.debug core` (names, lines and arguments). It holds build
 paths, so its bytes differ between machines and it is not in `SHA256SUMS`; the attestation
-covers it. Both files carry the same GNU build-id, the SHA-256 of the binary with the id
-zeroed, so it is the same on every machine: `readelf -n` prints it, and gdb warns that the core
+covers it. Both files carry the same GNU build-id, the first 16 bytes of the SHA-256 of the
+binary with the id zeroed, so it is the same on every machine: `readelf -n` prints it, and gdb warns that the core
 may not match when the `.debug` is from another build. In the Release workflow's build job,
 `tests/check.sh` checks on each runner, before upload, that the binary is the `.debug` file's
 first bytes and that its build-id is that hash.
@@ -56,7 +56,7 @@ first bytes and that its build-id is that hash.
 | `zig build e2e`, `zig build sandbox` | end-to-end, TUI, embedder contract, sandbox escapes, sandbox off or unable to start, against `tests/fake_sse.py`. A check that cannot run fails under `CI=true` instead of skipping. | CI on Ubuntu 24.04 (x86_64, aarch64) for the host build; the same suites on the release binary on `main`, nightly, and by hand. Nightly also 26.04. Needs Linux and bubblewrap. WSL and macOS are not in CI. |
 | CI `platforms` job | the sandbox suite as root; commands refused on a stock Ubuntu 24.04, in an unprivileged container, and without bubblewrap | CI, nightly and by hand; `arch` runs the sandbox suite on Arch Linux |
 
-Every push to `main` also uploads `awl-<commit>` (both binaries and `SHA256SUMS`) as a
+Every push to `main` also uploads `awl-<commit>` (both binaries, their `.debug` files and `SHA256SUMS`) as a
 workflow artifact, kept 14 days. A nightly scheduled run adds the slow and network-heavy jobs
 (Ubuntu 26.04, every release build, containers, Arch) and catches runner image changes.
 
@@ -94,8 +94,8 @@ To check reproducibility without publishing, run the Release workflow by hand
 ## Changing the Zig version
 
 Update all four: `mise.toml`, `build.zig.zon` (`minimum_zig_version`), `scripts/release.sh`
-(`version=` and the four sha256 lines from https://ziglang.org/download/index.json) and the
-path in `release.yml`. `zig build lint` fails until they agree.
+(`version=` and the two sha256 values from https://ziglang.org/download/index.json) and the
+three places in `release.yml`. `zig build lint` fails until they agree.
 
 ## Repository settings
 
