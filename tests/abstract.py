@@ -7,8 +7,12 @@ try TAG NAME     one line: TAG, then what a connect to @NAME and a datagram to @
 kernel           exit 0 when this kernel has the Landlock scope for abstract sockets
 without CMD...   run CMD where asking for that scope fails with E2BIG, as on a Linux before 6.12
 failing WHAT N CMD...   run CMD where the N-th call of a kind fails once, in it or in what it starts:
-                 thread (a new thread: EAGAIN, as at a process limit), scope (asking for the scope: ENOMEM) or
-                 channel (a thread that is not its process's first writes 8 bytes, the answer of awl's: EIO)
+                 thread (a new thread: EAGAIN, as at a process limit), scope (asking for the scope: ENOMEM),
+                 gate (a thread that is not its process's first makes a pipe: EMFILE),
+                 channel (such a thread writes 8 bytes, the answer of awl's: EIO),
+                 heard (awl's first thread reads those 8 bytes: EIO, when they were written) or
+                 killed (the same, but awl gets a SIGKILL there)
+                 The last three come half a second late: a command that did not wait for the answer has run by then
 """
 import array
 import ctypes
@@ -66,13 +70,17 @@ def without(cmd):
 
 
 def failing(what, nth, cmd):
-    seccomp, clone, write = {"x86_64": (317, 56, 1), "aarch64": (277, 220, 64)}[platform.machine()]
+    seccomp, clone, write, read, pipe2 = {"x86_64": (317, 56, 1, 0, 293), "aarch64": (277, 220, 64, 63, 59)}[platform.machine()]
     notify, allow = Op(6, 0, 0, 0x7FC00000), Op(6, 0, 0, 0x7FFF0000)
+    reads_8 = [Op(0x20, 0, 0, 0), Op(0x15, 0, 3, read), Op(0x20, 0, 0, 32), Op(0x15, 0, 1, 8)]
     code, ops = {
         # clone with CLONE_THREAD in its flags
         "thread": (errno.EAGAIN, [Op(0x20, 0, 0, 0), Op(0x15, 0, 3, clone), Op(0x20, 0, 0, 16), Op(0x45, 0, 1, 0x10000)]),
         "scope": (errno.ENOMEM, [Op(0x20, 0, 0, 0), Op(0x15, 0, 1, CREATE_RULESET)]),
         "channel": (errno.EIO, [Op(0x20, 0, 0, 0), Op(0x15, 0, 3, write), Op(0x20, 0, 0, 32), Op(0x15, 0, 1, 8)]),
+        "gate": (errno.EMFILE, [Op(0x20, 0, 0, 0), Op(0x15, 0, 1, pipe2)]),
+        "heard": (errno.EIO, reads_8),
+        "killed": (errno.EIO, reads_8),
     }[what]
     ops += [notify, allow]
     ours, its = socket.socketpair()
@@ -113,10 +121,27 @@ def answer(its, what, nth, code):
         try:
             fcntl.ioctl(listener, 0xC0502100, call)
             ident, tid = struct.unpack_from("QI", call)
-            counts = what != "channel" or "\nTgid:\t%d\n" % tid not in open("/proc/%d/status" % tid).read()
+            status = open("/proc/%d/status" % tid).read()
+            first = "\nTgid:\t%d\n" % tid in status
+            counts = True
+            if what in ("gate", "channel"):
+                counts = not first
+            elif what in ("heard", "killed"):
+                counts = first and status.startswith("Name:\tawl")
             seen += counts
             hit = counts and seen == nth
-            fcntl.ioctl(listener, 0xC0182101, struct.pack("QqiI", ident, 0, -code if hit else 0, 0 if hit else 1))
+            late = hit and what in ("channel", "heard", "killed")
+            if late:  # the others' calls do not wait meanwhile
+                if os.fork():
+                    continue
+                time.sleep(0.5)
+            try:
+                if hit and what == "killed":
+                    os.kill(tid, 9)
+                fcntl.ioctl(listener, 0xC0182101, struct.pack("QqiI", ident, 0, -code if hit else 0, 0 if hit else 1))
+            finally:
+                if late:
+                    os._exit(0)
         except OSError:  # the caller was killed meanwhile
             continue
 

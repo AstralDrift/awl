@@ -333,8 +333,19 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
 }
 
 /// Snapshot `path` for /undo before it changes.
-fn save(path: []const u8) void {
-    if (!undo.snapshot(path)) ui.note("{s} is too large for /undo; the change goes ahead", .{path});
+const Saved = struct {
+    from: usize,
+    whole: bool,
+
+    fn done(s: Saved, path: []const u8, changed: bool) bool {
+        if (!changed) undo.forget(s.from) else if (!s.whole) ui.note("{s}: /undo cannot put back what was there (over 16 MB, or no regular file)", .{path});
+        return changed;
+    }
+};
+
+fn save(path: []const u8) Saved {
+    const from = undo.mark();
+    return .{ .from = from, .whole = undo.snapshot(path) };
 }
 
 /// A command the user typed with `!`: no approval, same output limits as bash.
@@ -606,8 +617,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (showsBefore(path)) ui.diff(path, if (was) |m| m.bytes else null, content, true);
         if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
-        save(path);
-        r.ok = write(path, &.{content}, out);
+        const saved = save(path);
+        r.ok = saved.done(path, write(path, &.{content}, out));
         if (r.ok) files_changed.note(path);
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
@@ -640,8 +651,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             if (showsBefore(path) and !preview(path, pairs[0..1], true, out)) return r;
             if (try guarded(name, path, out)) return r;
             if (!try gate(name, true, path, out)) return r;
-            save(path);
-            r.ok = replaceAll(path, pairs[0].old, pairs[0].new, out);
+            const saved = save(path);
+            r.ok = saved.done(path, replaceAll(path, pairs[0].old, pairs[0].new, out));
             if (r.ok) files_changed.note(path);
             return r;
         }
@@ -649,8 +660,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (showsBefore(path) and !preview(path, pairs[0..n], false, out)) return r;
         if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
-        save(path);
-        r.ok = editFile(path, pairs[0..n], out);
+        const saved = save(path);
+        r.ok = saved.done(path, editFile(path, pairs[0..n], out));
         if (r.ok) files_changed.note(path);
     } else if (eq(u8, name, "todo")) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -2577,21 +2588,23 @@ fn scanned(raw: []const u8, pages: usize) bool {
 /// The folders above `path` (resolved: no link in it), made one inside the other and never
 /// through a link: a command that swaps a folder for a link while write runs gets no folder
 /// made where its link points.
-fn mkdirs(path: []const u8, perm: u32) void {
-    var fd = sys.open("/", .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return;
+fn mkdirs(path: []const u8, perm: u32) bool {
+    var made = false;
+    var fd = sys.open("/", .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return made;
     defer sys.close(fd);
-    const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return;
+    const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return made;
     var it = std.mem.tokenizeScalar(u8, path[0..slash], '/');
     while (it.next()) |name| {
         var nb: [256]u8 = undefined;
-        if (name.len >= nb.len) return;
+        if (name.len >= nb.len) return made;
         const nz = sys.z(&nb, name);
-        _ = linux.mkdirat(fd, nz, perm);
+        made = linux.errno(linux.mkdirat(fd, nz, perm)) == .SUCCESS or made;
         const next = linux.openat(fd, nz, .{ .PATH = true, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
-        if (linux.errno(next) != .SUCCESS) return;
+        if (linux.errno(next) != .SUCCESS) return made;
         sys.close(fd);
         fd = @intCast(next);
     }
+    return made;
 }
 
 /// Atomic write: temp file in the same directory, then rename over the target. The directory is
@@ -2600,7 +2613,9 @@ fn mkdirs(path: []const u8, perm: u32) void {
 /// cannot move the target. The temp name is random and opened O_EXCL|O_NOFOLLOW, so a planted
 /// link cannot catch it either.
 fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
-    return writeAs(path, parts, null, out);
+    if (!writeAs(path, parts, null, out)) return false;
+    undo.wrote(path, parts);
+    return true;
 }
 
 fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Buf) bool {
@@ -2619,6 +2634,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
         out.print("not written: {s}: a name in it is over 255 bytes; use a shorter one", .{path});
         return false;
     };
+    if (was != null and !std.mem.eql(u8, real, path)) return errMsg(out, "write", path, error.Access);
     if (sandbox.userHidden(real)) return errMsg(out, "write", path, error.Hidden); // (undo's writes come here too)
     if (deadLink(path, out)) return false;
     if (!found.leads_there) return errMsg(out, "write", path, error.NotFound);
@@ -2629,7 +2645,9 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
         out.print("not written: {s}: " ++ sys.no_random, .{path});
         return false;
     };
-    mkdirs(real, if (was) |w| w.folders | 0o700 else 0o755);
+    const mask = if (was != null) linux.syscall1(.umask, 0) else 0;
+    const made = mkdirs(real, if (was) |w| w.folders & 0o777 | 0o700 else 0o755);
+    if (was != null) _ = linux.syscall1(.umask, mask);
     const dir = if (slash == 0) "/" else real[0..slash];
     const dfd = sys.open(dir, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0) catch |e| return errMsg(out, "write", path, e);
     defer sys.close(dfd);
@@ -2637,6 +2655,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     var fb: [4400]u8 = undefined;
     const dreal = sandbox.fdPath(dfd, &db) orelse return errMsg(out, "write", path, error.Access);
     const freal = std.fmt.bufPrint(&fb, "{s}/{s}", .{ if (dreal.len == 1) "" else dreal, leaf }) catch return errMsg(out, "write", path, error.Sys);
+    if (was != null and !std.mem.eql(u8, freal, path)) return errMsg(out, "write", path, error.Access);
     if (sandbox.userHidden(freal)) return errMsg(out, "write", path, error.Hidden);
     if (!sandbox.writable(freal)) return errMsg(out, "write", path, error.Access);
     // the path was checked before the directory was opened: a link swapped in since then
@@ -2648,31 +2667,34 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     }
     var tb: [300]u8 = undefined;
     const tmp = std.fmt.bufPrint(&tb, "{s}.awl-{x}", .{ leaf[0..@min(leaf.len, 200)], std.mem.readInt(u32, &rnd, .little) }) catch return errMsg(out, "write", path, error.Sys);
-    var fmode: linux.mode_t = if (was) |w| w.file else 0o644;
+    var fmode: linux.mode_t = if (was != null) 0o600 else 0o644;
     var zl: [256]u8 = undefined;
     var st: linux.Statx = undefined;
     const there = linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true, .TYPE = true, .UID = true, .GID = true }, &st)) == .SUCCESS;
     const old_file = there and linux.S.ISREG(st.mode);
     if (there and linux.S.ISDIR(st.mode)) return errMsg(out, "write", path, error.IsDir);
-    if (there and !old_file and !linux.S.ISFIFO(st.mode) and was == null) return errMsg(out, "write", path, error.NotRegular);
-    if (old_file) fmode = st.mode & if (was) |w| w.file else 0o7777;
+    if (there and !old_file and (was != null or !linux.S.ISFIFO(st.mode))) return errMsg(out, "write", path, error.NotRegular);
+    if (old_file and was == null) fmode = st.mode & 0o7777;
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
     const fd: i32 = @intCast(sys.check(fd_rc) catch |e| return errMsg(out, "write", path, e));
     defer sys.close(fd);
-    const same_owner = old_file and linux.errno(linux.fchown(fd, st.uid, st.gid)) == .SUCCESS;
-    if (old_file and !same_owner) _ = linux.fchown(fd, std.math.maxInt(u32), st.gid);
+    const same_owner = old_file and was == null and linux.errno(linux.fchown(fd, st.uid, st.gid)) == .SUCCESS;
+    if (old_file and was == null and !same_owner) _ = linux.fchown(fd, std.math.maxInt(u32), st.gid);
     const filled = for (parts) |p| {
         sys.writeAll(fd, p) catch |e| break e;
     } else {};
-    if (old_file) _ = linux.fchmod(fd, if (same_owner) fmode else fmode & 0o777);
+    const said = out.len;
+    if (was) |w| undo.giveBack(fd, w, if (old_file) w.file & (st.mode | 0o7111) else w.file, out) else if (old_file) _ = linux.fchmod(fd, if (same_owner) fmode else fmode & 0o777);
     const done = if (filled) sys.check(linux.renameat(dfd, sys.z(&zt, tmp), dfd, sys.z(&zl, leaf))) else |e| e;
     _ = done catch |e| {
         const is_dir = sys.last_errno == .ISDIR;
-        if (same_owner) _ = linux.fchown(fd, linux.geteuid(), std.math.maxInt(u32));
+        out.truncate(said);
+        if (same_owner or was != null) _ = linux.fchown(fd, linux.geteuid(), std.math.maxInt(u32));
         _ = linux.unlinkat(dfd, sys.z(&zt, tmp), 0);
         return errMsg(out, "write", path, if (is_dir) error.IsDir else e);
     };
+    if (was) |w| if (made) undo.folderNote(w.folders, out);
     reads.wrote(freal, parts);
     return true;
 }
@@ -3414,11 +3436,11 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         }
     };
     const pid_rc = sandbox.forkCommand(sandbox.net, &JobCommand{ .cmd = cmd, .log = lfd, .inner_pid = pp[1] });
-    if (linux.errno(pid_rc) != .SUCCESS) {
+    _ = sys.check(pid_rc) catch |e| {
         for ([_]i32{ lfd, pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
         if (drainer != 0) _ = endsSoon(drainer);
-        return errMsg(out, "background", "fork", error.Sys);
-    }
+        return errMsg(out, "background", "fork", e);
+    };
     const pid: linux.pid_t = @intCast(pid_rc);
     sys.close(lfd);
     // Inside the sandbox the job has its own pid; the model needs that one to stop it.
@@ -4239,10 +4261,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
         if (adoptable and sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = true });
         const pid_rc = sandbox.forkCommand(host_net, &Command{ .argv = argv, .out = p[1], .inner_pid = pp[1], .kind = kind, .model = model, .own_sandbox = own_sandbox, .host_net = host_net });
-        if (linux.errno(pid_rc) != .SUCCESS) {
+        _ = sys.check(pid_rc) catch |e| {
             for ([_]i32{ p[0], p[1], pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
-            return errMsg(out, "spawn", "fork", error.Sys);
-        }
+            return errMsg(out, "spawn", "fork", e);
+        };
         break :blk @intCast(pid_rc);
     };
     if (sub) |x| p[0] = x.fd;
@@ -4913,6 +4935,9 @@ test "undo's writes: a missing file and its folders get the permissions they had
         .{ .name = "w2", .was = .{ .file = 0o400, .folders = 0o500 }, .mode = 0o400, .folder = 0o700 },
         .{ .name = "w3", .was = null, .mode = 0o644, .folder = 0o755 },
         .{ .name = "w4", .there = 0o644, .was = .{ .file = 0o600, .folders = 0o700 }, .mode = 0o600, .folder = 0o755 },
+        .{ .name = "w6", .was = .{ .file = 0o664, .folders = 0o755 }, .mode = 0o664, .folder = 0o755 },
+        .{ .name = "w7", .was = .{ .file = 0o4755, .folders = 0o755 }, .mode = 0o4755, .folder = 0o755 },
+        .{ .name = "w8", .there = 0o644, .was = .{ .file = 0o2755, .folders = 0o755 }, .mode = 0o2755 & ~@as(u32, 0o022), .folder = 0o755 },
         .{ .name = "w5", .there = 0o600, .was = .{ .file = 0o644, .folders = 0o755 }, .mode = 0o600, .folder = 0o755 },
     }) |c| {
         var pb: [200]u8 = undefined;
@@ -4922,7 +4947,9 @@ test "undo's writes: a missing file and its folders get the permissions they had
             try t.expect(write(f, &.{"other"}, &out));
             try t.expectEqual(.SUCCESS, linux.errno(linux.chmod(sys.z(&zb, f), m)));
         }
+        out.reset();
         try t.expect(writeAs(f, &.{"secret"}, c.was, &out));
+        try t.expectEqualStrings(if (c.was != null and c.was.?.file != c.mode) "its permissions are 600 now, not 644" else "", out.items());
         var rb: [16]u8 = undefined;
         try t.expectEqualStrings("secret", try sys.readFile(f, &rb));
         for ([_][]const u8{ f, f[0 .. f.len - 4], f[0 .. f.len - 7] }, [_]u32{ c.mode, c.folder, c.folder }) |p, want| {
@@ -4931,6 +4958,91 @@ test "undo's writes: a missing file and its folders get the permissions they had
             try t.expectEqual(want, st.mode & 0o7777);
         }
     }
+}
+
+test "undo gives back owner, group and setuid of a written file, and without the right to it no setuid and no group's permissions" {
+    if (linux.geteuid() != 0) {
+        var db: [64]u8 = undefined;
+        const d = tmpdir(&db);
+        var out = Buf.init(1 << 16);
+        defer out.free();
+        var pb: [200]u8 = undefined;
+        const f = try std.fmt.bufPrintZ(&pb, "{s}/not-mine", .{d});
+        try t.expect(writeAs(f, &.{"x"}, .{ .file = 0o6750, .folders = 0o755, .uid = 0, .gid = 0 }, &out));
+        var st: linux.Statx = undefined;
+        _ = linux.statx(linux.AT.FDCWD, f, 0, .{ .MODE = true }, &st);
+        try t.expectEqual(@as(u32, 0o700), st.mode & 0o7777);
+        var wb: [200]u8 = undefined;
+        try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "its owner and group are {d}:{d} now, not 0:0; its permissions are 700 now, not 6750", .{ linux.geteuid(), linux.getegid() }), out.items());
+        return;
+    }
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var pb: [200]u8 = undefined;
+    const f = try std.fmt.bufPrintZ(&pb, "{s}/theirs", .{d});
+    for ([_]bool{ true, false }) |there| {
+        try t.expect(write(f, &.{"one"}, &out));
+        if (!there) _ = linux.unlink(f);
+        out.reset();
+        try t.expect(writeAs(f, &.{"x"}, .{ .file = 0o6755, .folders = 0o755, .uid = 1234, .gid = 1235 }, &out));
+        try t.expectEqualStrings("", out.items());
+        var st: linux.Statx = undefined;
+        _ = linux.statx(linux.AT.FDCWD, f, 0, .{ .MODE = true, .UID = true, .GID = true }, &st);
+        try t.expectEqual([3]u32{ 0o6755, 1234, 1235 }, [3]u32{ st.mode & 0o7777, st.uid, st.gid });
+    }
+}
+
+test "undo's writes go through no link" {
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    var cb: [400]u8 = undefined;
+    undo.shTest(try std.fmt.bufPrintZ(&cb, "mkdir -p {s}/wl/real && ln -s real {s}/wl/to && ln -s real/x {s}/wl/x", .{ d, d, d }));
+    for ([_][]const u8{ "wl/to/x", "wl/to/new/x", "wl/x" }) |name| {
+        var pb: [200]u8 = undefined;
+        try t.expect(!writeAs(try std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, name }), &.{"secret"}, .{ .file = 0o600, .folders = 0o700 }, &out));
+    }
+    var pb: [200]u8 = undefined;
+    for ([_][]const u8{ "wl/real/x", "wl/real/new" }) |name| try t.expect(!sys.exists(try std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, name })));
+}
+
+test "a write or an edit that is refused or fails leaves nothing to undo" {
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    var cb: [600]u8 = undefined;
+    undo.shTest(try std.fmt.bufPrintZ(&cb, "mkdir -p {s}/no/folder && cd {s}/no && printf mine >text && ln -s nowhere dead", .{ d, d }));
+    var pb: [200]u8 = undefined;
+    _ = linux.mknodat(linux.AT.FDCWD, try std.fmt.bufPrintZ(&pb, "{s}/no/sock", .{d}), linux.S.IFSOCK | 0o600, 0);
+    const was = undo.newest();
+    undo.newTurn();
+    for ([_][]const u8{ "sock", "folder", "dead", "text/x", "n" ** 256 }) |name| {
+        try t.expect(!(try run("write", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/{s}\",\"content\":\"x\"}}", .{ d, name }), &out)).ok);
+        try t.expectEqual(was, undo.newest());
+    }
+    for ([_][]const u8{ "", ",\"replace_all\":true" }) |all| {
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/text\",\"old_string\":\"yours\",\"new_string\":\"x\"{s}}}", .{ d, all }), &out)).ok);
+        try t.expectEqual(was, undo.newest());
+    }
+    var before: linux.Sigaction = undefined;
+    _ = linux.sigaction(.XFSZ, &sys.no_op, &before);
+    var limit: linux.rlimit = undefined;
+    _ = linux.getrlimit(.FSIZE, &limit);
+    const room = limit.cur;
+    limit.cur = 0;
+    _ = linux.setrlimit(.FSIZE, &limit);
+    const full = try run("write", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/new/in/x\",\"content\":\"x\"}}", .{d}), &out);
+    limit.cur = room;
+    _ = linux.setrlimit(.FSIZE, &limit);
+    _ = linux.sigaction(.XFSZ, &before, null);
+    try t.expect(!full.ok and !sys.exists(try std.fmt.bufPrint(&pb, "{s}/no/new", .{d})));
+    try t.expectEqual(was, undo.newest());
+    try t.expect((try run("write", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/text\",\"content\":\"x\"}}", .{d}), &out)).ok);
+    try t.expectEqual(undo.current(), undo.newest());
 }
 
 test "edit and read on a CRLF file" {
@@ -5142,9 +5254,13 @@ test "write: the file keeps its mode whatever the umask, a pipe is replaced, and
     try t.expect(std.mem.indexOf(u8, out.items(), "is not a regular file") != null);
     _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
     try t.expect(linux.S.ISSOCK(st.mode));
-    try t.expect(writeAs(p, &.{"as it was"}, .{ .file = 0o640, .folders = 0o755 }, &out));
-    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true, .MODE = true }, &st);
-    try t.expect(linux.S.ISREG(st.mode));
+    for ([_]u32{ linux.S.IFSOCK, linux.S.IFIFO }) |kind| {
+        _ = linux.unlink(p);
+        _ = linux.mknodat(linux.AT.FDCWD, p, kind | 0o600, 0);
+        try t.expect(!writeAs(p, &.{"as it was"}, .{ .file = 0o640, .folders = 0o755 }, &out));
+        _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true, .MODE = true }, &st);
+        try t.expectEqual(kind, st.mode & linux.S.IFMT);
+    }
     out.reset();
     try t.expect(cannotBePath("AGENTS.md\x00", &out) and cannotBePath("a/" ** 2048, &out));
     try t.expect(!cannotBePath("a b.txt", &out) and !cannotBePath("a/" ** 2047, &out));
@@ -5828,9 +5944,14 @@ test "fork fails: a command and a background job leave no pipe open" {
     const seq = job_seq;
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "true" };
     const before = try openFds();
+    sys.last_errno = .NOENT;
     try t.expect(!try spawn(&a, 5000, &out, .bash, true, null));
+    try t.expectEqualStrings("spawn fork: AGAIN", out.items());
     try t.expectEqual(before, try openFds());
+    out.reset();
+    sys.last_errno = .NOENT;
     try t.expect(!startJob("true", &out));
+    try t.expectEqualStrings("background fork: AGAIN", out.items());
     var pb: [64]u8 = undefined;
     _ = linux.unlink(try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), seq + 1 }));
     try t.expectEqual(before, try openFds());

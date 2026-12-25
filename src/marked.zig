@@ -66,6 +66,15 @@ pub fn fromFile(text: []u8) void {
     }
 }
 
+pub const item_in_json = "\\u001c";
+pub const in_json_len = item_in_json.len;
+
+pub fn inJson(text: []const u8) ?[]const u8 {
+    if (text.len < in_json_len or !std.mem.startsWith(u8, text, "\\u00")) return null;
+    const c = std.fmt.parseInt(u8, text[4..in_json_len], 16) catch return null;
+    return if (c >= item - in_file and c <= slash - in_file) shown(c + in_file) else null;
+}
+
 pub const Text = struct {
     bytes: []const u8,
 

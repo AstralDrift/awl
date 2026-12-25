@@ -289,7 +289,7 @@ assert cs[2]['command'] == 'curl https://example.com' and 'network' in cs[2]['no
 assert cs[3] == {'command': 'sleep 0.5', 'exit': 0}, cs[3]
 assert any(c['command'] == 'sleep 9' and 'background jobs' in c.get('not_run', '') for c in cs), cs
 assert cs[-1] == {'command': 'sleep 5', 'background': 18}, cs[-1]  # beside 16 jobs too
-" && ok "AWL_SUMMARY: moved to a job, started as a job, exit, not-run reasons, timed out" || bad "AWL_SUMMARY outcomes" "$(cat "$W/sum.json")"
+" && ok "AWL_SUMMARY: moved to a job, started as a job, exit, not-run reasons" || bad "AWL_SUMMARY outcomes" "$(cat "$W/sum.json")"
 stop
 serve "$W/loop.json"
 run AWL_SUMMARY="$W/sum.json" AWL_MAX_STEPS=10 -- "loop"
