@@ -5813,6 +5813,35 @@ def undo_big():
 undo_big()
 
 
+def undo_killed():
+    """awl is killed in the middle of a big /undo: what the user had saved is on disk or in a copy, and what commands changed is in awl's repository."""
+    n = 3000
+    state = tempfile.mkdtemp()
+    t = Forks([bash_calls("for i in $(seq %d); do echo two >f$i; done" % n), {"content": "r1"}], AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    names = ["f%d" % i for i in range(1, n + 1)]
+    for f in names:
+        t.put(f, "one\n")
+    t.send("go\r")
+    ran = t.until("r1", 30)
+    time.sleep(0.3)
+    for f in names[::50]:
+        t.put(f, "saved " + f)
+    t.send("/undo\r")
+    end = time.time() + 20
+    while t.text("f1500") == "two\n" and time.time() < end:
+        time.sleep(0.0005)
+    t.close()
+    undo = os.path.join(state, "awl", "sessions", "undo")
+    there = {t.text(f) for f in names} | {open(p).read() for p in glob.glob(os.path.join(undo, "kept", "*", "*", "*"))}
+    check("awl killed in the middle of /undo: no text the user saved is lost", ran and {"one\n", "two\n"} <= there and not [f for f in names[::50] if "saved " + f not in there], len(there))
+    ref = glob.glob(os.path.join(undo, "*", "refs", "undo", "*-b0"))
+    was = subprocess.run(["git", "--git-dir", ref[0].split("/refs/")[0], "show", "refs/undo/%s:%s" % (os.path.basename(ref[0]), names[-1])], capture_output=True, text=True).stdout if ref else None
+    check("... and what the command changed is in awl's repository as it was", was == "one\n", (ref, was))
+
+
+undo_killed()
+
+
 def fork_rewind():
     """Rewind in a fork, to its own turn and to before the fork, and then in the original."""
     t = Forks([write_call("a.txt", "one\n"), {"content": "r1"}, write_call("a.txt", "two\n"), {"content": "r2"}, write_call("b.txt", "b\n"), {"content": "r3"}], AWL_SANDBOX="off")
