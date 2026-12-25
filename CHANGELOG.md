@@ -80,7 +80,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A key written with JSON escapes (`\u005f`, `\/`) or right after one (`\u003d`) is withheld from the model, the screen and the session
   file as a plain one is. The key in use is withheld from error messages when it is percent-encoded too ([docs/safety.md](docs/safety.md)).
 - When `AWL_KEY_CMD` fails, a word of its error text that may be a key (16 bytes or more with a digit in it, or 32 letters) is
-  withheld, whatever its shape; paths and host names stay.
+  withheld, whatever its shape. A path under `/home`, `/usr`, `/etc` and the like and the host of a URL stay; a relative path or a
+  bare host name can look like a key, and then goes too.
 - `awl log` prints `?` for a raw byte that some terminals take for the start of an escape sequence (0x80 to 0x9F).
 - `awl log SESSION --review` fits the window from 30 columns on; a long path is cut at its start. It shows which calls had the network and
   when `/network` changed, says `parent` for a subagent's prompt, and names the job of what `cmd &` left running

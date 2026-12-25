@@ -1358,6 +1358,8 @@ test "addSaid: a word of a program's error that may be a key is withheld, whatev
         .{ "https://u:q8Zt4Lw0Pn6Rv2Xs@h/q8Zt4Lw0Pn6Rv2Xs", "https://u:[REDACTED]@[REDACTED]" },
         .{ "https://oauth2.googleapis.com/token: 403", "https://oauth2.googleapis.com/token: 403" },
         .{ "/home/u1/.config/gcloud/key.json: No such file", "/home/u1/.config/gcloud/key.json: No such file" },
+        .{ "/opt/q8Zt4Lw0/x, ./scripts/get-token-v2.sh, ec2-203-0-113-25.compute-1.amazonaws.com", "/opt/q8Zt4Lw0/x, [REDACTED], [REDACTED]" },
+        .{ "https://ec2-203-0-113-25.compute-1.amazonaws.com/get-token-v2.sh", "https://ec2-203-0-113-25.compute-1.amazonaws.com[REDACTED]" },
         .{ "gcloud.auth.print-access-token: invalid_grant (exit 1)\n", "gcloud.auth.print-access-token: invalid_grant (exit 1)\n" },
         .{ "", "" },
     }) |c| {
