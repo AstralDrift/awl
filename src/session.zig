@@ -292,7 +292,7 @@ pub fn newFile(buf: []u8, out: *[]const u8) ?sys.fd_t {
     while (seq < last) : (seq += 1) {
         var sb: [24]u8 = undefined;
         const suffix = if (seq == 0) "" else std.fmt.bufPrint(&sb, "_{d}", .{seq}) catch "";
-        out.* = std.fmt.bufPrint(buf, "{s}/{d}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}{s}.jsonl", .{ d, day.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(), linux.getpid(), suffix }) catch return null;
+        out.* = std.fmt.bufPrint(buf, "{s}/{d}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d:0>7}{s}.jsonl", .{ d, day.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(), @as(u32, @intCast(linux.getpid())), suffix }) catch return null;
         const f = sys.open(out.*, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch |e| {
             if (e == error.Exists) continue;
             return null;
@@ -1664,6 +1664,28 @@ test "the first line stays whole JSON for any folder and any model name" {
         try std.testing.expectEqualStrings(cwd, m.cwd.v);
         try std.testing.expectEqualStrings(if (model.len == 1) "m" else "", m.model.v);
     }
+}
+
+test "newFile: the process number in a name has seven digits, so names of one second sort by it" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-names-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    var b: [512]u8 = undefined;
+    var p: []const u8 = "";
+    const f = newFile(&b, &p).?;
+    sys.close(f);
+    var zb: [520]u8 = undefined;
+    _ = linux.unlink(sys.z(&zb, p));
+    var pb: [128]u8 = undefined;
+    for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, sub }) catch unreachable));
+    const name = std.fs.path.basename(p)["YYYYMMDD-HHMMSS-".len..];
+    const pid = name[0..std.mem.indexOfAny(u8, name, "_.").?];
+    try std.testing.expectEqual(@as(usize, 7), pid.len);
+    try std.testing.expectEqual(linux.getpid(), try std.fmt.parseInt(linux.pid_t, pid, 10));
 }
 
 test "newChild: without a first line to copy no file is made" {

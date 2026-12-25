@@ -201,6 +201,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   newline is one entry in the file picker.
 - The Harbor adapter runs awl with `--output-format json`, so a trial goes on after a reply that was cut in the middle of its text; it
   ended with exit 1. The result is in `agent/answer.json`, which has the last answer only; `answer.md` is no longer written.
+- A server that keeps sending without saying anything no longer holds a run for good. Once a reply has begun, or the run's deadline
+  has passed, keep-alives and empty pieces do not count as data for `AWL_TIMEOUT`; `fetch` takes at most two minutes, or the time the
+  run has left, and gives the model the part of the page that came; the model list and the quota requests have an end too.
+- A reply that stops right after a usage count, with no end sent, is no longer taken as whole after `AWL_TIMEOUT`.
+- A session of more than 16,384 messages is reset like any other, and `awl -c` can open it; the request went out whole and was refused.
+- `AWL_KEEP_REASONING`, and a prompt right after images that were read, no longer cost time that grows with the square of a
+  long session's length.
+- `awl -c` opens the newer of two sessions begun in the same second: the process number in a session's file name has leading zeros.
 
 ## v0.7.0 (2026-12-24)
 

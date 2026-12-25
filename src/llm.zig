@@ -344,6 +344,8 @@ fn sendHead(cfg: Cfg, r: *http.Response, method: []const u8, path: []const u8, b
     try r.readHead();
 }
 
+pub var late_by: u64 = 0;
+
 pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     last_status = 0;
     retry_ms = null;
@@ -352,12 +354,16 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     err_event = false;
     lasting = false;
     key = cfg.key orelse "";
+    const was = http.Limits.now();
+    defer was.restore();
+    http.until = late_by;
     var r = try request(cfg, "POST", "/chat/completions", body);
     defer release(&r);
     if (r.status != 200) {
         var eb = Buf.init(4096);
         defer eb.free();
         eb.print("HTTP {d}: ", .{r.status});
+        http.giveUpAfter(sys.nowNs());
         while (try r.body()) |b| {
             eb.add(b);
             if (eb.full()) break;
@@ -373,7 +379,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     var first: [200]u8 = undefined;
     var first_n: usize = 0;
     var first_cut = false;
-    while (r.nextLine() catch |e| if (t.whole and (e == error.Closed or e == error.Timeout)) null else return e) |line| {
+    while (r.nextLine() catch |e| if (t.whole and e == error.Closed or t.finished and e == error.Timeout) null else return e) |line| {
         if (first_n == 0 and line.len > 0) {
             first_n = @min(line.len, first.len);
             @memcpy(first[0..first_n], line[0..first_n]);
@@ -389,17 +395,18 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
             // A server that holds the stream open after [DONE] costs at most 250 ms: then the connection is
             // dropped (not done, so not kept) and the turn goes on.
             if (r.chunked or r.left != null) {
-                const was = http.idle_ms;
                 http.idle_ms = 250;
-                defer http.idle_ms = was;
+                http.giveUpAfter(sys.nowNs());
                 while (r.body() catch |e| {
                     if (e == error.Cancel) return e;
                     break;
-                }) |_| {}
+                }) |_| if (http.tooLate()) break;
             }
             break;
         }
+        const heard = t.last_ns;
         try event(data, t);
+        if (t.last_ns != heard) http.giveUpAfter(sys.nowNs());
         if (t.overflow or t.think_cut or t.repeat != .none) return; // closing the connection makes the server stop generating
     }
     if (events == 0) { // a 200 that is not an event stream (stream: true ignored, a proxy's page): not an empty reply
@@ -451,7 +458,11 @@ fn event(data: []const u8, t: *Turn) Error!void {
     for (c.choices) |ch| {
         const d = ch.delta;
         // A role-only or empty delta comes before the server has generated anything: not the first token.
-        if ((if (d.tool_calls) |x| x.len > 0 else false) or (if (d.reasoning_content orelse d.reasoning) |x| x.v.len > 0 else false) or (if (d.content) |x| x.v.len > 0 else false)) {
+        const called = for (d.tool_calls orelse &.{}) |x| {
+            const f = x.function orelse continue;
+            if ((if (f.name) |s| s.v.len > 0 else false) or (if (f.arguments) |s| s.v.len > 0 else false)) break true;
+        } else false;
+        if (called or (if (d.reasoning_content orelse d.reasoning) |x| x.v.len > 0 else false) or (if (d.content) |x| x.v.len > 0 else false)) {
             t.last_ns = sys.nowNs();
             if (t.first_ns == 0) t.first_ns = t.last_ns;
         }
@@ -709,11 +720,17 @@ pub fn pickModel(cfg: Cfg, want: ?[]const u8, out: []u8) Error!ModelInfo {
 
 /// Every model GET /v1/models lists (at most out.len); ids are copied into `ids`.
 pub fn models(cfg: Cfg, ids: *Buf, out: []ModelInfo) Error![]ModelInfo {
+    const was = http.Limits.now();
+    defer was.restore();
+    http.giveUpAfter(sys.nowNs());
     var r = try request(cfg, "GET", "/models", &.{});
     defer release(&r);
     var b = Buf.init(16 << 20); // OpenRouter lists hundreds, with descriptions
     defer b.free();
-    while (try r.body()) |x| b.add(x);
+    while (try r.body()) |x| {
+        b.add(x);
+        if (b.full()) break;
+    }
     last_status = r.status;
     if (r.status != 200) return error.Status;
     return parseModels(b.items(), ids, out);
