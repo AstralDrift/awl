@@ -88,8 +88,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   700 of them beside other files made it refuse to start ([docs/safety.md](docs/safety.md)).
 - When more than eight background agents end or ask at the same time, each is told; the ninth and later ones were not.
 - `awl -c` and `/resume` find a conversation in a folder whose path is very long or full of control characters.
-- A key written with JSON escapes (`\u005f`, `\/`) or right after one (`\u003d`) is withheld from the model, the screen and the session
-  file as a plain one is. The key in use is withheld from error messages when it is percent-encoded too ([docs/safety.md](docs/safety.md)).
+- The key in use is withheld from a server's error messages when it is percent-encoded too ([docs/safety.md](docs/safety.md)).
 - When `AWL_KEY_CMD` fails, a word of its error text that may be a key (16 bytes or more with a digit in it, or 32 letters) is
   withheld, whatever its shape. A path under `/home`, `/usr`, `/etc` and the like and the host of a URL stay; a relative path or a
   bare host name can look like a key, and then goes too.
