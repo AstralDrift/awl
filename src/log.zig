@@ -126,7 +126,7 @@ fn sv(o: ?Str) []const u8 {
     return if (o) |x| x.v else "";
 }
 
-pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, network, model, context, job, undo, shell, end };
+pub const Kind = enum { session, start, prompt, reply, tool, request, approval, mode, network, model, effort, context, job, undo, shell, end };
 
 /// One thing that happened. `rec` is its record (empty when the file has none: written before
 /// records, or the record was lost); `t` its time in ms (UTC).
@@ -519,7 +519,7 @@ pub const Stats = struct {
                 if (code != 0 and !bySignal(code)) st.failed += 1;
             },
             .undo => st.undone += 1,
-            .shell, .mode, .network => {},
+            .shell, .mode, .network, .effort => {},
             .model => {
                 if (e.rec.opt("to")) |m| st.model = m;
             },
@@ -1101,6 +1101,10 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
         .model => {
             clock(o, opts, e.t, day);
             o.print("model {s} to {s} at step {d}\n", .{ r.str("from"), r.str("to"), r.num("step") orelse 0 });
+        },
+        .effort => {
+            clock(o, opts, e.t, day);
+            o.print("effort {s} to {s} at step {d}\n", .{ if (r.str("from").len > 0) r.str("from") else "default", if (r.str("to").len > 0) r.str("to") else "default", r.num("step") orelse 0 });
         },
         .job => {
             clock(o, opts, e.t, day);
@@ -2261,6 +2265,31 @@ test "timeline: a model switch names from, to and step" {
     }
     try tst.expect(std.mem.indexOf(u8, o.items(), "model m1 to m2 at step 2") != null);
     try tst.expectEqualStrings("m2", st.model);
+}
+
+test "timeline: an effort change names from, to and step, an empty to as default" {
+    const text =
+        \\{"awl":"0.1.0","model":"m1","cwd":"/p"}
+        \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.1.0","commit":"abc","pid":1,"ui":"tui","endpoint":"http://h","model":"m1","mode":"auto","sandbox":"on","network":"ask"}
+        \\{"awl":"effort","t":"2026-12-12T10:00:01.000Z","from":"low","to":"high","step":2}
+        \\{"awl":"effort","t":"2026-12-12T10:00:02.000Z","from":"high","to":"","step":3}
+        \\
+    ;
+    var z = Zone{};
+    var rd: Reader = undefined;
+    rd.init(text);
+    defer rd.deinit();
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    var st = Stats{};
+    var day: i64 = std.math.minInt(i64);
+    const opts = Opts{ .zone = &z };
+    while (rd.next()) |e| {
+        st.add(&e, rd.fba.allocator());
+        timeline(&o, &e, &st, opts, &day, rd.fba.allocator());
+    }
+    try tst.expect(std.mem.indexOf(u8, o.items(), "effort low to high at step 2") != null);
+    try tst.expect(std.mem.indexOf(u8, o.items(), "effort high to default at step 3") != null);
 }
 
 test "reader: awl stopped mid-run: the calls without a result are shown, and that no end was recorded" {

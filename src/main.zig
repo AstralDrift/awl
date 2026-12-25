@@ -52,7 +52,7 @@ const usage =
     \\  -c          continue the latest session started in this directory; also --continue
     \\  -r FILE     resume a session file; also --conversation FILE
     \\  --model M   the model (AWL_MODEL)
-    \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, xhigh, off
+    \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, xhigh, off; /effort changes it in a session
     \\  --deadline S  seconds a run may take (AWL_DEADLINE): a wrap-up note at 80%, then a final report
     \\  --budget-tokens N  tokens a run may use, prompts and replies, subagents too (AWL_BUDGET_TOKENS): the same
     \\  --output-format text|json  with -p: the reply as text, or one JSON result line on stdout
