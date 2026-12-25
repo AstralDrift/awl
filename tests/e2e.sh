@@ -4581,9 +4581,8 @@ EOF
 done
 
 # 8e5g. the session file cannot be written: awl goes on and says the conversation is not saved.
-# A sessions folder without write permission, then a disk that fills mid-session (a 64 KB tmpfs,
-# when user namespaces allow one): the lines that fit stay whole, and a line after a torn one
-# starts on its own line.
+# A sessions folder without write permission, then a disk that fills mid-session (a small tmpfs,
+# when user namespaces allow one): what did not fit waits in memory and goes in, in its place, once there is room.
 mkdir -p "$W/ro/proj" "$W/ro/state/awl/sessions"
 chmod 500 "$W/ro/state/awl/sessions"
 serve "$W/hi.json"
@@ -4600,39 +4599,104 @@ t.append({"tool_calls": [{"name": "bash", "arguments": {"command": f"rm {sys.arg
 t.append({"content": "all done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
-  # tmpfs fills by 4 KB pages: a file that ends exactly on one has no room left to tear the next line
-  # in, and where the records end depends on the machine (paths, times), so the run is made with two
-  # prompt lengths, 4 bytes apart: neither may tear more than one line, and at least one must tear.
-  torn=0
+  # tmpfs fills by 4 KB pages, and where the records end depends on the machine (paths, times), so the run is made
+  # with two prompt lengths, 4 bytes apart: one of them stops inside a line.
   for fp in 'fill the disk' 'fill the disk now'; do
     serve "$W/full.json"
     rm -rf "$W/full/state"/* "$W/full/copy.jsonl"
     : >"$W/full/state/filler"
-    out=$(unshare -Urm sh -c "mount -t tmpfs -o size=64k tmpfs '$W/full/state' && head -c 20000 /dev/zero >'$W/full/state/filler' && cd '$W/full/proj' && XDG_STATE_HOME='$W/full/state' AWL_SANDBOX=off '$AWL' -p '$fp' 2>'$W/full/err'; cp '$W'/full/state/awl/sessions/*.jsonl '$W/full/copy.jsonl'")
-    if n=$(python3 - "$W/full/copy.jsonl" "$out" "$W/full/err" <<'EOF2'
+    out=$(unshare -Urm sh -c "mount -t tmpfs -o size=200k tmpfs '$W/full/state' && head -c 156000 /dev/zero >'$W/full/state/filler' && cd '$W/full/proj' && XDG_STATE_HOME='$W/full/state' AWL_SANDBOX=off '$AWL' -p '$fp' 2>'$W/full/err'; cp '$W/full/state/awl/sessions/'*.jsonl '$W/full/copy.jsonl'")
+    python3 - "$W/full/copy.jsonl" "$out" "$W/full/err" "$LOG" <<'EOF2' && ok "disk full mid-session ($fp): the run goes on, awl says it once, and the session has every message once there is room" || bad "disk full ($fp)" "$(grep -v '^▸' "$W/full/err" | head -3)"
 import json, sys
 assert sys.argv[2] == "all done", sys.argv[2]
 err = open(sys.argv[3]).read()
 assert err.count("not being saved") == 1, err
-lines = open(sys.argv[1], "rb").read().split(b"\n")
-assert lines[-1] == b"", "the file does not end with a line break"
-bad = []
-for i, l in enumerate(lines[:-1]):
-    try:
-        json.loads(l)
-    except ValueError:
-        bad.append(i)
-assert len(bad) <= 1, bad  # the one line the disk tore, or none when the file ended on a page
-assert any(b'"all done"' in l for l in lines[(bad[0] + 1 if bad else 0):-1]), "nothing was written after room came back"
-print(len(bad))
+lines = open(sys.argv[1]).read().split("\n")
+assert lines.pop() == "", "the file does not end with a line break"
+saved = [m for m in map(json.loads, lines) if "role" in m]
+sent = json.loads(open(sys.argv[4]).read().splitlines()[-1])["messages"][1:]
+assert len(sent) == 11 and [m["role"] for m in saved] == [m["role"] for m in sent] + ["assistant"], [m["role"] for m in saved]
+assert [m["content"] for m in saved if m["role"] == "tool"] == [m["content"] for m in sent if m["role"] == "tool"]
 EOF2
-    ); then torn=$((torn + n)); else torn=-99; echo "  ($fp) $out / $(grep -v '^▸' "$W/full/err" | head -3)"; fi
     stop
   done
-  [ $torn -ge 1 ] && ok "disk full mid-session: the run goes on, awl says once that it is not saved, later lines stand alone ($torn of 2 runs tore a line)" || bad "disk full" "torn=$torn (each run: at most one torn line, and some run must tear one)"
+
+  # ... a command's log on a full /tmp: the result says how much of the output the log has, not that it has all
+  mkdir -p "$W/tmpfull/w"
+  cp "$AWL" "$W/tmpfull-awl"
+  echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"seq 60000; echo needle"}}]},{"content":"log done"}]' >"$W/tmpfull.json"
+  serve "$W/tmpfull.json"
+  out=$(unshare -Urm sh -c "mount -t tmpfs -o size=200k tmpfs '$W/tmpfull' && mkdir '$W/tmpfull/w' && mount --bind '$W' '$W/tmpfull/w' && mount --rbind '$W/tmpfull' /tmp && cd /tmp/w/full/proj && XDG_STATE_HOME=/tmp/w/full/state2 AWL_SANDBOX=off /tmp/w/tmpfull-awl -p go 2>/dev/null")
+  python3 - "$LOG" "$out" <<'EOF2' && ok "/tmp full: the result says how much of the output is in the log" || bad "a log on a full /tmp" "$out"
+import json, re, sys
+assert sys.argv[2] == "log done", sys.argv[2]
+t = [m["content"] for m in json.loads(open(sys.argv[1]).read().splitlines()[-1])["messages"] if m["role"] == "tool"][0]
+m = re.search(r"omitted: the output \(\d+ KB\) is in (\S+) up to its first (\d+) KB\. ", t)
+assert m and 100 <= int(m[2]) <= 200, t[t.find("omitted"):][:200]
+EOF2
+  stop
 else
   skip "disk full (no user namespaces for a small tmpfs)"
 fi
+
+# 8e5g2. an answer that stdout did not take is a failed run, not exit 0 and an empty file; a pipe that does not block
+# and has a slow reader gets all of it; and a summary that does not fit its disk is left out, never cut
+python3 -c 'import json; print(json.dumps([{"content": " ".join(map(str, range(40000)))}]))' >"$W/long-answer.json"
+mkdir -p "$W/unsent"
+for how in "-p go" "-p go --output-format json"; do
+  serve "$W/long-answer.json"
+  # shellcheck disable=SC2086
+  err=$(cd "$W/unsent" && AWL_SUMMARY=$W/unsent.sum "$AWL" $how 2>&1 >/dev/full)
+  rc=$?
+  [ $rc -eq 1 ] && [ "$err" = "stdout did not take the whole answer: NOSPC" ] && grep -q '"status":"error","exit":1,' "$W/unsent.sum" && ok "awl $how to a full disk: exit 1, and why" || bad "an answer that did not fit ($how)" "exit $rc: $err / $(head -c 200 "$W/unsent.sum")"
+  got=$(AWL=$AWL python3 - "$how" <<'EOF2'
+import fcntl, os, subprocess, sys, time
+r, w = os.pipe()
+fcntl.fcntl(w, fcntl.F_SETFL, os.O_NONBLOCK)
+p = subprocess.Popen([os.environ["AWL"], *sys.argv[1].split()], stdout=w, stderr=subprocess.DEVNULL)
+os.close(w)
+time.sleep(0.7)
+got = b""
+while b := os.read(r, 65536):
+    got += b
+print(p.wait(), got.count(b" 39999"), len(got) > 228000)
+EOF2
+  )
+  [ "$got" = "0 1 True" ] && ok "awl $how to a pipe that does not block: the whole answer" || bad "a non-blocking stdout ($how)" "exit, last word, size: $got"
+  stop
+done
+# ... and one that nobody reads at all does not hold a run past Ctrl-C or its deadline
+serve "$W/long-answer.json"
+got=$(AWL=$AWL python3 - <<'EOF2'
+import fcntl, os, signal, subprocess, time
+for env in ({}, {"AWL_DEADLINE": "2"}):
+    r, w = os.pipe()
+    fcntl.fcntl(w, fcntl.F_SETFL, os.O_NONBLOCK)
+    p = subprocess.Popen([os.environ["AWL"], "-p", "go"], stdout=w, stderr=subprocess.DEVNULL, env=dict(os.environ, **env))
+    time.sleep(1)
+    if not env:
+        p.send_signal(signal.SIGINT)
+    try:
+        print(p.wait(8) in (1, 130), end=" ")
+    except subprocess.TimeoutExpired:
+        p.kill()
+        print("hangs", end=" ")
+EOF2
+)
+[ "$got" = "True True " ] && ok "a pipe that does not block and is never read: Ctrl-C and AWL_DEADLINE end the run" || bad "a stdout nobody reads" "$got"
+stop
+serve "$W/hi.json"
+echo old >"$W/capped.sum"
+out=$( (ulimit -S -f 0; AWL_SUMMARY=$W/capped.sum "$AWL" -p go 2>"$W/capped.err" | cat) )
+[ "$out" = "héllo ✓ there" ] && [ "$(echo "$W"/capped.sum*)" = "$W/capped.sum*" ] && ok "a file size limit (ulimit -f): awl goes on, and a summary that does not fit does not leave another run's in its place" || bad "awl under ulimit -f 0" "$out $(cat "$W/capped.err") $(cat "$W"/capped.sum*)"
+out=$( (cd "$W/unsent" && ulimit -v 3500000 && "$AWL" -p go 2>"$W/capped.err") )
+[ "$out" = "héllo ✓ there" ] && ok "3.5 GB of address space (ulimit -v) is enough" || bad "awl under ulimit -v" "$out $(cat "$W/capped.err")"
+stop
+echo '[{"status":400,"content":"bad request"}]' >"$W/unsent.json"
+serve "$W/unsent.json"
+AWL_SUMMARY=$W/unsent.sum "$AWL" -p go --output-format json >/dev/full 2>/dev/null
+grep -q '"error":"[^"]*bad request' "$W/unsent.sum" && ok "a failed run on a full disk: the summary has the run's own error" || bad "the error of a failed run" "$(cat "$W/unsent.sum")"
+stop
 
 # 8e5h. a record is one JSON line whatever goes into it: a model name of 9,000 bytes fits, and one
 # of 70,000 does not cut the start and request records short (they are left out; the messages stay)

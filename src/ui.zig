@@ -1646,7 +1646,7 @@ pub fn content(s0: []const u8) void {
         // On a terminal the reply is filtered as the TUI filters it, so text from a file the model
         // read cannot drive the terminal (OSC 52, titles); a pipe or a file gets the bytes as sent.
         if (!quiet and !json_out) {
-            if (stdoutTty()) writeSafe(sys.stdout, s) else sys.writeAll(sys.stdout, s) catch {};
+            if (stdoutTty()) writeSafe(sys.stdout, s) else sys.answer(s);
         }
         bol = s[s.len - 1] == '\n';
         return;
@@ -2427,7 +2427,7 @@ fn closeMessage() void {
     reply_text = .{};
     if (!bol) {
         if (oneshot) {
-            if (!quiet and !json_out) sys.writeAll(sys.stdout, "\n") catch {};
+            if (!quiet and !json_out) sys.answer("\n");
         } else put("\n");
         bol = true;
     }

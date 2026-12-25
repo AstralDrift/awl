@@ -143,8 +143,8 @@ assistant with its `reasoning_content` and `tool_calls`, tool results), unchange
 records. **Records** are what awl knows about them: lines `{"awl":"<kind>","t":"<UTC time, ms>",…}`,
 written as each thing happens, one write each (a crash loses at most the line being written).
 Records are never sent to the model. When the file cannot be made or written (no permission, a full
-disk), awl goes on and says once that the conversation is not being saved; a line the disk cut is
-closed before the next one, and a record too long for its 64 KB buffer is left out, never cut; only `typed` may be longer.
+disk), awl goes on and says once that the conversation is not being saved; lines a full disk does
+not take wait in memory and are written, in their place, once there is room, and a record too long for its 64 KB buffer is left out, never cut; only `typed` may be longer.
 
 | Record | Written | Fields |
 |---|---|---|

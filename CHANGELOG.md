@@ -86,6 +86,14 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Reading or editing a file that another program writes again at that moment (a job's log, a results file) no longer ends awl
   with a bus error, and the run with it. The call says that the file got shorter meanwhile; an edit changes nothing then
   (it could write NUL bytes in place of the lost end), and an image or a PDF is not sent.
+- After a full disk has room again, the session file and the text log the model searches after a context reset have every
+  message. What did not fit was gone, and the line numbers the model got for later results were wrong. While the log
+  lacks messages, a reset makes a summary instead of naming it.
+- An answer that stdout did not take (a full disk, a closed pipe) ends `awl -p` with exit 1 and a line on stderr, not with
+  exit 0. A pipe set to not block gets the whole answer; one that nobody reads does not hold a run past its deadline.
+- With `/tmp` full, a cut result says how much of the output is in its log; it said the log had all of it.
+- `AWL_SUMMARY` is whole or not there. It was cut on a full disk, and past 4 MB of commands. A file size limit
+  (`ulimit -f`) no longer kills awl.
 
 ## v0.7.0 (2026-12-24)
 

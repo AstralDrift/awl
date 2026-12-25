@@ -31,7 +31,7 @@ the model gets says why (see [Tool results](#tool-results)).
 
 | Status | Meaning |
 |---|---|
-| 0 | The model finished: a reply with no tool calls. |
+| 0 | The model finished: a reply with no tool calls, and stdout took all of it. |
 | 1 | The run stopped early: it hit the step limit (`AWL_MAX_STEPS`), the model could not be reached or kept failing after retries, or it wrote its tool calls as text three times in a row (the server's tool-call parser did not read them), or three replies in a row were stopped for repeating themselves (`AWL_REPEAT`). At the step limit awl first asks for one last report with tools off. |
 | 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL`, a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, or a session another awl holds. |
 | 130 | SIGINT: the running command was stopped and the run ended. |

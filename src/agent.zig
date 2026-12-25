@@ -1455,6 +1455,7 @@ fn startDeadline(t0: u64) void {
     const from = if (deadline_from != 0) deadline_from else t0;
     deadline_from = 0; // a later run (a background agent's follow-up, the next prompt) counts from its own start
     end_at = 0;
+    sys.answer_by = 0;
     stop_at = 0;
     wrap_at = 0;
     if (deadline_at != 0) {
@@ -1463,6 +1464,7 @@ fn startDeadline(t0: u64) void {
     } else if (deadline_s > 0) {
         end_at = from + deadline_s * std.time.ns_per_s;
     } else return;
+    sys.answer_by = end_at;
     dl_from = from;
     const len = end_at -| from;
     dl_total = (len + std.time.ns_per_s / 2) / std.time.ns_per_s; // the meter's "of", counted from where its time is
@@ -3900,7 +3902,7 @@ fn compact(most: u64) bool {
     const step_at = lastStep();
     if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(sizeOf(message(step_at))) *| used / all <= keep) k = @min(k, step_at);
     if (k <= 1 or (k == 2 and recs[1].awl)) return false;
-    const retrieve = ctx_mode == .fresh and session.view_path.len > 0;
+    const retrieve = ctx_mode == .fresh and session.viewWhole();
     if (retrieve)
         ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ used / 1000, ctx_limit / 1000, session.view_path })
     else

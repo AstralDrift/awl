@@ -41,6 +41,11 @@ fn setMode(signals: bool) void {
     out("\x1b[?2004h"); // bracketed paste, asked for again each time: the shell turns it off around Ctrl-Z and fg
 }
 
+fn leave() void {
+    restore();
+    @import("session.zig").writeLate();
+}
+
 /// Put the terminal back the way we found it (also called on panic).
 pub fn restore() void {
     if (!have_orig) return;
@@ -303,7 +308,7 @@ pub fn takeKeys() void {
     if (!sys.isatty(sys.stdin) or !sys.isatty(sys.stdout)) return;
     have_orig = linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&orig))) == .SUCCESS;
     if (!have_orig) return;
-    sys.catchQuit(&restore);
+    sys.catchQuit(&leave);
     setMode(true);
 }
 
