@@ -82,6 +82,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - When `AWL_KEY_CMD` fails, a word of its error text that may be a key (16 bytes or more with a digit in it, or 32 letters) is
   withheld, whatever its shape; paths and host names stay.
 - `awl log` prints `?` for a raw byte that some terminals take for the start of an escape sequence (0x80 to 0x9F).
+- `awl log SESSION --review` fits the window from 30 columns on; a long path is cut at its start. It shows which calls had the network and
+  when `/network` changed, says `parent` for a subagent's prompt, and names the job of what `cmd &` left running
+  ([docs/log.md](docs/log.md#a-review-of-one-session)).
+- The end of a background job is recorded in the conversation that has its call, also when it ends after `/clear`, `/resume` or `/rewind`;
+  it was recorded nowhere, or after `/rewind` in a conversation without the call.
+- Esc and then Ctrl-C, just as a turn ends, no longer sends a queued message and stops it: it goes back to the prompt.
+- An answer of the terminal about its colors that arrives late or in pieces is no longer typed into the prompt.
+- A question shows its whole text and its long key names again when a window that was too small for it grows; a file name with a
+  newline is one entry in the file picker.
 
 ## v0.7.0 (2026-12-24)
 

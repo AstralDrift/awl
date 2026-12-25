@@ -202,7 +202,7 @@ a refused file to `.awl-refused` and withholding a credential from a command (ea
 in the tool result, not a field); the system prompt's text (only its size, and which files went into it); a reply
 that was interrupted or failed mid-stream (its `request` record remains, its partial text does
 not); which files a command changed (only `write` and `edit` name theirs; the trees say whether the files in them changed while it ran, and awl prunes the trees themselves); the end of a background
-job that still ran when awl ended, or when you opened another session (`/rewind` is none: the end is in the file the conversation goes on in); the fresh-context note awl sends after a reset (it is derived from the file); keys
+job that still ran when awl ended (one that ends after you opened another session is in the file of its own conversation, after `/rewind` in the one that has its call); the fresh-context note awl sends after a reset (it is derived from the file); keys
 you pressed, `/commands` other than `/mode`, `/network`, `/model` and `/undo`, and anything shown only on screen.
 
 **Sessions from before records** (and ones written by other tools in the same format) still list,

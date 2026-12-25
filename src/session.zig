@@ -77,6 +77,12 @@ pub fn create(meta: []const u8) void {
 /// full disk): awl goes on, and the user knows this conversation is not being saved. Set by main.
 pub var on_lost: ?*const fn () void = null;
 pub var opened: u32 = 0;
+pub const Place = struct { id: u32 = 0, line: u32 = 0 };
+pub fn here() Place {
+    return .{ .id = opened, .line = lines };
+}
+const Left = struct { id: u32 = 0, copied: u32 = 0, path: [512]u8 = undefined, path_n: usize = 0 };
+var left: [16]Left = @splat(.{});
 var lost = false;
 var torn = false; // the last write stopped inside a line
 
@@ -198,6 +204,23 @@ pub fn eventEnd() void {
     if (rec.len >= rec_most) return;
     if (redact.on) rec.truncate(redact.scan(rec.items()).len);
     append(rec.items());
+}
+
+pub fn eventEndAt(at: Place) error{NotWritten}!void {
+    var id = at.id;
+    while (id != opened) : (id += 1) {
+        const l = &left[id % left.len];
+        if (l.id != id) return;
+        if (at.line < l.copied) continue;
+        const p = l.path[0..l.path_n];
+        if (std.mem.eql(u8, p, path)) break;
+        rec.add("}\n");
+        const f = sys.open(p, .{ .ACCMODE = .WRONLY, .APPEND = true, .CLOEXEC = true }, 0) catch |e| return if (e != error.NotFound) error.NotWritten;
+        defer sys.close(f);
+        if (linux.errno(linux.flock(f, LOCK_EX | LOCK_NB)) != .SUCCESS) return error.NotWritten;
+        return sys.writeAll(f, rec.items()) catch error.NotWritten;
+    }
+    eventEnd();
 }
 
 /// A new, empty session file named for the current UTC time (`out` gets its path).
@@ -674,8 +697,9 @@ pub fn restartCopy(upto: u32) bool {
     w.byte(']');
     w.add(start_meta[k..]);
     close();
+    const from = &left[opened % left.len];
     if (!open_(if (k < start_meta.len) w.items() else start_meta)) return true;
-    opened -= 1;
+    from.copied = upto;
     var parser = Parser.init();
     defer parser.deinit();
     var it = std.mem.splitScalar(u8, mb.items(), '\n');
@@ -1069,7 +1093,14 @@ pub fn appendHistory(entry: marked.Text) void {
 /// Stop writing to the current session file.
 pub fn close() void {
     @import("agents.zig").end();
-    if (fd >= 0) sys.close(fd);
+    if (fd >= 0) {
+        sys.close(fd);
+        const l = &left[opened % left.len];
+        l.id = opened;
+        l.copied = 0;
+        l.path_n = path.len;
+        @memcpy(l.path[0..path.len], path);
+    }
     fd = -1;
     path = "";
 }

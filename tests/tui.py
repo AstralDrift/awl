@@ -4943,8 +4943,8 @@ class Drive:
         self.srv.stdout.close()
         return open(glob.glob(self.d + ".state/awl/sessions/*.jsonl")[0]).read()
 
-    def page(self, *args):
-        return subprocess.run([AWL, "log", "1", *(args or ["--review"])], env=dict(self.env, COLUMNS="400", NO_COLOR="1"), capture_output=True, text=True).stdout
+    def page(self, *args, of="1"):
+        return subprocess.run([AWL, "log", of, *(args or ["--review"])], env=dict(self.env, COLUMNS="400", NO_COLOR="1"), capture_output=True, text=True).stdout
 
 
 def bash_calls(*commands):
@@ -5044,6 +5044,31 @@ def review_rows():
     page = s.page()
     check("review: a background job that ends after /rewind: its end is in the conversation that goes on", seen and re.search(r" 1 +[\d.]+m?s +bash +background, job 1 +sleep 3; exit 7\n", page)
           and re.search(r"start +rewind .*\n[\d:]{8}  ! +job 1 +exit 7\n", page) and "second done" not in page and " two" not in page, page or s.out[-500:])
+
+    s = Drive([bash_calls({"command": "sleep 4; exit 7", "background": True}), {"content": "first done"}, bash_calls({"command": "sleep 4; exit 6", "background": True}), {"content": "second done"}, {"content": "jobs seen"}, {"content": "jobs seen"}])
+    s.say("one", "first done")
+    s.until("\0", 0.3)
+    s.say("two", "second done")
+    s.until("\0", 0.3)
+    s.say("/rewind", "rewind to before this prompt")
+    os.write(s.fd, b"\r")
+    s.until("\0", 0.5)
+    os.write(s.fd, b"\x15")
+    s.until("jobs seen")
+    s.until("\0", 1.5)
+    s.end()
+    now, before = s.page(), s.page(of="2")
+    ends = lambda page: re.findall(r"\n[\d:]{8}  ! +(job \d) +(exit \d)\n", page)
+    check("review: two background jobs end after /rewind took back the second's call: each end is in the conversation that has its call", ends(now) == [("job 1", "exit 7")] and ends(before) == [("job 2", "exit 6")], (now, before, s.out[-500:]))
+
+    s = Drive([bash_calls({"command": "sleep 2; exit 7", "background": True}), {"content": "first done"}, {"content": "job seen"}])
+    s.say("one", "first done")
+    s.until("\0", 0.3)
+    s.say("/clear", "new conversation")
+    s.until("job seen")
+    s.end()
+    now, before = s.page(), s.page(of="2")
+    check("review: a background job that ends after /clear: its end is in its own conversation", ends(now) == [] and ends(before) == [("job 1", "exit 7")], (now, before, s.out[-500:]))
 
 
 review_rows()
