@@ -206,6 +206,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - A session of more than 16,384 messages is reset like any other, and `awl -c` can open it; the request went out whole and was refused.
 - `AWL_KEEP_REASONING`, and a prompt right after images that were read, no longer cost time that grows with the square of a
   long session's length.
+- `awl -c` opens the newer of two sessions begun in the same second: the process number in a session's file name has leading zeros.
 
 ## v0.7.0 (2026-12-24)
 
