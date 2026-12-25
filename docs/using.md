@@ -290,6 +290,7 @@ own, start awl in a git worktree.
   `/resume`, `awl -c` and `awl -r` when the name does not. `awl -c` opens the fork: it is the newest.
 - `/undo` and `/rewind` put back only what the conversation you are in changed. A file the other one changed
   since is left alone and named, and what it was is kept: undo it there first, then `/undo` here puts it back.
+  A rewind to before the fork leaves what the original changed after that point; awl says so to you and to the model.
 - Background jobs belong to this awl window: they go on, and you and the model hear of their end where you are then.
 - Images, and what you typed or pasted, are in the copy. What you allowed with `p` asks again. A subagent is
   continued only in the original.

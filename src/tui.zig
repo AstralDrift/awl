@@ -3419,6 +3419,7 @@ const Editor = struct {
         const title = agents.titleOf(old, &tb, &sb);
         var nb: [200]u8 = undefined;
         if (!std.mem.endsWith(u8, title, "(before rewind)")) _ = agents.putSidecar(old, ".title", std.fmt.bufPrint(&nb, "{s} (before rewind)", .{cutCols(title, 150)}) catch title);
+        const original = agent.originalWorkedFrom(i) and (put_back or turn == 0);
         agent.restartSessionAt(i);
         agent.rewind(i);
         ui.clearPlan();
@@ -3430,6 +3431,10 @@ const Editor = struct {
             ui.note("{s}put back {d} file{s}", .{ ui.eachLine(o.items()), n, if (n == 1) "" else "s" });
         } else if (turn > 0) {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
+        }
+        if (original) {
+            ui.note("not put back: what the original conversation changed after this point, before the fork (/undo it there)", .{});
+            agent.pending_note.print("[The user rewound the conversation to here{s}. Files that the conversation it was forked from changed after this point were kept as they are now; read before you edit.]", .{if (put_back) ", and the files changed in it since the fork were put back" else ""});
         }
         ui.note("rewound · the conversation before it is kept in ← as “{s} (before rewind)”", .{fit.row(title, 40)});
         const n = @min(prompt_text.len, self.text.len);

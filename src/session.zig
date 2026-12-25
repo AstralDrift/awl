@@ -325,6 +325,12 @@ pub fn origin(meta: []const u8) ?Origin {
     return .{ .file = v[0 .. std.mem.indexOf(u8, v, "\"" ++ lines_key) orelse return null], .lines = field(v, lines_key) };
 }
 
+pub fn copiedLines() u64 {
+    var fb: [16384]u8 = undefined;
+    const text = sys.readFile(path, &fb) catch return 0;
+    return if (origin(text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse 0])) |from| from.lines else 0;
+}
+
 pub const NoFork = error{ Empty, Subagent, TooLarge, NotSaved, Unread, NotWritten };
 
 pub fn whyNoFork(e: NoFork) []const u8 {

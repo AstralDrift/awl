@@ -1308,6 +1308,14 @@ fn forgetStarts(from: usize) void {
     n_starts = k;
 }
 
+pub fn originalWorkedFrom(i: usize) bool {
+    const copied = session.copiedLines();
+    for (i..@min(n_msgs, max_index)) |j| {
+        if (recs[j].n > 0 and recs[j].n <= copied and std.mem.startsWith(u8, message(j), "{\"role\":\"tool\"")) return true;
+    }
+    return false;
+}
+
 /// Rewind: a new session file with the old one's lines before message `i`, so the file and its
 /// view keep their line numbers (elided outputs still point at the right lines). The old file stays.
 pub fn restartSessionAt(i: usize) void {

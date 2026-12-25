@@ -153,9 +153,7 @@
   repeat it to go further back. The model is told what was undone. Each conversation undoes its own
   turns: after `/new`, `/resume` or `/fork` the others' are undone in them, and a file that another
   conversation in this awl changed since is left alone. An `/undo` that left a file alone, or could not write it,
-  can be repeated for that file until awl exits: `/undo` tries it again before it goes further back. The same holds when git
-  fails: nothing is changed, the next `/undo` tries again, and if git still fails it puts back what the turn wrote or edited
-  and keeps the commands' part for later. What the turn's commands
+  can be repeated for that file until awl exits: `/undo` tries it again before it goes further back. What the turn's commands
   changed in the working directory goes back too: before and after each command, awl records
   the working directory in a git
   repository of its own under `~/.local/state/awl/sessions/undo/` (hidden from commands, which can
@@ -181,8 +179,9 @@
   reaches a tree: undo names it ("left in place") and does not remove it.
   It acts in each folder through a handle opened without following links, so a link swapped in
   meanwhile does not move it outside the working directory. What it removed or overwrote, as it
-  was when you ran `/undo`, and what it wrote back stay in that repository for 7 days (`refs/undo/*`). If git fails, nothing changes; that turn's commands
-  are passed over by the next `/undo`, and rewind goes on with the turns before. One undo puts
+  was when you ran `/undo`, and what it wrote back stay in that repository for 7 days (`refs/undo/*`). If git fails, nothing changes;
+  the next `/undo` tries again, and if git still fails it puts back what the turn wrote or edited, then goes on with the turns before, as
+  a rewind does at once. What the commands changed can still be undone once git works. One undo puts
   back at most 256 MB. Not tracked: without `git`, when the working directory is your home
   folder, `/` or holds awl's state folder, files over 16 MB (`/undo` names them), unreadable
   files, files inside a nested git repository, for the rest of the session once a snapshot takes

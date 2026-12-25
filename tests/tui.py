@@ -5537,6 +5537,48 @@ def fork_rewind():
 fork_rewind()
 
 
+def fork_rewind_before():
+    """Rewind a fork to before the point where it was forked: the original's later changes stay, and the user and the model are told."""
+    line = "not put back: what the original conversation changed after this point, before the fork (/undo it there)"
+    note = "Files that the conversation it was forked from changed after this point were kept as they are now"
+    for own in (True, False):
+        t = Forks([write_call("a.txt", "one\n"), {"content": "r1"}, write_call("a.txt", "two\n"), {"content": "r2"}] + ([write_call("b.txt", "b\n"), {"content": "r3"}] if own else []) + [{"content": "r4"}, {"content": "r5"}, {"content": "r6"}], AWL_SANDBOX="off")
+        t.say("first", "r1")
+        t.say("second", "r2")
+        t.fork()
+        if own:
+            t.say("third", "r3")
+        t.say("/rewind", "rewind to before this prompt")
+        t.send("\x1b[B\r" if own else "\r")
+        if own:
+            t.until("conversation and files")
+            t.send("\r")
+        t.until("rewound \u00b7 ")
+        time.sleep(0.2)
+        said_ = line in t.plain() and t.text("a.txt") == "two\n" and t.text("b.txt") is None
+        t.out = b""
+        t.send("\r")
+        t.until("r4")
+        time.sleep(0.2)
+        u = [m["content"] for m in t.reqs()[-1]["messages"] if m["role"] == "user"]
+        check("/fork%s: a rewind to before the fork says to the user and to the model that the original's changes stay" % (", a turn" if own else ""), said_ and note in u[-1] and ("since the fork were put back" in u[-1]) == own, (said_, u[-1], t.plain()[-300:]))
+        t.say("again", "r5")
+        t.say("/rewind", "rewind to before this prompt")
+        t.send("\r")
+        t.until("rewound \u00b7 ")
+        time.sleep(0.2)
+        t.out = b""
+        t.send("\r")
+        t.until("r6")
+        time.sleep(0.2)
+        u = [m["content"] for m in t.reqs()[-1]["messages"] if m["role"] == "user"]
+        check("... and a rewind of its own turn does not", line not in t.plain() and note not in u[-1], u)
+        t.close()
+
+
+fork_rewind_before()
+
+
 def fork_takes_along():
     """What goes along into a fork: a background job of this awl, images, a turn that still runs; not what p allowed."""
     png = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
