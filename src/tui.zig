@@ -2034,11 +2034,11 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         const n = tools.undoLast(&o);
         const list = std.mem.trimEnd(u8, o.items(), "\n");
         if (n == 0) {
-            ui.note("nothing to undo{s}{s}{s}", .{ if (@import("undo.zig").deletedElsewhere()) " in this conversation; what a deleted one changed can no longer be undone" else if (@import("undo.zig").elsewhere()) " in this conversation" else "", ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
+            ui.note("nothing to undo{s}{s}{s}", .{ if (@import("undo.zig").elsewhere()) " in this conversation" else "", ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
         } else {
             ui.note("{s}", .{ui.eachLine(list)});
             filesBack(n);
-            agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nThe files are back to how they were before that turn.]", .{list});
+            agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nA file it calls restored is as it was before that turn; you may not be able to open the copies it names.]", .{list});
         }
     } else if (eq(u8, text, "/mode") or std.mem.startsWith(u8, text, "/mode ")) {
         const arg = std.mem.trim(u8, text[5..], " ");

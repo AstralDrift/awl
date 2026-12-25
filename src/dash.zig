@@ -38,7 +38,6 @@ var top: usize = 0; // first list line shown
 var all_folders = false;
 var filter_b: [128]u8 = undefined;
 var filter_n: usize = 0;
-var delete_ends_undo = false;
 const Mode = enum { list, search, new_agent, message, rename, confirm_delete, confirm_stop };
 var mode: Mode = .list;
 var line_b: [8192]u8 = undefined; // the input line
@@ -477,10 +476,7 @@ fn key(k: Key) ?Action {
         .back, .del => if (r) |x| {
             if (isThis(x) or (x.has_live and x.live.alive)) {
                 flash(true, "in use: stop it first", .{});
-            } else {
-                delete_ends_undo = undo.undoableOnlyIn(x.path(&pb));
-                startInput(.confirm_delete, "");
-            }
+            } else startInput(.confirm_delete, "");
         },
         .char => |c| switch (c) {
             'q' => return .close,
@@ -875,7 +871,7 @@ fn draw() void {
             .new_agent => " new background agent › ",
             .message => " message › ",
             .rename => " rename › ",
-            .confirm_delete => if (delete_ends_undo) " delete this session? No other saved one can /undo its file changes. y/n " else " delete this session? y/n ",
+            .confirm_delete => " delete this session? y/n ",
             .confirm_stop => std.fmt.bufPrint(&ask_b, " stop background job {d} and the processes in its group? y/n ", .{stop_id}) catch "",
             .list => "",
         };

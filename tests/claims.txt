@@ -228,32 +228,37 @@ src/agy.zig | test "setModel: /agy model is the session's default until reset | 
 tests/sandbox.sh | ESCAPED-undorepo | commands can neither read nor change /undo's shadow repository
 tests/tui.py | shell undo: edited, deleted and created file are as before the turn | /undo puts back what the turn's commands changed in the working directory
 tests/tui.py | then /undo: the original's turns are not the fork's to undo | each conversation undoes its own turns: after /fork the original's are undone in the original
-src/undo.zig | test "each conversation undoes its own turns, and leaves what another changed since" | /undo leaves alone a file that another conversation in this awl changed since
-src/undo.zig | test "a turn that git could not undo is undone once git works again, by /undo and after a rewind" | when git fails /undo changes nothing, and what commands changed can still be undone once git works
-src/undo.zig | test "an undo that left files alone can be repeated for them, and puts nothing back a second time" | an /undo that left a file alone, or could not write it, can be repeated for that file
-src/undo.zig | test "an undo overwrites only what awl left in the file | /undo leaves alone and names a file that changed since the turn, on the first try and on a repeated one
-tests/tui.py | another conversation that changed the file is deleted | a deleted conversation holds no file back: what it left stays until it is moved away, then /undo puts back what was there before
+src/undo.zig | test "each conversation undoes its own turns, and keeps a copy of what another changed since" | /undo of a file that another conversation changed since keeps a copy of that text and names it
+src/undo.zig | test "when git fails twice, what commands changed stays and the rest is undone, by a rewind at once" | if git fails, nothing changes; if it fails again, or in a rewind, what commands changed stays and the rest is undone
+tests/tui.py | def undo_without_git | /undo of a write needs no git, also when another conversation ran commands
+src/undo.zig | test "when no copy can be kept the file stays, and /undo can be repeated" | if no copy can be made the file stays, and /undo says so
+tests/tui.py | a file that /undo cannot write: said, and what it was is in a named copy | if a file cannot be written, /undo names a copy of what it was before the turn
+src/undo.zig | test "every text that a turn met in a file and awl's write did not leave there is on disk or in a named copy" | nothing that /undo or /rewind overwrites or removes is lost, nor a text that a write or command of the turn met in a file the turn had changed
+tests/tui.py | def undo_keeps_texts | the same with an editor that saves in the middle of a turn and while a command runs
+tests/tui.py | files saved while /undo of %d runs | /undo looks at each file right before it replaces it
+src/undo.zig | test "copies are private, in awl's state folder, and removed after a week" | the copies are readable for the user only, and stay 7 days
+tests/tui.py | the only conversation that changed a file is deleted | what a deleted conversation changed can be undone in the one that is open, whichever awl deleted it
 tests/tui.py | shell undo: private files and folders come back private | /undo gives a deleted file or folder its permissions back
 src/undo.zig | test "permissions: when they were not recorded | a file whose permissions are not known comes back readable for its owner only, and /undo says so
 tests/tui.py | the project's .git (index, HEAD, every file) is untouched | /undo of commands' changes leaves the project's .git as it is
 src/undo.zig | test "1: git never runs in a nested repository | /undo's snapshots never run git in a nested repository (its fsmonitor or filters would run outside the sandbox)
 src/undo.zig | test "2: undo never removes what was there before | /undo never removes a file that was there before the turn without being in its record (ignored, unreadable, in a nested repository)
-src/undo.zig | test "4: a file changed again after the turn is left alone | /undo leaves alone a file changed again since the turn
+src/undo.zig | test "4: a file changed again after the turn is put back, and a copy of it kept" | /undo keeps a copy of a file changed again since the turn
 src/undo.zig | test "5: a folder swapped for a link while undo works | /undo acts in each folder through a handle opened without following links: a link swapped in meanwhile does not move it outside the working directory
 src/undo.zig | test "7: when git fails nothing changes | if git fails, /undo changes nothing
 tests/tui.py | git for /undo never read ~/.ssh | in the sandbox /undo's git runs in a bubblewrap of its own: a folder swapped for a link to ~/.ssh gets nothing into the repository
-src/undo.zig | test "R3: what changes between a turn's commands | /undo leaves alone a file that changed between the turn's commands without them
+src/undo.zig | test "R3: a file that changes between a turn's commands, not by them, stays | /undo leaves a file that only others changed, and keeps a copy of one the commands changed too
 src/undo.zig | test "R6: a guarded file the guard moved aside | /undo leaves alone a guarded file and its .awl-refused copy
 src/undo.zig | test "R2: a file made unreadable | unreadable files are not tracked
 src/undo.zig | test "rewind goes on past a turn | rewind goes on with the older turns
 src/undo.zig | test "a snapshot over its time limit stops tracking for this session only | for the rest of the session once a snapshot takes over 5 s
-src/undo.zig | test "X4: a file a command made unreadable is left alone | /undo leaves alone a file that was unreadable during the session
+src/undo.zig | test "X4: a file that cannot be read is left alone, and what it was is kept" | a file that cannot be read stays, and /undo says so
 src/undo.zig | test "X6: a blob missing from the shadow repository: nothing changes | if git fails, /undo changes nothing
 src/undo.zig | test "a first snapshot over its time limit, before any command ran, skips the folder for a day | the session's first: the folder is then skipped for a day
 src/undo.zig | test "files a turn's new .gitignore hides are named | a file the turn created that a .gitignore the turn changed then ignores is named, not removed
 src/sandbox.zig | test "sandbox: /undo's git has no network | /undo's git has no network even when commands have it, and starts again whenever the commands' sandbox restarts
 src/undo.zig | test "a folder a command replaced with a file comes back whole | a folder a command replaced with a file or a link is not unreadable: its files come back
-src/undo.zig | test "refs/undo keeps what undo overwrote | what /undo overwrote, and what it wrote back, stay in the shadow repository for 7 days
+src/undo.zig | test "refs/undo keeps what undo wrote back" | what /undo wrote back stays in the shadow repository for 7 days
 tests/tui.py | mcp: a call asks in Auto mode, y/n only | an MCP tool call asks y/n for that call in Auto mode, with no prefix and no "all", and shows the tool and its arguments
 tests/tui.py | mcp: declined, the server never got the call | a declined MCP call never reaches the server
 tests/e2e.sh | under -p starts no server | with no terminal, no MCP server starts in any mode but Full access (Plan included), so no call reaches one

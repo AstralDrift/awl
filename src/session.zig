@@ -23,7 +23,7 @@ fn dir(buf: []u8) ?[]const u8 {
 }
 
 pub fn mkdirs(p: []const u8) void {
-    var zb: [512]u8 = undefined;
+    var zb: [4096]u8 = undefined;
     var i: usize = 1;
     while (i <= p.len) : (i += 1) {
         if (i < p.len and p[i] != '/') continue;

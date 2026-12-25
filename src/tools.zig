@@ -598,7 +598,6 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = write(path, &.{content}, out);
-        undo.wrote(path);
         if (r.ok) files_changed.note(path);
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
@@ -633,7 +632,6 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             if (!try gate(name, true, path, out)) return r;
             save(path);
             r.ok = replaceAll(path, pairs[0].old, pairs[0].new, out);
-            undo.wrote(path);
             if (r.ok) files_changed.note(path);
             return r;
         }
@@ -643,7 +641,6 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (!try gate(name, true, path, out)) return r;
         save(path);
         r.ok = editFile(path, pairs[0..n], out);
-        undo.wrote(path);
         if (r.ok) files_changed.note(path);
     } else if (eq(u8, name, "todo")) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -2529,7 +2526,9 @@ fn mkdirs(path: []const u8, perm: u32) void {
 /// cannot move the target. The temp name is random and opened O_EXCL|O_NOFOLLOW, so a planted
 /// link cannot catch it either.
 fn write(path: []const u8, parts: []const []const u8, out: *Buf) bool {
-    return writeAs(path, parts, null, out);
+    if (!writeAs(path, parts, null, out)) return false;
+    undo.wrote(path, parts);
+    return true;
 }
 
 fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Buf) bool {

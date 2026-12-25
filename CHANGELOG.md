@@ -9,15 +9,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - `/fork` goes on in a copy of the conversation; the original stays as it is. The copy has the conversation, not the
   files: both work on the same ones. The agents view, `/resume`, `awl -c` and `awl -r` say what a fork is from, and
   `awl log` counts what was copied once ([docs/using.md](docs/using.md#forks), #227).
-- `/undo` and `/rewind` put back only what the conversation you are in changed, and leave alone a file that another one
-  changed since. After `f` in the agents view, `/undo` in the fork took back the original's last turn, and `/undo` in the original
-  then took back the fork's or a turn too many; after `/new` or `/resume` it took back a turn of the conversation before.
-- `/undo` and `/rewind` keep the saved copy of a file they left alone or could not write: once the reason is gone, `/undo`
-  puts it back. Before, that copy was dropped with the turn, and so was what commands changed when git failed.
-- `/undo` and `/rewind` overwrite or remove a file only while it is as awl left it. One that you edited after awl wrote it is left alone
-  and named, and `/undo` puts back what it was once you have moved it away; before, your edit was lost without a word.
-- Deleting a conversation in the agents view says so when no other saved one can undo its file changes. A fork can undo the
-  turns it was copied with once the original is deleted.
+- Nothing that `/undo` and `/rewind` overwrite or remove is lost: a text that awl's own write or edit did not leave there is
+  copied first, and the answer names the copy (kept 7 days). So is a text of yours that a write or a command of the turn replaced.
+  Before, an edit you made after or during the turn was lost without a word.
+- `/undo` and `/rewind` put back only what the conversation you are in changed, and what a deleted one did. After `f` in the agents
+  view, `/undo` in the fork took back the original's last turn; after `/new` or `/resume` it took back a turn of the conversation before.
 - Escape held down at a question stops the task, and so do many Escapes that arrive at once.
 - `/fork` after `/compact` goes on with the compacted context.
 - After a rewind, `/undo` works in the conversation that was kept too.

@@ -215,8 +215,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   choose whether the files changed since go back too (tracked like `/undo`). The prompt returns to the input line, and
   the conversation as it was stays in ← as "… (before rewind)". `/undo` there puts back its turns too, if they were not yet.
 - `/undo` puts back the files the last turn wrote, edited or changed with commands; repeat it to go
-  further back ([safety.md](safety.md) says what commands' changes it covers). A file that you changed after that turn is left
-  alone and named: move it away, then `/undo` puts back what it was.
+  further back ([safety.md](safety.md) says what commands' changes it covers). If a file holds a text
+  that is not awl's own, such as an edit you made since, `/undo` first makes a copy of it and names the copy.
 - `/diff` shows every uncommitted change, new files included, colored, then the files changed and
   the lines added and removed. Control bytes in changed files show as `^X`.
 - `@path` attaches a small text file to the message. Tab completes the name, and picks from the
@@ -290,9 +290,8 @@ of a conversation that is not open here, send the whole conversation again, sinc
 
 - The fork is named `… (fork)`. The agents view says which conversation it is from (`fork of “…”`), and so do
   `/resume`, `awl -c` and `awl -r` when the name does not. `awl -c` opens the fork: it is the newest.
-- `/undo` and `/rewind` put back only what the conversation you are in changed. A file the other one changed
-  since is left alone and named, and what it was is kept: undo it there first, then `/undo` here puts it back. If the other one is
-  deleted, move the file away, then `/undo` here puts it back. A fork of a deleted conversation can undo the turns it was copied with.
+- `/undo` and `/rewind` put back only what the conversation you are in changed, and what a deleted one did. If the other one
+  changed a file since, `/undo` here names a copy of what it held.
   A rewind to before the fork leaves what the original changed after that point; awl says so to you and to the model.
 - Background jobs belong to this awl window: they go on, and you and the model hear of their end where you are then.
 - Images, and what you typed or pasted, are in the copy. What you allowed with `p` asks again. A subagent is
@@ -434,7 +433,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   the reason too.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
   `space` expands the preview to the full screen (`space` or `esc` again shrinks it); `r` renames; `f` [forks](#forks) it and opens the copy; `⌫` deletes (asks
-  first, and says when no other saved session can undo its file changes); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
+  first; what it changed can then be undone in the conversation you are in); `/` searches; `⇥` switches between this folder and all folders; `esc` or `←` goes back.
 - **Background jobs** lists this awl's background shell jobs, and what a command left running with `&`: the
   command, how long it has run (and `no output for …` after 10 s without any), and once ended its exit code. The
   last eight that ended stay listed. The preview shows the end of the output (`space` for
@@ -473,7 +472,8 @@ no update check. (The agy tool runs Antigravity's agy, which talks to Google its
 | `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation: the messages, and between them records of when each prompt, request and tool call happened, how it ended and who decided (`awl log` reads them back, [log.md](log.md)). Credentials in tool output are `[REDACTED]` ([safety.md](safety.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
 | next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions |
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
-| `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo undid stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
+| `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
+| `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for 7 days |
 | `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |
 | `/tmp/awl-<pid>-*.log` | the full output of a background job, or of a command whose output was too long to send whole |
 | the file named by `AWL_SUMMARY` or `AWL_DEBUG_KEYS` | only when you set them ([Settings](settings.md)) |
