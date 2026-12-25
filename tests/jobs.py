@@ -415,6 +415,76 @@ def empty_cancel():
     assert "waiting for 1 background job" in r.err, r.err[-500:]
 
 
+def kept(r, text, *servers):
+    """The run ended as done with this text as its answer, and left these servers."""
+    try:
+        j = json.loads(r.out)
+        assert r.rc == 0 and j["status"] == "SUCCESS" and j["response"] == text, (r.rc, j, r.err[-500:])
+        assert json.load(open(f"{r.d}/sum"))["status"] == "done", open(f"{r.d}/sum").read()
+        saved = [json.loads(x) for x in open(j["conversation_id"])]
+        assert [m["content"] for m in saved if m.get("role") == "assistant" and m["content"].strip()][-1] == text and saved[-1]["outcome"] == "done", saved[-3:]
+        assert "asking again" not in r.err and len(r.names()) == len(servers) and all(alive(r.pid(n)) for n in servers), r.err[-500:]
+    finally:
+        kill(r, *servers)
+
+
+JSON = {"args": ("--output-format", "json")}
+DONE = {"content": "All done."}
+SUM = {"AWL_SUMMARY": "sum"}
+
+
+@check("an answer, a job's end, an empty reply: the answer stands")
+def stands():
+    r = Run(bash("sleep 1", background=True), DONE, EMPTY, env=SUM, **JSON)
+    kept(r, "All done.")
+    assert len(r.asked()) == 3, len(r.asked())
+
+
+@check("an answer, a job's end, an empty reply beside a server: the answer stands, the server goes on")
+def stands_server():
+    r = Run({"tool_calls": [bash(c, background=True)["tool_calls"][0] for c in (f"{S} srv", "sleep 1.5")]}, up("srv"), DONE, {"reasoning": "nothing to add", "content": ""}, env={**SUM, **BRIEF}, **JSON)
+    kept(r, "All done.", "srv")
+    assert len(r.asked()) == 4, len(r.asked())
+
+
+@check("an answer, then empty replies while more jobs end: each end still wakes the model, and what it says last is the answer")
+def stands_more():
+    jobs = {"tool_calls": [bash(f"sleep {n}", background=True)["tool_calls"][0] for n in (1, 2, 3)]}
+    r = Run(jobs, DONE, EMPTY, EMPTY, env=SUM, **JSON)
+    kept(r, "All done.")
+    assert len(r.asked()) == 5 and "sleep 3) exited with code 0" in r.asked()[4][-1]["content"], [m[-1] for m in r.asked()]
+    r = Run(jobs, DONE, EMPTY, {"content": "All three ended."}, EMPTY, env=SUM, **JSON)
+    kept(r, "All three ended.")
+
+
+@check("a job's end, then an empty reply after a tool call, a reply cut short or none: no answer stands")
+def stands_not():
+    job = bash("sleep 1", background=True)
+    for turns in (job, DONE, bash("true"), EMPTY), (job, EMPTY), (job, DONE, {"content": "half", "finish": "length"}, EMPTY):
+        r = Run(*turns, env=LONG, **JSON)
+        j = json.loads(r.out)
+        assert r.rc == 1 and j["status"] == "ERROR" and not j["response"] and "in 3 replies in a row" in r.err, (turns, r.rc, j, r.err[-300:])
+
+
+@check("an answer stands when only a background agent's end came after it, or a reply cut off by a lost connection too")
+def stands_agent():
+    r = Run({"tool_calls": [{"name": "agent", "arguments": {"prompt": "look", "background": True}}]}, {"for": "look", "content": "Row 42.", "delay": 1}, DONE, EMPTY, env=SUM, **JSON)
+    kept(r, "All done.")
+    assert "Row 42." in r.asked()[-1][-1]["content"], r.asked()[-1][-1]
+    r = Run(bash("sleep 1", background=True), DONE, {"content": "partial words", "cut": 3}, EMPTY, env=SUM, **JSON)
+    kept(r, "All done.")
+
+
+@check("an answer stands when the context is reset between the job's end and the empty reply")
+def stands_reset():
+    def used(turn, n):
+        return {**turn, "usage": {"prompt_tokens": n, "completion_tokens": 500}}
+    r = Run(used(bash("sleep 1.5", background=True), 3000), used(bash("seq 9000"), 3200), used(bash("seq 9000 18000"), 9000), used(DONE, 16900), EMPTY, env={**SUM, "AWL_CTX": "20000"}, **JSON)
+    kept(r, "All done.")
+    a = r.asked()
+    assert len(a) == 5 and "exited with code 0" in a[4][-1]["content"] and a[4][2]["content"].startswith("[Context reset"), [(m["role"], m["content"][:300]) for m in a[-1][1:]]
+
+
 def one(c):
     try:
         t0 = time.time()

@@ -41,6 +41,7 @@ var turn = llm.Turn{};
 pub fn lastText() []const u8 {
     return std.mem.trim(u8, turn.content.items(), " \t\r\n");
 }
+var answer = Buf.init(4 << 20);
 var out = Buf.init(tools.out_cap + 4096);
 // A bash call with AWL_PLAN steps: its result and theirs, each under a header (virtual until written).
 var res_plan = Buf.init((tools.out_cap + 4096 + plan.header_max + 512) * (plan.max_steps + 1) + 8192);
@@ -1681,6 +1682,7 @@ fn runSteps() Outcome {
     var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     var looped: u8 = 0; // replies in a row stopped for repeating themselves (AWL_REPEAT)
+    answer.reset();
     ui.newTurn();
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
@@ -1691,6 +1693,7 @@ fn runSteps() Outcome {
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);
             say(text, "steer");
+            answer.reset();
         };
         if (step > 0 or ctx_mode != .compact) _ = makeRoom(false, true); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
@@ -1742,15 +1745,10 @@ fn runSteps() Outcome {
         forced = 0;
         tokens_in += turn.prompt_tokens;
         tokens_out += turn.completion_tokens;
-        // No text and no call (an engine hiccup, an answer left in the reasoning) is not the model ending its turn:
-        // the same request goes again with nothing added, twice at most, then the run fails rather than end as done
-        // with no answer (-p exit 0, an empty summary). Cut replies have their own notes below; with background
-        // work running, an empty reply waits for it as before. A tool call left in the reasoning is not empty:
-        // the text-call note below asks for it (resending the same request would likely bring it back), unless
-        // no reasoning goes back (AWL_KEEP_REASONING=0), where the note would name text the model cannot see.
         out.reset();
         const blank = turn.n == 0 and !turn.length_cut and !turn.think_cut and turn.repeat == .none and std.mem.trim(u8, turn.content.items(), " \t\r\n").len == 0 and (keep_reasoning == 0 or textCall() == null);
-        if (blank and wait_jobs and tools.jobsRunning() > 0) {
+        const stands = blank and answer.len > 0 and textCall() == null;
+        if (blank and !stands and wait_jobs and tools.jobsRunning() > 0) {
             tools.reapJobs(&out, false);
             if (out.len == 0) _ = waitWork(workWait()) catch {
                 ui.interrupted();
@@ -1761,7 +1759,7 @@ fn runSteps() Outcome {
                 break :steps;
             }
         }
-        if (blank and out.len == 0 and (wait_jobs or tools.jobsRunning() == 0)) {
+        if (blank and !stands and out.len == 0 and (wait_jobs or tools.jobsRunning() == 0)) {
             empty += 1;
             if (empty > 2) {
                 ui.reply.reset(); // an earlier step's text is not this run's answer (--output-format json's "response")
@@ -1782,6 +1780,7 @@ fn runSteps() Outcome {
             continue;
         }
         empty = 0;
+        if (!stands) answer.reset();
         // A partial tool batch cannot be replayed or sent back as assistant history.
         if (turn.repeat == .bash or turn.repeat == .args) {
             ui.reply.reset();
@@ -1803,7 +1802,7 @@ fn runSteps() Outcome {
             addUser("[awl: a repeating shell command exceeded the system argument limit. No calls from that reply ran. Use a short command or write a file instead.]", "awl");
             continue;
         }
-        pushAssistant(step);
+        if (!stands) pushAssistant(step);
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
@@ -1873,6 +1872,7 @@ fn runSteps() Outcome {
             continue;
         };
         if (turn.n == 0) {
+            if (!blank) answer.add(ui.reply.items());
             // A background job or agent that finished is told now, and the model goes on (as Claude
             // Code does). With nobody to come back (-p, --bg, --sub), awl waits for the next one.
             tools.reapJobs(&out, false);
@@ -1886,9 +1886,11 @@ fn runSteps() Outcome {
                 // An agent: said once, and the next reply that ends the run ends it.
                 if (out.len == 0 and most == agent_wait_ms) {
                     out.print("[{d} background job(s) or agent(s) still running after {d} s of waiting. When this run ends awl stops {s}.]", .{ tools.jobsRunning(), wait_ms / std.time.ms_per_s, if (tools.jobs_outlive) "the agents; a job goes on if it ends normally" else "them" });
+                    answer.reset();
                 }
             }
             if (out.len > 0) {
+                if (stands) pushAssistant(step);
                 withhold(&out);
                 const note = std.mem.trimEnd(u8, out.items(), "\n");
                 ui.background(note);
@@ -1899,6 +1901,10 @@ fn runSteps() Outcome {
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
+            if (stands) {
+                ui.reply.reset();
+                ui.reply.add(answer.items());
+            }
             return .done;
         }
         defer tools.stopAgents(); // any not reached (an interrupt)

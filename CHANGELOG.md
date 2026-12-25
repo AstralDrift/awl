@@ -103,6 +103,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - An empty reply (no text, no tool call) beside a running background job is no longer the end of an `awl -p` run. With a server
   running awl waited 30 s and ended as done, exit 0, with no answer. It still waits for the job, whose end wakes the model;
   if none ends in that time it asks again, and a third empty reply in a row fails the run (#297).
+- An answer stands when a background job or agent ends after it and the model has nothing to add. awl told the model of that end,
+  took its empty reply for a missing answer, asked twice more and failed the run (exit 1, no `response`, servers stopped).
 - A reply whose `finish_reason` is `error`, `abort` or `insufficient_system_resource` is asked for again like one cut off by a
   lost connection, and none of its tool calls run. With `content_filter` the run fails and says so. Half a sentence was the
   answer, with exit 0 (#301).
