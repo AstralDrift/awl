@@ -719,12 +719,12 @@ missing, and says it once when the sandbox does not start at the first command.
 ## Where the sandbox is tested
 
 Each row is a CI job or step (`.github/workflows/ci.yml`), with no check allowed to skip. Ubuntu 24.04
-runs on every change; the other rows run nightly and by hand (Actions > CI > Run workflow), so a
+on x86_64 runs on every change; aarch64 and the other rows run nightly and by hand (Actions > CI > Run workflow), so a
 mirror or registry outage does not block a merge.
 
 | Where | What is checked |
 |---|---|
-| Ubuntu 24.04, x86_64 and aarch64 | every suite, for the host build; on `main` (x86_64) and nightly (both), the end-to-end, embedding and sandbox suites on the release binary |
+| Ubuntu 24.04, x86_64 (every change) and aarch64 (nightly, and before a release) | every suite, for the host build; on `main` (x86_64) and nightly (both), the end-to-end, embedding and sandbox suites on the release binary |
 | Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with Ubuntu's own bubblewrap profile, but for the checks that put awl inside a second bubblewrap, which that profile forbids |
 | Ubuntu 26.04, x86_64 | every suite; and the sandbox suite with its protection on and no set-up |
 | Arch Linux | the sandbox suite |

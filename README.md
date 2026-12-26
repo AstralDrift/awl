@@ -17,7 +17,7 @@ model. Say it "owl".*
 
 ## Install
 
-awl runs on Linux (x86_64 or aarch64) and needs [bubblewrap](https://github.com/containers/bubblewrap):
+awl runs on Linux (x86_64; the aarch64 build is experimental) and needs [bubblewrap](https://github.com/containers/bubblewrap):
 
 - **Omarchy and Arch:** `sudo pacman -S --needed bubblewrap`
 - **Ubuntu 24.04:** follow [the one-time set-up](docs/ubuntu.md).

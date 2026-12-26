@@ -10,7 +10,7 @@ release notes say so.
 
 ## Pin a release
 
-Releases attach `awl-linux-x86_64`, `awl-linux-aarch64` and `SHA256SUMS` (`sha256sum` format).
+Releases attach `awl-linux-x86_64`, `awl-linux-aarch64` (experimental) and `SHA256SUMS` (`sha256sum` format).
 These names and that format are stable. See [Rebuilding a release](releasing.md#rebuilding-a-release)
 to rebuild one and compare. `awl --version` prints one line on stdout and exits 0:
 
