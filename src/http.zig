@@ -4,6 +4,7 @@
 //! de-chunked line by line.
 const std = @import("std");
 const linux = std.os.linux;
+const fake = @import("fake.zig");
 const sys = @import("sys.zig");
 const dns = @import("dns.zig");
 const tls = @import("tls.zig");
@@ -62,6 +63,7 @@ pub fn parseUrl(s0: []const u8) Error!Url {
 /// Look up a host name once (/etc/hosts, then the resolv.conf nameservers). Addresses pass through.
 pub fn resolve(u: *Url) Error!void {
     if (!u.named) return;
+    if (fake.on) if (fake.wire) |*w| return w.failAt(.resolve);
     u.ip = try dns.resolve(u.name) orelse return error.Resolve;
 }
 
@@ -76,6 +78,7 @@ pub var idle_ms: i32 = 600_000;
 /// Connecting: a dropped SYN would otherwise block ~2 minutes per attempt with Ctrl-C ignored.
 pub const connect_ms: i32 = 15_000;
 pub var until: u64 = 0;
+pub var at_most: u64 = 0;
 
 pub var may_replace_dead = false;
 var mute_is_dead_ms: u32 = 30_000;
@@ -106,6 +109,7 @@ pub const Limits = struct {
 
 pub fn giveUpAfter(from: u64) void {
     if (idle_ms >= 0) until = from + @as(u64, @intCast(idle_ms)) * std.time.ns_per_ms;
+    if (at_most != 0) until = if (until == 0) at_most else @min(until, at_most);
 }
 
 pub fn tooLate() bool {
@@ -278,6 +282,10 @@ pub fn sendAll(fd: sys.fd_t, data: []const u8) Error!void {
 
 /// A connected socket; for https the TLS handshake is done (tls.detail says why when it fails).
 pub fn connect(u: Url) Error!sys.fd_t {
+    if (fake.on) if (fake.wire) |*w| {
+        try w.dial(u);
+        return -1;
+    };
     const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
     errdefer sys.close(fd);
     var addr = linux.sockaddr.in{ .port = std.mem.nativeToBig(u16, u.port), .addr = @bitCast(u.ip) };
@@ -304,7 +312,12 @@ pub fn connect(u: Url) Error!sys.fd_t {
     return fd;
 }
 
-fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
+pub fn flush(u: Url) Error!void {
+    if (u.tls and !(fake.on and fake.wire != null)) try tls.flush();
+}
+
+pub fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
+    if (fake.on) if (fake.wire) |*w| return w.send(data);
     if (u.tls) try tls.writeAll(data) else try sendAll(fd, data);
 }
 
@@ -332,7 +345,7 @@ pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]
     }
     try writeOut(fd, u, "\r\n");
     for (body) |b| try writeOut(fd, u, b);
-    if (u.tls) try tls.flush();
+    try flush(u);
 }
 
 pub const Response = struct {
@@ -355,6 +368,7 @@ pub const Response = struct {
     // How long the server asks to wait before the next request (Retry-After in seconds, or retry-after-ms,
     // which wins, as in the OpenAI and Anthropic SDKs). A date form is not read: the caller's backoff applies.
     retry_ms: ?u64 = null,
+    on_header: ?*const fn (name: []const u8, value: []const u8) void = null,
 
     fn fill(self: *Response) Error!bool {
         if (self.pos == self.end) {
@@ -365,13 +379,13 @@ pub const Response = struct {
             self.end -= self.pos;
             self.pos = 0;
         }
-        const n = if (self.tls) try tls.read(self.buf[self.end..]) else try recv(self.fd, self.buf[self.end..]);
+        const n = if (fake.on and fake.wire != null) try fake.wire.?.read(self.buf[self.end..]) else if (self.tls) try tls.read(self.buf[self.end..]) else try recv(self.fd, self.buf[self.end..]);
         self.end += n;
         return n > 0;
     }
 
     /// A raw CRLF line from the wire (headers, chunk sizes). Short lines only.
-    fn rawLine(self: *Response) Error![]const u8 {
+    pub fn rawLine(self: *Response) Error![]const u8 {
         while (true) {
             if (std.mem.indexOfScalar(u8, self.buf[self.pos..self.end], '\n')) |i| {
                 const l = self.buf[self.pos .. self.pos + i];
@@ -416,6 +430,7 @@ pub const Response = struct {
             const c = std.mem.indexOfScalar(u8, h, ':') orelse continue;
             const name = h[0..c];
             const val = std.mem.trim(u8, h[c + 1 ..], " \t");
+            if (self.on_header) |f| f(name, val);
             if (std.ascii.eqlIgnoreCase(name, "transfer-encoding") and std.ascii.indexOfIgnoreCase(val, "chunked") != null) self.chunked = true;
             if (std.ascii.eqlIgnoreCase(name, "content-length")) self.left = std.fmt.parseInt(usize, val, 10) catch null;
             if (std.ascii.eqlIgnoreCase(name, "connection")) self.close = std.ascii.indexOfIgnoreCase(val, "close") != null;

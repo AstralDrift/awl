@@ -122,7 +122,7 @@ To work on the seat, hand work to agy (the agy tool, [agy.md](agy.md)), and watc
 
 ## What is not verified
 
-The Google API shapes here follow Google's public REST documentation. The e2e test runs them against
-a fake server (`endpoint`). Two things only a live project shows: that its limits' `base_model` names
+The Google API shapes here follow Google's public REST documentation; the tests answer awl's requests
+in those shapes. Two things only a live project shows: that its limits' `base_model` names
 match Monitoring's `model_user_id`, and that the BigQuery view has the columns above. `/quota doctor`,
 then `/quota`, on your project settles both.

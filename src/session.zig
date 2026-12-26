@@ -182,7 +182,7 @@ const typed_key = ",\"typed\":";
 const typed_line = "{\"awl\":\"typed\",";
 
 pub fn typedRecord(text: marked.Text) void {
-    if (text.bytes.len == 0 or event("typed", sys.wallMs()) == null) return;
+    if (text.bytes.len == 0 or event(.typed, sys.wallMs()) == null) return;
     addTyped(text);
     eventEnd();
 }
@@ -222,14 +222,16 @@ pub fn stamp(ms: i64, out: *[24]u8) []const u8 {
     return std.fmt.bufPrint(out, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{ day.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(), @as(u64, @intCast(@mod(ms, 1000))) }) catch "";
 }
 
+pub const Record = enum { start, prompt, typed, request, tool, approval, mode, network, model, effort, retry, repeat, text_call, context, job, undo, shell, end };
+
 /// Begin a record of `kind` that happened at `t_ms`. Null when sessions are off; else add its
 /// other fields to the buffer (each as `,"key":value`) and call `eventEnd`.
-pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
+pub fn event(kind: Record, t_ms: i64) ?*Buf {
     if (fd < 0) return null;
     rec.reset();
     rec_most = record_most;
     var tb: [24]u8 = undefined;
-    rec.print("{{\"awl\":\"{s}\",\"t\":\"{s}\"", .{ kind, stamp(t_ms, &tb) });
+    rec.print("{{\"awl\":\"{s}\",\"t\":\"{s}\"", .{ @tagName(kind), stamp(t_ms, &tb) });
     return &rec;
 }
 
@@ -913,6 +915,7 @@ pub fn busyNote(p: []const u8, buf: []u8) []const u8 {
 pub var filled: usize = 0;
 /// The last load stopped at its buffer's 1 GiB: the rest of the file was not read.
 pub var cut = false;
+pub var ended: enum { no, stopped, told } = .no;
 
 /// Read all of `f` into `mb`; false when `mb` filled up first (the rest is not read).
 fn slurp(f: sys.fd_t, mb: *Buf) !bool {
@@ -1057,6 +1060,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     var it = std.mem.splitScalar(u8, text, '\n');
     var rewritten = false;
     var request: []const u8 = "";
+    ended = .no;
     var by_awl = false; // the line before is the `prompt` record of a message awl wrote
     while (it.next()) |line| {
         if (text.len == 0) break;
@@ -1065,7 +1069,12 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         if (std.mem.startsWith(u8, line, "{\"awl\":\"context\",")) rewritten = true;
         if (std.mem.startsWith(u8, line, "{\"awl\":\"request\",")) request = if (rewritten) "" else line;
         by_awl = std.mem.startsWith(u8, line, "{\"awl\":\"prompt\",") and std.mem.endsWith(u8, line, ",\"by\":\"awl\"}");
+        if (std.mem.startsWith(u8, line, "{\"awl\":\"end\","))
+            ended = for ([_][]const u8{ ",\"outcome\":\"cancelled\"", ",\"outcome\":\"failed\"" }) |x| {
+                if (std.mem.indexOf(u8, line, x) != null and std.mem.indexOf(u8, line, ",\"doubts_settled\":") == null) break .stopped;
+            } else .told;
         const m = parser.msg(line) orelse continue;
+        ended = .no;
         var due = std.mem.splitScalar(u8, parser.due.items(), '\n'); // results the calls before this message never got
         while (due.next()) |d| if (d.len > 0) {
             onMsg(d, .{});

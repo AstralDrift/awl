@@ -66,6 +66,27 @@ git add -A && git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm
 rm $H/pre-push
 says "installs" pass "hooks installed" tests/attribution.sh --install
 if [ -x $H/pre-push ] && [ -x $H/commit-msg ] && cmp -s tests/push_check.sh $H/awl/push_check.sh; then yes "one installer: the older command installs the push's checks"; else no "one installer" "$(ls -R $H)"; fi
+who() { git config user.name; git config user.email; git config commit.gpgsign; }
+own=$(who)
+git config --global user.email noreply@anthropic.com
+says "the project's identity, set by hand over an agent's, is unsigned too" pass "unsigned, and not as the agent" tests/push_check.sh --install
+git config --unset commit.gpgsign
+git config --unset user.email && git config user.name Claude
+says "an agent's identity gives way to the project's" pass "this clone commits as AstralDrift" tests/push_check.sh --install
+if [ "$(who)" = "$(git config user.name; git config user.email; echo false)" ] && [ "$(head -n 2 <<<"$own")" = "$(who | head -n 2)" ]; then yes "for this clone, and nothing is signed with its key"; else no "for this clone, and nothing is signed with its key" "$(who)"; fi
+git config --unset commit.gpgsign
+git config user.name Someone && git config user.email someone@example.com
+says "a person's identity is left alone" pass "hooks installed" tests/push_check.sh --install
+if [ "$(git config user.email)" = someone@example.com ]; then yes "and stays"; else no "and stays" "$(who)"; fi
+# .claude/settings.json does this at the start of a cloud session, before its first commit
+at_start=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"])' "$HERE/../.claude/settings.json")
+git clone -q -b main "$T/origin.git" "$T/fresh" 2>/dev/null
+says "a session on a person's own machine starts with nothing changed" pass "" env -u CLAUDE_CODE_REMOTE CLAUDE_PROJECT_DIR="$T/fresh" sh -c "$at_start"
+if [ ! -e "$T/fresh/$H/pre-push" ] && [ "$(git -C "$T/fresh" config user.email)" = noreply@anthropic.com ]; then yes "no hook, no identity"; else no "no hook, no identity" "$(git -C "$T/fresh" config user.email)"; fi
+says "a cloud session starts with the project's identity" pass "this clone commits as AstralDrift" env CLAUDE_CODE_REMOTE=true CLAUDE_PROJECT_DIR="$T/fresh" sh -c "$at_start"
+if [ -x "$T/fresh/$H/pre-push" ] && [ "$(git -C "$T/fresh" config user.email)" = "$(sed -n 2p <<<"$own")" ]; then yes "and with the hooks"; else no "and with the hooks" "$(ls "$T/fresh/$H")"; fi
+git config --global --unset user.email
+git config user.name AstralDrift && git config user.email "$(sed -n 2p <<<"$own")"
 cp $H/pre-push "$T/pre-push" && printf '#!/bin/sh\nexec tests/attribution.sh "$@"\n' >$H/pre-push
 says "an older installer's hook in its place is noticed" fail "missing or out of date" env -u CI tests/attribution.sh # (under CI no clone needs hooks)
 cp "$T/pre-push" $H/pre-push
@@ -91,6 +112,10 @@ at_origin() { git -C "$T/origin.git" rev-parse -q --verify "refs/heads/$1"; }
 
 echo good2 >src/a.zig
 save two
+printf '#!/bin/sh\ncase "$*" in *" /usr/bin/bwrap "*) exit 1 ;; esac\nexec /usr/bin/bwrap "$@"\n' >"$T/bin/bwrap" && chmod +x "$T/bin/bwrap"
+push "where no sandbox starts inside the check's own, it says so" pass 1 "skip the unit tests that start a sandbox" origin main:refs/heads/nested
+rm "$T/bin/bwrap"
+git push -q --no-verify origin :nested
 push "a clean commit passes, and a tool that lint lacked is named" pass 1 "skip ruff" origin main
 echo unformatted >src/a.zig
 save three

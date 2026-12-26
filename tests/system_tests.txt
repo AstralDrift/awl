@@ -1,0 +1,195 @@
+agent.test./effort after the server refused one: a level, the same level or default is sent again; only the effort changes
+agent.test./effort: setEffort rewrites the head for the next request; default returns to the profile
+agent.test.a model switch: the head is a fresh start's, whatever markers and Model: lines the texts hold (random chains)
+agent.test.a model switch: the head to the letter, and an effort the server refused stays out
+agent.test.a profile's suffix and tool descriptions come with it and go with it
+agent.test.an effort that is not sent: only a quote in it is called one, not a server that takes no effort
+agent.test.an effort the profile does not take: its own goes out, said once; the next model gets the user's as written
+agent.test.git head: branch and commit from a git directory, loose or packed, worktree or detached
+agent.test.the built-in prompt by who runs: only a run nobody watches is told so, a subagent has its own, SYSTEM.md replaces each
+agents.test.a reader's look at a new status file does not keep its owner from it
+agents.test.a scan reads a session of another folder once, and again when its first line was not whole
+agents.test.a session is found by its folder however long the path is
+agents.test.a session's title: the first prompt, found behind the start and prompt records
+agents.test.a status file read while its owner writes it is whole
+agents.test.a subagent's session: listed with its parent's name, live only while it runs
+agents.test.finalOf: a key in a run's error is withheld, also where the shown part ends
+agents.test.finalOf: a run's end record is its state; none is a killed one
+agents.test.inbox: a message it has no room for is refused, and what it holds is read whole
+agents.test.inbox: a message sent while the agent takes its inbox is not lost
+agents.test.inbox: what a take left behind is read first, and a held lock is waited for only so long
+agents.test.poll: past 256 agents one that finished is told once
+agents.test.putSidecar: a write that fails leaves no other file
+agents.test.refreshFiles: a row read again after each write is the row a scan gives
+agents.test.the status line of a call whose name is longer than the line
+agy.test.find: an agy the model's commands can write (under /tmp, the project) is skipped
+auth.test.AWL_KEY_CMD: a refetch that prints and then fails leaves the key in use as it was
+auth.test.AWL_KEY_CMD: the first line, fetched again on force
+auth.test.run: Ctrl-C ends a command that closed its output and goes on
+auth.test.run: Ctrl-C right after the start ends the command
+auth.test.what a key command writes to stderr is shown without the key in use or any other key
+dash.test.a deleted session's title is said whole when its tabs and accents show as more bytes than a title has
+dash.test.a status file seen before its first line is read again once it has one
+dash.test.the preview of a prompt whose message is not in view withholds a key right behind a pasted slash
+dash.test.the preview of a session written with a key in it withholds the key
+dash.test.the preview's rows are kept between frames, and made again for another width or a longer session
+dash.test.y deletes the session the question was about, or nothing
+dns.test.dns: no query goes out without a random id
+dns.test.dns: strangers' replies, a silent server, a slow one that no other answers for, a lost packet, and a server that refuses or says no
+docker.test.docker: no container name without random bytes
+docker.test.docker: prepare refuses the other architecture's image that `docker image inspect` names
+herdr.test.herdr: a state is sent once, a lost report again a second later, and release ends it
+http.test.Retry-After and retry-after-ms: the wait a refused request asks for
+http.test.a connection that died without a word is given up only when the server takes a new one
+http.test.a response reads the same wherever the network splits it
+image.test.capture: Ctrl-C stops a poppler run (int), never a clipboard read
+image.test.capture: a tool that closes its output and goes on ends at the time limit
+listing.test.a descriptor passed to another process's end is the same open file; none is none; none from an end that is gone
+mcp.test.a real server: start, list, call, a crash reported; stop leaves no process
+mcp.test.call: an error message of any length is cut at the size cap
+mcp.test.config: servers run in the folder of the file a linked config resolves to
+mcp.test.framing: one message a line, in pieces; a ping answered, notifications and other ids passed over
+mcp.test.interpreter: a script whose #! interpreter commands can write does not start
+mcp.test.program: a command on PATH the model's commands can write is skipped
+mcp.test.send: a message cut off (its pipe full past the deadline) stops the server
+mcp.test.stop: a server that has only just been started gets SIGTERM
+prompts.test.cachedList: built once per root and trust state, list() stays fresh
+prompts.test.skills in a prompt: a byte 0xFF that nobody typed stays that byte
+prompts.test.skills in a prompt: a saved prompt's words name skills, its own text does not
+prompts.test.skills in a prompt: messages sent together are read each by itself
+prompts.test.skills in a prompt: painted, and offered while typed
+prompts.test.skills in a prompt: the message, and the prompt back from it
+prompts.test.skills in a prompt: where a name counts, and where it stays text
+reads.test./undo: the files it puts back are no change to tell, another file's change before it is
+reads.test.a command's names are matched as the shell gets them, not as JSON escapes them
+reads.test.a file the model read that something else changed is named once, until it is read again
+reads.test.a file written again with what it held, or touched, did not change
+reads.test.awl's own write and edit are no change to tell; one made before them is
+reads.test.the 64 files read last are kept; a note lists 20 and counts the rest; clear forgets
+sandbox.test.a process that a plain fork of forkCommand made starts no thread
+sandbox.test.gitPointer: the path in a .git or commondir file, made absolute; nothing for a folder, a pipe or other text
+sandbox.test.realPath: a removed folder's text leads nowhere, and a folder with that very name is one
+sandbox.test.sandbox: /undo's git has no network, whatever the session's sandbox shares; a session restart starts it again
+sandbox.test.sandbox: AWL_SANDBOX=docker mounts what bubblewrap would: the project, the guarded files read-only, an empty read-only home with its caches
+sandbox.test.sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once; ~, the project, a path outside it, one not there or too many stop awl
+sandbox.test.sandbox: a folder of nothing but sockets is one to hide whole
+sandbox.test.sandbox: a guarded file replaced while it starts: started again with one watcher, and stop leaves no process and no descriptor
+sandbox.test.sandbox: a refused file is moved aside without random bytes, and never to a name made of none
+sandbox.test.sandbox: a socket the kernel lists outside /tmp and /run is hidden at any depth, unless AWL_SANDBOX_SOCKETS keeps it
+sandbox.test.sandbox: a table of mounts larger than awl reads counts as unknown
+sandbox.test.sandbox: symlinks resolve before the rule
+sandbox.test.sandbox: the walk to a settings file: what commands could change on it is found, or it is refused
+sandbox.test.watchStopped: keys that arrive while it waits for the watcher do not shorten the wait
+session.test.a full disk: what does not fit waits, goes in once there is room, and every line keeps its number
+session.test.fork: the copy names its source and its lines; what the source was itself copied from is left out
+session.test.isChild: a subagent of this conversation, named by any path to it, or after a rewind
+session.test.list: a session is found by its folder, however long the folder's path is once escaped
+session.test.list: newest first by the whole name, and no file is opened once the list is full
+session.test.lockPid: the pid that holds a flock on a real file, on this filesystem
+session.test.newChild: without a first line to copy no file is made
+session.test.newFile: the process number in a name has seven digits, so names of one second sort by it
+session.test.usageSince: a count too large for any model adds up to more, never to less
+sys.test.poll and nap take as long as asked, whatever signals arrive meanwhile
+terminal.test.terminal: an ESC held at the end of a full read is given with what comes next
+tls.test.tls: a CA file that holds only expired roots is no bundle
+tools.test.AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox
+tools.test.Log: what a full disk does not take is marked where it is missing, once there is room for the mark
+tools.test.Log: what is over 64 MB keeps its first and last 32 MB in order, read while it grows and at its end
+tools.test.a notice about a job or agent shows no part of a key its command or prompt was cut in
+tools.test.a write or an edit that is refused or fails leaves nothing to undo
+tools.test.background jobs: start, log, exit notice, kill on exit
+tools.test.background jobs: waitJobs returns the exit notice, or nothing at its limit
+tools.test.edit and read on a CRLF file
+tools.test.edit replace_all
+tools.test.edit tool call with an edits list
+tools.test.edit: a file cut short is said of that file alone, not of an empty one after it
+tools.test.edit: a file that another program cuts short meanwhile ends the call, not awl, and no zeros are written
+tools.test.edit: quotes escaped as in JSON still match once; real escapes are left alone
+tools.test.edit: several changes in one call, all or nothing
+tools.test.edit: several changes on a CRLF file
+tools.test.fork fails: a command and a background job leave no pipe open
+tools.test.fork fails: a subagent that did not start leaves no session file
+tools.test.killJobs: what holds a command's output and ignores SIGTERM gets SIGKILL
+tools.test.missing paths get a did-you-mean: dropped folders, repeated folders, close names, bash output
+tools.test.number arguments: plain, quoted and 1.0
+tools.test.other harnesses' argument names work as awl's own
+tools.test.read marks the first line and every 10th line
+tools.test.read without a limit stops at 16 KB of a large file; an explicit limit does not
+tools.test.read without a limit: a line that does not fit ends what is shown, no gap
+tools.test.read: a key cut in two at a long line's cut goes with the cut
+tools.test.read: an image goes to the model's next message; the advisor's files never attach one
+tools.test.read: no line of a private key, wherever it starts or stops; the numbers stay right
+tools.test.spawn returns when the command exits even if a background job holds the pipe
+tools.test.spawn: a color code cut in two by the omission, and a key in color cut, hide no key
+tools.test.spawn: a drainer does not keep awl's own output open after awl dies
+tools.test.spawn: a key cut in two at the kept head or tail goes with the cut
+tools.test.spawn: a server started with & keeps its output: it goes on in the log, and the job ends with it
+tools.test.spawn: bash output is cut on whole lines, with line numbers, and progress frames collapse
+tools.test.spawn: held output takes no job's place, however much; killJobs stops what holds it
+tools.test.spawn: output, exit code, truncation, timeout kills grandchild
+tools.test.spawn: progress frames collapse in the tail too, so they do not push real lines out of it
+tools.test.spawn: the rest of a private key whose start the omission cut goes too
+tools.test.stopJob: the whole group of the job, nothing else; the model is told once, and not woken for it
+tools.test.undo gives back owner, group and setuid of a written file, and without the right to it no setuid and no group's permissions
+tools.test.undo's writes go through no link
+tools.test.undo's writes: a missing file and its folders get the permissions they had, one that is there none it had not
+tools.test.write, read, edit
+tools.test.write: the file keeps its mode whatever the umask, a pipe is replaced, and a socket and what is no path are not
+ui.test.awl -p on a terminal: the reply's control bytes and C1 controls are left out, also split across pieces
+undo.test.1: git never runs in a nested repository, even with a gitlink left in the index
+undo.test.2: undo never removes what was there before the turn but outside its first tree
+undo.test.3: bytes come back as they were, whatever .gitattributes says
+undo.test.4: a file changed again after the turn is put back, and a copy of it kept
+undo.test.5: a folder swapped for a link while undo works does not move a removal outside
+undo.test.5: nor the removal of a file that an edit created
+undo.test.6: an edit's path spelled another way is the same file
+undo.test.7: when git fails nothing changes and the turn stays; a killed git leaves other sessions' locks
+undo.test.AWL_CHANGES: create, modify, delete, rename, a file the model read, and over 20 paths
+undo.test.AWL_SANDBOX_HIDE: undo leaves hidden paths out of its snapshots and never writes or removes them
+undo.test.R2: a file made unreadable between turns is left out, not written back with its old bytes
+undo.test.R3: a file that changes between a turn's commands, not by them, stays, and a copy is kept of one they changed too
+undo.test.R5: command, write, command back: the file is as before the turn, not as the write found it
+undo.test.R6: a guarded file the guard moved aside stays moved aside
+undo.test.X1: a file in a folder made unreadable between turns is left out, not written back with its old bytes
+undo.test.X4: a file that cannot be read is left alone, and what it was is kept
+undo.test.X6: a blob missing from the shadow repository: nothing changes
+undo.test.X7: an object in the shadow repository that is not what its name says: nothing changes
+undo.test.a copy goes through no link: not in the copies' folder, not in a name a command chose, not in an old folder of copies
+undo.test.a file edited in many turns is held once, and each /undo gives the bytes of its turn back
+undo.test.a file named two ways in one turn is saved once: /undo puts back the turn's start
+undo.test.a file that a command changed first: what a later command or write met there is kept
+undo.test.a file that a command turned into a pipe is left alone, said, and what it was is in a copy; as a file again it is tracked
+undo.test.a first snapshot over its time limit, before any command ran, skips the folder for a day
+undo.test.a folder a command replaced with a file comes back whole (its files are not unreadable)
+undo.test.a folder a command replaced with a link to an unreadable folder comes back
+undo.test.a folder that is made again for a written file: said when it may not be as it was
+undo.test.a git project's packed files are copied, not compressed again: the tree is the same, with a filter, UTF-16 and line ends too
+undo.test.a session hands its index to the next one, and leftovers of a session that is gone are removed
+undo.test.a snapshot over its time limit stops tracking for this session only
+undo.test.a text held as pieces is whole in the copies that /undo makes
+undo.test.a turn's commands: undo restores an edited and a deleted file, removes a created one and its folder, once with an edit
+undo.test.conversations that edit the same files undo their turns in any order, and every other turn keeps its bytes
+undo.test.copied from the project's packs: no text of a hidden file, though the files copied are deltas of such
+undo.test.copied from the project's packs: only what the working directory holds and nothing hidden, also in a linked worktree
+undo.test.copies are private, in awl's state folder, and removed a week after awl first sees them as a week old
+undo.test.each conversation undoes its own turns, and keeps a copy of what another changed since
+undo.test.every text that a turn met in a file and awl's write did not leave there is on disk or in a named copy
+undo.test.files a turn's new .gitignore hides are named, not left behind silently
+undo.test.permissions: a file an edit saved and a command then deleted comes back with its own, its folder too
+undo.test.permissions: a saved file's folders count together, the ones above the project not
+undo.test.permissions: what a command deleted or made again comes back no wider than it was, its folders too
+undo.test.permissions: when they were not recorded, a deleted file comes back for its owner only, and undo says so
+undo.test.probe: an error on the way other than gone (here: no descriptor left) is unreadable, not gone
+undo.test.refs/undo keeps what undo wrote back
+undo.test.rewind goes on past a turn whose commands could not be undone
+undo.test.the folders that a write made go with its files, before what a command removed comes back in one of them
+undo.test.undo does not need the project's .git: removed, or its objects deleted
+undo.test.undo puts no file in the place of a folder, pipe or socket, and removes none
+undo.test.undo restores the newest turn, then the one before
+undo.test.what a command changed or deleted comes back with its setuid and setgid bits, and for root with its owner and group
+undo.test.what a deleted conversation changed is undone in the one that is open
+undo.test.what a first tree leaves out is kept in the shadow repository, not in the undo log
+undo.test.when git fails twice, what commands changed stays and the rest is undone, by a rewind at once
+undo.test.when no copy can be kept the file stays, and /undo can be repeated
+undo.test.with the undo log full a file is not saved, and no record is cut short
+unixsock.test.only a socket that no process holds is dead, and not in its first seconds

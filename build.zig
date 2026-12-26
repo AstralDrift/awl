@@ -85,12 +85,20 @@ pub fn build(b: *std.Build) void {
     // Without a filter, for the time: undo's tests, those of tools and every other file's are programs that run side by
     // side. Those of sandbox run before them: one looks through all of /tmp, where the others make and remove folders.
     const parts: []const []const []const u8 = if (filters.len > 0) &.{filters} else &.{ &.{"sandbox.test."}, &.{"undo.test."}, &.{"tools.test."}, otherTests(b, &.{ "sandbox.zig", "undo.zig", "tools.zig" }) };
+    const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("tests/runner.zig"), .mode = .server }; // what it holds a test to: its first lines
     var first: ?*std.Build.Step = null;
     for (parts) |part| {
-        const tests = b.addRunArtifact(b.addTest(.{ .root_module = test_mod, .filters = part }));
+        const tests = b.addRunArtifact(b.addTest(.{ .root_module = test_mod, .filters = part, .test_runner = runner }));
         if (first) |f| tests.step.dependOn(f) else first = &tests.step;
         test_step.dependOn(&tests.step);
     }
+
+    // Not in `zig build test`: the unit tests in other orders and time zones, and what each costs (tests/test_report.py)
+    const report = b.addSystemCommand(&.{ "python3", "tests/test_report.py" });
+    report.addArtifactArg(b.addTest(.{ .root_module = test_mod, .filters = filters, .test_runner = runner }));
+    if (b.args) |args| report.addArgs(args);
+    report.has_side_effects = true;
+    b.step("test-report", "What each unit test costs, and those that depend on their order or time zone").dependOn(&report.step);
 
     // zig build types: awl compiled in Debug with no code written out, for the compile errors alone
     const types_exe = b.addExecutable(.{ .name = "awl-types", .root_module = test_mod });

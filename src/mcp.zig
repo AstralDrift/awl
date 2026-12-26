@@ -189,6 +189,8 @@ pub noinline fn load(root: []const u8) void {
             note("AWL_MCP must be an absolute path or off, not \"{s}\"", .{v});
         } else if (!sandbox.plainFile(v)) {
             note("AWL_MCP={s} is not a file: no server starts", .{v});
+        } else if (!sys.exists(v)) {
+            note("AWL_MCP={s} is not there: no server starts", .{v});
         } else readFile(v);
         return;
     };
@@ -210,16 +212,21 @@ pub noinline fn replaceable(p: []const u8) ?[]const u8 {
 }
 
 var user_b: [4200]u8 = undefined;
+var settings_b: [4200]u8 = undefined;
+var home_settings_b: [4200]u8 = undefined;
 /// The configs hold tokens: hidden from commands and read whether or not servers start (-p,
 /// AWL_NETWORK=off, a subagent), and awl's settings locked. Before the sandbox's first command.
 pub fn hide() void {
     if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/' and sandbox.plainFile(v)) {
-        sandbox.hideSecret(0, v);
+        sandbox.hideSecret(.named_mcp, v);
     };
     const user = userPath(&user_b);
     if (user.len > 0) {
-        sandbox.hideSecret(1, user);
+        sandbox.hideSecret(.mcp, user);
         sandbox.showConfig(std.fs.path.dirname(user) orelse "");
+    }
+    for ([_]sandbox.Own{ .settings, .home_settings }, [_][]const u8{ sys.configPath(&settings_b, "awl/settings"), sys.homeConfig(&home_settings_b, "awl/settings") }) |which, p| {
+        if (p.len > 0) sandbox.hideSecret(which, p);
     }
     _ = sandbox.lockSettings();
 }
@@ -1605,7 +1612,15 @@ test "a real server: start, list, call, a crash reported; stop leaves no process
     // pending, so it stays blocked
     var set = linux.sigemptyset();
     linux.sigaddset(&set, .PIPE);
-    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+    var mask: linux.sigset_t = undefined;
+    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, &mask);
+    defer {
+        const ignored = linux.Sigaction{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+        var act: linux.Sigaction = undefined;
+        _ = linux.sigaction(.PIPE, &ignored, &act);
+        _ = linux.sigprocmask(linux.SIG.SETMASK, &mask, null);
+        _ = linux.sigaction(.PIPE, &act, null);
+    }
     var xb: [64]u8 = undefined;
     const xdg = try std.fmt.bufPrintZ(&xb, "XDG_STATE_HOME=/tmp/awl-mcp-st-{d}", .{linux.getpid()});
     const e = [_][*:0]const u8{ "PATH=/usr/bin:/bin", xdg.ptr };

@@ -34,7 +34,8 @@
   which config your git reads. One rule: in the project's `.git`, every file that names a config, hooks
   or another git folder is read-only to commands, and neither it nor a folder above it can be moved. That covers
   `config`, `hooks`, a `.git` file (linked worktree, submodule), and the `commondir` and
-  `config.worktree` of linked worktrees that lie outside the folders commands can write.
+  `config.worktree` of linked worktrees that lie outside the folders commands can write, however many there are
+  (with `AWL_SANDBOX=docker` or a Linux before 5.12, several hundred can be too many, and commands are refused).
   When the project is itself a linked worktree, commands can also write the main repository's `.git`,
   under the same rule, because git keeps the index, branches and objects there.
   A guarded path that does not exist yet cannot be made read-only, so if one that was not there appears while a command
@@ -135,6 +136,34 @@
   `/network on` typed by you (the model cannot), gives every command the network without asking until
   `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
   such call without asking and overrides both (for sandboxes and CI where nobody should be asked).
+- **Your git login works for a command you said yes to, and no command can read it.** When the question is about
+  `git push` (or `fetch`, `pull`, `clone`, `ls-remote`), awl asks git's credential helpers and `gh` for your login, outside
+  the sandbox, and the question names the repository and the account. After a yes the command's git talks to a relay
+  that awl runs on the host's loopback for this one command; the relay adds the login and speaks https to the host itself. So the token is in no file,
+  variable or process that the command, a hook of the project or anything else in the sandbox can see.
+  - The relay adds the login to git's own requests for that one repository and to nothing else. Requests for other repositories of the same host that
+    reach it (git rewrites addresses that begin alike) go on over https without it; the host's API and Git LFS are refused. After a yes to a command that only reads, it refuses a push. It wants a password made for the command,
+    and ends with it, so another command of the session cannot use it: it has no network, or, after `/network on`, not the password. (Only there, in plan mode, could a
+    background job read the repository with it, if a program of the approved command hands it over while that runs.) A remote changed after the question gets no login.
+  - **While the command runs, everything it starts can do what the question says.** A `pre-push` hook of the project, or a script chained to the
+    push, can push something else to the same repository. It cannot keep the login for later.
+  - The login goes to the host in the question, and which login that is, is up to your helpers: one that answers for every host gives it to any host you say yes to. Read the host.
+  - An SSH remote (`git@github.com:you/repo.git`) goes the same way, over https with `gh`'s login. Your SSH keys and
+    agent are not used. A host alias from `~/.ssh/config` is not followed: the result says which address to give the remote.
+  - awl runs only programs and git settings for this that commands cannot write: not a `gh` in the project, nor a
+    credential helper there, also when a file that your git config includes names it. awl reads git's login settings once, checks where each comes from,
+    and hands git exactly those; when it cannot read them all, it looks for no login.
+    No git that awl runs outside the sandbox writes a log (`trace2`), wherever a config file says to.
+  - With no login found awl changes nothing: a push that works with credentials of the project's own works as before.
+  - No question, no login. Full access, `awl -p` with it, and `/network on` ask nothing, so awl lends none there. In plan mode a yes lets git read,
+    never push. `AWL_NETWORK=off` refuses the command. With `AWL_SANDBOX=docker` the container has no way to the relay. With
+    `AWL_SANDBOX=off` commands run as you and git finds your login itself. Each time a login is missing, the result and the
+    screen say why and what to do.
+  - **`gh pr create` and `gh pr view` get it too**, and `git push && gh pr create` asks once for both. `gh` talks to a socket that only its own
+    sandbox has. awl does not pass on what `gh` sends: it knows these two commands' requests, and asks GitHub in its own words, about the repository
+    in the question and, when that is a fork, the name, id, description and settings of the one it was forked from. So a program in the command can open a pull request there while it runs, and can do nothing else with
+    the login. After a yes to `gh pr view`, and in plan mode, it can only read them. Every other `gh` command is refused, and the result says to run it yourself with `!`. When you show `~/.config/gh` to commands
+    (`AWL_SANDBOX_HOME`), `gh` has your login anyway, and awl leaves it as it is.
 - **Credentials in tool output are withheld.** Before a tool result reaches the model, the screen or the
   session file, awl replaces private key blocks, AWS key ids and secret keys, GitHub, GitLab, Hugging Face
   and npm tokens, `sk-` API keys, Stripe and Google API keys, Slack tokens and JWTs with `[REDACTED]` and
@@ -157,7 +186,7 @@
   session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
   `AGENTS.md`, `GEMINI.md`, `.agents/` or another of the files listed above; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
-  are refused (install bubblewrap), and `awl -p` stops before it starts
+  are refused (`awl setup` shows the step), and `awl -p` stops before it starts
   ([Running awl in a benchmark or CI container](#running-awl-in-a-benchmark-or-ci-container)); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
 - `/undo` puts back what the last turn wrote, edited or changed with commands, and removes files it created;
@@ -229,8 +258,9 @@
   | **Full access** (`full`): commands, edits and the network run without asking, including fetch and localhost; the sandbox still confines files, and guarded files still ask | runs | runs | runs | refused |
 
   "Outside the project" means outside what commands may write (the project, `/tmp`, build caches,
-  `AWL_SANDBOX_WRITE`): no mode asks about it, every mode refuses it. In every mode a write or edit to a
-  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/` and the others listed at the top) asks, and `AWL_NETWORK=off` refuses the
+  `AWL_SANDBOX_WRITE`): no mode asks about it, every mode refuses it. In each of the four modes a write or edit to a
+  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/` and the others listed at the top) asks; Plan (below) refuses it without
+  asking. `AWL_NETWORK=off` refuses the
   network. **Full access gives the network away without a question.** `fetch` runs in awl itself, outside
   the sandbox, so it reaches anything the host can: services on the host's localhost, the LAN, the cloud
   metadata address 169.254.169.254. A command with `network: true` runs with the host network, the host's
@@ -253,8 +283,8 @@
   Supervised and Auto-accept edits `a` allows the rest: the mode becomes Auto. With no terminal
   (`awl -p`) nobody can approve, so what a mode would ask about is refused: Supervised refuses every
   command and file change, Auto-accept edits every command, Supervised, Auto-accept edits and Auto
-  every command with `network: true` and every `fetch`, and every mode a guarded file.
-- **Plan** (`plan`) stands outside the ladder: files are read-only, commands ask and run with the project
+  every command with `network: true` and every `fetch`, and each of the four, like Plan, a guarded file.
+- **Plan** (`plan`) stands outside the ladder: files are read-only, guarded ones too, with no question; commands ask and run with the project
   mounted read-only, so the model investigates and proposes. With no terminal its commands run (read-only)
   without asking. Shift-Tab goes Supervised → Auto-accept edits → Auto → Plan → Supervised.
 - **A key too early for you to have read the question does not answer it.** Until half a second after a question is
@@ -402,8 +432,9 @@
       server installed under another project you run awl in (`~/src/foo-mcp`) can be rewritten by a
       session there, and then runs here as you.
     A server's stderr goes to a log in awl's session folder, which commands cannot read.
-- **awl's own settings.** `mcp.json`, `accounts.json` (its `token_cmd`) and `trusted` say what a later awl, in
-  any project, starts outside the sandbox and which folders it trusts; your system prompt files (below) instruct it. In most projects commands cannot reach
+- **awl's own settings.** `mcp.json`, `accounts.json` (its `token_cmd`), `trusted` and `settings` (its `AWL_KEY_CMD`,
+  its `AWL_SANDBOX`) say what a later awl, in any project, starts outside the sandbox, which folders it trusts and
+  whether there is a sandbox; your system prompt files (below) instruct it. In most projects commands cannot reach
   them. They could when the project is or holds `~/.config` or awl's folder in it, or when links lead from
   there into the project (dotfiles). awl follows each path to them, folder by folder and link by link: in this
   run's config folder, in `~/.config/awl`, and what `AWL_MCP` and `AWL_ACCOUNTS` name.
@@ -412,7 +443,7 @@
     single file a link leads to, is read-only to commands, `write` and `edit` from before the first command,
     and nothing above it can be renamed. The rest of the project is writable. A git command that would change
     them stops, and you can run it yourself. If the project is awl's config folder itself, only these files
-    are read-only; a missing one of the first three is made, empty.
+    are read-only; a missing one of the first four is made, empty.
   - *Otherwise nothing of the model's runs there*: a link in a folder commands can write, a file that is not
     there yet, a file with a second name (a hard link) where commands can write, the project mounted a second
     time around them. So it is with awl started in your home folder when `~/.config` is a link. When it
@@ -420,8 +451,8 @@
     set-up can stay as it is), the command that makes a missing file, or the variable to unset.
 
   `/tmp` and the caches count as folders commands can write. Only when `XDG_CONFIG_HOME` (or `HOME`) itself
-  names a place there that cannot be locked (CI, embedders) do commands run all the same: the `trusted` and
-  `accounts.json` in it are then not used, and awl says so. `awl quota` decides as a session in the same folder
+  names a place there that cannot be locked (CI, embedders) do commands run all the same: the `trusted`,
+  `accounts.json` and `settings` in it are then not used, and awl says so. `awl quota` decides as a session in the same folder
   would: where the project holds the accounts file (your home folder, say), it is not read.
 
   A relative `XDG_CONFIG_HOME` is ignored, as its specification says. Not covered:
@@ -439,7 +470,7 @@
     - a home or config folder mounted a second time somewhere inside the project.
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
   message to a resumed session, or put a checklist into the note after a context reset (that note does quote the model's
-  last words, 400 bytes at most, with the note's own markers and the checklist header defused); a line close to a header
+  last words, 400 bytes at most, and its open doubts, 2 KB at most, with the note's own markers and the checklist header defused); a line close to a header
   (a space before it, say) can still be printed, and text planted in an output stays readable there. A
   resumed session is trusted as it is in the file, and so are the skills, prompts, `AGENTS.md` and the
   trust file (`~/.config/awl/trusted`, the folders whose own skills load) in your home folder: commands can
@@ -457,6 +488,13 @@
   terminal sends without paste marks, which awl cannot tell from typing ([paste.md](paste.md)); what you paste inside the editor that Ctrl-G opens, when nothing in the
   prompt was pasted before; what follows a `/`, `!` or `@` that
   you typed yourself; and prompts that awl 0.7.0 or older wrote to the history file, which count as typed.
+- **Your settings file** (`~/.config/awl/settings`) can hold a key, so commands and `read` cannot see it, also where they
+  see the folder it is in, and `awl setup` makes it readable to you alone. It is locked with awl's own settings (above).
+  When awl reads it, it is held to what your system prompt (below) is held to: a file in `/tmp`, a cache or the project
+  (but with the project the home it is used), or behind a link in a folder of yours, is not used, and a note says why.
+  awl judges that by its environment alone, before it takes anything from the file. Its key goes to its `AWL_URL` only
+  (the default address where it has none):
+  not to another server that your environment names, and not to an advisor's. Not covered: `AWL_SANDBOX=off`.
 - **Your system prompt** (`~/.config/awl/SYSTEM.md` and `APPEND_SYSTEM.md`) instructs every later run, so it is
   locked with awl's own settings (above), in this run's config folder and in `~/.config/awl`: read-only to
   commands, `write` and `edit`, and where that cannot be made certain nothing of the model's runs. If the project
@@ -488,7 +526,7 @@ Commands see an empty home folder with these put back, and `read` follows the sa
 | `~/.rustup`, `~/.cargo/git`, `~/.local/lib`, `~/.local/go`, `~/.local/share/mise`, mise's trusted configs (`~/.local/state/mise`), uv's and pipx's tools, gems, `~/.m2/repository`, `~/.nuget/packages` | read |
 | `~/.config/mise/config.toml` and `~/.cargo/config.toml`, unless anything in them is named like a secret (TOKEN, KEY, PASS, ...) | read |
 | `~/.agents/skills` and the folders its links lead to | read |
-| `~/.gitconfig`, rewritten: your name and email, ignore and attributes files, line endings, `safe.directory` and filters (Git LFS). Not credential helpers, `url` rewrites, headers, aliases or commit signing, so the model's commits are not signed | read |
+| `~/.gitconfig`, rewritten: your name and email, ignore and attributes files, line endings, `safe.directory` and filters (Git LFS). Not credential helpers, `url` rewrites, headers, aliases or commit signing, so the model's commits are not signed. A push you allow gets your login without showing it ([above](#safety)) | read |
 | `AWL_SANDBOX_HOME` paths | read |
 
 Nothing else in the home is there: other projects, documents, `~/.netrc`, browser profiles, the settings of

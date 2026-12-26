@@ -29,6 +29,7 @@ pub var chosen = false; // AWL_SANDBOX is set: awl -p runs even where the sandbo
 pub var net = false; // AWL_SANDBOX_NET=on: the session sandbox keeps the host network
 var ro_root = false; // a one-command sandbox with the project read-only (execOnce)
 var extra_rw: []const u8 = ""; // gitReady: /undo's shadow repository, writable in that sandbox
+pub var lent_dir: []const u8 = "";
 pub var no_net = false; // AWL_NETWORK=off: commands never get the network, not even with approval
 var root_b: [4096]u8 = undefined;
 pub var root: []const u8 = "";
@@ -77,8 +78,9 @@ var hide_links: []u64 = &.{};
 const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube", "/.netrc", "/.git-credentials", "/.npmrc", "/.cargo/credentials.toml", "/.cache/huggingface/token", "/.cache/huggingface/stored_tokens" };
 /// Where each of them really is (findMounts): ~/.netrc or ~/.config can be a link into ~/dotfiles.
 /// (and two more: the MCP configs at AWL_MCP and in awl's config folder, wherever they are: hideSecret)
-var secrets_at: [secrets.len + 2][]const u8 = @splat("");
-var extra_secret_b: [2][4096]u8 = undefined;
+pub const Own = enum(u2) { named_mcp, settings, home_settings, mcp };
+var secrets_at: [secrets.len + std.enums.values(Own).len][]const u8 = @splat("");
+var extra_secret_b: [std.enums.values(Own).len][4096]u8 = undefined;
 /// awl's settings that start programs outside the sandbox, trust folders or instruct every run (mcp.json,
 /// accounts.json, trusted, the user's prompt files: a later awl in any project uses them), where commands could change them: read-only to
 /// commands, write and edit, and pinned (options). Folders and single files, resolved.
@@ -136,8 +138,9 @@ fn lockAll() ?[]const u8 {
     locks_used = 0;
     lock_why = "";
     if (!enforce) return null;
-    const files = [_][]const u8{ "mcp.json", "accounts.json", "trusted" };
-    const new = [_][]const u8{ "echo '{\"mcpServers\":{}}' >", "echo '{}' >", "touch " };
+    const files = [_][]const u8{ "mcp.json", "accounts.json", "trusted", "settings" };
+    const new = [_][]const u8{ "echo '{\"mcpServers\":{}}' >", "echo '{}' >", "touch ", "touch " };
+    const in_folders = 2 * files.len;
     defer lock_of = "";
     lock_var = "";
     var pb: [4200]u8 = undefined;
@@ -166,22 +169,22 @@ fn lockAll() ?[]const u8 {
         for (mounts[0..n_mounts]) |m| ok = ok and !(m.rw and under(m.real, d));
         if (ok and !addLock(d)) return lock_why;
     }
-    for (0..8) |i| {
+    for (0..in_folders + 2) |i| {
         var nb: [32]u8 = undefined;
-        const sub = std.fmt.bufPrint(&nb, "awl/{s}", .{files[i % 3]}) catch unreachable;
-        const p = if (i < 3) sys.configPath(&pb, sub) else if (i < 6) sys.homeConfig(&pb, sub) else if (i == 6) mcp else absEnv("AWL_ACCOUNTS");
-        lock_route = @min(i / 3, 2);
-        if (if (i < 6) loose[i / 3] else if (i == 6) !use_mcp else common(p)) continue;
+        const sub = std.fmt.bufPrint(&nb, "awl/{s}", .{files[i % files.len]}) catch unreachable;
+        const p = if (i < files.len) sys.configPath(&pb, sub) else if (i < in_folders) sys.homeConfig(&pb, sub) else if (i == in_folders) mcp else absEnv("AWL_ACCOUNTS");
+        lock_route = @min(i / files.len, 2);
+        if (if (i < in_folders) loose[i / files.len] else if (i == in_folders) !use_mcp else common(p)) continue;
         lock_of = p;
-        lock_var = if (i < 6) "" else if (i == 6) "AWL_MCP" else "AWL_ACCOUNTS";
-        lock_new = new[i % 3];
+        lock_var = if (i < in_folders) "" else if (i == in_folders) "AWL_MCP" else "AWL_ACCOUNTS";
+        lock_new = new[i % files.len];
         var e = walkSettings(p, &at, false) orelse return lock_why;
         if (e.kind == 0) {
             if (!e.open) continue;
             // the project is awl's config folder: it stays writable, but for these, made first
-            if (i < 6 and std.mem.eql(u8, std.fs.path.dirname(e.path) orelse "", root)) {
+            if (i < in_folders and std.mem.eql(u8, std.fs.path.dirname(e.path) orelse "", root)) {
                 if (sys.open(e.path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600)) |fd| {
-                    sys.writeAll(fd, ([_][]const u8{ "{\"mcpServers\":{}}\n", "{}\n", "" })[i % 3]) catch {};
+                    sys.writeAll(fd, ([_][]const u8{ "{\"mcpServers\":{}}\n", "{}\n", "", "" })[i % files.len]) catch {};
                     sys.close(fd);
                     e.kind = linux.S.IFREG;
                 } else |_| {}
@@ -523,12 +526,13 @@ fn wholeOk(cd: []const u8) bool {
 
 /// awl's config folder when it is hidden whole, from commands (options) and from read (hidden); "" when not.
 fn wholeDir() []const u8 {
-    const cd = std.fs.path.dirname(secrets_at[secrets.len + 1]) orelse return "";
+    const cd = std.fs.path.dirname(secrets_at[secrets.len + @intFromEnum(Own.mcp)]) orelse return "";
     return if (kindOf(cd) == linux.S.IFDIR and wholeOk(cd)) cd else "";
 }
 
 /// `p` holds secrets (the MCP config's tokens): hidden from commands and read, like `secrets`.
-pub fn hideSecret(i: u1, p: []const u8) void {
+pub fn hideSecret(which: Own, p: []const u8) void {
+    const i: usize = @intFromEnum(which);
     secrets_at[secrets.len + i] = resolve(p, &extra_secret_b[i]);
 }
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
@@ -594,7 +598,7 @@ fn mount(path: []const u8, how: enum { ro, rw, named }) void {
 
 /// A list entry that is used nowhere, and why: said once, on stderr.
 fn ignored(name: []const u8, e: []const u8, why: []const u8) void {
-    if (@import("builtin").is_test) return; // (the test runner fails a test that writes to stderr)
+    if (@import("builtin").is_test or judging) return; // (the test runner fails a test that writes to stderr)
     var wb: [4400]u8 = undefined;
     tell(std.fmt.bufPrint(&wb, "{s}: {s} {s}; ignored", .{ name, e, why }) catch return);
 }
@@ -945,7 +949,7 @@ fn gitKnows() []const u8 {
         _ = linux.dup2(@intCast(devnull), 2);
         sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined;
-        _ = linux.execve(args[0].?, &args, sys.childEnvp(sys.envp, &env));
+        _ = linux.execve(args[0].?, &args, sys.gitEnvp(sys.envp, &env));
         linux.exit_group(127);
     }
     sys.close(p[1]);
@@ -1184,6 +1188,7 @@ var gitdir: []const u8 = "";
 /// AWL_SANDBOX_HIDE read (an entry that cannot be used: awl exits 2). Out of line, as hideNotes: setup
 /// is inlined into main, whose whole frame awl needs before it can panic in 4 MB (tests/check.sh).
 noinline fn hideStart() void {
+    if (judging) return;
     var wb: [4400]u8 = undefined;
     if (findHidden(&wb)) |why| { // the tools refuse these with or without the sandbox
         tell(why);
@@ -1203,6 +1208,16 @@ noinline fn hideNotes(repo: bool) void {
 }
 
 pub var paths_only = false; // `awl quota`: what commands could write matters, and none runs
+var judging = false;
+
+pub noinline fn judge(project_root: []const u8) void {
+    paths_only = true;
+    judging = true;
+    defer paths_only = false;
+    defer judging = false;
+    setup(project_root);
+}
+
 pub fn setup(project_root: []const u8) void {
     // $HOME is compared with resolved paths and handed to bwrap, so it is resolved too: a home
     // that is a symlink (/home -> /var/home) or ends in "/" would otherwise hide nothing from read.
@@ -1723,15 +1738,48 @@ pub fn describe(buf: []u8) []const u8 {
 /// tried (probe): the session sandbox still starts at the first command, and what fails there for
 /// this project alone (too many sockets to hide, AWL_SANDBOX_HIDE) is still said in its refusal.
 pub fn unusable() ?[]const u8 {
-    if (chosen or !enforce or backend != .bwrap) return null;
-    if (missing) return "the model's commands run in a bubblewrap sandbox and /usr/bin/bwrap is missing (install bubblewrap)";
-    const why = onWsl() orelse probe() orelse return null;
+    if (chosen or backend != .bwrap) return null;
+    const b = blocked() orelse return null;
+    if (b.kind == .missing) return "the model's commands run in a bubblewrap sandbox and /usr/bin/bwrap is missing (install bubblewrap)";
     const S = struct {
-        var b: [600]u8 = undefined;
+        var text: [600]u8 = undefined;
     };
+    return std.fmt.bufPrint(&S.text, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s}{s})", .{ b.why, ubuntu(b.why) }) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+}
+
+pub const Blocked = struct { kind: enum { missing, ubuntu, docker, other }, why: []const u8 };
+
+pub fn blocked() ?Blocked {
+    if (!enforce) return null;
+    if (backend == .docker) return .{ .kind = .docker, .why = withoutPrefix(docker.prepare(sessions) orelse return null) };
+    if (missing) return .{ .kind = .missing, .why = "/usr/bin/bwrap is missing" };
+    const why = withoutPrefix(onWsl() orelse probe() orelse return null);
+    return .{ .kind = if (ubuntu(why).len > 0) .ubuntu else .other, .why = why };
+}
+
+fn withoutPrefix(why: []const u8) []const u8 {
     const pre = "the sandbox did not start: ";
-    const w = if (std.mem.startsWith(u8, why, pre)) why[pre.len..] else why;
-    return std.fmt.bufPrint(&S.b, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s}{s})", .{ w, ubuntu(w) }) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+    return if (std.mem.startsWith(u8, why, pre)) why[pre.len..] else why;
+}
+
+pub fn blockedAtStart() ?Blocked {
+    if (!on or backend != .bwrap) return null;
+    return if (onWsl() != null or namespacesHeldBack()) blocked() else null;
+}
+
+pub fn ubuntuRestricts() bool {
+    return reads("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1");
+}
+
+fn namespacesHeldBack() bool {
+    return ubuntuRestricts() or
+        reads("/proc/sys/kernel/unprivileged_userns_clone", "0") or
+        reads("/proc/sys/user/max_user_namespaces", "0");
+}
+
+fn reads(file: []const u8, value: []const u8) bool {
+    var b: [24]u8 = undefined;
+    return std.mem.eql(u8, std.mem.trim(u8, sys.readFile(file, &b) catch return false, " \n"), value);
 }
 
 /// What to do where Ubuntu's AppArmor is why bubblewrap said `msg` (it took its capabilities), else "".
@@ -1851,7 +1899,7 @@ fn joinNs() u32 {
 }
 
 pub const Args = struct {
-    v: [2048:null]?[*:0]const u8 = undefined,
+    v: [8192:null]?[*:0]const u8 = undefined,
     n: usize = 0,
     overflow: bool = false, // more mounts than fit: the sandbox must not start thinner than asked
     zs: ZStrings = .{},
@@ -1873,7 +1921,9 @@ pub const Args = struct {
         self.bindAt(how, p, p);
     }
     fn bindAt(self: *Args, how: [*:0]const u8, p: []const u8, at: []const u8) void {
-        if (sys.exists(p)) self.addAll(&.{ how, self.zs.z(p), self.zs.z(at) });
+        if (!sys.exists(p)) return;
+        const from = self.zs.z(p);
+        self.addAll(&.{ how, from, if (std.mem.eql(u8, p, at)) from else self.zs.z(at) });
     }
     /// Hide the file or folder `p`, which commands see at `at`.
     fn mask(self: *Args, p: []const u8, at: []const u8) void {
@@ -1886,6 +1936,7 @@ pub const Args = struct {
 /// (bwrap's --disable-userns would put the command in a nested namespace that cannot be
 /// joined; ready() sets the same limit itself.)
 fn options(a: *Args, with_net: bool) void {
+    pinned_after_start.len = 0;
     a.addAll(&.{ bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent" });
     if (!with_net) a.add("--unshare-net");
     a.addAll(&.{ "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/tmp", "/tmp" });
@@ -1923,7 +1974,7 @@ fn options(a: *Args, with_net: bool) void {
     for (locks[0..n_locks]) |d| if (!(whole and std.mem.eql(u8, d, wholeDir()))) a.bindIf("--ro-bind", d); // (else the tmpfs below)
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
     for (secrets_at, 0..) |s, i| {
-        const w = whole and i == secrets.len + 1;
+        const w = whole and i == secrets.len + @intFromEnum(Own.mcp);
         if (ownPath(s)) maskAt(a, s, s, w);
         for (mounts[0..n_mounts]) |m| if (under(s, m.real)) maskAt(a, s, std.fmt.bufPrint(&pb, "{s}{s}", .{ m.at, s[m.real.len..] }) catch continue, w);
     }
@@ -1966,6 +2017,7 @@ fn options(a: *Args, with_net: bool) void {
     maskTerms(a);
     maskListed(a);
     maskHidden(a); // last: no bind after them covers them
+    if (with_net and lent_dir.len > 0) a.bindIf("--ro-bind", lent_dir);
     // The home too: a file written there would be gone with the sandbox, not in the user's home.
     if (closed) a.addAll(&.{ "--remount-ro", a.zs.z(home) });
     if (ro_root) a.addAll(&.{ "--remount-ro", root_z() });
@@ -2083,7 +2135,7 @@ fn gitIdentity(a: *Args) void {
         sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined;
         const argv = [_:null]?[*:0]const u8{ "/usr/bin/git", "config", "--includes", "--show-scope", "--null", "--get-regexp", "^(user\\.(name|email)|init\\.defaultbranch|core\\.(excludesfile|attributesfile|autocrlf|eol)|safe\\.directory|filter\\..*)$" };
-        _ = linux.execve(argv[0].?, &argv, sys.childEnvp(sys.envp, &env));
+        _ = linux.execve(argv[0].?, &argv, sys.gitEnvp(sys.envp, &env));
         linux.exit_group(127);
     }
     sys.close(p[1]);
@@ -2151,6 +2203,38 @@ fn pinParents(a: *Args, how: [*:0]const u8, p: []const u8) void {
     while (std.mem.indexOfScalarPos(u8, p, @min(i, p.len), '/')) |s| : (i = s + 1) if (!a.has(p[0..s])) a.bindIf(how, p[0..s]);
 }
 
+const most_trees_bwrap_pins = 100;
+const PinKind = enum(u8) { movable_never = 'd', readonly = 'f' };
+var pinned_after_start: @import("buf.zig").Buf = .init(64 << 20);
+
+fn pinAfterStart(kind: PinKind, p: []const u8) void {
+    if (sys.exists(p)) pinned_after_start.print("{c}{s}\x00", .{ @intFromEnum(kind), p });
+}
+
+fn treeOf(dir: []const u8, out: *[4096]u8) ?[]const u8 {
+    var pb: [4700]u8 = undefined;
+    return gitPointer(std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch return null, "", dir, out);
+}
+
+fn kernelSetsMountAttributes() bool {
+    const no_fd: usize = @bitCast(@as(isize, -1));
+    return linux.errno(linux.syscall5(.mount_setattr, no_fd, @intFromPtr(""), 0, 0, 0)) != .NOSYS;
+}
+
+fn moreTreesThanBwrapShouldPin(trees: []const u8) bool {
+    if (backend == .docker or !kernelSetsMountAttributes()) return false;
+    var wt = Trees.open(trees) orelse return false;
+    defer sys.close(wt.fd);
+    var n: usize = 0;
+    while (wt.next()) |dir| {
+        var ob: [4096]u8 = undefined;
+        if (treeOf(dir, &ob)) |tree| if (writable(tree)) continue;
+        n += 1;
+        if (n > most_trees_bwrap_pins) return true;
+    }
+    return false;
+}
+
 /// The linked worktrees of `gitdir` whose folder a command cannot write (and the project's own):
 /// git run there follows <gitdir>/worktrees/NAME/commondir. In one that a command can write it
 /// could as well replace the .git file, so pinning would only stop `git worktree remove`.
@@ -2164,24 +2248,27 @@ fn pinWorktrees(a: *Args, how: [*:0]const u8) void {
     var conf: [16384]u8 = undefined;
     const c = sys.readFile(std.fmt.bufPrint(&cb, "{s}/config", .{gitdir}) catch return, &conf) catch "";
     const own_config = c.len == conf.len or std.ascii.indexOfIgnoreCase(c, "worktreeconfig") != null;
+    const later = moreTreesThanBwrapShouldPin(trees);
     while (wt.next()) |dir| {
         var pb: [4700]u8 = undefined;
         var ob: [4096]u8 = undefined;
-        if (gitPointer(std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch continue, "", dir, &ob)) |tree| {
+        if (treeOf(dir, &ob)) |tree| {
             if (writable(tree) and !(under(tree, root) and std.mem.eql(u8, tree[root.len..], "/.git"))) continue;
             // Hidden in the home it would look deleted, and `git worktree prune` would drop it:
             // its .git file (one line that names `dir`), nothing else of it.
             var gb: [4096]u8 = undefined;
             if (closed and under(tree, home) and !shown(tree)) if (gitPointer(tree, "gitdir: ", std.fs.path.dirname(tree) orelse "/", &gb)) |g| if (std.mem.eql(u8, g, dir)) a.bindIf("--ro-bind", tree);
         }
-        a.bindIf(how, dir);
-        a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/commondir", .{dir}) catch continue);
-        a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch continue); // what the next awl decides by
+        if (later) pinAfterStart(.movable_never, dir) else a.bindIf(how, dir);
+        for ([_][]const u8{ "commondir", "gitdir" }) |name| {
+            const f = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch continue;
+            if (later) pinAfterStart(.readonly, f) else a.bindIf("--ro-bind", f);
+        }
         if (!own_config) continue;
         // git reads this one only with extensions.worktreeConfig; an empty one says nothing
         const w = std.fmt.bufPrint(&pb, "{s}/config.worktree", .{dir}) catch continue;
         if (sys.open(w, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o644)) |f| sys.close(f) else |_| {}
-        a.bindIf("--ro-bind", w);
+        if (later) pinAfterStart(.readonly, w) else a.bindIf("--ro-bind", w);
     }
 }
 
@@ -2315,6 +2402,16 @@ fn kept(p: []const u8) bool {
     var it = std.mem.splitScalar(u8, keep_sockets, ':');
     while (it.next()) |k| if (std.mem.eql(u8, k, p)) return true;
     return false;
+}
+
+pub fn hidesHostSocket(path: []const u8) bool {
+    if (!on or path.len == 0 or path[0] != '/' or path.len > 1024) return false;
+    var rb: [4096]u8 = undefined;
+    var zb: [4097]u8 = undefined;
+    const real = resolve(path, &rb);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, real), 0, .{ .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISSOCK(st.mode)) return false;
+    return !kept(real) and linux.errno(linux.access(sys.z(&zb, real), linux.W_OK)) == .SUCCESS;
 }
 
 /// Every other socket of the host's with a path (the kernel's list, /proc/net/unix) that commands
@@ -2720,6 +2817,11 @@ fn build() ?[]const u8 {
         return "the sandbox did not start: cannot turn off user namespaces inside it";
     }
     pinLinks(@intCast(child));
+    if (!pinTrees(@intCast(child))) {
+        stop();
+        unsettled = true;
+        return "the sandbox did not start: awl could not make the files of this repository's linked worktrees read-only";
+    }
     if (extra_rw.len == 0) if (settle(a, files)) |why| return why;
     gen +%= 1;
     hide_sum = sum;
@@ -2734,7 +2836,6 @@ fn build() ?[]const u8 {
 
 /// ready() for AWL_SANDBOX=docker: the container of the mounts `a` gives bubblewrap.
 fn dockerStart(a: *Args, sum: u64, files: u64) ?[]const u8 {
-    // its 200 KB of lists mapped only with AWL_SANDBOX=docker (the 4 MB panic check)
     const Mem = struct { d: Args, m: docker.Mounts, err: [512]u8 };
     const S = struct {
         var mem: ?*Mem = null;
@@ -2856,6 +2957,56 @@ fn tableSum(b: *const @import("buf.zig").Buf) u64 {
     return sum;
 }
 
+const MountsById = struct {
+    entries: @import("buf.zig").Buf = .init(32 << 20),
+
+    fn of(text: []const u8) MountsById {
+        var m: MountsById = .{};
+        var at: usize = 0;
+        while (at < text.len) {
+            const end = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse text.len;
+            if (idOf(text[at..end])) |id| m.entries.add(std.mem.asBytes(&(@as(u64, id) << 32 | at)));
+            at = end + 1;
+        }
+        std.sort.pdq(u64, m.sorted(), {}, std.sort.asc(u64));
+        return m;
+    }
+
+    fn sorted(m: *const MountsById) []u64 {
+        return @alignCast(std.mem.bytesAsSlice(u64, m.entries.items()));
+    }
+
+    fn idOf(text: []const u8) ?u32 {
+        return std.fmt.parseInt(u32, std.mem.sliceTo(text, ' '), 10) catch null;
+    }
+
+    fn line(m: *const MountsById, text: []const u8, id: []const u8) ?[]const u8 {
+        const want = idOf(id) orelse return null;
+        const all = m.sorted();
+        var low: usize = 0;
+        var high = all.len;
+        while (low < high) {
+            const mid = (low + high) / 2;
+            if (all[mid] >> 32 < want) low = mid + 1 else high = mid;
+        }
+        if (low == all.len or all[low] >> 32 != want) return null;
+        return std.mem.sliceTo(text[@as(u32, @truncate(all[low]))..], '\n');
+    }
+};
+
+test "MountsById: a mount's line is found by its whole id, in any order" {
+    const text = "30 1 0:5 / /a rw\n4 1 0:5 / /b rw\n304 1 0:5 / /c rw\n";
+    var m = MountsById.of(text);
+    defer m.entries.free();
+    try t.expectEqualStrings("30 1 0:5 / /a rw", m.line(text, "30").?);
+    try t.expectEqualStrings("4 1 0:5 / /b rw", m.line(text, "4").?);
+    try t.expectEqualStrings("304 1 0:5 / /c rw", m.line(text, "304").?);
+    for ([_][]const u8{ "3", "31", "305", "" }) |id| try t.expect(m.line(text, id) == null);
+    var none = MountsById.of("");
+    defer none.entries.free();
+    try t.expect(none.line("", "4") == null);
+}
+
 /// Has the sandbox lost a mount that guards something? A mount is on a file, not on its name: when the user, git
 /// (config, push -u) or an editor renames a new file over a guarded one, or removes it, the kernel drops the
 /// mount, and one renamed away takes it along; commands could then write what is at the path. awl's process
@@ -2872,15 +3023,13 @@ fn lost() bool {
     if (b.len == 0) return true; // unknown: closed, not open
     var ab: [4200]u8 = undefined;
     var nb: [4200]u8 = undefined;
+    var by_id = MountsById.of(b.items());
+    defer by_id.entries.free();
     var lines = std.mem.splitScalar(u8, table_was.items(), '\n');
     next: while (lines.next()) |l| {
         const m = mountOf(l, &ab) orelse continue;
-        var kb: [32]u8 = undefined;
-        const key = std.fmt.bufPrint(&kb, "\n{s} ", .{m.id}) catch continue;
-        // (the first line is the root's)
-        if (std.mem.indexOf(u8, b.items(), key)) |i| {
-            const rest = b.items()[i + 1 ..];
-            if (mountOf(rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len], &nb)) |now| if (std.mem.eql(u8, now.raw, m.raw)) continue :next;
+        if (by_id.line(b.items(), m.id)) |same| {
+            if (mountOf(same, &nb)) |now| if (std.mem.eql(u8, now.raw, m.raw)) continue :next;
         }
         if (!guarding(m.at) and kindOf(m.at) == 0) continue;
         nameLost(m.at);
@@ -2935,6 +3084,8 @@ fn boundSum(a: *const Args) u64 {
         if (!std.mem.eql(u8, how, "--ro-bind") and !std.mem.eql(u8, how, "--bind")) continue;
         h.update(std.mem.asBytes(&(fileId(std.mem.span(a.v[i + 1].?)) orelse [2]u64{ 0, 0 })));
     }
+    var it = std.mem.splitScalar(u8, pinned_after_start.items(), 0);
+    while (it.next()) |x| if (x.len > 0) h.update(std.mem.asBytes(&(fileId(x[1..]) orelse [2]u64{ 0, 0 })));
     return h.final();
 }
 
@@ -2997,7 +3148,7 @@ fn watchHidden(sum: u64) bool {
     _ = linux.setsid(); // out of the terminal's foreground group: Ctrl-C is awl's
     const own = table;
     const pfd = linux.fcntl(pidfd, linux.F.DUPFD, 5);
-    const tfd = if (own >= 0) linux.fcntl(own, linux.F.DUPFD, 5) else 0;
+    const tfd = if (own >= 0) reopened(own) else 0;
     if (linux.errno(pfd) != .SUCCESS or linux.errno(tfd) != .SUCCESS) {
         _ = linux.pidfd_send_signal(pidfd, .KILL, null, 0);
         linux.exit_group(4);
@@ -3068,6 +3219,13 @@ fn watchHidden(sum: u64) bool {
         lookAll(ino);
         seen = sys.nowNs();
     }
+}
+
+fn reopened(fd: i32) usize {
+    var b: [48]u8 = undefined;
+    const with_a_position_of_its_own = sys.open(std.fmt.bufPrint(&b, "/proc/self/fd/{d}", .{fd}) catch unreachable, .{}, 0) catch return linux.fcntl(fd, linux.F.DUPFD, 5);
+    defer sys.close(with_a_position_of_its_own);
+    return linux.fcntl(with_a_position_of_its_own, linux.F.DUPFD, 5);
 }
 
 fn lookAll(ino: i32) void {
@@ -3230,9 +3388,7 @@ fn pinLinks(pid: linux.pid_t) void {
     if (linux.errno(pid_rc) != .SUCCESS) return;
     if (pid_rc == 0) {
         _ = linux.setsid();
-        const mnt = sys.open(std.fmt.bufPrint(&pb, "/proc/{d}/ns/mnt", .{pid}) catch unreachable, .{ .CLOEXEC = true }, 0) catch linux.exit_group(1);
-        const user = linux.ioctl(mnt, 0xb701, 0); // NS_GET_USERNS
-        if (linux.errno(user) != .SUCCESS or linux.errno(linux.setns(@intCast(user), linux.CLONE.NEWUSER)) != .SUCCESS or linux.errno(linux.setns(mnt, linux.CLONE.NEWNS)) != .SUCCESS) linux.exit_group(1);
+        enterToMount(pid);
         const cwd: usize = @bitCast(@as(isize, linux.AT.FDCWD));
         for (guarded) |g| {
             const p = sys.z(&pb, guardedAt(pb[0 .. pb.len - 1], g) orelse continue);
@@ -3246,6 +3402,53 @@ fn pinLinks(pid: linux.pid_t) void {
     }
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
+}
+
+fn enterToMount(pid: linux.pid_t) void {
+    var pb: [64]u8 = undefined;
+    const mnt = sys.open(std.fmt.bufPrint(&pb, "/proc/{d}/ns/mnt", .{pid}) catch unreachable, .{ .CLOEXEC = true }, 0) catch linux.exit_group(1);
+    const user = linux.ioctl(mnt, 0xb701, 0); // NS_GET_USERNS
+    if (linux.errno(user) != .SUCCESS or linux.errno(linux.setns(@intCast(user), linux.CLONE.NEWUSER)) != .SUCCESS or linux.errno(linux.setns(mnt, linux.CLONE.NEWNS)) != .SUCCESS) linux.exit_group(1);
+}
+
+fn pinTrees(pid: linux.pid_t) bool {
+    if (pinned_after_start.len == 0) return true;
+    if (pinned_after_start.full()) return false;
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) return false;
+    if (pid_rc == 0) {
+        _ = linux.setsid();
+        enterToMount(pid);
+        var it = std.mem.splitScalar(u8, pinned_after_start.items(), 0);
+        while (it.next()) |x| if (x.len > 0 and !pinOnItself(x[1..], x[0] == @intFromEnum(PinKind.readonly))) linux.exit_group(1);
+        linux.exit_group(0);
+    }
+    var status: u32 = 0;
+    while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
+    return status == 0;
+}
+
+fn pinOnItself(p: []const u8, readonly: bool) bool {
+    const OPEN_TREE_CLONE = 1;
+    const OPEN_TREE_CLOEXEC = 0x80000;
+    const AT_RECURSIVE_so_what_is_hidden_below_stays_hidden = 0x8000;
+    const MOVE_MOUNT_F_EMPTY_PATH = 4;
+    const Attr = extern struct { set: u64, clr: u64 = 0, propagation: u64 = 0, userns_fd: u64 = 0 };
+    const MOUNT_ATTR_RDONLY = 1;
+    var zb: [4800]u8 = undefined;
+    const z = sys.z(&zb, p);
+    const cwd: usize = @bitCast(@as(isize, linux.AT.FDCWD));
+    const rc = linux.syscall3(.open_tree, cwd, @intFromPtr(z.ptr), OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | linux.AT.SYMLINK_NOFOLLOW | AT_RECURSIVE_so_what_is_hidden_below_stays_hidden);
+    if (linux.errno(rc) == .NOENT) return for (hide[0..hide_n]) |h| {
+        if (under(p, h)) break true;
+    } else false;
+    if (linux.errno(rc) != .SUCCESS) return false;
+    defer sys.close(@intCast(rc));
+    if (readonly) {
+        const attr: Attr = .{ .set = MOUNT_ATTR_RDONLY };
+        if (linux.errno(linux.syscall5(.mount_setattr, rc, @intFromPtr(""), linux.AT.EMPTY_PATH, @intFromPtr(&attr), @sizeOf(Attr))) != .SUCCESS) return false;
+    }
+    return linux.errno(linux.syscall5(.move_mount, rc, @intFromPtr(""), cwd, @intFromPtr(z.ptr), MOVE_MOUNT_F_EMPTY_PATH)) == .SUCCESS;
 }
 
 /// No user namespaces inside the sandbox (`unshare -Ur` was how a model got around a refused
@@ -3772,7 +3975,7 @@ pub fn envp(src: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*
 
 /// Small arena for NUL-terminated strings.
 pub const ZStrings = struct {
-    b: [131072]u8 = undefined,
+    b: [1 << 19]u8 = undefined,
     n: usize = 0,
     overflow: bool = false,
     pub fn z(self: *ZStrings, s: []const u8) [*:0]const u8 {
@@ -4082,10 +4285,13 @@ test "sandbox: write rule and path normalization" {
     // MCP: the config holds tokens; servers load from the session folder, so none may start while
     // a folder around it is one commands write
     try t.expect(!hidden("/srv/cfg/mcp.json"));
-    hideSecret(0, "/srv/cfg/mcp.json");
-    defer secrets_at[secrets.len] = "";
-    hideSecret(1, "/home/u/.config/awl/mcp.json");
-    defer secrets_at[secrets.len + 1] = "";
+    defer for (secrets_at[secrets.len..]) |*s| {
+        s.* = "";
+    };
+    hideSecret(.named_mcp, "/srv/cfg/mcp.json");
+    hideSecret(.mcp, "/home/u/.config/awl/mcp.json");
+    hideSecret(.settings, "/srv/x/awl/settings");
+    try t.expect(hidden("/srv/x/awl/settings") and !writable("/srv/x/awl/settings") and !hidden("/srv/x/awl/other"));
     try t.expect(hidden("/home/u/.config/awl/mcp.json"));
     try t.expect(hidden("/srv/cfg/mcp.json") and !writable("/srv/cfg/mcp.json") and !hidden("/srv/cfg/x"));
     try t.expect(!exposed(sessions));
@@ -4500,6 +4706,14 @@ fn testRun(argv: [*:null]const ?[*:0]const u8, git_sb: bool) void {
     _ = linux.wait4(@intCast(pid), &st, 0, null);
 }
 
+fn needsSandbox() !void {
+    if (!on) return error.SkipZigTest;
+    const why = probe() orelse return;
+    std.debug.print("no sandbox starts here: {s}\n", .{why});
+    try std.testing.expect(!std.mem.eql(u8, std.testing.environ.getPosix("CI") orelse "", "true"));
+    return error.SkipZigTest;
+}
+
 test "sandbox: /undo's git has no network, whatever the session's sandbox shares; a session restart starts it again" {
     var db: [128]u8 = undefined;
     const d = try std.fmt.bufPrintZ(&db, "/tmp/awl-gitsb-{d}", .{linux.getpid()});
@@ -4509,7 +4723,7 @@ test "sandbox: /undo's git has no network, whatever the session's sandbox shares
     defer gitStop();
     var pb: [160]u8 = undefined;
     setup(try std.fmt.bufPrint(&pb, "{s}/proj", .{d}));
-    if (!on) return error.SkipZigTest;
+    try needsSandbox();
     const saved_net = net;
     defer net = saved_net;
     net = true; // /network on, or AWL_SANDBOX_NET=on
@@ -4634,7 +4848,7 @@ test "sandbox: a guarded file replaced while it starts: started again with one w
     }
     var pb: [300]u8 = undefined;
     setup(try std.fmt.bufPrint(&pb, "{s}/p", .{d}));
-    if (!on) return error.SkipZigTest;
+    try needsSandbox();
     defer stop();
     if (ready()) |why| {
         std.debug.print("ready: {s}\n", .{why});

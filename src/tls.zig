@@ -70,6 +70,22 @@ fn put(d: []const u8) std.Io.Writer.Error!void {
     };
 }
 
+var detail_b: [4200]u8 = undefined;
+fn noBundle(out: []u8) []const u8 {
+    const named = sys.getenv("AWL_CA_FILE") orelse return "no CA bundle found (set AWL_CA_FILE)";
+    return std.fmt.bufPrint(out, "no CA certificate could be read from AWL_CA_FILE={s}", .{named}) catch "no CA certificate could be read from AWL_CA_FILE";
+}
+
+test "no CA bundle: the file AWL_CA_FILE names is in the message" {
+    const was = sys.envp;
+    defer sys.envp = was;
+    var b: [100]u8 = undefined;
+    sys.envp = &.{"AWL_CA_FILE=/typo.pem"};
+    try std.testing.expectEqualStrings("no CA certificate could be read from AWL_CA_FILE=/typo.pem", noBundle(&b));
+    sys.envp = &.{};
+    try std.testing.expectEqualStrings("no CA bundle found (set AWL_CA_FILE)", noBundle(&b));
+}
+
 /// Handshake on the connected socket `s` as a client for `host`. `detail` says why on failure.
 pub fn connect(s: i32, host: []const u8) Error!void {
     fd = s;
@@ -77,7 +93,7 @@ pub fn connect(s: i32, host: []const u8) Error!void {
     socket_error = null;
     loadBundle() catch |e| {
         detail = switch (e) {
-            error.NoBundle => "no CA bundle found (set AWL_CA_FILE)",
+            error.NoBundle => noBundle(&detail_b),
             else => "the CA bundle could not be read",
         };
         return error.Tls;

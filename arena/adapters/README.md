@@ -10,6 +10,7 @@ Each one `exec`s the harness so the runner can measure its process tree.
 | awl-plan | `awl -p` with `AWL_PLAN=on` | the plan A/B: bash takes `then` ([using.md](../../docs/using.md#planned-steps-awl_plan)); `arena/run.py t3 --h "awl awl-plan"` |
 | pi | `pi --print --no-session --thinking medium` | `PI_CODING_AGENT_DIR` with a generated models.json |
 | omp | `omp --print --auto-approve --approval-mode=yolo --no-session --thinking medium` | same models.json as pi |
+| opencode | `opencode run --auto --title arena` | opencode 1.x (`opencode-ai`, tried with 1.19.6) or 2.x (`@opencode/cli`, tried with 2.5.1 and 2.6.7). Its config comes from the environment, and its data, state and cache are the run's own. |
 | grok | `grok -p --always-approve --disable-web-search --max-turns 200` | `GROK_HOME` with a generated config.toml. Turn cap 200 (was 40, which failed zigport); awl's own default is 10000 (`AWL_MAX_STEPS`). |
 
 Invocations are taken from `~/Work/local-ai-harness-bench/run-round4*.sh`.

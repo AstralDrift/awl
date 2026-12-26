@@ -115,7 +115,8 @@ def screen(data, rows, cols, blank=" "):
                     g.pop()
             elif op in "JK":
                 row = g[top + y]
-                row[x:] = [blank] * (cols - min(x, cols))
+                x = min(x, cols - 1)  # after a row of full width xterm erases from its last character
+                row[x:] = [blank] * (cols - x)
                 if op == "J":
                     g[top + y + 1:] = [[blank] * cols for _ in range(rows - y - 1)]
             continue
@@ -2758,6 +2759,81 @@ def todo_panel():
     srv6.kill()
 
 
+def rows_when(x, ok, t=6.0):
+    """The rows of x's screen, once ok(rows) holds or t seconds are over."""
+    end = time.time() + t
+    while True:
+        s = Screen(x.rows, x.cols)
+        s.feed(x.out)
+        if ok(s.lines) or time.time() > end:
+            return s.lines
+        time.sleep(0.05)
+
+
+def prompts(x, n, t=6.0):
+    """Until x is back at the prompt for the n-th time."""
+    end = time.time() + t
+    while x.out.count(title(x.d).encode()) < n and time.time() < end:
+        time.sleep(0.03)
+
+
+def doubt_panel():
+    """A doubt is pinned with a ?, the answer waits until it is settled or skipped, and a skipped one is the answer's last part (/copy too)."""
+    guess = "Blanks were left in; if they do not count, f.py is wrong."
+    x = Tui([
+        {"reasoning": "Are blanks kept? They are unlikely to come up.", "tool_calls": [{"name": "write", "arguments": {"path": "f.py", "content": "1"}}]},
+        {"content": "first answer"},
+        {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "D1", "status": "doubt"}, {"text": "look", "status": "doing"}]}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e seen ]; do sleep 0.1; done"}}]},
+        {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "D1: " + guess, "status": "skip"}, {"text": "look", "status": "done"}]}}]},
+        {"content": "last answer"},
+        {"reasoning": "That is unlikely to matter, I guess.", "content": "plain answer"},
+    ], rows=24, cols=100)
+    x.send("go\r")
+    x.until("until [ -e seen ]")
+    pinned = lambda lines: any(l.strip().startswith("? D1 Are blanks kept?") for l in lines)
+    lines = rows_when(x, pinned)
+    check("a doubt is pinned with a ?, and awl says that it asked", pinned(lines) and "1 doubt the model wrote down is not settled" in x.plain(), lines)
+    open(os.path.join(x.d, "seen"), "w").close()
+    ends = lambda lines: [next((i for i, l in enumerate(lines) if t in l), -1) for t in ("last answer", "Not settled:", guess)]
+    lines = rows_when(x, lambda lines: -1 not in ends(lines))
+    at = ends(lines)
+    check("a guess is shown as the end of the answer", -1 not in at and at == sorted(at), lines)
+    prompts(x, 2)
+    x.send("why\r")
+    x.until("plain answer")
+    prompts(x, 3)
+    sent = x.reqs()
+    check("a turn that changed nothing is not held up, and the model hears what was added to its last answer",
+          len(sent) == 7 and "Not settled:\n- " + guess in sent[-1]["messages"][-1]["content"], (len(sent), sent[-1]["messages"][-1]))
+    x.close()
+
+
+def doubt_dismissed():
+    """Esc at awl's question, or a message in its place, ends it: the next question is answered as any other, and its failure is one."""
+    work = {"reasoning": "Are blanks kept? They are unlikely to come up.", "tool_calls": [{"name": "write", "arguments": {"path": "f.py", "content": "1"}}]}
+    x = Tui([work, {"content": "first answer"}, {"content": "x", "delay": 30}, {"content": "It is 4."}, {"content": "never asked for"}], rows=24, cols=100)
+    x.send("go\r")
+    end = time.time() + 6
+    while len(x.reqs()) < 3 and time.time() < end:
+        time.sleep(0.03)
+    x.send("\x1b")
+    prompts(x, 2)
+    x.send("what is 2+2?\r")
+    x.until("It is 4.")
+    prompts(x, 3)
+    check("Esc at awl's question ends it: the next question is not held up", len(x.reqs()) == 4 and "Not settled" not in x.plain(), (len(x.reqs()), x.plain()[-600:]))
+    x.close()
+    x = Tui([work, {"content": "first answer is here for you", "pace": 0.4}, {"status": 400, "content": "boom"}], rows=24, cols=100, AWL_RETRIES="0")
+    x.send("go\r")
+    x.until("first")
+    x.send("also do Z\r")
+    x.until("boom")
+    prompts(x, 2)
+    check("a message typed meanwhile that fails is not called done", "the answer before it stands" not in x.plain(), x.plain()[-600:])
+    x.close()
+
+
 def todo_hidden():
     """Ctrl-T while it works folds the pinned checklist into a count on the timer line; at the prompt it shows the list."""
     d = tempfile.mkdtemp()
@@ -3148,6 +3224,47 @@ class Tui:
         self.srv.kill()
 
 
+def git_login_question():
+    """A question about git push says which login it lends for which repository, or what is missing; the note says it again."""
+    cache = os.path.join(HERE, "..", ".zig-cache")
+    os.makedirs(cache, exist_ok=True)
+    d = tempfile.mkdtemp(dir=os.path.realpath(cache))  # not under /tmp: a gh and a git config that commands can write are not used
+    try:
+        for f in ("tools", "home/.config/git"):
+            os.makedirs(os.path.join(d, f))
+        gh = os.path.join(d, "tools", "gh")
+        open(gh, "w").write("#!/bin/sh\n[ -e \"$HOME/in\" ] && printf 'username=octo\\npassword=x%s\\n' yz\n")
+        os.chmod(gh, 0o755)
+        turns = []
+        for c in ("git push", "git push", "git push work HEAD"):
+            turns += [{"tool_calls": [{"name": "bash", "arguments": {"command": c, "network": True}}]}, {"content": "answered"}]
+        x = Tui(turns, HOME=os.path.join(d, "home"), XDG_CONFIG_HOME=os.path.join(d, "home", ".config"), AWL_TOOL_DIR=os.path.dirname(gh))
+        for a in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"], ["commit", "-q", "--allow-empty", "-m", "x"], ["remote", "add", "origin", "https://localhost:1/o/r.git"], ["remote", "add", "work", "git@work:o/r.git"]):
+            subprocess.run(["git", "-C", x.d] + a, check=True)
+
+        def asked(key):
+            x.out = b""
+            x.send("go\r")
+            x.until(ASKS)
+            time.sleep(READ)
+            x.send(key)
+            x.until("answered")
+            return " ".join(x.plain().replace("▌", " ").split())
+        out = asked("n")
+        check("git push, not logged in: the question says how to log in", "no login: awl found no login for localhost:1. Run `gh auth login --hostname localhost:1` in a terminal" in out, out[:900])
+        open(os.path.join(d, "home", "in"), "w").close()
+        out = asked("n")
+        check("git push, logged in: the question names repository and account", "can push to localhost:1/o/r as octo, for this call only. awl adds the login outside the sandbox: the command cannot read it." in out, out[:900])
+        out = asked("y")
+        check("git push without a login: a note on the screen says what is missing", "no login for this command: the remote's host is a name from ~/.ssh/config" in out, out[-600:])
+        x.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+git_login_question()
+
+
 def child_ends():
     """The \u2190 view says how a subagent or a background agent ended, and why; it said "saved" for each subagent."""
     def ask(p, **k):
@@ -3349,6 +3466,16 @@ def no_folder_preview():
 no_folder_preview()
 
 
+def head_is_a_pipe():
+    """A command there can make .git/HEAD a named pipe: the prompt comes all the same."""
+    t = Tui([], run=("/bin/sh", "-c", 'mkdir .git && mkfifo .git/HEAD && exec "$0"', AWL))
+    check("a named pipe at .git/HEAD: the prompt appears", b"\xe2\x80\xba " in t.out, t.plain()[-300:])
+    t.close()
+
+
+head_is_a_pipe()
+
+
 def nul_in_preview():
     """A zero byte in the model's text ended its entry in the preview, and what followed was taken as another entry's kind."""
     x = Tui([{"content": "ok"}])
@@ -3394,6 +3521,20 @@ def killed_in_a_turn():
 
 
 killed_in_a_turn()
+
+
+def many_files():
+    """The @ picker has every file of a project whose names are over 64 KB together."""
+    t = Tui([], run=("/bin/sh", "-c", 'mkdir parts && (cd parts && seq -f "component-%05g-controller.tsx" 3001 | xargs touch) && exec "$0"', AWL), rows=30, cols=100)
+    t.send("@parts/component-0\t")
+    t.until("attach a file")
+    t.send("1500-")
+    got = t.until("component-01500-controller.tsx")
+    check("@: the picker has the files in the middle of a long list", got and re.search(rb" of 300\d ", t.out) is not None, t.plain()[-300:])
+    t.close()
+
+
+many_files()
 
 
 def blank_job_title():
@@ -3819,6 +3960,8 @@ def narrow_picker():
 
 
 todo_panel()
+doubt_panel()
+doubt_dismissed()
 narrow_picker()
 
 
@@ -4955,7 +5098,7 @@ def full_screen():
         return False
 
     check("--full enters the alternate screen with wheel reports", until("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h"), out[0][:120])
-    on_last = lambda: re.search(rb"\x1b\[24;1H\x1b\[0m   \x1b\[[0-9;]*mfake-model", out[0]) is not None
+    on_last = lambda: re.search(rb"\x1b\[24;1H\x1b\[0m\x1b\[K   \x1b\[[0-9;]*mfake-model", out[0]) is not None
     end = time.time() + 5
     while not on_last() and time.time() < end:
         until("no such text", 0.05)
@@ -5037,13 +5180,15 @@ def full_screen_rows():
     text = "\n\n".join("## Step %d\n\n- point %d\n- another\n\n%s\n\n```\nconst a%d = %d;\n\n\treturn a;\n```" % (i, i, line * 2, i, i) for i in range(12))
     d = tempfile.mkdtemp()
     sp = os.path.join(d, "s.json")
-    json.dump([{"content": text}, {"content": text + "\n\nAll steps told.", "pace": 0.01}, {"content": text, "pace": 0.01}], open(sp, "w"))
 
     def drawn(b):
         """The rows in `b`, in the order they were sent."""
-        return [int(r) for r in re.findall(rb"\x1b\[(\d+);1H\x1b\[0m", b)]
+        return [int(r) for r in re.findall(rb"\x1b\[(\d+);1H\x1b\[0m\x1b\[K", b)]
 
+    long_word = "".join(chr(97 + i % 26) + str(i % 10) for i in range(120))
     for name, size, pictures in (("80 columns", (24, 80), False), ("with a picture", (40, 160), True)):
+        wide = "```\n<%s>\n```\n\n```\n%s\n```\n\nAll shown." % ("=" * (size[1] - 7), long_word)
+        json.dump([{"content": text}, {"content": wide}, {"content": text + "\n\nAll steps told.", "pace": 0.01}, {"content": text, "pace": 0.01}], open(sp, "w"))
         srv_r = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
         g = Glass(d, "http://127.0.0.1:" + srv_r.stdout.readline().decode().strip(), *size, args=("--full",), pictures=pictures, AWL_TITLE="off")  # a title would make the next frame whole
         every = list(range(1, size[0] + 1))
@@ -5070,6 +5215,12 @@ def full_screen_rows():
         g.until(b"a11 = 11")
         g.wait(0.5)
         same("after a reply")
+        g.keys(b"wide\r")
+        g.until(b"All shown.")
+        g.wait(0.5)
+        got = "".join(x.strip() for x in window())
+        check("--full, %s: a row as wide as the window keeps its last character, and a long word loses none where it wraps" % name,
+              "<%s>" % ("=" * (size[1] - 7)) in got and long_word in got, window())
         one = sent(lambda: g.keys(b"k"))
         check("--full, %s: a typed key sends its row and no other" % name, drawn(one) == [size[0] - 1] and len(one) < 200, one)
         for keys, what in ((b"\x1b[5~", "a page up"), (b"\x1b[<64;5;5M" * 5, "scrolled up"), (b"\x1b[<65;5;5M" * 3, "scrolled down"),
@@ -5252,8 +5403,12 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     check("view: a killed agent shows as failed, not running", until("killed hard") and ("ended unexpectedly" in plain() or "✗ killed hard" in plain()), plain()[-800:])
     out[0] = b""
     time.sleep(READ)
+    os.mkdir(b2 + ".answer.tmp")  # the answer cannot be written, for root either
     os.write(f, b"y")
-    check("y answers the waiting agent", until("allowed") and wait_state(b2, "running", 3), live(b2))
+    unsaved = until("could not be saved") and "allowed" not in plain()
+    os.rmdir(b2 + ".answer.tmp")
+    os.write(f, b"y")
+    check("y answers the waiting agent, and an answer that cannot be saved is not said to be given", unsaved and until("allowed") and wait_state(b2, "running", 3), (unsaved, live(b2)))
     # stop: select the running agent (the one that just got its answer stays selected)
     out[0] = b""
     os.write(f, b"x")
@@ -5268,11 +5423,15 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     # The view draws only when the frame changes. After the agent is done the idle wait is 2 s,
     # so a clear here would see no new bytes even though the list already shows the agent.
     check("the new agent is selected when it shows up", until("✓ done", 4) and "brand new task" in plain(), plain()[-600:])
+    os.mkdir(b4 + ".title.tmp")
     os.write(f, b"r\x15renamed task\r")
+    unsaved = until("name could not be saved")
+    os.rmdir(b4 + ".title.tmp")
+    os.write(f, b"\r")
     end = time.time() + 4
     while time.time() < end and not (b4 is not None and os.path.exists(b4 + ".title") and open(b4 + ".title").read() == "renamed task"):
         time.sleep(0.05)
-    check("r renames (a .title file)", b4 is not None and os.path.exists(b4 + ".title") and open(b4 + ".title").read() == "renamed task", "")
+    check("r renames (a .title file), and says when it cannot", unsaved and b4 is not None and os.path.exists(b4 + ".title") and open(b4 + ".title").read() == "renamed task", "")
     out[0] = b""
     os.write(f, b"f")
     check("f forks and opens the fork here", until("resumed") and until("renamed task (fork)"), plain()[-400:])
@@ -5680,7 +5839,7 @@ def shell_undo():
         os.chmod(os.path.join(d, name), mode)
     git("init", "-q")
     git("add", "-A")
-    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first")
+    git("-c", "maintenance.auto=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first")  # else git's own upkeep goes on in .git after the commit
     status = git("status", "--porcelain")  # git status refreshes the index: before the snapshot of .git
     before = dotgit()
     cmd = "printf 'two\\n' >edit.txt; rm -r both.txt priv ignored/deep; printf 'by a command\\n' >both.txt; rm del.txt; mkdir -p n/m; echo new >n/m/new.txt; echo new >ignored/cache"
