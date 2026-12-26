@@ -18,6 +18,12 @@ OpenAI-compatible server on a local port.
     tests/verify.sh                     # the suites for what your branch changed over main
     tests/verify.sh --all               # every suite but tests/docker.sh and arena/test_night.sh, and the lint self-test
 
+While you work, from the fastest:
+
+    zig build types                                   # compile errors only
+    zig build test -Dtest-filter='redact.test.'       # the unit tests with that in "file.test.name"
+    python3 tests/tui_part.py zig-out/bin/awl pastes  # one section of tests/tui.py; --list all names them
+
 One suite alone, against any binary:
 
     bash tests/e2e.sh zig-out/bin/awl            # everything; with core, tui1 or tui2 after it, that part
@@ -30,6 +36,10 @@ loaded machine. The sandbox suite fails without bubblewrap, `rg` or `fd`; elsewh
 missing prints a `skip` line, which `e2e` counts as a failure under `CI=true`. `e2e` also skips "host-name URL" unless `/etc/hosts` has the name:
 
     echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
+
+## The changelog
+
+What a user notices goes in a file of its own, `changelog/NAME.md` ([changelog/README.md](../changelog/README.md)).
 
 ## Writing a test
 
