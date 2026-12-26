@@ -1387,6 +1387,10 @@ pub var mode_note: []const u8 = ""; // the latest /mode change, said once
 pub var wait_jobs = false;
 pub var ask_doubts = false;
 pub var asked_doubts = false;
+pub var doubts_unseen: []const u8 = "";
+var doubts_open = false;
+var texts_before_doubts: usize = 0;
+var answer_before_doubts = Buf.init(4 << 20);
 /// How long the end of a reply waits there: a background agent always ends, so up to 10 min for one; a
 /// bash job may be a server that never exits (an embedder's or a test's), so 30 s for those alone.
 const agent_wait_ms = 10 * std.time.ms_per_min;
@@ -1818,7 +1822,8 @@ pub fn run() Outcome {
     if (!stopped) addMcpTools();
     const files0 = tools.files_changed.n;
     const used0 = token_use;
-    const o = if (stopped) notStarted() else runSteps();
+    var o = if (stopped) notStarted() else runSteps();
+    if (o == .failed and doubts_open) o = answerStands(@import("summary.zig").lastError());
     var ub: [48]u8 = undefined;
     var lb: [128]u8 = undefined;
     var cb: [32]u8 = undefined;
@@ -1866,6 +1871,15 @@ fn addMcpTools() void {
 
 fn answerStands(why: []const u8) Outcome {
     ui.note("no other reply came ({s}); the answer before it stands", .{why});
+    if (doubts_open) {
+        doubts_open = false;
+        answer.reset();
+        answer.add(answer_before_doubts.items());
+        if (ui.texts != texts_before_doubts) {
+            ui.content(answer.items());
+            ui.endMessage();
+        }
+    }
     ui.reply.reset();
     ui.reply.add(answer.items());
     return .done;
@@ -1899,12 +1913,14 @@ fn runSteps() Outcome {
     var looped: u8 = 0; // replies in a row stopped for repeating themselves (AWL_REPEAT)
     var before_calls: ?FolderState = null;
     asked_doubts = false;
+    doubts_open = false;
+    doubts_unseen = "";
     answer.reset();
     ui.newTurn();
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
         if (pastStop()) {
-            if ((empty > 0 or asked_doubts) and answer.len > 0) return answerStands("AWL_DEADLINE");
+            if (empty > 0 and answer.len > 0) return answerStands("AWL_DEADLINE");
             why = .deadline;
             break;
         }
@@ -1914,6 +1930,7 @@ fn runSteps() Outcome {
             answer.reset();
         };
         _ = makeRoom(false);
+        if (doubts_open and !holdsDoubts()) addDoubtsAgain();
         ui.liveStart();
         ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
@@ -1922,7 +1939,7 @@ fn runSteps() Outcome {
         streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
             const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out; // -p text already on stdout: no second reply after it
             ui.endMessage();
-            const stood = (empty > 0 or asked_doubts) and answer.len > 0;
+            const stood = empty > 0 and answer.len > 0;
             if (stood and e == error.Budget) return answerStands("AWL_BUDGET_TOKENS");
             if (e == error.Budget) { // AWL_BUDGET_TOKENS: no room for another step, only for the report
                 why = .budget;
@@ -2099,7 +2116,10 @@ fn runSteps() Outcome {
             continue;
         };
         if (turn.n == 0) {
-            if (!blank) answer.add(ui.reply.items());
+            if (!blank) {
+                answer.add(ui.reply.items());
+                doubts_open = false;
+            }
             // A background job or agent that finished is told now, and the model goes on (as Claude
             // Code does). With nobody to come back (-p, --bg, --sub), awl waits for the next one.
             tools.reapJobs(&out, false);
@@ -2125,6 +2145,10 @@ fn runSteps() Outcome {
             }
             if (ask_doubts and !asked_doubts and roomToAsk(step) and changedFiles(before_calls)) {
                 asked_doubts = true;
+                doubts_open = true;
+                answer_before_doubts.reset();
+                answer_before_doubts.add(answer.items());
+                texts_before_doubts = ui.texts;
                 if (stands) pushAssistant(step);
                 ui.note("the run changed files; asking the model once for the doubts it left (AWL_DOUBTS)", .{});
                 addUser(doubts_note, "awl");
@@ -2140,6 +2164,7 @@ fn runSteps() Outcome {
             }
             return .done;
         }
+        doubts_open = false;
         if (ask_doubts and before_calls == null) before_calls = folderState();
         defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
@@ -2223,6 +2248,7 @@ fn runSteps() Outcome {
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
     }
     if (image.seenCount() > 0) pushSeen(); // calls skipped at the deadline: an image read before them
+    if (doubts_open) return answerStands(if (why == .deadline) "AWL_DEADLINE" else if (why == .budget) "AWL_BUDGET_TOKENS" else "AWL_MAX_STEPS");
     switch (why) {
         .deadline => ui.err("the run's deadline is near (AWL_DEADLINE); asking the model for a final report", .{}),
         .budget => ui.err("the run's token budget is nearly used up (AWL_BUDGET_TOKENS: {d} of {d}); asking the model for a final report", .{ budgetUsed(), run_budget }),
@@ -2725,6 +2751,27 @@ const repeats = struct {
 
 const doubts_note = "[awl: before you finish, go back over your own reasoning in this session. List each case that you noticed and left, and each question that you settled by a guess, also a guess about what tests may check. For each one, run the case and fix what is wrong, or build what fits every sensible reading; follow the task's own words before any guess. Name in your final answer what cannot be settled. Then give that answer in full: it takes the place of the one above, and only it will be read. If there is no such case or question, give your final answer again, in full.]";
 
+fn holdsDoubts() bool {
+    var i = n_msgs;
+    while (i > 0) {
+        i -= 1;
+        if (i < max_index and recs[i].awl and std.mem.indexOf(u8, message(i), doubts_note[0..60]) != null) return true;
+    }
+    return false;
+}
+
+fn addDoubtsAgain() void {
+    const first = answer_before_doubts.items();
+    const shown = @import("agents.zig").cutUtf8(first, 8 << 10);
+    var t = Buf.init(shown.len * 3 + doubts_note.len + 256);
+    defer t.free();
+    t.add("[awl: your final answer, from before the context reset:]\n");
+    defuse(&t, shown);
+    if (shown.len < first.len) t.add("\n[awl: the rest of it is left out here]");
+    t.add("\n\n" ++ doubts_note);
+    addUser(t.items(), "awl");
+}
+
 fn roomToAsk(step: usize) bool {
     if (step + 1 >= (if (wrapAt() == 0) max_steps else wrapAt())) return false;
     if (stop_at != 0 and sys.nowNs() >= (if (deadline_wrap != 0) wrap_at else stop_at)) return false;
@@ -2743,10 +2790,8 @@ fn changedFiles(before_calls: ?FolderState) bool {
     if (tools.files_changed.n > 0) return true;
     const before = before_calls orelse return false;
     if (before.tree) |b| if (folderState().tree) |now| return !std.mem.eql(u8, &b, &now);
-    var why = Buf.init(1 << 16);
-    defer why.free();
-    undo.notTracked(&why);
-    ui.note("AWL_DOUBTS cannot tell whether a command changed a file: {s}", .{ui.eachLine(std.mem.trimEnd(u8, why.items(), "\n"))});
+    doubts_unseen = undo.shell_why;
+    ui.note("AWL_DOUBTS: not asked, as changes made by commands are not tracked: {s}", .{doubts_unseen});
     return false;
 }
 

@@ -626,6 +626,10 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
     });
     if (agent.budget_tokens > 0) w.print(",\"budget\":{{\"limit_tokens\":{d},\"used_tokens\":{d}}}", .{ agent.budget_tokens, agent.budgetUsed() });
     if (agent.asked_doubts) w.add(",\"doubts_asked\":true");
+    if (agent.doubts_unseen.len > 0) {
+        w.add(",\"doubts_asked\":false,\"doubts_unseen\":");
+        bufm.str(&w, agent.doubts_unseen);
+    }
     w.add("}\n");
     var plain = bufm.Buf.init(w.len * 6 + 1);
     defer plain.free();

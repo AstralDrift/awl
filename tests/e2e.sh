@@ -2944,6 +2944,13 @@ s = {"write": [t(write), first, last, never], "edit": [t(edit), first, last, nev
      "steps": [t(write)] + [t(sh(f"echo {i}")) for i in range(8)] + [first, never],
      "sub": [t(sh("until [ -e go ]; do sleep 0.05; done; echo x >during.txt", background=True), call("agent", prompt="look")),
              t(sh("sleep 0.5; echo child")), t(sh("for i in $(seq 100); do [ -e during.txt ] && break; sleep 0.05; done; ls")), {"content": "child done"}, {"content": "waiting"}, first, last, never],
+     "later": [t(write), first, t(sh("sleep 0.3", background=True)), {"content": "waiting"}, {"status": 400, "content": "boom"}],
+     "late": [t(write), first, t(sh("sleep 0.3", background=True)), {"content": "waiting"}, {"status": 429, "content": "busy", "headers": {"Retry-After": "20"}}, {"content": "report"}],
+     "cutoff": [t(write), first, {"reasoning": "hm, that case", "finish": "length"}, {"status": 400, "content": "boom"}],
+     "partial": [t(write), first, {"content": "I looked at " * 40, "cut": 6}],
+     "loops": [t(write), first] + [{"content": ("The empty case " + "was left out, so I look at it once more now, with each kind of input that the task names, " * 3) * 30}] * 3,
+     "text": [t(write), first] + [{"content": 'Let me look.\n<tool_call>{"name": "bash", "arguments": {"command": "ls"}}</tool_call>'}] * 3,
+     "wiped": [t(write), t(sh("seq 1 2600")), t(sh("seq 2 2600")), dict(first, reasoning=" ".join(f"What about a list of {i}? Unlikely." for i in range(1800))), last, never],
      "reset": [t(write), first] + [t(sh(f"seq {i} 2600")) for i in range(1, 8)] + [last, never]}
 for k, v in s.items(): json.dump(v, open(f"{sys.argv[1]}/doubts-{k}.json", "w"))
 EOF2
@@ -2991,6 +2998,25 @@ for k in stands blank; do
   doubts $k AWL_DOUBTS=ask -- --output-format json
   [ $rc = 0 ] && [ "$asked" = 1 ] && grep -q '"response":"first answer"' <<<"$out" && ok "AWL_DOUBTS=ask: no reply to the question, and the first answer stands ($k)" || bad "doubts, no reply ($k)" "rc=$rc $out $(tail -3 "$W/doubts.err")"
 done
+for k in cutoff partial loops text; do
+  for how in text json; do
+    doubts $k AWL_DOUBTS=ask AWL_RETRIES=0 -- --output-format $how
+    if [ $how = json ]; then last=$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["response"])' "$out"); else last=${out##*$'\n'}; fi
+    [ $rc = 0 ] && [ "$asked" = 1 ] && [ "$last" = "first answer" ] && ok "AWL_DOUBTS=ask: no whole reply to the question, and the first answer stands ($k, $how)" || bad "doubts, no whole reply ($k, $how)" "rc=$rc asked=$asked $(tail -c 300 <<<"$out") $(tail -3 "$W/doubts.err")"
+  done
+done
+doubts later AWL_DOUBTS=ask
+[ $rc = 1 ] && [ "$n" = 5 ] && ok "AWL_DOUBTS=ask: after a reply to the question, a later failure is one" || bad "doubts, a reply, then a failure" "rc=$rc n=$n $out"
+doubts late AWL_DOUBTS=ask AWL_DEADLINE=15 -- --output-format json
+[ $rc = 1 ] && grep -q '"response":"report"' <<<"$out" && ok "AWL_DOUBTS=ask: after a reply to the question, the deadline brings the final report" || bad "doubts, a reply, then the deadline" "rc=$rc $out $(tail -3 "$W/doubts.err")"
+SERVE="--ctx 40000 --window 40000" doubts wiped AWL_DOUBTS=ask
+python3 - "$LOG" <<'EOF2' && [ $rc = 0 ] && grep -q 'context reset' "$W/doubts.err" && [ "$(grep -c 'asking the model once' "$W/doubts.err")" = 1 ] && [ "${out##*$'\n'}" = "full answer" ] && ok "AWL_DOUBTS=ask: a context reset right after the question leaves the question and the first answer" || bad "doubts, a reset right after the question" "rc=$rc n=$n $out $(tail -3 "$W/doubts.err")"
+import json, sys
+r = [json.loads(l)["messages"] for l in open(sys.argv[1])]
+assert len(r[-1]) < len(r[3]) and "Unlikely" not in json.dumps(r[-1]).split("<last-progress>")[0], [len(m) for m in r]
+q = [m["content"] for m in r[-1] if "go back over your own reasoning" in str(m["content"])]
+assert len(q) == 1 and q[0] == r[-1][-1]["content"] and "first answer" in q[0], r[-1][-1]
+EOF2
 doubts broken AWL_DOUBTS=ask
 [ $rc = 1 ] && [ "$asked" = 1 ] && ok "AWL_DOUBTS=ask: a run that fails in the work after the question has failed" || bad "doubts, then a failure at work" "rc=$rc asked=$asked $out"
 PG=$(mktemp -d -p "$W" doubts.XXXXXX)
@@ -3066,8 +3092,8 @@ done
 [ "${out##*$'\n'}" = "full answer" ] && [ "$(wc -l <"$LOG")" = 3 ] && ok "AWL_DOUBTS=ask: each run of a resumed session is asked for its own change" || bad "doubts, resumed" "$out $(tail -3 "$W/doubts.err")"
 # a folder awl takes no snapshots of: a command's change is not seen, and awl says so
 serve "$W/doubts-bash.json"
-out=$(cd "$PG" && rm -f made.txt && HOME=$PG AWL_DOUBTS=ask "$AWL" -p go 2>"$W/doubts.err")
-[ "$out" = "first answer" ] && grep -q 'changes made by commands are not tracked' "$W/doubts.err" && ok "AWL_DOUBTS=ask: where commands' changes cannot be seen, awl says so" || bad "doubts without snapshots" "$out $(tail -3 "$W/doubts.err")"
+out=$(cd "$PG" && rm -f made.txt && HOME=$PG AWL_DOUBTS=ask "$AWL" --output-format json -p go 2>"$W/doubts.err")
+grep -q '"response":"first answer".*"doubts_asked":false,"doubts_unseen":"the working directory is your home folder"' <<<"$out" && grep -q 'AWL_DOUBTS: not asked, as changes made by commands are not tracked' "$W/doubts.err" && ok "AWL_DOUBTS=ask: where commands' changes cannot be seen, stderr and the JSON output say so" || bad "doubts without snapshots" "$out $(tail -3 "$W/doubts.err")"
 serve "$W/doubts-write.json"
 (cd "$PG" && AWL_DOUBTS=yes "$AWL" -p go >/dev/null 2>"$W/doubts.err")
 rc=$?

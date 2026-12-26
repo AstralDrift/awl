@@ -1712,6 +1712,7 @@ pub var started = false; // has this message printed any text yet
 
 // The newest assistant text and tool output, kept for /copy and /expand.
 pub var reply = Buf.init(4 << 20);
+pub var texts: usize = 0;
 
 const Kept = struct { no: usize, end: usize, styled: bool, answer: bool = false };
 var kept = Buf.init(4 << 20);
@@ -1742,6 +1743,7 @@ pub fn content(s0: []const u8) void {
     if (s.len == 0) return;
     const first = !started;
     if (first) {
+        texts += 1;
         reply.reset();
         sys.unsent_before = sys.unsent orelse sys.unsent_before;
         unsent_text.reset();
