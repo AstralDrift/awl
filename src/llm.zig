@@ -592,7 +592,7 @@ fn stuckCall(t: *Turn, call: *Call) bool {
     if (!repeat_on or b.len < @max(floor, call.rep_next)) return false;
     call.rep_next = b.len + rep_span;
     const l = looping(b) orelse return false;
-    const rows = std.mem.indexOf(u8, b[l.start..][0..l.block], "\\n") != null;
+    const rows = std.mem.indexOf(u8, b[l.start..][0 .. l.block + 1], "\\n") != null;
     const most: usize = if (bash and !rows) rep_span_short else rep_args;
     t.repeat = if (bash and tooLarge(b, argv_max)) .bash else if (b.len - l.start >= most) .args else return false;
     t.repeat_block = l.block;
@@ -1696,6 +1696,10 @@ test "a streamed call whose arguments repeat for rep_args bytes stops the reply,
         try H.args(&t, 1, "\"}");
         try std.testing.expectEqual(Where.none, t.repeat);
     }
+    try H.open(&t, "bash");
+    try H.args(&t, 1, "python");
+    while (t.calls[1].args.len < 100_000) try H.args(&t, 1, "0.5,1.5,2.5," ** 17 ++ "\\n");
+    try std.testing.expectEqual(Where.none, t.repeat);
     inline for (.{ "0", "x" }) |u| {
         try H.open(&t, "write");
         while (t.calls[1].args.len < 98304) try H.args(&t, 1, u ** 64);
