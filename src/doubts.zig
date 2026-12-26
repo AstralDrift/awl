@@ -875,9 +875,16 @@ pub fn sort(reply: []const u8) Sorted {
         },
         .dropped => |y| {
             if (!isReason(y.why) or aboutTests(y.why, false)) continue;
-            const d = toPlace(y.id) orelse continue;
-            d.state = .dropped;
-            d.note_n = clip(&d.note_b, y.why);
+            var ids = y.ids;
+            const remark = while (ids.next()) |id| {
+                if (byNumber(id)) |d| if (!d.to_sort) break true;
+            } else false;
+            if (remark) continue;
+            ids = y.ids;
+            while (ids.next()) |id| if (toPlace(id)) |d| {
+                d.state = .dropped;
+                d.note_n = clip(&d.note_b, y.why);
+            };
         },
     };
     for (list[0..n]) |*d| {
@@ -912,21 +919,20 @@ pub fn askToSortRest(out: *Buf) bool {
 }
 
 fn questionOf(number_: u32, text: []const u8) u32 {
-    const again = std.mem.indexOfScalar(u8, text, '?') == null and (text.len == 0 or has(text, &.{ "above", "before", "same" }));
-    for (list[0..n]) |*d| {
-        if (d.q != 0 and (std.ascii.eqlIgnoreCase(d.text(), text[0..@min(text.len, d.text_n)]) and text.len <= text_max or (d.q == number_ and (again or same(d.text(), text))))) return d.id;
-    }
-    if (!hasWords(text)) return 0;
+    const again = text.len == 0 or (text.len <= 40 and std.mem.indexOfScalar(u8, text, '?') == null and has(text, &.{ "above", "as before", "same question" }));
     var x = Doubt{ .q = @max(number_, 1), .listed_by_model = true, .t = at };
     x.say(text);
-    if (!hasWords(x.text())) return 0;
+    for (list[0..n]) |*d| {
+        if (d.q != 0 and (if (again) d.q == number_ else std.ascii.eqlIgnoreCase(d.text(), x.text()))) return d.id;
+    }
+    if (again or !hasWords(x.text())) return 0;
     const d = hold(x) orelse return 0;
     d.number();
     return d.id;
 }
 
 fn isReason(s: []const u8) bool {
-    return hasWords(s) and !has(s, &.{ "placed", "accounted" });
+    return hasWords(s) and (std.mem.count(u8, s, " ") > 4 or !has(s, &.{ "placed", "accounted", "covered", "done" }));
 }
 
 fn hasWords(s: []const u8) bool {
@@ -1558,13 +1564,28 @@ test "two questions stay two when one has all the words of the other, and a line
         \\- D4: only a comment
         \\- D5: tests probably don't check this
         \\Every number from D1 to D7 stands under a question or under Dropped.
-        \\D1-D7: all placed
+        \\D1-D7: all of them have been dealt with in the lines above
     ));
     out.reset();
     _ = askToSortRest(&out);
     try t.expectEqual(Sorted{ .questions = 3, .under = 6, .dropped = 1, .left = 0 }, sort("Q2 (as above)\nLines: D5, D6\nQ1: Should it wait for a second reader?\nLines: D7"));
     try t.expectEqualStrings("Should blank lines be printed when the file ends with them?", byNumber(6).?.note_b[0..byNumber(6).?.note_n]);
     try t.expect(take(byNumber(4).?.text(), "doubt", &why).?.isOpen());
+}
+
+test "a second reply that counts from Q1 again makes a new question, and one that points back does not" {
+    start();
+    defer stop();
+    acted = true;
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    scan(seven);
+    _ = askToSort(&out, "Done.");
+    try t.expectEqual(2, sort("Q1: Blank lines\nLines: D1\nQ2: Blank lines at the end of the file\nLines: D2").questions);
+    _ = askToSortRest(&out);
+    const c = sort("Q1: Blank lines when the file has nothing else\nLines: D3\nQ1: Keep the cache in the same folder or make a new one\nLines: D4\nQ2 (see above)\nLines: D5, D6, D7");
+    try t.expectEqual(Sorted{ .questions = 4, .under = 7, .dropped = 0, .left = 0 }, c);
+    try t.expectEqualStrings("Blank lines at the end of the file", byNumber(7).?.note_b[0..byNumber(7).?.note_n]);
 }
 
 test "what stood under a question or was set aside is on record with it, and is not opened again by the checklist" {

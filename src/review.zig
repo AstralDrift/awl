@@ -310,7 +310,10 @@ const Page = struct {
                 try p.held("");
                 p.runs += 1;
                 try p.task.add(p.a, e.text);
-            } else if (!log.byAwl(e)) try p.task.add(p.a, e.text) else if (doubts.isQuestion(e.text) or doubts.isToSort(e.text)) {
+            } else if (!log.byAwl(e)) {
+                doubts.sorting = false;
+                try p.task.add(p.a, e.text);
+            } else if (doubts.isQuestion(e.text) or doubts.isToSort(e.text)) {
                 p.asked = true;
                 doubts.sorting = doubts.isToSort(e.text);
             },
