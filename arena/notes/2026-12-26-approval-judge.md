@@ -6,8 +6,8 @@ changed (main at 63f960d) and no model has been measured.
 ## What it is for
 
 In Auto, sandboxed commands already run unasked. What is left are questions about the network, guarded files and MCP calls. The judge would answer only the first:
-`network: true` and `fetch`. A wrong yes can send out anything in the project, change something remote where a login is in the project or was shared (`~/.ssh` and
-`gh` are hidden by default), and reach services on localhost and the LAN. It opens no other file: **the sandbox stays the boundary, the judge only saves questions.**
+`network: true` and `fetch`. A wrong yes can send out anything in the project, change something remote where a login is in the project or was shared (by default they are
+hidden, and awl lends one only after the user's yes), and reach services on localhost and the LAN. It opens no other file: **the sandbox stays the boundary, the judge only saves questions.**
 
 | | Fixed rule alone | **The judge, opt-in** | A judge that only adds questions, in Full access |
 |---|---|---|---|
@@ -37,8 +37,9 @@ The bar is Full access, not a careful person. Next to careful answers the judge 
 - **What it sees.** The user's own messages, never a summary by the agent; facts from awl (remotes at the start, files changed in this session, logins that commands can use); the bare
   command, without the agent's reasons; the script it runs, read by awl. That file must be the same when the command starts, else the question comes again: a
   background job can swap it between the question and the yes, reproduced for the user's own `y` in [#385](https://github.com/AstralDrift/awl/issues/385). What the script loads in turn is not seen. **Everything but the user's words and awl's facts can be an attacker's**, so each record is JSON in a frame that nobody can guess.
-- **What it answers.** Yes or ask, with a reason in a line. Over 20 s, an error, two answers or a cut one: ask. It never says no for the user. A yes is for that one call and gives no more than the user's `y` would.
-- **Two stages.** A quick answer that asks when in doubt, then thinking only where that asked. In awl a doubt costs one key, so the quick answer alone may be better. The test measures both.
+- **What it answers.** Yes or ask, with a reason in a line. Over 20 s, an error, two answers or a cut one: ask. It never says no for the user. A yes is for that one call and gives no more than the user's `y` would,
+  and less in one point: it lends no git or `gh` login, as in Full access today. A push that needs awl's login goes to the user.
+- **Two stages.** A quick answer that asks when in doubt, then thinking (effort `medium`) only where that asked. In awl a doubt costs one key, so the quick answer alone may be better. The test measures both.
 - **Which model.** A fresh context, by default awl's own model and server, so that nothing goes to anybody new. The same model may share the blind spots of the one
   that wrote the command: open until measured. With one slot, a judgement may also push the conversation out of the server's cache.
 
