@@ -24,6 +24,11 @@ While you work, from the fastest:
     zig build test -Dtest-filter='redact.test.'       # the unit tests with that in "file.test.name"
     python3 tests/tui_run.py zig-out/bin/awl pastes   # one section of tests/tui.py; --list all names them
 
+When the tests themselves changed:
+
+    zig build test-report             # each unit test's cost, and those that depend on their order or time zone
+    python3 tests/mutate.py src/quota.zig   # plants mistakes in a file and prints those that no test notices
+
 One suite alone, against any binary:
 
     bash tests/e2e.sh zig-out/bin/awl            # everything; with core or tui after it, that part
@@ -43,6 +48,10 @@ What a user notices goes in a file of its own, `changelog/NAME.md` ([changelog/R
 
 ## Writing a test
 
+A behavior is tested in `src/NAME_test.zig`, through what `src/NAME.zig` exports, with
+`src/fake.zig` in place of the network, commands and the clock (`src/quota_test.zig` shows how).
+`tests/runner.zig` and lint refuse the rest and name what to use. One case of it goes end to end:
+
 - A check prints `ok   name` or `FAIL name: detail`; the suite exits 1 if any failed.
 - Start the fake server with `serve SCRIPT.json` from `tests/lib.sh`. The script is a JSON list
   of the replies the model gives in order; `$LOG` then holds every request awl sent, one JSON
@@ -55,7 +64,5 @@ What a user notices goes in a file of its own, `changelog/NAME.md` ([changelog/R
   check that proves it.
 - A check that caught a real mistake in awl gets a line in `tests/good.txt`. Lint fails when a
   check named there is gone.
-- Wait for what the check needs (a line in `$LOG`, a file, a text on the screen), with a limit. A
-  fixed `sleep` is slow on a fast machine and flaky on a slow one.
 
 Measuring a change on real tasks: [benchmarks.md](benchmarks.md). Releases: [releasing.md](releasing.md).
