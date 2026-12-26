@@ -26,7 +26,9 @@ or not, and it does not read stdin. A step that would need a person is refused, 
 the model gets says why (see [Tool results](#tool-results)).
 
 - **stdout**: the model's text. Each reply that has text goes on its own line, and the final reply
-  comes last.
+  comes last. awl may add a part that starts with `Not settled:` to the final reply, after an empty line: guesses and
+  open questions the model did not settle ([using.md](using.md#doubts)). `AWL_DOUBTS=off` leaves it out, for a caller
+  that reads the reply as data.
 - **stderr**: progress for people (tool lines, notes, errors). Not a stable format.
 - **Exit status**:
 
@@ -248,7 +250,7 @@ may appear; a changed or removed one is a breaking change.
 | `text_call` | The model's reply wrote a tool call as text (the server's tool-call parser missed it), so nothing ran and awl asked for the call again: `format` (`tool_call`, `tool_call+glm`, `tool_call+function`, `tool_calls+args`, `function` or `json`) and `name` (the tool it named). The `prompt` record of awl's note follows. |
 | `repeat` | A reply was stuck repeating itself (`AWL_REPEAT`): awl stopped it, kept it up to the repeated block's first copy, and told the model to go on: `in` (`reasoning`, `content`, `bash` or `args`. An oversized repeating bash command, or a call whose arguments repeat for 16 KB in `bash` (256 KB in other tools, and for equal rows) or up to the token limit, drops the whole batch before dispatch) and `block` (the repeated block's length in bytes). The `prompt` record of awl's note follows. |
 | `context` | `action`: `elide` (`outputs` cut from what is sent), `reset` or `summary` (`dropped` messages); `tokens` estimated afterwards. |
-| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`, `deadline`, `budget`), `ms`, `error` when it failed. |
+| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`, `deadline`, `budget`), `ms`, `error` when it failed. With [doubts](using.md#doubts): `doubts_settled`, `doubts_guessed` (skipped, or named in the answer) and `doubts_open`, `added`, the text awl added to the answer, and `doubts`, each of them ([log.md](log.md)). |
 
 `status`: `ok`, `failed` (a bash exit code ≠ 0 is in `exit`; another tool's error is in its result),
 `timeout`, `background`, `interrupted`, `refused`, `declined`, `invalid`, `unknown`, `skipped`, `cut`.

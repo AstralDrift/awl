@@ -15,6 +15,7 @@ const quota = @import("quota.zig");
 const image = @import("image.zig");
 const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
+const doubts = @import("doubts.zig");
 const fit = @import("fit.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
@@ -428,7 +429,7 @@ const schema_core =
     \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the network (install, git fetch or push, gh, a page); awl asks the user if it has to"}},"required":["command"]}}},
     \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
 ++ (if (with_todo) schema_todo else "");
-const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
+pub const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
 const schema_todo =
     \\,{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
 ;
@@ -455,6 +456,15 @@ fn quotaOn() bool {
 }
 /// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep), nor agy.
 pub var subagent = false;
+const doubt_status = ",\"doubt\"";
+const doubt_says = "A question that decides whether the work is right and is not settled yet, such as words of the task that can be read two ways, goes on it as a doubt the moment you see it, on a quick fix too: it ends as done, its text naming in `backticks` the command, file or words of the task that settled it and what came out, or as skip, a guess your answer names. ";
+const doubt_at = blk: {
+    @setEvalBranchQuota(100_000);
+    if (!with_todo) break :blk [2]usize{ schema_core.len, schema_core.len };
+    const says = std.mem.indexOf(u8, schema_core, "Keep exactly one item doing.").?;
+    const last = "\"done\",\"skip\"";
+    break :blk [2]usize{ says, std.mem.indexOf(u8, schema_core, last).? + last.len };
+};
 /// Where AWL_PLAN's `then` goes in the bash entry: after its last property.
 const then_at = blk: {
     @setEvalBranchQuota(100_000);
@@ -470,11 +480,18 @@ const jobs_end_at = blk: {
 pub fn schema(out: *Buf) void {
     out.add(schema_core[0..jobs_end_at]);
     out.add(if (jobs_outlive) jobs_go_on else jobs_end);
+    var from: usize = jobs_end_at + jobs_end.len;
     if (@import("plan.zig").on) {
-        out.add(schema_core[jobs_end_at + jobs_end.len .. then_at]);
+        out.add(schema_core[from..then_at]);
         out.add(@import("plan.zig").schema_then);
-        out.add(schema_core[then_at..]);
-    } else out.add(schema_core[jobs_end_at + jobs_end.len ..]);
+        from = then_at;
+    }
+    if (doubts.in_prompt) for (doubt_at, [_][]const u8{ doubt_says, doubt_status }) |to, more| {
+        out.add(schema_core[from..to]);
+        out.add(more);
+        from = to;
+    };
+    out.add(schema_core[from..]);
     if (!subagent) out.add(schema_agent);
     if (!subagent and agy.path.len > 0) out.add(schema_agy);
     if (quotaOn()) out.add(schema_quota);
@@ -665,11 +682,13 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (r.ok) files_changed.note(path);
     } else if (eq(u8, name, "todo")) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);
-        var done: usize = 0;
-        for (p.items) |it| done += @intFromBool(eq(u8, it.status.v, "done") or eq(u8, it.status.v, "skip"));
-        sum(&r, name, "{d}/{d} done", .{ done, p.items.len });
-        r.ok = todo(p.items, out);
-        if (r.ok) r.open_items = p.items.len - done;
+        const n = todo(p.items, out) orelse {
+            sum(&r, name, "not taken", .{});
+            return r;
+        };
+        sum(&r, name, "{d}/{d} done", .{ n.done, n.of });
+        r.ok = true;
+        r.open_items = n.of - n.done;
     } else if (eq(u8, name, "bash")) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
         ui.backgrounded = p.background;
@@ -2899,30 +2918,42 @@ test "Log: what is over 64 MB keeps its first and last 32 MB in order, read whil
 /// Results start with this; context elision keeps every message that carries it.
 pub const todo_marker = "Checklist (current):";
 
-fn todo(items: anytype, out: *Buf) bool {
+fn todo(items: anytype, out: *Buf) ?struct { done: usize, of: usize } {
     if (items.len > 50) {
         out.add("too many items (max 50); group them");
-        return false;
+        return null;
     }
-    for (items) |it| {
-        const known = for ([_][]const u8{ "pending", "doing", "done", "skip" }) |k| {
-            if (std.mem.eql(u8, it.status.v, k)) break true;
-        } else false;
-        if (!known) {
-            out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done or skip", .{ it.status.v, it.text.v });
-            return false;
+    const marks = [_][2][]const u8{ .{ "pending", "[ ]" }, .{ "doing", "[>]" }, .{ "done", "[x]" }, .{ "skip", "[-]" }, .{ "doubt", "[?]" } };
+    const known = marks[0 .. marks.len - @intFromBool(!doubts.on)];
+    const mark = struct {
+        fn of(status: []const u8, in: []const [2][]const u8) ?[]const u8 {
+            return for (in) |k| (if (std.mem.eql(u8, status, k[0])) break k[1]) else null;
         }
-    }
+    }.of;
+    for (items) |it| if (mark(it.status.v, known) == null) {
+        out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done{s}", .{ it.status.v, it.text.v, if (doubts.on) ", skip or doubt" else " or skip" });
+        return null;
+    };
     out.add(todo_marker);
-    var done: usize = 0;
+    var open: usize = 0;
+    var why = Buf.init(64 << 10);
+    defer why.free();
     for (items) |it| {
-        const eq = std.mem.eql;
-        const mark: []const u8 = if (eq(u8, it.status.v, "done")) "[x]" else if (eq(u8, it.status.v, "doing")) "[>]" else if (eq(u8, it.status.v, "skip")) "[-]" else "[ ]";
-        done += @intFromBool(eq(u8, it.status.v, "done") or eq(u8, it.status.v, "skip"));
-        out.print("\n{s} {s}", .{ mark, it.text.v });
+        const m = if (doubts.take(it.text.v, it.status.v, &why)) |d| blk: {
+            out.print("\n{s} D{d} {s}", .{ d.mark(), d.id, d.words() });
+            break :blk d.mark();
+        } else blk: {
+            const m = mark(it.status.v, known).?;
+            out.print("\n{s} {s}", .{ m, it.text.v });
+            break :blk m;
+        };
+        open += @intFromBool(m[1] != 'x' and m[1] != '-');
     }
-    out.print("\n({d}/{d} done)", .{ done, items.len });
-    return true;
+    const kept = doubts.rest(out);
+    const of = items.len + kept;
+    out.print("\n({d}/{d} done)", .{ of - open - kept, of });
+    out.add(why.items());
+    return .{ .done = of - open - kept, .of = of };
 }
 
 const max_edits = 64;
@@ -4668,6 +4699,7 @@ fn utf8Floor(s: []const u8) usize {
 }
 
 // ---- tests ----
+
 const t = std.testing;
 
 // Put together at comptime, never written whole (secret scanners flag them).
@@ -5654,6 +5686,46 @@ test "todo renders the checklist and rejects unknown statuses" {
     const bad = try run("todo", "{\"items\":[{\"text\":\"x\",\"status\":\"maybe\"}]}", &out);
     try t.expect(!bad.ok);
     try t.expectEqualStrings("unknown status \"maybe\" for \"x\"; use pending, doing, done or skip", out.items());
+}
+
+test "todo with doubts: awl's number and words, one left out put back, and the schema says so only while they are on" {
+    ui.quiet = true;
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    schema(&out);
+    const plain = out.len;
+    try t.expect(std.mem.indexOf(u8, out.items(), "doubt") == null);
+    if (!with_todo) return;
+    doubts.on = true;
+    doubts.in_prompt = true;
+    defer doubts.on = false;
+    defer doubts.in_prompt = false;
+    defer doubts.clear();
+    out.reset();
+    schema(&out);
+    try t.expectEqual(plain + doubt_says.len + doubt_status.len, out.len);
+    try t.expect(std.mem.indexOf(u8, out.items(), "\"enum\":[\"pending\",\"doing\",\"done\",\"skip\",\"doubt\"]") != null);
+    var all = Buf.init(1 << 20);
+    defer all.free();
+    all.byte('[');
+    all.add(out.items());
+    all.byte(']');
+    try t.expect(try std.json.validate(t.allocator, all.items()));
+    out.reset();
+    var r = try run("todo", "{\"items\":[{\"text\":\"are blanks kept?\",\"status\":\"doubt\"},{\"text\":\"write it\",\"status\":\"doing\"}]}", &out);
+    var b: [512]u8 = undefined;
+    const id = doubts.last_id;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&b, "Checklist (current):\n[?] D{d} are blanks kept?\n[>] write it\n(0/2 done)", .{id}), out.items());
+    try t.expectEqual(2, r.open_items.?);
+    out.reset();
+    r = try run("todo", "{\"items\":[{\"text\":\"write it\",\"status\":\"done\"}]}", &out);
+    try t.expectEqualStrings(try std.fmt.bufPrint(&b, "Checklist (current):\n[x] write it\n[?] D{d} are blanks kept?\n(1/2 done)", .{id}), out.items());
+    try t.expectEqualStrings("1/2 done", r.summary[0..r.summary_n]);
+    try t.expectEqual(1, r.open_items.?);
+    out.reset();
+    const bad = try run("todo", "{\"items\":[{\"text\":\"x\",\"status\":\"maybe\"}]}", &out);
+    try t.expect(!bad.ok);
+    try t.expectEqualStrings("unknown status \"maybe\" for \"x\"; use pending, doing, done, skip or doubt", out.items());
 }
 
 test "background jobs: start, log, exit notice, kill on exit" {

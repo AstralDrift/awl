@@ -1652,6 +1652,7 @@ fn checklist() void {
             'x' => .{ .ok, "✓", .quiet },
             '>' => .{ .live, "►", .strong },
             '-' => .{ .quiet, "–", .quiet },
+            '?' => .{ .you, "?", .text },
             else => .{ .quiet, "○", .text },
         };
         print("     {s}{s} {s}", .{ sty(st[0]), st[1], sty(st[2]) });
@@ -1681,7 +1682,8 @@ fn panel(b: *Buf, w: usize) void {
             break;
         }
         const doing = l[1] == '>';
-        b.print("     {s}{s} {s}{s}{s}\n", .{ sty(if (doing) .live else .quiet), if (doing) "►" else "○", sty(if (doing) .strong else .text), fit.row(l[4..], w -| 7), reset() });
+        const doubt = l[1] == '?';
+        b.print("     {s}{s} {s}{s}{s}\n", .{ sty(if (doing) .live else if (doubt) .you else .quiet), if (doing) "►" else if (doubt) "?" else "○", sty(if (doing) .strong else .text), fit.row(l[4..], w -| 7), reset() });
         shown += 1;
     }
 }
@@ -1777,6 +1779,19 @@ pub fn content(s0: []const u8) void {
     }
     plainMd(s);
     paint();
+}
+
+pub fn addToReply(text: []const u8) void {
+    var whole = Buf.init(reply.len + text.len + 2);
+    defer whole.free();
+    whole.add(reply.items());
+    if (whole.len > 0) whole.add("\n\n");
+    whole.add(text);
+    if (oneshot and reply.len > 0 and !quiet and !json_out) answerPart("\n");
+    content(text);
+    endMessage();
+    reply.reset();
+    reply.add(whole.items());
 }
 
 var unsent_text = Buf.init(32 << 20);

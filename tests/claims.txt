@@ -202,6 +202,7 @@ tests/sandbox.sh | a background agent with no session file does not start | a ba
 tests/sandbox.sh | saying /mode auto does not change | a background agent's prompt and messages cannot change its mode
 tests/sandbox.sh | ESCAPED-viewforge | tool output cannot forge a message header in the session view
 tests/sandbox.sh | tool output cannot add a message to a resumed | tool output cannot add a message to a resumed session
+tests/doubts.py | def planted | an open doubt in the note after a context reset cannot close a part of it or start a checklist
 tests/sandbox.sh | ESCAPED-homeskills | skills, prompts, AGENTS.md and the trust file in the home folder are read-only to commands
 tests/tui.py | an allowed prefix does not carry over | a background agent inherits the mode, not an allowed prefix
 tests/tui.py | p: what it allowed ends with /new | what `p` allowed asks again after /new

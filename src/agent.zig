@@ -22,6 +22,7 @@ const herdr = @import("herdr.zig");
 const prompts = @import("prompts.zig");
 const marked = @import("marked.zig");
 const summ = @import("summary.zig");
+const doubts = @import("doubts.zig");
 const Buf = bufm.Buf;
 
 pub var cfg: llm.Cfg = undefined;
@@ -160,6 +161,8 @@ const unattended_rule =
     \\6. Nobody will answer questions in this run. Go on until the task is done or cannot be done. Where something is unclear, take the most sensible reading and say so in the final answer.
 ;
 
+const doubt_rule = ". A question that decides whether the work is right is settled before you build on an answer to it: run a check that would fail if you had it wrong, find the words of the task or the code that answer it, or make the work right either way. That something is unlikely settles nothing, nor does a test of only the version you picked. Put one you cannot settle at once on the checklist, as a doubt.";
+
 const subagent_prompt =
     \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
     \\
@@ -171,7 +174,8 @@ const subagent_prompt =
 
 fn builtInPrompt() []const u8 {
     if (tools.subagent) return subagent_prompt;
-    return if (ui.oneshot) base_prompt ++ "\n" ++ unattended_rule else base_prompt ++ "\n" ++ attended_rules;
+    const whole = if (ui.oneshot) base_prompt ++ "\n" ++ unattended_rule ++ "\n7" ++ doubt_rule else base_prompt ++ "\n" ++ attended_rules ++ "\n10" ++ doubt_rule;
+    return if (doubts.in_prompt) whole else whole[0..std.mem.lastIndexOfScalar(u8, whole, '\n').?];
 }
 
 /// A prompt file in use: its path ("" for none) and its text.
@@ -467,6 +471,9 @@ fn tellEffortFiles() void {
 
 pub fn init(cwd: []const u8) void {
     chooseProfile(cfg.model);
+    const small_window = 64 << 10;
+    doubts.in_prompt = doubts.on and (window() == 0 or window() >= small_window);
+    if (doubts.in_prompt and prompt_base.path.len == 0) prompt_base.text = builtInPrompt();
     head.add("{\"model\":");
     endPart(.open);
     addPart(.model);
@@ -535,6 +542,7 @@ pub fn init(cwd: []const u8) void {
     head.add("\"}");
     endPart(.rest);
     tellEffortFiles();
+    doubts.task = &userWords;
 }
 
 fn gaveSkills(dir: []const u8, bytes: usize, found: []const skills.Skill, listed: usize) void {
@@ -954,12 +962,60 @@ pub fn resume_(path: []const u8) !usize {
     const n = try session.load(path, add);
     if (session.cut) ui.note("the session file is over 1 GB: only its first 1 GB was read", .{});
     resumed = true;
+    recallDoubts();
     const whole = msgs.len;
     dropOldReasoning();
     if (switch_drop) dropReasoningBeforeLastSwitch(path);
     if (msgs.len != whole) n_load_sizes = 0;
     recall();
     return n;
+}
+
+fn userWords(o: *Buf) void {
+    var region = Buf.init(1 << 30);
+    defer region.free();
+    _ = region.extend(0);
+    for (0..@min(n_msgs, max_index)) |i| {
+        if (recs[i].awl or !std.mem.startsWith(u8, message(i), "{\"role\":\"user\"")) continue;
+        var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
+        const j = std.json.parseFromSliceLeaky(session.Json, fba.allocator(), message(i), .{ .ignore_unknown_fields = true }) catch continue;
+        if (j.content) |c| o.add(c.v);
+        o.byte('\n');
+    }
+    o.add(note_said.b.items());
+}
+
+fn recallDoubts() void {
+    doubts.clear();
+    if (n_msgs == 0 or n_msgs > max_index) return;
+    var region = Buf.init(1 << 30);
+    defer region.free();
+    _ = region.extend(0);
+    const last = message(n_msgs - 1);
+    const stopped = !std.mem.startsWith(u8, last, "{\"role\":\"assistant\"") or std.mem.indexOf(u8, last, ",\"tool_calls\":[{") != null;
+    var from: usize = n_msgs;
+    while (from > 0) {
+        from -= 1;
+        if (!recs[from].awl and std.mem.startsWith(u8, message(from), "{\"role\":\"user\"")) break;
+    }
+    for (0..n_msgs) |i| {
+        const m = message(i);
+        const list = isChecklist(i, m);
+        if (!list and (!stopped or i <= from)) continue;
+        var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
+        const j = std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true }) catch continue;
+        const text = if (j.content) |c| c.v else "";
+        if (list) {
+            doubts.recall(text, stopped and i > from);
+            continue;
+        }
+        if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
+        if (j.reasoning_content) |r| doubts.scan(r.v);
+        doubts.scan(text);
+        for (j.tool_calls orelse &.{}) |c| if (doubts.did(c.function.name.v, c.function.arguments.v)) {
+            doubts.acted = true;
+        };
+    }
 }
 
 // Images in the conversation: their data URLs' bytes, which awl's byte-based estimates leave out
@@ -1274,6 +1330,7 @@ pub fn clear() void {
     note_said.clear();
     note_todo.reset();
     reads.clear();
+    doubts.clear();
 }
 
 /// Append one message (JSON object text in `m`; `v`: the same as plain text) to the conversation,
@@ -1391,6 +1448,7 @@ pub var doubts_unseen: []const u8 = "";
 var doubts_open = false;
 var texts_before_doubts: usize = 0;
 var answer_before_doubts = Buf.init(4 << 20);
+var put_off_by = Buf.init(16 << 10);
 /// How long the end of a reply waits there: a background agent always ends, so up to 10 min for one; a
 /// bash job may be a server that never exits (an embedder's or a test's), so 30 s for those alone.
 const agent_wait_ms = 10 * std.time.ms_per_min;
@@ -1565,6 +1623,7 @@ pub fn rewind(i: usize) void {
     recountImages();
     image.dropSeen();
     tight_said = false;
+    doubts.clear();
     recall();
 }
 
@@ -1824,6 +1883,9 @@ pub fn run() Outcome {
     const used0 = token_use;
     var o = if (stopped) notStarted() else runSteps();
     if (o == .failed and doubts_open) o = answerStands(@import("summary.zig").lastError());
+    var unsettled = Buf.init(64 << 10);
+    defer unsettled.free();
+    const held = if (o == .cancelled or o == .failed) doubts.Count{} else tellUnsettled(&unsettled);
     var ub: [48]u8 = undefined;
     var lb: [128]u8 = undefined;
     var cb: [32]u8 = undefined;
@@ -1840,9 +1902,40 @@ pub fn run() Outcome {
             w.add(",\"error\":");
             bufm.str(w, @import("summary.zig").lastError());
         }
+        if (held.done + held.guess + held.open > 0) w.print(",\"doubts_settled\":{d},\"doubts_guessed\":{d},\"doubts_open\":{d}", .{ held.done, held.guess, held.open });
+        if (unsettled.len > 0) {
+            w.add(",\"added\":");
+            bufm.str(w, unsettled.items());
+        }
+        if (doubts.record.len > 0) w.print(",\"doubts\":[{s}]", .{doubts.record.items()});
+        doubts.record.reset();
         session.eventEnd();
     }
     return o;
+}
+
+fn tellUnsettled(o: *Buf) doubts.Count {
+    didWork(null);
+    const c = doubts.finish(o, ui.reply.items());
+    if (o.len == 0) return c;
+    ui.addToReply(o.items());
+    if (pending_note.len > 0) pending_note.byte('\n');
+    pending_note.print("[awl: your last answer reached the user with this added at its end:\n{s}]", .{o.items()});
+    return c;
+}
+
+fn didWork(call: ?bool) void {
+    if (tools.mode == .plan) return;
+    if (if (ui.oneshot) call orelse false else call == null and undo.current() != 0 and undo.newest() == undo.current()) doubts.acted = true;
+}
+
+fn ranNow(name: []const u8, args: []const u8, ok: bool) void {
+    if (doubts.did(name, args) and (ok or std.mem.eql(u8, name, "bash"))) didWork(true);
+}
+
+fn roomToSettle(step: usize) bool {
+    if (budget_wrapped or (wrapAt() != 0 and step + 1 >= wrapAt()) or step + 3 >= max_steps) return false;
+    return stop_at == 0 or (stop_at -| sys.nowNs()) / std.time.ns_per_ms > dl_total * 200;
 }
 
 pub var cancelled_before_start = false;
@@ -1915,12 +2008,13 @@ fn runSteps() Outcome {
     asked_doubts = false;
     doubts_open = false;
     doubts_unseen = "";
+    var asked: u8 = 0;
     answer.reset();
     ui.newTurn();
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
         if (pastStop()) {
-            if (empty > 0 and answer.len > 0) return answerStands("AWL_DEADLINE");
+            if ((empty > 0 or doubts_open) and answer.len > 0) return answerStands("AWL_DEADLINE");
             why = .deadline;
             break;
         }
@@ -1939,7 +2033,7 @@ fn runSteps() Outcome {
         streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
             const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out; // -p text already on stdout: no second reply after it
             ui.endMessage();
-            const stood = empty > 0 and answer.len > 0;
+            const stood = (empty > 0 or doubts_open) and answer.len > 0;
             if (stood and e == error.Budget) return answerStands("AWL_BUDGET_TOKENS");
             if (e == error.Budget) { // AWL_BUDGET_TOKENS: no room for another step, only for the report
                 why = .budget;
@@ -2047,6 +2141,8 @@ fn runSteps() Outcome {
             continue;
         }
         if (!stands) pushAssistant(step);
+        doubts.scan(turn.reasoning.items());
+        if (turn.n > 0) doubts.scan(turn.content.items());
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
@@ -2145,14 +2241,23 @@ fn runSteps() Outcome {
             }
             if (ask_doubts and !asked_doubts and roomToAsk(step) and changedFiles(before_calls)) {
                 asked_doubts = true;
-                doubts_open = true;
-                answer_before_doubts.reset();
-                answer_before_doubts.add(answer.items());
-                texts_before_doubts = ui.texts;
+                putOffAnswer(doubts_note);
                 if (stands) pushAssistant(step);
                 ui.note("the run changed files; asking the model once for the doubts it left (AWL_DOUBTS)", .{});
                 addUser(doubts_note, "awl");
                 continue;
+            }
+            if (asked < 2 and roomToSettle(step)) {
+                didWork(null);
+                const k = doubts.ask(&out, answer.items(), asked > 0);
+                if (k > 0) {
+                    asked += 1;
+                    putOffAnswer(out.items());
+                    if (stands) pushAssistant(step);
+                    ui.note("{d} doubt{s} the model wrote down {s} not settled; asked it to settle {s} or say so", .{ k, if (k == 1) "" else "s", if (k == 1) "is" else "are", if (k == 1) "it" else "them" });
+                    addUser(out.items(), "awl");
+                    continue;
+                }
             }
             if (open_items != 0) ui.note("checklist still has {d} open item{s}", .{ open_items, if (open_items == 1) "" else "s" });
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
@@ -2199,6 +2304,7 @@ fn runSteps() Outcome {
             };
             if (r.open_items) |count| open_items = count;
             ev.finish(c.name.get(), tool_t0, r.ok, false);
+            if (ev.started()) ranNow(c.name.get(), if (plan.on and plan.strip(c.args.items(), &res_plan)) res_plan.items() else c.args.items(), r.ok);
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
             ev.own = own;
@@ -2345,6 +2451,7 @@ const Thens = struct {
             };
             var own = tools.own_at;
             ev.finish("bash", t0, r.ok, cancelled);
+            if (ev.started()) ranNow("bash", args, r.ok);
             const mark = "[interrupted by user]";
             const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
             if (was) sbuf.truncate(sbuf.len - mark.len);
@@ -2751,11 +2858,20 @@ const repeats = struct {
 
 const doubts_note = "[awl: before you finish, go back over your own reasoning in this session. List each case that you noticed and left, and each question that you settled by a guess, also a guess about what tests may check. For each one, run the case and fix what is wrong, or build what fits every sensible reading; follow the task's own words before any guess. Name in your final answer what cannot be settled. Then give that answer in full: it takes the place of the one above, and only it will be read. If there is no such case or question, give your final answer again, in full.]";
 
+fn putOffAnswer(note: []const u8) void {
+    doubts_open = true;
+    put_off_by.reset();
+    put_off_by.add(note);
+    answer_before_doubts.reset();
+    answer_before_doubts.add(answer.items());
+    texts_before_doubts = ui.texts;
+}
+
 fn holdsDoubts() bool {
     var i = n_msgs;
     while (i > 0) {
         i -= 1;
-        if (i < max_index and recs[i].awl and std.mem.indexOf(u8, message(i), doubts_note[0..60]) != null) return true;
+        if (i < max_index and recs[i].awl and std.mem.indexOf(u8, message(i), put_off_by.items()[0..40]) != null) return true;
     }
     return false;
 }
@@ -2763,12 +2879,13 @@ fn holdsDoubts() bool {
 fn addDoubtsAgain() void {
     const first = answer_before_doubts.items();
     const shown = @import("agents.zig").cutUtf8(first, 8 << 10);
-    var t = Buf.init(shown.len * 3 + doubts_note.len + 256);
+    var t = Buf.init(shown.len * 3 + put_off_by.len + 256);
     defer t.free();
     t.add("[awl: your final answer, from before the context reset:]\n");
     defuse(&t, shown);
     if (shown.len < first.len) t.add("\n[awl: the rest of it is left out here]");
-    t.add("\n\n" ++ doubts_note);
+    t.add("\n\n");
+    t.add(put_off_by.items());
     addUser(t.items(), "awl");
 }
 
@@ -4430,6 +4547,10 @@ fn compact(most: u64) bool {
         text.add("\n\n");
         text.add(todo_text);
     }
+    var open = Buf.init(16 << 10);
+    defer open.free();
+    if (!doubts_open) doubts.carry(&open, todo_text);
+    defuse(&text, open.items());
     if (tools.files_read.n > 0) {
         text.add("\n\n<read-files>\n");
         tools.files_read.list(&text);
@@ -4771,6 +4892,25 @@ test "the built-in prompt by who runs: only a run nobody watches is told so, a s
         try t.expectEqual(c.copy, std.mem.count(u8, S.sent(), "work on the copy"));
         try t.expectEqual(1, std.mem.count(u8, S.sent(), boundary));
         try t.expectEqual(1, std.mem.count(u8, S.sent(), "Never call something verified that was not."));
+        try t.expect(std.mem.indexOf(u8, S.sent(), "doubt") == null);
+        const less = S.sent().len;
+        doubts.on = true;
+        defer doubts.on = false;
+        defer doubts.in_prompt = false;
+        const limit = ctx_limit;
+        defer ctx_limit = limit;
+        for ([_]u64{ 32_768, 65_535 }) |tight| {
+            ctx_limit = tight;
+            try t.expectEqual(null, loadPrompt());
+            h.fresh("a", "");
+            try t.expectEqual(less, S.sent().len);
+        }
+        ctx_limit = if (c.oneshot) 65_536 else 0;
+        try t.expectEqual(null, loadPrompt());
+        h.fresh("a", "");
+        const last = if (c.sub) "" else if (c.oneshot) "\\n7" ++ doubt_rule else "\\n10" ++ doubt_rule;
+        try t.expectEqual(less + last.len, S.sent().len);
+        try t.expect(std.mem.endsWith(u8, S.sent(), last));
         var own = Buf.init(1 << 16);
         defer own.free();
         own.add(S.sent());
@@ -5232,6 +5372,13 @@ const ToolEv = struct {
             },
             .interrupted, .not_run => {},
         }
+    }
+
+    fn started(e: *const ToolEv) bool {
+        return switch (e.status) {
+            .ok, .failed, .timeout, .background, .interrupted => true,
+            .refused, .declined, .invalid, .unknown, .skipped, .cut => false,
+        };
     }
 
     fn write(e: ToolEv, name: []const u8, id: []const u8) void {

@@ -2758,6 +2758,41 @@ def todo_panel():
     srv6.kill()
 
 
+def doubt_panel():
+    """A doubt is pinned with a ?, the answer waits until it is settled or skipped, and a skipped one is the answer's last part (/copy too)."""
+    guess = "Blanks were left in; if they do not count, f.py is wrong."
+    x = Tui([
+        {"reasoning": "Are blanks kept? They are unlikely to come up.", "tool_calls": [{"name": "write", "arguments": {"path": "f.py", "content": "1"}}]},
+        {"content": "first answer"},
+        {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "D1", "status": "doubt"}, {"text": "look", "status": "doing"}]}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e seen ]; do sleep 0.1; done"}}]},
+        {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "D1: " + guess, "status": "skip"}, {"text": "look", "status": "done"}]}}]},
+        {"content": "last answer"},
+        {"reasoning": "That is unlikely to matter, I guess.", "content": "plain answer"},
+    ], rows=24, cols=100)
+    x.send("go\r")
+    x.until("until [ -e seen ]")
+    time.sleep(0.3)
+    s = Screen(24, 100)
+    s.feed(x.out)
+    check("a doubt is pinned with a ?, and awl says that it asked", any(l.strip().startswith("? D1 Are blanks kept?") for l in s.lines) and "1 doubt the model wrote down is not settled" in x.plain(), s.lines)
+    open(os.path.join(x.d, "seen"), "w").close()
+    done = x.until("f.py is wrong.") and x.until("Not settled:")
+    s = Screen(24, 100)
+    s.feed(x.out)
+    rows = [l.strip() for l in s.lines]
+    at = [next((i for i, l in enumerate(rows) if t in l), -1) for t in ("last answer", "Not settled:", guess)]
+    check("a guess is shown as the end of the answer", done and -1 not in at and at == sorted(at), rows)
+    time.sleep(0.3)
+    x.send("why\r")
+    x.until("plain answer")
+    time.sleep(0.5)
+    sent = x.reqs()
+    check("a turn that changed nothing is not held up, and the model hears what was added to its last answer",
+          len(sent) == 7 and "Not settled:\n- " + guess in sent[-1]["messages"][-1]["content"], (len(sent), sent[-1]["messages"][-1]))
+    x.close()
+
+
 def todo_hidden():
     """Ctrl-T while it works folds the pinned checklist into a count on the timer line; at the prompt it shows the list."""
     d = tempfile.mkdtemp()
@@ -3819,6 +3854,7 @@ def narrow_picker():
 
 
 todo_panel()
+doubt_panel()
 narrow_picker()
 
 
