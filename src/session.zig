@@ -1185,15 +1185,15 @@ test "session age from a UTC file name" {
     try std.testing.expectEqualStrings("31 d ago", ago("20260101-000000-1.jsonl", 1767225600 + 31 * 86400, &b));
 }
 
-/// Sessions started in `cwd`, newest first (at most out.len). The names carry the time: they are read and sorted
-/// first, and files are opened from the newest on until `out` is full.
+/// Sessions started in `cwd`, newest first (at most out.len).
 pub fn list(cwd: []const u8, out: []Entry) []Entry {
     var db: [400]u8 = undefined;
     const d = dir(&db) orelse return out[0..0];
     const dfd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return out[0..0];
     defer sys.close(dfd);
-    const Name = [64]u8; // filled up with zeros
-    var names = Buf.init(@sizeOf(Name) << 20); // a million: names past that are left out
+    const ZeroPadded = [64]u8;
+    const most_names = 1 << 20;
+    var names = Buf.init(most_names * @sizeOf(ZeroPadded));
     defer names.free();
     var b: [8192]u8 align(8) = undefined;
     read: while (true) {
@@ -1204,20 +1204,19 @@ pub fn list(cwd: []const u8, out: []Entry) []Entry {
             const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
             off += e.reclen;
             const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
-            if (!std.mem.endsWith(u8, name, ".jsonl") or name.len > @sizeOf(Name)) continue;
-            const slot = names.extend(@sizeOf(Name));
+            if (!std.mem.endsWith(u8, name, ".jsonl") or name.len > @sizeOf(ZeroPadded)) continue;
+            const slot = names.extend(@sizeOf(ZeroPadded));
             if (slot.len == 0) break :read;
             @memset(slot, 0);
             @memcpy(slot[0..name.len], name);
         }
     }
-    const all = std.mem.bytesAsSlice(Name, names.items());
-    std.sort.pdq(Name, all, {}, struct {
-        fn newer(_: void, x: Name, y: Name) bool {
+    const all = std.mem.bytesAsSlice(ZeroPadded, names.items());
+    std.sort.pdq(ZeroPadded, all, {}, struct {
+        fn newer(_: void, x: ZeroPadded, y: ZeroPadded) bool {
             return std.mem.order(u8, &x, &y) == .gt;
         }
     }.newer);
-    // awl writes the first line itself: match the escaped cwd at its end instead of parsing JSON
     var end = Buf.init(cwd.len * 6 + 16);
     defer end.free();
     end.add(",\"cwd\":");
@@ -1232,21 +1231,19 @@ pub fn list(cwd: []const u8, out: []Entry) []Entry {
     return out[0..n];
 }
 
-/// Fill `e` if the first line of session file `name` ends with `end` (its folder) and it has a user prompt.
-fn describe(d: []const u8, name: []const u8, end: []const u8, e: *Entry) bool {
+fn describe(d: []const u8, name: []const u8, first_line_end: []const u8, e: *Entry) bool {
     var pb: [512]u8 = undefined;
     const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, name }) catch return false;
     const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
     defer sys.close(f);
-    // most files are of other folders or a subagent's: the first line tells, and nearly always fits in 1 KB
     var fb: [meta_b.len + 16384]u8 = undefined;
     var n = sys.fill(f, fb[0..1024]) catch return false;
-    const short = std.mem.indexOfScalar(u8, fb[0..n], '\n') != null;
-    if (!short) n += sys.fill(f, fb[n..]) catch return false;
+    const has_first_line = std.mem.indexOfScalar(u8, fb[0..n], '\n') != null;
+    if (!has_first_line) n += sys.fill(f, fb[n..]) catch return false;
     const meta = std.mem.sliceTo(fb[0..n], '\n');
-    if (!std.mem.endsWith(u8, meta, end)) return false;
+    if (!std.mem.endsWith(u8, meta, first_line_end)) return false;
     if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) return false; // a subagent's
-    if (short) n += sys.fill(f, fb[n..]) catch return false;
+    if (has_first_line) n += sys.fill(f, fb[n..]) catch return false;
     const text = fb[0..n];
     var shown: [e.first.len]u8 = undefined;
     const first = @import("agents.zig").firstPrompt(text, &shown);
@@ -1583,15 +1580,15 @@ test "list: newest first by the whole name, and no file is opened once the list 
     const said = "{\"role\":\"user\",\"content\":\"hi\"}\n";
     const meta = "{\"awl\":1,\"model\":\"m\"";
     const long = "{\"awl\":1,\"model\":\"" ++ "m" ** 3000 ++ "\"";
-    const files = [_]struct { []const u8, []const u8 }{ // oldest first
+    const oldest_first = [_]struct { []const u8, []const u8 }{
         .{ "2.jsonl", meta ++ in_w ++ said },
         .{ "20260101-000000-0000001.jsonl", meta ++ in_w ++ said },
-        .{ "20260102-000000-0000001.jsonl", long ++ in_w ++ said }, // a first line past the first read
+        .{ "20260102-000000-0000001.jsonl", long ++ in_w ++ said },
         .{ "20260103-000000-0000001.jsonl", meta ++ in_w ++ said },
         .{ "20260103-000000-0000002.jsonl", meta ++ in_w ++ said },
         .{ "20260103-000000-0000002_1.jsonl", meta ++ in_w ++ said },
         .{ "20260104-000000-0000001.jsonl", meta ++ ",\"parent\":\"x\"" ++ in_w ++ said },
-        .{ "20260105-000000-0000001.jsonl", meta ++ in_w }, // no prompt
+        .{ "20260105-000000-0000001.jsonl", meta ++ in_w },
         .{ "20260106-000000-0000001.jsonl", meta ++ ",\"cwd\":\"/v\"}\n" ++ said },
         .{ "20260107-000000-0000001.jsonl", long ++ ",\"cwd\":\"/v\"}\n" ++ said },
         .{ "20260108-000000-0000001.txt", meta ++ in_w ++ said },
@@ -1599,11 +1596,11 @@ test "list: newest first by the whole name, and no file is opened once the list 
     var pb: [256]u8 = undefined;
     var zb: [260]u8 = undefined;
     defer {
-        for (files) |f| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, f[0] }) catch unreachable));
+        for (oldest_first) |f| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, f[0] }) catch unreachable));
         for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, sub }) catch unreachable));
     }
-    for (0..files.len) |i| { // made in an order that is not that of the names
-        const f = files[i * 7 % files.len];
+    for (0..oldest_first.len) |i| {
+        const f = oldest_first[i * 7 % oldest_first.len];
         const out = try sys.open(try std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, f[0] }), .{ .ACCMODE = .WRONLY, .CREAT = true }, 0o600);
         defer sys.close(out);
         try sys.writeAll(out, f[1]);
@@ -1614,32 +1611,32 @@ test "list: newest first by the whole name, and no file is opened once the list 
     const want = [_]usize{ 5, 4, 3, 2, 1, 0 };
     try t.expectEqual(want.len, all.len);
     for (want, all) |w, *got| {
-        try t.expectEqualStrings(files[w][0], got.file());
+        try t.expectEqualStrings(oldest_first[w][0], got.file());
         try t.expectEqualStrings("hi", got.prompt());
     }
 
-    // the kernel tells which files are opened
     const watch: i32 = @intCast(try sys.check(linux.inotify_init1(linux.IN.NONBLOCK | linux.IN.CLOEXEC)));
     defer sys.close(watch);
     _ = try sys.check(linux.inotify_add_watch(watch, sys.z(&zb, d), linux.IN.OPEN));
     for ([_]usize{ 1, 3 }) |room| {
         const some = list("/w", many[0..room]);
         try t.expectEqual(room, some.len);
-        for (want[0..room], some) |w, *got| try t.expectEqualStrings(files[w][0], got.file());
-        var seen: [files.len]bool = @splat(false);
+        for (want[0..room], some) |w, *got| try t.expectEqualStrings(oldest_first[w][0], got.file());
+        var seen: [oldest_first.len]bool = @splat(false);
         var eb2: [4096]u8 align(4) = undefined;
         const got = try sys.read(watch, &eb2);
         var off: usize = 0;
         while (off < got) {
             const ev: *linux.inotify_event = @ptrCast(@alignCast(&eb2[off]));
             const name = std.mem.sliceTo(eb2[off + @sizeOf(linux.inotify_event) ..][0..ev.len], 0);
-            for (files, &seen) |f, *s| {
+            for (oldest_first, &seen) |f, *s| {
                 if (std.mem.eql(u8, f[0], name)) s.* = true;
             }
             off += @sizeOf(linux.inotify_event) + ev.len;
         }
-        // from the newest session file down to the last one listed, and none older
-        for (seen, 0..) |s, i| try t.expectEqual(i >= want[room - 1] and i < files.len - 1, s);
+        const oldest_listed = want[room - 1];
+        const not_a_session = oldest_first.len - 1;
+        for (seen, 0..) |s, i| try t.expectEqual(i >= oldest_listed and i < not_a_session, s);
     }
 }
 

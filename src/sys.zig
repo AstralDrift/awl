@@ -320,7 +320,6 @@ pub fn readFile(path: []const u8, buf: []u8) Error![]u8 {
     return buf[0..try fill(fd, buf)];
 }
 
-/// Read until `buf` is full or the file ends: the number of bytes read.
 pub fn fill(fd: fd_t, buf: []u8) Error!usize {
     var n: usize = 0;
     while (n < buf.len) {
