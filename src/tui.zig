@@ -424,12 +424,7 @@ pub fn repl() u8 {
             text = expanded.items();
             from_file = true;
         } else if (is_command and looksLikeCommand(typed.items())) {
-            const word = typed.items()[0 .. std.mem.indexOfScalar(u8, text, ' ') orelse text.len];
-            if (@import("skills.zig").find(word[1..]) != null) {
-                ui.note("unknown command {s} · the skill runs as /skill:{s}", .{ word, word[1..] });
-            } else if (nearCommand(word)) |c| {
-                ui.note("unknown command {s} · did you mean {s}? (/help lists them all)", .{ word, c });
-            } else ui.note("unknown command {s} (/help lists them; a leading space sends the line as text)", .{word});
+            noteUnknown(typed.items());
             continue;
         }
         // One line: several that start with ! are pasted text (a markdown image), as they are mid-turn.
@@ -458,6 +453,12 @@ fn homeDir(ob: []u8) []const u8 {
     return ui.homeShort(session.start_cwd, ob);
 }
 
+fn readGit(path: []const u8, buf: []u8) sys.Error![]u8 {
+    const fd = try sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
+    defer sys.close(fd);
+    return buf[0..try sys.fill(fd, buf)];
+}
+
 /// The checked-out branch (or short commit) of the git repo holding the project, read
 /// from .git/HEAD; "" outside a repo.
 fn gitBranch(ob: []u8) []const u8 {
@@ -465,14 +466,14 @@ fn gitBranch(ob: []u8) []const u8 {
     var pb: [4300]u8 = undefined;
     var fb: [512]u8 = undefined;
     var gb: [512]u8 = undefined;
-    var head: []const u8 = sys.readFile(std.fmt.bufPrint(&pb, "{s}/.git/HEAD", .{root}) catch return "", &fb) catch blk: {
+    var head: []const u8 = readGit(std.fmt.bufPrint(&pb, "{s}/.git/HEAD", .{root}) catch return "", &fb) catch blk: {
         // a worktree or submodule: .git is a file naming the real git dir
-        const g = sys.readFile(std.fmt.bufPrint(&pb, "{s}/.git", .{root}) catch return "", &gb) catch return "";
+        const g = readGit(std.fmt.bufPrint(&pb, "{s}/.git", .{root}) catch return "", &gb) catch return "";
         if (!std.mem.startsWith(u8, g, "gitdir: ")) return "";
         const gd = std.mem.trim(u8, g[8..], " \r\n");
         var qb: [4300]u8 = undefined;
         const p = if (gd.len > 0 and gd[0] == '/') std.fmt.bufPrint(&qb, "{s}/HEAD", .{gd}) else std.fmt.bufPrint(&qb, "{s}/{s}/HEAD", .{ root, gd });
-        break :blk sys.readFile(p catch return "", &fb) catch return "";
+        break :blk readGit(p catch return "", &fb) catch return "";
     };
     head = std.mem.trim(u8, head, " \r\n");
     const ref = "ref: refs/heads/";
@@ -1117,9 +1118,9 @@ fn askUser() tools.Answer {
                 return .no;
             },
             'p', 'P' => if (pre.len > 0) {
-                tools.allowPrefix(pre);
+                const kept = tools.allowPrefix(pre);
                 ui.answered();
-                ui.note("`{s}` runs without asking from now on", .{pre});
+                if (kept) ui.note("`{s}` runs without asking from now on", .{pre}) else ui.note("allowed this once: no room to keep `{s}`, so it asks again next time", .{pre});
                 return .yes;
             },
             'a', 'A' => if (offers_all) {
@@ -1540,6 +1541,15 @@ fn heldCommand() []const u8 {
 
 fn noteBareSlash() void {
     ui.note("/ alone is not sent · /help lists the commands", .{});
+}
+
+fn noteUnknown(text: []const u8) void {
+    const word = text[0 .. std.mem.indexOfScalar(u8, text, ' ') orelse text.len];
+    if (@import("skills.zig").find(word[1..]) != null) {
+        ui.note("unknown command {s} · the skill runs as /skill:{s}", .{ word, word[1..] });
+    } else if (nearCommand(word)) |c| {
+        ui.note("unknown command {s} · did you mean {s}? (/help lists them all)", .{ word, c });
+    } else ui.note("unknown command {s} (/help lists them{s})", .{ word, if (editor != null) "; a leading space sends the line as text" else "" });
 }
 
 fn quitUnsent() void {
@@ -2755,7 +2765,7 @@ fn pastedKey() dash.Key {
 
 var editor: ?*Editor = null; // set in the interactive prompt; pickers read keys through it
 
-const max_items = 4096;
+const max_items = tools.max_files;
 
 fn lower(c: u8) u8 {
     return std.ascii.toLower(c);
@@ -3430,6 +3440,27 @@ test "/help: every command described, nothing wider than the terminal" {
     }
 }
 
+fn plainLine(text: []const u8) enum { quit, done, send } {
+    if (text[0] != '/') return .send;
+    if (std.mem.eql(u8, text, "/")) {
+        noteBareSlash();
+        return .done;
+    }
+    if (command(text, .{ .bytes = text })) |quit| return if (quit) .quit else .done;
+    var expanded = Buf.init(8 << 20);
+    defer expanded.free();
+    if (promptCommand(.{ .bytes = text }, &expanded)) {
+        if (expanded.len == 0) return .done;
+        agent.user(expanded.items(), agent.no_prompt);
+        agent.noteSkills();
+        _ = agent.run();
+        return .done;
+    }
+    if (!looksLikeCommand(text)) return .send;
+    noteUnknown(text);
+    return .done;
+}
+
 /// Piped stdin: one prompt per line.
 fn plain() u8 {
     var buf = Buf.init(16 << 20);
@@ -3440,10 +3471,13 @@ fn plain() u8 {
         while (std.mem.indexOfScalar(u8, buf.items(), '\n') orelse (if (n == 0 and buf.len > 0) buf.len else null)) |i| {
             const text = std.mem.trim(u8, buf.items()[0..i], " \t\r");
             if (text.len > 0) {
-                if (text[0] == '/' and command(text, .{ .bytes = text }) == true) return 0;
-                if (text[0] != '/') {
-                    agent.user(text, agent.no_prompt);
-                    _ = agent.run();
+                switch (plainLine(text)) {
+                    .quit => return 0,
+                    .done => {},
+                    .send => {
+                        agent.user(text, agent.no_prompt);
+                        _ = agent.run();
+                    },
                 }
             }
             const rest = buf.items()[@min(i + 1, buf.len)..];
@@ -4217,10 +4251,10 @@ const Editor = struct {
     /// The project's files (fd), filtered by what follows the @; the choice replaces
     /// the word at `s`. False when fd is missing (the caller lists the folder instead).
     fn filePicker(self: *Editor, s: usize, typed: []const u8) bool {
-        var o = Buf.init(1 << 20);
+        var o = Buf.init(64 << 20);
         defer o.free();
         if (!tools.listFiles(&o)) return false;
-        var names = Buf.init(20001 * @sizeOf([]const u8));
+        var names = Buf.init((max_items + 1) * @sizeOf([]const u8));
         defer names.free();
         var it = std.mem.splitScalar(u8, o.items(), 0);
         var n: usize = 0;
@@ -4239,7 +4273,7 @@ const Editor = struct {
         const k = @min(n, al.len);
         for (list[0..k], 0..) |x, i| al[i] = x;
         self.aside();
-        const choice = pick("attach a file", al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
+        const choice = pick(if (n < max_items) "attach a file" else std.fmt.comptimePrint("attach a file (only {d} are listed)", .{max_items}), al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
         const path = al[choice];
         self.cut(s, self.cur);
         self.insert("@");

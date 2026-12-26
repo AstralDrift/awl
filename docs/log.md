@@ -147,7 +147,8 @@ run's `end` record, not here.
 ### Across sessions
 
 `awl log --approvals [DIR]` reads every session in the usual folder, or in `DIR`.
-`--here`, a day, `--since` and `-n` still narrow which files it opens.
+`--here`, a day, `--since`, `-g` and `-n` still narrow which files it opens.
+`--json` prints one object per line, by `type`: `approvals` (the totals), then each `group`, `candidate` and `refusal`.
 It prints three sections.
 
 1. **approvals.** Each `approval` record pairs with the tool call that follows it.

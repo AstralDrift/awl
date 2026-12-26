@@ -3466,6 +3466,16 @@ def no_folder_preview():
 no_folder_preview()
 
 
+def head_is_a_pipe():
+    """A command there can make .git/HEAD a named pipe: the prompt comes all the same."""
+    t = Tui([], run=("/bin/sh", "-c", 'mkdir .git && mkfifo .git/HEAD && exec "$0"', AWL))
+    check("a named pipe at .git/HEAD: the prompt appears", b"\xe2\x80\xba " in t.out, t.plain()[-300:])
+    t.close()
+
+
+head_is_a_pipe()
+
+
 def nul_in_preview():
     """A zero byte in the model's text ended its entry in the preview, and what followed was taken as another entry's kind."""
     x = Tui([{"content": "ok"}])
@@ -3511,6 +3521,20 @@ def killed_in_a_turn():
 
 
 killed_in_a_turn()
+
+
+def many_files():
+    """The @ picker has every file of a project whose names are over 64 KB together."""
+    t = Tui([], run=("/bin/sh", "-c", 'mkdir parts && (cd parts && seq -f "component-%05g-controller.tsx" 3001 | xargs touch) && exec "$0"', AWL), rows=30, cols=100)
+    t.send("@parts/component-0\t")
+    t.until("attach a file")
+    t.send("1500-")
+    got = t.until("component-01500-controller.tsx")
+    check("@: the picker has the files in the middle of a long list", got and re.search(rb" of 300\d ", t.out) is not None, t.plain()[-300:])
+    t.close()
+
+
+many_files()
 
 
 def blank_job_title():
@@ -5379,8 +5403,12 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     check("view: a killed agent shows as failed, not running", until("killed hard") and ("ended unexpectedly" in plain() or "✗ killed hard" in plain()), plain()[-800:])
     out[0] = b""
     time.sleep(READ)
+    os.mkdir(b2 + ".answer.tmp")  # the answer cannot be written, for root either
     os.write(f, b"y")
-    check("y answers the waiting agent", until("allowed") and wait_state(b2, "running", 3), live(b2))
+    unsaved = until("could not be saved") and "allowed" not in plain()
+    os.rmdir(b2 + ".answer.tmp")
+    os.write(f, b"y")
+    check("y answers the waiting agent, and an answer that cannot be saved is not said to be given", unsaved and until("allowed") and wait_state(b2, "running", 3), (unsaved, live(b2)))
     # stop: select the running agent (the one that just got its answer stays selected)
     out[0] = b""
     os.write(f, b"x")
@@ -5395,11 +5423,15 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
     # The view draws only when the frame changes. After the agent is done the idle wait is 2 s,
     # so a clear here would see no new bytes even though the list already shows the agent.
     check("the new agent is selected when it shows up", until("✓ done", 4) and "brand new task" in plain(), plain()[-600:])
+    os.mkdir(b4 + ".title.tmp")
     os.write(f, b"r\x15renamed task\r")
+    unsaved = until("name could not be saved")
+    os.rmdir(b4 + ".title.tmp")
+    os.write(f, b"\r")
     end = time.time() + 4
     while time.time() < end and not (b4 is not None and os.path.exists(b4 + ".title") and open(b4 + ".title").read() == "renamed task"):
         time.sleep(0.05)
-    check("r renames (a .title file)", b4 is not None and os.path.exists(b4 + ".title") and open(b4 + ".title").read() == "renamed task", "")
+    check("r renames (a .title file), and says when it cannot", unsaved and b4 is not None and os.path.exists(b4 + ".title") and open(b4 + ".title").read() == "renamed task", "")
     out[0] = b""
     os.write(f, b"f")
     check("f forks and opens the fork here", until("resumed") and until("renamed task (fork)"), plain()[-400:])
