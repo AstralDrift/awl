@@ -77,7 +77,27 @@ fn markProse() void {
 
 /// The rows of line `i` in a window `w` wide.
 fn rowsOf(i: usize, w: usize, out: []Row) []Row {
+    if (@import("builtin").is_test) wraps_in_tests += 1;
     return if (isProse(i)) wrap(line(i), @min(w, prose_cols), hangOf(line(i), w).cols, out) else wrap(line(i), w, indentOf(i, w), out);
+}
+
+var wraps_in_tests: usize = 0;
+
+var row_counts = Buf.init(32 << 20);
+var row_counts_w: usize = 0;
+
+fn rowCountOf(i: usize, w: usize, wr: []Row) usize {
+    const may_still_change = i + 1 >= lineCount();
+    if (may_still_change) return rowsOf(i, w, wr).len;
+    if (row_counts_w != w) row_counts.truncate(0);
+    row_counts_w = w;
+    if (row_counts.len < (i + 1) * 2) @memset(row_counts.extend((lineCount() - 1) * 2 - row_counts.len), 0);
+    const full = row_counts.len < (i + 1) * 2;
+    if (full) return rowsOf(i, w, wr).len;
+    const kept = row_counts.items()[i * 2 ..][0..2];
+    const not_counted = std.mem.readInt(u16, kept, .little) == 0;
+    if (not_counted) std.mem.writeInt(u16, kept, @intCast(rowsOf(i, w, wr).len), .little);
+    return std.mem.readInt(u16, kept, .little);
 }
 
 fn isProse(i: usize) bool {
@@ -191,6 +211,7 @@ pub fn cutTo(n: usize) void {
     };
     text.truncate(lineStart(n));
     starts.truncate(n * 4);
+    row_counts.truncate(@min(row_counts.len, n * 2));
     cr = false;
     if (n > 0) {
         text.truncate(text.len -| 1);
@@ -223,6 +244,7 @@ pub fn reset() void {
     color_n = 0;
     anchor = null;
     shown_fill = 0;
+    row_counts.reset();
 }
 
 /// The whole transcript, for printing on the normal screen.
@@ -366,6 +388,14 @@ fn collect(view: usize, w: usize, rows: []Slot) usize {
     var wr: [1024]Row = undefined; // a line of 30 KB and more, also at prose_cols
     while (li > 0 and fill < room) {
         li -= 1;
+        if (skip > 0) {
+            const n = rowCountOf(li, w, &wr);
+            if (n <= skip) {
+                skip -= n;
+                got += n;
+                continue;
+            }
+        }
         const rs = rowsOf(li, w, &wr);
         var k = rs.len;
         while (k > 0 and fill < room) {
@@ -399,11 +429,13 @@ fn rowsFrom(p: [2]usize, w: usize) usize {
     var wr: [1024]Row = undefined; // a line of 30 KB and more, also at prose_cols
     while (li > p[0]) {
         li -= 1;
+        if (li > p[0]) {
+            n += rowCountOf(li, w, &wr);
+            continue;
+        }
         const rs = rowsOf(li, w, &wr);
         var k: usize = 0;
-        if (li == p[0]) while (k + 1 < rs.len and rs[k + 1].a <= p[1]) {
-            k += 1;
-        };
+        while (k + 1 < rs.len and rs[k + 1].a <= p[1]) k += 1;
         n += rs.len - k;
     }
     return n;
@@ -717,6 +749,91 @@ fn topText(view: usize, w: usize) []const u8 {
     var rows: [16]Slot = undefined;
     const n = collect(view, w, &rows);
     return line(rows[n - 1].l)[rows[n - 1].r.a..rows[n - 1].r.b];
+}
+
+fn anyChange(rnd: std.Random) void {
+    const bits = [_][]const u8{ "word ", "longerword", "\n", "\n", "\r\x1b[K", "\x1b[31m", "\x1b[0m", "\u{4e2d}\u{6587}", "- item ", "   ", "\t", "\u{1f680}" };
+    switch (rnd.uintLessThan(u8, 12)) {
+        0 => cutTo(rnd.uintAtMost(usize, lineCount())),
+        1 => feed("\n" ++ prose_mark),
+        else => for (0..rnd.uintLessThan(usize, 60)) |_| feed(bits[rnd.uintLessThan(usize, bits.len)]),
+    }
+}
+
+test "the kept row counts are those of wrapping again, whatever is added, cut or resized" {
+    reset();
+    defer reset();
+    var prng = std.Random.DefaultPrng.init(5);
+    var wr: [1024]Row = undefined;
+    for (0..400) |step| {
+        anyChange(prng.random());
+        if (step % 100 == 99) reset();
+        const w: usize = if (step % 9 < 5) 40 else 120;
+        for (0..lineCount()) |i| try tt.expectEqual(rowsOf(i, w, &wr).len, rowCountOf(i, w, &wr));
+    }
+}
+
+test "scrolled up, the view is the one that wrapping every line gives, also past the top and inside a line" {
+    reset();
+    defer reset();
+    var prng = std.Random.DefaultPrng.init(9);
+    const rnd = prng.random();
+    var wr: [1024]Row = undefined;
+    var rows: [16]Slot = undefined;
+    var all_rows: [8192]Slot = undefined;
+    var in_line: usize = 0;
+    var past_top: usize = 0;
+    for (0..2000) |step| {
+        if (step % 250 == 249) reset();
+        anyChange(rnd);
+        const w: usize = ([_]usize{ 12, 40, 120 })[step / 7 % 3];
+        var n: usize = 0;
+        var li = lineCount();
+        if (li > 0 and line(li - 1).len == 0) li -= 1;
+        while (li > 0) {
+            li -= 1;
+            const rs = rowsOf(li, w, &wr);
+            for (0..rs.len) |k| all_rows[n + k] = .{ .l = li, .r = rs[rs.len - 1 - k] };
+            n += rs.len;
+        }
+        toEnd();
+        const want = rnd.uintAtMost(usize, n + 5);
+        scrollBy(@intCast(want));
+        var up = @min(want, n -| rows.len);
+        for (0..2) |_| {
+            const got = collect(rows.len, w, &rows);
+            try tt.expectEqual(up, scroll);
+            try tt.expectEqual(@min(rows.len, n), got);
+            for (all_rows[up..][0..got], rows[0..got]) |a, b| {
+                try tt.expectEqual(a.l, b.l);
+                try tt.expectEqual(a.r.a, b.r.a);
+                try tt.expectEqual(a.r.b, b.r.b);
+                try tt.expectEqualStrings(a.r.sgr, b.r.sgr);
+            }
+            in_line += @intFromBool(up > 0 and all_rows[up - 1].l == all_rows[up].l);
+            past_top += @intFromBool(want > up);
+            if (up == 0) break;
+            up -= 1;
+            scrollBy(-1);
+        }
+    }
+    try tt.expect(in_line > 100 and past_top > 100);
+}
+
+test "a frame far up wraps the lines in view, not all those below it again" {
+    reset();
+    defer reset();
+    for (0..3000) |_| feed("some words of a line that takes two rows\n");
+    var rows: [16]Slot = undefined;
+    scrollBy(5000);
+    _ = collect(16, 30, &rows);
+    wraps_in_tests = 0;
+    scrollBy(1);
+    _ = collect(16, 30, &rows);
+    feed("more\n");
+    _ = collect(16, 30, &rows);
+    try tt.expectEqual(@as(usize, 5002), scroll);
+    try tt.expect(wraps_in_tests > 16 and wraps_in_tests < 40);
 }
 
 test "prose wraps at a readable width in a wide window, other lines at the window's" {
