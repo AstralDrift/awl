@@ -357,6 +357,7 @@ fn wrap(l: []const u8, w: usize, hang: usize, out: []Row) []Row {
                 cols = 0;
             }
             n += 1;
+            continue;
         }
         i += k;
         cols += cw;
@@ -480,7 +481,7 @@ const whole_every_ns = 10 * std.time.ns_per_s;
 fn change(o: *Buf, was: ?*const Frame, f: *const Frame, view: usize) void {
     const old = was orelse {
         o.add("\x1b[r");
-        for (0..f.n) |i| o.print("\x1b[{d};1H\x1b[0m{s}", .{ i + 1, f.row(i) });
+        for (0..f.n) |i| o.print("\x1b[{d};1H\x1b[0m\x1b[K{s}", .{ i + 1, f.row(i) });
         return;
     };
     const by = movedUp(old, f, view);
@@ -494,7 +495,7 @@ fn change(o: *Buf, was: ?*const Frame, f: *const Frame, view: usize) void {
         const from = @as(isize, @intCast(i)) + if (i < view) by else 0;
         const kept = from >= 0 and (i >= view or from < view) and std.mem.eql(u8, f.row(i), old.row(@intCast(from)));
         if (kept and !above_may_have_wrapped) continue;
-        o.print("\x1b[{d};1H\x1b[0m{s}", .{ i + 1, f.row(i) });
+        o.print("\x1b[{d};1H\x1b[0m\x1b[K{s}", .{ i + 1, f.row(i) });
         above_may_have_wrapped = mayWrap(f.row(i), f.w);
     }
 }
@@ -572,7 +573,7 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
             b.add(x.r.sgr);
             drawRow(b, x.l, x.r.a, x.r.b);
         }
-        b.add("\x1b[0m\x1b[K");
+        b.add("\x1b[0m");
         if (r == 0 and scroll > 0) { // where we are, top right
             var tb: [64]u8 = undefined;
             const t = if (unseen > 0) std.fmt.bufPrint(&tb, " ↓ {d} new · PgDn ", .{unseen}) catch "" else std.fmt.bufPrint(&tb, " ↑ {d} rows · PgDn ", .{scroll}) catch "";
@@ -582,7 +583,7 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
         f.endRow();
     }
     for (bottom[bottom.len - foot ..]) |row| {
-        b.print("{s}\x1b[0m\x1b[K", .{row});
+        b.print("{s}\x1b[0m", .{row});
         f.endRow();
     }
     f.cursor = if (cursor) |c| .{ view + (c[0] -| (bottom.len - foot)) + 1, c[1] + 1 } else null;
@@ -839,6 +840,19 @@ test "wrap: breaks after a space when the row has one, carrying colors" {
     try tt.expectEqualStrings("\x1b[31m", rs[2].sgr);
 }
 
+test "wrap: a word that starts an indented line and is wider than the window fits its rows, no letter lost" {
+    var wr: [8]Row = undefined;
+    const l = "     " ++ "abcdefghij" ** 12;
+    const rs = wrap(l, 40, 5, &wr);
+    var at_: usize = 0;
+    for (rs, 0..) |r, i| {
+        try tt.expectEqual(at_, r.a);
+        try tt.expect(lineCols(l[r.a..r.b]) <= @as(usize, if (i == 0) 40 else 35));
+        at_ = r.b;
+    }
+    try tt.expectEqual(l.len, at_);
+}
+
 test "lines cut away since the last frame: a press or a drag over them selects nothing" {
     reset();
     defer reset();
@@ -1040,7 +1054,7 @@ const Glass = struct {
                         g.y = @max(a, 1) - 1;
                         g.x = @max(b, 1) - 1;
                     },
-                    'K' => @memset(g.cell[g.y][@min(g.x, cols)..], ' '),
+                    'K' => @memset(g.cell[g.y][@min(g.x, cols - 1)..], ' '),
                     'r' => {
                         g.end = if (b == 0) rows else b;
                         g.y = 0;
@@ -1090,7 +1104,8 @@ test "a frame sent as what changed leaves the same screen as the whole frame, af
         for (0..Glass.rows) |i| {
             const l = top + i;
             if (i >= 8) f.bytes.print("foot {d}", .{if (r.uintLessThan(u8, 9) == 0) k else 0}) else if (l % 5 != 0) f.bytes.print("line {d} {s}", .{ l, if (r.uintLessThan(u8, 9) == 0) "changed" else "" });
-            f.bytes.add("\x1b[0m\x1b[K");
+            if (l % 7 == 0) f.bytes.add("=" ** (Glass.cols - 9));
+            f.bytes.add("\x1b[0m");
             f.endRow();
         }
         o.truncate(0);
@@ -1125,10 +1140,10 @@ test "one row further down sends one row; a row that may wrap sends the one unde
     var o = Buf.init(1 << 20);
     defer o.free();
     change(&o, &fs[0], &fs[1], 8);
-    try t.expectEqualStrings("\x1b[0m\x1b[1;8r\x1b[8;1H\n\x1b[r\x1b[8;1H\x1b[0mr8", o.items());
+    try t.expectEqualStrings("\x1b[0m\x1b[1;8r\x1b[8;1H\n\x1b[r\x1b[8;1H\x1b[0m\x1b[Kr8", o.items());
     try t.expect(mayWrap("\x1b[1m──────", 10) and !mayWrap("\x1b[38;5;200m0123456789", 10));
     fs[1].w = 1;
     o.truncate(0);
     change(&o, &fs[0], &fs[1], 8);
-    try t.expect(std.mem.endsWith(u8, o.items(), "\x1b[9;1H\x1b[0mfoot\x1b[10;1H\x1b[0mfoot"));
+    try t.expect(std.mem.endsWith(u8, o.items(), "\x1b[9;1H\x1b[0m\x1b[Kfoot\x1b[10;1H\x1b[0m\x1b[Kfoot"));
 }

@@ -115,7 +115,8 @@ def screen(data, rows, cols, blank=" "):
                     g.pop()
             elif op in "JK":
                 row = g[top + y]
-                row[x:] = [blank] * (cols - min(x, cols))
+                x = min(x, cols - 1)  # after a row of full width xterm erases from its last character
+                row[x:] = [blank] * (cols - x)
                 if op == "J":
                     g[top + y + 1:] = [[blank] * cols for _ in range(rows - y - 1)]
             continue
@@ -5143,7 +5144,7 @@ def full_screen():
         return False
 
     check("--full enters the alternate screen with wheel reports", until("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h"), out[0][:120])
-    on_last = lambda: re.search(rb"\x1b\[24;1H\x1b\[0m   \x1b\[[0-9;]*mfake-model", out[0]) is not None
+    on_last = lambda: re.search(rb"\x1b\[24;1H\x1b\[0m\x1b\[K   \x1b\[[0-9;]*mfake-model", out[0]) is not None
     end = time.time() + 5
     while not on_last() and time.time() < end:
         until("no such text", 0.05)
@@ -5225,13 +5226,15 @@ def full_screen_rows():
     text = "\n\n".join("## Step %d\n\n- point %d\n- another\n\n%s\n\n```\nconst a%d = %d;\n\n\treturn a;\n```" % (i, i, line * 2, i, i) for i in range(12))
     d = tempfile.mkdtemp()
     sp = os.path.join(d, "s.json")
-    json.dump([{"content": text}, {"content": text + "\n\nAll steps told.", "pace": 0.01}, {"content": text, "pace": 0.01}], open(sp, "w"))
 
     def drawn(b):
         """The rows in `b`, in the order they were sent."""
-        return [int(r) for r in re.findall(rb"\x1b\[(\d+);1H\x1b\[0m", b)]
+        return [int(r) for r in re.findall(rb"\x1b\[(\d+);1H\x1b\[0m\x1b\[K", b)]
 
+    long_word = "".join(chr(97 + i % 26) + str(i % 10) for i in range(120))
     for name, size, pictures in (("80 columns", (24, 80), False), ("with a picture", (40, 160), True)):
+        wide = "```\n<%s>\n```\n\n```\n%s\n```\n\nAll shown." % ("=" * (size[1] - 7), long_word)
+        json.dump([{"content": text}, {"content": wide}, {"content": text + "\n\nAll steps told.", "pace": 0.01}, {"content": text, "pace": 0.01}], open(sp, "w"))
         srv_r = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
         g = Glass(d, "http://127.0.0.1:" + srv_r.stdout.readline().decode().strip(), *size, args=("--full",), pictures=pictures, AWL_TITLE="off")  # a title would make the next frame whole
         every = list(range(1, size[0] + 1))
@@ -5258,6 +5261,12 @@ def full_screen_rows():
         g.until(b"a11 = 11")
         g.wait(0.5)
         same("after a reply")
+        g.keys(b"wide\r")
+        g.until(b"All shown.")
+        g.wait(0.5)
+        got = "".join(x.strip() for x in window())
+        check("--full, %s: a row as wide as the window keeps its last character, and a long word loses none where it wraps" % name,
+              "<%s>" % ("=" * (size[1] - 7)) in got and long_word in got, window())
         one = sent(lambda: g.keys(b"k"))
         check("--full, %s: a typed key sends its row and no other" % name, drawn(one) == [size[0] - 1] and len(one) < 200, one)
         for keys, what in ((b"\x1b[5~", "a page up"), (b"\x1b[<64;5;5M" * 5, "scrolled up"), (b"\x1b[<65;5;5M" * 3, "scrolled down"),
