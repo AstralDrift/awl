@@ -1672,10 +1672,16 @@ if [ -x /usr/bin/bwrap ]; then
                 {"name":"bash","arguments":{"command":"git push origin +main","network":true}},
                 {"name":"bash","arguments":{"command":"cat f.txt"}},
                 {"name":"bash","arguments":{"command":"cat f.txt; rm f.txt"}},
-                {"name":"fetch","arguments":{"url":"http://127.0.0.1:1/"}}]},
+                {"name":"fetch","arguments":{"url":"http://127.0.0.1:1/"}},
+                {"name":"bash","arguments":{"command":"git push origin loose","network":true}},
+                {"name":"bash","arguments":{"command":"git push origin packed","network":true}},
+                {"name":"bash","arguments":{"command":"git push nowhere","network":true}},
+                {"name":"bash","arguments":{"command":"git push -q origin main","network":true}}]},
  {"content":"end"}]
 EOF2
-  mkdir -p "$W/safe" && echo KEPT >"$W/safe/f.txt"
+  mkdir -p "$W/safe/sub" && echo KEPT >"$W/safe/f.txt"
+  (cd "$W/safe" && git init -q -b main && git init -q --bare o.git && git remote add origin "$W/safe/o.git" && git add f.txt &&
+    git -c user.name=t -c user.email=t@t commit -qm x && git tag packed && git pack-refs --all && git tag loose)
   for on in safe off; do
     serve "$W/safe.json"
     (cd "$W/safe" && AWL_MODE=ask AWL_APPROVE=$on "$AWL" -p go >/dev/null 2>&1)
@@ -1684,14 +1690,25 @@ import json, os, sys
 m = json.loads(open(sys.argv[1]).readlines()[-1])["messages"]
 r = [x["content"] for x in m if x["role"] == "tool"]
 said = "does not cover it: "
-print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) else x.split(said)[1].split("\n")[0] if said in x else x.split("\n")[0][:7] for x in r))' "$LOG")
+print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) else x.split(said)[1].split("\n")[0] if said in x else x.split("\n")[0][:11].split(":")[0] for x in r))' "$LOG")
     case $on in
-      safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address." ;;
-      off) want="not run | not run | not run | not run | not run" ;;
+      safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address. | it publishes a tag. | it publishes a tag. | not a remote this project has. | (no output)" ;;
+      off) want="not run$(printf ' | not run%.0s' 1 2 3 4 5 6 7 8)" ;;
     esac
-    [ "$got" = "$want" ] && [ -e "$W/safe/f.txt" ] && ok "AWL_APPROVE=$on under -p: $got" || bad "AWL_APPROVE=$on under -p" "got '$got' want '$want'"
+    pushed=$(git -C "$W/safe/o.git" for-each-ref --format='%(refname)')
+    [ "$got" = "$want" ] && [ -e "$W/safe/f.txt" ] && [ "$pushed" = refs/heads/main ] && ok "AWL_APPROVE=$on under -p: $got" || bad "AWL_APPROVE=$on under -p" "got '$got' want '$want'; pushed: $pushed"
     stop
   done
+  # a repository that a command makes in the folder awl runs in: its config, and so its origin, is the model's
+  cat >"$W/own.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"git init -q && git remote add origin ../o.git && echo MADE"}},
+                {"name":"bash","arguments":{"command":"git push origin main","network":true}}]},{"content":"end"}]
+EOF2
+  serve "$W/own.json"
+  (cd "$W/safe/sub" && AWL_APPROVE=safe "$AWL" -p go >/dev/null 2>&1)
+  got=$(tail -1 "$LOG")
+  [[ $got == *MADE* && $got == *"does not cover it: awl cannot tell where the push goes."* ]] && ok "AWL_APPROVE=safe: a push from a repository the model made is refused" || bad "AWL_APPROVE=safe: the model's own repository" "$got"
+  stop
 else
   skip "AWL_APPROVE under -p (no bwrap)"
 fi

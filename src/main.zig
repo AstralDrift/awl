@@ -696,7 +696,6 @@ fn gatewayKey(buf: []u8) ?[]const u8 {
 }
 
 test {
-    _ = @import("approve.zig");
     _ = @import("plan.zig");
     _ = @import("wrap.zig");
     _ = @import("lex.zig");
@@ -742,4 +741,5 @@ test {
     _ = @import("marked.zig");
     _ = @import("terminal.zig");
     _ = @import("quota_test.zig");
+    _ = @import("approve_test.zig");
 }

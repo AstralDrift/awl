@@ -1098,76 +1098,69 @@ def approve_safe():
         return p, f
     p, f = start(AWL_MODE="auto")
     out = [b""]
-    seen = lambda: re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+    seen = lambda: " ".join(re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").replace("\u258c", " ").split())
 
     def until(pat, t=10.0):
         end = time.time() + t
-        while pat.encode() not in out[0] and pat not in seen() and time.time() < end:
+        while pat not in seen() and pat.encode() not in out[0] and time.time() < end:
             if select.select([f], [], [], 0.05)[0]:
                 try:
                     out[0] += os.read(f, 65536)
                 except OSError:
                     break
-        return pat.encode() in out[0] or pat in seen()
+        return pat in seen() or pat.encode() in out[0]
 
     def results():
         return [x["content"] for x in json.loads(log_lines(lg)[-1])["messages"] if x["role"] == "tool"]
 
     def turn(text, over, answer=None):
-        """Send `text`; answer the question when there is one to expect. Was there one?"""
+        """Send `text`, and `answer` to the question when one is expected. Was there one?"""
         out[0] = b""
         os.write(f, text.encode() + b"\r")
-        if answer:
-            until(ASKS)
+        if answer and until(ASKS):
             time.sleep(READ)
             os.write(f, answer)
-        done = until(over)
-        time.sleep(0.3)
-        return done and ASKS.encode() in out[0]
+        until(over)
+        return back_at_prompt(f, out, d, out[0].find(over.encode())) and ASKS.encode() in out[0]
 
     def command(text, said):
         out[0] = b""
         os.write(f, text.encode() + b"\r")
-        r = until(said)
-        time.sleep(0.3)
-        return r
-    until("Auto \u00b7 approve safe")
-    check("AWL_APPROVE=safe: the status line shows it", "Auto \u00b7 approve safe" in seen(), seen()[-300:])
+        return until(said)
+    host = os.readlink("/proc/self/ns/net")
+    shown = until("Auto \u00b7 approve safe")
     asked = turn("push", "one over")
     r = results()
     check("/approve safe: an ordinary push runs without a question", not asked and pushed() == git("rev-parse", "main"), (asked, pushed(), r))
-    check("/approve safe: the command had the host's network, and the model is told why it ran",
-          r[1].startswith(os.readlink("/proc/self/ns/net")) and "\n[ran with network, allowed by the user's setting for commands that destroy nothing]" in r[1], r[1])
-    check("/approve safe: the row says that it ran because of it", len(re.findall("ran as safe", seen())) == 2, seen()[-600:])
+    check("/approve safe: the command had the host's network; the row, the status line and the result say why it ran",
+          r[1].startswith(host) and "\n[ran with network, allowed by the user's setting for commands that destroy nothing]" in r[1] and seen().count("ran as safe") == 2 and shown, (r[1], shown, seen()[-600:]))
     git("commit", "-q", "--amend", "-m", "other")
     before = pushed()
     asked = turn("force", "two over", b"n")
-    text = " ".join(seen().replace("▌", " ").split())  # the question's margin
-    check("/approve safe: a forced push asks, and the question says why", asked and "does not cover it: a force push." in text and "gets the network" in text, text[:1500])
-    check("/approve safe: declined, nothing was pushed", pushed() == before != "" and "declined" in results()[-1], (pushed(), results()[-1]))
-    check("/approve off: said", command("/approve off", "approve off: the mode alone decides"), seen()[-300:])
-    check("/approve off: the same command asks again", turn("look", "three over", b"n") and "does not cover" not in seen() and "declined" in results()[-1], results()[-1])
-    check("/approve with a wrong word changes nothing", command("/approve all", "/approve safe or /approve off") and "approve: off" in seen(), seen()[-300:])
+    check("/approve safe: a forced push asks, and the question says why", asked and "gets the network, for this call only. /approve safe does not cover it: a force push." in seen() and pushed() == before != "" and "declined" in results()[-1], (pushed(), results()[-1], seen()[:1500]))
+    wrong = command("/approve all", "/approve safe or /approve off") and until("approve: safe")
+    said = command("/approve off", "approve off: the mode alone decides")
+    check("/approve off: the same command asks; a wrong word changes nothing", wrong and said and turn("look", "three over", b"n") and "does not cover" not in seen() and "declined" in results()[-1], (wrong, said, results()[-1]))
     command("/approve safe", "approve safe: fetches")
     asked = turn("again", "four over")
     m = [x["content"] for x in json.loads(log_lines(lg)[-1])["messages"] if x["role"] == "user"][-1]
-    check("/approve safe: on again, runs unasked, told to the model", not asked and results()[-1].startswith(os.readlink("/proc/self/ns/net")) and "[The user turned on /approve safe" in m, (asked, results()[-1], m[:200]))
+    check("/approve safe: on again, runs unasked, told to the model", not asked and results()[-1].startswith(host) and "[The user turned on /approve safe" in m, (asked, results()[-1], m[:200]))
     command("/mode plan", "mode: Plan")
-    check("/approve safe: Plan mode still asks", turn("plan", "five over", b"n") and "declined" in results()[-1], results()[-1])
+    plan = turn("plan", "five over", b"n") and "declined" in results()[-1]
     command("/mode auto", "mode: Auto")
-    check("/approve safe: a guarded file still asks", turn("agents", "six over", b"n") and not os.path.exists(os.path.join(d, "AGENTS.md")), results()[-1])
+    file = turn("agents", "six over", b"n") and not os.path.exists(os.path.join(d, "AGENTS.md"))
+    check("/approve safe: Plan mode and a guarded file still ask", plan and file, (plan, file, results()[-1]))
     command("/mode ask", "mode: Supervised")
     asked = turn("look", "seven over", b"n")
     r = results()
-    check("/approve safe in Supervised: cat runs, rm asks", asked and "it can delete or overwrite files" in " ".join(seen().replace("▌", " ").split()) and r[-2].startswith("one\n") and "declined" in r[-1] and os.path.exists(os.path.join(d, "f.txt")), r[-2:])
+    check("/approve safe in Supervised: cat runs, rm asks", asked and "does not cover it: it can delete or overwrite files." in seen() and r[-2].startswith("one\n") and "declined" in r[-1] and os.path.exists(os.path.join(d, "f.txt")), r[-2:])
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     sdir = os.path.join(state, "awl", "sessions")
     recs = [json.loads(l) for x in sorted(os.listdir(sdir)) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"tool"')]
     got = [(r["status"], r.get("by"), r.get("net", False)) for r in recs]
-    check("records: by safe for what ran because of /approve safe",
-          got == [("ok", "safe", True), ("ok", "safe", True), ("declined", "user", False), ("declined", "user", False), ("ok", "safe", True),
-                  ("declined", "user", False), ("declined", "user", False), ("ok", "safe", False), ("declined", "user", False)], got)
+    no = ("declined", "user", False)
+    check("records: by safe for what ran because of /approve safe", got == [("ok", "safe", True), ("ok", "safe", True), no, no, ("ok", "safe", True), no, no, ("ok", "safe", False), no], got)
     p, f = start(AWL_MODE="auto", AWL_NETWORK="off")
     out[0] = b""
     until("\u203a ")
