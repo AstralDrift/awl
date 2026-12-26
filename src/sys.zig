@@ -382,6 +382,9 @@ pub fn eventPoll() linux.pollfd {
     return .{ .fd = if (event != null and !in_event) event_fd else -1, .events = linux.POLL.IN, .revents = 0 };
 }
 
+pub var late_fd: fd_t = -1;
+pub var on_late: *const fn () void = undefined;
+
 /// Output held for the next frame: waits wake by `settle_at` (ns, 0: nothing due) and run `settle`.
 pub var settle: ?*const fn () void = null;
 pub var settle_at: u64 = 0;

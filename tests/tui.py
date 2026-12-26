@@ -2277,6 +2277,116 @@ def typed_before():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def named_model():
+    """AWL_MODEL set: the prompt does not wait for the server's model list. The list's answer still counts from the first
+    message on, which goes out on the connection the list came on, TLS or not."""
+    import socket
+    import ssl
+    import threading
+    d = tempfile.mkdtemp()
+    got, held, conns = [], threading.Event(), [0]
+    ctx = [None]
+
+    def serve(c):
+        conns[0] += 1
+        me = conns[0]
+        try:
+            r = (ctx[0].wrap_socket(c, server_side=True) if ctx[0] else c).makefile("rwb")
+            while line := r.readline():
+                n = 0
+                while (h := r.readline().strip()):
+                    if h.lower().startswith(b"content-length:"):
+                        n = int(h.split(b":")[1])
+                body = r.read(n)
+                if line.startswith(b"GET"):
+                    held.wait(30)
+                    b = json.dumps({"data": [{"id": "first", "context_length": 9000}, {"id": "named", "context_length": 77000}]}).encode()
+                else:
+                    got.append((me, json.loads(body)["messages"][-1]["content"]))
+                    b = b'data: {"choices":[{"delta":{"content":"answer %d."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n' % len(got)
+                r.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(b) + b)
+                r.flush()
+        except (OSError, ValueError):
+            pass
+
+    s = socket.create_server(("127.0.0.1", 0))
+
+    def accept():
+        while True:
+            try:
+                c = s.accept()[0]
+            except OSError:
+                return
+            threading.Thread(target=serve, args=(c,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+
+    def begin(url, **extra):
+        got.clear()
+        held.clear()
+        conns[0] = 0
+        shutil.rmtree(os.path.join(d, "state"), ignore_errors=True)
+        g = Glass(d, url, AWL_MODEL="named", AWL_WELCOME="off", **extra)
+        return g, g.until(b"named")  # the welcome and the status line name the model; the list is still held back
+
+    def window(g, k):
+        os.write(g.f, b"/context\r")
+        return g.until(b" of %dk" % k)
+
+    def end(g):
+        os.kill(g.pid, signal.SIGKILL)
+        os.waitpid(g.pid, 0)
+        os.close(g.f)
+
+    try:
+        cert, key = os.path.join(d, "c.pem"), os.path.join(d, "k.pem")
+        for name in ("http", "https"):
+            url = "http://127.0.0.1:%d" % s.getsockname()[1]
+            extra = {}
+            if name == "https":
+                if not shutil.which("openssl"):
+                    print("skip a named model over https (no openssl)")
+                    continue
+                subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"], check=True, stderr=subprocess.DEVNULL)
+                ctx[0] = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx[0].load_cert_chain(cert, key)
+                url, extra = url.replace("http://127.0.0.1", "https://localhost"), {"AWL_CA_FILE": cert}
+            g, up = begin(url, **extra)
+            check(f"a named model, {name}: the prompt is up before the server has listed its models", up and not held.is_set(), g.out[-300:])
+            os.write(g.f, b"one\r")
+            g.wait(0.3)
+            early = list(got)
+            held.set()
+            ok = g.until(b"answer 1.")
+            os.write(g.f, b"two\r")
+            ok = g.until(b"answer 2.") and ok
+            check(f"a named model, {name}: the first message has the list's answer and goes on its connection", ok and early == [] and got == [(1, "one"), (1, "two")] and window(g, 77), (early, got, g.out[-300:]))
+            end(g)
+        g, up = begin(url, **extra)
+        os.write(g.f, b"one\r")
+        ok = g.until(b"answer 1.", 10)
+        check("a named model: a list that never comes holds the first message up only for a while", up and ok and [t for _, t in got] == ["one"] and not held.is_set(), (got, g.out[-300:]))
+        held.set()
+        g.wait(0.5)
+        os.write(g.f, b"two\r")
+        ok = g.until(b"answer 2.")
+        check("a named model: a late answer sets the window and leaves the connection in use alone", ok and len({c for c, _ in got}) == 1 and got[0][0] != 1 and window(g, 77), (got, g.out[-300:]))
+        end(g)
+        g, up = begin(url, AWL_CTX="50000", **extra)
+        held.set()
+        os.write(g.f, b"one\r")
+        check("a named model: AWL_CTX goes before the list", g.until(b"answer 1.") and window(g, 50), g.out[-300:])
+        end(g)
+        if ctx[0]:
+            g, up = begin(url)
+            g.until(lambda: g.closed, 5)
+            code = os.waitstatus_to_exitcode(os.waitpid(g.pid, 0)[1])
+            check("a named model: a certificate awl does not trust ends it with the reason, the terminal as it was", code == 2 and g.as_found() and b"AWL_CA_FILE=path points at" in g.out, (code, g.out[-300:]))
+    finally:
+        s.close()
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def welcome_owl():
     """The owl plays above a prompt that is already in use, on a fresh start in a tall terminal: whatever is
     typed, sent or resized meanwhile, the text is exact and the finished owl is in the scrollback once. Never
@@ -2534,6 +2644,7 @@ polish()
 welcome_owl()
 welcome_vector()
 typed_before()
+named_model()
 
 
 def todo_panel():
