@@ -564,7 +564,10 @@ fn key(k: Key) ?Action {
                         'a' => "a",
                         else => "n",
                     };
-                    _ = agents.putSidecar(x.path(&pb), ".answer", ans);
+                    if (!agents.putSidecar(x.path(&pb), ".answer", ans)) {
+                        flash(true, "the answer could not be saved: the agent still waits for it", .{});
+                        return null;
+                    }
                     q_top = 0;
                     flash(false, "{s}", .{if (c == 'd') "denied" else "allowed"});
                 } else if (c == 'd') {
@@ -709,7 +712,11 @@ fn submit() ?Action {
             } else notSent(m, "could not start an agent");
         } else notSent(m, "no session is selected"),
         .rename => if (r) |x| {
-            _ = agents.putSidecar(x.path(&pb), ".title", sent);
+            if (!agents.putSidecar(x.path(&pb), ".title", sent)) {
+                mode = m;
+                flash(true, "the name could not be saved", .{});
+                return null;
+            }
             rescan();
         },
         .confirm_delete => deleteAsked(),
