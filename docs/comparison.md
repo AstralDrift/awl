@@ -18,7 +18,7 @@ RTX 4090.
 | Solved, of the 23 tasks with no earlier awl run | 18 (78.3%) | not compared |
 
 - **Pi's result** is the one on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard),
-  as it stood on 2026-12-26 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/main/index.json),
+  as it stood on 2026-12-26 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/5ba5f2ff49fd97343f4ad7b36425d7ae4fde623b/index.json),
   row `muse15-q4`). The board averages each task over its runs first, which gives 74.6%, with a 95%
   interval from 66.7% to 82.6%. We did not run Pi on all tasks ourselves.
 - **Tasks without a score.** Since 2026-12-24 the board leaves out a task that a fault left without a score, one in Pi's first
@@ -48,8 +48,8 @@ RTX 4090.
     and awl did not open it.
 - **How sure it is.** The lead could still be luck. Against Pi's best run (66 of 88) it is 11.4 points, with a 95% interval
   from about 0 to 23. If both were equally good, a gap this large in either direction would come up by chance about 8 times in
-  100 (Fisher's exact test, two-sided, p = 0.085). Pi's first two runs together make luck less likely (p = 0.038), but that
-  test takes two runs of one task as two separate tasks, so it says too much.
+  100 (Fisher's exact test, two-sided, p = 0.085). All three of Pi's runs together make
+  luck less likely (p = 0.026), but that test takes three runs of one task as three separate tasks, so it says too much.
 - **Development tasks.** awl had been run before on 65 of the 88 tasks and solved 58 of those. That counts version 2.0 of the
   same tasks and runs that were stopped; some tasks had been run dozens of times. awl's `fetch` tool came out of one of them,
   sqlite-db-truncate.
@@ -68,7 +68,7 @@ It looks for crashes and hangs; it is too small to be a score. There were none: 
   setup could not grade them. awl had been run before on one of the 22, from DeepSWE.
 - **Not solved (5).** jekyll-9141, react-lead-form, gsea-proteomics, kgateway-consistent-hash-policy and
   koota-query-predicates. Each time awl said it was done.
-- **Length limit.** Three replies repeated the same digits until they reached 32,768 tokens, and awl asked again
+- **Length limit.** Three replies repeated the same numbers until they reached 32,768 tokens, and awl asked again
   ([#341](https://github.com/AstralDrift/awl/issues/341)). Both tasks were solved.
 - **Sandbox.** The task's container was the sandbox; awl's own was off.
 
