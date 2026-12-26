@@ -2090,6 +2090,13 @@ fn isRule(cell: []const u8) bool {
     return t.len > 0 and std.mem.allEqual(u8, t, '-');
 }
 
+fn isRuleRow(line: []const u8, no: usize) bool {
+    if (no > 1 or line.len == 0) return false;
+    var cells = std.mem.splitScalar(u8, std.mem.trim(u8, std.mem.trim(u8, line, " "), "|"), '|');
+    while (cells.next()) |c| if (!isRule(c)) return false;
+    return true;
+}
+
 fn flushTable() void {
     if (tbl.len == 0) return;
     defer tbl.reset();
@@ -2098,14 +2105,15 @@ fn flushTable() void {
     var right: [16]bool = .{false} ** 16;
     var ncols: usize = 0;
     var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |line| {
+    var no: usize = 0;
+    while (it.next()) |line| : (no += 1) {
         var cells = std.mem.splitScalar(u8, std.mem.trim(u8, std.mem.trim(u8, line, " "), "|"), '|');
         var k: usize = 0;
-        var rule = true;
+        const rule = isRuleRow(line, no);
         while (cells.next()) |c| : (k += 1) {
             if (k == widths.len) return rawTable(text);
-            if (!isRule(c)) rule = false else right[k] = std.mem.endsWith(u8, std.mem.trim(u8, c, " "), "-:") and std.mem.trim(u8, c, " ")[0] != ':';
-            if (!isRule(c)) widths[k] = @max(widths[k], cellWidth(std.mem.trim(u8, c, " ")));
+            if (rule) right[k] = std.mem.endsWith(u8, std.mem.trim(u8, c, " "), "-:") and std.mem.trim(u8, c, " ")[0] != ':';
+            if (!rule) widths[k] = @max(widths[k], cellWidth(std.mem.trim(u8, c, " ")));
         }
         if (line.len > 0 and !rule) ncols = @max(ncols, k);
     }
@@ -2128,15 +2136,10 @@ fn flushTable() void {
     it = std.mem.splitScalar(u8, text, '\n');
     var row: usize = 0;
     var cb: [8192]u8 = undefined; // this row's cells, markers dropped
-    while (it.next()) |line| {
-        if (line.len == 0) continue;
+    no = 0;
+    while (it.next()) |line| : (no += 1) {
+        if (line.len == 0 or isRuleRow(line, no)) continue;
         var cells = std.mem.splitScalar(u8, std.mem.trim(u8, std.mem.trim(u8, line, " "), "|"), '|');
-        var peek = cells;
-        var rule = true;
-        while (peek.next()) |c| if (!isRule(c)) {
-            rule = false;
-        };
-        if (rule) continue;
         var cell: [16][]const u8 = .{""} ** 16;
         var n: usize = 0;
         var k: usize = 0;
@@ -2193,15 +2196,10 @@ fn tableRecords(text: []const u8, ncols: usize) void {
     var head: [16][]const u8 = .{""} ** 16; // a ragged row may have more cells than the header
     var it = std.mem.splitScalar(u8, text, '\n');
     var row: usize = 0;
-    while (it.next()) |line| {
-        if (line.len == 0) continue;
+    var no: usize = 0;
+    while (it.next()) |line| : (no += 1) {
+        if (line.len == 0 or isRuleRow(line, no)) continue;
         var cells = std.mem.splitScalar(u8, std.mem.trim(u8, std.mem.trim(u8, line, " "), "|"), '|');
-        var peek = cells;
-        var rule = true;
-        while (peek.next()) |c| if (!isRule(c)) {
-            rule = false;
-        };
-        if (rule) continue;
         var k: usize = 0;
         while (cells.next()) |c0| : (k += 1) {
             if (k == ncols) break;
@@ -3254,13 +3252,22 @@ pub fn expand(no: usize) void {
 /// The project directory: shown as relative paths in tool lines and notes.
 pub var cwd: []const u8 = "";
 
+pub fn homeShort(path: []const u8, out: []u8) []const u8 {
+    const home = std.mem.trimEnd(u8, sys.getenv("HOME") orelse "", "/");
+    if (home.len < 2 or !std.mem.startsWith(u8, path, home)) return path;
+    const rest = path[home.len..];
+    if (rest.len > 0 and rest[0] != '/') return path;
+    return std.fmt.bufPrint(out, "~{s}", .{rest}) catch path;
+}
+
 /// `s` with every "<cwd>/" removed (and a bare "<cwd>" shown as "."), into `out`.
 pub fn shorten(s: []const u8, out: []u8) []const u8 {
     if (cwd.len < 2) return s[0..@min(s.len, out.len)];
     var n: usize = 0;
     var i: usize = 0;
     while (i < s.len and n < out.len) {
-        if (std.mem.startsWith(u8, s[i..], cwd)) {
+        const inside_a_path = i > 0 and (std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] >= 0x80 or std.mem.indexOfScalar(u8, "/._-+~", s[i - 1]) != null);
+        if (!inside_a_path and std.mem.startsWith(u8, s[i..], cwd)) {
             const after = i + cwd.len;
             if (after < s.len and s[after] == '/') {
                 i = after + 1;
@@ -3817,6 +3824,12 @@ test "a table's columns line up under wide characters and signs; ---: aligns rig
         "   lexer  ❌ 🚀   120\n", "| Test | OK | Time |\n|---|---|---:|\n| 解析 | ✅ | 7 |\n| lexer | ❌ 🚀 | 120 |\n");
 }
 
+test "a table's row of dashes is a row, and a dash in a cell changes no column's side" {
+    const rule = "\n   " ++ "─" ** 5 ++ "\n";
+    try expectMd("   k   n" ++ rule ++ "   -   -\n   x  12\n   y   -\n", "| k | n |\n|---|---:|\n| - | - |\n| x | 12 |\n| y | - |\n");
+    try expectMd("   k  n" ++ "\n   " ++ "─" ** 6 ++ "\n   -  ---\n", "| k | n |\n|---|---|\n| - | --- |\n");
+}
+
 test "a reply's rows end between words, a list item's later rows under its text; a long line of code never starts at the edge" {
     try expectMd(" ● • " ++ "alpha beta " ** 6 ++ "alpha\n     beta " ++ "alpha beta " ** 3 ++ "end\n     " ++ "x = 1; " ** 10 ++ "x = \n     1; " ++ "x = 1; " ** 3 ++ "\n", "- " ++ "alpha beta " ** 10 ++ "end\n```\n" ++ "x = 1; " ** 14 ++ "\n```\n");
 }
@@ -4016,12 +4029,26 @@ test "copy: last code block and OSC 52" {
     try tt.expectEqualStrings("\x1b]52;c;aGk=\x07", try render(clipboard, .{"hi"}));
 }
 
+test "~ stands for the home folder and what is in it, not for a folder beside it" {
+    const was = sys.envp;
+    defer sys.envp = was;
+    var b: [64]u8 = undefined;
+    for ([_][*:0]const u8{ "HOME=/home/al", "HOME=/home/al/" }) |home| {
+        sys.envp = &.{home};
+        for ([_][2][]const u8{ .{ "/home/alice/x", "/home/alice/x" }, .{ "/home/al/x", "~/x" }, .{ "/home/al", "~" }, .{ "/srv/home/al", "/srv/home/al" } }) |c| try tt.expectEqualStrings(c[1], homeShort(c[0], &b));
+    }
+    sys.envp = &.{"HOME=/"};
+    try tt.expectEqualStrings("/x", homeShort("/x", &b));
+}
+
 test "paths under the project are shown relative" {
     cwd = "/home/u/proj";
     defer cwd = "";
     var b: [128]u8 = undefined;
     try tt.expectEqualStrings("src/a.zig and cd . && ls", shorten("/home/u/proj/src/a.zig and cd /home/u/proj && ls", &b));
     try tt.expectEqualStrings("/home/u/project/x", shorten("/home/u/project/x", &b)); // not a prefix match
+    for ([_][]const u8{ "/home/u/proj/backup/home/u/proj/a.txt", "/mnt/home/u/proj/a.txt", "cat /mnt/home/u/proj", "a.d/home/u/proj/x", "\u{e9}/home/u/proj/x" }, [_][]const u8{ "backup/home/u/proj/a.txt", "/mnt/home/u/proj/a.txt", "cat /mnt/home/u/proj", "a.d/home/u/proj/x", "\u{e9}/home/u/proj/x" }) |s, want| try tt.expectEqualStrings(want, shorten(s, &b));
+    try tt.expectEqualStrings("(a) \"b\" X=c:d", shorten("(/home/u/proj/a) \"/home/u/proj/b\" X=/home/u/proj/c:/home/u/proj/d", &b));
 }
 
 test "a question's rows: nothing hidden, wrapped at words and between commands, with a mark" {

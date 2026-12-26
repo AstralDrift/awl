@@ -455,10 +455,7 @@ pub fn repl() u8 {
 
 /// The project folder with ~ for $HOME.
 fn homeDir(ob: []u8) []const u8 {
-    const dir = session.start_cwd;
-    const home = sys.getenv("HOME") orelse "";
-    if (home.len > 1 and std.mem.startsWith(u8, dir, home)) return std.fmt.bufPrint(ob, "~{s}", .{dir[home.len..]}) catch dir;
-    return dir;
+    return ui.homeShort(session.start_cwd, ob);
 }
 
 /// The checked-out branch (or short commit) of the git repo holding the project, read
@@ -2399,9 +2396,7 @@ fn cmdTheme(_: []const u8, _: marked.Text) bool {
 
 fn cmdHelp(_: []const u8, _: marked.Text) bool {
     var pb: [4096]u8 = undefined;
-    const home = sys.getenv("HOME") orelse "";
-    const sp = session.path;
-    const spath = if (home.len > 1 and std.mem.startsWith(u8, sp, home)) std.fmt.bufPrint(&pb, "~{s}", .{sp[home.len..]}) catch sp else sp;
+    const spath = ui.homeShort(session.path, &pb);
     var pl = Buf.init(1 << 16);
     defer pl.free();
     prompts.list(agent.projectRoot(session.start_cwd), &pl);
