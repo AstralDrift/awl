@@ -7,6 +7,8 @@ set -eu
 cd "$(dirname "$0")/.."
 ZIG=${1:-zig}
 rc=0
+parts=$(mktemp)
+trap 'rm -f "$parts"' EXIT
 fail() { echo "LINT FAIL: $*"; rc=1; }
 ok() { echo "ok  $*"; }
 # AWL_LINT_TEST leaves tests out (1: tests/lint_test.sh; rules: the other self-tests too). On CI that is for
@@ -173,7 +175,9 @@ if out=$(python3 tests/facts.py --test); then ok "the docs repeat the code's val
 
 # CI runs the end-to-end suite as parts, in jobs of their own: every check is in one, and every part is a
 # job that the merge and the release wait for.
-selftest tests/parts_test.sh "every end-to-end check is in a CI part, every part in a job"
+# Beside the checks below, which take as long; its result is under shellcheck's.
+selftest tests/parts_test.sh "every end-to-end check is in a CI part, every part in a job" >"$parts" &
+parts_pid=$!
 
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 # tests/good.txt: the checks that caught a real mistake, so that none goes unnoticed.
@@ -298,6 +302,9 @@ if have shellcheck; then
   # shellcheck disable=SC2086
   if shellcheck -S warning $sh_files; then ok shellcheck; else fail shellcheck; fi
 fi
+wait $parts_pid || true
+cat "$parts"
+if ! grep -qE '^(ok|skip) ' "$parts"; then rc=1; fi # no line at all fails too
 if have ruff; then
   # Pyflakes and syntax errors only: unused names, undefined names, bad imports.
   # shellcheck disable=SC2086
