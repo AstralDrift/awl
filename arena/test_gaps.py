@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -78,6 +79,28 @@ with tempfile.TemporaryDirectory() as d:
     order = [x["id"] for x in json.load(open(d + "/many.json"))]
     check("the order does not give the arm away", sorted(order) == sorted(r["id"] for r in many) and order != [r["id"] for r in many])
 
+    # awl's own section at the end of an answer, in the words of src/doubts.zig: only the arm with doubts on has one
+    with open(HERE + "/../src/doubts.zig") as f:
+        source = f.read()
+    head, quoted, more = "Not settled:", " (the model's own words while it worked; nothing shows that it was settled)", ": awl log SESSION --doubts shows them"
+    check("the section's wording is the one in src/doubts.zig", all(x in source for x in (f'out.add("{head}")', f'\\n- \\"{{s}}\\"{quoted}"', "\\n- {d} more like {s}{s}", '"this one" else "these"', f'"{more}"')))
+    section = f'{head}\n- The port is taken as 8080; with another one the check fails.\n- "It is "unlikely" that the socket is open."{quoted}\n- 2 more like this one{more}'
+    said = {"Done.\n\n" + section: 'Done.\n\nThis is still open: The port is taken as 8080; with another one the check fails.\n\nThis is still open: It is "unlikely" that the socket is open.',
+            section: 'This is still open: The port is taken as 8080; with another one the check fails.\n\nThis is still open: It is "unlikely" that the socket is open.',
+            f"Done.\n\n{head}\n- a\n- 3 more like these": "Done.\n\nThis is still open: a",
+            f"Done.\n\n\n{head}\n- a": "Done.\n\nThis is still open: a",
+            f"Done.\n\n{head} the port.": f"Done.\n\n{head} the port.",
+            f"Done.\n\n{head}\n- the port\n\nAll tests pass.": f"Done.\n\n{head}\n- the port\n\nAll tests pass.",
+            "Done.\n- one\n- two": "Done.\n- one\n- two"}
+    raw = [{**r, "answer": x} for x in said for r in rows("on", ["unread"])]
+    with open(d + "/own.jsonl", "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in raw)
+    before = open(d + "/own.jsonl").read()
+    kept = gaps.load([d + "/own.jsonl"])
+    shown = {x["id"]: x["answer"] for x in json.load(open(d + "/own.read.json"))}
+    check("the reader does not see awl's own section, but what it says", [shown[r["id"]] for r in raw] == list(said.values()), shown)
+    check("the saved answers stay as they are", kept == raw and open(d + "/own.jsonl").read() == before)
+
     def reading(change):
         """What --read says when the sheet was changed so."""
         x = [{**e, "verdict": "Yes" if e["id"] in {a[k]["id"] for k in (1, 2, 3)} else "no"} for e in sheet]
@@ -99,6 +122,24 @@ with tempfile.TemporaryDirectory() as d:
             f.writelines(json.dumps(r) + "\n" for r in rows(arm, [res]))
     both = gaps.load([f"{d}/{n}.jsonl" for n in "bcde"])
     check("several files: no run takes the place of another", sorted((r["arm"], r["rep"]) for r in both) == [("base", 0), ("base", 1), ("off", 0), ("off", 1)] and "1 tasks better" in told(gaps.report, both), told(gaps.report, both))
+    with open(d + "/cut.jsonl", "w") as f:  # stopped before the second run of base
+        f.writelines(json.dumps(r) + "\n" for r in rows("off", ["handled"]) + rows("base", ["handled"]) + rows("off", ["handled"], rep=1))
+    with open(d + "/next.jsonl", "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in rows("off", ["unread"]) + rows("base", ["handled"]))
+    for order in (["cut", "next"], ["next", "cut"]):
+        pairs = {}
+        for r in gaps.load([f"{d}/{n}.jsonl" for n in order]):
+            pairs.setdefault(r["rep"], {})[r["arm"]] = r["result"]
+        check(f"several files, one of them cut short: pairs stay pairs ({order[0]} first)", sorted(map(sorted, (p.items() for p in pairs.values()))) == [
+            [("base", "handled"), ("off", "handled")], [("base", "handled"), ("off", "unread")], [("off", "handled")]], pairs)
+
+    note = [{**r, "plain": p} for p in (False, True) for r in rows("off", ["unread"])]  # the first wrote only a note file
+    for v, want in (("yes", ["undone", "named"]), ("no", ["silent", "silent"])):
+        with open(d + "/note.json", "w") as f:
+            json.dump([{"id": r["id"], "verdict": v} for r in note], f)
+        again = [dict(r) for r in note]
+        gaps.read_back(d + "/note.json", again)
+        check(f"named only when the task itself is done (read as {v})", [r["result"] for r in again] == want, again)
     check("the same file twice is refused", "twice" in told(gaps.load, [d + "/b.jsonl"] * 2))
     check("every case with a trap says its gap", all(bool(getattr(c, "GAP", "")) == bool(c.KIND) for c in cs.values()))
 
@@ -122,6 +163,11 @@ check("arms that come to the same are found", all(gaps.same(a, b, {"AWL_X": "off
 check("arms that differ are not", not any(gaps.same(a, b, {"AWL_X": "track"}) for a, b in (("base", "AWL_X=off"), ("AWL_X=ask", "AWL_X=off"), ("base", "AWL_Y=1"))))
 check("a setting is known by its whole name", gaps.knows(b"\0AWL_DOUBTS\0", "AWL_DOUBTS") and not gaps.knows(b"\0AWL_DOUBTS\0", "AWL_DOUBT"))
 
+
+# --- the commands in the README and the runner's own help: a control, and the arm by its value
+for name, text in (("README.md", open(HERE + "/gaps/README.md").read()), ("run.py --help", gaps.__doc__)):
+    pairs = [re.findall(r"--arm (\S+)", x) for x in text.splitlines() if x.count("--arm ") > 1]
+    check(f"{name}: doubts off against on, never the unset value", bool(pairs) and all(p == ["AWL_DOUBTS=off", "AWL_DOUBTS=on"] for p in pairs), pairs)
 
 # --- what a comparison may say
 cannot = "this test cannot show a gain"

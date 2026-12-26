@@ -476,7 +476,9 @@ pub fn did(name: []const u8, args: []const u8) bool {
     const changes = eq(u8, name, "write") or eq(u8, name, "edit");
     var value = Buf.init(args.len + 1);
     defer value.free();
-    var reads = false;
+    var commands: usize = 0;
+    var works = false;
+    var is_command = false;
     var skip = false;
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, args, i, '"')) |a| {
@@ -485,18 +487,22 @@ pub fn did(name: []const u8, args: []const u8) bool {
         const raw = args[a + 1 .. @min(i, args.len)];
         i += 1;
         if (i < args.len and std.mem.startsWith(u8, std.mem.trimStart(u8, args[i..], " \t\r\n"), ":")) {
-            skip = changes and !isOne(raw, &.{ "path", "file_path", "filePath", "absolute_path", "file", "filename" });
-            reads = eq(u8, name, "bash") and (reads or eq(u8, raw, "command"));
+            const key = @import("tools.zig").awlName(raw) orelse raw;
+            skip = changes and !eq(u8, key, "path");
+            is_command = eq(u8, name, "bash") and eq(u8, key, "command");
             continue;
         }
         if (skip) continue;
         value.reset();
         const v = unquote(raw, value.extend(raw.len));
-        if (reads) reads = onlyReads(v);
+        if (is_command) {
+            commands += 1;
+            works = works or !onlyReads(v);
+        }
         oneLine(v, &ran);
         ran.byte('\n');
     }
-    if (eq(u8, name, "bash")) return !reads;
+    if (eq(u8, name, "bash")) return works or commands == 0;
     return changes or eq(u8, name, "agy");
 }
 
@@ -1337,6 +1343,27 @@ test "what counts as work, and what a call leaves as evidence" {
     try t.expect(did("edit", "{\"path\":\"b.py\",\"edits\":[{\"old_string\":\"secret one\",\"new_string\":\"two\"}]}"));
     try t.expect(did("bash", "{\"command\":\"a  -v\",\"then\":[{\"command\":\"b\\n\"}]}"));
     try t.expectEqualStrings("make \"all\"\nls\nsrc/a.zig\nb.py\na -v\nb \n", ran.items());
+}
+
+test "did: a call works when any command in it does more than read, whatever its name and what is beside it" {
+    start();
+    defer stop();
+    const works = [_][]const u8{
+        "{\"cmd\":\"make\"}",
+        "{\"command\":\"rm x\",\"then\":[{\"command\":\"ls\"}]}",
+        "{\"command\":\"ls\",\"then\":[{\"cmd\":\"rm x\"},{\"command\":\"ls\"}]}",
+        "{\"command\":\"rm x\",\"cmd\":\"ls\"}",
+        "{\"job\":\"1\"}",
+    };
+    const reads = [_][]const u8{
+        "{\"cmd\":\"ls\"}",
+        "{\"script\":\"git status\"}",
+        "{\"command\":\"ls\",\"description\":\"Remove nothing\"}",
+        "{\"description\":\"List files\",\"command\":\"ls\"}",
+        "{\"command\":\"ls\",\"then\":[{\"cmd\":\"wc -l a\"}]}",
+    };
+    for (works) |c| try std.testing.expect(did("bash", c));
+    for (reads) |c| try std.testing.expect(!did("bash", c));
 }
 
 test "code is skipped wherever its fence stands, and no fence hides what follows it" {

@@ -182,7 +182,7 @@ const typed_key = ",\"typed\":";
 const typed_line = "{\"awl\":\"typed\",";
 
 pub fn typedRecord(text: marked.Text) void {
-    if (text.bytes.len == 0 or event("typed", sys.wallMs()) == null) return;
+    if (text.bytes.len == 0 or event(.typed, sys.wallMs()) == null) return;
     addTyped(text);
     eventEnd();
 }
@@ -222,14 +222,16 @@ pub fn stamp(ms: i64, out: *[24]u8) []const u8 {
     return std.fmt.bufPrint(out, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{ day.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(), @as(u64, @intCast(@mod(ms, 1000))) }) catch "";
 }
 
+pub const Record = enum { start, prompt, typed, request, tool, approval, mode, network, model, effort, retry, repeat, text_call, context, job, undo, shell, end };
+
 /// Begin a record of `kind` that happened at `t_ms`. Null when sessions are off; else add its
 /// other fields to the buffer (each as `,"key":value`) and call `eventEnd`.
-pub fn event(kind: []const u8, t_ms: i64) ?*Buf {
+pub fn event(kind: Record, t_ms: i64) ?*Buf {
     if (fd < 0) return null;
     rec.reset();
     rec_most = record_most;
     var tb: [24]u8 = undefined;
-    rec.print("{{\"awl\":\"{s}\",\"t\":\"{s}\"", .{ kind, stamp(t_ms, &tb) });
+    rec.print("{{\"awl\":\"{s}\",\"t\":\"{s}\"", .{ @tagName(kind), stamp(t_ms, &tb) });
     return &rec;
 }
 
