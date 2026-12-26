@@ -428,7 +428,7 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
             if (before.makes_repository) return "the line makes a repository first";
             if (away) return "a push from another folder";
         }
-        if (repo.network and begins(w, "git clone") == 0 and (away or before.makes_repository or !repo.guarded())) return foreign_config;
+        if (repo.network and begins(w, "git clone") == 0 and begins(w, "git push") == 0 and (away or before.makes_repository or !repo.guarded())) return foreign_config;
     }
     if (w.len > 2 and (eq(u8, c, "python") or eq(u8, c, "python3")) and eq(u8, w[1].text, "-m") and eq(u8, w[2].text, "pip")) {
         if (repo.network) return project_code;
