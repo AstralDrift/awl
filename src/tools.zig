@@ -6417,6 +6417,10 @@ test "fork fails: a subagent that did not start leaves no session file" {
     const meta = session.start_meta;
     defer session.start_meta = meta;
     session.start_meta = "{\"v\":1,\"cwd\":\"/\"}";
+    const cfg = &@import("agent.zig").cfg;
+    const model = cfg.model;
+    defer cfg.model = model;
+    cfg.model = "m";
     var fb: [4096]u8 = undefined;
     const made = session.newChild(&fb, "x") orelse return error.TestUnexpectedResult;
     var pb: [600]u8 = undefined;
