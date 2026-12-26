@@ -186,7 +186,7 @@ def _():
         if not s.echoes():
             break
         time.sleep(0.02)
-    keep = os.open(os.ptsname(s.fd), os.O_RDWR | os.O_NOCTTY)
+    keep = os.open(os.readlink("/proc/%d/fd/0" % s.pid), os.O_RDWR | os.O_NOCTTY)
     os.write(s.fd, b"\x03")
     rc = os.waitstatus_to_exitcode(os.waitpid(s.pid, 0)[1])
     shown = bool(termios.tcgetattr(keep)[3] & termios.ECHO)
