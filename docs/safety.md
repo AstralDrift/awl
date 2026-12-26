@@ -153,6 +153,7 @@
   - awl runs only programs and git settings for this that commands cannot write: not a `gh` in the project, nor a
     credential helper there, also when a file that your git config includes names it. awl reads git's login settings once, checks where each comes from,
     and hands git exactly those; when it cannot read them all, it looks for no login.
+    No git that awl runs outside the sandbox writes a log (`trace2`), wherever a config file says to.
   - With no login found awl changes nothing: a push that works with credentials of the project's own works as before.
   - No question, no login. Full access, `awl -p` with it, and `/network on` ask nothing, so awl lends none there. In plan mode a yes lets git read,
     never push. `AWL_NETWORK=off` refuses the command. With `AWL_SANDBOX=docker` the container has no way to the relay. With

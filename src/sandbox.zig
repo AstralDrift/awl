@@ -949,7 +949,7 @@ fn gitKnows() []const u8 {
         _ = linux.dup2(@intCast(devnull), 2);
         sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined;
-        _ = linux.execve(args[0].?, &args, sys.childEnvp(sys.envp, &env));
+        _ = linux.execve(args[0].?, &args, sys.gitEnvp(sys.envp, &env));
         linux.exit_group(127);
     }
     sys.close(p[1]);
@@ -2135,7 +2135,7 @@ fn gitIdentity(a: *Args) void {
         sys.unblockAll();
         var env: [1024]?[*:0]const u8 = undefined;
         const argv = [_:null]?[*:0]const u8{ "/usr/bin/git", "config", "--includes", "--show-scope", "--null", "--get-regexp", "^(user\\.(name|email)|init\\.defaultbranch|core\\.(excludesfile|attributesfile|autocrlf|eol)|safe\\.directory|filter\\..*)$" };
-        _ = linux.execve(argv[0].?, &argv, sys.childEnvp(sys.envp, &env));
+        _ = linux.execve(argv[0].?, &argv, sys.gitEnvp(sys.envp, &env));
         linux.exit_group(127);
     }
     sys.close(p[1]);
