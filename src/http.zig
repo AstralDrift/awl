@@ -4,6 +4,7 @@
 //! de-chunked line by line.
 const std = @import("std");
 const linux = std.os.linux;
+const fake = @import("fake.zig");
 const sys = @import("sys.zig");
 const dns = @import("dns.zig");
 const tls = @import("tls.zig");
@@ -62,6 +63,7 @@ pub fn parseUrl(s0: []const u8) Error!Url {
 /// Look up a host name once (/etc/hosts, then the resolv.conf nameservers). Addresses pass through.
 pub fn resolve(u: *Url) Error!void {
     if (!u.named) return;
+    if (fake.on) if (fake.wire) |*w| return w.failAt(.resolve);
     u.ip = try dns.resolve(u.name) orelse return error.Resolve;
 }
 
@@ -278,6 +280,10 @@ pub fn sendAll(fd: sys.fd_t, data: []const u8) Error!void {
 
 /// A connected socket; for https the TLS handshake is done (tls.detail says why when it fails).
 pub fn connect(u: Url) Error!sys.fd_t {
+    if (fake.on) if (fake.wire) |*w| {
+        try w.dial(u);
+        return -1;
+    };
     const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
     errdefer sys.close(fd);
     var addr = linux.sockaddr.in{ .port = std.mem.nativeToBig(u16, u.port), .addr = @bitCast(u.ip) };
@@ -305,6 +311,7 @@ pub fn connect(u: Url) Error!sys.fd_t {
 }
 
 fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
+    if (fake.on) if (fake.wire) |*w| return w.send(data);
     if (u.tls) try tls.writeAll(data) else try sendAll(fd, data);
 }
 
@@ -332,7 +339,7 @@ pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]
     }
     try writeOut(fd, u, "\r\n");
     for (body) |b| try writeOut(fd, u, b);
-    if (u.tls) try tls.flush();
+    if (u.tls and !(fake.on and fake.wire != null)) try tls.flush();
 }
 
 pub const Response = struct {
@@ -365,7 +372,7 @@ pub const Response = struct {
             self.end -= self.pos;
             self.pos = 0;
         }
-        const n = if (self.tls) try tls.read(self.buf[self.end..]) else try recv(self.fd, self.buf[self.end..]);
+        const n = if (fake.on and fake.wire != null) try fake.wire.?.read(self.buf[self.end..]) else if (self.tls) try tls.read(self.buf[self.end..]) else try recv(self.fd, self.buf[self.end..]);
         self.end += n;
         return n > 0;
     }

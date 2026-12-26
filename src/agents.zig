@@ -1754,6 +1754,7 @@ test "a session is found by its folder however long the path is" {
     session.setMeta("m", cwd);
     var zb: [600]u8 = undefined;
     _ = linux.unlink(sys.z(&zb, session.path));
+    session.close();
     session.create(session.start_meta);
     session.append("{\"role\":\"user\",\"content\":\"deep\"}");
     var rows: [2]Row = undefined;

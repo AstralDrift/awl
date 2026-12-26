@@ -3,6 +3,7 @@
 //! writes to the socket (head, messages, tail) with no rebuild.
 const std = @import("std");
 const sys = @import("sys.zig");
+const fake = @import("fake.zig");
 const llm = @import("llm.zig");
 const http = @import("http.zig");
 const fitm = @import("fit.zig");
@@ -4625,6 +4626,7 @@ const HeadTest = struct {
         forget();
         cfg.model = model;
         init(std.fmt.bufPrint(&b, "{s}/p", .{h.dir}) catch unreachable);
+        session.view_on = false;
         setPart(.mcp, mcp);
     }
 
@@ -4953,6 +4955,7 @@ test "AWL_SWITCH_REASONING=drop strips reasoning written before the switch; keep
     defer clear();
     defer head.reset();
     head.reset();
+    part_end = @splat(0);
     cfg.model = "a";
     clear();
     add("{\"role\":\"user\",\"content\":\"go\"}", .{});
@@ -4972,7 +4975,7 @@ test "text after read's images joins them: the counts stay those of a full count
     clear();
     const old = "{\"role\":\"tool\",\"tool_call_id\":\"c\",\"content\":\"" ++ "some words " ** 90 ++ "\"}";
     for (0..20_000) |_| add(old, .{});
-    const t0 = sys.nowNs();
+    const t0 = fake.cpuNs();
     for (0..300) |i| {
         add("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Images from read: a.png]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}]}", .{});
         const n = n_msgs;
@@ -4983,7 +4986,7 @@ test "text after read's images joins them: the counts stay those of a full count
         recountImages();
         try std.testing.expectEqual(was, .{ history, img_bytes, img_n });
     }
-    try std.testing.expect(sys.nowNs() - t0 < 10 * std.time.ns_per_s);
+    try std.testing.expect(fake.cpuNs() - t0 < 10 * std.time.ns_per_s);
 }
 
 test "the reasoning window on a long history: one pass, each message whole and in its place" {
@@ -4996,9 +4999,9 @@ test "the reasoning window on a long history: one pass, each message whole and i
     add("{\"role\":\"user\",\"content\":\"go\"}", .{});
     for (0..n) |i| add(try std.fmt.bufPrint(&b, "{{\"role\":\"assistant\",\"content\":\"{d}\",\"reasoning_content\":\"r{d}\"}}", .{ i, i }), .{});
     keep_reasoning = 2;
-    const t0 = sys.nowNs();
+    const t0 = fake.cpuNs();
     dropOldReasoning();
-    try std.testing.expect(sys.nowNs() - t0 < 5 * std.time.ns_per_s);
+    try std.testing.expect(fake.cpuNs() - t0 < 5 * std.time.ns_per_s);
     for (0..n) |i| {
         const want = if (i + 2 < n) try std.fmt.bufPrint(&b, "{{\"role\":\"assistant\",\"content\":\"{d}\"}}", .{i}) else try std.fmt.bufPrint(&b, "{{\"role\":\"assistant\",\"content\":\"{d}\",\"reasoning_content\":\"r{d}\"}}", .{ i, i });
         try std.testing.expectEqualStrings(want, message(i + 1));

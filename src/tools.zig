@@ -6274,6 +6274,8 @@ test "number arguments: plain, quoted and 1.0" {
     try t.expect(std.mem.indexOf(u8, out.items(), "[still running after 1 s: it continues as background job ") != null);
     for (jobs) |*j| if (j.pid != 0) {
         _ = linux.kill(-j.pid, .KILL);
+        var status: u32 = 0;
+        _ = linux.wait4(j.pid, &status, 0, null);
         j.pid = 0;
     };
     out.reset();
