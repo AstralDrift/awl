@@ -3,7 +3,8 @@
 
 Two run names, three attempts per task over two benchmarks (TB 2.1 and DeepSWE folders), errors
 and timeouts: every attempt counts (not only the last), errors stay out of the score, and the
-leaderboard-style table gives the macro average and the paired comparison.
+leaderboard-style table gives the macro average and the paired comparison. Beside the score, the
+"attempted" line accounts for every trial: unfinished, unscored and missing ones too.
 """
 import json
 import os
@@ -128,6 +129,92 @@ with tempfile.TemporaryDirectory() as tb:
     cell = {ln.split()[0]: ln.split()[1] for ln in out.splitlines() if ln[:1] == "t" and ln[1:2].isdigit()}
     check("a container or a setup that timed out is an error, not an attempt; the agent's own time limit is one",
           cell == {"t1": "E", "t2": "E", "t3": "T", "t4": "T", "t5": "pass"} and "1/3 pass" in out and "2 errors left out" in out, out)
+
+with tempfile.TemporaryDirectory() as tb:
+    START, END = "2026-12-26T00:00:00Z", "2026-12-26T00:01:00Z"
+    ran = {"started_at": START, "finished_at": END}
+    reward = {"verifier_result": {"rewards": {"reward": 1}}}
+
+    def record(job, name, r):
+        """A trial folder: r is its result.json, as an object or as raw text; None for none."""
+        os.makedirs(os.path.join(tb, "jobs", job, name))
+        if isinstance(r, dict):
+            r = json.dumps({"task_name": name.split("__")[0], "source": "terminal-bench-2-1", **ran, **r})
+        if r is not None:
+            open(os.path.join(tb, "jobs", job, name, "result.json"), "w").write(r)
+
+    def error(kind, *phases):
+        return {"exception_info": {"exception_type": kind}, **{p: ran for p in phases}}
+
+    def report(*a):
+        """(the lines of the report, its cells by task, stderr)"""
+        p = subprocess.run([sys.executable, os.path.join(HERE, "tb_report.py"), *a], capture_output=True, text=True,
+                           env={**os.environ, "TB_RESULTS": tb})
+        out = p.stdout.splitlines()
+        return out, {ln.split()[0]: ln.split()[1:] for ln in out if ln[:1] == "t" and ln[1:2].isdigit()}, p.stderr
+
+    def after(out, start):
+        """The line that follows the first one with this start."""
+        return next((b for a, b in zip(out, out[1:]) if a.startswith(start)), "")
+
+    three = "awl-1226-000000"
+    record(three, "t1__a", {"agent_execution": ran, **reward})
+    record(three, "t2__a", error("AgentRuntimeError", "agent_execution"))
+    record(three, "t3__a", {"finished_at": None})
+    out, cell, err = report(three, "--board")
+    line = after(out, three)
+    check("a pass, an agent error and an unfinished trial: 1/3 of all attempts, each accounted for",
+          "attempted 3: 1 passed, 1 agent error, 1 unfinished; 1/3 of all attempts passed" in line, line + err)
+    check("with no result.json of the job the planned total is unknown", "planned total unknown" in line and "missing" not in line, line)
+    board = next((ln for ln in out if ln.startswith("awl ")), "")
+    check("the board's score names its denominator", "100.0%" in board and "scores 1 of 3 attempts" in board, board)
+    check("an unfinished trial is in the table and named as not scored",
+          cell.get("t3") == ["U"] and any("not scored: t2, t3" in ln for ln in out), out)
+
+    cut = "awl-1226-000001"
+    long = "t9-a-task-with-a-name-longer-than-thirty-two-letters"  # Harbor cuts the folder's name, not config.json's
+    record(cut, "t1__a", {"agent_execution": ran, **reward})
+    record(cut, "t2__a", '{"task_name": "t2", "sta')
+    record(cut, "t3__a", None)
+    record(cut, long[:32] + "__a", None)
+    json.dump({"task": {"path": f"/r/tb21/{long}", "source": "tb21"}}, open(os.path.join(tb, "jobs", cut, long[:32] + "__a", "config.json"), "w"))
+    json.dump({"n_total_trials": 6}, open(os.path.join(tb, "jobs", cut, "result.json"), "w"))
+    out, cell, err = report(cut)
+    line = after(out, cut)
+    check("a result.json that is cut off or not there is an unfinished trial",
+          "attempted 4: 1 passed, 3 unfinished; 1/4 " in line and [cell.get(t) for t in ("t2", "t3", long)] == [["U"]] * 3, "\n".join(out) + err)
+    check("planned trials with no folder are missing", "2 missing of 6 planned" in line and "unknown" not in line, line)
+
+    kinds = "awl-1226-000002"
+    for i, r in enumerate((
+            {"agent_execution": ran, **reward},
+            error("SandboxBuildFailedError", "environment_setup"),
+            error("AgentSetupTimeoutError", "environment_setup", "agent_setup"),
+            error("AgentRuntimeError", "environment_setup", "agent_setup", "agent_execution"),
+            error("DockerError"),
+            error("CancelledError", "environment_setup", "agent_execution"),
+            error("RewardFileNotFoundError", "agent_execution", "verifier"),
+            error("VerifierTimeoutError", "agent_execution", "verifier"),
+            error("AgentTimeoutError", "agent_execution"),
+            {"agent_execution": ran})):  # finished, with neither a reward nor an error
+        record(kinds, f"t{i}__a", r)
+    out, cell, err = report(kinds)
+    line = after(out, kinds)
+    check("setup, agent and unknown errors, both timeouts and a trial with no reward are counted apart",
+          "attempted 10: 1 passed, 1 agent timeout, 1 verifier timeout, 2 setup errors, 1 agent error, 3 unknown errors, 1 no reward; 1/10 " in line,
+          line + err)
+    score = next((ln for ln in out if ln.startswith(kinds)), "")
+    check("a trial with neither a reward nor an error has its own mark and still counts as not passed", cell.get("t9", [""])[0] == "?" and " 1/4 pass" in score, score)
+    out, cell, err = report(three, cut, kinds, "--board")
+    line = after(out, "awl  3 jobs")
+    check("the run name's line pools its jobs", "attempted 17: 3 passed" in line and "3/17 of all attempts" in line
+          and "2 missing of 6 planned; planned total unknown for 2 of 3 jobs" in line, line + err)
+    check("a task scored in one job is not named as unscored for another job's error",
+          any(ln.endswith(f"not scored: t2, t3, t4, t5, t6, {long}") for ln in out), out)
+    record("awl-1226-000003", "t4__a", None)
+    out, cell, err = report(three, "awl-1226-000003")
+    check("an unfinished trial that does not say its benchmark is not taken for a second one",
+          cell.get("t4") == ["U"] and not any("leaderboard does" in ln for ln in out), "\n".join(out) + err)
 
 # tb.sh against stubs: the run's name on each upstream, with a tag and without. No Docker, no Harbor, no model.
 with tempfile.TemporaryDirectory() as w:

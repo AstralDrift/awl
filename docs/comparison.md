@@ -7,6 +7,9 @@
   [second](#awl-pi-and-opencode-on-terminal-bench-20) OpenCode solved 29 of 40, Pi 27 and awl 26.
 - [Size, start, memory and CPU time beside Pi](#awl-beside-pi-size-start-memory-and-cpu-time), measured without a model.
 
+The Terminal-Bench numbers here are from before `arena/tb_report.py` counted unfinished trials, and have not been recomputed
+from the raw jobs.
+
 ## All of Terminal-Bench 2.1 beside Pi's published result
 
 2026-12-24, awl at commit [868bbf3](https://github.com/AstralDrift/awl/commit/868bbf3) (shortly before v0.7.0), on one
