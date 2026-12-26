@@ -1652,6 +1652,7 @@ fn checklist() void {
             'x' => .{ .ok, "✓", .quiet },
             '>' => .{ .live, "►", .strong },
             '-' => .{ .quiet, "–", .quiet },
+            '?' => .{ .you, "?", .text },
             else => .{ .quiet, "○", .text },
         };
         print("     {s}{s} {s}", .{ sty(st[0]), st[1], sty(st[2]) });
@@ -1681,7 +1682,8 @@ fn panel(b: *Buf, w: usize) void {
             break;
         }
         const doing = l[1] == '>';
-        b.print("     {s}{s} {s}{s}{s}\n", .{ sty(if (doing) .live else .quiet), if (doing) "►" else "○", sty(if (doing) .strong else .text), fit.row(l[4..], w -| 7), reset() });
+        const doubt = l[1] == '?';
+        b.print("     {s}{s} {s}{s}{s}\n", .{ sty(if (doing) .live else if (doubt) .you else .quiet), if (doing) "►" else if (doubt) "?" else "○", sty(if (doing) .strong else .text), fit.row(l[4..], w -| 7), reset() });
         shown += 1;
     }
 }
@@ -1745,9 +1747,7 @@ pub fn content(s0: []const u8) void {
     if (first) {
         texts += 1;
         reply.reset();
-        sys.unsent_before = sys.unsent orelse sys.unsent_before;
-        unsent_text.reset();
-        if (stdout_mid_line) unsent_text.byte('\n');
+        if (hold_text) held_text.reset() else if (!adding) textStarts();
     }
     reply.add(s);
     started = true;
@@ -1770,7 +1770,7 @@ pub fn content(s0: []const u8) void {
         // On a terminal the reply is filtered as the TUI filters it, so text from a file the model
         // read cannot drive the terminal (OSC 52, titles); a pipe or a file gets the bytes as sent.
         if (!quiet and !json_out) {
-            if (stdoutTty()) writeSafe(sys.stdout, s) else answerPart(s);
+            if (hold_text) held_text.add(s) else textOut(s);
         }
         bol = s[s.len - 1] == '\n';
         return;
@@ -1779,8 +1779,58 @@ pub fn content(s0: []const u8) void {
     paint();
 }
 
+pub fn addToReply(text: []const u8) void {
+    var whole = Buf.init(reply.len + text.len + 2);
+    defer whole.free();
+    whole.add(reply.items());
+    if (whole.len > 0) whole.add("\n\n");
+    whole.add(text);
+    adding = reply.len > 0;
+    defer adding = false;
+    if (oneshot and adding and !quiet and !json_out) answerPart("\n");
+    content(text);
+    endMessage();
+    reply.reset();
+    reply.add(whole.items());
+}
+
 var unsent_text = Buf.init(32 << 20);
 var stdout_mid_line = false;
+pub var hold_text = false;
+var adding = false;
+var held_text = Buf.init(32 << 20);
+
+fn textStarts() void {
+    sys.unsent_before = sys.unsent orelse sys.unsent_before;
+    unsent_text.reset();
+    if (stdout_mid_line) unsent_text.byte('\n');
+}
+
+fn textOut(s: []const u8) void {
+    if (stdoutTty()) writeSafe(sys.stdout, s) else answerPart(s);
+}
+
+pub fn dropHeld() void {
+    if (held_text.len > 0) texts -= 1;
+    held_text.reset();
+}
+
+pub fn freeText(to: enum { stdout, stderr }) bool {
+    hold_text = false;
+    if (held_text.len == 0) return false;
+    reply_text = .{};
+    if (to == .stdout) {
+        textStarts();
+        textOut(held_text.items());
+        if (unsent_text.len > 0) answerPart("");
+    } else {
+        writeSafe(sys.stderr, held_text.items());
+        texts -= 1;
+    }
+    reply_text = .{};
+    held_text.reset();
+    return true;
+}
 
 fn answerPart(s: []const u8) void {
     const waits = unsent_text.len > 0;
@@ -2040,6 +2090,13 @@ fn isRule(cell: []const u8) bool {
     return t.len > 0 and std.mem.allEqual(u8, t, '-');
 }
 
+fn isRuleRow(line: []const u8, no: usize) bool {
+    if (no > 1 or line.len == 0) return false;
+    var cells = std.mem.splitScalar(u8, std.mem.trim(u8, std.mem.trim(u8, line, " "), "|"), '|');
+    while (cells.next()) |c| if (!isRule(c)) return false;
+    return true;
+}
+
 fn flushTable() void {
     if (tbl.len == 0) return;
     defer tbl.reset();
@@ -2048,14 +2105,15 @@ fn flushTable() void {
     var right: [16]bool = .{false} ** 16;
     var ncols: usize = 0;
     var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |line| {
+    var no: usize = 0;
+    while (it.next()) |line| : (no += 1) {
         var cells = std.mem.splitScalar(u8, std.mem.trim(u8, std.mem.trim(u8, line, " "), "|"), '|');
         var k: usize = 0;
-        var rule = true;
+        const rule = isRuleRow(line, no);
         while (cells.next()) |c| : (k += 1) {
             if (k == widths.len) return rawTable(text);
-            if (!isRule(c)) rule = false else right[k] = std.mem.endsWith(u8, std.mem.trim(u8, c, " "), "-:") and std.mem.trim(u8, c, " ")[0] != ':';
-            if (!isRule(c)) widths[k] = @max(widths[k], cellWidth(std.mem.trim(u8, c, " ")));
+            if (rule) right[k] = std.mem.endsWith(u8, std.mem.trim(u8, c, " "), "-:") and std.mem.trim(u8, c, " ")[0] != ':';
+            if (!rule) widths[k] = @max(widths[k], cellWidth(std.mem.trim(u8, c, " ")));
         }
         if (line.len > 0 and !rule) ncols = @max(ncols, k);
     }
@@ -2078,15 +2136,10 @@ fn flushTable() void {
     it = std.mem.splitScalar(u8, text, '\n');
     var row: usize = 0;
     var cb: [8192]u8 = undefined; // this row's cells, markers dropped
-    while (it.next()) |line| {
-        if (line.len == 0) continue;
+    no = 0;
+    while (it.next()) |line| : (no += 1) {
+        if (line.len == 0 or isRuleRow(line, no)) continue;
         var cells = std.mem.splitScalar(u8, std.mem.trim(u8, std.mem.trim(u8, line, " "), "|"), '|');
-        var peek = cells;
-        var rule = true;
-        while (peek.next()) |c| if (!isRule(c)) {
-            rule = false;
-        };
-        if (rule) continue;
         var cell: [16][]const u8 = .{""} ** 16;
         var n: usize = 0;
         var k: usize = 0;
@@ -2143,15 +2196,10 @@ fn tableRecords(text: []const u8, ncols: usize) void {
     var head: [16][]const u8 = .{""} ** 16; // a ragged row may have more cells than the header
     var it = std.mem.splitScalar(u8, text, '\n');
     var row: usize = 0;
-    while (it.next()) |line| {
-        if (line.len == 0) continue;
+    var no: usize = 0;
+    while (it.next()) |line| : (no += 1) {
+        if (line.len == 0 or isRuleRow(line, no)) continue;
         var cells = std.mem.splitScalar(u8, std.mem.trim(u8, std.mem.trim(u8, line, " "), "|"), '|');
-        var peek = cells;
-        var rule = true;
-        while (peek.next()) |c| if (!isRule(c)) {
-            rule = false;
-        };
-        if (rule) continue;
         var k: usize = 0;
         while (cells.next()) |c0| : (k += 1) {
             if (k == ncols) break;
@@ -2565,7 +2613,7 @@ fn closeMessage() void {
     reply_text = .{};
     if (!bol) {
         if (oneshot) {
-            if (!quiet and !json_out) answerPart("\n");
+            if (!quiet and !json_out) if (hold_text) held_text.byte('\n') else answerPart("\n");
         } else put("\n");
         bol = true;
     }
@@ -3204,13 +3252,22 @@ pub fn expand(no: usize) void {
 /// The project directory: shown as relative paths in tool lines and notes.
 pub var cwd: []const u8 = "";
 
+pub fn homeShort(path: []const u8, out: []u8) []const u8 {
+    const home = std.mem.trimEnd(u8, sys.getenv("HOME") orelse "", "/");
+    if (home.len < 2 or !std.mem.startsWith(u8, path, home)) return path;
+    const rest = path[home.len..];
+    if (rest.len > 0 and rest[0] != '/') return path;
+    return std.fmt.bufPrint(out, "~{s}", .{rest}) catch path;
+}
+
 /// `s` with every "<cwd>/" removed (and a bare "<cwd>" shown as "."), into `out`.
 pub fn shorten(s: []const u8, out: []u8) []const u8 {
     if (cwd.len < 2) return s[0..@min(s.len, out.len)];
     var n: usize = 0;
     var i: usize = 0;
     while (i < s.len and n < out.len) {
-        if (std.mem.startsWith(u8, s[i..], cwd)) {
+        const inside_a_path = i > 0 and (std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] >= 0x80 or std.mem.indexOfScalar(u8, "/._-+~", s[i - 1]) != null);
+        if (!inside_a_path and std.mem.startsWith(u8, s[i..], cwd)) {
             const after = i + cwd.len;
             if (after < s.len and s[after] == '/') {
                 i = after + 1;
@@ -3767,6 +3824,12 @@ test "a table's columns line up under wide characters and signs; ---: aligns rig
         "   lexer  ❌ 🚀   120\n", "| Test | OK | Time |\n|---|---|---:|\n| 解析 | ✅ | 7 |\n| lexer | ❌ 🚀 | 120 |\n");
 }
 
+test "a table's row of dashes is a row, and a dash in a cell changes no column's side" {
+    const rule = "\n   " ++ "─" ** 5 ++ "\n";
+    try expectMd("   k   n" ++ rule ++ "   -   -\n   x  12\n   y   -\n", "| k | n |\n|---|---:|\n| - | - |\n| x | 12 |\n| y | - |\n");
+    try expectMd("   k  n" ++ "\n   " ++ "─" ** 6 ++ "\n   -  ---\n", "| k | n |\n|---|---|\n| - | --- |\n");
+}
+
 test "a reply's rows end between words, a list item's later rows under its text; a long line of code never starts at the edge" {
     try expectMd(" ● • " ++ "alpha beta " ** 6 ++ "alpha\n     beta " ++ "alpha beta " ** 3 ++ "end\n     " ++ "x = 1; " ** 10 ++ "x = \n     1; " ++ "x = 1; " ** 3 ++ "\n", "- " ++ "alpha beta " ** 10 ++ "end\n```\n" ++ "x = 1; " ** 14 ++ "\n```\n");
 }
@@ -3966,12 +4029,26 @@ test "copy: last code block and OSC 52" {
     try tt.expectEqualStrings("\x1b]52;c;aGk=\x07", try render(clipboard, .{"hi"}));
 }
 
+test "~ stands for the home folder and what is in it, not for a folder beside it" {
+    const was = sys.envp;
+    defer sys.envp = was;
+    var b: [64]u8 = undefined;
+    for ([_][*:0]const u8{ "HOME=/home/al", "HOME=/home/al/" }) |home| {
+        sys.envp = &.{home};
+        for ([_][2][]const u8{ .{ "/home/alice/x", "/home/alice/x" }, .{ "/home/al/x", "~/x" }, .{ "/home/al", "~" }, .{ "/srv/home/al", "/srv/home/al" } }) |c| try tt.expectEqualStrings(c[1], homeShort(c[0], &b));
+    }
+    sys.envp = &.{"HOME=/"};
+    try tt.expectEqualStrings("/x", homeShort("/x", &b));
+}
+
 test "paths under the project are shown relative" {
     cwd = "/home/u/proj";
     defer cwd = "";
     var b: [128]u8 = undefined;
     try tt.expectEqualStrings("src/a.zig and cd . && ls", shorten("/home/u/proj/src/a.zig and cd /home/u/proj && ls", &b));
     try tt.expectEqualStrings("/home/u/project/x", shorten("/home/u/project/x", &b)); // not a prefix match
+    for ([_][]const u8{ "/home/u/proj/backup/home/u/proj/a.txt", "/mnt/home/u/proj/a.txt", "cat /mnt/home/u/proj", "a.d/home/u/proj/x", "\u{e9}/home/u/proj/x" }, [_][]const u8{ "backup/home/u/proj/a.txt", "/mnt/home/u/proj/a.txt", "cat /mnt/home/u/proj", "a.d/home/u/proj/x", "\u{e9}/home/u/proj/x" }) |s, want| try tt.expectEqualStrings(want, shorten(s, &b));
+    try tt.expectEqualStrings("(a) \"b\" X=c:d", shorten("(/home/u/proj/a) \"/home/u/proj/b\" X=/home/u/proj/c:/home/u/proj/d", &b));
 }
 
 test "a question's rows: nothing hidden, wrapped at words and between commands, with a mark" {

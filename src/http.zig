@@ -78,6 +78,7 @@ pub var idle_ms: i32 = 600_000;
 /// Connecting: a dropped SYN would otherwise block ~2 minutes per attempt with Ctrl-C ignored.
 pub const connect_ms: i32 = 15_000;
 pub var until: u64 = 0;
+pub var at_most: u64 = 0;
 
 pub var may_replace_dead = false;
 var mute_is_dead_ms: u32 = 30_000;
@@ -108,6 +109,7 @@ pub const Limits = struct {
 
 pub fn giveUpAfter(from: u64) void {
     if (idle_ms >= 0) until = from + @as(u64, @intCast(idle_ms)) * std.time.ns_per_ms;
+    if (at_most != 0) until = if (until == 0) at_most else @min(until, at_most);
 }
 
 pub fn tooLate() bool {
