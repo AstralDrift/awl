@@ -1085,6 +1085,7 @@ def approve_safe():
              bash(space), {"content": "five over"},
              {"tool_calls": [{"name": "write", "arguments": {"path": "AGENTS.md", "content": "x"}}]}, {"content": "six over"},
              bash("cat f.txt", False), bash("rm f.txt", False), {"content": "seven over"},
+             bash("make test", False), {"content": "online over"},
              bash(space), {"content": "eight over"}]
     sp, lg, state = (os.path.join(d, x) for x in ("s.json", "req.jsonl", "state"))
     json.dump(turns, open(sp, "w"))
@@ -1155,13 +1156,16 @@ def approve_safe():
     asked = turn("look", "seven over", b"n")
     r = results()
     check("/approve safe in Supervised: cat runs, rm asks", asked and "does not cover it: it can delete or overwrite files." in seen() and r[-2].startswith("one\n") and "declined" in r[-1] and os.path.exists(os.path.join(d, "f.txt")), r[-2:])
+    command("/network on", "network on: commands reach")
+    asked = turn("make", "online over", b"n")
+    check("/approve safe with /network on, in Supervised: the project's own code asks", asked and "it runs the project's own code with the network." in seen() and "declined" in results()[-1], (asked, results()[-1]))
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     sdir = os.path.join(state, "awl", "sessions")
     recs = [json.loads(l) for x in sorted(os.listdir(sdir)) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"tool"')]
     got = [(r["status"], r.get("by"), r.get("net", False)) for r in recs]
     no = ("declined", "user", False)
-    check("records: by safe for what ran because of /approve safe", got == [("ok", "safe", True), ("ok", "safe", True), no, no, ("ok", "safe", True), no, no, ("ok", "safe", False), no], got)
+    check("records: by safe for what ran because of /approve safe", got == [("ok", "safe", True), ("ok", "safe", True), no, no, ("ok", "safe", True), no, no, ("ok", "safe", False), no, no], got)
     p, f = start(AWL_MODE="auto", AWL_NETWORK="off")
     out[0] = b""
     until("\u203a ")
