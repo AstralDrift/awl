@@ -63,6 +63,12 @@ bursts() {
 }
 beside bursts
 
+# 8zz1. what the model wrote down and did not settle is given back before the run ends, or is in its answer
+doubted() {
+  python3 "$HERE/doubts.py" "$AWL" >"$W/doubts.out" 2>&1 && ok "doubts ($(grep -c '^ok' "$W/doubts.out") checks)" || bad "doubts" "$(grep FAIL "$W/doubts.out" || tail -n 15 "$W/doubts.out")"
+}
+beside doubted
+
 # 3b2's dead connection: one that died without a word is found long before AWL_TIMEOUT (600 s by default), and the
 # request goes again on a new one. It takes 40 s (in a network of its own, where the server may drop a connection's packets)
 dead_connection() {
@@ -3149,19 +3155,19 @@ grep -q '"response":"first answer".*"doubts_asked":false,"doubts_unseen":"the wo
 serve "$W/doubts-write.json"
 (cd "$PG" && AWL_DOUBTS=yes "$AWL" -p go >/dev/null 2>"$W/doubts.err")
 rc=$?
-[ $rc = 2 ] && grep -q 'AWL_DOUBTS must be off or ask' "$W/doubts.err" && [ ! -s "$LOG" ] && ok "AWL_DOUBTS: another value is exit 2" || bad "AWL_DOUBTS value" "rc=$rc $(cat "$W/doubts.err")"
-# the requests' bytes: unset and off are the same, and ask changes none of those before its question
-for v in A=1 AWL_DOUBTS=off AWL_DOUBTS=ask; do
+[ $rc = 2 ] && grep -q 'AWL_DOUBTS must be on, off or ask' "$W/doubts.err" && [ ! -s "$LOG" ] && ok "AWL_DOUBTS: another value is exit 2" || bad "AWL_DOUBTS value" "rc=$rc $(cat "$W/doubts.err")"
+# the requests' bytes: ask changes none of those before its question, and unset is on
+for v in A=1 AWL_DOUBTS=on AWL_DOUBTS=off AWL_DOUBTS=ask; do
   rm -rf "$W/dbytes" && mkdir "$W/dbytes" && echo old >"$W/dbytes/old.txt"
   serve "$W/doubts-works.json" --raw "$W/doubts-raw.$v"
   (cd "$W/dbytes" && env "$v" "$AWL" -p go >/dev/null 2>&1)
   sed -i 's/\[time [0-9]*s/[time Ns/g' "$W/doubts-raw.$v"
 done
-python3 - "$W/doubts-raw" <<'EOF2' && ok "AWL_DOUBTS: unset or off, no request changes by a byte; ask changes none before its question" || bad "doubts, the requests' bytes" "$(ls -l "$W"/doubts-raw.*)"
+python3 - "$W/doubts-raw" <<'EOF2' && ok "AWL_DOUBTS: ask changes no byte of a request before its question; unset is on" || bad "doubts, the requests' bytes" "$(ls -l "$W"/doubts-raw.*)"
 import sys
-unset, off, ask = (open(f"{sys.argv[1]}.{v}", "rb").read().split(b"\0")[:-1] for v in ("A=1", "AWL_DOUBTS=off", "AWL_DOUBTS=ask"))
-assert len(unset) == 2 and unset == off and ask[:2] == unset and len(ask) == 5, [len(x) for x in (unset, off, ask)]
-assert b"go back over" not in b"".join(unset)
+unset, on, off, ask = (open(f"{sys.argv[1]}.{v}", "rb").read().split(b"\0")[:-1] for v in ("A=1", "AWL_DOUBTS=on", "AWL_DOUBTS=off", "AWL_DOUBTS=ask"))
+assert len(unset) == len(off) == 2 and unset == on != off and ask[:2] == off and len(ask) == 5, [len(x) for x in (unset, on, off, ask)]
+assert b"go back over" not in b"".join(unset + off) and b"doubt" not in b"".join(off).lower()
 head = ask[1].removesuffix(b"]}")
 assert all(r.startswith(head) for r in ask[2:]), "the prefix changed"
 EOF2
@@ -5214,7 +5220,7 @@ lines = [
     {"awl": "prompt", "t": "2026-12-12T10:00:01.000Z", "by": "user"},
     {"role": "user", "content": "go" + E},
     {"awl": "request", "t": "2026-12-12T10:00:01.000Z", "ms": 5, "model": "m" + E, "in": 1, "out": 1, "cached": 0},
-    {"role": "assistant", "content": "say" + E, "reasoning_content": "think" + E,
+    {"role": "assistant", "content": "say" + E, "reasoning_content": "think" + E + " I'll assume blanks " + E + "stay.",
      "tool_calls": [call("bash", {"command": "echo" + E}), call("write" + E, {"path": "a" + E}), call("x" + E, {}), call("write", {"path": "f" + E})]},
     {"awl": "approval", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "for": "command" + E, "answer": "prefix" + E, "by": "user", "prefix": "echo" + E},
     {"awl": "tool", "t": "2026-12-12T10:00:02.000Z", "ms": 5, "tool": "bash", "status": "ok", "exit": 0, "by": "user" + E},
@@ -5226,12 +5232,12 @@ lines = [
     {"awl": "mode", "t": "2026-12-12T10:00:03.000Z", "mode": "auto" + E, "by": "who" + E},
     {"awl": "context", "t": "2026-12-12T10:00:03.000Z", "action": "act" + E, "dropped": 1, "tokens": 5},
     {"awl": "request", "t": "2026-12-12T10:00:04.000Z", "ms": 5, "model": "m", "purpose": "p" + E, "error": "Status" + E, "http": 500, "detail": "d" + E},
-    {"awl": "end", "t": "2026-12-12T10:00:05.000Z", "outcome": "failed", "ms": 5, "error": "e" + E},
+    {"awl": "end", "t": "2026-12-12T10:00:05.000Z", "outcome": "failed", "ms": 5, "error": "e" + E, "doubts_settled": 0, "doubts_guessed": 0, "doubts_open": 1, "added": "Not settled:\n- " + E},
     {"role": "assistant", "content": "", "tool_calls": [call("lost" + E, {"path": "b" + E})]},
 ]
 open(sys.argv[1], "w").write("".join(json.dumps(l, separators=(",", ":")) + "\n" for l in lines) + "raw \x1b[2J \x9b line\n")
 EOF
-for a in "" "1" "1 --full" "-g forged" "-g pwned -n 0" "1 --calls" "1 --calls --full" "1 --thoughts" "1 --thoughts --full" "1 --instructions" "1 --files" "1 --review" "1 --review --full"; do
+for a in "" "1" "1 --full" "-g forged" "-g pwned -n 0" "1 --calls" "1 --calls --full" "1 --thoughts" "1 --thoughts --full" "1 --doubts" "1 --doubts --full" "1 --instructions" "1 --files" "1 --review" "1 --review --full"; do
   # shellcheck disable=SC2086
   XDG_STATE_HOME=$W/inj/state TZ=UTC "$AWL" log $a >"$W/inj/out" 2>&1
   python3 - "$W/inj/out" <<'EOF' && ok "awl log $a: no control bytes and no forged line from a session's text" || bad "awl log $a prints a session's control bytes" "$(head -c 300 "$W/inj/out" | od -c | head -5)"
@@ -5503,12 +5509,12 @@ import json, sys
 k = "sk" + "-proj-Q7d9KfL2mN4pR6sT8vW0xY2zA4bC6eG8hJ0k"
 call = lambda n, a: {"id": "c", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
 with open(sys.argv[1], "w") as f:
-    for l in ({"awl": "0", "model": "m", "cwd": "/x"}, {"role": "assistant", "content": "", "reasoning_content": "try " + k, "tool_calls": [call("bash", {"command": "curl -H " + k}), call("write", {"path": k, "content": "x"})]},
+    for l in ({"awl": "0", "model": "m", "cwd": "/x"}, {"role": "assistant", "content": "", "reasoning_content": "try " + k + ". I'll assume " + k + " works.", "tool_calls": [call("bash", {"command": "curl -H " + k}), call("write", {"path": k, "content": "x"})]},
               {"role": "tool", "tool_call_id": "c", "content": "[exit 1]"}, {"role": "tool", "tool_call_id": "c", "content": "wrote 1"}):
         f.write(json.dumps(l, separators=(",", ":")) + "\n")
 EOF
-c=$(for v in calls thoughts files review; do for j in "" --json; do "$AWL" log "$W/oldkey2.jsonl" --$v $j; done; done)
-! grep -q Q7d9 <<<"$c" && [ "$(grep -c 'REDACTED' <<<"$c")" -ge 8 ] && ok "awl log --calls, --thoughts, --files and --review withhold a key an old session holds" || bad "the lists and an old key" "$c"
+c=$(for v in calls thoughts doubts files review; do for j in "" --json; do "$AWL" log "$W/oldkey2.jsonl" --$v $j; done; done)
+! grep -q Q7d9 <<<"$c" && [ "$(grep -c 'REDACTED' <<<"$c")" -ge 10 ] && ok "awl log --calls, --thoughts, --doubts, --files and --review withhold a key an old session holds" || bad "the lists and an old key" "$c"
 b=$(AWL_REDACT=off "$AWL" log "$W/oldkey.jsonl")
 ! grep -q Q7d9 <<<"$a" && [ "$(grep -c 'key=\[REDACTED\]' <<<"$a")" = 2 ] && grep -q Q7d9 <<<"$b" && ok "awl log withholds a key an old session holds" || bad "awl log and an old key" "$a"
 touch "$W/hid/proj/1"

@@ -15,6 +15,7 @@ awl log 3 --full         # whole thoughts, arguments and outputs (long ones are 
 awl log 3 --json | jq 'select(.type=="tool" and .status!="ok")'
 awl log 3 --review       # a page: what the session file records, in order
 awl log 3 --calls        # one part of it: also --files, --instructions; --thoughts
+awl log 3 --doubts       # questions the model wrote down, and if its answer names them
 awl log --approvals      # approvals across saved sessions, candidates, -p refusals
 awl log --approvals DIR  # the same, from that folder of .jsonl files
 ```
@@ -115,9 +116,29 @@ records that are left.
 `--calls` is the numbered rows and the jobs alone, `--files` the paths, `--instructions` the instructions, `--thoughts` the model's thinking, a row
 each (`tokens`: `reasoning_tokens` of its `request` record, `-` when it has none). Rows are as wide as the terminal (`COLUMNS` sets it, 30 to 400; 80 in a pipe) and end
 with `…` when cut; a path keeps its end (`…/src/a.zig`). Under 72 columns a call takes two lines, under 60 up to three, and so does one whose long tool name leaves no room for the rest; `--full` cuts nothing. `--json`: the same facts, an object a line, by `type`: `session`, `start`,
-`prompt`, `call`, `record`, `job`, `undo`, `network`, `shell`, `request`, `end`, `file`, `instruction`, `thought`, `not_in_the_record`, `unreadable`.
+`prompt`, `call`, `record`, `job`, `undo`, `network`, `shell`, `request`, `end`, `file`, `instruction`, `thought`, `doubt`, `doubts_not_shown`, `not_in_the_record`, `unreadable`.
 
 `tests/log_oracle.py` reads made and damaged sessions a second time, by this table, and wants the same page line for line.
+
+### What the model doubted
+
+`awl log SESSION --doubts` lists the sentences in which the model guessed or left a question open while it worked
+([using.md](using.md#doubts)), run by run, and looks whether the run's last answer names each. It makes no request and reads
+sessions of any awl, so it also shows what a finished run got wrong and knew about.
+
+```
+time      answer     the model's words
+16:29:31  left out   Blank lines are left out. A line with only spaces is unlikely to come up.
+16:29:48  named      I'll assume the input is UTF-8.
+```
+
+`left out` does not say that the work is wrong, nor that nobody checked: look at the calls after that time. `no answer`: the run
+ended without one. A run holds 1024 at most; `more of that run, not shown` counts the others. What is said again in nearly the same
+words is one row, at its first time. `--full` shows a row whole: 320 bytes at most, cut around the words that guess.
+
+With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","text":…}`, `run` counting the runs of the session from
+1, and `{"type":"doubts_not_shown","run":1,"n":…}` where there were more. A doubt that the model put on its checklist itself is in the
+run's `end` record, not here.
 
 ### Across sessions
 
@@ -175,7 +196,7 @@ not take wait in memory and are written, in their place, once there is room. Lin
 | `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many) |
 | `shell` | when your own `!` command ended | `ms`, `ok`. Never the command: it may hold a password. awl writes its text and output only with your next prompt, which the model gets |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
-| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error` |
+| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; with doubts `doubts_settled`, `doubts_guessed`, `doubts_open`, `added`, what awl added to the answer, and `doubts`, a list: `text`, `found` (`read` in the model's words, or `listed` by the model), `end` (`done`, `guess`, `named` in the answer, `open`), `said` (the model's closing line); `doubts_left_out`, how many more there were than the record holds |
 
 `status` is one of: `ok`; `failed` (bash: `exit` ≠ 0); `timeout` (with `job` when the command goes on
 in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says

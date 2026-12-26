@@ -1652,6 +1652,7 @@ fn checklist() void {
             'x' => .{ .ok, "✓", .quiet },
             '>' => .{ .live, "►", .strong },
             '-' => .{ .quiet, "–", .quiet },
+            '?' => .{ .you, "?", .text },
             else => .{ .quiet, "○", .text },
         };
         print("     {s}{s} {s}", .{ sty(st[0]), st[1], sty(st[2]) });
@@ -1681,7 +1682,8 @@ fn panel(b: *Buf, w: usize) void {
             break;
         }
         const doing = l[1] == '>';
-        b.print("     {s}{s} {s}{s}{s}\n", .{ sty(if (doing) .live else .quiet), if (doing) "►" else "○", sty(if (doing) .strong else .text), fit.row(l[4..], w -| 7), reset() });
+        const doubt = l[1] == '?';
+        b.print("     {s}{s} {s}{s}{s}\n", .{ sty(if (doing) .live else if (doubt) .you else .quiet), if (doing) "►" else if (doubt) "?" else "○", sty(if (doing) .strong else .text), fit.row(l[4..], w -| 7), reset() });
         shown += 1;
     }
 }
@@ -1745,9 +1747,7 @@ pub fn content(s0: []const u8) void {
     if (first) {
         texts += 1;
         reply.reset();
-        sys.unsent_before = sys.unsent orelse sys.unsent_before;
-        unsent_text.reset();
-        if (stdout_mid_line) unsent_text.byte('\n');
+        if (hold_text) held_text.reset() else if (!adding) textStarts();
     }
     reply.add(s);
     started = true;
@@ -1770,7 +1770,7 @@ pub fn content(s0: []const u8) void {
         // On a terminal the reply is filtered as the TUI filters it, so text from a file the model
         // read cannot drive the terminal (OSC 52, titles); a pipe or a file gets the bytes as sent.
         if (!quiet and !json_out) {
-            if (stdoutTty()) writeSafe(sys.stdout, s) else answerPart(s);
+            if (hold_text) held_text.add(s) else textOut(s);
         }
         bol = s[s.len - 1] == '\n';
         return;
@@ -1779,8 +1779,58 @@ pub fn content(s0: []const u8) void {
     paint();
 }
 
+pub fn addToReply(text: []const u8) void {
+    var whole = Buf.init(reply.len + text.len + 2);
+    defer whole.free();
+    whole.add(reply.items());
+    if (whole.len > 0) whole.add("\n\n");
+    whole.add(text);
+    adding = reply.len > 0;
+    defer adding = false;
+    if (oneshot and adding and !quiet and !json_out) answerPart("\n");
+    content(text);
+    endMessage();
+    reply.reset();
+    reply.add(whole.items());
+}
+
 var unsent_text = Buf.init(32 << 20);
 var stdout_mid_line = false;
+pub var hold_text = false;
+var adding = false;
+var held_text = Buf.init(32 << 20);
+
+fn textStarts() void {
+    sys.unsent_before = sys.unsent orelse sys.unsent_before;
+    unsent_text.reset();
+    if (stdout_mid_line) unsent_text.byte('\n');
+}
+
+fn textOut(s: []const u8) void {
+    if (stdoutTty()) writeSafe(sys.stdout, s) else answerPart(s);
+}
+
+pub fn dropHeld() void {
+    if (held_text.len > 0) texts -= 1;
+    held_text.reset();
+}
+
+pub fn freeText(to: enum { stdout, stderr }) bool {
+    hold_text = false;
+    if (held_text.len == 0) return false;
+    reply_text = .{};
+    if (to == .stdout) {
+        textStarts();
+        textOut(held_text.items());
+        if (unsent_text.len > 0) answerPart("");
+    } else {
+        writeSafe(sys.stderr, held_text.items());
+        texts -= 1;
+    }
+    reply_text = .{};
+    held_text.reset();
+    return true;
+}
 
 fn answerPart(s: []const u8) void {
     const waits = unsent_text.len > 0;
@@ -2565,7 +2615,7 @@ fn closeMessage() void {
     reply_text = .{};
     if (!bol) {
         if (oneshot) {
-            if (!quiet and !json_out) answerPart("\n");
+            if (!quiet and !json_out) if (hold_text) held_text.byte('\n') else answerPart("\n");
         } else put("\n");
         bol = true;
     }
