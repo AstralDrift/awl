@@ -2551,6 +2551,8 @@ pub fn ready() ?[]const u8 {
 }
 
 const immune_to_signals_from_inside = "--as-pid-1";
+const setpriv = "/usr/bin/setpriv";
+const die_with_parent_though_apparmor_clears_it = [_][*:0]const u8{ setpriv, "--pdeathsig", "KILL" };
 
 /// bubblewrap ended before the sandbox was there: no command ran.
 var unstarted = false;
@@ -2615,7 +2617,12 @@ fn build() ?[]const u8 {
         return "pipe failed";
     };
     // "ready" comes from inside, so every mount is in place before the first command joins.
-    a.addAll(&.{ "--info-fd", a.zs.z(std.fmt.bufPrint(&sb, "{d}", .{info}) catch unreachable), immune_to_signals_from_inside, "--", "/bin/sh", "-c", "reap_orphans='/usr/bin/env --ignore-signal=CHLD'; $reap_orphans /bin/sh -c : 2>/dev/null || reap_orphans=; echo ready; exec $reap_orphans /usr/bin/sleep infinity" });
+    a.addAll(&.{ "--info-fd", a.zs.z(std.fmt.bufPrint(&sb, "{d}", .{info}) catch unreachable) });
+    if (sys.exists(setpriv)) {
+        a.addAll(&.{ immune_to_signals_from_inside, "--" });
+        a.addAll(&die_with_parent_though_apparmor_clears_it);
+    } else a.add("--");
+    a.addAll(&.{ "/bin/sh", "-c", "reap_orphans='/usr/bin/env --ignore-signal=CHLD'; $reap_orphans /bin/sh -c : 2>/dev/null || reap_orphans=; echo ready || exit; exec $reap_orphans /usr/bin/sleep infinity" });
     if (a.overflow) {
         sys.close(p[0]);
         sys.close(info);
