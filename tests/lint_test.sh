@@ -194,6 +194,9 @@ echo "token = gh""p_$(printf 'aB3dE5fG7h%.0s' 1 2 3 4)" >notes.txt
 git add notes.txt
 fires "a credential-shaped string" "a credential-shaped string is tracked"
 
+echo "## Not an entry" >changelog/planted.md
+fires "a changelog file with a heading" "a file in changelog/ is not entries"
+
 echo 'README.md | a check that exists nowhere zz | a promise' >>tests/claims.txt
 fires "a sandbox promise whose check is gone" "sandbox promise without a check"
 

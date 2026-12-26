@@ -2,7 +2,7 @@
 
 Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-linux-aarch64` and
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
-(docs/embedding.md); a patch release never does.
+(docs/embedding.md); a patch release never does. Entries for the next release are also in `changelog/`.
 
 ## Unreleased
 
@@ -18,9 +18,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   one in, Esc closes. Enter runs a name typed in full, as before; on `/` alone, on part of a name, or after ↑↓
   to another name, it fills in the highlighted one. Tab on `/` alone, on a name that nothing matches, or with
   the menu closed opens the picker. A paste opens nothing that Enter could fill in: it stays text.
-- With `--full`, a window resized just as awl had drawn kept the old picture until the next key; it is drawn at its new size.
-- `AWL_SUMMARY`: a command that was refused right after a background job ended has its refusal as `not_run`; it had
-  the job's notice there.
 
 ## v0.8.0
 
