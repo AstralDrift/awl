@@ -20,6 +20,9 @@ exec docker run --rm --init --privileged --add-host awl-e2e.test:127.0.0.1 --tmp
     [ $try != 3 ] || { tail -n 20 /tmp/pacman.log; echo "arch: the packages could not be installed"; exit 1; }
     sleep 20
   done
+  # the image has these without the capabilities they need, so no user could have a namespace with a second user
+  setcap cap_setuid+ep /usr/bin/newuidmap
+  setcap cap_setgid+ep /usr/bin/newgidmap
   useradd -m tester
   u=$(id -u tester)
   mkdir -p /run/user/$u /home/tester/awl
