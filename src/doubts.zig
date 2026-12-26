@@ -118,6 +118,7 @@ const wanted = [_][]const u8{
 };
 const requests = [_][]const u8{ "the task", "the spec", "the description", "the instructions", "the requirement", "the requirements", "the user wants", "supposed to" };
 const planned_tests = pairs(&.{ "add", "write", "adding", "writing" }, &.{ "a test", "tests", "the test", "the tests", "test cases" });
+const needless = [_][]const u8{ "don't need to", "do not need to", "no need to" };
 const leans = [_][]const u8{
     "probably",    "likely",      "hopefully",       "i think",     "i'd say",       "go with",    "going with",  "stick with",  "sticking with", "i'll pick",
     "i'll choose", "i'll keep",   "keep it",         "keep the",    "leave it",      "leave that", "leave as is", "ignore",      "skip",          "prefer",
@@ -899,11 +900,19 @@ fn weight(d: *const Doubt, task_words: *const Words) i32 {
     const s = d.text();
     var w: i32 = @intCast(@min(3, task_words.shared(d.about())));
     if (d.state == .open) w += 64;
-    if (has(s, &wanted)) w += 16 else if (aboutTests(s, false) and !has(s, &planned_tests)) w -= 16 else if (has(s, &requests)) w += 16;
+    if (has(s, &wanted)) w += 16 else if (aboutTests(s, false) and !plansTest(s)) w -= 16 else if (has(s, &requests)) w += 16;
     if (signs(s).question) w += 2;
     if (has(s, &behaviour)) w += 2;
     if (has(s, &harmless)) w -= 3;
     return w;
+}
+
+fn plansTest(s: []const u8) bool {
+    return has(s, &planned_tests) and !has(s, &unseen_tests) and !has(s, &forecasts) and !has(s, &needless);
+}
+
+pub fn isQuestion(s: []const u8) bool {
+    return std.mem.startsWith(u8, s, ask_head[0..40]);
 }
 
 fn binding(d: *const Doubt) bool {
@@ -1325,8 +1334,10 @@ test "what is wanted goes back first, a guess about tests last, also when it has
         \\The tests are unlikely to look at the port.
         \\An empty name probably raises ValueError; I'll assume so and add a test.
         \\The spec wants one line, so I'll assume a trailing newline is fine.
+        \\The hidden tests probably only cover what the task lists, so I won't write tests for tabs.
+        \\The tests probably only cover what the task lists, no need to write tests for links.
     );
-    for (weightiest(&b), [_]usize{ 3, 2, 0, 1 }) |i, want| try t.expectEqual(want, i);
+    for (weightiest(&b), [_]usize{ 3, 2, 0, 4, 5, 1 }) |i, want| try t.expectEqual(want, i);
 }
 
 test "a todo call that leaves an open doubt out does not close it" {

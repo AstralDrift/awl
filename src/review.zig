@@ -76,7 +76,7 @@ const Page = struct {
     list: Buf = Buf.init(1 << 31),
     given: Buf = Buf.init(1 << 28),
     task: doubts.Words = .{},
-    ranked: bool = false,
+    asked: bool = false,
     day: i64 = std.math.minInt(i64),
     folder: []const u8 = "",
     meta: log.Rec = .{},
@@ -310,15 +310,16 @@ const Page = struct {
                 try p.held("");
                 p.runs += 1;
                 try p.task.add(p.a, e.text);
-            } else if (!log.byAwl(e)) try p.task.add(p.a, e.text),
+            } else if (!log.byAwl(e)) try p.task.add(p.a, e.text) else if (doubts.isQuestion(e.text)) {
+                p.asked = true;
+            },
             .reply => {
                 p.runs = @max(p.runs, 1);
                 doubts.at = e.t;
                 doubts.scan(e.reasoning);
                 if (e.calls.len > 0) doubts.scan(e.text) else if (e.text.len > 0) {
                     p.answer = e.text;
-                    if (!p.ranked) doubts.rank(e.text, &p.task);
-                    p.ranked = true;
+                    if (!p.asked) doubts.rank(e.text, &p.task);
                 }
             },
             .end => try p.held(e.rec.str("added")),
@@ -328,8 +329,8 @@ const Page = struct {
 
     fn held(p: *Page, added: []const u8) !void {
         const answer = if (p.answer) |a| try p.join(&.{ a, "\n", added }) else null;
-        if (!p.ranked) doubts.rank("", &p.task);
-        p.ranked = false;
+        if (p.answer == null) doubts.rank("", &p.task);
+        p.asked = false;
         const more = try doubts.told(answer orelse "", p, heldRow);
         p.answer = null;
         if (more == 0) return;
@@ -753,26 +754,32 @@ test "doubts: a row each, by run, with whether the run's last answer or what awl
     try expectView("{\"awl\":\"0.6.1\",\"model\":\"m0\",\"cwd\":\"/p\"}", .doubts, 100, false, "no doubt found: awl looks for English phrases in what the model wrote\n");
 }
 
-test "doubts: the place is the one at the run's first answer, with the task's words and the ones typed while it worked" {
+test "doubts: the place is the one at the answer that awl gives back, with the task's words and the ones typed while it worked" {
     const s =
         \\{"awl":"0.6.1","model":"m0","cwd":"/p"}
         \\{"awl":"prompt","t":"2026-12-12T10:00:00.000Z","by":"user"}
         \\{"role":"user","content":"print the ledger"}
-        \\{"role":"assistant","content":"","reasoning_content":"The cache directory should be fine. The ledger should be fine. The invoice header currency should be fine. Hidden tests probably don't cover tabs.","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make\"}"}}]}
+        \\{"role":"assistant","content":"","reasoning_content":"The cache directory should be fine. The ledger should be fine. The invoice total currency should be fine. Hidden tests probably don't cover tabs.","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make\"}"}}]}
         \\{"role":"tool","tool_call_id":"a","content":"ok"}
+        \\{"role":"assistant","content":"I wait for the build."}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:01.000Z","by":"awl"}
+        \\{"role":"user","content":"[awl: job 1 ended]"}
+        \\{"role":"assistant","content":"","reasoning_content":"The font folder should be fine.","tool_calls":[{"id":"b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make\"}"}}]}
+        \\{"role":"tool","tool_call_id":"b","content":"ok"}
         \\{"awl":"prompt","t":"2026-12-12T10:00:02.000Z","by":"steer"}
         \\{"role":"user","content":"and invoice currency"}
         \\{"role":"assistant","content":"Done. The tests probably don't cover tabs."}
         \\{"awl":"prompt","t":"2026-12-12T10:00:03.000Z","by":"awl"}
-        \\{"role":"user","content":"[awl: open doubts]"}
+        \\{"role":"user","content":"[awl: the work is not done yet. While you worked you wrote the lines below, and nothing shows that they were settled."}
         \\{"role":"assistant","content":"Done.","reasoning_content":"Negative widths should be fine."}
         \\{"awl":"end","t":"2026-12-12T10:00:04.000Z","outcome":"done","ms":3000,"added":"Not settled:\n- \"The cache directory should be fine.\""}
     ;
     try expectView(s, .doubts, 100, true,
         \\{"type":"doubt","run":1,"answer":"named","place":3,"text":"The cache directory should be fine."}
         \\{"type":"doubt","run":1,"answer":"left out","place":2,"text":"The ledger should be fine."}
-        \\{"type":"doubt","run":1,"answer":"left out","place":1,"text":"The invoice header currency should be fine."}
-        \\{"type":"doubt","run":1,"answer":"left out","place":4,"text":"Hidden tests probably don't cover tabs."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":1,"text":"The invoice total currency should be fine."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":5,"text":"Hidden tests probably don't cover tabs."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":4,"text":"The font folder should be fine."}
         \\{"type":"doubt","run":1,"answer":"left out","text":"Negative widths should be fine."}
         \\
     );
