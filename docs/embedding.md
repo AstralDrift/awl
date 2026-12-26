@@ -167,7 +167,7 @@ Your scratch `HOME` is part of the contract. awl reads, if present:
 - `$HOME/.local/state/omarchy/local-ai/gateway.key`: sent only when `AWL_KEY` is unset and `AWL_URL` is `localhost` or `127.*`.
 - `$HOME/.local/state/omarchy/current/theme/colors.toml`: theme colors (read under `-p` too, unused there).
 
-Under `-p` it writes only session files (plus, with `AWL_CTX_MODE=fresh`, a `view-<pid>.txt` next
+Under `-p` it writes only session files (plus a `view-<pid>.txt` next
 to them for the run's duration). The TUI also keeps a status file next to each session and a
 prompt history file in the state directory. `-p` writes no status file. Like
 every awl it locks its session file while it runs, so another awl that tries to resume that file is refused.
@@ -320,13 +320,12 @@ also have awl's own, or another name already taken for it; MCP tools get their a
 file keeps the call as the model sent it. An `invalid arguments for TOOL: …` result goes on with
 `. TOOL takes NAME (required), NAME, …` and, for names it does not take, `; this call also had NAME, …`.
 
-In the default context mode (`fresh`), every tool result except `todo`'s then ends with one more
+Every tool result except `todo`'s then ends with one more
 line, after the endings above: `\n[time T, context C of W]` (time since the run started, the context
 used and the window, e.g. `[time 3m12s, context 48k of 180k]`), or `\n[time T]` when the window is
 unknown. With `AWL_DEADLINE` the time has its limit: `[time 3m12s of 15m, context 48k of 180k]`.
 With `AWL_BUDGET_TOKENS` the run's tokens follow, `…, context 48k of 180k, tokens 1.2M of 3M]`; with `AWL_METER=full`
 their parts too, and the cost when `AWL_PRICE` is set: `…, tokens 1.2M (in 1.2M, cached 1.1M, out 22k), cost $0.84]`.
-`AWL_CTX_MODE=compact` leaves it out.
 
 Notes awl adds at the end of a result, each on its own line, for the model's sake:
 `[awl: you have made this exact call N times …]`, `[awl stopped your reply here: at most 16 tool calls

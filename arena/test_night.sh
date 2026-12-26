@@ -105,7 +105,7 @@ exit 0
 EOF
 chmod +x "$A/tb.sh"
 export W HOME=$H PATH=$B:$PATH LOCAL_AI=$LAI
-unset AWL_CTX_MODE TB_UPSTREAM TB_REASONING ROUNDS HARNESSES MODELS TASKS STALL_MIN
+unset TB_UPSTREAM TB_REASONING ROUNDS HARNESSES MODELS TASKS STALL_MIN
 reset() {
   rm -rf "$W/sc" "$W/n" "$W/tb" "$W/lai" "$W/killed" "$W/sleeps" "$W/curls" "$JOBS" "$PROXY" "$DEPLOY"
   mkdir -p "$W/sc" "$JOBS" "$PROXY" "$DEPLOY"
@@ -157,9 +157,6 @@ check "a refused start is not polled for and nothing is stopped" same \
   "$(cnt '^sleep 2' "$W/sleeps") $(cnt '^lai stop' "$W/lai")" "0 0"
 
 # --- overnight.sh: preflight
-reset
-night env AWL_CTX_MODE=fresh HARNESSES=awl MODELS=foo
-check "AWL_CTX_MODE set: refused before anything starts" same "$(cnt 'AWL_CTX_MODE is set' "$W/out") $(lines "$W/lai")" "1 0"
 
 # --- overnight.sh: the watchdog
 reset

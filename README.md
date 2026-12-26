@@ -23,7 +23,7 @@ awl runs on Linux (x86_64 or aarch64) and needs [bubblewrap](https://github.com/
 - **Ubuntu 24.04:** follow [the one-time set-up](docs/ubuntu.md).
 - **Other distributions:** most have a package named `bubblewrap`.
 
-awl is not maintained for WSL or macOS.
+awl does not support WSL or macOS.
 
 Then download the latest release, check it and put it in `~/.local/bin`:
 

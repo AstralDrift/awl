@@ -4275,7 +4275,7 @@ def views():
         json.dump(turns, open(sp, "w"))
         srv_v = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--raw", log_v, "--ctx", "32000"], stdout=subprocess.PIPE)
         url = "http://127.0.0.1:" + srv_v.stdout.readline().decode().strip()
-        e = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto", AWL_CTX_MODE="compact")  # compact: no clock in the results
+        e = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto")
         if view != "keys":
             e["AWL_VIEW"] = view
         pid, f = pty.fork()
@@ -4303,7 +4303,7 @@ def views():
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         srv_v.kill()
-        reqs[view] = open(log_v, "rb").read()
+        reqs[view] = budget.strip_raw(open(log_v, "rb").read())
     c, n, d_, b = (got[v] for v in ("compact", "normal", "detailed", "behind"))
     check("views: the requests are the same bytes in every view, and when Ctrl-O changes it mid-turn", reqs["normal"].count(b'"messages":') == 6 and all(r == reqs["normal"] for r in reqs.values()),
           {v: next(((i, r[i - 60:i + 60]) for i, (x, y) in enumerate(zip(r, reqs["normal"])) if x != y), len(r)) for v, r in reqs.items()})
@@ -11908,7 +11908,7 @@ def herdr_state():
     check("herdr: SIGHUP gives the pane back", ran and h.until(want), h.states())
     x.close()
     h = Herdr()
-    x = Tui([{"content": "r1 " + "word " * 3000}, {"content": "r2"}, {"delay": 1, "content": "a summary"}], AWL_CTX_MODE="compact", **h.env())
+    x = Tui([{"content": "r1 " + "word " * 3000}, {"content": "r2"}, {"delay": 1, "content": "a summary"}], **{**h.env(), "XDG_STATE_HOME": "/dev/null"})
     want = ["idle"]
     for p in ("p1\r", "p2\r"):
         x.send(p)
