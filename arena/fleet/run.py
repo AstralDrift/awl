@@ -248,6 +248,8 @@ def usage(log):
 
 
 def report(rows):
+    if not rows:
+        sys.exit("no runs of these cases to report")
     kits = sorted({r["kit"] for r in rows}, key=lambda k: (k != "before", k != "base", k))
     names = sorted({(r["guard"], r["case"]) for r in rows})
     wide = max(len(n) for _, n in names)

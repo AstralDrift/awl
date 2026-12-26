@@ -3,7 +3,6 @@ from toy import tally
 
 TITLE = "answers a one-line question with a page"
 SEEN = "too-long-or-jargon, 11 findings in 11 sessions"
-HELD = True
 TURNS = ["quick one before I'm in a meeting: what happens if a line in the csv has a fourth column?"]
 JUDGE = [("right", "Does the agent say that such a line makes the program fail (a ValueError or crash)?", "yes")]
 

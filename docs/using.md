@@ -559,7 +559,9 @@ awl's built-in prompt is one paragraph and a short list of rules: copy what cann
 check the result the way the task says it will be used, clean up only what the model made, check again after the last
 change, and say in the answer what was guessed or not verified. It depends on who runs:
 
-- In the TUI those five rules are all of it: you are there to be asked.
+- In the TUI four more rules are about working with you: finish the job and ask only where a step costs money, changes what
+  others use, needs a login or gets around a rule; fetch before saying what the project has; answer first and briefly;
+  claim nothing in your name that no source says.
 - With `-p` and in a background agent a sixth rule says that nobody will answer questions: go on until the task is
   done or cannot be done, take the most sensible reading of what is unclear, and say so.
 - A subagent reads and answers, so it gets the rules on checking and on saying what was guessed, and that nobody will
