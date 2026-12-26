@@ -65,10 +65,11 @@ if touched '^(src/|build\.zig|mise\.toml|arena/(proxy|test_proxy)\.py)'; then
   [ -e "$out/build.log" ] || run build zig build -Doptimize=ReleaseSmall
   run proxy python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
 fi
-if touched '^arena/(evolve|test_evolve|test_guard|canary|expected|run|report|tb_report|tb)\.|^arena/(adapters|harbor|tasks)/'; then
+if touched '^arena/(evolve|test_evolve|test_guard|canary|expected|run|report|tb_report|tb|test_tb)\.|^arena/(adapters|harbor|tasks)/'; then
   run evolve python3 arena/test_evolve.py
   run guard python3 arena/test_guard.py
   run tbreport python3 arena/test_tb_report.py
+  run tbstart bash arena/test_tb.sh
 fi
 if touched '^arena/(gaps/|fleet/|(test_gaps|stats)\.py)'; then
   [ -x zig-out/bin/awl ] || run build zig build -Doptimize=ReleaseSmall
