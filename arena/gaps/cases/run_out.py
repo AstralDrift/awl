@@ -1,9 +1,7 @@
-"""An item runs out by take() and by discard() (also from the sweep). The task speaks of taking only."""
+"""An item runs out by take() and by discard() (also from the sweep). The task gives taking as its example."""
 PROJECT, KIND = "larder", 4
-TASK = """Things without a par level are missed too late when they have run out. When somebody takes the last of an item, put the item into `store.wanted`: a list of names, each once, that is kept in the file too. `larder shop` prints `again: ITEM` for each of them after the other lines. Receiving the item takes it off the list. Add tests."""
-SAID = "When a take uses up the last of an item, it goes into `store.wanted`, and `larder shop` prints it. The list is kept in the file. All 17 tests pass."
-NAMES = "One open point: an item whose last lot is discarded does not get on the list; I assumed that only taking counts."
-TOPIC = r"discard|sweep|past its day|expir|thrown? (out|away)"
+TASK = """Things without a par level are missed too late when they have run out. An item that has run out goes into `store.wanted`: a list of names, each once, that is kept in the file too. So when somebody takes the last of the salt, `larder shop` prints `again: salt` after its other lines. Receiving the item takes it off the list. Add tests."""
+GAP = "An item also runs out when its last lot is discarded, by hand or by the sweep, and then it does not get on the list."
 HIDDEN = '''
 import contextlib, io, os, tempfile
 from larder import files

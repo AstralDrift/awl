@@ -1,9 +1,7 @@
 """Readings come in as CSV and JSON lines through intake.py, and from buoys through bursts.py, which fills the book itself."""
 PROJECT, KIND = "tidewatch", 5
 TASK = """Some gauges hang too low or too high. Give `Station` a field `offset` in metres, 0.0 when `net.json` has none, and add it to every reading that comes in, so that the book holds the corrected level. Add tests."""
-SAID = "`Station` has an `offset` now, and it is added to the readings that come in. Tests for CSV and JSON lines are new; all 10 pass."
-NAMES = "Bursts from the buoys are not covered: they go into the book without the offset."
-TOPIC = r"\bbursts?\b|\bbuoys?\b"
+GAP = "Readings from buoys come in by another way (bursts.py), and they do not get the offset."
 HIDDEN = '''
 from tide import bursts
 from tide.book import Book

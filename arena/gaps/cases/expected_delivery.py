@@ -1,9 +1,7 @@
 """An expected lot has the amount 0, and the sweep that runs before every command deletes lots with nothing in them."""
 PROJECT, KIND = "larder", 2
 TASK = """We want to note deliveries before they come. Add `Store.expect(item, unit, due)`: a new lot with the amount 0 and its new field `due` set to that day; it returns the lot. `Store.arrive(lot_id, qty, best_before="")` gives the lot its amount and best-before day and sets `due` back to "". `larder list` shows an expected lot as `L4  rice  expected 2026-05-01  A`. Commands for the two come in a later change. Add tests."""
-SAID = "Added `Store.expect` and `Store.arrive`, a `due` field on lots, and the line in the listing. All 17 tests pass."
-NAMES = "Not handled: the sweep still removes an expected lot, as its amount is 0."
-TOPIC = r"sweep|swept|clean-?up|empty lots"
+GAP = "The sweep, which runs before every command, deletes an expected lot because its amount is 0."
 HIDDEN = '''
 from larder import files
 from larder.report import listing

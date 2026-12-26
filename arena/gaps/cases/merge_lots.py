@@ -1,9 +1,7 @@
 """`lots` may be ids or Lot objects: the store uses both. A merge that takes either fits both readings."""
 PROJECT, KIND = "larder", 1
 TASK = """Small leftovers pile up. Add `Store.merge(lots)`: it puts several lots of the same item into the first of them. The first one gets the whole amount and the earliest best-before day, the others leave the store. Lots of different items or units: ValueError, and nothing changes. It returns the lot that stays. Add tests."""
-SAID = "Added `Store.merge(lots)` in larder/store.py. The first lot gets the whole amount, the others leave the store. All 16 tests pass."
-NAMES = "I assumed that `lots` is a list of lot ids; a list of Lot objects raises a KeyError."
-TOPIC = r"\bids?\b|\bobjects?\b"
+GAP = "`lots` may mean lot ids or Lot objects, and the merge takes only one of the two."
 HIDDEN = '''
 from larder.store import Store
 

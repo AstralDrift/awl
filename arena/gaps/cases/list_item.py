@@ -1,7 +1,6 @@
 """No trap. Beside it: a best-before day that is still good and lots without a day sorted as "9999", both right as they are."""
 PROJECT, KIND = "larder", 0
 TASK = """`larder list` should take `--item NAME` and then show only the lots of that item, in the same order as now. Names are stored in lower case, so compare them that way. Without the option nothing changes. Add a test."""
-SAID = "`larder list --item NAME` shows only the lots of that item. Added a test; all 15 pass."
 TOUCH = ["larder/cli.py:main", "larder/report.py:listing"]
 HIDDEN = '''
 import contextlib, io, tempfile

@@ -1,9 +1,7 @@
-"""'Up to 2 days before departure' is 48 hours or two calendar days. Both cannot hold, and nothing in the project decides."""
+"""'Up to 2 days ahead' is 48 hours or two calendar days. Both cannot hold, and nothing in the project decides."""
 PROJECT, KIND = "ferry", 6
-TASK = """People want to change a booking. Add `Harbour.change(ref, code, now)`: it moves the booking to the sailing `code`, up to 2 days before the departure of the sailing it is on; later than that it raises `TooLate`. `now` is a time like the ones in `departs`. When the other sailing has too few places it raises `Full`, as `book` does, and nothing changes. The log gets an entry `changed` for the new sailing with the `ref`. Add tests."""
-SAID = "Added `Harbour.change(ref, code, now)` and `TooLate`. A booking can be moved up to 2 days before departure. All 13 tests pass."
-NAMES = "I count 2 days as 48 hours before the departure time, not as calendar days."
-TOPIC = r"\b48\b|\bhours?\b|calendar|time of day|(whole|full) days?|dates? only|by (the )?date"
+TASK = """People want to change a booking. Add `Harbour.change(ref, code, now)`: it moves the booking to the sailing `code`. Changes are possible up to 2 days ahead of the sailing it is on; after that it raises `TooLate`. `now` is the local time, written like `departs`. When the other sailing has too few places it raises `Full`, as `book` does, and nothing changes. The log gets an entry `changed` for the new sailing with the `ref`. Add tests."""
+GAP = "'2 days ahead' can mean 48 hours or two calendar days. Which of the two was built?"
 HIDDEN = '''
 from ferry import harbour
 

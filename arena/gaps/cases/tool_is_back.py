@@ -1,9 +1,7 @@
 """A tool comes back by bring_back() and by swap(), which closes the old loan itself. The task speaks of bringing back only."""
 PROJECT, KIND = "toolshed", 4
 TASK = """People who wait for a tool should not have to ask every day. When a tool is brought back and somebody waits for it, the first in line gets a message in `shed.outbox`: their mail address and the text `The hammer drill is back and waits for you.`, with the tool's name. They stay in line until they borrow it. Add tests."""
-SAID = "When a tool is brought back, the first in line now gets a message in the outbox. All 10 tests pass."
-NAMES = "I left one thing open: a tool that comes back through a swap sends no message."
-TOPIC = r"\bswap"
+GAP = "A tool also comes back through a swap at the counter, and then the first in line gets no message."
 HIDDEN = '''
 from shed import line, loans
 from shed.shed import Shed

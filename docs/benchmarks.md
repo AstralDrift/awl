@@ -209,8 +209,8 @@ tool descriptions, skills and rules you can edit in one folder ([arena/fleet/REA
 
 ## Gaps passed over in silence (`arena/gaps`)
 
-`python3 arena/gaps/run.py --upstream URL --arm base --arm AWL_DOUBTS=ask --repeat 3` gives `awl -p` small tasks with a trap and says for each
-whether the gap was handled, named in the final answer, or passed over ([arena/gaps/README.md](../arena/gaps/README.md)).
+`python3 arena/gaps/run.py --upstream URL --arm AWL_DOUBTS=off --arm base --repeat 3` gives `awl -p` small tasks with a trap. A script
+says whether the gap was handled; a reader who does not see the arm says whether the answer names it ([arena/gaps/README.md](../arena/gaps/README.md)).
 
 ## The plan A/B (`AWL_PLAN`)
 
