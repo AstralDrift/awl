@@ -4,6 +4,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+- A name server that does not answer no longer holds up the start for 2 seconds: the next one in resolv.conf is asked after half a
+  second. A lost DNS packet is sent again after a second; with one name server, awl ended with "cannot resolve".
+
 ## v0.8.0
 
 - Muse Glimmer 1.5 gets effort `xhigh` by default, the model's own default, where it got `high`; an effort it does not know becomes
