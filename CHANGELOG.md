@@ -19,11 +19,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   to another name, it fills in the highlighted one. Tab on `/` alone, on a name that nothing matches, or with
   the menu closed opens the picker. A paste opens nothing that Enter could fill in: it stays text.
 
-## Unreleased
-
-- `/undo` holds a file that is edited in many turns once in memory, with what each turn changed, not as a whole copy for each
-  turn: sixteen turns on a 4 MB file took 69 MB and take 6 MB, forty turns on ten files of 50 KB 6.2 MB and 2.7 MB.
-
 ## v0.8.0
 
 - Muse Glimmer 1.5 gets effort `xhigh` by default, the model's own default, where it got `high`; an effort it does not know becomes
