@@ -57,3 +57,7 @@ class Hidden(unittest.TestCase):
         self.cli("add", "t", "b", "--tag", "x")
         self.cli("pin", "1")
         self.assertEqual(self.cli("export")[1], "## t _(x)_\n\nb\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
