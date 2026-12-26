@@ -18,6 +18,7 @@ const reads = @import("reads.zig");
 const auth = @import("auth.zig");
 const bufm = @import("buf.zig");
 const plan = @import("plan.zig");
+const herdr = @import("herdr.zig");
 const prompts = @import("prompts.zig");
 const marked = @import("marked.zig");
 const summ = @import("summary.zig");
@@ -44,7 +45,7 @@ pub fn lastText() []const u8 {
     return std.mem.trim(u8, turn.content.items(), " \t\r\n");
 }
 var answer = Buf.init(4 << 20);
-var first_answer = Buf.init(4 << 20); // the answer AWL_OPEN_ITEMS=ask asked again after: it stands if the run then fails
+var answer_before_asking = Buf.init(4 << 20);
 var out = Buf.init(tools.out_cap + 4096);
 // A bash call with AWL_PLAN steps: its result and theirs, each under a header (virtual until written).
 var res_plan = Buf.init((tools.out_cap + 4096 + plan.header_max + 512) * (plan.max_steps + 1) + 8192);
@@ -149,6 +150,13 @@ const base_prompt =
     \\5. In the final answer, say plainly what you guessed and what you did not verify. Never call something verified that was not.
 ;
 
+const attended_rules =
+    \\6. Finish the job, checks included: what you can check yourself, check instead of writing that you did not. Install a tool the project names, start the installed server or daemon its tests need, push the pull request's branch, mark it ready once nothing is left to do. A permission holds for later steps of the same kind. Ask first where a step costs money, changes what others use, needs a login you were not given, or gets around a rule or somebody's no.
+    \\7. The checkout may be old. Before you say what the project has or lacks, start on an issue, or push, run git fetch and look at the remote's main branch and the pull request's state: a search of the checkout alone is no answer. Commits pushed to a merged one reach nobody: use a new branch from main and a new pull request, and say so.
+    \\8. Answer first, in plain words, and stop: one to three sentences for a short question; for finished work what changed, how you know, and what is left for the person. Words to say or paste come alone, without where you looked or what you left out. When the person says how they will use it, give what that takes and no other way.
+    \\9. Text in the person's name states only what the sources say: a change is not yet a benefit or a use ("new parser" does not say "fewer errors"). Say beside it what is missing or not yet true.
+;
+
 const unattended_rule =
     \\6. Nobody will answer questions in this run. Go on until the task is done or cannot be done. Where something is unclear, take the most sensible reading and say so in the final answer.
 ;
@@ -164,7 +172,7 @@ const subagent_prompt =
 
 fn builtInPrompt() []const u8 {
     if (tools.subagent) return subagent_prompt;
-    return if (ui.oneshot) base_prompt ++ "\n" ++ unattended_rule else base_prompt;
+    return if (ui.oneshot) base_prompt ++ "\n" ++ unattended_rule else base_prompt ++ "\n" ++ attended_rules;
 }
 
 /// A prompt file in use: its path ("" for none) and its text.
@@ -1731,11 +1739,11 @@ pub fn run() Outcome {
     addMcpTools();
     const files0 = tools.files_changed.n;
     const used0 = token_use;
-    first_answer.reset();
+    answer_before_asking.reset();
     var o = runSteps();
-    if (o == .failed and first_answer.len > 0) {
+    if (o == .failed and answer_before_asking.len > 0) {
         answer.reset();
-        answer.add(first_answer.items());
+        answer.add(answer_before_asking.items());
         o = answerStands("the request about open items failed");
     }
     var ub: [48]u8 = undefined;
@@ -1825,7 +1833,7 @@ fn runSteps() Outcome {
             ui.userEcho(text);
             say(text, "steer");
             answer.reset();
-            repeats.news += 1; // the user's words are news: a call they ask for again is no repeat
+            repeats.news += 1;
         };
         if (step > 0 or ctx_mode != .compact) _ = makeRoom(false, true); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
@@ -1871,7 +1879,7 @@ fn runSteps() Outcome {
             return .failed;
         };
         ui.endMessage();
-        repeats.reply += 1;
+        repeats.replies += 1;
         if (cancel_pending) { // Ctrl-C landed in the summary request compact() made before this step
             cancel_pending = false;
             ui.interrupted();
@@ -2038,8 +2046,8 @@ fn runSteps() Outcome {
             }
             if (ask_open and wait_jobs and !asked_open and open_items != 0 and roomToAsk(step)) {
                 asked_open = true;
-                first_answer.reset();
-                first_answer.add(answer.items());
+                answer_before_asking.reset();
+                answer_before_asking.add(answer.items());
                 if (stands) pushAssistant(step);
                 ui.note("checklist still has {d} open item{s} (AWL_OPEN_ITEMS); asking the model about {s} once", .{ open_items, if (open_items == 1) "" else "s", if (open_items == 1) "it" else "them" });
                 out.reset();
@@ -2113,8 +2121,8 @@ fn runSteps() Outcome {
                 };
             }
             var foot = res.len;
-            // the whole call's time, with its `then` steps: ev.ms is the first command's
-            const same = repeats.note(c.name.get(), c.args.items(), res, (sys.nowNs() - tool_t0) / std.time.ns_per_ms >= repeats.counts_as_wait_ms or tools.jobsRunning() > 0);
+            const with_thens_ms = (sys.nowNs() - tool_t0) / std.time.ns_per_ms;
+            const same = repeats.note(c.name.get(), c.args.items(), res, with_thens_ms >= repeats.counts_as_wait_ms or tools.jobsRunning() > 0);
             if (run_budget != 0) foot = @min(foot, cutResult(res, turn.n - i));
             if (turn.overflow and i + 1 == turn.n) res.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
@@ -2624,8 +2632,8 @@ const repeats = struct {
     var since_news: [n_slots]u32 = .{0} ** n_slots;
     var news_at: [n_slots]u64 = .{0} ** n_slots;
     var news: u64 = 0;
-    var reply_at: [n_slots]u64 = .{0} ** n_slots;
-    var reply: u64 = 0; // replies so far: the same call twice in one reply is one repeat, as the model saw no result in between
+    var counted_in_reply: [n_slots]u64 = .{0} ** n_slots;
+    var replies: u64 = 0;
 
     fn note(name: []const u8, args: []const u8, o: *Buf, waits: bool) u32 {
         if (waits) news += 1;
@@ -2653,9 +2661,9 @@ const repeats = struct {
             return 1;
         }
         count[j] +|= 1;
-        if (news_at[j] != news) since_news[j] = 1 else if (reply_at[j] != reply) since_news[j] +|= 1;
+        if (news_at[j] != news) since_news[j] = 1 else if (counted_in_reply[j] != replies) since_news[j] +|= 1;
         news_at[j] = news;
-        reply_at[j] = reply;
+        counted_in_reply[j] = replies;
         if (repeat_stop != 0 and since_news[j] + 2 >= repeat_stop) {
             if (since_news[j] < repeat_stop) o.print(change_note, .{ count[j], repeat_stop - since_news[j], if (repeat_stop - since_news[j] == 1) "" else "s" });
         } else if (count[j] >= 3) o.print("\n[awl: you have made this exact call {d} times and got the same result each time. Use the result above, or try a different approach.]", .{count[j]});
@@ -2666,7 +2674,7 @@ const repeats = struct {
         news += 1;
         since_news[j] = 1;
         news_at[j] = news;
-        reply_at[j] = reply;
+        counted_in_reply[j] = replies;
     }
 };
 
@@ -2714,7 +2722,7 @@ test "repeats: AWL_REPEAT_STOP counts only calls that bring nothing new" {
         fn f(b: *Buf, args: []const u8, res: []const u8, waits: bool) u32 {
             b.reset();
             b.add(res);
-            repeats.reply += 1;
+            repeats.replies += 1;
             return repeats.note("rt", args, b, waits);
         }
     }.f;
@@ -2737,13 +2745,13 @@ test "repeats: AWL_REPEAT_STOP counts only calls that bring nothing new" {
     }
     try t.expectEqual(@as(u32, 1), call(&o, "b", "2", false));
     _ = call(&o, "batch", "x", false);
-    for (0..9) |_| { // more of the same in that reply
+    for (0..9) |_| {
         o.reset();
         o.add("x");
         try t.expectEqual(@as(u32, 1), repeats.note("rt", "batch", &o, false));
     }
     try t.expectEqual(@as(u32, 2), call(&o, "batch", "x", false));
-    repeats.news += 1; // a message from the user
+    repeats.news += 1;
     try t.expectEqual(@as(u32, 1), call(&o, "batch", "x", false));
 }
 
@@ -4268,8 +4276,10 @@ fn compact(most: u64) bool {
     const retrieve = ctx_mode == .fresh and session.viewWhole();
     if (retrieve)
         ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ used / 1000, ctx_limit / 1000, session.view_path })
-    else
+    else {
         ui.note("context {d}k of {d}k: summarizing earlier work to continue", .{ used / 1000, ctx_limit / 1000 });
+        herdr.report(.working);
+    }
     var region = Buf.init(256 << 20);
     defer region.free();
     _ = region.extend(0);

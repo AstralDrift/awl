@@ -174,5 +174,9 @@ pastes()
 sys.exit(0)
 PY
 ends "an early exit 0 in tui.py" "ended before its last line" python3 -B "$T/e/tests/tui_part.py" /bin/true all
+sed -i 's/^def early.*/def early(): print("ran early")/; s/^def pastes.*/def pastes(): print("ran pastes")/' "$T/e/tests/tui.py"
+ends "a section tui.py does not have" "no section nosuch" python3 -B "$T/e/tests/tui_part.py" /bin/true early nosuch
+if [ "$(python3 -B "$T/e/tests/tui_part.py" /bin/true pastes | grep '^ran')" = "ran pastes" ]; then echo "ok  one section of tui.py runs alone"
+else echo "FAIL one section of tui.py does not run alone"; rc=1; fi
 [ $rc = 0 ] && echo "PARTS TEST PASS"
 exit $rc

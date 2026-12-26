@@ -48,6 +48,7 @@ fn leave() void {
 
 /// Put the terminal back the way we found it (also called on panic).
 pub fn restore() void {
+    herdr.release();
     if (!have_orig) return;
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
@@ -61,6 +62,7 @@ pub fn restore() void {
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
 }
 
+const herdr = @import("herdr.zig");
 const look = @import("look.zig");
 const vector = @import("vector.zig");
 
@@ -171,7 +173,11 @@ fn fullDraw() void {
     const typing = ed != null and !ui.busy and ed.?.foot;
     if (typing) {
         const e = ed.?;
-        const max_rows = @max(h / 3, 3);
+        var menu = Buf.init(64 << 10);
+        defer menu.free();
+        e.offerRows(&menu, w);
+        const under = std.mem.count(u8, menu.items(), "\r\n") + @intFromBool(statusOn());
+        const max_rows = std.math.clamp(h -| (1 + under), 1, @max(h / 3, 3));
         var lb = Buf.init(e.len * 8 + 4096);
         defer lb.free();
         var folded = Buf.init(8 * e.len);
@@ -192,9 +198,7 @@ fn fullDraw() void {
             S.cut(&b, &ends, &n);
         }
         cursor = .{ first + r.cur_row - lo, r.cur_col };
-        lb.reset();
-        e.offerRows(&lb, w);
-        var offered = std.mem.splitSequence(u8, lb.items(), "\r\n");
+        var offered = std.mem.splitSequence(u8, menu.items(), "\r\n");
         _ = offered.first();
         while (offered.next()) |row| {
             b.add(row);
@@ -591,7 +595,7 @@ fn vectorRoom(p: *Play) bool {
     if (modal or ui.busy or !e.up or sys.termRows() < 18) return false;
     p.rows = vector.rows + 1;
     const up = p.up(e, p.low) orelse return false;
-    const below = ui.floor -| (1 + e.row);
+    const below = (ui.floor + e.offered) -| (1 + e.row);
     var b = Buf.init(1024);
     defer b.free();
     b.add("\x1b[?2026h");
@@ -776,6 +780,7 @@ fn runAgent(ed: *Editor) void {
     agents.set(.running);
     defer agents.set(.idle);
     setTitle("⋯");
+    herdr.report(.working);
     tools.ask = &askUser;
     defer tools.ask = null;
     sys.tick = &tick;
@@ -965,13 +970,18 @@ fn askUser() tools.Answer {
     const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ .key = "y", .short = "yes", .long = "yes" }, .{ .key = "n", .short = "no", .long = "no, go on without it" }, .{ .key = "Esc", .short = "stop", .long = "stop the task" } }, .wider = wider[0..wider_n] };
     defer ui.answered();
     setTitle("?");
-    defer setTitle("⋯");
+    herdr.report(.blocked);
+    defer {
+        setTitle("⋯");
+        herdr.report(.working);
+    }
     // One notification per question: at once when the terminal said it lost the focus, else after
     // 30 s unanswered unless it said it has the focus (a terminal that sends no reports, tmux).
     var told = false;
     const asked_at = sys.nowNs();
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
+        tellAgain();
         var now = [2]u16{ sys.termRows(), sys.termCols() };
         if (size == null or !std.mem.eql(u16, &now, &size.?)) {
             if (size != null and !screen.on) {
@@ -1154,6 +1164,7 @@ fn stopWaits() bool {
 }
 
 fn pump() bool {
+    tellAgain();
     pollKids();
     if (dash_busy) {
         busyDash();
@@ -2351,7 +2362,19 @@ fn watching() bool {
 /// Read the agents' status files; print a note for each one that finished or needs an
 /// answer. True when the status line changed (or a note was printed).
 fn pollAgents() bool {
+    tellRest();
     return pollAgentsAs(false);
+}
+
+fn tellRest() void {
+    if (dash.busy) return;
+    tellAgain();
+    herdr.report(if (tools.agentsAtWork()) .working else .idle);
+}
+
+fn tellAgain() void {
+    if (terminal.continued) herdr.repeat() else herdr.retry();
+    terminal.continued = false;
 }
 
 /// `quiet`: just catch up (the dashboard already showed what changed).
@@ -2427,6 +2450,7 @@ fn dashWait(ms: i32) sys.Error!bool {
 /// The dashboard reads keys through the editor's input buffer.
 fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
+    tellRest();
     if (paste.left.len > 0) return pastedKey();
     if (ed.in_i == ed.in_n) {
         const ready = if (dash.waitFd() < 0) http.wait(terminal.fd, ms) catch return .eof else dashWait(ms) catch return .eof;
@@ -2876,13 +2900,130 @@ test "nearCommand: a typo finds its command, other words find none" {
     try std.testing.expect(nearCommand("/bar") == null);
 }
 
+const Offer = struct { name: []const u8, desc: []const u8 = "", skill: ?usize = null, skill_prefixed: bool = false };
+
+const max_offers = 1024;
+
+fn offerTakesArg(offer: Offer) bool {
+    if (offer.skill != null) return true;
+    for (commands) |c| {
+        if (std.mem.eql(u8, c.name[1..], offer.name)) return c.arg.len > 0;
+        for (c.also) |a| if (std.mem.eql(u8, a[1..], offer.name)) return c.arg.len > 0;
+    }
+    return true;
+}
+
+fn isPrompt(prompt_list: []const u8, name: []const u8) bool {
+    var it = std.mem.splitScalar(u8, prompt_list, '\n');
+    while (it.next()) |l| {
+        const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+        if (tab > 0 and std.mem.eql(u8, l[1..tab], name)) return true;
+    }
+    return false;
+}
+
+fn isWhole(offer: Offer, typed: []const u8) bool {
+    if (!offer.skill_prefixed) return std.mem.eql(u8, offer.name, typed);
+    return std.mem.startsWith(u8, typed, skill_prefix) and std.mem.eql(u8, offer.name, typed[skill_prefix.len..]);
+}
+
+const skill_prefix = "skill:";
+
+fn offerLen(offer: Offer) usize {
+    return offer.name.len + if (offer.skill_prefixed) skill_prefix.len else 0;
+}
+
+fn commandOffers(builtins: []const Cmd, prompt_list: []const u8, skill_list: []const skills.Skill, typed: []const u8, found: []Offer) []const Offer {
+    var n: usize = 0;
+    const push = struct {
+        fn push(dest: []Offer, cnt: *usize, offer: Offer) void {
+            if (cnt.* < dest.len) {
+                dest[cnt.*] = offer;
+                cnt.* += 1;
+            }
+        }
+    }.push;
+    const starts = std.mem.startsWith;
+    for (builtins) |c| {
+        if (starts(u8, c.name[1..], typed)) {
+            push(found, &n, .{ .name = c.name[1..], .desc = c.desc });
+        } else for (c.also) |a| if (starts(u8, a[1..], typed)) push(found, &n, .{ .name = a[1..], .desc = c.desc });
+    }
+    var it = std.mem.splitScalar(u8, prompt_list, '\n');
+    while (it.next()) |l| {
+        const tab = std.mem.indexOfScalar(u8, l, '\t') orelse continue;
+        const name = l[0..tab];
+        if (!starts(u8, name, "/") or starts(u8, name, "/" ++ skill_prefix) or !starts(u8, name[1..], typed) or isNamed(builtins, name[1..])) continue;
+        push(found, &n, .{ .name = name[1..], .desc = l[tab + 1 ..] });
+    }
+    for (skill_list, 0..) |sk, k| if (starts(u8, sk.name, typed)) {
+        push(found, &n, .{ .name = sk.name, .desc = sk.desc, .skill = k, .skill_prefixed = isNamed(builtins, sk.name) or isPrompt(prompt_list, sk.name) });
+    };
+    if (typed.len >= 2) for (skill_list, 0..) |sk, k| {
+        if (starts(u8, sk.name, typed)) continue;
+        if (starts(u8, skill_prefix, typed) or (starts(u8, typed, skill_prefix) and starts(u8, sk.name, typed[skill_prefix.len..])))
+            push(found, &n, .{ .name = sk.name, .desc = sk.desc, .skill = k, .skill_prefixed = true });
+    };
+    for (found[0..n], 0..) |offer, i| if (isWhole(offer, typed)) {
+        std.mem.copyBackwards(Offer, found[1 .. i + 1], found[0..i]);
+        found[0] = offer;
+        break;
+    };
+    return found[0..n];
+}
+
+test "commandOffers: built-ins, prompt commands and skills, by prefix, a whole name first" {
+    const builtins = [_]Cmd{
+        .{ .name = "/help", .desc = "this list" },
+        .{ .name = "/new", .also = &.{"/clear"}, .desc = "new conversation (also /clear)" },
+        .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
+        .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks" },
+        .{ .name = "/compact", .desc = "summarize to free up context" },
+        .{ .name = "/copy", .desc = "copy the last reply" },
+    };
+    const prompts_list = "/review\treview the uncommitted changes\n/clear\tprompt named clear\n/tdd-all\tall of it\n/tidy\ta prompt\n/skill:tdd\tdescription of tdd\n";
+    const skill_list = [_]skills.Skill{
+        .{ .name = "tdd", .desc = "about tdd", .path = "/s/tdd/SKILL.md", .id = .{ 1, 1 } },
+        .{ .name = "tidy", .desc = "about tidy", .path = "/s/tidy/SKILL.md", .id = .{ 1, 2 } },
+        .{ .name = "clear", .desc = "about clear", .path = "/s/clear/SKILL.md", .id = .{ 1, 3 } },
+        .{ .name = "sketch", .desc = "about sketch", .path = "/s/sketch/SKILL.md", .id = .{ 1, 4 } },
+    };
+    var found: [32]Offer = undefined;
+    for ([_]struct { typed: []const u8, want: []const []const u8 }{
+        .{ .typed = "", .want = &.{ "help", "new", "model", "mode", "compact", "copy", "review", "tdd-all", "tidy", "tdd", "skill:tidy", "skill:clear", "sketch" } },
+        .{ .typed = "n", .want = &.{"new"} },
+        .{ .typed = "c", .want = &.{ "clear", "compact", "copy", "skill:clear" } },
+        .{ .typed = "clear", .want = &.{ "clear", "skill:clear" } },
+        .{ .typed = "co", .want = &.{ "compact", "copy" } },
+        .{ .typed = "mod", .want = &.{ "model", "mode" } },
+        .{ .typed = "mode", .want = &.{ "mode", "model" } },
+        .{ .typed = "tdd", .want = &.{ "tdd", "tdd-all" } },
+        .{ .typed = "tidy", .want = &.{ "tidy", "skill:tidy" } },
+        .{ .typed = "s", .want = &.{"sketch"} },
+        .{ .typed = "sk", .want = &.{ "sketch", "skill:tdd", "skill:tidy", "skill:clear" } },
+        .{ .typed = "skill:", .want = &.{ "skill:tdd", "skill:tidy", "skill:clear", "skill:sketch" } },
+        .{ .typed = "skill:tid", .want = &.{"skill:tidy"} },
+        .{ .typed = "x", .want = &.{} },
+    }) |c| {
+        const got = commandOffers(&builtins, prompts_list, &skill_list, c.typed, &found);
+        try std.testing.expectEqual(c.want.len, got.len);
+        for (got, c.want) |o, w| {
+            try std.testing.expectEqual(std.mem.startsWith(u8, w, skill_prefix), o.skill_prefixed);
+            try std.testing.expectEqualStrings(if (o.skill_prefixed) w[skill_prefix.len..] else w, o.name);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), commandOffers(&builtins, prompts_list, &skill_list, "", found[0..2]).len);
+    try std.testing.expect(!offerTakesArg(.{ .name = "help" }) and !offerTakesArg(.{ .name = "new" }) and !offerTakesArg(.{ .name = "clear" }) and offerTakesArg(.{ .name = "resume" }));
+    try std.testing.expect(offerTakesArg(.{ .name = "review" }) and offerTakesArg(.{ .name = "tdd", .skill = 0 }));
+}
+
 /// The keys /help lists: what to press, what it does.
 const help_keys = [_][2][]const u8{
     .{ "Enter", "send; while it works, queue a message for its next step" },
     .{ "Alt-Enter, Ctrl-J", "new line" },
     .{ "↑ ↓, Ctrl-R", "earlier prompts; Ctrl-R: those containing what you typed" },
     .{ "Tab", "complete; after / or @, pick one; opens a long paste" },
-    .{ "/SKILL", "use a skill, anywhere in the prompt; / offers the names" },
+    .{ "/SKILL", "use a skill anywhere; / lists commands or skills" },
     .{ "Shift-Tab", "next mode, as /mode lists them (also while it works)" },
     .{ "Esc, Ctrl-C", "stop the turn; what you typed or queued comes back" },
     .{ "Ctrl-C, Ctrl-D", "Ctrl-C clears the line, twice quits; Ctrl-D quits" },
@@ -3096,6 +3237,7 @@ fn keylog(bytes: []const u8) void {
 const prompt = " › ";
 const indent = "   ";
 const offer_rows = 6;
+const least_menu_rows = 5;
 
 // Big buffers cost nothing in the binary or until touched (text_mem: see bigBuffersLazy).
 var text_mem: *[input_cap]u8 = undefined;
@@ -3124,6 +3266,9 @@ const Editor = struct {
     offer_at: usize = 0,
     offer_typed: bool = false,
     offer_moved: bool = false,
+    offer_leading: bool = false,
+    offer_burst: bool = false,
+    offered: usize = 0,
     up: bool = false,
     pad: usize = 0,
     drawn_w: usize = 80,
@@ -3145,6 +3290,7 @@ const Editor = struct {
                 var size = [2]u16{ sys.termRows(), sys.termCols() };
                 while (!(http.wait(terminal.fd, 250) catch return 3)) {
                     if (self.woken()) return null;
+                    tellRest();
                     selcopy.expire();
                     sys.event_fd = selcopy.pollFd();
                     const now = [2]u16{ sys.termRows(), sys.termCols() };
@@ -3153,15 +3299,18 @@ const Editor = struct {
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
-            } else while (!(http.wait(terminal.fd, if (owlDue()) |ms| ms else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1) catch return 3)) {
+            } else while (true) {
+                const ms: i32 = if (owlDue()) |due| due else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1;
+                if (http.wait(terminal.fd, if (ms < 0 and herdr.waits()) 1000 else ms) catch return 3) break;
                 if (owlDue() != null) {
                     owlTick();
                     continue;
                 }
                 if (self.woken()) return null;
+                tellRest();
                 selcopy.expire(); // a selection still being read after 5 s is dropped
                 sys.event_fd = selcopy.pollFd();
-                if (modal) continue;
+                if (modal or ms < 0) continue;
                 // a background agent finished or needs an answer: a note above the prompt
                 self.aside();
                 _ = pollAgents();
@@ -3227,6 +3376,7 @@ const Editor = struct {
         self.cur = self.preset;
         self.preset = 0;
         self.offering = false;
+        prompts.invalidateCache();
         self.row = 0;
         self.hpos = null;
         self.foot = true;
@@ -3269,7 +3419,7 @@ const Editor = struct {
                         self.last_cr = true;
                         continue;
                     }
-                    if (self.enterFills() and self.takeOffer(.typed)) {
+                    if (self.enterTakes()) {
                         self.render();
                         continue;
                     }
@@ -3354,11 +3504,10 @@ const Editor = struct {
                 27 => self.escape(),
                 else => if (c >= 32 or c == '\t') {
                     if (c == '/') {
-                        self.offering = self.in_n == 1;
+                        self.offering = sys.termRows() >= least_menu_rows and (self.in_n == 1 or self.cur == 0);
                         self.offer_typed = true;
-                        self.offer_moved = false;
-                        self.offer_at = 0;
-                    }
+                        self.offer_burst = self.in_i < self.in_n;
+                    } else if (self.in_n == 1) self.offer_burst = false;
                     self.insert(&[_]u8{c});
                     // take the rest of a UTF-8 sequence in one go
                     const n = std.unicode.utf8ByteSequenceLength(c) catch 1;
@@ -3595,6 +3744,7 @@ const Editor = struct {
         const held_paste = self.whole().hasPasted();
         self.cur = self.len;
         if (std.mem.eql(u8, new, std.mem.trimEnd(u8, before, "\n "))) return;
+        self.offering = false;
         var kept = Buf.init(8 * new.len + 1);
         defer kept.free();
         self.whole().addEdited(new, &kept);
@@ -3675,6 +3825,7 @@ const Editor = struct {
 
     fn insertFrom(self: *Editor, source: marked.Source, s: []const u8) void {
         const fits = @min(s.len, self.text.len - self.len);
+        self.dropChoice();
         _ = self.input().put(s[0..fits], source);
         self.dropped += s.len - fits;
     }
@@ -3683,7 +3834,13 @@ const Editor = struct {
         return .{ .text = self.text, .len = &self.len, .cur = &self.cur };
     }
 
+    fn dropChoice(self: *Editor) void {
+        self.offer_moved = false;
+        self.offer_at = 0;
+    }
+
     fn cut(self: *Editor, a: usize, b: usize) void {
+        self.dropChoice();
         self.input().cut(a, b);
     }
 
@@ -3716,7 +3873,10 @@ const Editor = struct {
         defer shown.free();
         (marked.Text{ .bytes = self.text[s..self.cur] }).addPlain(&shown);
         const word = shown.items();
-        if (s == 0 and word.len > 0 and word[0] == '/') return self.completeCommand(word);
+        if (s == 0 and word.len > 0 and word[0] == '/') {
+            if (self.offering and (word.len > 1 or self.offer_moved) and self.takeOffer(.typed)) return;
+            return self.completeCommand(word);
+        }
         if (word.len > 0 and word[0] == '/') {
             const was_open = self.offering;
             if (!was_open) {
@@ -3881,10 +4041,7 @@ const Editor = struct {
         const source = if (count == 1) marked.sourceOf(self.text[0]) else .typed;
         self.cut(0, self.cur);
         self.insertFrom(source, choice);
-        const takes_arg = for (commands) |c| {
-            if (std.mem.eql(u8, c.name, choice)) break c.arg.len > 0;
-        } else true; // prompt commands take arguments
-        if (takes_arg) self.insert(" ");
+        if (offerTakesArg(.{ .name = choice[1..] })) self.insert(" ");
     }
 
     fn keep(self: *Editor, text: []const u8) void {
@@ -3894,53 +4051,96 @@ const Editor = struct {
     }
 
     fn offers(self: *Editor) usize {
-        var found: [skills.capacity]u16 = undefined;
+        var found: [max_offers]Offer = undefined;
         return self.offerList(&found).len;
     }
 
-    fn offerList(self: *Editor, found: *[skills.capacity]u16) []const u16 {
+    fn offerList(self: *Editor, found: []Offer) []const Offer {
         if (!self.offering or !self.foot) return found[0..0];
         var folded = Buf.init(8 * self.len);
         defer folded.free();
         const cur = self.whole().addFolded(self.cur, &folded);
-        return prompts.skillsStarting(.{ .bytes = folded.items() }, cur, self.offer_typed, found);
+        const text = folded.items();
+        const start = prompts.wordStart(text[0..cur]);
+        if (start == cur or !marked.isSlash(text[start]) or text[0] == '!' or (cur < text.len and !prompts.isBlank(text[cur])) or (self.offer_typed and marked.isPastedSlash(text[start]))) {
+            self.offer_leading = false;
+            return found[0..0];
+        }
+        if (prompts.inCode(text, start)) {
+            self.offer_leading = false;
+            return found[0..0];
+        }
+        if (start == 0) {
+            self.offer_leading = true;
+            return commandOffers(&commands, prompts.cachedList(agent.projectRoot(session.start_cwd)), skills.all(), text[1..cur], found);
+        }
+        self.offer_leading = false;
+        var skill_found: [skills.capacity]u16 = undefined;
+        const matches = prompts.skillsStarting(.{ .bytes = text }, cur, self.offer_typed, &skill_found);
+        const n = @min(matches.len, found.len);
+        for (matches[0..n], found[0..n]) |k, *offer| {
+            const sk = skills.all()[k];
+            offer.* = .{ .name = sk.name, .desc = sk.desc, .skill = k };
+        }
+        return found[0..n];
     }
 
-    fn enterFills(self: *Editor) bool {
-        return self.offer_moved or (self.offer_typed and self.cur > 0 and self.text[self.cur - 1] != '/');
+    fn enterFills(self: *Editor, list: []const Offer) bool {
+        if (list.len == 0) return false;
+        const typed = self.text[prompts.wordStart(self.text[0..self.cur])..self.cur];
+        if (typed.len == 0 or isWhole(list[@min(self.offer_at, list.len - 1)], typed[1..])) return false;
+        if (self.offer_moved or self.bareSlash()) return true;
+        return self.offer_typed and !self.offer_burst and typed.len > 1;
+    }
+
+    fn bareSlash(self: *const Editor) bool {
+        return self.offer_leading and self.cur == 1;
+    }
+
+    fn enterTakes(self: *Editor) bool {
+        var found: [max_offers]Offer = undefined;
+        return self.enterFills(self.offerList(&found)) and self.takeOffer(.typed);
     }
 
     fn takeOffer(self: *Editor, source: marked.Source) bool {
-        var found: [skills.capacity]u16 = undefined;
+        var found: [max_offers]Offer = undefined;
         const list = self.offerList(&found);
         if (list.len == 0) return false;
+        const offer = list[@min(self.offer_at, list.len - 1)];
         self.cut(prompts.wordStart(self.text[0..self.cur]), self.cur);
         self.insertFrom(source, "/");
-        self.insertFrom(source, skills.all()[list[@min(self.offer_at, list.len - 1)]].name);
-        if (self.cur == self.len) self.insert(" ");
+        if (offer.skill_prefixed) self.insertFrom(source, skill_prefix);
+        self.insertFrom(source, offer.name);
+        if (self.cur == self.len and offerTakesArg(offer)) self.insert(" ");
         self.offering = false;
         return true;
     }
 
     fn offerRows(self: *Editor, b: *Buf, w: usize) void {
-        var found: [skills.capacity]u16 = undefined;
+        var found: [max_offers]Offer = undefined;
         const list = self.offerList(&found);
         if (list.len == 0) return;
         self.offer_at = @min(self.offer_at, list.len - 1);
         const room = @min(offer_rows, @as(usize, sys.termRows()) / 3);
         const first = (self.offer_at + 1) -| room;
-        for (list[first..@min(list.len, first + room)], first..) |k, i| {
-            const sk = skills.all()[k];
+        var name_cols: usize = 18;
+        for (list) |offer| name_cols = @max(name_cols, @min(offerLen(offer) + 2, 28));
+        for (list[first..@min(list.len, first + room)], first..) |offer, i| {
             var line = Buf.init(4096);
             defer line.free();
             const picked = i == self.offer_at;
             line.add(if (picked) "▸ /" else "  /");
-            line.add(sk.name);
-            pad(&line, 18 -| sk.name.len);
-            line.add(sk.desc);
+            if (offer.skill_prefixed) line.add(skill_prefix);
+            line.add(offer.name);
+            pad(&line, @max(name_cols -| offerLen(offer), 2));
+            line.add(offer.desc);
             offerRow(b, if (picked) ui.accent() else ui.muted(), line.items(), w);
         }
-        offerRow(b, ui.muted(), if (self.enterFills()) "  skills · ↑↓ · Tab or Enter fills in · Esc closes" else "  skills · ↑↓ · Tab fills in · Esc closes", w);
+        var foot = Buf.init(128);
+        defer foot.free();
+        const keys = if (self.bareSlash() and !self.offer_moved) "Enter fills in · Tab lists all" else if (self.enterFills(list)) "Tab or Enter fills in" else "Tab fills in";
+        foot.print("  {s} · ↑↓ · {s} · Esc closes", .{ if (self.offer_leading) "commands" else "skills", keys });
+        offerRow(b, ui.muted(), foot.items(), w);
     }
 
     fn offerRow(b: *Buf, color: []const u8, text: []const u8, w: usize) void {
@@ -4062,7 +4262,9 @@ const Editor = struct {
         defer offered.free();
         self.offerRows(&offered, w);
         const offered_rows = std.mem.count(u8, offered.items(), "\r\n");
-        const max_rows: usize = @max(@as(usize, sys.termRows()) -| (3 + offered_rows + @as(usize, @intFromBool(foot))), 3);
+        const under = offered_rows + @intFromBool(foot);
+        const least_rows: usize = if (offered_rows > 0) std.math.clamp(@as(usize, sys.termRows()) -| under, 2, 3) else 3;
+        const max_rows: usize = @max(@as(usize, sys.termRows()) -| (3 + under), least_rows);
         var folded = Buf.init(8 * self.len);
         defer folded.free();
         const shown = self.view(&folded);
@@ -4079,7 +4281,7 @@ const Editor = struct {
         if (play) |*p| {
             if (p.t0 != 0 and p.up(self, @max(p.low, drawn)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn);
         }
-        const room = @as(usize, sys.termRows()) -| (drawn + 1);
+        const room = @as(usize, sys.termRows()) -| (drawn + @max(offered_rows, 1));
         if (self.up) {
             ui.clearUp(&b, self.upNow());
         } else {
@@ -4111,7 +4313,8 @@ const Editor = struct {
         if (r.cur_col > 0) b.print("\x1b[{d}C", .{r.cur_col});
         self.row = cur;
         self.up = true;
-        ui.floor = last + 1;
+        ui.floor = last + 1 - offered_rows;
+        self.offered = offered_rows;
         sys.show(sys.stdout, b.items());
     }
 
