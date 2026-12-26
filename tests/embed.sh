@@ -6,7 +6,7 @@ AWL=$(realpath "${1:-zig-out/bin/awl}")
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_MODE AWL_SUMMARY AWL_NETWORK
+unset ${!AWL_@}
 pass=0
 fail=0
 ok() { echo "ok   $1"; pass=$((pass + 1)); }
