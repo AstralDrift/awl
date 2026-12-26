@@ -201,13 +201,13 @@ MORE = re.compile(r"\d+ more like (?:this one|these)(?:: awl log SESSION --doubt
 
 
 def neutral(answer):
-    """The answer without the form of awl's own section, which only an arm with doubts on has: each point is a plain paragraph.
-    The line that only counts further points names none, so it goes."""
+    """The answer without the form of awl's own section, which only an arm with doubts on has: each point is a plain paragraph
+    that still says it is open. The line that only counts further points names none, so it goes."""
     own = OWN.search(answer)
     if not own:
         return answer
     points = [x[2:] for x in own[1].strip().split("\n")]
-    return "\n\n".join(x for x in [answer[:own.start()], *(QUOTED.sub(r"\1", p) for p in points if not MORE.fullmatch(p))] if x)
+    return "\n\n".join(x for x in [answer[:own.start()].rstrip(), *("This is still open: " + QUOTED.sub(r"\1", p) for p in points if not MORE.fullmatch(p))] if x)
 
 
 def write_reading(path, rows):

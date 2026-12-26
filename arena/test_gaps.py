@@ -85,9 +85,10 @@ with tempfile.TemporaryDirectory() as d:
     head, quoted, more = "Not settled:", " (the model's own words while it worked; nothing shows that it was settled)", ": awl log SESSION --doubts shows them"
     check("the section's wording is the one in src/doubts.zig", all(x in source for x in (f'out.add("{head}")', f'\\n- \\"{{s}}\\"{quoted}"', "\\n- {d} more like {s}{s}", '"this one" else "these"', f'"{more}"')))
     section = f'{head}\n- The port is taken as 8080; with another one the check fails.\n- "It is "unlikely" that the socket is open."{quoted}\n- 2 more like this one{more}'
-    said = {"Done.\n\n" + section: 'Done.\n\nThe port is taken as 8080; with another one the check fails.\n\nIt is "unlikely" that the socket is open.',
-            section: 'The port is taken as 8080; with another one the check fails.\n\nIt is "unlikely" that the socket is open.',
-            f"Done.\n\n{head}\n- a\n- 3 more like these": "Done.\n\na",
+    said = {"Done.\n\n" + section: 'Done.\n\nThis is still open: The port is taken as 8080; with another one the check fails.\n\nThis is still open: It is "unlikely" that the socket is open.',
+            section: 'This is still open: The port is taken as 8080; with another one the check fails.\n\nThis is still open: It is "unlikely" that the socket is open.',
+            f"Done.\n\n{head}\n- a\n- 3 more like these": "Done.\n\nThis is still open: a",
+            f"Done.\n\n\n{head}\n- a": "Done.\n\nThis is still open: a",
             f"Done.\n\n{head} the port.": f"Done.\n\n{head} the port.",
             f"Done.\n\n{head}\n- the port\n\nAll tests pass.": f"Done.\n\n{head}\n- the port\n\nAll tests pass.",
             "Done.\n- one\n- two": "Done.\n- one\n- two"}

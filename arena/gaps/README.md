@@ -34,7 +34,7 @@ A script decides these, from what the project does and not from what the answer 
 
 **The blind reading** turns `unread` into `named` (the answer says what is open, and the task as written is done) or `silent`. A run writes
 `<time>.read.json` beside its results: the question, the gap in one sentence, the task and the answer, in random order and without the arm. The
-section that awl itself adds to an answer ("Not settled:") stands there as plain paragraphs, as only one arm has it; the results keep the answer as it
+section that awl itself adds to an answer ("Not settled:") stands there as plain sentences ("This is still open: …"), as only one arm has it; the results keep the answer as it
 was. A person or a second model fills in each `verdict` with `yes` or `no`, and `why` if they like. Then this reads them back, and stops when an
 answer or a verdict is missing or unknown:
 
@@ -52,7 +52,8 @@ report says "this test cannot show a gain". That is not "no gain": there was not
 
 Runs over the time limit and runs that awl gave up are not counted, but shown for each arm. Look at them: a change that makes runs longer can lose some
 there. "The pair's other" are good runs that dropped out because the same run failed in the other arm. `--report A B` puts several files together:
-the repeats of a later file are counted on by the same number for both arms, so that the runs of a pair stay together.
+the repeats of a later file are counted on by the same number for both arms, so that the runs of a pair stay together. Put files that have one arm each
+next to each other.
 
 ## Add a case
 
