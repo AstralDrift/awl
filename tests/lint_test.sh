@@ -70,7 +70,7 @@ fires "unformatted Zig" "zig fmt"
 echo '// return f() == {};' >>src/jint.zig
 fires "'== {}'" "'== {}' in src"
 
-echo "fn planted(self: *Editor) void { self.text[0] = '/'; }" >>src/tui.zig
+echo "fn planted(self: *Editor) void { self.text[0] = '/'; } // line_b[line_n] = c;" >>src/tui.zig
 fires "a pasted slash's mark overwritten" "a byte written into the prompt's text past src/marked.zig"
 
 echo "fn planted(self: *Editor) void { std.mem.replaceScalar(u8, self.text[0..1], 0, 1); }" >>src/tui.zig
@@ -85,21 +85,24 @@ fires "a sleep that a key ends" "a wait that a key cuts short"
 echo 'fn planted(b: []u8) usize { return sys.read(sys.stdin, b) catch 0; }' >>src/tui.zig
 fires "a second reader of the terminal" "the terminal is read past src/terminal.zig"
 
-sed -i '/_ = @import("jint.zig");/d' src/main.zig
+sed -i 's|_ = @import("jint.zig");|// &|' src/main.zig
 fires "a file whose tests are not in the test build" "jint.zig has tests but main.zig"
 
 sed -i 's/^zig = ".*"$/zig = "0.0.1"/' mise.toml
 fires "a Zig version pin that differs" "Zig version: mise.toml says 0.0.1"
 
-fires_newcode() { fires "$1" "new comments or ignored errors in src"; }
-echo 'const planted = 1; // the test is flaky' >>src/jint.zig
-fires_newcode "a new comment"
-
+fires_newcode() { fires "$1" "new ignored errors in src"; }
 printf 'fn planted() void {\n    main() catch {};\n}\n' >>src/jint.zig
 fires_newcode "one more ignored error"
 
 printf 'fn planted() void {\n    if (main()) |_| {} else |_| {}\n}\n' >>src/jint.zig
 fires_newcode "one more ignored error, in an else"
+
+printf 'fn planted() void {\n    main() catch {\n        // best effort\n    };\n}\n' >>src/jint.zig
+fires_newcode "one more ignored error, with a comment for its excuse"
+
+printf 'fn planted() void {\n    if (main()) |_| {} else |_| {\n        // "best" effort\n    }\n}\n' >>src/jint.zig
+fires_newcode "one more ignored error, in an else with a comment"
 
 git update-ref refs/remotes/origin/main "$(git commit-tree -m other "HEAD^{tree}")"
 export CI=true
@@ -110,12 +113,14 @@ fires "tests left out on CI" "AWL_LINT_TEST is set on CI"
 unset CI
 git update-ref refs/remotes/origin/main "$base"
 
-printf 'const planted = "https://a.b"; // x\n' >>src/jint.zig
-fires_newcode "a comment after a string that holds two slashes"
-
-{ echo 'const planted = "https://a.b catch {}";'; echo "const planted2 = '\"';"; grep -m1 '^ *// ' src/sandbox.zig; } >>src/jint.zig
-sed -i "$(grep -n -m1 '^ *// ' src/sandbox.zig | cut -d: -f1)d" src/sandbox.zig
-if out=$(python3 tests/newcode.py "$base"); then echo "ok  a comment may move, and a string holds none"; else echo "FAIL a moved comment, or a string, count as new: $out"; rc=1; fi
+{ echo 'const planted = "https://a.b catch {}"; // not a catch {}'; echo "const planted2 = '\"'; // else |_| {}"; } >>src/jint.zig
+for f in sandbox redact auth tls; do
+  sed -i '0,/^ *\/\/ .*/s//& and why/' src/$f.zig
+  echo '// In a release fake.on is false. It was sys.getenv("AWL_GONE"), then linux.unlink(p).' >>src/$f.zig
+done
+sed -i 's|^const commands = .*{$|&\n    // as awl -h lists them|' src/tui.zig
+printf 'test "planted" {\n    // sys.nowNs() stands still here\n    try is("https://a.b", expect(true));\n}\n' >>src/jint.zig
+if out=$(lint); then echo "ok  new and reworded comments pass, and no comment or string counts as an ignored error"; else echo "FAIL a comment does not pass: $out"; rc=1; fi
 git reset -q --hard "$base"
 
 # shellcheck disable=SC2016 # the text, not its value
@@ -142,6 +147,9 @@ plant "flags from a function" 'sys.open("x", flags(p), @intCast(p[0])) catch 0' 
 plant "the standard library's web client" 'std.http.Client{ .allocator = undefined }' "opens a network connection"
 plant "the standard library's program start" 'std.process.spawnPath(p)' "starts a program"
 plant "a connection by a method of the standard library" 'p.connect(io, .{ .mode = .stream })' "opens a network connection"
+plant "flags from a parameter, with a comment beside them" $'linux.open(\n        p,\n        flags, // whatever the caller asks\n        0o600,\n    )' "writes, creates, renames or deletes a file"
+plant "a file deleted, with a comment inside the call" $'linux // gone\n        // for good\n        .unlink(p)' "writes, creates, renames or deletes a file"
+plant "a call by its number, with a comment before it" $'linux.syscall1( // makes the file\n        .creat, 0)' "writes, creates, renames or deletes a file"
 # one lint for them all
 out=$(lint)
 st=$?
@@ -169,9 +177,9 @@ fires_effect "a call by its number" 'linux.syscall1(.creat, 0)' "writes, creates
 # What tests/testlint.py says, in one lint: each line is a mistake and what the lint says of it
 cat >>src/jint.zig <<'ZIG'
 fn planted() void {
-    _ = fake.shell;
+    _ = fake.shell; // if (fake.on) @import
 }
-fn took(f: *const fn () void) u64 {
+fn took(f: *const fn () void) u64 { // took() is the time
     const t0 = sys.nowNs();
     f();
     return sys.nowNs() - t0;
@@ -231,7 +239,7 @@ fn planted() void {
     _ = .{ Role.link, keys.bind, times.connect, parser.accept(.comma), session.fork(0), list.truncate(0) };
 }
 
-test "planted" {
+test "planted" { // a test may
     try std.testing.expect(linux.unlink("x") != 0);
 }
 ZIG
@@ -260,14 +268,15 @@ fires "an arena/LOG.md promise past 14 days" "stale promise in arena/LOG.md"
 commit --allow-empty -m "feat" --author "Someone Else <someone@example.com>"
 fires "another author" "attribution (tests/attribution.sh)"
 
-echo '// sys.getenv("AWL_NOT_DOCUMENTED")' >>src/jint.zig
+echo 'const planted = sys.getenv("AWL_NOT_DOCUMENTED");' >>src/jint.zig
 fires "an undocumented setting" "AWL_NOT_DOCUMENTED is read by src/ but has no row"
 
-echo '// sys.getenv("AWL_NOT_IN_HELP")' >>src/jint.zig
+echo 'const planted = sys.getenv("AWL_NOT_IN_HELP");' >>src/jint.zig
 echo '| `AWL_NOT_IN_HELP` | a row, but nothing in awl -h |' >>docs/settings.md
 fires "a setting awl -h does not mention" "AWL_NOT_IN_HELP is read by src/ but \`awl -h\`"
 
 echo '| `AWL_NOT_READ` | a row, but nothing in src/ reads it |' >>docs/settings.md
+echo '// was sys.getenv("AWL_NOT_READ")' >>src/jint.zig
 fires "a settings row nothing reads" "AWL_NOT_READ has a row in docs/settings.md but src/ does not read it"
 
 sed -i 's/^const usage =$/const usage_text =/' src/main.zig
@@ -300,15 +309,15 @@ fires "a command that runs but is not listed" "slash commands: the table and the
 sed -i 's|\.run = cmdTheme }|.run = cmdHelp }|' src/tui.zig
 fires "a command that runs another command's function" "slash commands: the table and the functions that run them in tui.zig disagree"
 
-printf 'test "nothing" {\n    const x = 1;\n    _ = x;\n}\n' >>src/jint.zig
+printf 'test "nothing" { // as we expect\n    const x = 1; // as we expect\n    _ = x;\n}\n' >>src/jint.zig
 fires "a unit test without an expectation" "a unit test that cannot fail"
 
 for f in sandbox redact auth tls; do
-  echo '// a change' >>src/$f.zig
+  echo 'const planted = 1; // as we expect' >>src/$f.zig
   fires "src/$f.zig changed with no test" "src/$f.zig changed over main with no test"
 done
 
-echo '// a change' >>src/sandbox.zig
+sed -i 's|"/proc/sys/kernel/|"/proc/sys/KERNEL/|' src/sandbox.zig
 echo '# a change' >>tests/embed.sh
 fires "src/sandbox.zig changed with another suite's test" "src/sandbox.zig changed over main with no test"
 

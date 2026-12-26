@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 
+from zigcode import code
+
 LIST = "tests/system_tests.txt"
 FEATURE = ("tests/e2e.sh", "tests/tui.py")
 ZIG = "move the clock with fake.pass or fake.setClock (src/fake.zig)"
@@ -22,6 +24,11 @@ HABITS = [  # name, files, pattern, what to do instead
 def git(*a):
     r = subprocess.run(("git",) + a, capture_output=True, text=True)
     return r.stdout if r.returncode == 0 else ""
+
+
+def read(path, text):
+    """A file as the rules read it: Zig without its comments"""
+    return code(text) if path.endswith(".zig") else text
 
 
 def unit_tests(source):
@@ -51,8 +58,8 @@ def wanted(path):
 
 
 base = sys.argv[1]
-now = {f: pathlib.Path(f).read_text("utf-8") for f in glob.glob("src/*.zig") + glob.glob("tests/*") if wanted(f)}
-was = {f: git("show", "%s:%s" % (base, f)) for f in git("ls-tree", "-r", "--name-only", base, "src/", "tests/").split() if wanted(f)}
+now = {f: read(f, pathlib.Path(f).read_text("utf-8")) for f in glob.glob("src/*.zig") + glob.glob("tests/*") if wanted(f)}
+was = {f: read(f, git("show", "%s:%s" % (base, f))) for f in git("ls-tree", "-r", "--name-only", base, "src/", "tests/").split() if wanted(f)}
 bad = []
 
 (n, units, checks), (n0, units0, checks0) = measure(now), measure(was)
