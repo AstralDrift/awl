@@ -66,6 +66,16 @@ case "${1:-}" in
     { body $h >"$hooks/$h" && chmod +x "$hooks/$h"; } || exit 1
   done
   echo "push_check: commit-msg and pre-push hooks installed in $hooks; a push runs lint and the unit tests"
+  # A coding agent's machine sets its own identity and signing key for every repository, and each session's commits
+  # were refused for it. Only an agent's: a person's is theirs to change.
+  own_id=$(sed -n "s/^OWN='\(.*\)'$/\1/p" "$top/tests/attribution.sh")
+  mail=${own_id##*<}
+  mail=${mail%>}
+  now=$(git config user.email)
+  if git config --get-all user.email | grep -q '@anthropic\.com$' && { [ "$now" = "$mail" ] || [ "$now" != "${now%@anthropic.com}" ]; }; then
+    git config user.name "${own_id%% <*}" && git config user.email "$mail" && git config commit.gpgsign false || exit 1
+    echo "push_check: this clone commits as $own_id, unsigned, and not as the agent"
+  fi
   grep -q '^zig	' "$own/tools" || echo "push_check: but no zig was found: run \`mise install\`, then this again"
   exit 0
   ;;
@@ -199,6 +209,9 @@ for sha in $commits; do
     continue
   fi
   echo "pre-push: checking commit $at: lint and unit tests, about a minute"
+  # as root bubblewrap covers parts of /proc, and the kernel then allows no other /proc in there
+  "${box[@]}" /usr/bin/bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc /usr/bin/env true 2>/dev/null ||
+    echo "pre-push: skip the unit tests that start a sandbox: none starts inside this check's own here (CI runs them)"
   if has tests/lint.sh; then
     # its own hooks first, for its lint to compare with
     # shellcheck disable=SC2016

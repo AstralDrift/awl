@@ -902,7 +902,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         out.print("unknown tool: {s}", .{name});
         verdict.status = .unknown;
         // grep and find were tools until 2026-12; a model may still call them from an old session
-        if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.") else out.add(toolList(subagent));
+        if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.") else toolList(out);
         if (eq(u8, name, "agy") and !subagent) out.add(" agy is not set up here: the user installs Antigravity's agy CLI (or sets AWL_AGY) and starts awl again.");
         if (std.mem.indexOf(u8, name, "__") != null) out.print(" MCP tools are offered only when their server started; {s}.", .{if (mcp.off_why.len > 0) mcp.off_why else "the user's /mcp shows why one did not"});
         sum(&r, name, "?", .{});
@@ -1084,14 +1084,21 @@ pub fn isTool(name: []const u8) bool {
     if (eq(u8, name, "agent")) return !subagent;
     if (eq(u8, name, "advisor")) return advisorOn();
     if (eq(u8, name, "agy")) return !subagent and agy.path.len > 0;
+    if (eq(u8, name, "quota")) return quotaOn();
     return mcp.tool(name) != null;
 }
 
 /// The tools this awl offers, as an unknown tool's result names them: a subagent has no agent tool.
-fn toolList(sub: bool) []const u8 {
-    const l = ". The tools are read, write, edit, bash, fetch";
-    if (!sub and advisorOn()) return if (with_todo) l ++ ", todo, agent and advisor." else l ++ ", agent and advisor.";
-    return if (with_todo) (if (sub) l ++ " and todo." else l ++ ", todo and agent.") else (if (sub) l ++ "." else l ++ " and agent.");
+fn toolList(out: *Buf) void {
+    var on: [10][]const u8 = undefined;
+    var n: usize = 0;
+    for ([_][]const u8{ "read", "write", "edit", "bash", "fetch", "todo", "agent", "agy", "quota", "advisor" }) |name| if (isTool(name)) {
+        on[n] = name;
+        n += 1;
+    };
+    out.add(". The tools are ");
+    for (on[0..n], 0..) |name, i| out.print("{s}{s}", .{ if (i == 0) "" else if (i + 1 == n) " and " else ", ", name });
+    out.byte('.');
 }
 
 const advisor_preamble =
@@ -1979,7 +1986,7 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     var nb: [48]u8 = undefined;
     const q = std.fmt.bufPrint(&nb, "\"name\":\"{s}\"", .{name}) catch return r.*;
     var found = false;
-    for ([_][]const u8{ schema_core, schema_todo, schema_agent, schema_agy, schema_advisor_a }) |sc0| {
+    for ([_][]const u8{ schema_core, schema_todo, schema_agent, schema_agy, schema_quota, schema_advisor_a }) |sc0| {
         const i = std.mem.indexOf(u8, sc0, q) orelse continue;
         const sc = if (sc0.ptr == schema_advisor_a.ptr) schema_advisor_b else sc0[i..]; // advisor's is in two parts
         const p = std.mem.indexOf(u8, sc, "\"properties\":") orelse break;
@@ -5055,15 +5062,20 @@ test "undo gives back owner, group and setuid of a written file, and without the
     defer out.free();
     var pb: [200]u8 = undefined;
     const f = try std.fmt.bufPrintZ(&pb, "{s}/theirs", .{d});
+    try t.expect(write(f, &.{"one"}, &out));
+    const may_give = linux.errno(linux.chown(f, 1234, 1235)) == .SUCCESS;
+    _ = linux.unlink(f);
+    const said = if (may_give) "" else "its owner and group are 0:0 now, not 1234:1235; its permissions are 755 now, not 6755";
+    const left = if (may_give) [3]u32{ 0o6755, 1234, 1235 } else [3]u32{ 0o755, 0, 0 };
     for ([_]bool{ true, false }) |there| {
         try t.expect(write(f, &.{"one"}, &out));
         if (!there) _ = linux.unlink(f);
         out.reset();
         try t.expect(writeAs(f, &.{"x"}, .{ .file = 0o6755, .folders = 0o755, .uid = 1234, .gid = 1235 }, &out));
-        try t.expectEqualStrings("", out.items());
+        try t.expectEqualStrings(said, out.items());
         var st: linux.Statx = undefined;
         _ = linux.statx(linux.AT.FDCWD, f, 0, .{ .MODE = true, .UID = true, .GID = true }, &st);
-        try t.expectEqual([3]u32{ 0o6755, 1234, 1235 }, [3]u32{ st.mode & 0o7777, st.uid, st.gid });
+        try t.expectEqual(left, [3]u32{ st.mode & 0o7777, st.uid, st.gid });
     }
 }
 
@@ -5548,8 +5560,7 @@ test "a grep or find call (no longer tools) is pointed at bash" {
     try t.expectEqualStrings("unknown tool: find. Search with bash instead: grep -rn, rg or find.", out.items());
     out.reset();
     _ = try run("nope", "{}", &out);
-    var eb: [128]u8 = undefined;
-    try t.expectEqualStrings(try std.fmt.bufPrint(&eb, "unknown tool: nope{s}", .{toolList(subagent)}), out.items());
+    try t.expectEqualStrings("unknown tool: nope. The tools are read, write, edit, bash, fetch" ++ (if (with_todo) ", todo" else "") ++ " and agent.", out.items());
 }
 
 test "the tools sent to the model are read, write, edit, bash, fetch, todo, agent; a subagent gets no agent" {
@@ -5571,9 +5582,45 @@ test "the tools sent to the model are read, write, edit, bash, fetch, todo, agen
         if (as_sub) {
             out.reset();
             _ = try run("agent", "{\"prompt\":\"x\"}", &out);
-            var eb: [128]u8 = undefined;
-            try t.expectEqualStrings(try std.fmt.bufPrint(&eb, "unknown tool: agent{s}", .{toolList(true)}), out.items());
+            try t.expectEqualStrings("unknown tool: agent. The tools are read, write, edit, bash" ++ (if (with_todo) ", fetch and todo." else " and fetch."), out.items());
         }
+    }
+}
+
+test "every tool on offer is one isTool knows, the unknown tool's text lists and refused arguments describe" {
+    const model, const path, const gcp = .{ advisor.model, agy.path, quota.gcp };
+    defer {
+        advisor.model, agy.path, quota.gcp = .{ model, path, gcp };
+        subagent = false;
+    }
+    advisor.model, agy.path, quota.gcp = .{ "m", "/bin/agy", .{ .project = "p" } };
+    for ([_]bool{ false, true }) |as_sub| {
+        subagent = as_sub;
+        var out = Buf.init(1 << 16);
+        defer out.free();
+        schema(&out);
+        var list = Buf.init(1 << 10);
+        defer list.free();
+        _ = try run("nope", "{}", &list);
+        var it = std.mem.splitSequence(u8, out.items(), "{\"name\":\"");
+        _ = it.next();
+        var n: usize = 0;
+        while (it.next()) |x| : (n += 1) {
+            const name = x[0..std.mem.indexOfScalar(u8, x, '"').?];
+            errdefer std.debug.print("tool {s}, subagent {}: {s}\n", .{ name, as_sub, list.items() });
+            try t.expect(isTool(name));
+            var words = std.mem.tokenizeAny(u8, list.items(), " ,.");
+            while (words.next()) |w| {
+                if (std.mem.eql(u8, w, name)) break;
+            } else return error.NotListed;
+            var bad = Buf.init(1 << 12);
+            defer bad.free();
+            var r = Result{ .ok = false };
+            _ = badArgs(&bad, name, "{}", &r);
+            var tb: [32]u8 = undefined;
+            try t.expect(std.mem.indexOf(u8, bad.items(), try std.fmt.bufPrint(&tb, ". {s} takes ", .{name})) != null);
+        }
+        try t.expectEqual(@as(usize, if (as_sub) 5 else 9) + @intFromBool(with_todo), n);
     }
 }
 
@@ -6275,6 +6322,8 @@ test "number arguments: plain, quoted and 1.0" {
     try t.expect(std.mem.indexOf(u8, out.items(), "[still running after 1 s: it continues as background job ") != null);
     for (jobs) |*j| if (j.pid != 0) {
         _ = linux.kill(-j.pid, .KILL);
+        var status: u32 = 0;
+        _ = linux.wait4(j.pid, &status, 0, null);
         j.pid = 0;
     };
     out.reset();

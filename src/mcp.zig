@@ -1610,7 +1610,15 @@ test "a real server: start, list, call, a crash reported; stop leaves no process
     // pending, so it stays blocked
     var set = linux.sigemptyset();
     linux.sigaddset(&set, .PIPE);
-    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+    var mask: linux.sigset_t = undefined;
+    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, &mask);
+    defer {
+        const ignored = linux.Sigaction{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+        var act: linux.Sigaction = undefined;
+        _ = linux.sigaction(.PIPE, &ignored, &act);
+        _ = linux.sigprocmask(linux.SIG.SETMASK, &mask, null);
+        _ = linux.sigaction(.PIPE, &act, null);
+    }
     var xb: [64]u8 = undefined;
     const xdg = try std.fmt.bufPrintZ(&xb, "XDG_STATE_HOME=/tmp/awl-mcp-st-{d}", .{linux.getpid()});
     const e = [_][*:0]const u8{ "PATH=/usr/bin:/bin", xdg.ptr };

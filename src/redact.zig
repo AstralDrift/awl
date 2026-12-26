@@ -1274,11 +1274,11 @@ test "a scan takes time in line with its input, whatever is in it" {
 }
 /// What `scan` takes, and what is asked of a text cut short; the shorter of two runs, as another process may hold one up.
 fn scanTimes(b: []u8, p: []const u8) [2]u64 {
-    const sys = @import("sys.zig");
+    const fake = @import("fake.zig");
     var best: [2]u64 = @splat(std.math.maxInt(u64));
     for (0..2) |_| for (&best, 0..) |*x, part| {
         for (b, 0..) |*c, i| c.* = p[i % p.len];
-        const t0 = sys.nowNs();
+        const t0 = fake.cpuNs();
         if (part == 0) {
             _ = scan(b);
         } else {
@@ -1286,7 +1286,7 @@ fn scanTimes(b: []u8, p: []const u8) [2]u64 {
             _ = lead(b);
             _ = scanPart(b, .{ .open = true });
         }
-        x.* = @min(x.*, sys.nowNs() - t0);
+        x.* = @min(x.*, fake.cpuNs() - t0);
     };
     return best;
 }

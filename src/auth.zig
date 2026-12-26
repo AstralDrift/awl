@@ -5,6 +5,7 @@
 //! more when the server answers 401.
 const std = @import("std");
 const linux = std.os.linux;
+const fake = @import("fake.zig");
 const sys = @import("sys.zig");
 const http = @import("http.zig");
 const redact = @import("redact.zig");
@@ -117,6 +118,14 @@ fn fromCmd(cmd: []const u8) bool {
 /// it could not run, exited non-zero, took over a minute, or Ctrl-C stopped it.
 pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
     err_n.* = 0;
+    if (fake.on) if (fake.shell) |s| {
+        const r = s.run(s.ctx, cmd);
+        err_n.* = @min(r.err.len, err.len);
+        @memcpy(err[0..err_n.*], r.err[0..err_n.*]);
+        const n = @min(r.out.len, out.len);
+        @memcpy(out[0..n], r.out[0..n]);
+        return if (r.ok) n else null;
+    };
     var po: [2]i32 = undefined;
     var pe: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&po, .{ .CLOEXEC = true })) != .SUCCESS) return null;

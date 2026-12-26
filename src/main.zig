@@ -757,4 +757,5 @@ test {
     _ = @import("quota.zig");
     _ = @import("settings.zig");
     _ = @import("setup.zig");
+    _ = @import("quota_test.zig");
 }
