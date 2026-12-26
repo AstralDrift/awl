@@ -1640,8 +1640,6 @@ fn dockerHint(out: *Buf) void {
 /// Set while the user is asked about a guarded path or the network: y/n only, never "all".
 pub var asking_once = false;
 
-/// write/edit to the project's .git, AGENTS.md or .agents: the user says yes every time, in
-/// every mode; with nobody to ask, no. true: refused, and `out` says why.
 fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
     var ab: [4096]u8 = undefined;
     var nb: [4096]u8 = undefined;
@@ -1652,6 +1650,7 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
         refuse(.no_terminal);
         return true;
     };
+    if (mode == .plan) return !try gate(name, true, path, out);
     ask_why = "A guarded file: it runs outside the sandbox or instructs later sessions.";
     ask_reason = "change a guarded file (git config, hooks, other tools' settings, AGENTS.md or skills)";
     asking_once = true;
@@ -1675,6 +1674,35 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
             return error.Cancel;
         },
     }
+}
+
+test "plan mode refuses a guarded file before it asks" {
+    const Asked = struct {
+        var n: usize = 0;
+        fn yes() Answer {
+            n += 1;
+            return .yes;
+        }
+    };
+    const was = .{ mode, ask, sandbox.enforce, sandbox.root };
+    defer {
+        mode = was[0];
+        ask = was[1];
+        sandbox.enforce = was[2];
+        sandbox.root = was[3];
+    }
+    mode = .plan;
+    ask = &Asked.yes;
+    sandbox.enforce = true;
+    sandbox.root = "/home/u/proj";
+    for ([_][]const u8{ "/home/u/proj/AGENTS.md", "/home/u/proj/.mcp.json" }) |path| {
+        var out = Buf.init(4096);
+        defer out.free();
+        try std.testing.expect(try guarded("write", path, &out));
+        try std.testing.expect(std.mem.startsWith(u8, out.items(), "Plan mode: files are read-only."));
+        try std.testing.expect(!guard_ok);
+    }
+    try std.testing.expectEqual(0, Asked.n);
 }
 
 /// The user approved this call's write to a guarded path (write() checks again what it opens).

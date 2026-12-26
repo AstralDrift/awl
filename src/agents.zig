@@ -1207,7 +1207,10 @@ pub fn putSidecar(jsonl: []const u8, ext: []const u8, text: []const u8) bool {
     var pb: [600]u8 = undefined;
     const p = sidecar(jsonl, ext, &pb);
     var zb: [600]u8 = undefined;
-    if (text.len == 0) return linux.errno(linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), 0)) == .SUCCESS;
+    if (text.len == 0) return switch (linux.errno(linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), 0))) {
+        .SUCCESS, .NOENT => true,
+        else => false,
+    };
     // Written whole, then renamed into place: the agent wakes on IN_MOVED_TO and reads an
     // empty file as "no", so an O_TRUNC write could turn a y into a decline.
     var tb: [608]u8 = undefined;

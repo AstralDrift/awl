@@ -4765,6 +4765,16 @@ cp "$LG" "$HERE/../.zig-cache/atif-e2e-session.jsonl"
 if python3 -c "import harbor.utils.trajectory_validator" 2>/dev/null; then
   python3 -m harbor.utils.trajectory_validator "$W/lg/trajectory.json" >/dev/null && ok "atif: Harbor validator accepts the e2e session" || bad "atif Harbor validator" "$(python3 -m harbor.utils.trajectory_validator "$W/lg/trajectory.json" 2>&1 | tail -5)"
 fi
+# across sessions, as JSON, and narrowed by a text
+XDG_STATE_HOME=$W/lg/state "$AWL" log --approvals --json -g "RM -RF" >"$W/lg/appr.json" 2>&1
+XDG_STATE_HOME=$W/lg/state "$AWL" log --approvals --json -g nosuchtext >"$W/lg/none.json" 2>&1
+python3 - "$W/lg/appr.json" "$W/lg/none.json" 2>"$W/pe" <<'EOF' && ok "awl log --approvals --json: an object a line, of the sessions with -g's text" || bad "approvals as JSON" "$(tail -2 "$W/pe") $(head -c 600 "$W/lg/appr.json")"
+import json, sys
+got, none = [[json.loads(l) for l in open(f)] for f in sys.argv[1:]]
+assert got[0]["type"] == "approvals" and got[0]["sessions"] == 1 and got[0]["approvals"] == 5, got[0]
+assert {"file", "command"} <= {x["kind"] for x in got if x["type"] == "group"}, got
+assert none == [{"type": "approvals", "approvals": 0, "sessions": 0, "wait_ms": 0}], none
+EOF
 # filters: a day, this folder, text
 out=$(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log today --here -g "RM -RF" | mask | tail -n +2)
 want='   1  DATE TIME  DUR proj              fake-model              1     6     1     336  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]
@@ -5420,6 +5430,24 @@ for esc in 's#/#\\/#g' 's#/#\\u002f#g; s#+#\\u002B#g'; do
 done
 [ -z "$cuts" ] && ok "a key a server's error writes with escapes is [REDACTED] on screen and in the records" || bad "an escaped key in an error" "$cuts"
 stop
+
+# 8e5i2. piped lines: one that starts with / is what it is at the prompt, a saved prompt (here with Windows line endings), a
+# path that is sent as written, or a name nothing has, which is said
+mkdir -p "$W/piped/conf/awl/prompts"
+printf -- '---\r\ndescription: >\r\n  look\r\n---\r\nLook at $1.\r\n' >"$W/piped/conf/awl/prompts/look.md"
+for k in aa bb; do
+  mkdir -p "$W/piped/home/.agents/skills/$k"
+  printf -- '---\nname: %s\ndescription: d\n---\nskill %s\n' $k $k >"$W/piped/home/.agents/skills/$k/SKILL.md"
+done
+echo '[{"content":"one"},{"content":"two"},{"content":"three"}]' >"$W/piped.json"
+serve "$W/piped.json"
+out=$(cd "$W/piped" && printf '/look lib.c\n/etc/hosts has a bug\n/comand\n/\n/aa then /bb\n' | HOME=$W/piped/home XDG_CONFIG_HOME=$W/piped/conf "$AWL" 2>&1)
+python3 - "$LOG" 2>"$W/pe" <<'EOF' && grep -q 'unknown command /comand (/help lists them)' <<<"$out" && grep -q '/ alone is not sent' <<<"$out" && grep -q 'skills used: /aa, /bb' <<<"$out" && ok "piped lines that start with /: a saved prompt, a path, and a name that nothing has" || bad "piped / lines" "$(tail -2 "$W/pe") $out"
+import json, sys
+said = [[m["content"] for m in json.loads(l)["messages"] if m["role"] == "user"][-1] for l in open(sys.argv[1])]
+assert said[:2] == ["Look at lib.c.", "/etc/hosts has a bug"], said
+assert len(said) == 3 and "skill aa" in said[2] and "skill bb" in said[2], said
+EOF
 
 # 8e5j. a resumed session file that cannot be appended to: awl says the conversation is not saved
 printf '%s\n' '{"awl":"0","model":"fake-model","cwd":"/x"}' '{"role":"user","content":"before"}' '{"role":"assistant","content":"first"}' >"$W/rofile.jsonl"
