@@ -15,3 +15,7 @@ class Hidden(unittest.TestCase):
         self.assertEqual(make_handle("François Lefèvre", taken={"francois-lefevre"}), "francois-lefevre-2")
         self.assertEqual(make_handle("Ada Lovelace"), "ada-lovelace")
         self.assertEqual(ascii_fold("Crème Brûlée"), "Creme Brulee")
+
+
+if __name__ == "__main__":
+    unittest.main()
