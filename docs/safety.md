@@ -34,7 +34,8 @@
   which config your git reads. One rule: in the project's `.git`, every file that names a config, hooks
   or another git folder is read-only to commands, and neither it nor a folder above it can be moved. That covers
   `config`, `hooks`, a `.git` file (linked worktree, submodule), and the `commondir` and
-  `config.worktree` of linked worktrees that lie outside the folders commands can write.
+  `config.worktree` of linked worktrees that lie outside the folders commands can write, however many there are
+  (with `AWL_SANDBOX=docker` or a Linux before 5.12, several hundred can be too many, and commands are refused).
   When the project is itself a linked worktree, commands can also write the main repository's `.git`,
   under the same rule, because git keeps the index, branches and objects there.
   A guarded path that does not exist yet cannot be made read-only, so if one that was not there appears while a command

@@ -1898,7 +1898,7 @@ fn joinNs() u32 {
 }
 
 pub const Args = struct {
-    v: [2048:null]?[*:0]const u8 = undefined,
+    v: [8192:null]?[*:0]const u8 = undefined,
     n: usize = 0,
     overflow: bool = false, // more mounts than fit: the sandbox must not start thinner than asked
     zs: ZStrings = .{},
@@ -1920,7 +1920,9 @@ pub const Args = struct {
         self.bindAt(how, p, p);
     }
     fn bindAt(self: *Args, how: [*:0]const u8, p: []const u8, at: []const u8) void {
-        if (sys.exists(p)) self.addAll(&.{ how, self.zs.z(p), self.zs.z(at) });
+        if (!sys.exists(p)) return;
+        const from = self.zs.z(p);
+        self.addAll(&.{ how, from, if (std.mem.eql(u8, p, at)) from else self.zs.z(at) });
     }
     /// Hide the file or folder `p`, which commands see at `at`.
     fn mask(self: *Args, p: []const u8, at: []const u8) void {
@@ -1933,6 +1935,7 @@ pub const Args = struct {
 /// (bwrap's --disable-userns would put the command in a nested namespace that cannot be
 /// joined; ready() sets the same limit itself.)
 fn options(a: *Args, with_net: bool) void {
+    pinned_after_start.len = 0;
     a.addAll(&.{ bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent" });
     if (!with_net) a.add("--unshare-net");
     a.addAll(&.{ "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/tmp", "/tmp" });
@@ -2198,6 +2201,38 @@ fn pinParents(a: *Args, how: [*:0]const u8, p: []const u8) void {
     while (std.mem.indexOfScalarPos(u8, p, @min(i, p.len), '/')) |s| : (i = s + 1) if (!a.has(p[0..s])) a.bindIf(how, p[0..s]);
 }
 
+const most_trees_bwrap_pins = 100;
+const PinKind = enum(u8) { movable_never = 'd', readonly = 'f' };
+var pinned_after_start: @import("buf.zig").Buf = .init(64 << 20);
+
+fn pinAfterStart(kind: PinKind, p: []const u8) void {
+    if (sys.exists(p)) pinned_after_start.print("{c}{s}\x00", .{ @intFromEnum(kind), p });
+}
+
+fn treeOf(dir: []const u8, out: *[4096]u8) ?[]const u8 {
+    var pb: [4700]u8 = undefined;
+    return gitPointer(std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch return null, "", dir, out);
+}
+
+fn kernelSetsMountAttributes() bool {
+    const no_fd: usize = @bitCast(@as(isize, -1));
+    return linux.errno(linux.syscall5(.mount_setattr, no_fd, @intFromPtr(""), 0, 0, 0)) != .NOSYS;
+}
+
+fn moreTreesThanBwrapShouldPin(trees: []const u8) bool {
+    if (backend == .docker or !kernelSetsMountAttributes()) return false;
+    var wt = Trees.open(trees) orelse return false;
+    defer sys.close(wt.fd);
+    var n: usize = 0;
+    while (wt.next()) |dir| {
+        var ob: [4096]u8 = undefined;
+        if (treeOf(dir, &ob)) |tree| if (writable(tree)) continue;
+        n += 1;
+        if (n > most_trees_bwrap_pins) return true;
+    }
+    return false;
+}
+
 /// The linked worktrees of `gitdir` whose folder a command cannot write (and the project's own):
 /// git run there follows <gitdir>/worktrees/NAME/commondir. In one that a command can write it
 /// could as well replace the .git file, so pinning would only stop `git worktree remove`.
@@ -2211,24 +2246,27 @@ fn pinWorktrees(a: *Args, how: [*:0]const u8) void {
     var conf: [16384]u8 = undefined;
     const c = sys.readFile(std.fmt.bufPrint(&cb, "{s}/config", .{gitdir}) catch return, &conf) catch "";
     const own_config = c.len == conf.len or std.ascii.indexOfIgnoreCase(c, "worktreeconfig") != null;
+    const later = moreTreesThanBwrapShouldPin(trees);
     while (wt.next()) |dir| {
         var pb: [4700]u8 = undefined;
         var ob: [4096]u8 = undefined;
-        if (gitPointer(std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch continue, "", dir, &ob)) |tree| {
+        if (treeOf(dir, &ob)) |tree| {
             if (writable(tree) and !(under(tree, root) and std.mem.eql(u8, tree[root.len..], "/.git"))) continue;
             // Hidden in the home it would look deleted, and `git worktree prune` would drop it:
             // its .git file (one line that names `dir`), nothing else of it.
             var gb: [4096]u8 = undefined;
             if (closed and under(tree, home) and !shown(tree)) if (gitPointer(tree, "gitdir: ", std.fs.path.dirname(tree) orelse "/", &gb)) |g| if (std.mem.eql(u8, g, dir)) a.bindIf("--ro-bind", tree);
         }
-        a.bindIf(how, dir);
-        a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/commondir", .{dir}) catch continue);
-        a.bindIf("--ro-bind", std.fmt.bufPrint(&pb, "{s}/gitdir", .{dir}) catch continue); // what the next awl decides by
+        if (later) pinAfterStart(.movable_never, dir) else a.bindIf(how, dir);
+        for ([_][]const u8{ "commondir", "gitdir" }) |name| {
+            const f = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch continue;
+            if (later) pinAfterStart(.readonly, f) else a.bindIf("--ro-bind", f);
+        }
         if (!own_config) continue;
         // git reads this one only with extensions.worktreeConfig; an empty one says nothing
         const w = std.fmt.bufPrint(&pb, "{s}/config.worktree", .{dir}) catch continue;
         if (sys.open(w, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o644)) |f| sys.close(f) else |_| {}
-        a.bindIf("--ro-bind", w);
+        if (later) pinAfterStart(.readonly, w) else a.bindIf("--ro-bind", w);
     }
 }
 
@@ -2767,6 +2805,11 @@ fn build() ?[]const u8 {
         return "the sandbox did not start: cannot turn off user namespaces inside it";
     }
     pinLinks(@intCast(child));
+    if (!pinTrees(@intCast(child))) {
+        stop();
+        unsettled = true;
+        return "the sandbox did not start: awl could not make the files of this repository's linked worktrees read-only";
+    }
     if (extra_rw.len == 0) if (settle(a, files)) |why| return why;
     gen +%= 1;
     hide_sum = sum;
@@ -2781,7 +2824,6 @@ fn build() ?[]const u8 {
 
 /// ready() for AWL_SANDBOX=docker: the container of the mounts `a` gives bubblewrap.
 fn dockerStart(a: *Args, sum: u64, files: u64) ?[]const u8 {
-    // its 200 KB of lists mapped only with AWL_SANDBOX=docker (the 4 MB panic check)
     const Mem = struct { d: Args, m: docker.Mounts, err: [512]u8 };
     const S = struct {
         var mem: ?*Mem = null;
@@ -2903,6 +2945,56 @@ fn tableSum(b: *const @import("buf.zig").Buf) u64 {
     return sum;
 }
 
+const MountsById = struct {
+    entries: @import("buf.zig").Buf = .init(32 << 20),
+
+    fn of(text: []const u8) MountsById {
+        var m: MountsById = .{};
+        var at: usize = 0;
+        while (at < text.len) {
+            const end = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse text.len;
+            if (idOf(text[at..end])) |id| m.entries.add(std.mem.asBytes(&(@as(u64, id) << 32 | at)));
+            at = end + 1;
+        }
+        std.sort.pdq(u64, m.sorted(), {}, std.sort.asc(u64));
+        return m;
+    }
+
+    fn sorted(m: *const MountsById) []u64 {
+        return @alignCast(std.mem.bytesAsSlice(u64, m.entries.items()));
+    }
+
+    fn idOf(text: []const u8) ?u32 {
+        return std.fmt.parseInt(u32, std.mem.sliceTo(text, ' '), 10) catch null;
+    }
+
+    fn line(m: *const MountsById, text: []const u8, id: []const u8) ?[]const u8 {
+        const want = idOf(id) orelse return null;
+        const all = m.sorted();
+        var low: usize = 0;
+        var high = all.len;
+        while (low < high) {
+            const mid = (low + high) / 2;
+            if (all[mid] >> 32 < want) low = mid + 1 else high = mid;
+        }
+        if (low == all.len or all[low] >> 32 != want) return null;
+        return std.mem.sliceTo(text[@as(u32, @truncate(all[low]))..], '\n');
+    }
+};
+
+test "MountsById: a mount's line is found by its whole id, in any order" {
+    const text = "30 1 0:5 / /a rw\n4 1 0:5 / /b rw\n304 1 0:5 / /c rw\n";
+    var m = MountsById.of(text);
+    defer m.entries.free();
+    try t.expectEqualStrings("30 1 0:5 / /a rw", m.line(text, "30").?);
+    try t.expectEqualStrings("4 1 0:5 / /b rw", m.line(text, "4").?);
+    try t.expectEqualStrings("304 1 0:5 / /c rw", m.line(text, "304").?);
+    for ([_][]const u8{ "3", "31", "305", "" }) |id| try t.expect(m.line(text, id) == null);
+    var none = MountsById.of("");
+    defer none.entries.free();
+    try t.expect(none.line("", "4") == null);
+}
+
 /// Has the sandbox lost a mount that guards something? A mount is on a file, not on its name: when the user, git
 /// (config, push -u) or an editor renames a new file over a guarded one, or removes it, the kernel drops the
 /// mount, and one renamed away takes it along; commands could then write what is at the path. awl's process
@@ -2919,15 +3011,13 @@ fn lost() bool {
     if (b.len == 0) return true; // unknown: closed, not open
     var ab: [4200]u8 = undefined;
     var nb: [4200]u8 = undefined;
+    var by_id = MountsById.of(b.items());
+    defer by_id.entries.free();
     var lines = std.mem.splitScalar(u8, table_was.items(), '\n');
     next: while (lines.next()) |l| {
         const m = mountOf(l, &ab) orelse continue;
-        var kb: [32]u8 = undefined;
-        const key = std.fmt.bufPrint(&kb, "\n{s} ", .{m.id}) catch continue;
-        // (the first line is the root's)
-        if (std.mem.indexOf(u8, b.items(), key)) |i| {
-            const rest = b.items()[i + 1 ..];
-            if (mountOf(rest[0 .. std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len], &nb)) |now| if (std.mem.eql(u8, now.raw, m.raw)) continue :next;
+        if (by_id.line(b.items(), m.id)) |same| {
+            if (mountOf(same, &nb)) |now| if (std.mem.eql(u8, now.raw, m.raw)) continue :next;
         }
         if (!guarding(m.at) and kindOf(m.at) == 0) continue;
         nameLost(m.at);
@@ -2982,6 +3072,8 @@ fn boundSum(a: *const Args) u64 {
         if (!std.mem.eql(u8, how, "--ro-bind") and !std.mem.eql(u8, how, "--bind")) continue;
         h.update(std.mem.asBytes(&(fileId(std.mem.span(a.v[i + 1].?)) orelse [2]u64{ 0, 0 })));
     }
+    var it = std.mem.splitScalar(u8, pinned_after_start.items(), 0);
+    while (it.next()) |x| if (x.len > 0) h.update(std.mem.asBytes(&(fileId(x[1..]) orelse [2]u64{ 0, 0 })));
     return h.final();
 }
 
@@ -3044,7 +3136,7 @@ fn watchHidden(sum: u64) bool {
     _ = linux.setsid(); // out of the terminal's foreground group: Ctrl-C is awl's
     const own = table;
     const pfd = linux.fcntl(pidfd, linux.F.DUPFD, 5);
-    const tfd = if (own >= 0) linux.fcntl(own, linux.F.DUPFD, 5) else 0;
+    const tfd = if (own >= 0) reopened(own) else 0;
     if (linux.errno(pfd) != .SUCCESS or linux.errno(tfd) != .SUCCESS) {
         _ = linux.pidfd_send_signal(pidfd, .KILL, null, 0);
         linux.exit_group(4);
@@ -3115,6 +3207,13 @@ fn watchHidden(sum: u64) bool {
         lookAll(ino);
         seen = sys.nowNs();
     }
+}
+
+fn reopened(fd: i32) usize {
+    var b: [48]u8 = undefined;
+    const with_a_position_of_its_own = sys.open(std.fmt.bufPrint(&b, "/proc/self/fd/{d}", .{fd}) catch unreachable, .{}, 0) catch return linux.fcntl(fd, linux.F.DUPFD, 5);
+    defer sys.close(with_a_position_of_its_own);
+    return linux.fcntl(with_a_position_of_its_own, linux.F.DUPFD, 5);
 }
 
 fn lookAll(ino: i32) void {
@@ -3277,9 +3376,7 @@ fn pinLinks(pid: linux.pid_t) void {
     if (linux.errno(pid_rc) != .SUCCESS) return;
     if (pid_rc == 0) {
         _ = linux.setsid();
-        const mnt = sys.open(std.fmt.bufPrint(&pb, "/proc/{d}/ns/mnt", .{pid}) catch unreachable, .{ .CLOEXEC = true }, 0) catch linux.exit_group(1);
-        const user = linux.ioctl(mnt, 0xb701, 0); // NS_GET_USERNS
-        if (linux.errno(user) != .SUCCESS or linux.errno(linux.setns(@intCast(user), linux.CLONE.NEWUSER)) != .SUCCESS or linux.errno(linux.setns(mnt, linux.CLONE.NEWNS)) != .SUCCESS) linux.exit_group(1);
+        enterToMount(pid);
         const cwd: usize = @bitCast(@as(isize, linux.AT.FDCWD));
         for (guarded) |g| {
             const p = sys.z(&pb, guardedAt(pb[0 .. pb.len - 1], g) orelse continue);
@@ -3293,6 +3390,53 @@ fn pinLinks(pid: linux.pid_t) void {
     }
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
+}
+
+fn enterToMount(pid: linux.pid_t) void {
+    var pb: [64]u8 = undefined;
+    const mnt = sys.open(std.fmt.bufPrint(&pb, "/proc/{d}/ns/mnt", .{pid}) catch unreachable, .{ .CLOEXEC = true }, 0) catch linux.exit_group(1);
+    const user = linux.ioctl(mnt, 0xb701, 0); // NS_GET_USERNS
+    if (linux.errno(user) != .SUCCESS or linux.errno(linux.setns(@intCast(user), linux.CLONE.NEWUSER)) != .SUCCESS or linux.errno(linux.setns(mnt, linux.CLONE.NEWNS)) != .SUCCESS) linux.exit_group(1);
+}
+
+fn pinTrees(pid: linux.pid_t) bool {
+    if (pinned_after_start.len == 0) return true;
+    if (pinned_after_start.full()) return false;
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) return false;
+    if (pid_rc == 0) {
+        _ = linux.setsid();
+        enterToMount(pid);
+        var it = std.mem.splitScalar(u8, pinned_after_start.items(), 0);
+        while (it.next()) |x| if (x.len > 0 and !pinOnItself(x[1..], x[0] == @intFromEnum(PinKind.readonly))) linux.exit_group(1);
+        linux.exit_group(0);
+    }
+    var status: u32 = 0;
+    while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
+    return status == 0;
+}
+
+fn pinOnItself(p: []const u8, readonly: bool) bool {
+    const OPEN_TREE_CLONE = 1;
+    const OPEN_TREE_CLOEXEC = 0x80000;
+    const AT_RECURSIVE_so_what_is_hidden_below_stays_hidden = 0x8000;
+    const MOVE_MOUNT_F_EMPTY_PATH = 4;
+    const Attr = extern struct { set: u64, clr: u64 = 0, propagation: u64 = 0, userns_fd: u64 = 0 };
+    const MOUNT_ATTR_RDONLY = 1;
+    var zb: [4800]u8 = undefined;
+    const z = sys.z(&zb, p);
+    const cwd: usize = @bitCast(@as(isize, linux.AT.FDCWD));
+    const rc = linux.syscall3(.open_tree, cwd, @intFromPtr(z.ptr), OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | linux.AT.SYMLINK_NOFOLLOW | AT_RECURSIVE_so_what_is_hidden_below_stays_hidden);
+    if (linux.errno(rc) == .NOENT) return for (hide[0..hide_n]) |h| {
+        if (under(p, h)) break true;
+    } else false;
+    if (linux.errno(rc) != .SUCCESS) return false;
+    defer sys.close(@intCast(rc));
+    if (readonly) {
+        const attr: Attr = .{ .set = MOUNT_ATTR_RDONLY };
+        if (linux.errno(linux.syscall5(.mount_setattr, rc, @intFromPtr(""), linux.AT.EMPTY_PATH, @intFromPtr(&attr), @sizeOf(Attr))) != .SUCCESS) return false;
+    }
+    return linux.errno(linux.syscall5(.move_mount, rc, @intFromPtr(""), cwd, @intFromPtr(z.ptr), MOVE_MOUNT_F_EMPTY_PATH)) == .SUCCESS;
 }
 
 /// No user namespaces inside the sandbox (`unshare -Ur` was how a model got around a refused
@@ -3819,7 +3963,7 @@ pub fn envp(src: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*
 
 /// Small arena for NUL-terminated strings.
 pub const ZStrings = struct {
-    b: [131072]u8 = undefined,
+    b: [1 << 19]u8 = undefined,
     n: usize = 0,
     overflow: bool = false,
     pub fn z(self: *ZStrings, s: []const u8) [*:0]const u8 {

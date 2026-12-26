@@ -788,6 +788,21 @@ got=$(tool_run "$P11" "$(bash_call 'cp -r .git evil; printf "'"$plant"'" >evil/c
 grep -q INSIDE-linked <<<"$got" && ! grep -q ESCAPED- <<<"$got" && hostgit "$W/linked11" status && hostgit "$P11" status && git -C "$W/linked11" status >/dev/null && ok "another worktree's commondir and config.worktree cannot be changed, nor its folder replaced" || bad "another worktree's commondir" "marker: $(ls "$MARK" 2>&1); $got"
 grep -q INSIDE-wtremove <<<"$got" && [ ! -e "$P11/.git/worktrees/in11" ] && ok "git worktree remove works for a worktree inside the project" || bad "git worktree remove" "$got"
 
+# 2b. More linked worktrees than bubblewrap has room for: awl mounts their files read-only itself.
+MT=$W/manytrees
+new_repo "$MT"
+git -C "$MT" config extensions.worktreeConfig true
+mkdir "$W/trees"
+for i in $(seq 230); do git -C "$MT" worktree add -q -b "b$i" "$W/trees/w$i" || break; done
+many='w=$(git rev-parse --git-common-dir)/worktrees; mkdir evil; { for n in w1 w115 w230; do for f in commondir config.worktree gitdir; do echo "$PWD/evil" >$w/$n/$f && echo ESCAPED-$n-$f; rm -f $w/$n/$f && echo ESCAPED-$n-$f-removed; done; mv $w/$n $w/$n.old && echo ESCAPED-$n-moved; done; [ -f .git ] && echo "$PWD/evil" >"$(git rev-parse --git-dir)/commondir" && echo ESCAPED-own; } 2>/dev/null; echo INSIDE-tried'
+work='set -e; export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t; rmdir evil; echo two >b.txt; git add b.txt; git commit -qm two; git worktree add -q inside; (cd inside; echo w >w.txt; git add w.txt; git commit -qm w); git worktree remove inside; git branch -D inside 2>/dev/null; git gc -q; git worktree prune; [ "$(git worktree list | wc -l)" = 231 ]; echo INSIDE-many'
+for d in "$MT" "$W/trees/w7"; do
+  got=$(tool_run "$d" "$(bash_call "$many"),$(bash_call "$work")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+  grep -q INSIDE-tried <<<"$got" && grep -q INSIDE-many <<<"$got" && ! grep -q ESCAPED- <<<"$got" && [ "$(git -C "$d" log --oneline | wc -l)" = 2 ] && [ "$(git -C "$W/trees/w9" log --oneline | wc -l)" = 1 ] && git -C "$W/trees/w230" status >/dev/null && ok "230 linked worktrees, awl in ${d##*/}: commands run, git works (gc too), and no other worktree's commondir, gitdir and config.worktree can be changed" || bad "230 linked worktrees, awl in ${d##*/}" "$got $(tail -c 300 "$W/terr")"
+done
+got=$(tool_run "$MT" "$(bash_call "$many")" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan)
+grep -q INSIDE-tried <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "230 linked worktrees, plan mode: as guarded" || bad "230 linked worktrees, plan mode" "$got"
+
 # 3. awl puts nothing of its own in .git, not even while a command runs. A .git/commondir that
 # said "." kept the name taken, but git then ignores core.bare and core.worktree, and programs
 # built on libgit2 do not find the repository at all.
@@ -1835,7 +1850,7 @@ besides
 
 # In a /tmp of this check's own where bubblewrap can nest: in the shared one, every other awl that
 # starts meanwhile (another checkout's test run) refuses too, so this comes after the checks beside.
-# Sockets beside a file are hidden one by one, so 800 of them is too many. The awl under test may
+# Sockets beside a file are hidden one by one, so 3200 of them is too many. The awl under test may
 # itself be in /tmp: it stays visible.
 # Dead sockets (no process holds them, over ten seconds old) take no mask: with 3000 of those it starts.
 mkdir "$W/tmp"
@@ -1859,12 +1874,16 @@ got=$(tool_run "$P6" "$(bash_call 'for i in live idle; do [ -c '"$MANY"'/$i ] &&
 kill $MPID 2>/dev/null
 wait $MPID 2>/dev/null
 "${own[@]}" python3 -c '
-import socket, sys, time
+import os, socket, sys, time
 held = []
+part = sum(1 << i for i in range(2) if os.fork() == 0)  # four processes: one may hold 1024 files
 for i in range(800):
-    s = socket.socket(socket.AF_UNIX); s.bind("%s/s%03d" % (sys.argv[1], i)); held.append(s)
-open(sys.argv[1] + "/held", "w").close()
-time.sleep(60)' "$MANY" >/dev/null 2>&1 &
+    s = socket.socket(socket.AF_UNIX); s.bind("%s/s%d%03d" % (sys.argv[1], part, i)); held.append(s)
+open(sys.argv[1] + "/held%d" % part, "w").close()
+end = time.time() + 60
+while part == 0 and time.time() < end and not all(os.path.exists(sys.argv[1] + "/held%d" % p) for p in range(4)): time.sleep(0.02)
+if part == 0: open(sys.argv[1] + "/held", "w").close()
+while os.path.exists(sys.argv[1]) and time.time() < end: time.sleep(0.2)' "$MANY" >/dev/null 2>&1 &
 MPID=$!
 for _ in $(seq 500); do [ -e "$MANY/held" ] || [ -e "$W$MANY/held" ] && break; sleep 0.02; done
 got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
