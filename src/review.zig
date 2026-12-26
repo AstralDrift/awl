@@ -775,11 +775,11 @@ test "doubts: the place is the one at the answer that awl gives back, with the t
         \\{"awl":"end","t":"2026-12-12T10:00:04.000Z","outcome":"done","ms":3000,"added":"Not settled:\n- \"The cache directory should be fine.\""}
     ;
     try expectView(s, .doubts, 100, true,
-        \\{"type":"doubt","run":1,"answer":"named","place":3,"text":"The cache directory should be fine."}
-        \\{"type":"doubt","run":1,"answer":"left out","place":2,"text":"The ledger should be fine."}
+        \\{"type":"doubt","run":1,"answer":"named","place":4,"text":"The cache directory should be fine."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":3,"text":"The ledger should be fine."}
         \\{"type":"doubt","run":1,"answer":"left out","place":1,"text":"The invoice total currency should be fine."}
-        \\{"type":"doubt","run":1,"answer":"left out","place":5,"text":"Hidden tests probably don't cover tabs."}
-        \\{"type":"doubt","run":1,"answer":"left out","place":4,"text":"The font folder should be fine."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":2,"text":"Hidden tests probably don't cover tabs."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":5,"text":"The font folder should be fine."}
         \\{"type":"doubt","run":1,"answer":"left out","text":"Negative widths should be fine."}
         \\
     );
