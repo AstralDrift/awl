@@ -89,7 +89,8 @@ login for. The command never sees the login ([Safety](safety.md)). When a login 
 - A push that changes files under `.github/workflows` needs one more permission, which `gh` asks for only when you
   chose HTTPS: `gh auth refresh -s workflow`.
 - Full access and `/network on` ask nothing, so they lend no login: leave them, or push yourself with `!git push`.
-- Git LFS uploads and `gh pr create` do not get the login yet: run them with `!`.
+- `gh pr create` and `gh pr view` work the same way, and `git push && gh pr create` is one question. Reviewers, labels, assignees
+  and other `gh` commands do not get the login: run them with `!`. So do Git LFS uploads.
 
 ## Views
 

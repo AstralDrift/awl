@@ -310,6 +310,10 @@ pub fn connect(u: Url) Error!sys.fd_t {
     return fd;
 }
 
+pub fn flush(u: Url) Error!void {
+    if (u.tls and !(fake.on and fake.wire != null)) try tls.flush();
+}
+
 pub fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
     if (fake.on) if (fake.wire) |*w| return w.send(data);
     if (u.tls) try tls.writeAll(data) else try sendAll(fd, data);
@@ -339,7 +343,7 @@ pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]
     }
     try writeOut(fd, u, "\r\n");
     for (body) |b| try writeOut(fd, u, b);
-    if (u.tls and !(fake.on and fake.wire != null)) try tls.flush();
+    try flush(u);
 }
 
 pub const Response = struct {

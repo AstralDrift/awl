@@ -3180,7 +3180,7 @@ def git_login_question():
         out = asked("n")
         check("git push, logged in: the question names repository and account", "can push to localhost:1/o/r as octo, for this call only. awl adds the login outside the sandbox: the command cannot read it." in out, out[:900])
         out = asked("y")
-        check("git push without a login: a note on the screen says what is missing", "no git login for this command: the remote's host is a name from ~/.ssh/config" in out, out[-600:])
+        check("git push without a login: a note on the screen says what is missing", "no login for this command: the remote's host is a name from ~/.ssh/config" in out, out[-600:])
         x.close()
     finally:
         shutil.rmtree(d, ignore_errors=True)

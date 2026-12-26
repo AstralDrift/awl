@@ -727,6 +727,7 @@ test {
     _ = @import("summary.zig");
     _ = @import("auth.zig");
     _ = @import("gitlogin.zig");
+    _ = @import("ghlogin.zig");
     _ = @import("agy.zig");
     _ = @import("mcp.zig");
     _ = @import("log.zig");

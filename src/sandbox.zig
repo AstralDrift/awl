@@ -29,6 +29,7 @@ pub var chosen = false; // AWL_SANDBOX is set: awl -p runs even where the sandbo
 pub var net = false; // AWL_SANDBOX_NET=on: the session sandbox keeps the host network
 var ro_root = false; // a one-command sandbox with the project read-only (execOnce)
 var extra_rw: []const u8 = ""; // gitReady: /undo's shadow repository, writable in that sandbox
+pub var lent_dir: []const u8 = "";
 pub var no_net = false; // AWL_NETWORK=off: commands never get the network, not even with approval
 var root_b: [4096]u8 = undefined;
 pub var root: []const u8 = "";
@@ -1969,6 +1970,7 @@ fn options(a: *Args, with_net: bool) void {
     maskTerms(a);
     maskListed(a);
     maskHidden(a); // last: no bind after them covers them
+    if (with_net and lent_dir.len > 0) a.bindIf("--ro-bind", lent_dir);
     // The home too: a file written there would be gone with the sandbox, not in the user's home.
     if (closed) a.addAll(&.{ "--remount-ro", a.zs.z(home) });
     if (ro_root) a.addAll(&.{ "--remount-ro", root_z() });
