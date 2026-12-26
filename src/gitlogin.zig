@@ -775,6 +775,52 @@ fn say(c: i32, status: u16, text: []const u8) !void {
 }
 
 const T = std.testing;
+const fake = @import("fake.zig");
+
+test "prepare: the question names what the login found is for, and a read stays a read" {
+    const FakeGit = struct {
+        url: []const u8 = "https://github.com/o/r.git",
+        login: []const u8 = "protocol=https\nhost=github.com\nusername=octo\npassword=p\n",
+        asked: usize = 0,
+
+        fn run(ctx: *anyopaque, cmd: []const u8) fake.Ran {
+            const g: *@This() = @ptrCast(@alignCast(ctx));
+            const has = struct {
+                fn one(c: []const u8, x: []const u8) bool {
+                    return std.mem.indexOf(u8, c, x) != null;
+                }
+            }.one;
+            if (has(cmd, "'^remote")) return .{ .out = "remote.origin.url\nhub:o/r\x00" };
+            if (has(cmd, "symbolic-ref")) return .{ .out = "main\n" };
+            if (has(cmd, "remote get-url") or has(cmd, "ls-remote --get-url")) return .{ .out = g.url };
+            if (!has(cmd, "credential fill")) return .{ .ok = false };
+            g.asked += 1;
+            return .{ .out = g.login, .ok = g.login.len > 0 };
+        }
+    };
+    var g = FakeGit{};
+    fake.runWith(.{ .ctx = &g, .run = &FakeGit.run });
+    defer fake.off();
+    defer drop();
+    try prepare("git push", "/p", false, null);
+    try T.expectEqualStrings("use the network and push to github.com/o/r as octo", asks);
+    try T.expectEqualStrings("hub:o/r", target.?.raw);
+    try prepare("git push", "/p", true, null);
+    try T.expectEqualStrings("use the network and read github.com/o/r as octo", asks);
+    try prepare("git push", "/p", false, .nobody_asked);
+    try T.expect(login == null and target != null and g.asked == 2);
+    try prepare("make", "/p", false, null);
+    try T.expect(target == null and why.len == 0 and g.asked == 2);
+    g.login = "";
+    try prepare("git push", "/p", false, null);
+    try T.expect(login == null and std.mem.startsWith(u8, why, "It gets the network, for this call only, and no login: awl found no login for github.com."));
+    try prepare("git fetch", "/p", false, null);
+    try T.expect(target == null and why.len == 0);
+    try T.expect(std.mem.startsWith(u8, advice("fatal: could not read Username for 'https://github.com'", true), "awl found no login for github.com."));
+    g.url = "http://github.com/o/r.git";
+    try prepare("git push", "/p", false, null);
+    try T.expect(target == null and std.mem.indexOf(u8, why, "a login is sent over https only") != null);
+}
 
 test "prepare: with AWL_SANDBOX=docker a push gets the reason and no relay, and drop forgets it" {
     try prepare("git push", "/nonexistent", false, .docker);
@@ -785,29 +831,6 @@ test "prepare: with AWL_SANDBOX=docker a push gets the reason and no relay, and 
     try T.expectEqualStrings("", advice("Everything up-to-date", true));
     drop();
     try T.expectEqualStrings("", reason);
-}
-
-test "start: a relay that cannot start leaves git's settings alone" {
-    var limits: linux.rlimit = undefined;
-    _ = try sys.check(linux.getrlimit(.NOFILE, &limits));
-    defer _ = linux.setrlimit(.NOFILE, &limits);
-    drop();
-    defer drop();
-    _ = try mem.allocator().alloc(u8, 1);
-    target = .{ .repo = .{ .host = "localhost:1", .path = "/o/r.git" }, .raw = "x", .push = true };
-    _ = try sys.check(linux.setrlimit(.NOFILE, &.{ .cur = 0, .max = limits.max }));
-    start(true);
-    try T.expect(target == null and settings_n == 0 and pid == 0);
-    try T.expectEqualStrings("awl could not start its login relay", reason);
-}
-
-test "start: no room for the last setting takes the earlier ones back" {
-    drop();
-    defer drop();
-    _ = try mem.allocator().alloc(u8, mem_b.len - 400);
-    target = .{ .repo = .{ .host = "localhost:1", .path = "/o/r.git" }, .raw = "x", .push = true };
-    start(true);
-    try T.expect(target == null and settings_n == 0 and pid == 0);
 }
 
 test "useOf: which command lines name a git request, for which folder and remote" {

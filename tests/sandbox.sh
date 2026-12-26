@@ -750,8 +750,7 @@ print(json.dumps([{"tool_calls": [{"name": "bash", "arguments": {"command": c[1:
         printf %s "${answers:0:1}" >"${b%.live}.answer"
         answers=${answers:1}
       fi
-      sleep 0.03
-    done
+    sleep 0.03; done
     wait $gpid
     stop
     asked=$(cat "$W/asked")

@@ -737,5 +737,5 @@ test {
     _ = @import("selcopy.zig");
     _ = @import("marked.zig");
     _ = @import("terminal.zig");
-    _ = @import("quota.zig");
+    _ = @import("quota_test.zig");
 }

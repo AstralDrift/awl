@@ -24,7 +24,7 @@ run() { # run NAME COMMAND...: one line saying how it went; the full output stay
   local name=$1 t0=$SECONDS line
   shift
   if "$@" >"$out/$name.log" 2>&1 </dev/null; then
-    line=$(grep -E '^(LINT PASS|CHECK PASS|(e2e|sandbox|embed|nosandbox): [0-9]+ passed|Build Summary)|tests passed|^PUSH CHECK TEST PASS' "$out/$name.log" | tr '\n' ';' | sed 's/;$//; s/;/; /g')
+    line=$(grep -E '^(LINT PASS|CHECK PASS|TEST REPORT PASS|(e2e|sandbox|embed|nosandbox): [0-9]+ passed|Build Summary)|tests passed|^PUSH CHECK TEST PASS' "$out/$name.log" | tr '\n' ';' | sed 's/;$//; s/;/; /g')
     printf 'ok   %-8s %4d s  %s\n' "$name" $((SECONDS - t0)) "${line:-$(tail -n 1 "$out/$name.log")}"
   else
     printf 'FAIL %-8s %4d s  %s   (full output: %s)\n' "$name" $((SECONDS - t0)) "$*" "$out/$name.log"
@@ -41,18 +41,19 @@ else
   run lint zig build lint # runs the self-test when the lint files changed
 fi
 # mise.toml pins the Zig version: a change to it is a change to every build
-if touched '^(src/|build\.zig|mise\.toml)'; then
+if touched '^(src/|build\.zig|mise\.toml|tests/(runner\.zig|system_tests\.txt|test_report\.py)$)'; then
   run test zig build test --summary all
+  run report zig build test-report
   run build zig build -Doptimize=ReleaseSmall # zig-out/bin/awl: the proxy test and tests/screen.sh run that file
   run check zig build check -Doptimize=ReleaseSmall
   grep -E '^    (size|idle RSS)|startup|peak RSS' "$out/check.log" | sed 's/^ *\(ok  \)\{0,1\}/     /'
 elif touched '^tests/(check|peak)\.sh'; then
   run check zig build check -Doptimize=ReleaseSmall
 fi
-if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|tui_run|context|fake_sse|budget|ctx_check|ctx_script)\.py|tests/lib\.sh)'; then
+if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh|tests/(tui|tui_run|context|fake_sse|fake_gcp|budget|ctx_check|ctx_script)\.py|tests/lib\.sh)'; then
   run e2e zig build e2e -Doptimize=ReleaseSmall
 fi
-if touched '^tests/(push_check|push_check_test|attribution)\.sh'; then
+if touched '^(tests/(push_check|push_check_test|attribution)\.sh|\.claude/settings\.json)'; then
   run hooks bash tests/push_check_test.sh
 fi
 # any src file: the suite takes seconds, and the session view, the skills and the background agents
