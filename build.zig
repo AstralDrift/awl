@@ -77,8 +77,16 @@ pub fn build(b: *std.Build) void {
         .link_libc = false,
     });
     test_mod.addOptions("build_options", opts);
-    const tests = b.addTest(.{ .root_module = test_mod });
+    // -Dtest-filter=TEXT, more than once if wanted: only the tests with TEXT in "file.test.name". One that names no
+    // test stops the build: the runner would run none and pass.
+    const filters = b.option([]const []const u8, "test-filter", "Run only the unit tests whose file.test.name has this text") orelse &.{};
+    for (filters) |f| if (!namesTest(b, f)) std.process.fatal("-Dtest-filter={s}: no unit test in src has that in its file.test.name", .{f});
+    const tests = b.addTest(.{ .root_module = test_mod, .filters = filters });
     b.step("test", "Unit tests (Debug: runtime safety checks on)").dependOn(&b.addRunArtifact(tests).step);
+
+    // zig build types: awl compiled in Debug with no code written out, for the compile errors alone
+    const types_exe = b.addExecutable(.{ .name = "awl-types", .root_module = test_mod });
+    b.step("types", "Compile errors only, in seconds (no binary, no tests)").dependOn(&types_exe.step);
 
     const lint = b.addSystemCommand(&.{ "sh", "tests/lint.sh", b.graph.zig_exe });
     b.step("lint", "zig fmt, project rules, LOG promises, shellcheck, ruff, actionlint (tests/lint.sh)").dependOn(&lint.step);
@@ -101,6 +109,25 @@ pub fn build(b: *std.Build) void {
     nosbx.addArtifactArg(exe);
     nosbx.step.dependOn(&sbx.step);
     b.step("sandbox", "Sandbox escape checks against tests/fake_sse.py").dependOn(&nosbx.step);
+}
+
+/// Whether a test in src/*.zig has `text` in the name the runner gives it: file.test.name
+fn namesTest(b: *std.Build, text: []const u8) bool {
+    const io = b.graph.io;
+    var dir = b.build_root.handle.openDir(io, "src", .{ .iterate = true }) catch return true;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch return true) |e| {
+        if (!std.mem.endsWith(u8, e.name, ".zig")) continue;
+        const src = dir.readFileAlloc(io, e.name, b.allocator, .unlimited) catch return true;
+        var lines = std.mem.splitScalar(u8, src, '\n');
+        while (lines.next()) |l| {
+            if (!std.mem.startsWith(u8, l, "test \"") or !std.mem.endsWith(u8, l, "\" {")) continue;
+            const name = b.fmt("{s}.test.{s}", .{ e.name[0 .. e.name.len - 4], l[6 .. l.len - 3] });
+            if (std.mem.indexOf(u8, name, text) != null) return true;
+        }
+    }
+    return false;
 }
 
 fn gitCommit(b: *std.Build) []const u8 {
