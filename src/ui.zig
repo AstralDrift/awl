@@ -852,6 +852,7 @@ var live_col: usize = 0;
 var live_size = [2]usize{ 0, 0 };
 var live_over = Buf.init(1 << 20);
 var scrolled_off: usize = 0;
+var off_cut = false;
 var pending = Buf.init(4 << 20);
 pub var floor: usize = 0;
 var room_above = false;
@@ -897,11 +898,13 @@ fn keepScrolledOff(h: usize, cols: usize) void {
         const text = live_over.items();
         var lost = rowsOver(text, cols) -| cursorRow(h);
         scrolled_off = 0;
+        off_cut = false;
         while (lost > 0 and scrolled_off < text.len) : (lost -= 1) scrolled_off += rowBytes(text[scrolled_off..], cols);
         if (scrolled_off > 0 and text[scrolled_off - 1] != '\n') {
             live_over.truncate(scrolled_off);
             live_over.byte('\n');
             scrolled_off += 1;
+            off_cut = true;
         }
     }
     live_over.truncate(scrolled_off);
@@ -976,43 +979,126 @@ fn cutsFrames() bool {
 }
 
 fn liveTop(b: *Buf, up: usize, cols: usize) void {
-    if (up == 0 or live_size[1] == cols or !inTmux()) return upBy(b, up);
+    if (!live or !inTmux()) return upBy(b, up);
     b.byte('\r');
-    for (0..live_col / @max(cols, 1)) |_| b.add("\x08\r");
-    var it = std.mem.splitBackwardsScalar(u8, live_over.items(), '\n');
+    overWraps(b, live_col);
+    const same = std.meta.eql(live_size, .{ sys.termRows(), cols });
+    if (!same) look.climbStart();
+    stepsUp(b, live_over.items()[if (same) scrolled_off else 0..], !same and busy);
+}
+
+const narrowest = 20;
+
+fn overWraps(b: *Buf, cells: usize) void {
+    for (0..cells / narrowest) |_| b.add("\x08\r");
+}
+
+fn stepsUp(b: *Buf, rows: []const u8, asks: bool) void {
+    if (asks) b.add(look.climbQuestion());
+    var it = std.mem.splitBackwardsScalar(u8, rows, '\n');
     _ = it.next();
     while (it.next()) |l| {
         b.add("\x1b[A");
-        for (1..rowsOf(l, cols)) |_| b.add("\x08\r");
+        overWraps(b, cellsOf(l));
+        if (asks) b.add(look.climbQuestion());
     }
 }
 
-test "liveTop: in tmux a step over a row's second half is one that tmux takes only when it wrapped that row" {
-    const was = sys.envp;
+fn dropDoubtful() void {
+    if (!inTmux() or scrolled_off == 0 or std.meta.eql(live_size, .{ sys.termRows(), sys.termCols() })) return;
+    const text = live_over.items();
+    const whole = std.mem.count(u8, text[0..scrolled_off], "\n") - @intFromBool(off_cut);
+    var keep: usize = 0;
+    for (0..@min(whole, look.climb.stuck())) |_| keep += std.mem.indexOfScalar(u8, text[keep..], '\n').? + 1;
+    std.mem.copyForwards(u8, text[keep..], text[scrolled_off..]);
+    live_over.truncate(keep + text.len - scrolled_off);
+    scrolled_off = keep;
+    off_cut = false;
+}
+
+test "liveTop: in tmux every step over a row's second half is one that tmux takes only when it wrapped that row, at any width" {
+    const was = .{ sys.envp, busy };
     defer {
-        sys.envp = was;
+        sys.envp = was[0];
+        busy = was[1];
+        live = false;
         live_col = 0;
         live_size = .{ 0, 0 };
         live_over.truncate(0);
         rewraps = null;
+        look.climb = .{};
+        look.cursor_asks = 0;
     }
     rewraps = true;
-    live_size = .{ 24, 100 };
-    live_col = 70;
+    live = true;
+    busy = true;
+    live_size = .{ sys.termRows(), 100 };
+    live_col = 45;
     live_over.truncate(0);
-    live_over.add("x" ** 99 ++ "\nshort\n");
+    live_over.add("x" ** 60 ++ "\nshort\n");
     var b = Buf.init(256);
     defer b.free();
     sys.envp = &.{"TERM=tmux-256color"};
-    liveTop(&b, 5, 60);
-    try tt.expectEqualStrings("\r\x08\r\x1b[A\x1b[A\x08\r", b.items());
-    b.truncate(0);
     liveTop(&b, 2, 100);
-    try tt.expectEqualStrings("\x1b[2A\r", b.items());
+    try tt.expectEqualStrings("\r" ++ "\x08\r" ** 2 ++ "\x1b[A\x1b[A" ++ "\x08\r" ** 3, b.items());
     b.truncate(0);
+    liveTop(&b, 5, 60);
+    try tt.expectEqualStrings("\r" ++ "\x08\r" ** 2 ++ "\x1b[6n\x1b[A\x1b[6n\x1b[A" ++ "\x08\r" ** 3 ++ "\x1b[6n", b.items());
+    b.truncate(0);
+    live = false;
+    liveTop(&b, 0, 100);
+    try tt.expectEqualStrings("\r", b.items());
+    b.truncate(0);
+    live = true;
     sys.envp = &.{"TERM=xterm-256color"};
     liveTop(&b, 5, 60);
     try tt.expectEqualStrings("\x1b[5A\r", b.items());
+}
+
+test "dropDoubtful: in tmux only rows that a step up proved to be above the window count as scrolled off" {
+    const was = sys.envp;
+    defer {
+        sys.envp = was;
+        live_size = .{ 0, 0 };
+        scrolled_off = 0;
+        off_cut = false;
+        live_over.truncate(0);
+        look.climb = .{};
+    }
+    sys.envp = &.{"TERM=tmux-256color"};
+    live_size = .{ sys.termRows(), 50 };
+    for ([_]struct { climb: look.Climb, cut: bool, left: []const u8 }{
+        .{ .climb = .{}, .cut = false, .left = "here\n" },
+        .{ .climb = .{ .at_top = 1 }, .cut = false, .left = "here\n" },
+        .{ .climb = .{ .at_top = 2 }, .cut = false, .left = "one\nhere\n" },
+        .{ .climb = .{ .at_top = 3 }, .cut = false, .left = "one\ntwo\nhere\n" },
+        .{ .climb = .{ .at_top = 3, .unanswered = 1 }, .cut = false, .left = "here\n" },
+        .{ .climb = .{ .at_top = 3 }, .cut = true, .left = "one\nhere\n" },
+        .{ .climb = .{ .at_top = 1 }, .cut = true, .left = "here\n" },
+    }) |c| {
+        live_over.truncate(0);
+        live_over.add("one\ntwo\nhere\n");
+        scrolled_off = 8;
+        off_cut = c.cut;
+        look.climb = c.climb;
+        dropDoubtful();
+        try tt.expectEqualStrings(c.left, live_over.items());
+        try tt.expectEqual(c.left.len - 5, scrolled_off);
+    }
+}
+
+test "addPrinted: in tmux a line end is one sequence, so no resize can come between its two halves" {
+    const was = sys.envp;
+    defer sys.envp = was;
+    var b = Buf.init(64);
+    defer b.free();
+    sys.envp = &.{"TERM=tmux-256color"};
+    addPrinted(&b, "one\n\ntwo\n");
+    try tt.expectEqualStrings("one\x1bE\x1bEtwo\x1bE", b.items());
+    b.truncate(0);
+    sys.envp = &.{"TERM=xterm-256color"};
+    addPrinted(&b, "one\n");
+    try tt.expectEqualStrings("one\n", b.items());
 }
 
 fn clearDown(b: *Buf, up: usize) void {
@@ -1024,11 +1110,21 @@ pub fn clearUp(b: *Buf, up: usize) void {
     clearDown(b, up);
 }
 
+fn addPrinted(b: *Buf, text: []const u8) void {
+    if (!inTmux()) return b.add(text);
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| {
+        b.add(l);
+        if (it.peek() != null) b.add("\x1bE");
+    }
+}
+
 pub fn takeDownIn(b: *Buf) void {
     if (!live) return;
     const mine = sys.holdSize();
     defer sys.letSize(mine);
     const cols: usize = sys.termCols();
+    dropDoubtful();
     const up = liveUp(cols);
     liveTop(b, up, cols);
     clearDown(b, up);
@@ -1147,6 +1243,7 @@ fn frameNow() void {
     const p = pending.items();
     const done = if (std.mem.lastIndexOfScalar(u8, p, '\n')) |i| i + 1 else 0;
     sceneEnd();
+    dropDoubtful();
     var it = std.mem.splitScalar(u8, p[0..done], '\n');
     if (live and live_size[1] != w + 1) {
         const cut_off = cutOff();
@@ -1188,7 +1285,7 @@ fn frameNow() void {
     if (done > 0 or !busy) {
         liveTop(o, up, w + 1);
         if (live) clearDown(o, up);
-        o.add(p[0..done]);
+        addPrinted(o, p[0..done]);
     } else liveTop(o, up, w + 1);
     if (live and done == 0) keepScrolledOff(h, w + 1) else {
         scrolled_off = 0;
@@ -1205,7 +1302,7 @@ fn frameNow() void {
         var i: usize = 0;
         while (it.next()) |r| : (i += 1) {
             if (i < skip) continue;
-            const old = if (same) was.next() else null;
+            const old = if (same and !inTmux()) was.next() else null;
             if (rows > 0) o.add(if (whole and old != null) "\r\x1b[B" else "\r\n");
             const ends = std.mem.endsWith(u8, r, "0m");
             const own = ends or std.mem.indexOfScalar(u8, r, 0x1b) == null;
@@ -1228,9 +1325,13 @@ fn frameNow() void {
             live_over.add(l[0..clipCells(l, w + 1)]);
             live_over.byte('\n');
         }
-        o.add("\x1b[J\x1b[?7h");
-        if (rows - 1 > live_cur) o.print("\x1b[{d}A", .{rows - 1 - live_cur});
-        o.byte('\r');
+        o.add("\x1b[J\x1b[?7h\r");
+        if (inTmux()) {
+            const foot = it.rest();
+            const last = if (std.mem.lastIndexOfScalar(u8, foot, '\n')) |k| k + 1 else 0;
+            overWraps(o, cellsOf(foot[last..]));
+            stepsUp(o, foot[0..last], false);
+        } else if (rows - 1 > live_cur) upBy(o, rows - 1 - live_cur);
         if (cur[1] > 0) o.print("\x1b[{d}C", .{@min(cur[1], w)});
         floor = rows;
     } else o.add(zone.items());
