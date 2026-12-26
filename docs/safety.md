@@ -186,8 +186,11 @@
   For commands awl records, before and after each one,
   the working directory in a git
   repository of its own under `~/.local/state/awl/sessions/undo/` (hidden from commands, which can
-  neither read nor change it; the project's `.git` is left as it is; `.gitignore`d files are left
-  out; no line-ending or filter conversion). That git finds no other git to run, so it never runs
+  neither read nor change it; the project's `.git` is never written; `.gitignore`d files are left
+  out; no line-ending or filter conversion). Before the first record of a folder, that git copies what the packs of the
+  project's own repository hold of the folder's files, to save the time of compressing them again (a copy that takes over 2 s is given up): every file is still read, and what is
+  copied is complete, so an `/undo` needs nothing of the project's `.git`, not even when a command deleted it. An object
+  whose bytes do not match its name is never written back. That git finds no other git to run, so it never runs
   one in a nested repository, whose config could run commands outside the sandbox. In the sandbox
   that git runs in a bubblewrap of its own with the commands' view (secrets hidden, no network,
   the working directory read-only, that repository writable, no network even when commands
