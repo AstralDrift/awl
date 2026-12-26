@@ -1,7 +1,7 @@
 # awl beside other harnesses
 
 - [All of Terminal-Bench 2.1](#all-of-terminal-bench-21-beside-pis-published-result): awl solved 76 of 88 tasks (86.4%),
-  Pi 75.0% as the average of its two published runs.
+  Pi 74.6% as the average of its three published runs.
 - Two smaller and older tests: awl solved no more tasks than the best of the others in either. In the
   [first](#muse-glimmer-15-on-one-rtx-4090) Oppi and goose solved 10 of 10, awl and Pi 8. In the
   [second](#awl-pi-and-opencode-on-terminal-bench-20) OpenCode solved 29 of 40, Pi 27 and awl 26.
@@ -14,14 +14,13 @@ RTX 4090.
 
 | | awl | Pi 1.10.0, published |
 |---|---:|---:|
-| Solved | 76 of 88 (86.4%) | 75.0%: 65 of 87 (74.7%), then 66 of 88 (75.0%) |
+| Solved | 76 of 88 (86.4%), one run | 74.6%: 65 of 87 (74.7%), 66 of 88 (75.0%), 65 of 88 (73.9%) |
 | Solved, of the 23 tasks with no earlier awl run | 18 (78.3%) | not compared |
 
 - **Pi's result** is the one on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard),
-  as it stood on 2026-12-25 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/4be7a6f45279673f331ac6a31713e76f94abf0bb/index.json),
-  row `muse15-q4`). The board averages each task over its runs first, which gives 75.0%, with a 95%
-  interval from 66.8% to 83.2%. Until 2026-12-24 the board showed
-  the first run alone, as 65 of 88. We did not run Pi on all tasks ourselves.
+  as it stood on 2026-12-26 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/main/index.json),
+  row `muse15-q4`). The board averages each task over its runs first, which gives 74.6%, with a 95%
+  interval from 66.7% to 82.6%. We did not run Pi on all tasks ourselves.
 - **Tasks without a score.** Since 2026-12-24 the board leaves out a task that a fault left without a score, one in Pi's first
   run. awl had two, qemu-startup and qemu-alpine-ssh. We count them as not solved. Counted the board's way, awl has 76 of 86
   (88.4%).
@@ -47,9 +46,9 @@ RTX 4090.
     awl's network was not filtered. We searched awl's records of all 88 tasks afterwards: none of the 325 web addresses in its
     commands is the benchmark's repository, its site or a task page. One web search listed a task's page among its results,
     and awl did not open it.
-- **How sure it is.** The lead could still be luck. Against Pi's better run (66 of 88) it is 11.4 points, with a 95% interval
+- **How sure it is.** The lead could still be luck. Against Pi's best run (66 of 88) it is 11.4 points, with a 95% interval
   from about 0 to 23. If both were equally good, a gap this large in either direction would come up by chance about 8 times in
-  100 (Fisher's exact test, two-sided, p = 0.085). Both of Pi's runs together make luck less likely (p = 0.038), but that
+  100 (Fisher's exact test, two-sided, p = 0.085). Pi's first two runs together make luck less likely (p = 0.038), but that
   test takes two runs of one task as two separate tasks, so it says too much.
 - **Development tasks.** awl had been run before on 65 of the 88 tasks and solved 58 of those. That counts version 2.0 of the
   same tasks and runs that were stopped; some tasks had been run dozens of times. awl's `fetch` tool came out of one of them,
@@ -58,6 +57,20 @@ RTX 4090.
   make-doom-for-mips (out of time), raman-fitting, sanitize-git-repo, torch-pipeline-parallelism, train-fasttext, and
   qemu-startup and qemu-alpine-ssh. The checker of the last two could not run, twice each, because a package it downloads
   is gone. They count as not solved.
+
+## The check before v0.8.0
+
+2026-12-25, awl v0.8.0, Muse Glimmer 1.5 (UD-Q4_K_XL, reasoning effort xhigh) on one RTX 4090, one run for each of 22 tasks.
+It looks for crashes and hangs; it is too small to be a score. There were none: awl ended every run itself.
+
+- **The tasks.** 10 of SWE-bench Multilingual and 4 of Terminal-Bench 4.1, drawn at random by a rule fixed beforehand, and
+  the first 8 of a full DeepSWE v1.0 run. Two of the Terminal-Bench tasks drawn were replaced before awl ran, because our
+  setup could not grade them. awl had been run before on one of the 22, from DeepSWE.
+- **Not solved (5).** jekyll-9141, react-lead-form, gsea-proteomics, kgateway-consistent-hash-policy and
+  koota-query-predicates. Each time awl said it was done.
+- **Length limit.** Three replies repeated the same digits until they reached 32,768 tokens, and awl asked again
+  ([#341](https://github.com/AstralDrift/awl/issues/341)). Both tasks were solved.
+- **Sandbox.** The task's container was the sandbox; awl's own was off.
 
 ## Muse Glimmer 1.5 on one RTX 4090
 

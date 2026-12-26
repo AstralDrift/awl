@@ -104,13 +104,11 @@ The sandbox has limits:
 
 | | awl | Pi 1.10.0 |
 |---|---:|---:|
-| Tasks solved | **76 (86.4%)** | 75.0% (65 of 87, then 66 of 88) |
+| Tasks solved | **86.4%** | 74.6% |
 
-Pi's result is the average of its two runs on the
-[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard) on 2026-12-25; we ran awl once,
-with that board's settings, on another machine. The lead could still be luck: if both were equally good, a gap as large as
-the one to Pi's better run would come up by chance about 8 times in 100 (p = 0.085). awl had been run
-before on most of the tasks, and developed with some. On the 23 that we find no earlier awl run of, it solved 18.
+awl: one run, 76 of 88. Pi: the average of its three runs on the
+[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), 2026-12-26. Same model file and
+time limits. [How it was measured](docs/comparison.md#all-of-terminal-bench-21-beside-pis-published-result).
 
 **The program itself, awl v0.7.0 and Pi 1.11.0 on one machine, without a model:**
 
@@ -127,26 +125,17 @@ before on most of the tasks, and developed with some. On the 23 that we find no 
 awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. The first request is about
 equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
 
-[docs/comparison.md](docs/comparison.md) has how each number was measured, what differed, and where Pi is
-equal or better. In two smaller, older tests others solved more tasks than awl: Oppi and goose 10 of 10, awl and Pi 8;
-OpenCode 29 of 40, Pi 27, awl 26.
+[docs/comparison.md](docs/comparison.md) has how each number was measured, and older, smaller tests beside Oppi, goose
+and OpenCode.
 
-## Checked before release
-
-**A check, not a score.** Before its release, awl v0.8.0 ran once on each of 22 tasks, with Muse Glimmer 1.5 (4-bit,
-reasoning effort xhigh) on one RTX 4090. We look for crashes and hangs, and found none: awl ended every run itself, also
-the five it did not solve, where it wrongly said it was done. Three replies ran into the length limit, and awl had to
-ask again. awl's own sandbox was off; each task ran in a container.
+**awl v0.8.0, checked before its release** on 22 tasks, one run each, with the same model: no crash and no hang.
+[Details](docs/comparison.md#the-check-before-v080).
 
 | Tasks from | Run | Solved |
 |---|---:|---:|
 | SWE-bench Multilingual | 10 | 9 |
 | Terminal-Bench 4.1 | 4 | 2 |
-| DeepSWE v1.0 | 8 | 6 |
-
-The first two groups were drawn at random by a rule fixed beforehand; the third is the first eight tasks of a full run.
-So few tasks say little about how many awl would solve of all. Two of the Terminal-Bench tasks drawn were replaced
-before awl ran, because our setup could not grade them. Of these 22 tasks, awl had been run before on one, from DeepSWE.
+| DeepSWE | 8 | 6 |
 
 ## More
 
