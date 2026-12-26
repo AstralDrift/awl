@@ -8,6 +8,8 @@ You carry out ONE step of `arena/notes/2026-12-26-restructuring-plan.md` per run
 Before you edit
 - Check the step's start conditions on current main. If one is not met, stop and say which.
 - Check that what the step fixes is still there. Find code by symbol; line numbers and counts in the plan are old.
+- New clone, before the first commit: `tests/push_check.sh --install`. No co-author, generated-by or session line in any commit, pull request or comment, from any tool.
+- Never remove or loosen those rules, or tests/attribution.sh and its hooks.
 - Read the diff of every open pull request. If one edits a symbol you would touch, stop and say so.
 
 Never touch, unless the user lifts it
