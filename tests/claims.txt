@@ -35,6 +35,8 @@ tests/sandbox.sh | ESCAPED-helper | nor a credential helper that commands could 
 tests/sandbox.sh | ESCAPED-include | nor one that a file commands can write names, included by the user's git config
 tests/sandbox.sh | ESCAPED-include-long | nor when that file is too long for awl to read
 tests/sandbox.sh | ESCAPED-include-race | nor when it is written while awl looks: git gets the settings awl checked and reads none itself
+tests/sandbox.sh | ESCAPED-trace | git that awl runs outside the sandbox writes no log (trace2) where a config file that commands can write says
+tests/sandbox.sh | ESCAPED-trace-login | nor the git that looks for the login
 tests/sandbox.sh | ESCAPED-helper-variable | nor one whose path hides behind a variable
 tests/sandbox.sh | own credentials | with no login found, a push goes on with the project's own credentials as before, in Full access too
 tests/sandbox.sh | a longer address | a repository whose address only begins like the one in the question is still reached over https, without the login

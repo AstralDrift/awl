@@ -215,7 +215,7 @@ fn sh(a: Allocator, parts: []const []const u8) (Allocator.Error || error{Cancel}
     return if (a.resize(out, @max(n, 1))) out[0..n] else try a.dupe(u8, out[0..n]);
 }
 
-const quiet_git = "unset GIT_DIR GIT_WORK_TREE GIT_CONFIG SSH_ASKPASS; export GIT_ASKPASS= GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never; ";
+const quiet_git = sys.git_quiet_sh ++ "unset GIT_TRACE GIT_DIR GIT_WORK_TREE GIT_CONFIG SSH_ASKPASS; export GIT_ASKPASS= GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never; ";
 
 const Target = struct { repo: Repo, raw: []const u8, other: []const u8 = "", alike: []const []const u8 = &.{}, push: bool };
 
