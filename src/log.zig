@@ -21,7 +21,7 @@ const fmtTokens = @import("agent.zig").fmtTokens;
 const usage =
     \\usage: awl log [DAY] [--since DAY] [--here] [-g TEXT] [-n N] [--json]
     \\       awl log SESSION [--full] [--json]
-    \\       awl log SESSION --calls | --thoughts | --files | --instructions | --review [--full] [--json]
+    \\       awl log SESSION --calls | --thoughts | --doubts | --files | --instructions | --review [--full] [--json]
     \\       awl log --approvals [DIR]
     \\Without SESSION: the sessions of every project, newest first (the newest 30 when nothing narrows it).
     \\  DAY          today, yesterday or YYYY-MM-DD (your time zone): sessions started that day
@@ -36,6 +36,7 @@ const usage =
     \\Of a SESSION, one row each:
     \\  --calls         tool calls: when, how long, how each ended
     \\  --thoughts      the model's thinking, its first words (--full: all of it)
+    \\  --doubts        questions the model wrote down while it worked, and if its answer names them
     \\  --files         paths that write and edit wrote
     \\  --instructions  AGENTS.md, skills and prompt files: sent, or left out and why
     \\  --review        a page: what the session file records of it, in order
@@ -206,31 +207,34 @@ pub const Reader = struct {
                 }
                 if (r.first_rec.raw.len == 0) r.first_rec = l;
                 r.last_rec = l;
-                const is_request = eq(u8, k, "request");
+                const kind = std.meta.stringToEnum(session.Record, k);
+                const is_request = kind == .request;
                 // an AWL_PLAN step's record: it follows its call's result, whose text holds the step's output,
                 // so it is an event of its own (counted in the totals; the timeline shows it in that result)
-                if (eq(u8, k, "tool") and l.has("then")) {
+                if (kind == .tool and l.has("then")) {
                     var e = Event{ .kind = .tool, .t = parseStamp(l.str("t")), .rec = l, .name = "bash", .status = l.str("status") };
                     if (l.num("exit")) |x| e.exit = @intCast(@min(x, std.math.maxInt(u32)));
                     return e;
                 }
                 // a new process, prompt, request or the run's end: calls still waiting never got a result
-                const lone = eq(u8, k, "tool") and eq(u8, r.pending.str("awl"), "tool");
-                if (lone or is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
+                const lone = kind == .tool and eq(u8, r.pending.str("awl"), "tool");
+                if (lone or is_request or kind == .start or kind == .prompt or kind == .end) if (r.unanswered()) |e| {
                     r.redo = line;
                     return e;
                 };
                 // a request with no reply after it (it failed, or was a summary's) stands alone
-                if (!eq(u8, k, "approval")) if (r.takeAlone()) |e| {
+                if (kind != .approval) if (r.takeAlone()) |e| {
                     r.redo = line;
                     return e;
                 };
-                if (eq(u8, k, "prompt") or eq(u8, k, "tool") or (is_request and !l.has("error"))) {
+                if (kind == .prompt or kind == .tool or (is_request and !l.has("error"))) {
                     r.pending = l;
                     continue;
                 }
-                const ek: Kind = if (is_request) .request else std.meta.stringToEnum(Kind, k) orelse continue;
-                if (ek == .session or ek == .reply or ek == .prompt or ek == .tool) continue;
+                const ek: Kind = switch (kind orelse continue) {
+                    .prompt, .typed, .tool, .retry, .repeat, .text_call => continue,
+                    inline .start, .request, .approval, .mode, .network, .model, .effort, .context, .job, .undo, .shell, .end => |x| @field(Kind, @tagName(x)),
+                };
                 return .{ .kind = ek, .t = parseStamp(l.str("t")), .rec = l };
             }
             const l = std.json.parseFromSliceLeaky(session.Json, r.fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch {
@@ -546,17 +550,11 @@ fn bySignal(exit: u64) bool {
 /// String argument `key` of a tool call's arguments (the model's JSON text); null if it has none.
 fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
     const buf = a.alloc(u8, args.len) catch return null;
-    const field = @import("agents.zig").field;
-    const v = field(args, key, buf);
-    if (v.len > 0) return v;
-    for (@import("tools.zig").arg_aliases) |al| if (std.mem.eql(u8, al[1], key)) { // other harnesses' names, which awl takes
-        const w = field(args, al[0], buf);
-        if (w.len > 0) return w;
-    };
-    return null;
+    const v = @import("tools.zig").argOf(args, key, buf);
+    return if (v.len > 0) v else null;
 }
 
-fn byAwl(e: *const Event) bool {
+pub fn byAwl(e: *const Event) bool {
     return if (e.rec.opt("by")) |by| std.mem.eql(u8, by, "awl") else awlNote(e.text);
 }
 
@@ -1147,7 +1145,17 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
                 var ob: [16]u8 = undefined;
                 o.print(" · ↑{s} ↓{s}", .{ fmtTokens(st.run_in, &ib), fmtTokens(st.run_out, &ob) });
             }
+            if (r.num("doubts_settled")) |k| o.print(" · doubts: {d} settled, {d} guessed, {d} open", .{ k, r.num("doubts_guessed") orelse 0, r.num("doubts_open") orelse 0 });
             o.byte('\n');
+            const whole = Rec{ .raw = r.raw, .mem = r.mem };
+            if (whole.opt("added")) |more| {
+                var it = std.mem.splitScalar(u8, more, '\n');
+                while (it.next()) |l| {
+                    o.add("          ");
+                    oneLine(o, l, 400);
+                    o.byte('\n');
+                }
+            }
         },
     }
     o.byte('\n');
@@ -2306,6 +2314,35 @@ test "timeline: a model switch names from, to and step" {
     }
     try tst.expect(std.mem.indexOf(u8, o.items(), "model m1 to m2 at step 2") != null);
     try tst.expectEqualStrings("m2", st.model);
+}
+
+test "timeline: a run's end counts its doubts, and shows what awl added to the answer line by line" {
+    const text =
+        \\{"awl":"0.1.0","model":"m1","cwd":"/p"}
+        \\{"awl":"end","t":"2026-12-12T10:00:05.000Z","outcome":"done","ms":5,"doubts_settled":2,"doubts_guessed":1,"doubts_open":0,"added":"Not settled:\n- blanks \u001b[2Jstay"}
+    ;
+    for ([_]bool{ true, false }) |clean| {
+        var o = Buf.init(1 << 16);
+        defer o.free();
+        var z = Zone{};
+        var rd: Reader = undefined;
+        rd.init(text);
+        defer rd.deinit();
+        rd.clean = clean;
+        var st = Stats{};
+        var day: i64 = std.math.minInt(i64);
+        while (rd.next()) |e| {
+            st.add(&e, rd.fba.allocator());
+            timeline(&o, &e, &st, .{ .zone = &z }, &day, rd.fba.allocator());
+        }
+        try tst.expectEqualStrings(o.items()[std.mem.indexOf(u8, o.items(), "10:00:05").?..],
+            \\10:00:05  run finished · 5ms · doubts: 2 settled, 1 guessed, 0 open
+            \\          Not settled:
+            \\          - blanks  [2Jstay
+            \\
+            \\
+        );
+    }
 }
 
 test "timeline: an effort change names from, to and step, an empty to as default" {

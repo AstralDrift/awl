@@ -3,7 +3,7 @@
 ## Setup
 
     mise install                     # Zig 0.16.0, hyperfine, shellcheck, ruff, actionlint (mise.toml)
-    tests/push_check.sh --install    # once per clone: the commit-msg and pre-push hooks, and no agent as author
+    tests/push_check.sh --install    # once per clone: the hooks, and no agent as author (cloud sessions of Claude Code do it themselves)
     zig build                        # zig-out/bin/awl, ReleaseSmall
 
 The tests also need `python3`, `git`, `curl`, `ip`, `busctl`, `openssl`, `file`, `tmux`, poppler (`pdftotext`,

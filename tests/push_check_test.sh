@@ -78,6 +78,13 @@ git config --unset commit.gpgsign
 git config user.name Someone && git config user.email someone@example.com
 says "a person's identity is left alone" pass "hooks installed" tests/push_check.sh --install
 if [ "$(git config user.email)" = someone@example.com ]; then yes "and stays"; else no "and stays" "$(who)"; fi
+# .claude/settings.json does this at the start of a cloud session, before its first commit
+at_start=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"])' "$HERE/../.claude/settings.json")
+git clone -q -b main "$T/origin.git" "$T/fresh" 2>/dev/null
+says "a session on a person's own machine starts with nothing changed" pass "" env -u CLAUDE_CODE_REMOTE CLAUDE_PROJECT_DIR="$T/fresh" sh -c "$at_start"
+if [ ! -e "$T/fresh/$H/pre-push" ] && [ "$(git -C "$T/fresh" config user.email)" = noreply@anthropic.com ]; then yes "no hook, no identity"; else no "no hook, no identity" "$(git -C "$T/fresh" config user.email)"; fi
+says "a cloud session starts with the project's identity" pass "this clone commits as AstralDrift" env CLAUDE_CODE_REMOTE=true CLAUDE_PROJECT_DIR="$T/fresh" sh -c "$at_start"
+if [ -x "$T/fresh/$H/pre-push" ] && [ "$(git -C "$T/fresh" config user.email)" = "$(sed -n 2p <<<"$own")" ]; then yes "and with the hooks"; else no "and with the hooks" "$(ls "$T/fresh/$H")"; fi
 git config --global --unset user.email
 git config user.name AstralDrift && git config user.email "$(sed -n 2p <<<"$own")"
 cp $H/pre-push "$T/pre-push" && printf '#!/bin/sh\nexec tests/attribution.sh "$@"\n' >$H/pre-push
