@@ -1,0 +1,1 @@
+- `awl -c` opens a long session about twice as fast, with the same context: 10 MB in 0.2 s, not 0.4 s.

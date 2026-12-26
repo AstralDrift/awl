@@ -667,9 +667,9 @@ fn callLine(c: Call, out: []u8) []const u8 {
 fn defuse(w: *Buf, s: []const u8) void {
     var from: usize = 0;
     var at: usize = 0;
-    while (std.mem.indexOfPos(u8, s, at, "{\"n\":")) |i| {
+    while (std.mem.indexOfScalarPos(u8, s, at, '{')) |i| {
         at = i + 1;
-        if (i > 0 and s[i - 1] != '\n') continue;
+        if ((i > 0 and s[i - 1] != '\n') or !std.mem.startsWith(u8, s[i..], "{\"n\":")) continue;
         w.add(s[from..i]);
         w.byte(' ');
         from = i;
