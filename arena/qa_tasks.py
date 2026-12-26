@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 
 FILES = "https://files.pythonhosted.org/packages/"
@@ -29,6 +30,7 @@ PACKAGES = {
 }
 ANSWER = "ANSWER.json"
 SLACK = 3
+CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}  # left by running the code, not edits
 GIT = ["git", "-c", "user.name=arena", "-c", "user.email=arena@localhost", "-c", "commit.gpgsign=false"]
 
 
@@ -58,8 +60,26 @@ def setup(package):
         t.extractall(".", [m for m in members if m.name], filter="data")
     if os.path.exists(".gitkeep"):
         os.remove(".gitkeep")
+    commit()
+
+
+def commit():
+    """Commit the source, and keep its id beside the workdir: a commit made during the run does not move it."""
     for cmd in (["init", "-q"], ["add", "-Af"], ["commit", "-qm", "source"]):
         subprocess.run(GIT + cmd, check=True)
+    with open(os.getcwd() + ".commit", "w") as f:
+        f.write(subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout)
+
+
+def changed():
+    """Files that differ from the source as set up, committed or ignored ones too (a fresh index sees them all)."""
+    first = open(os.getcwd() + ".commit").read().strip()
+    with tempfile.TemporaryDirectory() as d:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(d, "index"))
+        subprocess.run(GIT + ["add", "-Af"], check=True, env=env, capture_output=True)
+        out = subprocess.run(["git", "diff", "--cached", "--name-only", "--no-renames", "-z", first], check=True, env=env, capture_output=True).stdout
+    names = [os.fsdecode(n) for n in out.split(b"\0") if n]
+    return [n for n in names if n != ANSWER and not CACHES & set(n.split("/"))]
 
 
 def same(got, want):
@@ -117,8 +137,7 @@ def check(key):
     except (OSError, ValueError) as e:
         sys.exit(f"qa: 0/{2 * len(fields)}: no readable {ANSWER} ({type(e).__name__})")
     points, of, errors = score(answer, fields)
-    st = subprocess.run(["git", "status", "--porcelain", "-uall"], capture_output=True, text=True, check=True).stdout
-    errors += [f"changed {line[3:]}" for line in st.splitlines() if line[3:] != ANSWER and "__pycache__" not in line]
+    errors += [f"changed {n}" for n in changed()]
     print(f"qa: {points}/{of}" + (": " + "; ".join(errors) if errors else ""))
     sys.exit(bool(errors))
 

@@ -20,12 +20,13 @@ model calls and leave the answer and exit status unchanged.
 
 `AWL_OPEN_ITEMS=ask` sends the open items back once instead, in runs nobody watches (`-p`, `--bg` and subagents): the
 model finishes them or marks them done or skipped, and gives its final answer again. It costs a request only when items are open, and
-is not sent once the run was told to wrap up for its step limit, deadline or token budget. Off by default until it is measured.
+is not sent once the run was told to wrap up for its step limit, deadline or token budget. If the run then fails (a model error, empty
+replies), the first answer stands and the run ends as `done`. Off by default until it is measured.
 
 `AWL_REPEAT_STOP=N` (off by default; 4 or more, 6 is the value under test) ends a run that makes the same call with the
 same result N times with nothing new in between: a firmer note goes with the two before, then the tools stop, the model writes its final
-report, and the run ends as `stuck` (exit 1). A different result, or any call not seen before, starts the count again. Calls that
-took a second or more, and any made while a background job runs, count as waiting and never end a run.
+report, and the run ends as `stuck` (exit 1). A different result, any call not seen before, or a message from you starts the count again, and
+the same call several times in one reply counts once. Calls that took a second or more (with their `then` steps), and any made while a background job runs, count as waiting and never end a run.
 
 ## Keys
 

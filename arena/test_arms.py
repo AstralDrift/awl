@@ -40,6 +40,13 @@ check("awl reads every setting an arm uses", all(f'"{k}"' in main or f'"{k}"' in
 p = subprocess.run([sys.executable, os.path.join(HERE, "run.py"), "t1", "--h", "awl awl-stop"], capture_output=True, text=True, env=dict(os.environ, AWL_REPEAT_STOP="9"))
 check("run.py refuses a setting the caller and an arm both set", p.returncode != 0 and "AWL_REPEAT_STOP is set here" in p.stderr, p.stderr)
 
+with tempfile.TemporaryDirectory() as d:
+    was, run.ROOT = run.ROOT, d
+    open(os.path.join(d, "tiers.txt"), "w").write("t1: a\nt3: b\nt4: b\nt5: z\nt6: c\nctx: b r\nflaky: a b c\n")
+    got = [run.task_timeout(*x) for x in (("a", "flaky"), ("b", "flaky"), ("c", "flaky"), ("b", "ctx"), ("c", "ctx"), ("b", "t3"), ("a", "t6"))]
+    run.ROOT = was
+check("a task keeps its home tier's timeout in the flaky sets and with --tasks", got == [300, 600, 900, 300, 900, 600, 900], got)
+
 # the flaky set: fixed once, dealt without a choice, t5 never in it
 marks = {"a": [1, 1, 1], "n": [0, 0, 0], "f": [1, 0], "calc": [1, 0, 0], **{f"s{i}": [1, 0, 1] for i in range(5)}, "hard": [1, 0, 0]}
 sets = flaky.split(marks, ("calc",))
@@ -59,11 +66,12 @@ with tempfile.TemporaryDirectory() as d:
 # the scorer: one good answer, and each way to be wrong
 with tempfile.TemporaryDirectory() as d:
     here = os.getcwd()
+    d = os.path.join(d, "w")
+    os.mkdir(d)
     os.chdir(d)
     open("a.py", "w").write("x\n" * 50)
-    git = qa_tasks.GIT
-    for c in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "s"]):
-        subprocess.run(git + c, check=True)
+    open(".gitignore", "w").write("*.log\n")
+    qa_tasks.commit()
     key = {"fields": {"n": {"value": 4, "at": [["a.py", 20, 22]]}, "s": {"value": ["A", "b"], "at": [["a.py", 40, 40]]}, "b": {"value": False, "at": [["a.py", 1, 2]]}}}
     keyf = os.path.join(d, ".git", "key.json")
     json.dump(key, open(keyf, "w"))
@@ -95,6 +103,16 @@ with tempfile.TemporaryDirectory() as d:
     check("a changed file fails", rc == 1 and "changed a.py" in out, out)
     rc, out = grade(good, "notes.md")
     check("a new file fails", rc == 1 and "changed notes.md" in out, out)
+    rc, out = grade(good, "run.log")
+    check("a new file that is ignored fails", rc == 1 and "changed run.log" in out, out)
+    os.remove("run.log")
+    os.mkdir("__pycache__")
+    rc, out = grade(good, "__pycache__/a.pyc")
+    check("a cache that running the code leaves is no change", rc == 0, out)
+    open("a.py", "a").write("y\n")
+    subprocess.run(qa_tasks.GIT + ["commit", "-qam", "wip"], check=True)
+    rc, out = grade(good)
+    check("a changed file that was committed fails", rc == 1 and "changed a.py" in out, out)
     os.remove("ANSWER.json") if os.path.exists("ANSWER.json") else None
     q = subprocess.run([sys.executable, os.path.join(HERE, "qa_tasks.py"), "check", keyf], capture_output=True, text=True)
     check("no answer fails", q.returncode == 1 and "0/6" in q.stderr, q.stderr)

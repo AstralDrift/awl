@@ -27,7 +27,7 @@ Start Muse Glimmer 1.5 in Local AI, then, in the repository:
 
        git worktree add ../awl-old 868bbf3 && (cd ../awl-old && mise trust && mise exec -- zig build -Doptimize=ReleaseSmall)
        bash arena/harbor/check_service.sh zig-out/bin/awl ../awl-old/zig-out/bin/awl
-       TB_TAG=old AWL_BIN=$PWD/../awl-old/zig-out/bin/awl arena/tb.sh awl -i configure-git-webserver -k 3
+       TB_TAG=old AWL_LEAN_SRC=$PWD/../awl-old arena/tb.sh awl-lean -i configure-git-webserver -k 3
        TB_TAG=new arena/tb.sh awl -i configure-git-webserver -k 3
 
 3. The rules. All against none first. The single ones are worth their runs only if all beats none, to see which rules carry it. If none does as well,

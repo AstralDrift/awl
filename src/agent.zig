@@ -44,6 +44,7 @@ pub fn lastText() []const u8 {
     return std.mem.trim(u8, turn.content.items(), " \t\r\n");
 }
 var answer = Buf.init(4 << 20);
+var first_answer = Buf.init(4 << 20); // the answer AWL_OPEN_ITEMS=ask asked again after: it stands if the run then fails
 var out = Buf.init(tools.out_cap + 4096);
 // A bash call with AWL_PLAN steps: its result and theirs, each under a header (virtual until written).
 var res_plan = Buf.init((tools.out_cap + 4096 + plan.header_max + 512) * (plan.max_steps + 1) + 8192);
@@ -1730,7 +1731,13 @@ pub fn run() Outcome {
     addMcpTools();
     const files0 = tools.files_changed.n;
     const used0 = token_use;
-    const o = runSteps();
+    first_answer.reset();
+    var o = runSteps();
+    if (o == .failed and first_answer.len > 0) {
+        answer.reset();
+        answer.add(first_answer.items());
+        o = answerStands("the request about open items failed");
+    }
     var ub: [48]u8 = undefined;
     var lb: [128]u8 = undefined;
     var cb: [32]u8 = undefined;
@@ -1810,7 +1817,7 @@ fn runSteps() Outcome {
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
         if (pastStop()) {
-            if (empty > 0 and answer.len > 0) return answerStands("AWL_DEADLINE");
+            if ((empty > 0 or asked_open) and answer.len > 0) return answerStands("AWL_DEADLINE");
             why = .deadline;
             break;
         }
@@ -1818,6 +1825,7 @@ fn runSteps() Outcome {
             ui.userEcho(text);
             say(text, "steer");
             answer.reset();
+            repeats.news += 1; // the user's words are news: a call they ask for again is no repeat
         };
         if (step > 0 or ctx_mode != .compact) _ = makeRoom(false, true); // fresh: also at step 0 (a resumed session may already be over the window)
         ui.liveStart();
@@ -1828,7 +1836,7 @@ fn runSteps() Outcome {
         streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
             const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out; // -p text already on stdout: no second reply after it
             ui.endMessage();
-            const stood = empty > 0 and answer.len > 0;
+            const stood = (empty > 0 or asked_open) and answer.len > 0;
             if (stood and e == error.Budget) return answerStands("AWL_BUDGET_TOKENS");
             if (e == error.Budget) { // AWL_BUDGET_TOKENS: no room for another step, only for the report
                 why = .budget;
@@ -1863,6 +1871,7 @@ fn runSteps() Outcome {
             return .failed;
         };
         ui.endMessage();
+        repeats.reply += 1;
         if (cancel_pending) { // Ctrl-C landed in the summary request compact() made before this step
             cancel_pending = false;
             ui.interrupted();
@@ -2029,6 +2038,8 @@ fn runSteps() Outcome {
             }
             if (ask_open and wait_jobs and !asked_open and open_items != 0 and roomToAsk(step)) {
                 asked_open = true;
+                first_answer.reset();
+                first_answer.add(answer.items());
                 if (stands) pushAssistant(step);
                 ui.note("checklist still has {d} open item{s} (AWL_OPEN_ITEMS); asking the model about {s} once", .{ open_items, if (open_items == 1) "" else "s", if (open_items == 1) "it" else "them" });
                 out.reset();
@@ -2102,7 +2113,8 @@ fn runSteps() Outcome {
                 };
             }
             var foot = res.len;
-            const same = repeats.note(c.name.get(), c.args.items(), res, ev.ms >= repeats.counts_as_wait_ms or tools.jobsRunning() > 0);
+            // the whole call's time, with its `then` steps: ev.ms is the first command's
+            const same = repeats.note(c.name.get(), c.args.items(), res, (sys.nowNs() - tool_t0) / std.time.ns_per_ms >= repeats.counts_as_wait_ms or tools.jobsRunning() > 0);
             if (run_budget != 0) foot = @min(foot, cutResult(res, turn.n - i));
             if (turn.overflow and i + 1 == turn.n) res.add(overflow_note);
             if (i + 1 == turn.n and wrapAt() == step + 1) {
@@ -2612,6 +2624,8 @@ const repeats = struct {
     var since_news: [n_slots]u32 = .{0} ** n_slots;
     var news_at: [n_slots]u64 = .{0} ** n_slots;
     var news: u64 = 0;
+    var reply_at: [n_slots]u64 = .{0} ** n_slots;
+    var reply: u64 = 0; // replies so far: the same call twice in one reply is one repeat, as the model saw no result in between
 
     fn note(name: []const u8, args: []const u8, o: *Buf, waits: bool) u32 {
         if (waits) news += 1;
@@ -2639,8 +2653,9 @@ const repeats = struct {
             return 1;
         }
         count[j] +|= 1;
-        since_news[j] = if (news_at[j] == news) since_news[j] +| 1 else 1;
+        if (news_at[j] != news) since_news[j] = 1 else if (reply_at[j] != reply) since_news[j] +|= 1;
         news_at[j] = news;
+        reply_at[j] = reply;
         if (repeat_stop != 0 and since_news[j] + 2 >= repeat_stop) {
             if (since_news[j] < repeat_stop) o.print(change_note, .{ count[j], repeat_stop - since_news[j], if (repeat_stop - since_news[j] == 1) "" else "s" });
         } else if (count[j] >= 3) o.print("\n[awl: you have made this exact call {d} times and got the same result each time. Use the result above, or try a different approach.]", .{count[j]});
@@ -2651,6 +2666,7 @@ const repeats = struct {
         news += 1;
         since_news[j] = 1;
         news_at[j] = news;
+        reply_at[j] = reply;
     }
 };
 
@@ -2698,6 +2714,7 @@ test "repeats: AWL_REPEAT_STOP counts only calls that bring nothing new" {
         fn f(b: *Buf, args: []const u8, res: []const u8, waits: bool) u32 {
             b.reset();
             b.add(res);
+            repeats.reply += 1;
             return repeats.note("rt", args, b, waits);
         }
     }.f;
@@ -2719,6 +2736,15 @@ test "repeats: AWL_REPEAT_STOP counts only calls that bring nothing new" {
         try t.expectEqual(@as(u32, @intCast(n)), call(&o, "b", "1", false));
     }
     try t.expectEqual(@as(u32, 1), call(&o, "b", "2", false));
+    _ = call(&o, "batch", "x", false);
+    for (0..9) |_| { // more of the same in that reply
+        o.reset();
+        o.add("x");
+        try t.expectEqual(@as(u32, 1), repeats.note("rt", "batch", &o, false));
+    }
+    try t.expectEqual(@as(u32, 2), call(&o, "batch", "x", false));
+    repeats.news += 1; // a message from the user
+    try t.expectEqual(@as(u32, 1), call(&o, "batch", "x", false));
 }
 
 const overflow_note = "\n[awl stopped your reply here: at most 16 tool calls run per reply, so the calls after this one were not run. Make fewer calls, and check each result before repeating a similar command.]";

@@ -34,6 +34,8 @@ import json
 import os
 import re
 import sys
+
+import run
 from collections import defaultdict
 
 PATH_KEYS = ("path", "file_path", "filePath", "absolute_path", "filename", "file")
@@ -232,10 +234,14 @@ def norm_path(p):
     return os.path.normpath(p) if p else ""
 
 
+# names with a hyphen too (awl-ask), the longest first: awl-ask-flaky-0 is awl-ask's run of flaky
+HARNESSES = sorted(set(run.ARMS) | {f[:-3] for f in os.listdir(os.path.join(run.ROOT, "adapters")) if f.endswith(".sh")}, key=len, reverse=True)
+
+
 def task_from_cwd(cwd):
     """Arena workdir .../<harness>-<task>-<rep> -> (harness, task, rep)."""
     base = os.path.basename(cwd.rstrip("/")) if cwd else ""
-    m = re.fullmatch(r"([^-]+)-(.+)-(\d+)", base)
+    m = re.fullmatch(rf"({'|'.join(map(re.escape, HARNESSES))}|[^-]+)-(.+)-(\d+)", base)
     if not m:
         return "", "", None
     return m.group(1), m.group(2), int(m.group(3))
@@ -575,11 +581,12 @@ def detect_stuck(sess):
         was = seen.get(key)
         if was is None or was[0] != res:
             news += 1
-            seen[key] = (res, 1, news)
+            seen[key] = (res, 1, news, c["step"])
             continue
-        n = was[1] + 1 if was[2] == news else 1
-        seen[key] = (res, n, news)
-        if n == STUCK_AT:
+        again = was[3] != c["step"]  # twice in one reply is one repeat
+        n = was[1] + again if was[2] == news else 1
+        seen[key] = (res, n, news, c["step"])
+        if n == STUCK_AT and again:
             out.append(hit(sess, c["step"], c["tool"]))
     return out
 

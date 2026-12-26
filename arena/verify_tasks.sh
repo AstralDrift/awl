@@ -20,6 +20,6 @@ for t in "$@"; do
   if (cd "$w" && sh "$TASK/check.sh" >/dev/null 2>&1); then echo "FAIL $t: passes unsolved"; rc=1; fi
   (cd "$w" && sh "$TASK/solve.sh" >/dev/null 2>&1)
   if out=$(cd "$w" && sh "$TASK/check.sh" 2>&1); then echo "ok   $t"; else echo "FAIL $t: solve does not pass: $(echo "$out" | tail -1)"; rc=1; fi
-  rm -rf "$w"
+  rm -rf "$w" "$w.commit"
 done
 exit $rc

@@ -321,6 +321,9 @@ try:
 
     loaded = mine.load_session(reread)
     check("cwd names the arena task", loaded["task"] == "flaky" and loaded["rep"] == 0)
+    names = [mine.task_from_cwd("/tmp/awl-arena/ts/" + x) for x in ("awl-ask-flaky-0", "awl-rules-no1-feature-cli-2", "awl-plan-calc-1", "awl-feature-cli-0", "other-calc-0")]
+    check("an arm's name with hyphens is not part of the task", names == [
+        ("awl-ask", "flaky", 0), ("awl-rules-no1", "feature-cli", 2), ("awl-plan", "calc", 1), ("awl", "feature-cli", 0), ("other", "calc", 0)], str(names))
     mine.match_verdict(loaded, mine.load_results([results]))
     check("verdict joins on task and rep", loaded["verdict"] is False)
 
@@ -340,6 +343,8 @@ try:
     check("five same calls are not stuck", stuck("st5", same(5))[0] == [])
     six, six_path = stuck("st6", same(7))
     check("the sixth same call is stuck, once", [h["step"] for h in six] == [6], str(six))
+    batch = [{"calls": [(f"b{i}", "bash", {"command": "make"}, "failed", "error: x") for i in range(7)]}]
+    check("the same call many times in one reply is one repeat", stuck("stb", batch)[0] == [])
     check("the meter line of a run with a deadline is not a new result", len(stuck("stm", same(6, meter=True))[0]) == 1)
     check("a new result in between starts the count again", stuck("stn", same(5) + [
         {"calls": [("n1", "read", {"path": "a.py"}, "ok", "1 a")]}] + same(5, 10))[0] == [])

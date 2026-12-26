@@ -2958,6 +2958,9 @@ def todo(*st): return {"tool_calls": [{"name": "todo", "arguments": {"items": [{
 o = todo(("write it", "done"), ("check output", "doing"), ("clean up", "pending"))
 s = {"open1": [o, {"content": "early"}, todo(("write it", "done"), ("check output", "done"), ("clean up", "skip")), {"content": "full report"}],
      "open2": [o, {"content": "early"}, {"content": "still open"}, {"content": "never asked for"}],
+     "open4": [o, {"content": "early"}, {"status": 400, "content": "boom"}],
+     "open5": [o, {"content": "early"}, todo(("write it", "done")), {"content": ""}, {"content": ""}, {"content": ""}],
+     "open6": [o, {"content": "early"}, todo(("write it", "done")), {"status": 400, "content": "boom"}],
      "open3": [todo(("write it", "done")), {"content": "report"}, {"content": "never asked for"}]}
 for k, v in s.items(): json.dump(v, open(f"{sys.argv[1]}/{k}.json", "w"))
 EOF2
@@ -2976,6 +2979,12 @@ serve "$W/open2.json"
 out=$(cd "$W" && AWL_OPEN_ITEMS=ask "$AWL" -p go 2>"$W/open.err"); rc=$?
 [ $rc = 0 ] && [ "$(wc -l <"$LOG")" = 3 ] && [ "${out##*$'\n'}" = "still open" ] && grep -q 'checklist still has 2 open items$' "$W/open.err" && ok "AWL_OPEN_ITEMS=ask: asked once, then the run ends as before" || bad "open items asked once" "rc=$rc $out $(tail -3 "$W/open.err")"
 stop
+for k in 4 5 6; do # the request fails, or the model sends nothing after its todo call: the first answer stands
+  serve "$W/open$k.json"
+  out=$(cd "$W" && AWL_OPEN_ITEMS=ask "$AWL" --output-format json -p go 2>"$W/open.err"); rc=$?
+  [ $rc = 0 ] && python3 -c 'import json, sys; assert json.loads(sys.argv[1])["response"] == "early"' "$out" && grep -q 'the answer before it stands' "$W/open.err" && ok "AWL_OPEN_ITEMS=ask: the first answer stands when the run then fails ($k)" || bad "open items, then a failure ($k)" "rc=$rc $out $(tail -3 "$W/open.err")"
+  stop
+done
 serve "$W/open3.json"
 out=$(cd "$W" && AWL_OPEN_ITEMS=ask "$AWL" -p go 2>/dev/null)
 [ "$out" = report ] && [ "$(wc -l <"$LOG")" = 2 ] && ok "AWL_OPEN_ITEMS=ask: a finished checklist costs no request" || bad "no open items" "$out"
@@ -3764,6 +3773,8 @@ g = b("grep -n needle_rep rep.txt")
 json.dump([{"tool_calls": [g]}] * 5 + [{"tool_calls": [g, b("touch after6")]}, {"content": "stuck report"}, {"content": "never"}], open(w + "/stuck.json", "w"))
 work = [x for i in range(7) for x in ({"tool_calls": [b(f"echo {i} >>work.txt")]}, {"tool_calls": [g]})]
 json.dump(work + [{"tool_calls": [b("sleep 1; echo not ready")]}] * 7 + [{"content": "worked"}], open(w + "/unstuck.json", "w"))
+poll = {"name": "bash", "arguments": {"command": "true", "then": [{"command": "sleep 1.1; echo not ready"}]}}
+json.dump([{"tool_calls": [g] * 7 + [b("touch batch_ok")]}] + [{"tool_calls": [poll]}] * 7 + [{"content": "worked"}], open(w + "/batch.json", "w"))
 EOF2
 serve "$W/stuck.json"
 out=$(cd "$W" && AWL_REPEAT_STOP=6 AWL_SUMMARY="$W/stuck.sum" "$AWL" -p go 2>"$W/o"); rc=$?
@@ -3782,6 +3793,10 @@ stop
 serve "$W/unstuck.json"
 out=$(cd "$W" && AWL_REPEAT_STOP=6 "$AWL" -p go 2>"$W/o"); rc=$?
 [ $rc = 0 ] && [ "$out" = worked ] && [ "$(wc -l <"$LOG")" = 22 ] && [ "$(wc -l <"$W/work.txt")" = 7 ] && ok "AWL_REPEAT_STOP: the same check after each edit, and polling with a sleep, go on" || bad "AWL_REPEAT_STOP on work" "rc=$rc $out $(tail -3 "$W/o")"
+stop
+serve "$W/batch.json"
+out=$(cd "$W" && AWL_PLAN=on AWL_REPEAT_STOP=6 "$AWL" -p go 2>"$W/o"); rc=$?
+[ $rc = 0 ] && [ "$out" = worked ] && [ -e "$W/batch_ok" ] && [ "$(wc -l <"$LOG")" = 9 ] && ok "AWL_REPEAT_STOP: one reply's identical calls count once, and polling in a then step goes on" || bad "AWL_REPEAT_STOP on a batch and then steps" "rc=$rc $out $(tail -3 "$W/o")"
 stop
 # a runaway reply (a stuck model once wrote 171 near-identical calls): the stream stops at call 17, 16 run, the model is told
 python3 -c "import json; print(json.dumps([{'tool_calls': [{'name': 'bash', 'arguments': {'command': 'echo run%d >> runaway.txt' % i}} for i in range(20)]}, {'content': 'calmer'}]))" > "$W/runaway.json"

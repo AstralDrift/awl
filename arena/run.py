@@ -72,6 +72,7 @@ def read_arms(path=os.path.join(ROOT, "arms.txt")):
 
 
 ARMS = read_arms()
+TIMEOUTS = {"t5": 1200, "t6": 900, "t3": 600, "t4": 600}  # seconds; the other tiers 300
 
 
 def tier_tasks(tier):
@@ -80,6 +81,14 @@ def tier_tasks(tier):
         if k.strip() == tier:
             return v.split()
     sys.exit(f"unknown tier {tier}")
+
+
+def task_timeout(task, tier):
+    """A tier's own timeout. A task from another tier (flaky, flaky-held, --tasks) keeps the longest it has at home."""
+    own = TIMEOUTS.get(tier, 300)
+    if not tier.startswith("flaky") and task in tier_tasks(tier):
+        return own
+    return max([own] + [s for t, s in TIMEOUTS.items() if task in tier_tasks(t)])
 
 
 def gateway_key():
@@ -357,13 +366,14 @@ def main():
         if both:
             sys.exit(f"ARENA: {', '.join(both)} is set here and by the arm {h}: unset it")
     repeat = int(arg("--repeat", "1" if tier == "t1" else "2"))
-    timeout = int(arg("--timeout", {"t5": "1200", "t6": "900", "t3": "600", "t4": "600"}.get(tier, "300")))
     tasks = arg("--tasks", "").split(",") if "--tasks" in sys.argv else tier_tasks(tier)
+    timeouts = {t: int(arg("--timeout", "0")) or task_timeout(t, tier) for t in tasks}
     upstream = arg("--upstream", "http://127.0.0.1:12434")
     env0 = tool_env()
+    deadlines = {}
     deadline = arg("--deadline", "")  # margin in seconds: awl's AWL_DEADLINE is the timeout less it
     if deadline:
-        env0["AWL_DEADLINE"] = str(max(timeout - int(deadline), 1))
+        deadlines = {t: str(max(s - int(deadline), 1)) for t, s in timeouts.items()}
     pargs = []
     provider = arg("--provider", "")
     if upstream == "openrouter":
@@ -415,7 +425,7 @@ def main():
     results = os.path.join(ROOT, "results", ts + ".jsonl")
     meta = {"meta": True, "tier": tier, "model": model, "ts": ts, "upstream": upstream, "provider": provider,
             "ctx": int(env0["ARENA_CTX"]), "budget": budget, "keep_reasoning": "--keep-reasoning" in sys.argv,
-            "reasoning": reasoning, "set": sets, "deadline": env0.get("AWL_DEADLINE", ""), "recipe": arg("--recipe", ""),
+            "reasoning": reasoning, "set": sets, "timeouts": timeouts, "deadline": " ".join(sorted(set(deadlines.values()), key=int)) or env0.get("AWL_DEADLINE", ""), "recipe": arg("--recipe", ""),
             "awl_reasoning": os.environ.get("AWL_REASONING", ""), "total": repeat * len(tasks) * len(harnesses), "versions": {h: version(h) for h in harnesses},
             "arms": {h: ARMS[h] for h in harnesses if h in ARMS},
             "switch_after": arg("--switch-after", ""), "switch_to": arg("--switch-to", ""),
@@ -436,7 +446,8 @@ def main():
                     if budget and spent(outdir) >= budget:
                         stopped = True
                         break
-                    r = run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0)
+                    env = dict(env0, AWL_DEADLINE=deadlines[task]) if deadlines else env0
+                    r = run_one(h, task, rep, base, model, timeouts[task], outdir, wd_root, env)
                     with open(results, "a") as f:
                         f.write(json.dumps(r) + "\n")
                     print(f"  {'PASS' if r['success'] else 'fail'}  {h:5} {task:12} {r['wall_s']:6.1f}s  "
