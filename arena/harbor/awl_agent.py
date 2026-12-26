@@ -10,6 +10,7 @@ Env (host side, read when the job starts):
                (awl has no DNS), e.g. http://172.21.0.9:18080/run/awl
   AWL_TB_MODEL model id
   AWL_*        any other awl setting (e.g. AWL_THINK_MAX=4096) is passed through to the container
+  AWL_SYSTEM   a prompt file on the host: it is copied into the container, and the setting names the copy
   AWL_TB_DEADLINE  on: awl gets AWL_DEADLINE = the task's agent timeout (as Harbor resolved it, multiplier
                included) minus 30 s for Harbor's own teardown; a number N: minus N s instead. Unset or off:
                no deadline (an AWL_DEADLINE of your own still passes through as above).
@@ -150,6 +151,12 @@ class Awl(BaseInstalledAgent):
             file.write_bytes(instruction.encode())
             file.chmod(0o644)  # the agent user reads it
             await environment.upload_file(file, "/installed-agent/instruction")
+            if env.get("AWL_SYSTEM"):
+                system = Path(tmp) / "system"
+                system.write_bytes(Path(env["AWL_SYSTEM"]).read_bytes())
+                system.chmod(0o644)
+                await environment.upload_file(system, "/installed-agent/system")
+                env["AWL_SYSTEM"] = "/installed-agent/system"
         await self.exec_as_agent(
             environment,
             command=(
