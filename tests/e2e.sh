@@ -193,7 +193,7 @@ for net in on off; do
 import json, sys
 req = json.loads(open(sys.argv[1]).readline())
 lines = req["messages"][0]["content"].split("\n")
-want = {"on": "Commands run without a sandbox; network on.",
+want = {"on": "Commands run with no sandbox; host network.",
         "off": "Commands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)."}[sys.argv[2]]
 assert [l for l in lines if l.startswith("Commands run ")] == [want], lines[:8]
 bash = [t for t in req["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["network"]["description"]
@@ -315,6 +315,41 @@ assert t[0].startswith("6001\n") and "\n9000\n" in t[0] and "[exit 4]" in t[0], 
 assert "[exit 5]" in t[1] and t[2].startswith("late\n"), t[1:3]
 assert all(x.startswith("sub") for x in t[3:]), t[3:]
 assert not any("background" in x for x in t), t
+EOF2
+  stop
+done
+
+# ... and a job that ended while a command runs is gone for that command (kill -0), not a zombie until it returns; its exit
+# code, output and end notice still come, once
+python3 - "$W/polls.json" <<'EOF2'
+import json, sys
+def bash(command, **a): return {"tool_calls": [{"name": "bash", "arguments": dict(a, command=command)}]}
+poll = "until [ -s pid ]; do sleep 0.05; done; p=$(cat pid); a=$(date +%s%N); for i in $(seq 120); do kill -0 $p 2>/dev/null || break; sleep 0.1; done; echo polled $((($(date +%s%N) - a) / 1000000)) ms"
+json.dump([bash("echo $$ >pid.new; mv pid.new pid; sleep 2; echo from the job; exit 7", background=True), bash(poll), bash("echo next"), bash("echo last"), {"content": "polls done"}], open(sys.argv[1], "w"))
+EOF2
+for how in sandbox no-sandbox no-pidfd; do
+  mkdir -p "$W/polls-$how"
+  serve "$W/polls.json"
+  out=$(cd "$W/polls-$how" && { [ $how = sandbox ] || export AWL_SANDBOX=off; } && timeout 60 python3 - "$how" "$AWL" 2>"$W/o" <<'EOF2'
+import ctypes, os, struct, sys
+if sys.argv[1] == "no-pidfd":  # as above
+    rules = b"".join(struct.pack("HBBI", *r) for r in ((0x20, 0, 0, 0), (0x15, 0, 1, 434), (0x06, 0, 0, 0x00050000 | 38), (0x06, 0, 0, 0x7FFF0000)))
+    buf = ctypes.create_string_buffer(rules)
+    prog = ctypes.create_string_buffer(struct.pack("HxxxxxxQ", 4, ctypes.addressof(buf)))
+    c = ctypes.CDLL(None, use_errno=True)
+    assert c.prctl(38, 1, 0, 0, 0) == 0 and c.prctl(22, 2, prog, 0, 0) == 0, ctypes.get_errno()
+os.execv(sys.argv[2], [sys.argv[2], "-p", "go"])
+EOF2
+  )
+  python3 - "$LOG" "$out" <<'EOF2' && ok "a command that polls a background job's PID sees it end ($how)" || bad "polling a job's PID ($how)" "$out $(tail -3 "$W/o")"
+import json, re, sys
+t = [m["content"] for m in json.loads(open(sys.argv[1]).read().splitlines()[-1])["messages"] if m["role"] == "tool"]
+assert sys.argv[2] == "polls done" and len(t) == 4, (sys.argv[2], t)
+ms = int(re.search(r"polled (\d+) ms", t[1]).group(1))
+assert 1000 < ms < 4000, t[1]
+end = [x for x in t if "[background job 1 " in x]
+assert len(end) == 1 and "exited with code 7" in end[0] and end[0] == t[2], t
+assert "from the job" in open(re.search(r"output in (/tmp/\S+?\.log)", end[0]).group(1)).read(), end
 EOF2
   stop
 done
@@ -3536,6 +3571,72 @@ import sys
 assert sys.argv[1] == "done", sys.argv[1][:300]
 assert open(sys.argv[2] + "/loop.txt").read() == "start " + "|foo[0-9]+bar" * 40000
 assert open(sys.argv[2] + "/sib.txt").read() == "x" and open(sys.argv[2] + "/ok.txt").read() == "ran"
+EOF2
+stop
+# A bash call that repeats a short unit stops long before a 32K token cap: the three loops of #341, each as long as it was.
+# A stopped reply has no usage, so the 32768 tokens the server would report at the cap are in no record
+mkdir -p "$W/repcap"
+for unit in 0 9 list; do
+  python3 - "$unit" >"$W/repcap.json" <<'EOF2'
+import json, sys
+u, n = (",".join(str(i) for i in range(10, 280, 10)) + ",", 60000) if sys.argv[1] == "list" else (sys.argv[1], 98304)
+a = '{"command": "touch ran.txt; python3 -c \'x=[' + (u * (n // len(u) + 1))[:n]
+print(json.dumps([{"tool_calls": [{"name": "bash", "arguments": a}], "finish": "length", "usage": {"prompt_tokens": 100, "completion_tokens": 32768}}, {"content": "done"}]))
+EOF2
+  serve "$W/repcap.json"
+  rm -rf "$W/repcap/state"
+  out=$(cd "$W/repcap" && AWL_MAX_TOKENS=32768 XDG_STATE_HOME=$W/repcap/state "$AWL" -p go 2>"$W/o")
+  python3 - "$LOG" "$out" "$W/repcap" <<'EOF2' && ok "a bash call stuck repeating a short unit ($unit) is stopped long before the reply's cap" || bad "a looping bash call ($unit)" "$out $(tail -3 "$W/o" | cut -c1-300)"
+import glob, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+d = sys.argv[3]
+assert sys.argv[2] == "done" and len(r) == 2, (sys.argv[2][:300], len(r))
+assert r[1]["messages"][:-1] == r[0]["messages"] and "kept repeating" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
+assert not os.path.exists(d + "/ran.txt")
+text = "".join(open(f).read() for f in glob.glob(d + "/state/awl/sessions/*.jsonl"))
+assert '"in":"args"' in text and "32768" not in text, text[-600:]
+EOF2
+  stop
+done
+# ... and one that the cap itself cut (the limit of every tool but bash is higher: a wrong stop there costs a file) is told the same, not to write less
+python3 -c "import json; print(json.dumps([{'tool_calls': [{'name': 'write', 'arguments': '{\"path\": \"cutloop.txt\", \"content\": \"' + '0' * 98304}], 'finish': 'length'}, {'content': 'done'}]))" >"$W/repcut.json"
+serve "$W/repcut.json"
+out=$(cd "$W/repcap" && AWL_MAX_TOKENS=32768 "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" "$W/repcap/cutloop.txt" <<'EOF2' && ok "a looping call cut at the token limit gets the note on repeating, not on length" || bad "a loop cut at the limit" "$out $(tail -3 "$W/o" | cut -c1-300)"
+import json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "done" and len(r) == 2 and not os.path.exists(sys.argv[3]), (sys.argv[2][:300], len(r))
+m = r[1]["messages"]
+assert m[:-1] == r[0]["messages"] and "kept repeating" in m[-1]["content"] and "less text" not in json.dumps(m), m[-1]
+EOF2
+stop
+# not a loop: what a file or a command can honestly hold, through write and through bash; every byte arrives
+python3 - "$W/rephon.json" "$W/rephon.want" <<'EOF2'
+import base64, json, random, sys
+rnd = random.Random(341)
+want = {
+    "table": "".join(" ".join("%8.3f" % rnd.uniform(0, 999) for _ in range(12)) + "\n" for _ in range(800)),
+    "base64": base64.b64encode(rnd.randbytes(60000)).decode() + "\n",
+    "rules": "=" * 8000 + "\n" + "-" * 8000 + "\n",
+    "zeros": "0" * 12000 + "\n" + "0," * 6000 + "\n",
+    "art": (" " * 70 + "|\n" + "|" + "#" * 69 + "|\n") * 600,
+    "rows": "[\n" + '  {"id": 0, "name": "", "tags": [], "ok": true},\n' * 1500 + "  {}\n]\n",
+}
+calls = []
+for n, x in want.items():
+    calls += [{"name": "write", "arguments": {"path": "w-" + n, "content": x}}, {"name": "bash", "arguments": {"command": f"cat >b-{n} <<'E'\n{x}E"}}]
+json.dump([{"tool_calls": calls}, {"content": "done"}], open(sys.argv[1], "w"))
+json.dump(want, open(sys.argv[2], "w"))
+EOF2
+serve "$W/rephon.json"
+mkdir -p "$W/rephon"
+out=$(cd "$W/rephon" && AWL_MAX_TOKENS=32768 "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" "$W/rephon" "$W/rephon.want" <<'EOF2' && ok "a table of numbers, base64, long rules, zeros, ASCII art and equal JSON rows in calls are not loops" || bad "honest repetition in calls" "$out $(tail -3 "$W/o" | cut -c1-300)"
+import json, sys
+assert sys.argv[2] == "done" and len(open(sys.argv[1]).readlines()) == 2, sys.argv[2][:300]
+for n, x in json.load(open(sys.argv[4])).items():
+    for how in "wb":
+        assert open(f"{sys.argv[3]}/{how}-{n}").read() == x, (how, n)
 EOF2
 stop
 # a loop in a bash command, in a call's arguments and in the text count toward the same three in a row
