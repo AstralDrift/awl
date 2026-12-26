@@ -4426,7 +4426,7 @@ def views():
     check("view normal: a command's result on its row, a read as a count, the change with line numbers", has(n, row("·", "plan", "raise the limit", "0 of 1 done"), want[0], want[1], "      8 - row 7", "      8 + ROW 7") and "Look at the file" not in n, n[-1500:])
     check("view detailed: the thought, the whole command and all of its output", "Look at the file first." in d_ and has(d_, "     101", "     130", "     second line", "     echo second line") and "row 29" in d_ and "first 0." not in d_, d_[-2500:])
     check("view behind: detailed, with each request's tokens, cached share and times, and each call's",
-          has(b, "     101", re.compile(r" · model +4\.2k in, 92% cached  60 out  context 13%  first \d\.\d\ds( +\d\.\ds)?")) and len(re.findall("^ · model ", b, re.M)) == 6 and len(re.findall(r"^ [·✓±✗] (?!model|thought).*, ~\d+ tokens", b, re.M)) == 4, b[-2500:])
+          has(b, "     101", re.compile(r" · model +4\.2k in, 92% cached  60 out  context 13%  first \d\.\d\ds(  \d+ tok/s)?( +\d\.\ds)?")) and len(re.findall("^ · model ", b, re.M)) == 6 and len(re.findall(r"^ [·✓±✗] (?!model|thought).*, ~\d+ tokens", b, re.M)) == 4, b[-2500:])
     r = subprocess.run([AWL, "-p", "x"], env=dict(env, AWL_VIEW="tiny"), capture_output=True, text=True)
     check("AWL_VIEW: a name that is no view stops awl", r.returncode == 2 and "AWL_VIEW must be compact, normal, detailed or behind" in r.stderr, r)
 
@@ -11923,7 +11923,7 @@ class Herdr:
     full. down: none there until up()."""
     def __init__(self, hung=False, down=False):
         import socket
-        self.path = os.path.join(tempfile.mkdtemp(), "h.sock")
+        self.path = os.path.join(tempfile.mkdtemp(dir=W), "h.sock")  # (W goes at the end: old sockets add up in /tmp, and a sandbox must hide each)
         self.raw = b""
         self.s = socket.socket(socket.AF_UNIX)
         self.full = []
