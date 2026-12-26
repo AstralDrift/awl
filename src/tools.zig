@@ -1745,6 +1745,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     defer was.restore();
     const t0 = sys.nowNs();
     var late = false;
+    var cut = false;
     var ub: [2][2048]u8 = undefined;
     var url = url0;
     var raw = Buf.init(64 << 20);
@@ -1754,15 +1755,17 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     var html = false;
     while (true) : (hops += 1) {
         const u_s = url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
-        const host_at = if (std.mem.indexOf(u8, u_s, "://")) |i| i + 3 else return fetchErr(out, url, "not an http:// or https:// URL");
-        const slash = std.mem.indexOfScalarPos(u8, u_s, host_at, '/') orelse u_s.len;
-        var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
-        u.base = if (slash < u_s.len) u_s[slash..] else "/";
+        const site = origin(u_s);
+        if (site.len == 0) return fetchErr(out, url, "not an http:// or https:// URL");
+        var u = http.parseUrl(site) catch return fetchErr(out, url, "not an http:// or https:// URL");
+        const rest = u_s[site.len..];
+        const rooted = std.mem.startsWith(u8, rest, "/");
+        u.base = if (rooted) rest else "/";
         http.resolve(&u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
-        http.send(fd, u, "GET", "", null, &.{}, false) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the request failed");
+        http.send(fd, u, "GET", if (rooted) "" else rest, null, &.{}, false) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the request failed");
         resp.readHead() catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "no HTTP reply");
         status = resp.status;
         const loc = resp.location_b[0..resp.location_n];
@@ -1774,16 +1777,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
                 out.print("not fetched: {s} redirects (HTTP {d}) to {s}, which is not an http:// or https:// URL", .{ url, status, loc });
                 return false;
             }
-            // absolute only by its scheme (a query such as /login?next=https://x stays relative);
-            // "//host/path" keeps the scheme and goes to that host
-            const dest = if (web)
-                std.fmt.bufPrint(nb, "{s}", .{loc}) catch return fetchErr(out, url, "redirect URL too long")
-            else if (std.mem.startsWith(u8, loc, "//"))
-                std.fmt.bufPrint(nb, "{s}:{s}", .{ u_s[0 .. host_at - 3], loc }) catch return fetchErr(out, url, "redirect URL too long")
-            else if (std.mem.startsWith(u8, loc, "/"))
-                std.fmt.bufPrint(nb, "{s}{s}", .{ u_s[0..slash], loc }) catch return fetchErr(out, url, "redirect URL too long")
-            else
-                std.fmt.bufPrint(nb, "{s}/{s}", .{ u_s[0..if (slash < u_s.len) std.mem.lastIndexOfScalar(u8, u_s, '/').? else slash], loc }) catch return fetchErr(out, url, "redirect URL too long");
+            const dest = redirectUrl(nb, u_s, loc) catch return fetchErr(out, url, "redirect URL too long");
             if (!redirectOk(url0, dest, any_site)) {
                 out.print("not fetched: {s} redirects (HTTP {d}) to another site: {s}. The user allowed only the URL asked about; fetch the new URL to ask for it.", .{ url, status, dest });
                 return false;
@@ -1797,7 +1791,8 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
             if (late) break :blk null;
             return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the reply broke off");
         }) |b| {
-            if (raw.len + b.len > 8 << 20) break; // 8 MB is plenty of page
+            cut = raw.len + b.len > 8 << 20;
+            if (cut) break; // 8 MB is plenty of page
             raw.add(b);
             late = http.tooLate() and !resp.done;
             if (late) break;
@@ -1813,14 +1808,19 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     var tries: usize = 0;
     while (fd < 0 and tries < 8) : (tries += 1) { // a planted name is skipped, never followed
         log_seq += 1;
-        path = std.fmt.bufPrint(&pb, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch "";
+        path = std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch "";
         fd = sys.open(path, log_flags, 0o600) catch -1;
     }
     if (fd < 0) return fetchErr(out, url, "cannot save it under /tmp");
-    sys.writeAll(fd, text.items()) catch {};
+    const wrote = sys.writeAll(fd, text.items());
     sys.close(fd);
+    wrote catch {
+        _ = linux.unlink(pb[0..path.len :0]);
+        return fetchErr(out, url, "the page came, but it could not be saved: a write under /tmp failed (is it full?)");
+    };
     out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}", .{ status, url, text.len, if (html) " as text" else "", path });
     if (late) out.print("; more was still coming after {d} s, so this is only the start of it", .{(sys.nowNs() - t0) / std.time.ns_per_s});
+    if (cut) out.add("; the page is longer than 8 MB, so this is only the start of it");
     out.add("]\n");
     _ = try read(path, 1, null, out, true); // an image or a PDF fetched is shown as read shows the file
     return status < 400;
@@ -1836,6 +1836,19 @@ fn hasScheme(s: []const u8) bool {
 fn origin(url: []const u8) []const u8 {
     const hb = (std.mem.indexOf(u8, url, "://") orelse return "") + 3;
     return url[0 .. std.mem.indexOfAnyPos(u8, url, hb, "/?#") orelse url.len];
+}
+
+fn redirectUrl(buf: []u8, from: []const u8, loc: []const u8) error{NoSpaceLeft}![]const u8 {
+    // absolute only by its scheme (a query such as /login?next=https://x stays relative);
+    // "//host/path" keeps the scheme and goes to that host
+    if (std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://")) return std.fmt.bufPrint(buf, "{s}", .{loc});
+    const site = origin(from);
+    if (std.mem.startsWith(u8, loc, "//")) return std.fmt.bufPrint(buf, "{s}{s}", .{ site[0 .. std.mem.indexOfScalar(u8, site, ':').? + 1], loc });
+    if (std.mem.startsWith(u8, loc, "/")) return std.fmt.bufPrint(buf, "{s}{s}", .{ site, loc });
+    const page = from[0 .. std.mem.indexOfScalar(u8, from, '?') orelse from.len];
+    if (page.len == site.len) return std.fmt.bufPrint(buf, "{s}/{s}", .{ site, loc });
+    if (std.mem.startsWith(u8, loc, "?")) return std.fmt.bufPrint(buf, "{s}{s}", .{ page, loc });
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ page[0 .. std.mem.lastIndexOfScalar(u8, page, '/').? + 1], loc });
 }
 
 /// May fetch follow a redirect from what was asked for (`first`) to `next`? Within the same site
@@ -1864,7 +1877,7 @@ fn htmlText(s: []const u8, out: *Buf) void {
     var space = false;
     while (i < s.len) {
         const c = s[i];
-        if (c == '<') {
+        if (c == '<' and i + 1 < s.len and (std.ascii.isAlphabetic(s[i + 1]) or std.mem.indexOfScalar(u8, "/!?", s[i + 1]) != null)) {
             if (std.mem.startsWith(u8, s[i..], "<!--")) {
                 i = if (std.mem.indexOfPos(u8, s, i + 4, "-->")) |e| e + 3 else s.len;
                 continue;
@@ -1929,6 +1942,19 @@ test "htmlText keeps the words, drops the markup" {
         "<p>A &lt;b&gt; &amp; c&#39;s\n   <a href=x>page</a>.</p><!-- no <p> --><pre>  x = 1\n  y</pre><ul><li>one</li><li>t&#x20AC;o &bogus; &</li></ul>" ++
         "<table><tr><td>k</td><td>v</td></tr></table></body></html>", &b);
     try std.testing.expectEqualStrings("T\nFormat\nA <b> & c's page.\n  x = 1\n  y\none\nt€o &bogus; &\nk v\n", b.items());
+}
+
+test "htmlText keeps a '<' that opens no tag" {
+    for ([_][2][]const u8{
+        .{ "<p>if a < b then stop</p><p>next</p>", "if a < b then stop\nnext\n" },
+        .{ "<pre>i <= 3 << 1</pre>x <3 <b>y</b> <", "i <= 3 << 1\nx <3 y <\n" },
+        .{ "<!DOCTYPE html><?xml?><P>a</P\n>b</>c", "a\nbc\n" },
+    }) |c| {
+        var b = Buf.init(4096);
+        defer b.free();
+        htmlText(c[0], &b);
+        try std.testing.expectEqualStrings(c[1], b.items());
+    }
 }
 
 /// A command or job killed: say so when it was the sandbox's watcher (a hidden path or a guarded file
@@ -6571,6 +6597,27 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
         const bad = sandbox.findHidden(&hwb) orelse return error.TestExpectedRefusal;
         try t.expect(std.mem.indexOf(u8, bad, "/dl, which leads on through another link or a \"..\"") != null);
     }
+}
+
+test "fetch: where a redirect leads, from a page with a query too" {
+    for ([_][3][]const u8{
+        .{ "http://h:1/login?next=/a/b", "home", "http://h:1/home" },
+        .{ "http://h/dir/list", "?page=2", "http://h/dir/list?page=2" },
+        .{ "http://h/dir/list?page=1/2", "?page=2", "http://h/dir/list?page=2" },
+        .{ "http://h/dir/list?x=/y", "next/z", "http://h/dir/next/z" },
+        .{ "http://h", "a", "http://h/a" },
+        .{ "http://h", "?q", "http://h/?q" },
+        .{ "http://h?x=/1", "a", "http://h/a" },
+        .{ "http://h?x=/1", "/a?b", "http://h/a?b" },
+        .{ "https://h/a?b", "//other/c", "https://other/c" },
+        .{ "https://h/a", "HTTP://other/c", "HTTP://other/c" },
+        .{ "http://h/a", "/login?next=https://x", "http://h/login?next=https://x" },
+    }) |c| {
+        var b: [64]u8 = undefined;
+        try t.expectEqualStrings(c[2], try redirectUrl(&b, c[0], c[1]));
+    }
+    var small: [8]u8 = undefined;
+    try t.expectError(error.NoSpaceLeft, redirectUrl(&small, "http://h/", "a"));
 }
 
 test "fetch: a redirect to another site is not followed unless the network runs without asking" {

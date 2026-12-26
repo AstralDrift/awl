@@ -5718,7 +5718,13 @@ class H(http.server.SimpleHTTPRequestHandler):
         if self.path == "/away":
             port = self.server.server_port
             self.send_response(301); self.send_header("Location", "http://awl-e2e.invalid:%d/spec.html" % port); self.send_header("Content-Length", "0"); self.end_headers(); return
-        to = {"/capitals": "HTTP://127.0.0.1:%d/spec.html" % self.server.server_port, "/ftp": "ftp://127.0.0.1/x", "/mailto": "mailto:a@b", "/AWAY": "HTTP://awl-e2e.invalid/"}.get(self.path)
+        if self.path == "/8mb" or self.path.startswith("/?"):
+            body = b"a line of a long page\n" * (400000 if self.path == "/8mb" else 1)
+            self.send_response(200); self.send_header("Content-Type", "text/plain"); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            try: self.wfile.write(body)
+            except OSError: pass
+            return
+        to = {"/login?next=/a/b": "spec.html", "/list": "?page=2", "/list?page=2": "/?q", "/capitals": "HTTP://127.0.0.1:%d/spec.html" % self.server.server_port, "/ftp": "ftp://127.0.0.1/x", "/mailto": "mailto:a@b", "/AWAY": "HTTP://awl-e2e.invalid/"}.get(self.path)
         if to:
             self.send_response(301); self.send_header("Location", to); self.send_header("Content-Length", "0"); self.end_headers(); return
         open("hits", "a").write(self.path + "\n")
@@ -5742,6 +5748,35 @@ assert "/spec.html; " in out and "1→Spec\nFile format\nA page & its cells.\n" 
 path = re.search(r"saved in (/tmp/awl-\d+-\d+\.txt)\]", out).group(1)
 assert open(path).read() == "Spec\nFile format\nA page & its cells.\n", open(path).read()
 EOF
+# a query is no part of the folder that a relative redirect starts from, and may follow the host; a page that is cut says so,
+# and one that /tmp has no room for is not said to be saved
+python3 - "$(cat "$W/web.port")" "$W/fetchmore.json" <<'EOF'
+import json, sys
+site = "http://127.0.0.1:%s" % sys.argv[1]
+json.dump([{"tool_calls": [{"name": "fetch", "arguments": {"url": site + p}}]} for p in ("/login?next=/a/b", "/list", "?x=1", "/8mb")] + [{"content": "ok"}], open(sys.argv[2], "w"))
+EOF
+serve "$W/fetchmore.json"
+(cd "$W" && AWL_SANDBOX=off AWL_MODE=full "$AWL" -p "read them" >/dev/null 2>"$W/fetch.err")
+python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "fetch: a relative redirect after a query, a query after the host, a page over 8 MB" || bad "fetch redirects and long pages" "$(tail -3 "$W/pe") $(tail -3 "$W/fetch.err")"
+import json, re, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"].split("]\n")[0] for x in m if x["role"] == "tool"]
+assert len(got) == 4, got
+for g, page in zip(got, ("/spec.html", "/?q", "?x=1", "/8mb")):
+    assert re.match(r"\[HTTP 200 from http://127\.0\.0\.1:\d+" + re.escape(page) + "; ", g), got
+assert "only the start" not in got[2] and got[3].endswith("; the page is longer than 8 MB, so this is only the start of it"), got
+EOF
+if /usr/bin/bwrap --dev-bind / / --size 65536 --tmpfs /tmp true 2>/dev/null; then
+  serve "$W/fetchmore.json"
+  cp "$AWL" "$W/awl-small-tmp"
+  (cd "$W" && AWL_SANDBOX=off AWL_MODE=full /usr/bin/bwrap --dev-bind / / --size 65536 --tmpfs /tmp --bind "$W" "$W" "$W/awl-small-tmp" -p "read them" >/dev/null 2>"$W/fetch.err")
+  python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "fetch: a page that does not fit in /tmp is not said to be saved" || bad "fetch with /tmp full" "$(tail -3 "$W/pe") $(tail -3 "$W/fetch.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"][:200] for x in m if x["role"] == "tool"]
+assert got[2].startswith("[HTTP 200 from ") and got[3].startswith("not fetched: ") and "could not be saved" in got[3], got
+EOF
+else skip "fetch with /tmp full (bubblewrap cannot start here)"; fi
 # a page that never ends, and headers that never end: the call has one end, here the run's stop point (#298)
 for kind in page head flood; do
   python3 "$HERE/drip.py" $kind >"$W/drip.port" &
