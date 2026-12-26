@@ -276,7 +276,7 @@ tests/e2e.sh | a call round-trips in Full access | Full access runs MCP calls un
 tests/e2e.sh | starts no server and offers no tool | AWL_NETWORK=off and AWL_MCP=off start no MCP server and offer no MCP tool
 tests/e2e.sh | a config the model's commands can write is not read | an MCP config the model's commands can write is refused
 tests/e2e.sh | a server program the model's commands can write does not start | an MCP server program the model's commands can write does not start
-tests/e2e.sh | read-only to commands and write where the project holds them, and all else in it is writable | mcp.json, accounts.json and trusted are read-only to commands, write and edit where the project is or holds awl's config folder, or AWL_MCP or AWL_ACCOUNTS names a file in it; the rest stays writable
+tests/e2e.sh | read-only to commands and write where the project holds them, and all else in it is writable | mcp.json, accounts.json, trusted and settings are read-only to commands, write and edit where the project is or holds awl's config folder, or AWL_MCP or AWL_ACCOUNTS names a file in it; the rest stays writable
 tests/e2e.sh | dotfiles whose links lead into the project: commands run | the same where links lead to them in the project; no file or link of the user's is moved
 tests/e2e.sh | behind a link commands could replace, not there yet, or with a second name in the project, nothing runs | commands, write and edit do not run where a link, a missing file or a hard link leaves awl's settings open to them; awl -p exits 2
 tests/e2e.sh | nor with a relative XDG_CONFIG_HOME, awl killed (TERM, HUP, KILL), two sessions at once, or the home mounted twice | awl's settings hold when awl is killed and with two sessions; a relative XDG_CONFIG_HOME is ignored
@@ -297,6 +297,10 @@ tests/e2e.sh | a server with over 256 env variables is refused | an MCP server w
 tests/e2e.sh | no server starts while awl's session folder is in a folder commands can write | no MCP server starts while a folder around awl's session folder is one commands can write
 tests/e2e.sh | a state folder in AWL_SANDBOX_WRITE or /tmp cannot be moved aside by commands | commands cannot move awl's state folder aside where AWL_SANDBOX_WRITE or /tmp holds it
 tests/e2e.sh | with the project the home, the state folder cannot be moved aside or planted | commands cannot move awl's state folder aside or plant its MCP caches, even with the project the home
+tests/e2e.sh | settings file: hidden from commands and read | the settings file, which can hold a key, is hidden from commands and read: with the project the home, another XDG_CONFIG_HOME, AWL_SANDBOX_HOME naming its folder, and behind a link into the project
+tests/e2e.sh | a file in /tmp is not used | a settings file that commands could write is not used (it could turn the sandbox off)
+tests/e2e.sh | a subagent on another server does not read this one's key from it | a key in the settings file goes only to the server it was given for
+tests/setup_tty.py | the file is its owner's alone to read | awl setup makes the settings file readable to the user only
 tests/e2e.sh | the config, which holds tokens, is hidden from commands and read | the MCP config is hidden from commands and read, at ~/.config/awl/mcp.json and at AWL_MCP's path
 tests/e2e.sh | no command plants the user's config for the next session | no command can plant the user's MCP config for a later session, with AWL_SANDBOX_WRITE=~/.config or with the project the home
 tests/e2e.sh | in Plan mode with the project the home, the pinned folders stay read-only | in Plan mode with the project the home, the folders pinned around the session folder stay read-only

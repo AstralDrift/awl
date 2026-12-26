@@ -74,7 +74,8 @@ its timeout, or with `&`), nor take a descriptor back from it later.
 
 ## Environment
 
-awl reads only its environment; it has no config file. An embedder sets:
+awl reads its environment, and the user's [settings file](settings.md#the-settings-file) for what the environment leaves
+out. An embedder sets:
 
 | Variable | Use |
 |---|---|
@@ -89,6 +90,7 @@ awl reads only its environment; it has no config file. An embedder sets:
 | `AWL_SUMMARY` | A file path. When the `-p` run ends, awl writes one JSON object there saying how it went (see [Run summary](#run-summary)). |
 | `HOME` | Where awl looks for the user's files (below). |
 | `XDG_STATE_HOME` | Session files go to `$XDG_STATE_HOME/awl/sessions/`, else `$HOME/.local/state/awl/sessions/`. |
+| `AWL_SETTINGS` | `off`: awl does not read the user's [settings file](settings.md#the-settings-file). Set it for runs that must not depend on the machine they are on. |
 | `XDG_CONFIG_HOME` | User config, else `$HOME/.config`. Must be absolute: a relative one is ignored. In the project, awl makes its `awl` folder there, read-only to commands ([safety.md](safety.md)). |
 
 The model's commands get only the variables on a short allowlist (`envOk` in `src/sandbox.zig`:
