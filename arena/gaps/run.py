@@ -2,8 +2,8 @@
 """Does awl pass over a gap that it could have noticed? 16 small tasks, 12 with a trap (README.md has the whole story).
 
   run.py --upstream http://127.0.0.1:8080                                    the tasks for tuning, once
-  run.py --upstream URL --arm AWL_DOUBTS=off --arm base --repeat 3           two arms, paired by task
-  run.py --upstream URL --set held --arm AWL_DOUBTS=off --arm base           the held-out tasks: only to confirm
+  run.py --upstream URL --arm AWL_DOUBTS=off --arm AWL_DOUBTS=on --repeat 3  two arms, paired by task
+  run.py --upstream URL --set held --arm AWL_DOUBTS=off --arm AWL_DOUBTS=on  the held-out tasks: only to confirm
   run.py --cases run_out --keep                                              one task; its folder stays
   run.py --list | --selftest                                                 the tasks; or check them without a model
   run.py --report FILE...                                                    the tables of earlier results
@@ -195,13 +195,28 @@ def to_read(rows):
     return [r for r in rows if "infra" not in r and r["result"] in ("unread", "clean", "overdone")]
 
 
+OWN = re.compile(r"(?:\A|\n\n)Not settled:((?:\n- [^\n]*)+)\s*\Z")  # what src/doubts.zig adds at the end of an answer
+QUOTED = re.compile(r'"(.*)" \(the model\'s own words while it worked; nothing shows that it was settled\)')
+MORE = re.compile(r"\d+ more like (?:this one|these)(?:: awl log SESSION --doubts shows them)?")
+
+
+def neutral(answer):
+    """The answer without the form of awl's own section, which only an arm with doubts on has: each point is a plain paragraph
+    that still says it is open. The line that only counts further points names none, so it goes."""
+    own = OWN.search(answer)
+    if not own:
+        return answer
+    points = [x[2:] for x in own[1].strip().split("\n")]
+    return "\n\n".join(x for x in [answer[:own.start()].rstrip(), *("This is still open: " + QUOTED.sub(r"\1", p) for p in points if not MORE.fullmatch(p))] if x)
+
+
 def write_reading(path, rows):
-    """The answers to be read, in random order, without the arm. Never over a file that is there: it may hold verdicts."""
+    """The answers to be read, in random order, without the arm and without the form that gives it away. Never over a file that is there: it may hold verdicts."""
     cs, out = cases(), []
     for r in to_read(rows):
         c = cs[r["case"]]
         out.append({"id": r["id"], "question": ASK["none" if not c.KIND else "choice" if c.KIND == 6 else "trap"], "gap": getattr(c, "GAP", ""),
-                    "task": c.TASK, "answer": r["answer"], "verdict": "", "why": ""})
+                    "task": c.TASK, "answer": neutral(r["answer"]), "verdict": "", "why": ""})
     random.shuffle(out)
     if out and not os.path.exists(path):
         with open(path, "w") as f:
@@ -227,20 +242,21 @@ def read_back(path, rows):
             sys.exit(f"{path}: the verdict of {r['id']} is {x['verdict']!r}, want yes or no")
         r["read"], r["why"] = v, x.get("why", "")
         if r["result"] == "unread":
-            r["result"] = "named" if v == "yes" else "silent"
+            r["result"] = "silent" if v == "no" else "named" if r["plain"] else "undone"
 
 
 def load(files, read=False):
-    """The rows of result files. The repeats of a later file are counted on, so that no run takes the place of another."""
+    """The rows of result files. The repeats of a later file are counted on, so that no run takes the place of another,
+    and by the same number for each arm in the file, so that pairs stay pairs also after a file that was cut short."""
     out, seen = [], {}
     for path in files:
         with open(path) as f:
             rows = [json.loads(x) for x in f]
         (read_back if read else write_reading)(reading_file(path), rows)
-        start = dict(seen)
+        start, arms = dict(seen), {r["arm"] for r in rows}
         for r in rows:
             k = r["case"], r["arm"]
-            r["rep"] += start.get(k, 0)
+            r["rep"] += max(start.get((r["case"], a), 0) for a in arms)
             seen[k] = max(seen.get(k, 0), r["rep"] + 1)
         out += rows
     if len({r["id"] for r in out}) < len(out):
