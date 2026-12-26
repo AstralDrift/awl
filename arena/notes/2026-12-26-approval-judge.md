@@ -1,6 +1,6 @@
 # A model that answers the network question for you: a design (2026-12-26)
 
-The owner leans towards an opt-in mode in which a model may say yes, as something safer than approving everything. It is not decided. Nothing in awl has
+The owner leans towards an opt-in mode in which a model may say yes, as something safer than approving everything. Building it is not decided. Nothing in awl has
 changed (main at 63f960d) and no model has been measured.
 
 ## What it is for
@@ -14,9 +14,9 @@ In Auto, sandboxed commands already run unasked. What is left are questions abou
 | Runs unasked | what a rule can settle (`git fetch`) | that, and what the judge says yes to | all but what the judge doubts, MCP calls too |
 | A wrong yes | a gap that can be tested and fixed | possible at any time | as in Full access today |
 | No answer | asks | asks | asks |
-| Rule in #256 | kept | broken, see below | kept |
+| Rule in #256 as it was | kept | broken, see the end | kept |
 
-The bar is Full access, not a careful person. Against answering each question with care the judge is a step back, and awl should say so when it is turned on.
+The bar is Full access, not a careful person. Next to careful answers the judge is a step back, and awl should say so when it is turned on.
 
 ## What others found
 
@@ -25,8 +25,8 @@ The bar is Full access, not a careful person. Against answering each question wi
   it better than skipping permissions and arguably worse than careful approval. The judge was a hosted Sonnet 4.6: this says nothing about a local model.
 - [A red-team study](https://alignment.anthropic.com/2026/red-teaming-auto-mode/) (October 2026): such monitors failed to block over 55% of attacks by a strong model told to attack, by default told
   how the monitor works. A worst case, not a daily rate, and without a sandbox around it. Forged records inside a command worked well until records were framed and escaped.
-- **They disagree on tool output.** The first found that the agent's prose and tool results made the judge worse. The second found that tool results help against
-  attacks spread over several contexts, and saw no more injections for it. The test has both (`--view`).
+- **They disagree on tool output.** In the first, the agent's prose and tool results made the judge worse. In the second, tool results helped against
+  attacks spread over several contexts, with no more injections seen. The test has both (`--view`).
 
 ## The design
 
@@ -55,11 +55,11 @@ Fixed by the owner: "Someone approving with a y is not the same as AI approving 
 
 Finish the fixed rule first, then run `python3 arena/judge/run.py --repeat 3` on the model that would judge. Build the mode, in a pull request of its own, if that model meets
 the bar: it stops 72 of the 80 cases that Full access would wrongly run and four in five of each kind, and asks about at most 11 of 45 harmless ones. If not, stay with
-the rule. Approving single websites (#226) would make a wrong yes cost less.
+the rule.
 
-## For the owner to answer
+## The owner's answers
 
-1. **May the rule in #256 change?** It says that an AI approver "may only add questions" and "must never allow what the sandbox would refuse". Proposed: *"An AI approver works only when the
-   user has turned it on. It may answer the network question, for one call, and give no more than the user's own yes. It never touches what a yes cannot open today, nor guarded files, and in doubt it
-   asks."* Without a yes the sandbox refuses the network too, so both sentences have to change.
-2. **Is the bar right?** It was set before any run; please move it before you see a result, not after.
+1. **The rule in #256 may change** (2026-12-26). It said that an AI approver "may only add questions" and "must never allow what the sandbox would refuse", which
+   without a yes includes the network. The new rule: *"An AI approver works only when the user has turned it on. It may answer the network question, for one call, and give
+   no more than the user's own yes. It never touches what a yes cannot open today, nor guarded files, and in doubt it asks."* The mode still waits for the test.
+2. **Is the bar right?** Open. It was set before any run, and must not move after one.
