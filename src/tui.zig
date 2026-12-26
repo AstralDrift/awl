@@ -40,7 +40,7 @@ fn setMode(signals: bool) void {
     t.cc[@intFromEnum(linux.V.MIN)] = 1;
     t.cc[@intFromEnum(linux.V.TIME)] = 0;
     t.cc[@intFromEnum(linux.V.QUIT)] = 0; // _POSIX_VDISABLE: no SIGQUIT (and core dump) mid-turn
-    if (!terminal.inFront()) {
+    if (editor != null and !terminal.inFront()) {
         terminal.continued = true;
         return;
     }
@@ -60,6 +60,11 @@ pub fn restore() void {
     if (!have_orig) return;
     terminal.away = false;
     const front = terminal.inFront();
+    if (!front) {
+        var set = linux.sigemptyset();
+        linux.sigaddset(&set, .TTOU);
+        _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+    }
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
     selcopy.stop();
@@ -1051,7 +1056,10 @@ fn askUser() tools.Answer {
             sys.drainResize();
             continue;
         }
-        if (terminal.continued) continue;
+        if (terminal.continued) {
+            if (terminal.away) _ = dropInput();
+            continue;
+        }
         var b: [512]u8 = undefined;
         var n = terminal.read(&b);
         if (n == 0) return .cancel;
@@ -1081,6 +1089,7 @@ fn askUser() tools.Answer {
             }
             continue;
         }
+        if (b[0] == 0) continue;
         const answers = ui.offers(std.ascii.toLower(b[0]));
         if (sys.nowNs() < ready_at or !answers) {
             if (sys.nowNs() < ready_at) ui.askHint(too_soon);

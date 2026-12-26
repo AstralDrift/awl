@@ -12094,6 +12094,13 @@ def after_fg():
         os.waitpid(t.pid, 0)
         t.srv.kill()
 
+    def ticks(t):
+        """The processor time awl takes in a second, in hundredths."""
+        used = lambda: sum(map(int, open("/proc/%d/stat" % t.awl).read().rsplit(") ", 1)[1].split()[11:13]))
+        was = used()
+        time.sleep(1)
+        return used() - was
+
     slow = {"delay": 60, "content": "never"}
 
     def turn(full):
@@ -12130,6 +12137,7 @@ def after_fg():
         ran = os.path.join(t.d, "ran")
         up = stop(t) and asked
         got.append(("fg: at a question awl sets its terminal mode again", fg(t) and up, t.out[-300:]))
+        got.append(("fg: ... and does not call the Ctrl-Z a key that came too soon", "too soon" not in t.plain(), t.plain()[-300:]))
         time.sleep(READ)
         t.send("y")
         got.append(("fg: ... and one key answers it", t.until("over", 3) and os.path.exists(ran), t.out[-300:]))
@@ -12146,21 +12154,99 @@ def after_fg():
         end(t)
         return got
 
+    def left_at_question(full):
+        got, how = [], " --full" if full else ""
+        t = shell([bash("touch ran"), {"content": "over"}], "--full" if full else "", AWL_MODE="ask")
+        t.send("go\r")
+        up = t.until(ASKS)
+        time.sleep(READ)
+        for n in (1, 2):
+            up = stop(t) and up
+            t.send("bg\r")
+            up = is_state(t, "SR") and up
+            time.sleep(0.6)
+            used = ticks(t)
+            got.append(("bg%s: a question on the screen at the Ctrl-Z does not make awl spin, time %d" % (how, n), up and state(t) in "SR" and used < 20, (state(t), used)))
+            up = fg(t) and up
+            got.append(("bg%s: ... and fg shows it, with no word of a key" % how, up and "touch ran" in t.plain() and "too soon" not in t.plain(), t.plain()[-300:]))
+        time.sleep(READ)
+        t.send("y")
+        got.append(("bg%s: ... and one key answers it" % how, t.until("over", 3) and os.path.exists(os.path.join(t.d, "ran")), t.out[-300:]))
+        end(t)
+        return got
+
     def asked_in_background():
         got = []
-        t = shell([{"delay": 2, **bash("touch ran")}, {"content": "over"}], AWL_MODE="ask")
+        h = Herdr()
+        t = shell([bash("touch ran"), {"content": "over"}], AWL_MODE="ask", **h.env())
+        t.srv.send_signal(signal.SIGSTOP)  # no answer before the bg, however slow the machine is
         t.send("go\r")
-        t.until("WORKING")
-        up = stop(t)
+        up = h.until(["idle", "working"])
+        up = stop(t) and up
         t.out = b""
         t.send("bg\r")
-        time.sleep(4)
+        up = is_state(t, "SR") and up
+        t.srv.send_signal(signal.SIGCONT)
+        up = h.until(["idle", "working", "blocked"]) and up
+        time.sleep(0.6)
         quiet = ASKS not in t.out.decode(errors="replace") and state(t) in "SR"
         up = fg(t) and up
-        got.append(("bg: a question asked there waits, and fg shows it", up and quiet and t.until(ASKS, 3) and "touch ran" in t.plain(), t.out[-300:]))
+        got.append(("bg: a question asked there waits, and fg shows it", up and quiet and t.until(ASKS, 3) and "touch ran" in t.plain(), (h.states(), t.out[-300:])))
         time.sleep(READ)
         t.send("y")
         got.append(("bg: ... and one key answers it", t.until("over", 3) and os.path.exists(os.path.join(t.d, "ran")), t.out[-300:]))
+        end(t)
+        return got
+
+    def input_waits():
+        """The line after the bg is there when awl goes on, and is the shell's."""
+        got = []
+        t = shell([slow])
+        t.send("go\r")
+        up = t.until("WORKING")
+        up = stop(t) and up
+        t.send("bg; sleep 1.5\recho a-$((40+2))-b\r")
+        up = is_state(t, "SR") and up
+        time.sleep(0.8)
+        got.append(("bg: awl does not stop for input that was there before it went on", up and state(t) in "SR", state(t)))
+        got.append(("bg: ... which the shell gets", t.until("a-42-b", 4), t.out[-300:]))
+        end(t)
+        return got
+
+    def tostop():
+        """A terminal on which a write from the background stops the writer."""
+        got = []
+        t = shell([slow])
+        t.send("go\r")
+        up = t.until("WORKING")
+        up = stop(t) and up
+        t.send("stty tostop; bg\r")
+        up = is_state(t, "SR") and up
+        time.sleep(1)
+        got.append(("bg, stty tostop: awl goes on", up and state(t) in "SR", state(t)))
+        os.kill(t.awl, signal.SIGTERM)
+        until = time.time() + 5
+        while raw_awl(t) and time.time() < until:
+            time.sleep(0.03)
+        got.append(("bg, stty tostop: SIGTERM ends it", up and not raw_awl(t), state(t) if raw_awl(t) else ""))
+        end(t)
+        return got
+
+    def started_in_background():
+        got = []
+        t = Tui([{"content": "heard"}], rows=30, cols=100, run=("bash", "--norc", "--noprofile", "-i"), AWL=AWL, PS1="sh\u203a ", INPUTRC="/dev/null")
+        t.send('"$AWL" &\r')
+        kids, until = [], time.time() + 5
+        while not kids and time.time() < until:
+            kids = subprocess.run(["pgrep", "-P", str(t.pid)], capture_output=True, text=True).stdout.split()
+        t.awl = int(kids[0])
+        stopped = is_state(t, "T")
+        time.sleep(0.6)
+        got.append(("awl &: it stops before it draws or asks the terminal anything", stopped and b"coding agent" not in t.out and b"\x1b]1" not in t.out and b"\x1b[?1004h" not in t.out, (state(t), t.out[-300:])))
+        up = fg(t)
+        got.append(("awl &: ... and fg starts it", up and t.until("\x1b[?1004h") and b"coding agent" in t.out, t.out[-300:]))
+        t.send("go\r")
+        got.append(("awl &: ... and it takes keys", t.until("heard", 3), t.out[-300:]))
         end(t)
         return got
 
@@ -12226,11 +12312,9 @@ def after_fg():
         t.send("echo $((50+5))-c; sleep 1.5\r")
         ran = t.until("55-c", 3) and ran
         t.send("x")
-        ticks = lambda: sum(map(int, open("/proc/%d/stat" % t.awl).read().rsplit(") ", 1)[1].split()[11:13]))
-        was = ticks()
-        time.sleep(1)
+        used = ticks(t)
         got.append(("bg%s: awl goes on when the turn ends there, and no key for the shell stops it" % how, up and state(t) in "SR", state(t)))
-        got.append(("bg%s: ... nor makes it spin" % how, ticks() - was < 20, ticks() - was))
+        got.append(("bg%s: ... nor makes it spin" % how, used < 20, used))
         got.append(("bg%s: ... the shell reads its own keys in its own mode, and awl writes nothing there" % how, ran and b"said in" not in t.out and b"\x1b[?1004h" not in t.out and b"WORKING" not in t.out, t.out[-400:]))
         time.sleep(1)
         t.send("\x15")
@@ -12247,7 +12331,7 @@ def after_fg():
         end(t)
         return got
 
-    jobs = [lambda: turn(False), lambda: turn(True), question, asked_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: background(False), lambda: background(True)]
+    jobs = [lambda: turn(False), lambda: turn(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: background(False), lambda: background(True)]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for got in pool.map(lambda job: job(), jobs):
             for name, good, why in got:

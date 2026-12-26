@@ -127,9 +127,9 @@ const Hold = struct {
 };
 
 fn take() void {
-    if (!ours or gone or !inFront()) return;
+    if (!ours or gone) return;
     var b: [4096]u8 = undefined;
-    while (held.cap - held.len >= b.len and waiting(tty, 0)) {
+    while (held.cap - held.len >= b.len and inFront() and waiting(tty, 0)) {
         const n = sorter.read(&b) orelse break;
         if (n == 0) {
             gone = true;
