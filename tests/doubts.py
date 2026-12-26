@@ -188,6 +188,8 @@ def question():
     r = Run(call("bash", command="ls | head -3 && cat script.json 2>/dev/null", _reasoning=SPACES), {"content": "It has three files."}, {"content": "never asked for"})
     same((len(r.sent), r.out), (2, "It has three files.\n"))
     assert "doubts_open" not in r.end(), r.end()
+    r = Run(call("bash", cmd="ls", description="List the files", _reasoning=SPACES), {"content": "It has three files."}, {"content": "never asked for"})
+    same((len(r.sent), r.out), (2, "It has three files.\n"))
 
 
 def off():
