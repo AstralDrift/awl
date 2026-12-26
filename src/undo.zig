@@ -739,7 +739,7 @@ const stale_days = 30; // a shadow repository no session used for this long is d
 const day = 86400;
 
 var shell: enum { unknown, on, off } = .unknown;
-var shell_why: []const u8 = "";
+pub var shell_why: []const u8 = "";
 var shell_said = false;
 var first_snap = true;
 /// AWL_CHANGES=on: after a command, list the files it created, modified or deleted.

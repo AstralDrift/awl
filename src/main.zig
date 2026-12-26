@@ -102,6 +102,7 @@ const usage =
     \\     AWL_KEEP_REASONING (N: send only the newest N turns' reasoning back; 0: none)
     \\     AWL_SWITCH_REASONING (keep: old reasoning crosses /model; drop: strip it; default keep)
     \\     AWL_PLAN (on: bash takes `then`, commands awl runs next while their guards hold)
+    \\     AWL_DOUBTS (ask: -p, before it ends a run that changed files, asks the model once for the doubts it left)
     \\     AWL_CHANGES (on: after a command, list files it created, changed or deleted)
     \\     AWL_VIEW (compact, normal, detailed or behind: how much of the work shows; Ctrl-O cycles)
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default: the view's)
@@ -329,6 +330,9 @@ fn run(init: std.process.Init.Minimal) u8 {
     tui.keylog_path = sys.getenv("AWL_DEBUG_KEYS");
     if (sys.getenv("AWL_THINKING")) |s| agent.thinking = !std.mem.eql(u8, s, "off");
     if (sys.getenv("AWL_PLAN")) |s| @import("plan.zig").on = std.mem.eql(u8, s, "on");
+    if (sys.getenv("AWL_DOUBTS")) |s| {
+        if (std.mem.eql(u8, s, "ask")) agent.ask_doubts = prompt != null and !bg and !tools.subagent else if (!std.mem.eql(u8, s, "off")) die("AWL_DOUBTS must be off or ask, not \"{s}\"", .{s});
+    }
     if (sys.getenv("AWL_CHANGES")) |s| @import("undo.zig").changes_on = std.mem.eql(u8, s, "on");
     if (sys.getenv("AWL_REPEAT")) |s| llm.repeat_on = !std.mem.eql(u8, s, "off");
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
@@ -621,6 +625,11 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
         ms / 1000, ms % 1000 / 10, agent.tokens_in, agent.tokens_out, agent.tokens_in + agent.tokens_out,
     });
     if (agent.budget_tokens > 0) w.print(",\"budget\":{{\"limit_tokens\":{d},\"used_tokens\":{d}}}", .{ agent.budget_tokens, agent.budgetUsed() });
+    if (agent.asked_doubts) w.add(",\"doubts_asked\":true");
+    if (agent.doubts_unseen.len > 0) {
+        w.add(",\"doubts_asked\":false,\"doubts_unseen\":");
+        bufm.str(&w, agent.doubts_unseen);
+    }
     w.add("}\n");
     var plain = bufm.Buf.init(w.len * 6 + 1);
     defer plain.free();
