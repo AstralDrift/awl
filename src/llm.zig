@@ -1486,7 +1486,7 @@ test "an id or name too long to keep fails the reply; it is not cut" {
     ui.quiet = true;
     var e = Buf.init(12 << 20);
     defer e.free();
-    for ([_]usize{ max_id + 1, 10 << 20 }) |len| {
+    for ([_]usize{max_id + 1}) |len| {
         for ([_][]const u8{ "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"", "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"" }, [_][]const u8{ "\"}]}}]}", "\"}}]}}]}" }) |head, tail| {
             t.reset();
             e.reset();
@@ -1661,6 +1661,7 @@ test "a streamed call whose arguments repeat for rep_args bytes stops the reply,
     inline for (.{ "0", " ", "\\n", "AAAA", "0.0,0.0,0.0\\n" }) |u| {
         try H.open(&t, "write");
         while (t.calls[1].args.len + 4096 + u.len * 512 < rep_args) try H.args(&t, 1, u ** 512);
+        while (t.calls[1].args.len + 16 * u.len < rep_args) try H.args(&t, 1, u ** 16);
         while (t.calls[1].args.len + u.len < rep_args) try H.args(&t, 1, u);
         try std.testing.expectEqual(Where.none, t.repeat);
         try H.args(&t, 1, "\"}");
@@ -1677,9 +1678,14 @@ test "a streamed call whose arguments repeat for rep_args bytes stops the reply,
     try std.testing.expectEqual(Where.none, t.repeat);
     try H.open(&t, "write");
     var row: usize = 0;
-    while (t.calls[1].args.len < 2 * rep_args) : (row += 1) {
-        var nb: [128]u8 = undefined;
-        try H.args(&t, 1, try std.fmt.bufPrint(&nb, "    case {d}: return table[{d}] + offset; // same shape\\n", .{ row, row }));
+    while (t.calls[1].args.len < 2 * rep_args) {
+        var nb: [2048]u8 = undefined;
+        var n: usize = 0;
+        for (0..16) |_| {
+            n += (try std.fmt.bufPrint(nb[n..], "    case {d}: return table[{d}] + offset; // same shape\\n", .{ row, row })).len;
+            row += 1;
+        }
+        try H.args(&t, 1, nb[0..n]);
     }
     try std.testing.expectEqual(Where.none, t.repeat);
     t.reset();

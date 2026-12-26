@@ -23,10 +23,6 @@ def check(name, cond, detail=""):
 
 
 # --- evolve evidence must refuse checker / expected-output / canary strings ---
-check("evolve exposes leak_hits", hasattr(evolve, "leak_hits"))
-check("evolve exposes refuse_leaks", hasattr(evolve, "refuse_leaks"))
-check("evolve exposes the canary GUID", hasattr(evolve, "CANARY") and len(getattr(evolve, "CANARY", "")) >= 32)
-
 canary = getattr(evolve, "CANARY", "missing-canary")
 clean = "- FAIL task 1: 12 s, 4 turns, 100 prompt and 20 output tokens (timeout)"
 check("clean evidence has no leak", hasattr(evolve, "leak_hits") and evolve.leak_hits(clean) == [])

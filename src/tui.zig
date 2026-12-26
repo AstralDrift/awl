@@ -139,11 +139,14 @@ fn leaveFull() void {
     screen.reset();
 }
 
+var full_size = [2]u16{ 0, 0 };
+
 /// Full-screen mode: compose the rows under the conversation (live area while a turn
 /// runs, the input, the status line) and draw.
 fn fullDraw() void {
-    const w: usize = sys.termCols();
-    const h: usize = sys.termRows();
+    full_size = .{ sys.termRows(), sys.termCols() };
+    const w: usize = full_size[1];
+    const h: usize = full_size[0];
     var b = Buf.init(1 << 20);
     defer b.free();
     var rows: [128][]const u8 = undefined;
@@ -3287,15 +3290,12 @@ const Editor = struct {
         while (self.in_i == self.in_n) {
             // A Ctrl-C pressed just as a turn ended arrives as SIGINT: treat it as the key.
             if (screen.on) { // full screen: redraw when the window changes size
-                var size = [2]u16{ sys.termRows(), sys.termCols() };
                 while (!(http.wait(terminal.fd, 250) catch return 3)) {
                     if (self.woken()) return null;
                     tellRest();
                     selcopy.expire();
                     sys.event_fd = selcopy.pollFd();
-                    const now = [2]u16{ sys.termRows(), sys.termCols() };
-                    var redraw = now[0] != size[0] or now[1] != size[1];
-                    size = now;
+                    var redraw = sys.termRows() != full_size[0] or sys.termCols() != full_size[1];
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }

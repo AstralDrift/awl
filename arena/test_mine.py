@@ -164,7 +164,7 @@ try:
         [
             {"calls": [("c1", "bash", {"command": "python3 -m http.server 8765 > /tmp/s1.log 2>&1 &"},
                         "ok", "(no output)")]},
-            {"calls": [("c2", "bash", {"command": "curl -s http://127.0.0.1:8765"}, "ok", "ok")]},
+            {"calls": [("c2", "bash", {"command": "curl -s http://127.0.0.1:8765"}, "failed", "000\n[exit 7]")]},
             {"reply": "up"},
         ],
     )
@@ -175,6 +175,7 @@ try:
         [
             {"calls": [("c1", "bash", {"command": "true && curl -s http://127.0.0.1"}, "failed",
                         "curl: connection refused\n[exit 7]")]},
+            {"calls": [("c2", "bash", {"command": "curl -s http://127.0.0.1"}, "failed", "curl: connection refused\n[exit 7]")]},
             {"reply": "no"},
         ],
     )
@@ -294,7 +295,7 @@ try:
     check("cli prints re-read", "re-read" in out and "hits 1" in out, out)
     check("cli prints samples as file:step", reread + ":" in out, out)
     check("cli prints invalid by tool and missing key", "read / path" in out and "bash / command" in out, out)
-    check("cli prints pass with/without when verdicts exist", "pass with hit:" in out, out)
+    check("cli prints pass with/without when verdicts exist", "pass with hit: 1/1 (100%)  without: 0/6 (0%)" in out, out)
     check("cli does not claim a month of arena sessions", "last month" not in out.lower())
 
     r2 = run_cli([d, "--by", "model,tier,task"])
@@ -302,10 +303,10 @@ try:
     check("cli --by names task", "task=flaky" in r2.stdout, r2.stdout)
 
     torn = os.path.join(d, "torn.jsonl")
-    with open(clean) as src, open(torn, "w") as dst:
+    with open(reread) as src, open(torn, "w") as dst:
         dst.write(src.read())
         dst.write("{not json\n")
-    check("torn last line is skipped", hits_of(torn, "re-read") == [])
+    check("torn last line is skipped", len(hits_of(torn, "re-read")) == 1)
 
     empty = run_cli([])
     check("no args prints usage", empty.returncode != 0)
@@ -313,7 +314,7 @@ try:
     atif = os.path.join(d, "traj.jsonl")
     write_jsonl(atif, [{"schema_version": "ATIF-v1.7", "steps": []}])
     mixed = run_cli([clean, atif])
-    check("ATIF is skipped, session still mined", mixed.returncode == 0 and "re-read" in mixed.stdout, mixed.stderr)
+    check("ATIF is skipped, session still mined", mixed.returncode == 0 and "sessions: 1  " in mixed.stdout, mixed.stderr)
 
     # a results file alone is not a session
     only = run_cli([results])

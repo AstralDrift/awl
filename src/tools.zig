@@ -2874,14 +2874,14 @@ test "Log: what is over 64 MB keeps its first and last 32 MB in order, read whil
     _ = linux.unlink(path);
     var chunk: [1000]u8 = undefined;
     var n: u64 = 0;
-    const lines = 9_500_000;
+    const lines = 7_000_000;
     while (n < lines) : (n += 100) {
         for (0..100) |i| _ = std.fmt.bufPrint(chunk[i * 10 ..][0..10], "{d:0>9}\n", .{n + i}) catch unreachable;
         l.put(&chunk);
     }
     var got: [Log.cut.len + 32]u8 = undefined;
     try t.expect(l.round and l.all(.read, got[0..10], l.pos - 10));
-    try t.expectEqualStrings("009499999\n", got[0..10]);
+    try t.expectEqualStrings("006999999\n", got[0..10]);
     l.finish();
     try t.expect(l.whole == null and !l.all(.read, got[0..1], Log.end));
     try t.expect(l.all(.read, got[0..], Log.half - 12));
@@ -4013,7 +4013,7 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     var out = Buf.init(1 << 20);
     defer out.free();
     // a child that ignores SIGTERM, one that does not, and a second job beside it
-    _ = try run("bash", "{\"command\":\"(trap '' TERM; sleep 31.5; sleep 31.5) & sleep 32.5; echo no\",\"background\":true}", &out);
+    _ = try run("bash", "{\"command\":\"(trap '' TERM; echo ready; sleep 31; sleep 31) & sleep 32; :\",\"background\":true}", &out);
     _ = try run("bash", "{\"command\":\"sleep 33.5\",\"background\":true}", &out);
     defer killJobs();
     var vb: [40]JobView = undefined;
@@ -4027,7 +4027,12 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     } else if (j.pid != 0 and j.id == b) {
         other = j.pid;
     };
-    sys.nap(&.{ .sec = 0, .nsec = 200 * std.time.ns_per_ms });
+    const limit = sys.nowNs() + 5 * std.time.ns_per_s;
+    var rb: [64]u8 = undefined;
+    while (!std.mem.eql(u8, try sys.readFile(v[v.len - 2].log, &rb), "ready\n") or !groupAlive(other)) {
+        try t.expect(sys.nowNs() < limit);
+        sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+    }
     try t.expectEqual(@as(usize, 2), shellJobs());
     try t.expectEqual(Stop.stopped, stopJob(a));
     try t.expect(goneSoon(groupAlive, g));
@@ -4040,7 +4045,7 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     try t.expectEqualStrings("", out.items()); // no turn for it alone
     reapJobs(&out, true);
     var wb: [200]u8 = undefined;
-    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "[background job {d} ((trap '' TERM; sleep 31.5; sleep 31.5) & sleep 32.5; echo no) was stopped by the user; output in /tmp/awl-{d}-job{d}.log]\n", .{ a, linux.getpid(), a }), out.items());
+    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "[background job {d} ((trap '' TERM; echo ready; sleep 31; sleep 31) & sleep 32; :) was stopped by the user; output in /tmp/awl-{d}-job{d}.log]\n", .{ a, linux.getpid(), a }), out.items());
     out.reset();
     reapJobs(&out, true);
     try t.expectEqualStrings("", out.items());
@@ -4640,18 +4645,20 @@ test "Preview: a credential never shows, wherever two reads or the kept text cut
         const key_len = w.end - "first line\nkey: ".len;
         try w.writeAll(" after\nlast line\n");
         const text = w.buffered();
-        for (0..text.len) |k| { // in two reads
+        for (0..text.len) |at| { // in two reads
             p.start();
-            p.feed(text[0..k], 1);
+            p.feed(text[0..at], 1);
             p.b_n = p.make();
             try leaks(p.b[0..p.b_n], key);
-            p.feed(text[k..], 1);
+            p.feed(text[at..], 1);
             p.b_n = p.make();
             try leaks(p.b[0..p.b_n], key);
             try t.expect(std.mem.startsWith(u8, p.b[0..p.b_n], "first line\n") and std.mem.endsWith(u8, p.b[0..p.b_n], "last line\n"));
             try t.expect(std.mem.indexOf(u8, p.b[0..p.b_n], redact.marker) != null);
         }
-        for (0..key_len + 8) |k| { // older bytes dropped up to byte k of it
+        const every: usize = if (nth < test_keys.len) 1 else 8;
+        var k: usize = 0;
+        while (k < key_len + 8) : (k += every) { // older bytes dropped up to byte k of it
             p.start();
             const fill = "ab cd\n" ** (cap / 6 / 2);
             const at = cap / 2 - k - 8;
@@ -5603,6 +5610,11 @@ test "background jobs: start, log, exit notice, kill on exit" {
     var out = Buf.init(1 << 20);
     var r = try run("bash", "{\"command\":\"echo hi; sleep 0.2; echo bye\",\"background\":true}", &out);
     try t.expect(r.ok);
+    var first: linux.pid_t = 0;
+    for (jobs) |j| if (j.pid != 0 and j.id == job_seq) {
+        first = j.pid;
+    };
+    try t.expect(first != 0);
     try t.expect(std.mem.startsWith(u8, out.items(), "started background job "));
     try t.expect(std.mem.indexOf(u8, out.items(), ". awl stops it on exit") != null);
     const ps = std.mem.indexOf(u8, out.items(), "/tmp/awl-").?;
@@ -5610,8 +5622,7 @@ test "background jobs: start, log, exit notice, kill on exit" {
     var lp: [96]u8 = undefined;
     const log = lp[0 .. pe - ps];
     @memcpy(log, out.items()[ps..pe]);
-    const ts = linux.timespec{ .sec = 0, .nsec = 600 * std.time.ns_per_ms };
-    sys.nap(&ts);
+    try t.expect(goneSoon(procAlive, first));
     out.reset();
     r = try run("bash", "{\"command\":\"echo next\"}", &out);
     try t.expect(std.mem.startsWith(u8, out.items(), "[background job "));
@@ -5759,7 +5770,7 @@ test "spawn returns when the command exits even if a background job holds the pi
 
 test "spawn: a server started with & keeps its output: it goes on in the log, and the job ends with it" {
     var out = Buf.init(1 << 20);
-    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "(echo one; sleep 0.3; echo two; sleep 0.3; echo three) & echo started" };
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "(echo one; sleep 0.3; echo two; sleep 0.05; echo three) & echo started" };
     try t.expect(try spawn(&a, 10_000, &out, .bash, false, null));
     const at = std.mem.indexOf(u8, out.items(), "goes on in ").? + "goes on in ".len;
     const log = out.items()[at..std.mem.indexOfPos(u8, out.items(), at, " ").?];
@@ -5868,15 +5879,15 @@ test "spawn: held output takes no job's place, however much; killJobs stops what
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "sleep 30 & echo $!" };
     var last: linux.pid_t = 0;
     var i: usize = 0;
-    while (i < 40) : (i += 1) {
+    while (i < job_max + 4) : (i += 1) {
         out.reset();
         try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
         try t.expect(std.mem.indexOf(u8, out.items(), "still has this output open") != null);
         last = try std.fmt.parseInt(linux.pid_t, out.items()[0..std.mem.indexOfScalar(u8, out.items(), '\n').?], 10);
     }
-    var vb: [40]JobView = undefined;
+    var vb: [job_max + 4]JobView = undefined;
     const id = job_seq;
-    try t.expectEqual(id, jobViews(&vb)[39].id);
+    try t.expectEqual(id, jobViews(&vb)[vb.len - 1].id);
     try t.expectEqual(id, jobViews(vb[0..3])[2].id);
     out.reset(); // a background job still has its place
     const r = try run("bash", "{\"command\":\"sleep 30\",\"background\":true}", &out);

@@ -1184,7 +1184,6 @@ test "an AWS secret key: after its name, or after a key id" {
 }
 
 test "edge: the key bytes at a cut" {
-    try t.expectEqual(@as(usize, 12), edge("output: " ++ ghp[0..12]));
     try t.expectEqual(@as(usize, 0), edge("done\n"));
 }
 

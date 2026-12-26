@@ -80,6 +80,7 @@ push() {
   local name=$1 want=$2 runs=$3 text=$4 out got=pass
   shift 4
   out=$(git push "$@" 2>&1) || got=fail
+  PUSHED=$out
   if [ $got = "$want" ] && [ "$(grep -cE 'ok   unit tests|unit tests failed' <<<"$out")" = "$runs" ] && case "$out" in *"$text"*) true ;; *) false ;; esac; then
     yes "$name"
   else
@@ -149,7 +150,7 @@ printf '#!/bin/bash\ncase "${1:-}" in\n--install)\n%s\n;;\nesac\n' "$(evil insta
 save "hostile lint and installer"
 : >"$T/mise.log"
 push "a hostile commit's installer runs in the sandbox" fail 0 "INSIDE installer" origin hostile
-push "and so does its lint" fail 0 "INSIDE lint" origin hostile
+case "$PUSHED" in *"INSIDE lint"*) yes "and so does its lint" ;; *) no "and so does its lint" "$PUSHED" ;; esac
 sed -i 's/LINT_RC:-1/LINT_RC:-0/' tests/lint.sh
 save "hostile build"
 push "and so does its build.zig" fail 1 "INSIDE build" origin hostile
