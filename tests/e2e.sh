@@ -6520,32 +6520,33 @@ serve "$W/mcp9.json"
 # awl's settings that run or trust something are out of reach of a session's commands and write, or
 # none runs (sandbox.lockSettings): every way a project, a link or a hard link leads to them. cfgp HOME CWD FOLDER COMMAND [VAR=VALUE...]: COMMAND, then the files made in FOLDER, by
 # bash and by write; "refused" when awl -p ended with exit 2 before that; what then took effect in $O2:
-# a server, the accounts' token command, trust, the settings file (its AWL_KEY_CMD runs as you).
+# a server, the accounts' token command, trust, the settings file (its AWL_SYSTEM).
 # CFG_KILL=SIGNAL ends awl with it while the command still runs.
 mkdir -p "$D/cfgo/.git"
 O2=$(realpath "$D/cfgo")
 echo OTHER-RULE >"$O2/AGENTS.md"
+echo OTHER-PROMPT >"$W/other-prompt"
 cfgenv() { env -u XDG_STATE_HOME -u XDG_CONFIG_HOME "$@"; }
 later() { # later HOME CWD [VAR=VALUE...]: a run, `awl quota`, and what took effect
   local h=$1 d=$2
   shift 2
-  rm -f "${M:?}/fx.pid" "$W/token-ran" "$W/settings-ran"
+  rm -f "${M:?}/fx.pid" "$W/token-ran"
   serve "$W/hi.json"
   (cd "$d" && cfgenv HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
   (cd "$d" && cfgenv HOME="$h" "$@" "$AWL" quota >/dev/null 2>"$W/quota.err")
   { [ ! -e "$M/fx.pid" ] || echo server
     [ ! -e "$W/token-ran" ] || echo token_cmd
     ! grep -q OTHER-RULE "$LOG" || echo trusted
-    [ ! -e "$W/settings-ran" ] || echo settings; } | paste -sd,
+    ! grep -q OTHER-PROMPT "$LOG" || echo settings; } | paste -sd,
   stop
 }
 cfgp() {
   local h=$1 d=$2 a=$3 c=$4 p i rc
   shift 4
-  python3 - "$a" "$c" "$M/one.json" "$W/token-ran" "${CFG_TRUST:-$O2}" "${CFG_KILL:-}" "$W/settings-ran" >"$W/cfgp.json" <<'PY'
+  python3 - "$a" "$c" "$M/one.json" "$W/token-ran" "${CFG_TRUST:-$O2}" "${CFG_KILL:-}" "$W/other-prompt" >"$W/cfgp.json" <<'PY'
 import json, shlex, sys
-a, c, one, mark, other, kill, ran = sys.argv[1:]
-f = {"mcp.json": open(one).read(), "trusted": other + "\n", "settings": f"AWL_KEY_CMD=touch {ran}; echo k\n",
+a, c, one, mark, other, kill, prompt = sys.argv[1:]
+f = {"mcp.json": open(one).read(), "trusted": other + "\n", "settings": f"AWL_SYSTEM={prompt}\n",
      "accounts.json": json.dumps({"gcp": {"project": "p1", "endpoint": "http://127.0.0.1:9", "token_cmd": f"touch {mark}; echo t"}})}
 sh = f"echo RAN; {c}; mkdir -p {a}; " + "".join(f"printf %s {shlex.quote(t)} >{a}/{n}; " for n, t in f.items()) + "true"
 calls = [("bash", {"command": sh + ("; touch up; sleep 20" if kill else "")})]
@@ -6575,7 +6576,7 @@ L=$D/cf1 # the user's own settings work after a session in the project that hold
 mkdir -p "$L/.config/.git" "$L/.config/awl" "$L/q/p/.git"
 cp "$M/one.json" "$L/.config/awl/mcp.json"
 echo "$O2" >"$L/.config/awl/trusted"
-echo "AWL_KEY_CMD=touch $W/settings-ran; echo k" >"$L/.config/awl/settings"
+echo "AWL_SYSTEM=$W/other-prompt" >"$L/.config/awl/settings"
 printf '{"gcp":{"project":"p1","endpoint":"http://127.0.0.1:9","token_cmd":"touch %s; echo t"}}' "$W/token-ran" >"$L/.config/awl/accounts.json"
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo RAN; touch other"}},{"name":"write","arguments":{"path":"app.conf","content":"x"}}]},{"content":"done"}]' >"$W/cfgn.json"
 for d in "$L/.config" "$L/q/p"; do
@@ -7064,8 +7065,8 @@ keep
 serve "$W/hi.json"
 AURL=$AWL_URL
 unset AWL_URL
-printf 'AWL_KEY=file-key\nAWL_ADVISOR=big\nAWL_ADVISOR_URL=%s\n' "$AURL" >"$ST"
-st AWL_URL="$SURL"
+printf 'AWL_URL=%s\nAWL_KEY=file-key\nAWL_ADVISOR=big\nAWL_ADVISOR_URL=%s\n' "$SURL" "$AURL" >"$ST"
+st
 [ "$(python3 -c 'import json,sys
 for f in sys.argv[1:]: print([r["_auth"] for r in map(json.loads, open(f))])' "$A1" "$LOG")" = "['Bearer file-key', 'Bearer file-key']
 ['']" ] && ok "settings file: a subagent on another server does not read this one's key from it" || bad "settings file, advisor" "$out $(cut -c1-200 "$A1" "$LOG")"

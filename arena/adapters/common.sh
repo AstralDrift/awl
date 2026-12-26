@@ -2,6 +2,8 @@
 # Sourced by adapters. Args: WORKDIR PROMPT_FILE BASE_URL MODEL
 # BASE_URL has no /v1 suffix. Config files holding the gateway key live under
 # ~/.local/state/awl-arena, never in the repo.
+# The settings file of who runs the arena changes no score.
+export AWL_SETTINGS=off
 WD=$1
 # The canary sits in prompt.txt so a leak into a training set is visible. The harness never sees it.
 PROMPT=$(grep -v 'AWL CANARY GUID' "$2" || true)

@@ -28,7 +28,7 @@ const usage =
 ;
 
 const docs = "https://github.com/AstralDrift/awl/blob/main/docs/";
-const default_url = "http://127.0.0.1:12434";
+const default_url = settings.default_url;
 const answer_ms = 10_000;
 
 const flatpak_note = "Flatpak apps use bubblewrap too, and some stop working with this profile. Read this first:";
@@ -211,7 +211,9 @@ fn checkSettings() bool {
         step("Correct AWL_MODE where you set it");
         return false;
     }
-    if (settings.unused.len > 0) {
+    if (settings.off) {
+        line(.tip, what, "{s} is left out (AWL_SETTINGS=off)", .{settings.path});
+    } else if (settings.unused.len > 0) {
         line(.tip, what, "{s}", .{settings.unused});
     } else if (settings.current().len == 0) {
         line(.ok, what, "none kept yet: awl's defaults and your environment", .{});
@@ -486,7 +488,7 @@ var key_b: [4096]u8 = undefined;
 var model_b: [1024]u8 = undefined;
 
 fn askAll(server_ok: bool) Stopped!bool {
-    if (settings.path.len == 0) return false;
+    if (settings.off or settings.path.len == 0) return false;
     if (mcp.replaceable(settings.path)) |why| {
         if (settings.unused.len == 0) say("\nawl would not use {s}: {s}. Set AWL_URL and AWL_KEY in your environment here.\n", .{ settings.path, why });
         return false;
@@ -520,10 +522,13 @@ fn askAll(server_ok: bool) Stopped!bool {
     const model = try askModel(r.models, if (same) sys.getenv("AWL_MODEL") else null);
     const mode = try askMode();
     const typed_key = if (key == .typed) key.typed else null;
+    const its_key = typed_key orelse if (same) sys.getenv("AWL_KEY") else null;
+    const its_cmd = if (same and typed_key == null) sys.getenv("AWL_KEY_CMD") else null;
+    const by_itself = same and sys.getenv("AWL_URL") == null and its_key == null and its_cmd == null;
     const kept = [_]Kept{
-        .{ .name = "AWL_URL", .value = if (same and sys.getenv("AWL_URL") == null) null else url },
-        .{ .name = "AWL_KEY", .value = typed_key orelse if (same) sys.getenv("AWL_KEY") else null },
-        .{ .name = "AWL_KEY_CMD", .value = if (same and typed_key == null) sys.getenv("AWL_KEY_CMD") else null },
+        .{ .name = "AWL_URL", .value = if (by_itself) null else url },
+        .{ .name = "AWL_KEY", .value = its_key },
+        .{ .name = "AWL_KEY_CMD", .value = its_cmd },
         .{ .name = "AWL_MODEL", .value = model },
         .{ .name = "AWL_MODE", .value = mode },
     };
@@ -588,6 +593,7 @@ fn keep(kept: []const Kept) Stopped!bool {
         const secret = std.mem.eql(u8, k.name, "AWL_KEY");
         say("  {s}={s}{s}\n", .{ k.name, if (secret) "(not shown)" else fit.row(v, 400), if (settings.inShell(k.name)) "   (from your shell)" else "" });
     };
+    sayTakenOut(old, kept);
     if (!try yes("Write it? (Enter: yes, n: no) › ", true)) {
         put("Nothing was written.\n");
         return false;
@@ -604,6 +610,19 @@ fn keep(kept: []const Kept) Stopped!bool {
     };
     if (also) put("\nTo use the file, take their lines out of the startup file that has them:\n  grep -ns AWL_ ~/.bashrc ~/.bash_profile ~/.profile ~/.zshrc\n");
     return true;
+}
+
+fn sayTakenOut(old: []const u8, kept: []const Kept) void {
+    var any = false;
+    var lines = std.mem.splitScalar(u8, old, '\n');
+    while (lines.next()) |raw| {
+        const l = settings.lineOf(raw);
+        if (l == .setting) for (kept) |k| if (k.value == null and std.mem.eql(u8, k.name, l.setting.name)) {
+            say("{s}{s}", .{ if (any) ", " else "Taken out of the file: ", k.name });
+            any = true;
+        };
+    }
+    if (any) put("\n");
 }
 
 pub fn compose(out: *Buf, old: []const u8, kept: []const Kept) bool {

@@ -4,12 +4,14 @@ const sandbox = @import("sandbox.zig");
 const mcp = @import("mcp.zig");
 const usage = @import("main.zig").help;
 
+pub const default_url = "http://127.0.0.1:12434";
 const file_max = 16 << 10;
 const lines_max = 256;
 
 pub var path: []const u8 = "";
 pub var trouble: []const u8 = "";
 pub var unused: []const u8 = "";
+pub var off = false;
 pub var env_at_start: Env = &.{};
 
 const Env = @TypeOf(sys.envp);
@@ -23,12 +25,16 @@ pub const Line = union(enum) { nothing, setting: Setting, wrong: []const u8 };
 
 pub noinline fn load(root: []const u8) void {
     env_at_start = sys.envp;
-    if (sys.getenv("AWL_SETTINGS")) |v| if (v.len > 0) {
-        if (!std.mem.eql(u8, v, "off")) trouble = say("AWL_SETTINGS takes only off (awl then does not read its settings file), not \"{s}\"", .{v});
-        return;
-    };
     path = sys.configPath(&path_b, "awl/settings");
-    if (path.len == 0 or !sys.exists(path)) return;
+    if (sys.getenv("AWL_SETTINGS")) |v| if (v.len > 0) {
+        off = std.mem.eql(u8, v, "off");
+        if (!off) trouble = say("AWL_SETTINGS takes only off (awl then does not read its settings file), not \"{s}\"", .{v});
+        if (!off) {
+            path = "";
+            return;
+        }
+    };
+    if (off or path.len == 0 or !sys.exists(path)) return;
     sandbox.judge(root);
     mcp.hide();
     if (mcp.replaceable(path)) |why| {
@@ -64,7 +70,7 @@ fn read() ?[]const u8 {
 }
 
 pub fn current() []const u8 {
-    if (path.len == 0 or unused.len > 0 or trouble.len > 0 or !sys.exists(path)) return "";
+    if (off or path.len == 0 or unused.len > 0 or trouble.len > 0 or !sys.exists(path)) return "";
     return read() orelse "";
 }
 
@@ -143,8 +149,10 @@ fn applies(s: Setting, settings: []const Setting) bool {
         const url = p ++ "URL";
         if (std.mem.eql(u8, s.name, key) or std.mem.eql(u8, s.name, cmd)) {
             if (sys.getenv(key) != null or sys.getenv(cmd) != null) return false;
-            const theirs = sys.getenv(url) orelse return true;
-            return std.mem.eql(u8, theirs, valueOf(url, settings) orelse return true);
+            const own = valueOf(url, settings);
+            const now = sys.getenv(url) orelse own orelse sys.getenv("AWL_URL");
+            const base = valueOf("AWL_URL", settings) orelse default_url;
+            return std.mem.eql(u8, now orelse base, own orelse base);
         }
     }
     return true;

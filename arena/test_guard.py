@@ -112,6 +112,7 @@ ARENA_HOME={arena_home!r}
 . {os.path.join(HERE, "adapters", "common.sh")!r} {wd!r} {prompt!r} http://127.0.0.1:9 model
 printf 'HOME=%s\\n' "$HOME"
 printf 'STATE=%s\\n' "$STATE"
+env | grep '^AWL_SETTINGS='
 printf 'PROMPT=%s\\n' "$PROMPT"
 ls "$STATE/awl" 2>/dev/null || true
 """
@@ -119,6 +120,10 @@ r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
 out = r.stdout
 check("adapter HOME is the per-run ARENA_HOME", r.returncode == 0 and f"HOME={arena_home}" in out, r.stderr + out)
 check("adapter STATE lives under the per-run HOME", f"STATE={arena_home}/.local/state/awl-arena" in out, out)
+check("the user's awl settings file does not reach a run", "AWL_SETTINGS=off\n" in out, out)
+for f, start in (("dogfood.sh", "XDG_STATE_HOME=$out/state"), ("qa.sh", "XDG_STATE_HOME=$OUT/state")):
+    line = [x for x in open(os.path.join(HERE, f)).read().splitlines() if start in x]
+    check(f"{f} starts awl without the user's settings file", len(line) == 1 and "AWL_SETTINGS=off" in line[0], line)
 check("another run's session dir is not visible in this STATE", "secret-from-other-run" not in out, out)
 check("the prompt the harness gets has no canary", canary not in out.split("PROMPT=", 1)[-1], out)
 

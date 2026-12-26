@@ -14,7 +14,8 @@ Each setting is an environment variable, or a line in `~/.config/awl/settings`. 
 - **The environment wins.** A variable that is set, also to nothing, is used in place of the file's line.
   `AWL_MODE=plan awl` changes one run.
 - **A key stays with its server.** If the environment names another `AWL_URL` than the file, the file's `AWL_KEY` and
-  `AWL_KEY_CMD` are not used. The same goes for the advisor's.
+  `AWL_KEY_CMD` are not used. A file without `AWL_URL` means the default address. The same goes for the advisor's key,
+  which without `AWL_ADVISOR_URL` belongs to awl's own server.
 - **The value** is the rest of the line, as it is: no `$NAME` and no `~`. Quotes around all of it are taken off, and
   `export` before the name is allowed. A comment has a line of its own.
 - **A line that is no setting** stops awl with its number (exit 2); so does a setting that is there twice.

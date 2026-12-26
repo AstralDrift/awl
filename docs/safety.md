@@ -463,7 +463,8 @@
   see the folder it is in, and `awl setup` makes it readable to you alone. It is locked with awl's own settings (above).
   When awl reads it, it is held to what your system prompt (below) is held to: a file in `/tmp`, a cache or the project
   (but with the project the home it is used), or behind a link in a folder of yours, is not used, and a note says why.
-  awl judges that by its environment alone, before it takes anything from the file. Its key goes to its `AWL_URL` only:
+  awl judges that by its environment alone, before it takes anything from the file. Its key goes to its `AWL_URL` only
+  (the default address where it has none):
   not to another server that your environment names, and not to an advisor's. Not covered: `AWL_SANDBOX=off`.
 - **Your system prompt** (`~/.config/awl/SYSTEM.md` and `APPEND_SYSTEM.md`) instructs every later run, so it is
   locked with awl's own settings (above), in this run's config folder and in `~/.config/awl`: read-only to

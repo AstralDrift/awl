@@ -48,14 +48,14 @@ NONE = "http://127.0.0.1:1"
 
 
 class Setup:
-    def __init__(self, **env):
+    def __init__(self, before=(), args=("setup",), **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith("AWL_") and k != "XDG_CONFIG_HOME"}
         e.update(HOME=HOME, PATH=HOME + "/bin:" + e["PATH"], **env)
         self.out, self.at = "", 0
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(HOME + "/p")
-            os.execve(AWL, [AWL, "setup"], e)
+            os.execvpe((*before, AWL)[0], [*before, AWL, *args], e)
 
     def until(self, text, t=20.0):
         end = time.time() + t
@@ -191,6 +191,59 @@ def _():
     rc = os.waitstatus_to_exitcode(os.waitpid(s.pid, 0)[1])
     shown = bool(termios.tcgetattr(keep)[3] & termios.ECHO)
     check("Ctrl-C at the key: the terminal shows typing again, nothing written", rc == 130 and shown and text() == was, (rc, shown))
+
+
+@case("the shell names another server")
+def _():
+    with open(FILE, "w") as f:
+        f.write("AWL_URL=%s\nAWL_KEY=%s\nAWL_MODEL=gamma\n" % (FAR, KEY))
+    s = Setup(AWL_URL=FAR + "/open")
+    s.answer("Change the server", "y")
+    s.answer("Its address", "")
+    s.answer("Its key", "")
+    s.answer("Model, a number", "")
+    s.answer("Mode", "ask")
+    s.until("Write it?")
+    said = s.out
+    os.write(s.fd, b"n\n")
+    s.end()
+    check("a key that would go is named before the question", "Taken out of the file: AWL_KEY\r\n" in said and KEY not in said, said[-700:])
+
+
+@case("a key for the default address")
+def _():
+    os.remove(FILE)
+    s = Setup(AWL_URL=FAR)
+    s.answer("Its address", "")
+    s.answer("It wants a key", KEY)
+    s.answer("Model, a number", "")
+    s.answer("Mode", "")
+    s.answer("Write it?", "")
+    s.end()
+    got = (text() or "\n").split("\n", 1)[1]
+    check("a key is written with the address it is for", got == "AWL_URL=%s\nAWL_KEY=%s\n" % (FAR, KEY), got)
+
+
+@case("AWL_SETTINGS=off")
+def _():
+    s = Setup(AWL_URL=FAR + "/open", AWL_SETTINGS="off")
+    rc = s.end()
+    check("AWL_SETTINGS=off: setup says that the file is left out, and asks nothing", rc == 0 and "%s is left out (AWL_SETTINGS=off)" % FILE in s.out and "›" not in s.out, (rc, s.out))
+
+
+@case("the sandbox at the start of the TUI")
+def _():
+    block = "echo 0 >/proc/sys/user/max_user_namespaces && exec \"$@\""
+    said = []
+    for before in ([], ["unshare", "-Ur", "sh", "-c", block, "sh"]):
+        s = Setup(before, [], AWL_URL=FAR + "/open", AWL_SETTINGS="off", TERM="xterm", AWL_WELCOME="text")
+        s.until("Shift-Tab changes mode")
+        while s.more(0.7):
+            pass
+        os.kill(s.pid, 9)
+        os.waitpid(s.pid, 0)
+        said.append("the sandbox cannot start" in s.out and "awl setup" in s.out)
+    check("a sandbox that cannot start is said at the start of the TUI, and one that can is not", said == [False, True], said)
 
 
 sys.exit(1 if failed else 0)

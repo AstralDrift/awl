@@ -299,7 +299,7 @@ fn run(init: std.process.Init.Minimal) u8 {
 
     const quota = @import("quota.zig");
     quota.load(); // after the sandbox: an accounts file the model's commands can write is not read
-    var url_s = sys.getenv("AWL_URL") orelse "http://127.0.0.1:12434";
+    var url_s = sys.getenv("AWL_URL") orelse settings.default_url;
     if (std.mem.eql(u8, url_s, "gcp")) url_s = quota.vertexUrl() orelse {
         var hb = Buf.init(4096);
         quota.setupHint(&hb);
