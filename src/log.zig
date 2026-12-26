@@ -207,31 +207,34 @@ pub const Reader = struct {
                 }
                 if (r.first_rec.raw.len == 0) r.first_rec = l;
                 r.last_rec = l;
-                const is_request = eq(u8, k, "request");
+                const kind = std.meta.stringToEnum(session.Record, k);
+                const is_request = kind == .request;
                 // an AWL_PLAN step's record: it follows its call's result, whose text holds the step's output,
                 // so it is an event of its own (counted in the totals; the timeline shows it in that result)
-                if (eq(u8, k, "tool") and l.has("then")) {
+                if (kind == .tool and l.has("then")) {
                     var e = Event{ .kind = .tool, .t = parseStamp(l.str("t")), .rec = l, .name = "bash", .status = l.str("status") };
                     if (l.num("exit")) |x| e.exit = @intCast(@min(x, std.math.maxInt(u32)));
                     return e;
                 }
                 // a new process, prompt, request or the run's end: calls still waiting never got a result
-                const lone = eq(u8, k, "tool") and eq(u8, r.pending.str("awl"), "tool");
-                if (lone or is_request or eq(u8, k, "start") or eq(u8, k, "prompt") or eq(u8, k, "end")) if (r.unanswered()) |e| {
+                const lone = kind == .tool and eq(u8, r.pending.str("awl"), "tool");
+                if (lone or is_request or kind == .start or kind == .prompt or kind == .end) if (r.unanswered()) |e| {
                     r.redo = line;
                     return e;
                 };
                 // a request with no reply after it (it failed, or was a summary's) stands alone
-                if (!eq(u8, k, "approval")) if (r.takeAlone()) |e| {
+                if (kind != .approval) if (r.takeAlone()) |e| {
                     r.redo = line;
                     return e;
                 };
-                if (eq(u8, k, "prompt") or eq(u8, k, "tool") or (is_request and !l.has("error"))) {
+                if (kind == .prompt or kind == .tool or (is_request and !l.has("error"))) {
                     r.pending = l;
                     continue;
                 }
-                const ek: Kind = if (is_request) .request else std.meta.stringToEnum(Kind, k) orelse continue;
-                if (ek == .session or ek == .reply or ek == .prompt or ek == .tool) continue;
+                const ek: Kind = switch (kind orelse continue) {
+                    .prompt, .typed, .tool, .retry, .repeat, .text_call => continue,
+                    inline .start, .request, .approval, .mode, .network, .model, .effort, .context, .job, .undo, .shell, .end => |x| @field(Kind, @tagName(x)),
+                };
                 return .{ .kind = ek, .t = parseStamp(l.str("t")), .rec = l };
             }
             const l = std.json.parseFromSliceLeaky(session.Json, r.fba.allocator(), line, .{ .ignore_unknown_fields = true }) catch {
