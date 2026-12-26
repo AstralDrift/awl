@@ -274,7 +274,7 @@ var kept_host: []const u8 = "";
 
 /// A socket to the model server and whether it was kept from an earlier request.
 fn open(u: http.Url) Error!struct { fd: sys.fd_t, reused: bool } {
-    @import("listing.zig").waitForAnswer();
+    @import("listing.zig").waitOrCancel() catch |e| if (e == error.Cancel) return e;
     if (kept_fd >= 0) {
         if (kept_tls == u.tls and kept_port == u.port and std.mem.eql(u8, kept_host, u.host) and
             (!u.tls or tls.epoch == kept_epoch) and bootNs() -| kept_at < max_idle_ns and idle(kept_fd)) return .{ .fd = kept_fd, .reused = true };

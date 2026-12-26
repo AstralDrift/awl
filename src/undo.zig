@@ -927,7 +927,7 @@ fn copyPacked(top: []const u8, gitdir: []const u8) bool {
     defer o.free();
     const rounds_of_delta_bases = 10;
     const few = 100 * (@sizeOf(Sha) + 1);
-    for (0..rounds_of_delta_bases) |_| {
+    for (0..if (hidesIn(top)) 1 else rounds_of_delta_bases) |_| {
         if (ask.len < few and want.len > 0) break;
         o.reset();
         if (ask.full() or !writeFile(own(&pb, "in"), ask.items(), false) or
@@ -948,6 +948,11 @@ fn copyPacked(top: []const u8, gitdir: []const u8) bool {
     }
     return want.len > 0 and !want.full() and writeFile(own(&pb, "in"), want.items(), false) and
         runGit(&.{ "-c", "pack.compression=1", "pack-objects", "-q", "--window=0", "--delta-base-offset", inShadow(&to, "objects/pack/pack").ptr }, own(&pb, "in").ptr, null, deadline) == 0;
+}
+
+fn hidesIn(top: []const u8) bool {
+    for (sandbox.hiddenPaths()) |h| if (h.len > top.len + 1 and std.mem.startsWith(u8, h, top) and h[top.len] == '/') return true;
+    return false;
 }
 
 fn inWorkOf(top: []const u8, path: []const u8) bool {
@@ -3071,6 +3076,27 @@ test "copied from the project's packs: only what the working directory holds and
     g.sh(try std.fmt.bufPrint(&cb, "git -C {s}/.. worktree add -q --detach {s}", .{ f.d, g.d }));
     try t.expect(tree(&tb));
     try expectObjects("count: 4 in-pack: 4 ");
+}
+
+test "copied from the project's packs: no text of a hidden file, though the files copied are deltas of such" {
+    var nb: [96]u8 = undefined;
+    const saved = .{ sandbox.root, sys.envp };
+    var hwb: [4400]u8 = undefined;
+    defer {
+        sandbox.root = saved[0];
+        sys.envp = &.{};
+        _ = sandbox.findHidden(&hwb);
+        sys.envp = saved[1];
+    }
+    sandbox.root = try std.fmt.bufPrint(&nb, "/tmp/awl-undo-{d}-bases", .{linux.getpid()});
+    sys.envp = &.{"AWL_SANDBOX_HIDE=keys"};
+    var f = Fix{ .pre = "mkdir keys pub; for i in $(seq 250); do { echo $i; seq $i 400 1000000; } >pub/$i; { cat pub/$i; echo hidden; } >keys/$i; done; " ++ as_t ++ "git init -q; git add -A; git commit -qm m; git repack -adfq" };
+    try f.init("bases");
+    defer f.deinit();
+    try t.expectEqual(@as(usize, 1), sandbox.hiddenPaths().len);
+    var hb: Sha = undefined;
+    try t.expect(tree(&hb));
+    try expectObjects("count: 2 in-pack: 250 ");
 }
 
 test "3: bytes come back as they were, whatever .gitattributes says" {
