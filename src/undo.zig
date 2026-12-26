@@ -2,7 +2,6 @@
 //! undo puts the newest turn's files back and removes the files that turn created.
 //! Shell commands: before a turn's first command, and after each, the working directory is
 //! recorded as a tree in a git repository of awl's own (<sessions>/undo/<hash of the path>: its
-//! own GIT_DIR, the working directory as work tree, so the project's .git is never read or written;
 //! .gitignore is honoured). Undo puts every path that differs between the turn's first and last
 //! tree back as it was in the first. Not tracked: without git, in $HOME or /, after a snapshot over
 //! its time limit (the session goes on without; /undo says so once), a background job's changes
@@ -542,6 +541,7 @@ var dir_b: [600]u8 = undefined;
 var shadow: []const u8 = ""; // the shadow repository
 var env_b: [8][700]u8 = undefined;
 var env: [16:null]?[*:0]const u8 = @splat(null);
+const env_index = 2;
 var lock_fd: i32 = -1; // shared while the session runs; a session that gets it alone prunes
 /// Files left out of tracking this session (over 16 MB), NUL-separated; /undo names them once.
 var skipped = Buf.init(1 << 20);
@@ -640,6 +640,111 @@ fn setup(state: []const u8) void {
     };
     if (ex.len > 1 and (ex.full() or !writeFile(own(&qb, "exclude"), ex.items(), true))) return;
     shell = .on;
+}
+
+fn seed() bool {
+    var pb: [700]u8 = undefined;
+    const has_the_last_sessions_index = sys.exists(own(&pb, "index"));
+    if (has_the_last_sessions_index) return false;
+    var top: []const u8 = work;
+    var db: [4200]u8 = undefined;
+    const dotgit = while (top.len > 1) : (top = std.fs.path.dirname(top) orelse return false) {
+        const g = std.fmt.bufPrint(&db, "{s}/.git", .{top}) catch return false;
+        if (sys.exists(g)) break g;
+    } else return false;
+    var ob: [4096]u8 = undefined;
+    var cb: [4096]u8 = undefined;
+    var fb: [4200]u8 = undefined;
+    const gitdir = sandbox.gitPointer(dotgit, "gitdir: ", top, &ob) orelse dotgit;
+    const common = sandbox.gitPointer(std.fmt.bufPrint(&fb, "{s}/commondir", .{gitdir}) catch return false, "", gitdir, &cb) orelse gitdir;
+    const packs = std.fmt.bufPrintZ(&fb, "{s}/objects/pack", .{common}) catch return false;
+    has_pack = false;
+    eachEntry(packs, struct {
+        fn f(_: i32, name: []const u8) void {
+            if (std.mem.endsWith(u8, name, ".pack")) has_pack = true;
+        }
+    }.f);
+    if (!has_pack) return false;
+    session.mkdirs(inShadow(&pb, "seed"));
+    const only_packs = inShadow(&pb, "seed/pack");
+    const seeded_before = linux.errno(linux.symlink(packs, only_packs)) != .SUCCESS;
+    if (seeded_before) return false;
+    const copied = copyPacked(top, gitdir);
+    if (!copied) _ = linux.unlink(only_packs);
+    return copied;
+}
+
+var has_pack = false;
+
+fn copyPacked(top: []const u8, gitdir: []const u8) bool {
+    const deadline = sys.nowNs() + first_ms * 2 / 5 * std.time.ns_per_ms;
+    const saved = env;
+    defer env = saved;
+    var pb: [700]u8 = undefined;
+    var to: [700]u8 = undefined;
+    var ab: [800]u8 = undefined;
+    const slot = for (&env, 0..) |e, i| {
+        if (e == null) break i;
+    } else return false;
+    env[slot] = (std.fmt.bufPrintZ(&ab, "GIT_ALTERNATE_OBJECT_DIRECTORIES={s}", .{inShadow(&pb, "seed")}) catch return false).ptr;
+    var list = Buf.init(256 << 20);
+    defer list.free();
+    {
+        const own_index = env[env_index];
+        defer env[env_index] = own_index;
+        var ib: [4200]u8 = undefined;
+        env[env_index] = (std.fmt.bufPrintZ(&ib, "GIT_INDEX_FILE={s}/index", .{gitdir}) catch return false).ptr;
+        if (runGit(&.{ "ls-files", "-s", "-z" }, null, &list, deadline) != 0) return false;
+    }
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var asked: std.AutoHashMapUnmanaged(Sha, void) = .empty;
+    var ask = Buf.init(64 << 20);
+    defer ask.free();
+    var it = std.mem.splitScalar(u8, list.items(), 0);
+    while (it.next()) |e| {
+        if (e.len < 51 or e[49] != '\t' or !inWorkOf(top, e[50..])) continue;
+        const g = asked.getOrPut(a, e[7..47].*) catch return false;
+        if (!g.found_existing) ask.print("{s}\n", .{e[7..47]});
+    }
+    var want = Buf.init(64 << 20);
+    defer want.free();
+    var o = Buf.init(128 << 20);
+    defer o.free();
+    const rounds_of_delta_bases = 10;
+    const few = 100 * (@sizeOf(Sha) + 1);
+    for (0..rounds_of_delta_bases) |_| {
+        if (ask.len < few and want.len > 0) break;
+        o.reset();
+        if (ask.full() or !writeFile(own(&pb, "in"), ask.items(), false) or
+            runGit(&.{ "cat-file", "--batch-check=%(objectname) %(deltabase) %(objectsize)" }, own(&pb, "in").ptr, &o, deadline) != 0) return false;
+        ask.reset();
+        var lines = std.mem.tokenizeScalar(u8, o.items(), '\n');
+        while (lines.next()) |l| {
+            const missing = l.len < 83;
+            if (missing) continue;
+            const size = std.fmt.parseInt(u64, l[82..], 10) catch continue;
+            if (size > max_file) continue;
+            want.print("{s}\n", .{l[0..40]});
+            const base = l[41..81].*;
+            if (std.mem.eql(u8, &base, &absent)) continue;
+            const g = asked.getOrPut(a, base) catch return false;
+            if (!g.found_existing) ask.print("{s}\n", .{&base});
+        }
+    }
+    return want.len > 0 and !want.full() and writeFile(own(&pb, "in"), want.items(), false) and
+        runGit(&.{ "-c", "pack.compression=1", "pack-objects", "-q", "--window=0", "--delta-base-offset", inShadow(&to, "objects/pack/pack").ptr }, own(&pb, "in").ptr, null, deadline) == 0;
+}
+
+fn inWorkOf(top: []const u8, path: []const u8) bool {
+    if (work.len > top.len and !(std.mem.startsWith(u8, path, work[top.len + 1 ..]) and path.len > work.len - top.len - 1 and path[work.len - top.len - 1] == '/')) return false;
+    for (sandbox.hiddenPaths()) |h| {
+        if (h.len <= top.len + 1 or !std.mem.startsWith(u8, h, top) or h[top.len] != '/') continue;
+        const rel = h[top.len + 1 ..];
+        if (std.mem.startsWith(u8, path, rel) and (path.len == rel.len or path[rel.len] == '/')) return false;
+    }
+    return true;
 }
 
 const LOCK_SH = 1;
@@ -811,8 +916,10 @@ fn tree(tb: *[40]u8) bool {
         stopShell(why);
         return false;
     };
+    const before_seed = sys.nowNs();
+    const start = if (first_snap and seed()) before_seed else sys.nowNs();
     timed_out = false;
-    const deadline = sys.nowNs() + @as(u64, if (first_snap) first_ms else next_ms) * std.time.ns_per_ms;
+    const deadline = start + @as(u64, if (first_snap) first_ms else next_ms) * std.time.ns_per_ms;
     const was_first = first_snap;
     first_snap = false;
     var o = Buf.init(4096);
@@ -1558,7 +1665,9 @@ const Plan = struct {
         var pos: usize = 0;
         while (pos < p.blobs.len) {
             const sha = p.blobs.items()[pos..][0..40];
-            try p.texts.put(p.a, sha, nextBlob(p.blobs.items(), &pos) orelse return error.Git);
+            const text = nextBlob(p.blobs.items(), &pos) orelse return error.Git;
+            if (!std.mem.eql(u8, sha, &shaOf(&.{text}))) return error.Git;
+            try p.texts.put(p.a, sha, text);
         }
         var shas = std.mem.tokenizeScalar(u8, want.items(), '\n');
         while (shas.next()) |sha| if (!p.texts.contains(sha)) return error.Git;
@@ -2662,6 +2771,93 @@ test "2: undo never removes what was there before the turn but outside its first
     try t.expect(std.mem.indexOf(u8, out.items(), "left alone (it was there before that turn, untracked): .env") != null);
 }
 
+fn expectObjects(want: []const u8) !void {
+    var o = Buf.init(4096);
+    defer o.free();
+    try t.expectEqual(@as(?u8, 0), runGit(&.{ "count-objects", "-v" }, null, &o, sys.nowNs() + 10 * std.time.ns_per_s));
+    var got = Buf.init(4096);
+    defer got.free();
+    var it = std.mem.tokenizeScalar(u8, o.items(), '\n');
+    while (it.next()) |l| if (std.mem.startsWith(u8, l, "count:") or std.mem.startsWith(u8, l, "in-pack:")) got.print("{s} ", .{l});
+    try t.expectEqualStrings(want, got.items());
+}
+
+const as_t = "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t; ";
+
+test "a git project's packed files are copied, not compressed again: the tree is the same, with a filter, UTF-16 and line ends too" {
+    const made = as_t ++ "git init -q; git config gc.auto 0; printf 'a filter=up\nw working-tree-encoding=UTF-16LE\nc text eol=crlf\n' >.gitattributes; " ++
+        "git config filter.up.clean 'tr a-z A-Z'; echo lower >a; printf 'h\\0i\\0' >w; printf 'x\\r\\n' >c; echo plain >p; seq 2000 >'n 1'; " ++
+        "echo old >m; echo d >d; mkdir s; echo in >s/f; ln -s p l; echo i >i; ";
+    const commit = "git add -A; git commit -qm m; git repack -adq; ";
+    const cases = [_]struct { what: []const u8, run: []const u8, objects: []const u8 }{
+        .{ .what = "no index", .run = "", .objects = "count: 13 in-pack: 0 " },
+        .{ .what = "loose objects only", .run = "git add -A; git commit -qm m; ", .objects = "count: 13 in-pack: 0 " },
+        .{ .what = "packed: all but a, w, c, m, u and the trees are copied", .run = commit, .objects = "count: 7 in-pack: 11 " },
+        .{ .what = "index v4", .run = "git add -A; git update-index --index-version 4; git commit -qm m; git repack -adq; ", .objects = "count: 7 in-pack: 11 " },
+        .{ .what = "a delta whose base is in the history", .run = "seq 2001 >'n 1'; git add -A; git commit -qm m; seq 2000 >'n 1'; git add -A; git commit -qm m; git repack -adfq --window=50; ", .objects = "" },
+        .{ .what = "an index cut short", .run = commit ++ "head -c 300 .git/index >x; mv x .git/index; ", .objects = "" },
+        .{ .what = "a pack cut short", .run = commit ++ "chmod -R u+w .git/objects; for p in .git/objects/pack/*.pack; do head -c 90 $p >x; mv x $p; done; ", .objects = "" },
+    };
+    var first: Sha = undefined;
+    for (cases, 0..) |c, i| {
+        var f = Fix{};
+        var nb: [32]u8 = undefined;
+        try f.init(try std.fmt.bufPrint(&nb, "seed{d}", .{i}));
+        defer f.deinit();
+        var cb: [1900]u8 = undefined;
+        f.sh(try std.fmt.bufPrint(&cb, "{s}{s}echo i >.gitignore; echo new >m; rm d; echo u >u", .{ made, c.run }));
+        var tb: Sha = undefined;
+        errdefer std.debug.print("{s}\n", .{c.what});
+        try t.expect(tree(&tb));
+        if (i == 0) first = tb;
+        try t.expectEqualStrings(&first, &tb);
+        if (c.objects.len > 0) try expectObjects(c.objects);
+    }
+}
+
+test "undo does not need the project's .git: removed, or its objects deleted" {
+    var f = Fix{};
+    try f.init("gone");
+    defer f.deinit();
+    f.sh(as_t ++ "git init -q; echo main >m; git add -A; git commit -qm m; git checkout -qb side; mkdir d; seq 3000 >d/one; echo two >two; git add -A; git commit -qm s; git repack -adq");
+    var out = Buf.init(8192);
+    defer out.free();
+    newTurn();
+    shellBefore();
+    try expectObjects("count: 2 in-pack: 3 ");
+    f.sh("git checkout -q -; git branch -qD side; git reflog expire --expire=now --all; git gc -q --prune=now");
+    shellAfter();
+    try t.expect(!f.has("two"));
+    try t.expectEqual(@as(usize, 2), undo(&fakeWrite, &out));
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("two\n", try f.read("two", &rb));
+    f.sh("seq 3000 | cmp - d/one && echo same >same");
+    try t.expect(f.has("same"));
+    try t.expectEqual(@as(usize, 2), f.turnUndo("rm -rf .git m two", &out));
+    try t.expectEqualStrings("two\n", try f.read("two", &rb));
+    try t.expectEqualStrings("main\n", try f.read("m", &rb));
+}
+
+test "copied from the project's packs: only what the working directory holds and nothing hidden, also in a linked worktree" {
+    var f = Fix{};
+    try f.init("top/sub");
+    var tb: Sha = undefined;
+    var cb: [400]u8 = undefined;
+    defer {
+        f.deinit();
+        shTest(std.fmt.bufPrintZ(&cb, "rm -rf {s}", .{std.fs.path.dirname(f.d).?}) catch unreachable);
+    }
+    f.sh("cd ..; " ++ as_t ++ "git init -q; echo no >no; mkdir subs; echo no2 >subs/x; echo one >sub/one; mkdir sub/s; echo two >sub/s/two; git add no subs sub; git commit -qm m; git repack -adq");
+    try t.expect(tree(&tb));
+    try expectObjects("count: 2 in-pack: 2 ");
+    var g = Fix{};
+    try g.init("linked");
+    defer g.deinit();
+    g.sh(try std.fmt.bufPrint(&cb, "git -C {s}/.. worktree add -q --detach {s}", .{ f.d, g.d }));
+    try t.expect(tree(&tb));
+    try expectObjects("count: 4 in-pack: 4 ");
+}
+
 test "3: bytes come back as they were, whatever .gitattributes says" {
     var f = Fix{};
     try f.init("crlf");
@@ -3117,6 +3313,24 @@ test "X6: a blob missing from the shadow repository: nothing changes" {
     try t.expect(f.has("b.txt"));
 }
 
+test "X7: an object in the shadow repository that is not what its name says: nothing changes" {
+    var f = Fix{};
+    try f.init("x7");
+    defer f.deinit();
+    f.sh("echo v1-unique-x7 >a.txt; echo other >o.txt");
+    var out = Buf.init(8192);
+    defer out.free();
+    newTurn();
+    shellBefore();
+    f.sh("echo v2 >a.txt");
+    shellAfter();
+    var cb: [700]u8 = undefined;
+    f.sh(try std.fmt.bufPrint(&cb, "o() {{ h=$(echo $1 | git hash-object --stdin); echo {s}/objects/${{h%${{h#??}}}}/${{h#??}}; }}; cp -f $(o other) $(o v1-unique-x7)", .{shadow}));
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("v2\n", try f.read("a.txt", &rb));
+}
+
 test "a first snapshot over its time limit, before any command ran, skips the folder for a day" {
     var f = Fix{};
     try f.init("firstslow");
@@ -3329,10 +3543,13 @@ test "AWL_SANDBOX_HIDE: undo leaves hidden paths out of its snapshots and never 
     }
     sandbox.root = try std.fmt.bufPrint(&nb, "/tmp/awl-undo-{d}-hide", .{linux.getpid()});
     sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys"};
-    var f = Fix{ .pre = "echo s1 >secret.txt; mkdir keys; echo k1 >keys/a; echo x1 >x.txt" };
+    var f = Fix{ .pre = "echo s1 >secret.txt; mkdir keys; echo k1 >keys/a; echo x1 >x.txt; " ++ as_t ++ "git init -q; git add -A; git commit -qm m; git repack -adq" };
     try f.init("hide");
     defer f.deinit();
     try t.expectEqual(@as(usize, 2), sandbox.hiddenPaths().len);
+    var hb: Sha = undefined;
+    try t.expect(tree(&hb));
+    try expectObjects("count: 1 in-pack: 1 ");
     var out = Buf.init(4096);
     defer out.free();
     _ = f.turnUndo("echo s2 >secret.txt; rm keys/a; echo k2 >keys/b; echo x2 >x.txt", &out);

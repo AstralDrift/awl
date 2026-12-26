@@ -1377,7 +1377,7 @@ fn readLink(p: []const u8, out: []u8) ?[]const u8 {
 
 /// A one-line file of git's that names a path, without `prefix`, made absolute against `base`
 /// and resolved. null: not there, or not such a file.
-fn gitPointer(file: []const u8, prefix: []const u8, base: []const u8, out: []u8) ?[]const u8 {
+pub fn gitPointer(file: []const u8, prefix: []const u8, base: []const u8, out: []u8) ?[]const u8 {
     if (kindOf(file) != linux.S.IFREG) return null;
     var fb: [4096]u8 = undefined;
     const s = std.mem.trimEnd(u8, sys.readFile(file, &fb) catch return null, "\r\n");
@@ -4760,6 +4760,24 @@ test "sandbox: a guarded file replaced while it starts: started again with one w
         if (twice) return;
     }
     return error.NeverReplacedInTime;
+}
+
+test "gitPointer: the path in a .git or commondir file, made absolute; nothing for a folder, a pipe or other text" {
+    const shTest = @import("undo.zig").shTest;
+    var nb: [64]u8 = undefined;
+    const d = try std.fmt.bufPrint(&nb, "/tmp/awl-pointer-{d}", .{linux.getpid()});
+    var cb: [600]u8 = undefined;
+    shTest(try std.fmt.bufPrintZ(&cb, "rm -rf {s}; mkdir -p {s}/repo/.git/worktrees/w {s}/dir; cd {s}; echo 'gitdir: repo/.git/worktrees/w' >file; echo ../.. >repo/.git/worktrees/w/commondir; echo other >text; mkfifo pipe", .{ d, d, d, d }));
+    defer shTest(std.fmt.bufPrintZ(&cb, "rm -rf {s}", .{d}) catch unreachable);
+    var fb: [200]u8 = undefined;
+    var ob: [4096]u8 = undefined;
+    var wb: [200]u8 = undefined;
+    const own = gitPointer(try std.fmt.bufPrint(&fb, "{s}/file", .{d}), "gitdir: ", d, &ob).?;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "{s}/repo/.git/worktrees/w", .{d}), own);
+    var mb: [4096]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "{s}/repo/.git", .{d}), gitPointer(try std.fmt.bufPrint(&fb, "{s}/commondir", .{own}), "", own, &mb).?);
+    for ([_][]const u8{ "dir", "text", "pipe", "none" }) |n|
+        try t.expect(gitPointer(try std.fmt.bufPrint(&fb, "{s}/{s}", .{ d, n }), "gitdir: ", d, &mb) == null);
 }
 
 test "sandbox: the line about the network names network: true in every mode, and says when it is refused" {
