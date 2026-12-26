@@ -134,7 +134,9 @@ OpenCode 29 of 40, Pi 27, awl 26.
 ## Checked before release
 
 **A check, not a score.** Before its release, awl v0.8.0 ran once on each of 22 tasks, with Muse Glimmer 1.5 (4-bit,
-reasoning effort xhigh) on one RTX 4090. We look for crashes, hangs and lost work, and found none: every run ended by itself.
+reasoning effort xhigh) on one RTX 4090. We look for crashes and hangs, and found none: awl ended every run itself, also
+the five it did not solve, where it wrongly said it was done. Three replies ran into the length limit, and awl had to
+ask again. awl's own sandbox was off; each task ran in a container.
 
 | Tasks from | Run | Solved |
 |---|---:|---:|
@@ -142,9 +144,9 @@ reasoning effort xhigh) on one RTX 4090. We look for crashes, hangs and lost wor
 | Terminal-Bench 4.1 | 4 | 2 |
 | DeepSWE v1.0 | 8 | 6 |
 
-The first two groups were drawn at random by a rule fixed beforehand; the third is the first eight tasks of a full run. So few
-tasks say little about how many awl would solve of all. Two of the Terminal-Bench tasks drawn were replaced
-before awl ran, because our setup could not grade them. awl had been run before, during development, on one DeepSWE task.
+The first two groups were drawn at random by a rule fixed beforehand; the third is the first eight tasks of a full run.
+So few tasks say little about how many awl would solve of all. Two of the Terminal-Bench tasks drawn were replaced
+before awl ran, because our setup could not grade them. Of these 22 tasks, awl had been run before on one, from DeepSWE.
 
 ## More
 
