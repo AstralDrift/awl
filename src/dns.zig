@@ -49,7 +49,7 @@ fn fromHosts(text: []const u8, name: []const u8) ?[4]u8 {
 
 fn query(ns: []const [4]u8, port: u16, name: []const u8, ms: u64) error{ NoRandom, Cancel }!?[4]u8 {
     const resend_after = ms / 2;
-    const next_server_after = ms / 4;
+    const next_server_after = ms;
     var pkt: [512]u8 = undefined;
     var id: [2]u8 = undefined;
     try sys.random(&id);
@@ -280,7 +280,7 @@ test "dns: no query goes out without a random id" {
     try std.testing.expect(try @import("sandbox.zig").withoutRandom(f));
 }
 
-test "dns: strangers' replies, a silent server and its late answer, a lost packet, and a server that refuses or says no" {
+test "dns: strangers' replies, a silent server, a slow one that no other answers for, a lost packet, and a server that refuses or says no" {
     const t = std.testing;
     const TestServers = struct {
         const Self = @This();
@@ -392,18 +392,19 @@ test "dns: strangers' replies, a silent server and its late answer, a lost packe
                 return true;
             }
 
-            fn late(on: *const TestServers) bool {
+            fn slow(on: *const TestServers) bool {
                 const a = on.next(0);
-                const b = on.next(1);
-                TestServers.say(on.fds[1], &b, null);
-                var none: [0]linux.pollfd = .{};
-                _ = sys.poll(&none, 0, 50);
+                var other = [1]linux.pollfd{.{ .fd = on.fds[1], .events = linux.POLL.IN, .revents = 0 }};
+                const other_asked = (sys.check(sys.poll(&other, 1, 1200)) catch return false) > 0;
+                if (other_asked) TestServers.say(on.fds[1], &on.next(1), .{ 10, 0, 0, 2 });
                 TestServers.say(on.fds[0], &a, .{ 10, 0, 0, 1 });
-                return true;
+                return !other_asked;
             }
         };
         try t.expectEqualSlices(u8, &.{ 10, 0, 0, 2 }, &(try s.run(2000, play.silent)).?);
-        try t.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, &(try s.run(2000, play.late)).?);
+        s.deinit();
+        s = try TestServers.init();
+        try t.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, &(try s.run(2000, play.slow)).?);
     }
     {
         var s = try TestServers.init();

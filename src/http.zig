@@ -179,6 +179,7 @@ fn ready(fd: sys.fd_t, events: i16) Error!void {
     var second: sys.fd_t = -1;
     defer if (second >= 0) sys.close(second);
     var tries: u32 = 0;
+    var first_may_answer_a_probe = true;
     while (true) {
         const gone = (sys.nowNs() - from) / std.time.ns_per_ms;
         const left: u64 = if (total < 0) look_ms else @as(u64, @intCast(total)) -| gone;
@@ -194,6 +195,10 @@ fn ready(fd: sys.fd_t, events: i16) Error!void {
         if (second >= 0) {
             const state = if (tcpInfo(second)) |i| i.state else 0;
             if (state == tcp_established) {
+                if (first_may_answer_a_probe) {
+                    first_may_answer_a_probe = false;
+                    continue;
+                }
                 may_replace_dead = false;
                 resetUnsent(fd);
                 return error.Lost;
@@ -204,6 +209,7 @@ fn ready(fd: sys.fd_t, events: i16) Error!void {
         }
         second = dialPeer(fd);
         tries = 0;
+        first_may_answer_a_probe = true;
     }
 }
 

@@ -74,12 +74,20 @@ fn askAndHandOver(cfg: llm.Cfg, want: []const u8, parent: linux.pid_t, to: sys.f
 }
 
 pub fn waitForAnswer() void {
+    waitOrCancel() catch |e| if (e == error.Cancel) leaveTheCancelToTheTurn();
+}
+
+fn leaveTheCancelToTheTurn() void {
+    _ = linux.kill(linux.getpid(), .INT);
+}
+
+pub fn waitOrCancel() http.Error!void {
     if (sys.late_fd < 0) return;
     const ms: i32 = if (waited) 0 else first_message_waits_ms;
     waited = true;
-    if (http.wait(sys.late_fd, @min(ms, 1000)) catch return or ms == 0) return;
+    if (try http.wait(sys.late_fd, @min(ms, 1000)) or ms == 0) return;
     ui.note("waiting for the model server's list of models", .{});
-    _ = http.wait(sys.late_fd, ms - 1000) catch return;
+    _ = try http.wait(sys.late_fd, ms - 1000);
 }
 
 fn takeAnswer() void {
