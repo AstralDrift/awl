@@ -141,16 +141,20 @@
   the sandbox, and the question names the repository and the account. After a yes the command's git talks to a relay
   that awl runs on the host's loopback for this one command; the relay adds the login and speaks https to the host itself. So the token is in no file,
   variable or process that the command, a hook of the project or anything else in the sandbox can see.
-  - The relay takes git's own requests for that one repository and nothing else: not another repository, the host's API or
-    Git LFS. After a yes to a command that only reads, it refuses a push. It wants a password made for the command,
-    and ends with it, so another command of the session cannot use it. A remote changed after the question gets no login.
+  - The relay adds the login to git's own requests for that one repository and to nothing else. Requests for other repositories of the same host that
+    reach it (git rewrites addresses that begin alike) go on over https without it; the host's API and Git LFS are refused. After a yes to a command that only reads, it refuses a push. It wants a password made for the command,
+    and ends with it, so another command of the session cannot use it: it has no network, or, after `/network on`, not the password. (Only there, in plan mode, could a
+    background job read the repository with it, if a program of the approved command hands it over while that runs.) A remote changed after the question gets no login.
   - **While the command runs, everything it starts can do what the question says.** A `pre-push` hook of the project, or a script chained to the
     push, can push something else to the same repository. It cannot keep the login for later.
+  - The login goes to the host in the question, and which login that is, is up to your helpers: one that answers for every host gives it to any host you say yes to. Read the host.
   - An SSH remote (`git@github.com:you/repo.git`) goes the same way, over https with `gh`'s login. Your SSH keys and
     agent are not used. A host alias from `~/.ssh/config` is not followed: the result says which address to give the remote.
   - awl runs only programs and git settings for this that commands cannot write: not a `gh` in the project, nor a
-    credential helper there.
-  - **Full access lends the login without asking, for less** (`awl -p` with it too): a push to a branch of this project's own repository, and
+    credential helper there, also when a file that your git config includes names it. awl reads git's login settings once, checks where each comes from,
+    and hands git exactly those; when it cannot read them all, it looks for no login.
+  - With no login found awl changes nothing: a push that works with credentials of the project's own works as before.
+  - **Full access lends the login without asking, for less.** So does `awl -p` with Full access, where nobody is watching. It is lent for a push to a branch of this project's own repository, and
     `gh pr create` and `gh pr view` there. The project's own repository is its `origin` (or its only remote) as it was when awl started.
     awl refuses the default branch, a force push, deleting a branch, tags, push options, signed pushes, any other repository, and every push with a
     new commit that changes `.github/workflows`; one refused branch refuses the whole push. `git fetch`, `pull` and `clone` get no login.
@@ -167,8 +171,9 @@
     screen say why and what to do.
   - **`gh pr create` and `gh pr view` get it too**, and `git push && gh pr create` asks once for both. `gh` talks to a socket that only its own
     sandbox has. awl does not pass on what `gh` sends: it knows these two commands' requests, and asks GitHub in its own words, about the repository
-    in the question and no other. So a program in the command can open a pull request there while it runs, and can do nothing else with
-    the login. After a yes to `gh pr view`, and in plan mode, it can only read them. Every other `gh` command is refused, and the result says to run it yourself with `!`.
+    in the question and, when that is a fork, the name, id, description and settings of the one it was forked from. So a program in the command can open a pull request there while it runs, and can do nothing else with
+    the login. After a yes to `gh pr view`, and in plan mode, it can only read them. Every other `gh` command is refused, and the result says to run it yourself with `!`. When you show `~/.config/gh` to commands
+    (`AWL_SANDBOX_HOME`), `gh` has your login anyway, and awl leaves it as it is.
 - **Credentials in tool output are withheld.** Before a tool result reaches the model, the screen or the
   session file, awl replaces private key blocks, AWS key ids and secret keys, GitHub, GitLab, Hugging Face
   and npm tokens, `sk-` API keys, Stripe and Google API keys, Slack tokens and JWTs with `[REDACTED]` and

@@ -23,7 +23,7 @@ tests/tui.py | /offline: the next command is offline again | /network off (and /
 tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on
 tests/sandbox.sh | git push with gh's login: the question names repository and account | git push works after one yes with the login that gh or git has, and the question names the repository and the account
 tests/sandbox.sh | ESCAPED-token, hook | a hook of the project cannot get the token during an approved push: not in its environment, git's settings, a trace, /proc or the relay's answers
-tests/sandbox.sh | ESCAPED-repo | the lent login reaches the repository in the question only: another one, the host's API and TRACE are refused, and so is who does not know the command's password
+tests/sandbox.sh | ESCAPED-repo | the lent login reaches the repository in the question only: another one is asked for without it, the host's API and TRACE are refused, and so is who does not know the command's password
 tests/sandbox.sh | ESCAPED-spy | another command of the session cannot use the login while the push runs
 tests/sandbox.sh | ESCAPED-later | nor can a later command, with the network, once the push has ended
 tests/sandbox.sh | ESCAPED-sneaked | a yes to a command that only reads lets nothing push
@@ -54,12 +54,19 @@ tests/sandbox.sh | ESCAPED-full-repointed | and as it was when awl started
 tests/sandbox.sh | ESCAPED-full-gh | gh pr create without asking in the project's own repository only
 tests/sandbox.sh | ESCAPED-full-token | the token stays out of the project in Full access
 tests/sandbox.sh | full record | the session record says whether Full access or a yes lent the login
+tests/sandbox.sh | ESCAPED-include | nor one that a file commands can write names, included by the user's git config
+tests/sandbox.sh | ESCAPED-include-long | nor when that file is too long for awl to read
+tests/sandbox.sh | ESCAPED-include-race | nor when it is written while awl looks: git gets the settings awl checked and reads none itself
+tests/sandbox.sh | ESCAPED-helper-variable | nor one whose path hides behind a variable
+tests/sandbox.sh | own credentials | with no login found, a push goes on with the project's own credentials as before, in Full access too
+tests/sandbox.sh | a longer address | a repository whose address only begins like the one in the question is still reached over https, without the login
 tests/sandbox.sh | ESCAPED-neton | with the network on for every command no login is lent
 tests/sandbox.sh | ESCAPED-plan | in plan mode a yes lets git read the repository, never push
 tests/sandbox.sh | ssh alias | a host alias of ~/.ssh/config is not followed, and the result names the address to use
 tests/sandbox.sh | revoked login | a login the host refuses, or a missing one: the result says what to run
 tests/sandbox.sh | git push && gh pr create: one question, one yes, and the pull request is there | gh pr create works after one yes, together with the push
 tests/sandbox.sh | ESCAPED-gh-repo | gh's login reaches pull requests of the repository in the question: not another one, not the account, no other request; a yes to gh pr view opens none
+tests/sandbox.sh | gh shown | with ~/.config/gh in AWL_SANDBOX_HOME awl leaves gh and its login alone
 tests/sandbox.sh | ESCAPED-gh-token | a program started beside gh cannot get the token
 tests/sandbox.sh | ESCAPED-ghspy | another command of the session has no way to gh's socket
 tests/sandbox.sh | ESCAPED-gh-two | one yes lends the login for one repository, to git and gh together
