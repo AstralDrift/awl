@@ -1636,8 +1636,6 @@ var net_once = false;
 /// Set for one plan-mode command: it runs in its own sandbox with the project read-only.
 var ro_once = false;
 
-/// A command that wants the network: the user approves this one call, in every mode but full
-/// (the question shows the exact command). With nobody to ask, no.
 fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!bool {
     if (mode == .full) {
         verdict.by = .mode;

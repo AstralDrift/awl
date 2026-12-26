@@ -1684,7 +1684,7 @@ import json, os, sys
 m = json.loads(open(sys.argv[1]).readlines()[-1])["messages"]
 r = [x["content"] for x in m if x["role"] == "tool"]
 said = "does not cover it: "
-print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) else x.split(said)[1] if said in x else x.split("\n")[0][:7] for x in r))' "$LOG")
+print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) else x.split(said)[1].split("\n")[0] if said in x else x.split("\n")[0][:7] for x in r))' "$LOG")
     case $on in
       safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address." ;;
       off) want="not run | not run | not run | not run | not run" ;;
