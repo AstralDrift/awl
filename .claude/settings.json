@@ -3,5 +3,18 @@
     "commit": "",
     "pr": "",
     "sessionUrl": false
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${CLAUDE_CODE_REMOTE:-}\" != true ] || { cd \"$CLAUDE_PROJECT_DIR\" && tests/push_check.sh --install; }",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
   }
 }

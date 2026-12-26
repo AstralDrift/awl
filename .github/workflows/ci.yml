@@ -70,6 +70,9 @@ jobs:
       - name: Unit tests (Debug, runtime safety checks on)
         if: matrix.part == 'core'
         run: zig build test
+      - name: Unit tests in other orders and time zones, and what each costs
+        if: matrix.part == 'core'
+        run: zig build test-report
       - name: Budgets (peak RSS, startup; size and idle RSS reported)
         if: matrix.part == 'core'
         run: |

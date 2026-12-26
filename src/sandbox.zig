@@ -4500,6 +4500,14 @@ fn testRun(argv: [*:null]const ?[*:0]const u8, git_sb: bool) void {
     _ = linux.wait4(@intCast(pid), &st, 0, null);
 }
 
+fn needsSandbox() !void {
+    if (!on) return error.SkipZigTest;
+    const why = probe() orelse return;
+    std.debug.print("no sandbox starts here: {s}\n", .{why});
+    try std.testing.expect(!std.mem.eql(u8, std.testing.environ.getPosix("CI") orelse "", "true"));
+    return error.SkipZigTest;
+}
+
 test "sandbox: /undo's git has no network, whatever the session's sandbox shares; a session restart starts it again" {
     var db: [128]u8 = undefined;
     const d = try std.fmt.bufPrintZ(&db, "/tmp/awl-gitsb-{d}", .{linux.getpid()});
@@ -4509,7 +4517,7 @@ test "sandbox: /undo's git has no network, whatever the session's sandbox shares
     defer gitStop();
     var pb: [160]u8 = undefined;
     setup(try std.fmt.bufPrint(&pb, "{s}/proj", .{d}));
-    if (!on) return error.SkipZigTest;
+    try needsSandbox();
     const saved_net = net;
     defer net = saved_net;
     net = true; // /network on, or AWL_SANDBOX_NET=on
@@ -4634,7 +4642,7 @@ test "sandbox: a guarded file replaced while it starts: started again with one w
     }
     var pb: [300]u8 = undefined;
     setup(try std.fmt.bufPrint(&pb, "{s}/p", .{d}));
-    if (!on) return error.SkipZigTest;
+    try needsSandbox();
     defer stop();
     if (ready()) |why| {
         std.debug.print("ready: {s}\n", .{why});

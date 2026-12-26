@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import evolve  # noqa: E402
 import run  # noqa: E402
+import stats  # noqa: E402
 
 fails = 0
 
@@ -142,6 +143,7 @@ check("run B's session is not in run A's home", b_has_own and not a_sees_b,
 # --- run.py on made-up runs: a copy of its layout with small adapters and tasks, no model and no proxy ---
 tree = os.path.join(w, "arena")
 FILES = {
+    "adapters/refused.sh": '#!/bin/bash\necho 1 >"$1/server.pid"\nexit 3\n',  # the check fails: process 1 runs
     # for an ordinary user the real helper goes through sudo, which stays as the parent of the harness
     "harbor/host-egress.sh": '#!/bin/bash\nexec "$(dirname "$0")/sudo" "$@"\n',
     "harbor/sudo": '#!/bin/bash\n"$@"\nexit $?\n',
@@ -192,8 +194,30 @@ try:
     check("and is gone after the check", not alive("group") and not alive("session"))
     r = go("late", timeout=1)
     check("a run stopped at its time limit leaves nothing for the next one", r["timed_out"] and not alive("late"), r)
+    r = go("refused")
+    check("a harness that exits without a model request is named with its exit code, and stays an infra failure",
+          r["why"] == "exit 3 without a model request: see logs/refused-t-0.log" and stats.failure_class(r) == "infra", r)
 finally:
     run.ROOT = was
+
+# the opencode adapter: a stand-in that refuses, as opencode does, a flag that 1.x or 2.x lacks
+stub = os.path.join(w, "stub")
+os.makedirs(stub)
+open(os.path.join(stub, "opencode"), "w").write("""#!/bin/bash
+[ "$1" = run ] || exit 1
+shift
+while [ $# -gt 1 ]; do
+  case $1 in --auto) shift ;; --title | --model) shift 2 ;; *) echo "unknown flag $1"; exit 1 ;; esac
+done
+printf '%s\\n' "$1" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+""")
+os.chmod(os.path.join(stub, "opencode"), 0o755)
+oc_home = os.path.join(w, "oc.home")
+r = subprocess.run([os.path.join(HERE, "adapters", "opencode.sh"), wd, prompt, "http://127.0.0.1:9", "m"], capture_output=True, text=True,
+                   env=dict(os.environ, HOME=real, ARENA_HOME=oc_home, PATH=stub + os.pathsep + os.environ["PATH"]))
+out = r.stdout.splitlines()
+check("the opencode adapter uses only flags that opencode 1.x and 2.x both have", r.returncode == 0 and out[:1] == ["do the task"], r.stdout + r.stderr)
+check("and gives opencode directories in the run's own home", len(out) == 5 and all(d.startswith(oc_home + os.sep) for d in out[1:]), out)
 
 # a switch run's refusals are read from the session in the run's own home, not from another's
 home = os.path.join(w, "sw.home")

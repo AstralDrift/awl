@@ -3731,6 +3731,9 @@ fn render(f: anytype, args: anytype) ![]const u8 {
         var b: Buf = undefined;
     };
     S.b = Buf.init(1 << 16);
+    out_col = 0;
+    out_esc = .none;
+    bol = true;
     capture = &S.b;
     defer capture = null;
     @call(.auto, f, args);
@@ -3834,6 +3837,12 @@ fn called(name: []const u8, text: []const u8, out: []const u8, ok: bool) void {
     toolOutput(out, ok, 0);
 }
 
+fn forgetCalls() void {
+    const tools = @import("tools.zig");
+    tools.notes.truncate(0);
+    tools.verdict = .{};
+}
+
 fn calledIs(want: []const u8, name: []const u8, text: []const u8, out: []const u8, ok: bool) !void {
     above = .blank;
     try tt.expectEqualStrings(want, try stripSgr(try render(called, .{ name, text, out, ok })));
@@ -3844,6 +3853,7 @@ test "a call is one row with what came of it; a failure has the lines that say w
     defer color = false;
     defer above = .blank;
     kept_no = 0;
+    forgetCalls();
     try calledIs(" · read     a.zig                                               10 lines\n", "read", "a.zig", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", true);
     @import("tools.zig").notes.add("[lines 2-3 of 4; use offset=4 to continue]\n");
     try calledIs(" · read     a.zig                                         lines 2-3 of 4\n", "read", "a.zig", "2→b\nc\n[lines 2-3 of 4; use offset=4 to continue]", true);
@@ -3886,6 +3896,7 @@ test "a call is one row with what came of it; a failure has the lines that say w
 
 test "a change is a row and its diff; a planted key shows in neither; compact has the row alone" {
     color = true;
+    forgetCalls();
     const was = redact.on;
     redact.on = true;
     defer {
@@ -4024,6 +4035,8 @@ test "what a note, a warning or an error names prints as text on its own row; aw
 }
 
 test "long notes are printed whole" {
+    above = .blank;
+    defer above = .blank;
     const long = "x" ** 3000;
     try tt.expectEqual(@as(usize, 3001), (try render(note, .{ "{s}", .{long} })).len);
 }
