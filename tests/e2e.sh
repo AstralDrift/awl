@@ -7017,7 +7017,7 @@ if unshare -Urm true 2>/dev/null; then
   mkdir "$SU/usrbin" "$SU/real"
   for f in /usr/bin/*; do case $f in */bwrap) ;; *) ln -s "$SU/real/${f##*/}" "$SU/usrbin/" ;; esac; done
   # shellcheck disable=SC2016
-  nobwrap=(unshare -Urm sh -c 'mount --bind /usr/bin "$1/real" && mount --bind "$1/usrbin" /usr/bin && shift && exec "$@"' sh "$SU")
+  nobwrap=(unshare -Urm sh -c 'mount --rbind /usr/bin "$1/real" && mount --bind "$1/usrbin" /usr/bin && shift && exec "$@"' sh "$SU")
   out=$(cd "$SU/p" && suenv "${nobwrap[@]}" "$AWL" setup </dev/null 2>&1); rc=$?
   named=$(cd "$SU/p" && suenv "${nobwrap[@]}" "$AWL" -p hi 2>&1)
   { [ $rc = 1 ] && row 'fix  sandbox   bubblewrap is not installed' && row 'ok   server' && grep -A9 '^fix  sandbox' <<<"$out" | grep -q '^ .*bubblewrap$' && grep -q '/usr/bin/bwrap is missing.*`awl setup`' <<<"$named"; } && ok "setup: no bubblewrap: a fix with the package's command, exit 1; awl -p there names awl setup" || bad "setup, no bubblewrap" "rc=$rc $out $named"
