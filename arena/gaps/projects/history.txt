@@ -1,0 +1,16 @@
+# The commits each project starts with, a day apart: project | message | the files it adds, as they are now.
+larder | Lots, receive and take | .gitignore larder/__init__.py larder/model.py larder/store.py tests/__init__.py tests/test_store.py
+larder | Sweep: empty lots filled up the list, and nobody threw out old milk | larder/sweep.py tests/test_sweep.py
+larder | Listing and shopping list with par levels | larder/report.py larder/orders.py par.json tests/test_report.py
+larder | Command line; the stock is kept in one file, swept before each command | larder/files.py larder/cli.py larder/__main__.py tests/test_cli.py README.md
+ferry | Log and bookings | .gitignore ferry/__init__.py ferry/log.py ferry/model.py ferry/harbour.py tests/__init__.py
+ferry | Hold sailings in strong wind | ferry/weather.py tests/test_harbour.py
+ferry | Fares; a tenth off for groups, vehicles pay in full (council, 12 March) | ferry/fares.py tests/test_fares.py
+ferry | Manifest, income for the wall, month for the accountant | ferry/manifest.py ferry/report.py ferry/export.py tests/test_paper.py README.md
+toolshed | Members, tools, days | .gitignore shed/__init__.py shed/days.py shed/people.py shed/shed.py
+toolshed | Lend, bring back, swap at the counter; waiting line | shed/line.py shed/loans.py tests/__init__.py tests/test_loans.py
+toolshed | Evening round with letters for late tools; a quiet evening is one line in the diary | shed/notices.py shed/rounds.py tests/test_rounds.py README.md
+tidewatch | Stations, intake of CSV and JSON lines, the book | .gitignore net.json tide/__init__.py tide/stations.py tide/intake.py tide/book.py
+tidewatch | Buoys: bursts come twice when the answer is lost | tide/bursts.py tests/__init__.py tests/test_intake.py
+tidewatch | Hourly means, alarms, chart | tide/rollups.py tide/alarms.py tide/chart.py tests/test_figures.py
+tidewatch | Command line | tide/cli.py tide/__main__.py README.md
