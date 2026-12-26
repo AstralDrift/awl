@@ -2372,7 +2372,8 @@ fn pollAgents() bool {
 fn tellRest() void {
     if (dash.busy) return;
     tellAgain();
-    herdr.report(if (tools.agentsAtWork()) .working else .idle);
+    const wakes = tools.agentsRunning() > 0 and if (editor) |e| e.wakeable() else false;
+    herdr.report(if (wakes or tools.agentsAtWork()) .working else .idle);
 }
 
 fn tellAgain() void {
