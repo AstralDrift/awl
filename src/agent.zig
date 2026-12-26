@@ -919,6 +919,7 @@ fn failure(e: anyerror) []const u8 {
         error.Status, error.Server => @import("fit.zig").row(llm.said(), 100),
         error.Connect => std.fmt.bufPrint(&S.b, "cannot connect to {s}", .{cfg.url.host}) catch "cannot connect",
         error.Closed => "the server closed the connection",
+        error.Lost => "the connection died, and the server takes new ones",
         error.Timeout => "no data from the server",
         error.Tls => @import("tls.zig").detail,
         else => @errorName(e),
@@ -943,11 +944,20 @@ pub fn lastExchange(prompt: *Buf, reply: *Buf) void {
 }
 
 pub fn resume_(path: []const u8) !usize {
+    load_sizes = @alignCast(std.mem.bytesAsSlice(Size, load_sizes_mem.extend(max_index * @sizeOf(Size))));
+    loading = true;
+    defer {
+        loading = false;
+        n_load_sizes = 0;
+        load_sizes_mem.free();
+    }
     const n = try session.load(path, add);
     if (session.cut) ui.note("the session file is over 1 GB: only its first 1 GB was read", .{});
     resumed = true;
+    const whole = msgs.len;
     dropOldReasoning();
     if (switch_drop) dropReasoningBeforeLastSwitch(path);
+    if (msgs.len != whole) n_load_sizes = 0;
     recall();
     return n;
 }
@@ -957,11 +967,24 @@ pub fn resume_(path: []const u8) !usize {
 var img_bytes: usize = 0;
 var img_n: usize = 0;
 
-fn countImages(json: []const u8) void {
+fn countImages(json: []const u8) Size {
     const r = image.urlBytes(json);
     img_bytes += r.bytes;
     img_n += r.n;
-    history = plus(history, sizeOf(json));
+    const size = sizeOf(json);
+    history = plus(history, size);
+    return size;
+}
+
+var load_sizes_mem = Buf.init(max_index * @sizeOf(Size));
+var load_sizes: []Size = &.{};
+var n_load_sizes: usize = 0;
+var loading = false;
+
+fn keepSize(i: usize, size: Size) void {
+    if (!loading or i > n_load_sizes or i >= max_index) return;
+    load_sizes[i] = size;
+    n_load_sizes = i + 1;
 }
 
 /// The bytes message `m` stands for in the context: an image as image.est_bytes, not its base64.
@@ -976,7 +999,7 @@ fn recountImages() void {
     img_bytes = 0;
     img_n = 0;
     history = .{};
-    for (0..@min(n_msgs, max_index)) |i| countImages(message(i));
+    for (0..@min(n_msgs, max_index)) |i| _ = countImages(message(i));
     tally.base = plus(minus(tally.base, minus(was, history)), minus(history, was));
     last_count = 0;
 }
@@ -1024,17 +1047,76 @@ const Words = struct {
     }
 };
 
+test "words counted by runs are the words counted byte by byte" {
+    var prng = std.Random.DefaultPrng.init(7);
+    const some = "aaaabcZZQ09  \\\"\n.,=\x80\xc3\xff_";
+    var b: [300]u8 = undefined;
+    for (0..20_000) |_| {
+        const s = b[0..prng.random().uintLessThan(usize, b.len)];
+        var c: u8 = 'a';
+        for (s) |*x| {
+            if (prng.random().uintLessThan(u8, 8) < 3) c = some[prng.random().uintLessThan(usize, some.len)];
+            x.* = c;
+        }
+        for ([_]bool{ true, false }) |json| {
+            var w = Words{};
+            var n: usize = 0;
+            var i: usize = 0;
+            while (i < s.len) : (i += 1) {
+                const escape = json and s[i] == '\\' and i + 1 < s.len;
+                if (escape) i += 1;
+                n += w.next(s[i], escape);
+            }
+            try std.testing.expectEqual(n, wordsIn(s, json));
+        }
+    }
+}
+
 fn wordsIn(text: []const u8, json: bool) usize {
-    var w = Words{};
     var n: usize = 0;
     var i: usize = 0;
-    while (i < text.len) : (i += 1) {
-        const escape = json and text[i] == '\\' and i + 1 < text.len;
-        if (escape) i += 1;
-        n += w.next(text[i], escape);
+    while (i < text.len) {
+        const from = i;
+        switch (kinds[text[i]]) {
+            .lower, .upper => {
+                while (i < text.len and kinds[text[i]] == .upper) i += 1;
+                while (i < text.len and kinds[text[i]] == .lower) i += 1;
+                n += (i - from + 7) / 8;
+            },
+            .digit => {
+                while (i < text.len and kinds[text[i]] == .digit) i += 1;
+                n += i - from;
+            },
+            .wide => {
+                while (i < text.len and kinds[text[i]] == .wide) i += 1;
+                n += (i - from + 2) / 3;
+            },
+            .blank => {
+                while (i < text.len and text[i] == ' ') i += 1;
+                n += @intFromBool(i - from > 1) + (i - from) / 32;
+            },
+            else => {
+                var w = Words{};
+                while (i < text.len and kinds[text[i]] == .sign) : (i += 1) {
+                    const escape = json and text[i] == '\\' and i + 1 < text.len;
+                    if (escape) i += 1;
+                    n += w.next(text[i], true);
+                }
+            },
+        }
     }
     return n;
 }
+
+const kinds = blk: {
+    var t: [256]@FieldType(Words, "kind") = @splat(.sign);
+    for ('a'..'z' + 1) |c| t[c] = .lower;
+    for ('A'..'Z' + 1) |c| t[c] = .upper;
+    for ('0'..'9' + 1) |c| t[c] = .digit;
+    for (0x80..0x100) |c| t[c] = .wide;
+    t[' '] = .blank;
+    break :blk t;
+};
 
 const reasoning_key = ",\"reasoning_content\":\"";
 
@@ -1123,7 +1205,7 @@ fn recall() void {
     for (0..@min(n_msgs, max_index)) |i| {
         const r = recs[i];
         const before = plus(start, at);
-        at = plus(at, sizeOf(message(i)));
+        at = plus(at, if (i < n_load_sizes) load_sizes[i] else sizeOf(message(i)));
         if (!std.mem.startsWith(u8, message(i), "{\"role\":\"assistant\"")) continue;
         reply = .{ .base = at, .upto = i + 1 };
         if (r.in > 0 and r.model == modelHash() and takeCount(r.in, before)) tally = .{ .tokens = r.in +| r.out, .base = at, .upto = i + 1 };
@@ -1164,7 +1246,7 @@ fn add(json: []const u8, rec: session.Rec) void {
             last_count = 0;
             msgs.truncate(offs[last]);
             n_msgs = last;
-            countImages(m.items());
+            keepSize(last, countImages(m.items()));
             offs[last] = msgs.len;
             recs[last] = rec; // the user line's: a rewind to it keeps the images line before it (see rewind)
             msgs.byte(',');
@@ -1173,7 +1255,7 @@ fn add(json: []const u8, rec: session.Rec) void {
             return;
         }
     }
-    countImages(json);
+    keepSize(n_msgs, countImages(json));
     if (n_msgs <= max_index) offs[n_msgs] = msgs.len;
     if (n_msgs < max_index) recs[n_msgs] = rec;
     msgs.byte(',');
@@ -1855,6 +1937,7 @@ fn runSteps() Outcome {
                 error.Timeout => ui.err("no data from the model at {s} for {d} s (AWL_TIMEOUT); giving up", .{ cfg.url.host, @divTrunc(http.idle_ms, 1000) }),
                 error.Tls => ui.err("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ cfg.url.host, @import("tls.zig").detail }),
                 error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), ui.asIs(if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "") }),
+                error.Lost => ui.err("the connection to the model server at {s} died before its reply was complete", .{cfg.url.host}),
                 error.Closed => ui.err("the model server at {s} closed the connection before its reply was complete (no finish_reason, no [DONE])", .{cfg.url.host}),
                 else => ui.err("stream failed: {s}", .{@errorName(e)}),
             }
@@ -2936,6 +3019,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     var looked = false;
     fitCap(sent, with_msgs, tail);
     retry_past_deadline = false;
+    http.may_replace_dead = true;
+    defer http.may_replace_dead = false;
     while (true) {
         if (run_budget != 0) { // each attempt: the failed one before it may have used tokens
             const room = budgetRoom(sent) orelse return error.Budget;
@@ -2978,7 +3063,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                     408, 425, 429, 502...504, 506...599 => true,
                     else => false,
                 },
-                error.Closed, error.Timeout, error.Connect => true,
+                error.Closed, error.Lost, error.Timeout, error.Connect => true,
                 error.Tls => elsewhere(first_ip) or !looked and try serverMoved(),
                 // a "too long" error event: compaction's, as a 400 that says so
                 error.Server => !llm.lasting and !tooLong(e),
@@ -3784,6 +3869,39 @@ test "a count that falls after a rewind, a change of model or a resume (recall),
         try std.testing.expect(takeCount(5_000, .{ .words = 20_000 }));
     }
     last_count = 0;
+}
+
+test "a session being loaded: what each message weighs is counted once, also where a prompt joins read's image" {
+    defer clear();
+    clear();
+    load_sizes = @alignCast(std.mem.bytesAsSlice(Size, load_sizes_mem.extend(max_index * @sizeOf(Size))));
+    loading = true;
+    defer {
+        loading = false;
+        n_load_sizes = 0;
+        load_sizes_mem.free();
+    }
+    const shot = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Images from read: a.png]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}]}";
+    for ([_][]const u8{
+        "{\"role\":\"user\",\"content\":\"look at a.png\"}",
+        "{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"a picture\"}",
+        shot,
+        "{\"role\":\"user\",\"content\":\"and the header too\"}",
+        "{\"role\":\"assistant\",\"content\":\"seen\"}",
+    }) |m| add(m, .{});
+    try std.testing.expectEqual(@as(usize, 4), n_msgs);
+    try std.testing.expectEqual(n_msgs, n_load_sizes);
+    var sum = Size{};
+    for (load_sizes[0..n_load_sizes], 0..) |x, i| {
+        try std.testing.expectEqual(sizeOf(message(i)), x);
+        sum = plus(sum, x);
+    }
+    try std.testing.expectEqual(sum, history);
+    recall();
+    const counted = tally;
+    n_load_sizes = 0;
+    recall();
+    try std.testing.expectEqual(tally, counted);
 }
 
 test "message: the last one the index holds, and the count of those past it" {

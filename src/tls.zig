@@ -105,6 +105,21 @@ pub fn connect(s: i32, host: []const u8) Error!void {
     };
 }
 
+pub const State = struct { client: Client, in: std.Io.Reader, out: std.Io.Writer, bufs: [4][Client.min_buffer_len]u8 };
+
+pub fn save(s: *State) void {
+    s.client, s.in, s.out = .{ client, sock_in, sock_out };
+    for (&s.bufs, [_][]const u8{ &in_buf, &out_buf, &tls_in, &tls_out }) |*d, b| @memcpy(d, b);
+}
+
+pub fn load(s: *const State, socket: i32) void {
+    client, sock_in, sock_out = .{ s.client, s.in, s.out };
+    for (&s.bufs, [_][]u8{ &in_buf, &out_buf, &tls_in, &tls_out }) |*b, d| @memcpy(d, b);
+    fd = socket;
+    epoch +%= 1;
+    socket_error = null;
+}
+
 pub fn writeAll(data: []const u8) Error!void {
     client.writer.writeAll(data) catch return socket_error orelse error.Closed;
 }
@@ -132,6 +147,25 @@ pub fn read(dest: []u8) Error!usize {
     @memcpy(dest[0..n], have[0..n]);
     r.toss(n);
     return n;
+}
+
+test "tls: a connection's state saved and loaded is the same, on the new descriptor and as a handshake of its own" {
+    const s = try std.testing.allocator.create(State);
+    defer std.testing.allocator.destroy(s);
+    @memcpy(in_buf[0..4], "left");
+    sock_in = .{ .vtable = &sock_in_vt, .buffer = &in_buf, .seek = 1, .end = 4 };
+    sock_out = .{ .vtable = &sock_out_vt, .buffer = &out_buf, .end = 0 };
+    client.reader = .{ .vtable = &sock_in_vt, .buffer = &tls_in, .seek = 2, .end = 7 };
+    save(s);
+    @memset(&in_buf, 0);
+    sock_in.end = 0;
+    client.reader.end = 0;
+    const before = epoch;
+    load(s, 77);
+    try std.testing.expectEqualStrings("eft", sock_in.buffered());
+    try std.testing.expectEqual(@as(usize, 5), pending());
+    try std.testing.expectEqual(@as(i32, 77), fd);
+    try std.testing.expectEqual(before +% 1, epoch);
 }
 
 const bundle_paths = [_][]const u8{

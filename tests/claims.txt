@@ -225,6 +225,8 @@ src/undo.zig | test "each conversation undoes its own turns, and keeps a copy of
 src/undo.zig | test "when git fails twice, what commands changed stays and the rest is undone, by a rewind at once" | if git fails, nothing changes; if it fails again, or in a rewind, what commands changed stays and the rest is undone
 tests/tui.py | def undo_without_git | /undo of a write needs no git, also when another conversation ran commands
 src/undo.zig | test "when no copy can be kept the file stays, and /undo can be repeated" | if no copy can be made the file stays, and /undo says so
+src/undo.zig | test "undo does not need the project's .git: removed, or its objects deleted" | what the first record copies from the project's packs is complete: /undo works after rm -rf .git and git gc --prune=now
+src/undo.zig | test "X7: an object in the shadow repository that is not what its name says: nothing changes" | an object whose bytes do not match its name is never written back
 tests/tui.py | a file that /undo cannot write: said, and what it was is in a named copy | if a file cannot be written, /undo names a copy of what it was before the turn
 src/undo.zig | test "every text that a turn met in a file and awl's write did not leave there is on disk or in a named copy" | nothing that /undo or /rewind overwrites or removes is lost, nor a text that a write or command of the turn met in a file the turn had changed
 tests/tui.py | def undo_keeps_texts | the same with an editor that saves in the middle of a turn and while a command runs

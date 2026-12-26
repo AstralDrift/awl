@@ -667,9 +667,9 @@ fn callLine(c: Call, out: []u8) []const u8 {
 fn defuse(w: *Buf, s: []const u8) void {
     var from: usize = 0;
     var at: usize = 0;
-    while (std.mem.indexOfPos(u8, s, at, "{\"n\":")) |i| {
+    while (std.mem.indexOfScalarPos(u8, s, at, '{')) |i| {
         at = i + 1;
-        if (i > 0 and s[i - 1] != '\n') continue;
+        if ((i > 0 and s[i - 1] != '\n') or !std.mem.startsWith(u8, s[i..], "{\"n\":")) continue;
         w.add(s[from..i]);
         w.byte(' ');
         from = i;
@@ -1191,9 +1191,12 @@ pub fn list(cwd: []const u8, out: []Entry) []Entry {
     const d = dir(&db) orelse return out[0..0];
     const dfd = sys.open(d, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return out[0..0];
     defer sys.close(dfd);
-    var n: usize = 0;
+    const ZeroPadded = [64]u8;
+    const most_names = 1 << 20;
+    var names = Buf.init(most_names * @sizeOf(ZeroPadded));
+    defer names.free();
     var b: [8192]u8 align(8) = undefined;
-    while (true) {
+    read: while (true) {
         const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch break;
         if (got == 0) break;
         var off: usize = 0;
@@ -1201,39 +1204,47 @@ pub fn list(cwd: []const u8, out: []Entry) []Entry {
             const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
             off += e.reclen;
             const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
-            if (!std.mem.endsWith(u8, name, ".jsonl") or name.len > 64) continue;
-            var ent = Entry{};
-            if (!describe(d, name, cwd, &ent)) continue;
-            // keep the newest out.len, sorted by name (time) descending
-            var i: usize = n;
-            while (i > 0 and std.mem.order(u8, out[i - 1].file(), name) == .lt) : (i -= 1) {
-                if (i < out.len) out[i] = out[i - 1];
-            }
-            if (i < out.len) {
-                out[i] = ent;
-                if (n < out.len) n += 1;
-            }
+            if (!std.mem.endsWith(u8, name, ".jsonl") or name.len > @sizeOf(ZeroPadded)) continue;
+            const slot = names.extend(@sizeOf(ZeroPadded));
+            if (slot.len == 0) break :read;
+            @memset(slot, 0);
+            @memcpy(slot[0..name.len], name);
         }
+    }
+    const all = std.mem.bytesAsSlice(ZeroPadded, names.items());
+    std.sort.pdq(ZeroPadded, all, {}, struct {
+        fn newer(_: void, x: ZeroPadded, y: ZeroPadded) bool {
+            return std.mem.order(u8, &x, &y) == .gt;
+        }
+    }.newer);
+    var end = Buf.init(cwd.len * 6 + 16);
+    defer end.free();
+    end.add(",\"cwd\":");
+    bufm.str(&end, cwd);
+    end.byte('}');
+    var n: usize = 0;
+    for (all) |*name| {
+        if (n == out.len) break;
+        out[n] = .{};
+        if (describe(d, std.mem.sliceTo(name, 0), end.items(), &out[n])) n += 1;
     }
     return out[0..n];
 }
 
-/// Fill `e` if session file `name` was started in `cwd` and has a user prompt.
-fn describe(d: []const u8, name: []const u8, cwd: []const u8, e: *Entry) bool {
+fn describe(d: []const u8, name: []const u8, first_line_end: []const u8, e: *Entry) bool {
     var pb: [512]u8 = undefined;
     const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, name }) catch return false;
+    const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
+    defer sys.close(f);
     var fb: [meta_b.len + 16384]u8 = undefined;
-    const text = sys.readFile(p, &fb) catch return false;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    const meta = it.next() orelse return false;
-    // awl writes these lines itself: match the escaped cwd instead of parsing JSON
-    var cw = Buf.init(cwd.len * 6 + 16);
-    defer cw.free();
-    cw.add(",\"cwd\":");
-    @import("buf.zig").str(&cw, cwd);
-    cw.byte('}');
-    if (!std.mem.endsWith(u8, meta, cw.items())) return false;
+    var n = sys.fill(f, fb[0..1024]) catch return false;
+    const has_first_line = std.mem.indexOfScalar(u8, fb[0..n], '\n') != null;
+    if (!has_first_line) n += sys.fill(f, fb[n..]) catch return false;
+    const meta = std.mem.sliceTo(fb[0..n], '\n');
+    if (!std.mem.endsWith(u8, meta, first_line_end)) return false;
     if (std.mem.indexOf(u8, meta, ",\"parent\":") != null) return false; // a subagent's
+    if (has_first_line) n += sys.fill(f, fb[n..]) catch return false;
+    const text = fb[0..n];
     var shown: [e.first.len]u8 = undefined;
     const first = @import("agents.zig").firstPrompt(text, &shown);
     if (first.len == 0) return false;
@@ -1551,6 +1562,82 @@ test "list: a session is found by its folder, however long the folder's path is 
     const found = list(folder, &one);
     try t.expectEqual(@as(usize, 1), found.len);
     try t.expectEqualStrings("hi", found[0].prompt());
+}
+
+test "list: newest first by the whole name, and no file is opened once the list is full" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-newest-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    var db: [128]u8 = undefined;
+    const d = dir(&db).?;
+    mkdirs(d);
+    const in_w = ",\"cwd\":\"/w\"}\n";
+    const said = "{\"role\":\"user\",\"content\":\"hi\"}\n";
+    const meta = "{\"awl\":1,\"model\":\"m\"";
+    const long = "{\"awl\":1,\"model\":\"" ++ "m" ** 3000 ++ "\"";
+    const oldest_first = [_]struct { []const u8, []const u8 }{
+        .{ "2.jsonl", meta ++ in_w ++ said },
+        .{ "20260101-000000-0000001.jsonl", meta ++ in_w ++ said },
+        .{ "20260102-000000-0000001.jsonl", long ++ in_w ++ said },
+        .{ "20260103-000000-0000001.jsonl", meta ++ in_w ++ said },
+        .{ "20260103-000000-0000002.jsonl", meta ++ in_w ++ said },
+        .{ "20260103-000000-0000002_1.jsonl", meta ++ in_w ++ said },
+        .{ "20260104-000000-0000001.jsonl", meta ++ ",\"parent\":\"x\"" ++ in_w ++ said },
+        .{ "20260105-000000-0000001.jsonl", meta ++ in_w },
+        .{ "20260106-000000-0000001.jsonl", meta ++ ",\"cwd\":\"/v\"}\n" ++ said },
+        .{ "20260107-000000-0000001.jsonl", long ++ ",\"cwd\":\"/v\"}\n" ++ said },
+        .{ "20260108-000000-0000001.txt", meta ++ in_w ++ said },
+    };
+    var pb: [256]u8 = undefined;
+    var zb: [260]u8 = undefined;
+    defer {
+        for (oldest_first) |f| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, f[0] }) catch unreachable));
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&pb, "{s}{s}", .{ root, sub }) catch unreachable));
+    }
+    for (0..oldest_first.len) |i| {
+        const f = oldest_first[i * 7 % oldest_first.len];
+        const out = try sys.open(try std.fmt.bufPrint(&pb, "{s}/{s}", .{ d, f[0] }), .{ .ACCMODE = .WRONLY, .CREAT = true }, 0o600);
+        defer sys.close(out);
+        try sys.writeAll(out, f[1]);
+    }
+
+    var many: [40]Entry = undefined;
+    const all = list("/w", &many);
+    const want = [_]usize{ 5, 4, 3, 2, 1, 0 };
+    try t.expectEqual(want.len, all.len);
+    for (want, all) |w, *got| {
+        try t.expectEqualStrings(oldest_first[w][0], got.file());
+        try t.expectEqualStrings("hi", got.prompt());
+    }
+
+    const watch: i32 = @intCast(try sys.check(linux.inotify_init1(linux.IN.NONBLOCK | linux.IN.CLOEXEC)));
+    defer sys.close(watch);
+    _ = try sys.check(linux.inotify_add_watch(watch, sys.z(&zb, d), linux.IN.OPEN));
+    for ([_]usize{ 1, 3 }) |room| {
+        const some = list("/w", many[0..room]);
+        try t.expectEqual(room, some.len);
+        for (want[0..room], some) |w, *got| try t.expectEqualStrings(oldest_first[w][0], got.file());
+        var seen: [oldest_first.len]bool = @splat(false);
+        var eb2: [4096]u8 align(4) = undefined;
+        const got = try sys.read(watch, &eb2);
+        var off: usize = 0;
+        while (off < got) {
+            const ev: *linux.inotify_event = @ptrCast(@alignCast(&eb2[off]));
+            const name = std.mem.sliceTo(eb2[off + @sizeOf(linux.inotify_event) ..][0..ev.len], 0);
+            for (oldest_first, &seen) |f, *s| {
+                if (std.mem.eql(u8, f[0], name)) s.* = true;
+            }
+            off += @sizeOf(linux.inotify_event) + ev.len;
+        }
+        const oldest_listed = want[room - 1];
+        const not_a_session = oldest_first.len - 1;
+        for (seen, 0..) |s, i| try t.expectEqual(i >= oldest_listed and i < not_a_session, s);
+    }
 }
 
 test "isChild: a subagent of this conversation, named by any path to it, or after a rewind" {

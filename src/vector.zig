@@ -134,6 +134,10 @@ pub fn corner(b: *Buf, h: usize, w: usize, used: [corner_rows]usize) void {
     send(b, mark, next.colors, number() + 1, 2, corner_rows);
 }
 
+pub fn cornerRows() usize {
+    return if (place == null) 0 else corner_rows + 1;
+}
+
 pub fn hide() []const u8 {
     if (place == null) return "";
     place = null;

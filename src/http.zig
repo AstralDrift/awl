@@ -22,7 +22,7 @@ pub const Url = struct {
     named: bool = false, // ip comes from resolve(), not the URL
 };
 
-pub const Error = error{ BadUrl, Connect, Http, Closed, Cancel, Resolve, Tls, NoRandom } || sys.Error;
+pub const Error = error{ BadUrl, Connect, Http, Closed, Cancel, Lost, Resolve, Tls, NoRandom } || sys.Error;
 
 var base_b: [1024]u8 = undefined; // a base that needs /v1 added (one URL per run)
 
@@ -77,6 +77,13 @@ pub var idle_ms: i32 = 600_000;
 pub const connect_ms: i32 = 15_000;
 pub var until: u64 = 0;
 
+pub var may_replace_dead = false;
+var mute_is_dead_ms: u32 = 30_000;
+var look_ms: u32 = probe_every_s * 1000 + 1000;
+const probe_after_s = 15;
+const probe_every_s = 5;
+const max_probes = 127;
+
 pub const Limits = struct {
     idle: i32,
     until: u64,
@@ -118,12 +125,13 @@ pub fn wait(fd: sys.fd_t, timeout_ms: i32) Error!bool {
 }
 
 pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
-    var p = [5]linux.pollfd{
+    var p = [6]linux.pollfd{
         .{ .fd = fd, .events = events, .revents = 0 },
         .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 }, // < 0: poll skips it
         .{ .fd = if (sys.tick != null and fd != sys.key_fd) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: the hook now
         sys.eventPoll(), // copy on select
         .{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 },
+        .{ .fd = sys.late_fd, .events = linux.POLL.IN, .revents = 0 },
     };
     const deadline = sys.nowNs() + @as(u64, @intCast(@max(timeout_ms, 0))) * std.time.ns_per_ms;
     var ev_off = false; // copy on select waits for the keys: this wait returns for them first
@@ -136,6 +144,7 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
         const slice = sys.settleMs(slice0); // held-back output is due before then
         p[3] = sys.eventPoll();
         if (ev_off) p[3].fd = -1;
+        p[5].fd = sys.late_fd;
         const n = sys.check(sys.poll(&p, p.len, slice)) catch |e| {
             if (e == error.Interrupted) continue;
             return e;
@@ -152,6 +161,7 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
             return error.Cancel;
         }
         if (p[4].revents != 0) sys.drainResize();
+        if (p[5].revents != 0 and sys.late_fd >= 0) sys.on_late();
         if (p[0].revents != 0) return true;
         if (p[2].revents & (linux.POLL.HUP | linux.POLL.ERR | linux.POLL.NVAL) != 0) p[2].fd = -1; // a terminal gone: no busy loop
     }
@@ -159,8 +169,92 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
 
 pub fn recv(fd: sys.fd_t, buf: []u8) Error!usize {
     sys.quickAck(fd);
-    if (!try wait(fd, patience(idle_ms))) return error.Timeout;
+    try ready(fd, linux.POLL.IN);
     return sys.read(fd, buf) catch error.Closed;
+}
+
+fn ready(fd: sys.fd_t, events: i16) Error!void {
+    const total = patience(idle_ms);
+    const from = sys.nowNs();
+    var second: sys.fd_t = -1;
+    defer if (second >= 0) sys.close(second);
+    var tries: u32 = 0;
+    while (true) {
+        const gone = (sys.nowNs() - from) / std.time.ns_per_ms;
+        const left: u64 = if (total < 0) look_ms else @as(u64, @intCast(total)) -| gone;
+        if (try waitFor(fd, events, @intCast(@min(left, look_ms)))) return;
+        if (left <= look_ms and total >= 0) return error.Timeout;
+        const info = tcpInfo(fd) orelse continue;
+        if (info.probes > max_probes - 20) probeForever(fd);
+        if (!may_replace_dead or !info.mute()) {
+            if (second >= 0) sys.close(second);
+            second = -1;
+            continue;
+        }
+        if (second >= 0) {
+            const state = if (tcpInfo(second)) |i| i.state else 0;
+            if (state == tcp_established) {
+                may_replace_dead = false;
+                resetUnsent(fd);
+                return error.Lost;
+            }
+            tries += 1;
+            if (state == tcp_syn_sent and tries * look_ms < connect_ms) continue;
+            sys.close(second);
+        }
+        second = dialPeer(fd);
+        tries = 0;
+    }
+}
+
+const tcp_established = 1;
+const tcp_syn_sent = 2;
+
+const TcpInfo = extern struct {
+    state: u8,
+    ca_state: u8,
+    retransmits: u8,
+    probes: u8,
+    backoff_to_rcv_mss: [20]u8,
+    unacked: u32,
+    sacked_to_fackets: [16]u8,
+    last_data_sent: u32,
+    last_ack_sent: u32,
+    last_data_recv: u32,
+    last_ack_recv: u32,
+
+    fn mute(i: TcpInfo) bool {
+        return (i.unacked > 0 or i.probes > 0) and @min(i.last_data_recv, i.last_ack_recv) >= mute_is_dead_ms;
+    }
+};
+
+fn tcpInfo(fd: sys.fd_t) ?TcpInfo {
+    var info: TcpInfo = undefined;
+    var n: linux.socklen_t = @sizeOf(TcpInfo);
+    _ = sys.check(linux.getsockopt(fd, linux.IPPROTO.TCP, linux.TCP.INFO, @ptrCast(&info), &n)) catch return null;
+    return if (n == @sizeOf(TcpInfo)) info else null;
+}
+
+fn probeForever(fd: sys.fd_t) void {
+    setInt(fd, linux.TCP.USER_TIMEOUT, std.math.maxInt(i32));
+}
+
+fn setInt(fd: sys.fd_t, option: u32, value: i32) void {
+    _ = linux.setsockopt(fd, linux.IPPROTO.TCP, option, std.mem.asBytes(&value), @sizeOf(i32));
+}
+
+fn dialPeer(fd: sys.fd_t) sys.fd_t {
+    var addr: linux.sockaddr.in = undefined;
+    var n: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+    _ = sys.check(linux.getpeername(fd, @ptrCast(&addr), &n)) catch return -1;
+    const s: sys.fd_t = @intCast(sys.check(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0)) catch return -1);
+    _ = linux.connect(s, @ptrCast(&addr), n);
+    return s;
+}
+
+fn resetUnsent(fd: sys.fd_t) void {
+    const none = linux.sockaddr.in{ .family = linux.AF.UNSPEC, .port = 0, .addr = 0 };
+    _ = linux.connect(fd, @ptrCast(&none), @sizeOf(linux.sockaddr.in));
 }
 
 pub fn sendAll(fd: sys.fd_t, data: []const u8) Error!void {
@@ -170,7 +264,7 @@ pub fn sendAll(fd: sys.fd_t, data: []const u8) Error!void {
             b = b[n..];
         } else |e| if (e != error.Interrupted) {
             if (sys.last_errno != .AGAIN) return error.Closed;
-            if (!try waitFor(fd, linux.POLL.OUT, patience(idle_ms))) return error.Timeout;
+            try ready(fd, linux.POLL.OUT);
         }
     }
 }
@@ -193,8 +287,12 @@ pub fn connect(u: Url) Error!sys.fd_t {
         if (err != 0) return error.Connect;
     } else _ = sys.check(rc) catch return error.Connect;
     _ = linux.fcntl(fd, linux.F.SETFL, fl);
+    setInt(fd, linux.TCP.NODELAY, 1);
+    setInt(fd, linux.TCP.KEEPIDLE, probe_after_s);
+    setInt(fd, linux.TCP.KEEPINTVL, probe_every_s);
+    setInt(fd, linux.TCP.KEEPCNT, max_probes);
     const one: i32 = 1;
-    _ = linux.setsockopt(fd, linux.IPPROTO.TCP, linux.TCP.NODELAY, std.mem.asBytes(&one), @sizeOf(i32));
+    _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.KEEPALIVE, std.mem.asBytes(&one), @sizeOf(i32));
     if (u.tls) try tls.connect(fd, u.name);
     return fd;
 }
@@ -499,5 +597,83 @@ test "Retry-After and retry-after-ms: the wait a refused request asks for" {
         try r.readHead();
         try std.testing.expectEqual(@as(u16, 429), r.status);
         try std.testing.expectEqual(c.ms, r.retry_ms);
+    }
+}
+
+fn dropAllPacketsTo(fd: sys.fd_t) !void {
+    const bpf_ret = 6;
+    const none = [_]extern struct { code: u16, jt: u8 = 0, jf: u8 = 0, k: u32 = 0 }{.{ .code = bpf_ret }};
+    const prog = extern struct { len: u16, filter: *const anyopaque }{ .len = 1, .filter = &none };
+    _ = try sys.check(linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.ATTACH_FILTER, @ptrCast(&prog), @sizeOf(@TypeOf(prog))));
+}
+
+const no_namespace = 2;
+
+fn becomeAdminOfOwnNetwork() !void {
+    _ = try sys.check(linux.unshare(linux.CLONE.NEWUSER | linux.CLONE.NEWNET));
+    const s: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0)));
+    defer sys.close(s);
+    var lo = std.mem.zeroes(linux.ifreq);
+    @memcpy(lo.ifrn.name[0..2], "lo");
+    lo.ifru.flags.UP = true;
+    _ = try sys.check(linux.ioctl(s, linux.SIOCSIFFLAGS, @intFromPtr(&lo)));
+}
+
+test "a connection that died without a word is given up only when the server takes a new one" {
+    const pid = try sys.check(linux.fork());
+    if (pid == 0) {
+        becomeAdminOfOwnNetwork() catch linux.exit_group(no_namespace);
+        deadConnections() catch |e| {
+            std.debug.print("{s}\n", .{@errorName(e)});
+            linux.exit_group(1);
+        };
+        linux.exit_group(0);
+    }
+    var st: u32 = 0;
+    while (linux.errno(linux.wait4(@intCast(pid), &st, 0, null)) == .INTR) {}
+    if (linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == no_namespace) return error.SkipZigTest;
+    try std.testing.expectEqual(0, st);
+}
+
+fn deadConnections() !void {
+    const was = .{ Limits.now(), mute_is_dead_ms, look_ms, may_replace_dead };
+    defer {
+        was[0].restore();
+        mute_is_dead_ms = was[1];
+        look_ms = was[2];
+        may_replace_dead = was[3];
+    }
+    until = 0;
+    idle_ms = 1500;
+    mute_is_dead_ms = 200;
+    look_ms = 100;
+    const Case = struct { say: []const u8, dead: bool = true, network_down: bool = false, may_replace_dead: bool = true, want: Error };
+    for ([_]Case{
+        .{ .say = "dead, and the server takes a new one", .want = error.Lost },
+        .{ .say = "dead, but this request replaced one before", .may_replace_dead = false, .want = error.Timeout },
+        .{ .say = "no new connection opens either", .network_down = true, .want = error.Timeout },
+        .{ .say = "the server has the request and thinks", .dead = false, .want = error.Timeout },
+    }) |c| {
+        const l: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
+        defer sys.close(l);
+        var addr = linux.sockaddr.in{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+        var n: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+        _ = try sys.check(linux.bind(l, @ptrCast(&addr), n));
+        _ = try sys.check(linux.listen(l, 4));
+        _ = try sys.check(linux.getsockname(l, @ptrCast(&addr), &n));
+        const fd = try connect(.{ .port = std.mem.bigToNative(u16, addr.port) });
+        defer sys.close(fd);
+        const server: sys.fd_t = @intCast(try sys.check(linux.accept4(l, null, null, linux.SOCK.CLOEXEC)));
+        defer sys.close(server);
+        if (c.dead) try dropAllPacketsTo(server);
+        if (c.network_down) try dropAllPacketsTo(l);
+        may_replace_dead = c.may_replace_dead;
+        try sendAll(fd, "request");
+        var b: [8]u8 = undefined;
+        errdefer std.debug.print("{s}\n", .{c.say});
+        try std.testing.expectError(c.want, recv(fd, &b));
+        try std.testing.expectEqual(c.may_replace_dead and c.want != error.Lost, may_replace_dead);
+        const still_sends_the_request = tcpInfo(fd).?.state == tcp_established;
+        try std.testing.expectEqual(c.want != error.Lost, still_sends_the_request);
     }
 }

@@ -13,17 +13,19 @@ pub fn resolve(name: []const u8) error{ NoRandom, Cancel }!?[4]u8 {
         if (fromHosts(hosts, name)) |ip| return ip;
     } else |_| {}
     const conf = sys.readFile("/etc/resolv.conf", &fb) catch return null;
+    var ns: [max_servers][4]u8 = undefined;
+    var n: usize = 0;
     var it = std.mem.splitScalar(u8, conf, '\n');
-    var tried: usize = 0;
     while (it.next()) |line| {
+        if (n == ns.len) break;
         if (!std.mem.startsWith(u8, line, "nameserver")) continue;
-        const ns = parseIp(std.mem.trim(u8, line["nameserver".len..], " \t\r")) orelse continue;
-        tried += 1;
-        if (try query(ns, name)) |ip| return ip;
-        if (tried == 3) break;
+        ns[n] = parseIp(std.mem.trim(u8, line["nameserver".len..], " \t\r")) orelse continue;
+        n += 1;
     }
-    return null;
+    return query(ns[0..n], 53, name, 2000);
 }
+
+const max_servers = 3;
 
 /// "a.b.c.d" as bytes, else null.
 pub fn parseIp(s: []const u8) ?[4]u8 {
@@ -45,15 +47,71 @@ fn fromHosts(text: []const u8, name: []const u8) ?[4]u8 {
     return null;
 }
 
-fn query(ns: [4]u8, name: []const u8) error{ NoRandom, Cancel }!?[4]u8 {
+fn query(ns: []const [4]u8, port: u16, name: []const u8, ms: u64) error{ NoRandom, Cancel }!?[4]u8 {
+    const resend_after = ms / 2;
+    const next_server_after = ms / 4;
     var pkt: [512]u8 = undefined;
     var id: [2]u8 = undefined;
     try sys.random(&id);
     const q = pkt[0 .. buildQuery(&pkt, id, name) orelse return null];
-    const fd = ask(ns, 53, q) catch return null;
-    defer sys.close(fd);
-    return reply(fd, q, 2000);
+    const any_reply: sys.fd_t = @intCast(sys.check(linux.epoll_create1(linux.EPOLL.CLOEXEC)) catch return null);
+    defer sys.close(any_reply);
+    var servers: [max_servers]Server = @splat(.{});
+    defer for (&servers) |*s| s.drop();
+    var asked: usize = 0;
+    var next_at: u64 = 0;
+    while (true) {
+        const now = sys.nowNs() / std.time.ns_per_ms;
+        var live = false;
+        var wake: u64 = std.math.maxInt(u64);
+        for (servers[0..asked]) |*s| {
+            if (s.fd >= 0 and now >= s.end) s.drop();
+            if (s.fd >= 0 and now >= s.again) {
+                s.again = s.end;
+                if (sys.check(linux.sendto(s.fd, q.ptr, q.len, 0, null, 0))) |_| {} else |_| s.drop();
+            }
+            if (s.fd < 0) continue;
+            live = true;
+            wake = @min(wake, s.again);
+        }
+        if (asked < ns.len) {
+            if (!live or now >= next_at) {
+                servers[asked] = .{ .fd = ask(ns[asked], port, q) catch -1, .again = now + resend_after, .end = now + ms };
+                servers[asked].watch(any_reply);
+                asked += 1;
+                next_at = now + next_server_after;
+                continue;
+            }
+            wake = @min(wake, next_at);
+        } else if (!live) return null;
+        if (!(http.wait(any_reply, @intCast(wake - now)) catch |e| return if (e == error.Cancel) error.Cancel else null)) continue;
+        for (servers[0..asked]) |*s| if (s.fd >= 0) {
+            var rb: [1024]u8 = undefined;
+            if (sys.check(linux.recvfrom(s.fd, &rb, rb.len, 0, null, null))) |got| {
+                if (!answers(rb[0..got], q)) continue;
+                if (parseAnswer(rb[0..got], q)) |ip| return ip;
+            } else |e| if (e == error.Interrupted or sys.last_errno == .AGAIN) continue;
+            s.drop();
+        };
+    }
 }
+
+const Server = struct {
+    fd: sys.fd_t = -1,
+    again: u64 = 0,
+    end: u64 = 0,
+
+    fn watch(s: *Server, ep: sys.fd_t) void {
+        if (s.fd < 0) return;
+        var ev = linux.epoll_event{ .events = linux.EPOLL.IN, .data = .{ .fd = s.fd } };
+        _ = sys.check(linux.epoll_ctl(ep, linux.EPOLL.CTL_ADD, s.fd, &ev)) catch s.drop();
+    }
+
+    fn drop(s: *Server) void {
+        if (s.fd >= 0) sys.close(s.fd);
+        s.fd = -1;
+    }
+};
 
 fn ask(ns: [4]u8, port: u16, q: []const u8) sys.Error!sys.fd_t {
     const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0)));
@@ -62,22 +120,6 @@ fn ask(ns: [4]u8, port: u16, q: []const u8) sys.Error!sys.fd_t {
     _ = try sys.check(linux.connect(fd, @ptrCast(&addr), @sizeOf(linux.sockaddr.in)));
     _ = try sys.check(linux.sendto(fd, q.ptr, q.len, 0, null, 0));
     return fd;
-}
-
-fn reply(fd: sys.fd_t, q: []const u8, ms: u64) error{Cancel}!?[4]u8 {
-    const end = sys.nowNs() + ms * std.time.ns_per_ms;
-    var rb: [1024]u8 = undefined;
-    while (true) {
-        const left = std.math.divCeil(u64, end -| sys.nowNs(), std.time.ns_per_ms) catch unreachable;
-        if (left == 0) return null;
-        const ready = http.wait(fd, @intCast(left)) catch |e| return if (e == error.Cancel) error.Cancel else null;
-        if (!ready) return null;
-        const got = sys.check(linux.recvfrom(fd, &rb, rb.len, 0, null, null)) catch |e| {
-            if (e == error.Interrupted or sys.last_errno == .AGAIN) continue;
-            return null;
-        };
-        if (answers(rb[0..got], q)) return parseAnswer(rb[0..got], q);
-    }
 }
 
 /// A standard recursive A query for `name`; its length in `pkt`, or null for a bad name.
@@ -232,52 +274,180 @@ test "dns: a reply to another question, for another name or with a name that loo
 test "dns: no query goes out without a random id" {
     const f = struct {
         fn f() bool {
-            return if (query(.{ 127, 0, 0, 1 }, "api.example.com")) |_| false else |e| e == error.NoRandom;
+            return if (query(&.{.{ 127, 0, 0, 1 }}, 53, "api.example.com", 2000)) |_| false else |e| e == error.NoRandom;
         }
     }.f;
     try std.testing.expect(try @import("sandbox.zig").withoutRandom(f));
 }
 
-test "dns: replies from elsewhere and to another query are passed over until the right one or the time limit" {
+test "dns: strangers' replies, a silent server and its late answer, a lost packet, and a server that refuses or says no" {
     const t = std.testing;
-    const sock = struct {
-        fn f(at: *linux.sockaddr.in) !sys.fd_t {
+    const TestServers = struct {
+        const Self = @This();
+        fds: [2]sys.fd_t,
+        port: u16,
+
+        const Asked = struct { q: [512]u8 = undefined, len: usize = 0, from: linux.sockaddr.in = undefined };
+
+        fn bound(ip: [4]u8, port: u16) !sys.fd_t {
             const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0)));
-            at.* = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
-            var len: u32 = @sizeOf(linux.sockaddr.in);
-            _ = try sys.check(linux.bind(fd, @ptrCast(at), len));
-            _ = try sys.check(linux.getsockname(fd, @ptrCast(at), &len));
+            errdefer sys.close(fd);
+            const patience = linux.timeval{ .sec = 20, .usec = 0 };
+            _ = try sys.check(linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVTIMEO, @ptrCast(&patience), @sizeOf(linux.timeval)));
+            var at = linux.sockaddr.in{ .port = std.mem.nativeToBig(u16, port), .addr = @bitCast(ip) };
+            _ = try sys.check(linux.bind(fd, @ptrCast(&at), @sizeOf(linux.sockaddr.in)));
             return fd;
         }
-    }.f;
-    var server_at: linux.sockaddr.in = undefined;
-    var other_at: linux.sockaddr.in = undefined;
-    const server = try sock(&server_at);
-    defer sys.close(server);
-    const other = try sock(&other_at);
-    defer sys.close(other);
-    var pkt: [512]u8 = undefined;
-    const q = pkt[0..buildQuery(&pkt, .{ 7, 8 }, "api.example.com").?];
-    const fd = try ask(.{ 127, 0, 0, 1 }, std.mem.bigToNative(u16, server_at.port), q);
-    defer sys.close(fd);
-    var got: [512]u8 = undefined;
-    var to: linux.sockaddr.in = undefined;
-    var to_len: u32 = @sizeOf(linux.sockaddr.in);
-    try t.expectEqual(q.len, try sys.check(linux.recvfrom(server, &got, got.len, 0, @ptrCast(&to), &to_len)));
-    var r: [256]u8 = undefined;
-    @memcpy(r[0..q.len], q);
-    r[2..12].* = .{ 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0 };
-    r[q.len..][0..16].* = .{ 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 6, 6, 6 };
-    const n = q.len + 16;
-    _ = try sys.check(linux.sendto(other, &r, n, 0, @ptrCast(&to), to_len));
-    r[1] = 9;
-    _ = try sys.check(linux.sendto(server, &r, n, 0, @ptrCast(&to), to_len));
-    r[1] = 8;
-    r[13] = 'x';
-    _ = try sys.check(linux.sendto(server, &r, n, 0, @ptrCast(&to), to_len));
-    r[13] = 'a';
-    try t.expect(try reply(fd, q, 50) == null);
-    r[n - 1] = 1;
-    _ = try sys.check(linux.sendto(server, &r, n, 0, @ptrCast(&to), to_len));
-    try t.expectEqualSlices(u8, &.{ 10, 6, 6, 1 }, &(try reply(fd, q, 2000)).?);
+
+        fn init() !Self {
+            for (0..50) |_| {
+                const a = try bound(.{ 127, 0, 0, 1 }, 0);
+                errdefer sys.close(a);
+                var at: linux.sockaddr.in = undefined;
+                var len: u32 = @sizeOf(linux.sockaddr.in);
+                _ = try sys.check(linux.getsockname(a, @ptrCast(&at), &len));
+                const port = std.mem.bigToNative(u16, at.port);
+                const b = bound(.{ 127, 0, 0, 2 }, port) catch {
+                    sys.close(a);
+                    continue;
+                };
+                return .{ .fds = .{ a, b }, .port = port };
+            }
+            return error.NoPort;
+        }
+
+        fn close(s: *Self, i: usize) void {
+            if (s.fds[i] >= 0) sys.close(s.fds[i]);
+            s.fds[i] = -1;
+        }
+
+        fn deinit(s: *Self) void {
+            for (0..s.fds.len) |i| s.close(i);
+        }
+
+        fn next(s: *const Self, i: usize) Asked {
+            var a: Asked = .{};
+            var len: u32 = @sizeOf(linux.sockaddr.in);
+            a.len = sys.check(linux.recvfrom(s.fds[i], &a.q, a.q.len, 0, @ptrCast(&a.from), &len)) catch linux.exit_group(3);
+            return a;
+        }
+
+        fn say(fd: sys.fd_t, a: *const Asked, ip: ?[4]u8) void {
+            var r: [600]u8 = undefined;
+            @memcpy(r[0..a.len], a.q[0..a.len]);
+            r[2..12].* = .{ 0x81, if (ip == null) 0x83 else 0x80, 0, 1, 0, @intFromBool(ip != null), 0, 0, 0, 0 };
+            r[a.len..][0..12].* = .{ 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4 };
+            r[a.len + 12 ..][0..4].* = ip orelse @splat(0);
+            _ = linux.sendto(fd, &r, a.len + @as(usize, if (ip == null) 0 else 16), 0, @ptrCast(&a.from), @sizeOf(linux.sockaddr.in));
+        }
+
+        fn run(s: *const Self, ms: u64, comptime play: fn (*const Self) bool) !?[4]u8 {
+            const pid = try sys.check(linux.fork());
+            if (pid == 0) linux.exit_group(if (play(s)) 0 else 1);
+            const ip = query(&.{ .{ 127, 0, 0, 1 }, .{ 127, 0, 0, 2 } }, s.port, "api.example.com", ms);
+            var status: u32 = 0;
+            _ = try sys.check(linux.wait4(@intCast(pid), &status, 0, null));
+            try std.testing.expectEqual(@as(u32, 0), status);
+            return ip;
+        }
+    };
+    {
+        var s = try TestServers.init();
+        defer s.deinit();
+        const wrong = struct {
+            fn f(on: *const TestServers) bool {
+                var a = on.next(0);
+                const bad = [4]u8{ 10, 6, 6, 6 };
+                const other = TestServers.bound(.{ 127, 0, 0, 1 }, 0) catch return false;
+                TestServers.say(other, &a, bad);
+                a.q[1] ^= 1;
+                TestServers.say(on.fds[0], &a, bad);
+                a.q[1] ^= 1;
+                a.q[13] = 'x';
+                TestServers.say(on.fds[0], &a, bad);
+                a.q[13] = 'a';
+                return true;
+            }
+
+            fn thenRight(on: *const TestServers) bool {
+                if (!f(on)) return false;
+                const a = on.next(0);
+                TestServers.say(on.fds[0], &a, .{ 10, 6, 6, 1 });
+                return true;
+            }
+        };
+        try t.expect(try s.run(200, wrong.f) == null);
+        s.deinit();
+        s = try TestServers.init();
+        try t.expectEqualSlices(u8, &.{ 10, 6, 6, 1 }, &(try s.run(2000, wrong.thenRight)).?);
+    }
+    {
+        var s = try TestServers.init();
+        defer s.deinit();
+        const play = struct {
+            fn silent(on: *const TestServers) bool {
+                _ = on.next(0);
+                const b = on.next(1);
+                TestServers.say(on.fds[1], &b, .{ 10, 0, 0, 2 });
+                return true;
+            }
+
+            fn late(on: *const TestServers) bool {
+                const a = on.next(0);
+                const b = on.next(1);
+                TestServers.say(on.fds[1], &b, null);
+                var none: [0]linux.pollfd = .{};
+                _ = sys.poll(&none, 0, 50);
+                TestServers.say(on.fds[0], &a, .{ 10, 0, 0, 1 });
+                return true;
+            }
+        };
+        try t.expectEqualSlices(u8, &.{ 10, 0, 0, 2 }, &(try s.run(2000, play.silent)).?);
+        try t.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, &(try s.run(2000, play.late)).?);
+    }
+    {
+        var s = try TestServers.init();
+        defer s.deinit();
+        s.close(1);
+        const play = struct {
+            fn f(on: *const TestServers) bool {
+                const a = on.next(0);
+                const again = on.next(0);
+                TestServers.say(on.fds[0], &a, .{ 10, 0, 0, 1 });
+                return std.mem.eql(u8, a.q[0..a.len], again.q[0..again.len]);
+            }
+        }.f;
+        try t.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, &(try s.run(2000, play)).?);
+    }
+    {
+        const long = 400_000;
+        var s = try TestServers.init();
+        defer s.deinit();
+        const play = struct {
+            fn no(on: *const TestServers) bool {
+                const a = on.next(0);
+                TestServers.say(on.fds[0], &a, null);
+                return second(on);
+            }
+
+            fn second(on: *const TestServers) bool {
+                const b = on.next(1);
+                TestServers.say(on.fds[1], &b, .{ 10, 0, 0, 2 });
+                return true;
+            }
+
+            fn none(_: *const TestServers) bool {
+                return true;
+            }
+        };
+        try t.expectEqualSlices(u8, &.{ 10, 0, 0, 2 }, &(try s.run(long, play.no)).?);
+        s.close(0);
+        try t.expectEqualSlices(u8, &.{ 10, 0, 0, 2 }, &(try s.run(long, play.second)).?);
+        s.close(1);
+        const t0 = sys.nowNs();
+        try t.expect(try s.run(long, play.none) == null);
+        try t.expect(try query(&.{.{ 255, 255, 255, 255 }}, s.port, "api.example.com", long) == null);
+        try t.expect(try query(&.{}, s.port, "api.example.com", long) == null);
+        try t.expect(sys.nowNs() - t0 < 100 * std.time.ns_per_s);
+    }
 }
