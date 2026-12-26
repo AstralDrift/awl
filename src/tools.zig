@@ -753,7 +753,10 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         r.open_items = n.of - n.done;
     } else if (tool == .bash) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
-        defer gitlogin.drop();
+        defer {
+            tellPushes(out);
+            gitlogin.drop();
+        }
         ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
         if (p.network and sandbox.no_net) {
@@ -832,10 +835,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if ((sweepGuarded(out, git) or (!upstream and blockedGuarded(out.items()[base..]))) and git) guardedHint(out, p.command.v);
         if (!r.ok and failedOnHiddenDockerSocket(out.items()[base..])) dockerHint(out);
         if (upstream) out.add("\n[the push went through. Only its upstream was not saved, as .git/config is read-only here: nothing to do again; name the remote and branch in the next push or pull]");
-        for (gitlogin.pushed(a) catch &.{}) |branch| {
-            ui.note("pushed {s} to {s} (Full access)", .{ branch, gitlogin.pushedTo() });
-            out.print("\n[pushed {s} to {s}, by Full access's rules]", .{ branch, gitlogin.pushedTo() });
-        }
+        tellPushes(out);
         const advice = gitlogin.advice(out.items()[base..], online);
         if (advice.len > 0) {
             ui.note("no login for this command: {s}", .{advice});
@@ -1748,6 +1748,19 @@ var guard_ok = false;
 var net_once = false;
 /// Set for one plan-mode command: it runs in its own sandbox with the project read-only.
 var ro_once = false;
+
+fn tellPushes(out: *Buf) void {
+    if (gitlogin.lent_by != .full) return;
+    gitlogin.finish();
+    var all = gitlogin.pushes();
+    while (all.next()) |x| {
+        const what = if (x.sure) "pushed" else "may have pushed";
+        const unsure = if (x.sure) "" else "; awl did not get the host's answer";
+        ui.note("{s} {s} to {s} (Full access{s})", .{ what, x.name, gitlogin.pushedTo(), unsure });
+        out.print("\n[{s} {s} to {s}, by Full access's rules{s}]", .{ what, x.name, gitlogin.pushedTo(), unsure });
+    }
+    gitlogin.pushesSaid();
+}
 
 /// A command that wants the network: the user approves this one call, in every mode but full
 /// (the question shows the exact command). With nobody to ask, no.

@@ -54,6 +54,9 @@ tests/sandbox.sh | ESCAPED-full-nested | the project's own repository is its ori
 tests/sandbox.sh | ESCAPED-full-repointed | and as it was when awl started
 tests/sandbox.sh | ESCAPED-full-gh | gh pr create without asking in the project's own repository only
 tests/sandbox.sh | ESCAPED-full-token | the token stays out of the project in Full access
+tests/sandbox.sh | ESCAPED-full-hidden | a workflow folder that the push leaves out, as the host has it, is a change; one that cannot be had stops the push
+tests/sandbox.sh | ESCAPED-full-turned | git settings that commands can write do not say which repository is the project's own
+tests/sandbox.sh | full unseen | a push whose command ended before the host answered is named, as one that may have gone through
 tests/sandbox.sh | full record | the session record says whether Full access or a yes lent the login
 tests/sandbox.sh | ESCAPED-include | nor one that a file commands can write names, included by the user's git config
 tests/sandbox.sh | ESCAPED-include-long | nor when that file is too long for awl to read

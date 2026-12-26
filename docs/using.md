@@ -92,6 +92,7 @@ login for. The command never sees the login ([Safety](safety.md)). When a login 
 - **In Full access nobody asks.** awl then pushes to branches of this project's `origin` other than the default one, and opens pull requests there. The
   default branch, force pushes, tags, deleting a branch, changes of `.github/workflows` and other repositories are refused: do those yourself with `!`
   ([Safety](safety.md)). Each push shows a line like `pushed fix-login to github.com/you/repo (Full access)`.
+  From a shallow clone nothing is pushed: run `git fetch --unshallow` first.
 - `/network on` asks nothing and lends no login: turn it off, or push yourself with `!git push`.
 - `gh pr create` and `gh pr view` work the same way, and `git push && gh pr create` is one question. Reviewers, labels, assignees
   and other `gh` commands do not get the login: run them with `!`. So do Git LFS uploads.

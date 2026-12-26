@@ -513,6 +513,8 @@ pub fn remember() void {
     start_remotes = if (sandbox.on) remotesNow() else null;
 }
 
+const unsure_settings = "git's settings for this project's remotes come from a file that the model's commands can write, or awl cannot read them all, so Full access does not lend the login. Run the command yourself";
+
 fn ownRepo(a: Allocator) (Allocator.Error || error{Cancel})!?Repo {
     const began = start_remotes orelse {
         reason = "Full access lends the login for this project's own repository only, and awl found none that it can be sure of when it started (no .git, or a .git/config that includes other files)";
@@ -522,10 +524,43 @@ fn ownRepo(a: Allocator) (Allocator.Error || error{Cancel})!?Repo {
         reason = "the project's remotes changed since awl started, so Full access does not lend the login. Start awl again, or run the command yourself";
         return null;
     }
-    const git = try std.mem.concat(a, u8, &.{ quiet_git, "/usr/bin/git -C ", try quoted(a, sandbox.root), " " });
-    const cfg = Config{ .text = try sh(a, &.{ git, "config --null --includes --get-regexp '^remote\\.'" }) orelse "" };
+    const at = try quoted(a, sandbox.root);
+    const list = try sh(a, &.{ quiet_git, "{ /usr/bin/git -C ", at, " config --null --includes --show-origin --show-scope --get-regexp '^(remote|url)\\.'; [ $? -le 1 ]; }" }) orelse {
+        reason = unsure_settings;
+        return null;
+    };
+    var own: std.ArrayList(u8) = .empty;
+    var settled: std.ArrayList(u8) = .empty;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, list, 0);
+    while (it.next()) |scope| {
+        const origin = it.next() orelse break;
+        const kv = it.next() orelse "";
+        if (it.peek() == null) {
+            reason = unsure_settings;
+            return null;
+        }
+        if (eql(u8, scope, "local") or eql(u8, scope, "worktree")) {
+            try own.appendSlice(a, kv);
+            try own.append(a, 0);
+        } else if (std.mem.startsWith(u8, origin, "file:")) {
+            if (!std.mem.startsWith(u8, origin, "file:/") or sandbox.exposed(origin[5..])) {
+                reason = unsure_settings;
+                return null;
+            }
+        } else if (!eql(u8, scope, "command")) {
+            reason = unsure_settings;
+            return null;
+        }
+        if (eql(u8, scope, "local") or eql(u8, scope, "worktree")) continue;
+        const cut = std.mem.indexOfScalar(u8, kv, '\n') orelse kv.len;
+        try settled.appendSlice(a, try std.fmt.allocPrint(a, "GIT_CONFIG_KEY_{d}={s} GIT_CONFIG_VALUE_{d}={s} ", .{ n, try quoted(a, kv[0..cut]), n, try quoted(a, if (cut == kv.len) "true" else kv[cut + 1 ..]) }));
+        n += 1;
+    }
+    const cfg = Config{ .text = own.items };
     const name = if (try cfg.get(a, "remote.", "origin", ".url") != null) "origin" else cfg.onlyRemote() orelse "";
-    if (name.len > 0) if (try sh(a, &.{ git, "remote get-url --push -- ", try quoted(a, name) })) |url| switch (try whereIs(a, url[0 .. std.mem.indexOfScalar(u8, url, '\n') orelse url.len])) {
+    const only_these = try std.fmt.allocPrint(a, "GIT_CONFIG_COUNT={d} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null /usr/bin/git -c safe.directory='*' -C ", .{n});
+    if (name.len > 0) if (try sh(a, &.{ quiet_git, settled.items, only_these, at, " remote get-url --push -- ", try quoted(a, name) })) |url| switch (try whereIs(a, url[0 .. std.mem.indexOfScalar(u8, url, '\n') orelse url.len])) {
         .repo => |r| return r,
         else => {},
     };
@@ -537,13 +572,22 @@ fn sameRepo(x: Repo, y: Repo) bool {
     return eql(u8, x.host, y.host) and std.ascii.eqlIgnoreCase(repoPath(x), repoPath(y));
 }
 
+fn removeOld(sessions: []const u8) void {
+    var b: [900]u8 = undefined;
+    var out: [1]u8 = undefined;
+    var err: [100]u8 = undefined;
+    var err_n: usize = 0;
+    if (std.mem.indexOfScalar(u8, sessions, '\'') != null) return;
+    _ = auth.run(std.fmt.bufPrint(&b, "cd '{s}' && for d in push-*-* gh-*-*; do p=${{d#*-}}; p=${{p%%-*}}; [ -d \"$d\" ] && [ ! -e \"/proc/$p\" ] && rm -rf \"$d\"; done", .{sessions}) catch return, &out, &err, &err_n);
+}
+
 fn removeAll(dir: []const u8) void {
     if (dir.len == 0) return;
     var b: [300]u8 = undefined;
     var out: [1]u8 = undefined;
     var err: [100]u8 = undefined;
     var err_n: usize = 0;
-    _ = auth.run(std.fmt.bufPrint(&b, "rm -rf '{s}'", .{dir}) catch return, &out, &err, &err_n);
+    _ = auth.run(std.fmt.bufPrint(&b, "for i in 1 2 3 4 5; do rm -rf '{s}' 2>/dev/null && break; sleep 0.2; done", .{dir}) catch return, &out, &err, &err_n);
 }
 var login: ?[2][]const u8 = null;
 var reason: []const u8 = "";
@@ -561,7 +605,7 @@ fn refusal(text: []const u8) ?Target {
     return null;
 }
 
-pub fn drop() void {
+pub fn finish() void {
     for ([_]*linux.pid_t{ &pid, &gh_pid }) |p| {
         if (p.* > 0) {
             _ = linux.kill(p.*, .KILL);
@@ -570,6 +614,10 @@ pub fn drop() void {
         }
         p.* = 0;
     }
+}
+
+pub fn drop() void {
+    finish();
     if (gh_dir.len > 0) {
         var b: [200]u8 = undefined;
         for ([_][]const u8{ "/s", "/config.yml" }) |f| _ = linux.unlink(std.fmt.bufPrintZ(&b, "{s}{s}", .{ gh_dir, f }) catch continue);
@@ -628,7 +676,9 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
                 } else if (target) |t| if (!sameRepo(t.repo, own.?)) {
                     target = null;
                     reason = try std.mem.concat(a, u8, &.{ "Full access lends the login for ", own.?.host, repoPath(own.?), " only, this project's own repository. Run the command yourself" });
-                } else {} else if (reason.len == 0) reason = "awl could not tell from the command line which repository it is for. Run git push as a command of its own";
+                } else {
+                    target.?.repo.path = own.?.path;
+                } else if (reason.len == 0) reason = "awl could not tell from the command line which repository it is for. Run git push as a command of its own";
             }
             if (uses.gh) |g| if (!ghShown()) {
                 const r = if (own != null) try ghRepo(a, g) else null;
@@ -719,7 +769,7 @@ fn ghRelayFor(r: Repo, token: []const u8) !linux.pid_t {
     var sb: [400]u8 = undefined;
     const sessions = session.dirPath(&sb) orelse return error.NoFolder;
     session.mkdirs(sessions);
-    const dir = try std.fmt.allocPrint(a, "{s}/gh-{s}", .{ sessions, hex[0..8] });
+    const dir = try std.fmt.allocPrint(a, "{s}/gh-{d}-{s}", .{ sessions, linux.getpid(), hex[0..8] });
     var un: linux.sockaddr.un = .{ .path = @splat(0) };
     const at = try std.fmt.bufPrintZ(&un.path, "{s}/s", .{dir});
     var zb: [200]u8 = undefined;
@@ -786,7 +836,8 @@ fn relayFor(t: Target) !linux.pid_t {
         var sb: [400]u8 = undefined;
         const sessions = session.dirPath(&sb) orelse return error.NoFolder;
         session.mkdirs(sessions);
-        const dir = try std.fmt.allocPrint(a, "{s}/push-{s}", .{ sessions, pass2[0..8] });
+        removeOld(sessions);
+        const dir = try std.fmt.allocPrint(a, "{s}/push-{d}-{s}", .{ sessions, linux.getpid(), pass2[0..8] });
         if (std.mem.indexOfScalar(u8, dir, '\'') != null or dir.len > 200) return error.NoFolder;
         var zb: [300]u8 = undefined;
         _ = try sys.check(linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o700));
@@ -850,12 +901,34 @@ pub fn lent(out: *Buf) void {
     out.print("; {s} {s} as {s}, through awl", .{ if (lent_by == .full) "Full access let it" else "it could", can, account });
 }
 
-pub fn pushed(a: Allocator) Allocator.Error![]const []const u8 {
-    const p = page orelse return &.{};
-    var out: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.splitScalar(u8, p.text[0..@min(@atomicLoad(usize, &p.n, .seq_cst), p.text.len)], '\n');
-    while (it.next()) |name| if (name.len > 0 and it.peek() != null) try out.append(a, name);
-    return out.items;
+pub const Pushes = struct {
+    text: []const u8,
+    at: usize = 0,
+
+    pub const Push = struct { name: []const u8, sure: bool };
+
+    pub fn next(p: *Pushes) ?Push {
+        while (std.mem.indexOfScalarPos(u8, p.text, p.at, '\n')) |end| {
+            const l = p.text[p.at..end];
+            p.at = end + 1;
+            if (l.len < 2 or l[0] != '?') continue;
+            var rest = std.mem.splitScalar(u8, p.text[p.at..], '\n');
+            const then: u8 = while (rest.next()) |x| {
+                if (x.len > 1 and eql(u8, x[1..], l[1..])) break x[0];
+            } else '?';
+            if (then != '-') return .{ .name = l[1..], .sure = then == '+' };
+        }
+        return null;
+    }
+};
+
+pub fn pushes() Pushes {
+    const p = page orelse return .{ .text = "" };
+    return .{ .text = p.text[0..@min(@atomicLoad(usize, &p.n, .seq_cst), p.text.len)] };
+}
+
+pub fn pushesSaid() void {
+    if (page) |p| @atomicStore(usize, &p.n, 0, .seq_cst);
 }
 
 pub fn pushedTo() []const u8 {
@@ -875,7 +948,7 @@ pub fn upstreamUnsaved(said: []const u8) bool {
     return config;
 }
 
-const Shared = extern struct { dot_git: u32 = 0, n: usize = 0, text: [4000]u8 = undefined };
+const Shared = extern struct { dot_git: u32 = 0, n: usize = 0, text: [32 << 10]u8 = undefined };
 const Rules = struct { dir: []const u8, pass: []const u8, proxy: []const u8 };
 const Service = enum { read, push };
 const Ask = struct { service: Service, post: bool, other: []const u8 = "" };
@@ -1118,23 +1191,26 @@ const Relay = struct {
         }
         const kind = "application/x-git-receive-pack-result";
         if (squeezed) return error.Http;
+        const turn = try sys.open(try std.fmt.allocPrint(a, "{s}/turn", .{r.rules.?.dir}), .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600);
+        while (linux.errno(linux.flock(turn, std.posix.LOCK.EX)) == .INTR) {}
         var secret: [8]u8 = undefined;
         try sys.random(&secret);
         const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ r.rules.?.dir, &std.fmt.bytesToHex(secret, .lower) });
         var zb: [300]u8 = undefined;
         _ = try sys.check(linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o700));
+        defer removeAll(dir);
         const f = try sys.open(try std.fmt.allocPrint(a, "{s}/push", .{dir}), .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o600);
         var head = Buf.init(1 << 20);
         var size: usize = 0;
         while (try rq.body()) |b| {
             size += b.len;
-            if (size > pushcheck.most_bytes) return say(c, 403, "awl: Full access checks pushes of up to 256 MB. The user can push: ! and the command at awl's prompt.");
+            if (size > pushcheck.most_bytes) return stop(c, a, head.items(), "Full access checks pushes of up to 256 MB. The user can push: ! and the command at awl's prompt");
             if (!head.full()) head.add(b[0..@min(b.len, (1 << 20) - head.len)]);
             try sys.writeAll(f, b);
         }
         const q = switch (try pushcheck.parse(a, head.items())) {
             .probe => return send(c, kind, ""),
-            .refuse => |text| return say(c, 403, try std.fmt.allocPrint(a, "awl: {s}.", .{text})),
+            .refuse => |text| return stop(c, a, head.items(), text),
             .request => |x| x,
         };
         const up = r.ask(a, "/info/refs?service=git-upload-pack", null) catch |e| return failed(c, r.repo.host, if (e == error.Tls) @import("tls.zig").detail else "no answer");
@@ -1149,17 +1225,39 @@ const Relay = struct {
             break :blk false;
         };
         if (!good) return send(c, kind, try pushcheck.refusal(a, q));
-        const got = r.ask(a, "/git-receive-pack", .{ .fd = f, .size = size }) catch return failed(c, r.repo.host, "the connection broke");
+        if (!r.note('?', q, null)) return stop(c, a, head.items(), "this command pushed more branches than awl can show. Push the rest in another command");
+        const got = r.ask(a, "/git-receive-pack", .{ .fd = f, .size = size }) catch return failed(c, r.repo.host, "the connection broke, and awl cannot tell whether the push went through");
+        if (got.status / 100 == 4) _ = r.note('+', q, &.{});
         if (got.status != 200) return say(c, 403, try std.fmt.allocPrint(a, "awl: {s} answered {d}: {s}", .{ r.repo.host, got.status, plainText(a, got.body) }));
-        for (try pushcheck.accepted(a, got.body, q.side_band)) |name| r.note(name);
+        if (pushcheck.accepted(a, got.body, q.side_band)) |names| {
+            _ = r.note('+', q, names);
+        } else |e| if (e == error.OutOfMemory) return e;
         return send(c, kind, got.body);
     }
 
-    fn note(r: *const Relay, name: []const u8) void {
-        const at = @atomicRmw(usize, &r.shared.n, .Add, name.len + 1, .seq_cst);
-        if (at + name.len + 1 > r.shared.text.len) return;
-        @memcpy(r.shared.text[at..][0..name.len], name);
-        r.shared.text[at + name.len] = '\n';
+    fn note(r: *const Relay, mark: u8, q: pushcheck.Request, of: ?[]const []const u8) bool {
+        var need: usize = 0;
+        for (q.updates) |x| need += x.ref.len - 9;
+        const room = r.shared.text.len;
+        if (mark == '?' and @atomicLoad(usize, &r.shared.n, .seq_cst) + 2 * need > room) return false;
+        for (q.updates) |x| {
+            const name = x.ref["refs/heads/".len..];
+            const sign = if (of) |list| blk: {
+                for (list) |ok| if (eql(u8, ok, name)) break :blk mark;
+                break :blk '-';
+            } else mark;
+            const at = @atomicRmw(usize, &r.shared.n, .Add, name.len + 2, .seq_cst);
+            if (at + name.len + 2 > room) return false;
+            r.shared.text[at] = sign;
+            @memcpy(r.shared.text[at + 1 ..][0..name.len], name);
+            r.shared.text[at + 1 + name.len] = '\n';
+        }
+        return true;
+    }
+
+    fn stop(c: i32, a: Allocator, head: []const u8, why_not: []const u8) !void {
+        if (try pushcheck.stopped(a, head, why_not)) |body| return send(c, "application/x-git-receive-pack-result", body);
+        return say(c, 403, try std.fmt.allocPrint(a, "awl: {s}.", .{why_not}));
     }
 
     fn plainText(a: Allocator, body: []const u8) []const u8 {

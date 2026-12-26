@@ -39,7 +39,7 @@ fn isId(s: []const u8) bool {
 }
 
 fn has(list: []const u8, word: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, list, " \n");
+    var it = std.mem.tokenizeAny(u8, list, " \t\n");
     while (it.next()) |w| if (eql(u8, w, word) or (startsWith(u8, w, word) and w.len > word.len and w[word.len] == '=')) return true;
     return false;
 }
@@ -59,12 +59,14 @@ pub fn parse(a: Allocator, body: []const u8) Allocator.Error!Parsed {
             text = text[0..z];
         };
         text = std.mem.trimEnd(u8, text, "\n");
+        if (startsWith(u8, text, "shallow ")) return .{ .refuse = "this clone is shallow, and awl cannot check a push from one. Run `git fetch --unshallow` yourself, then push again" };
         if (text.len < 83 or text[40] != ' ' or text[81] != ' ' or !isId(text[0..40]) or !isId(text[41..81])) return unread;
         if (updates.items.len == 100) return .{ .refuse = "awl checks at most 100 branches in one push" };
         try updates.append(a, .{ .old = text[0..40], .new = text[41..81], .ref = text[82..] });
     }
     for ([_][]const u8{ "push-options", "push-cert" }) |c| if (has(caps, c)) return .{ .refuse = "push options and signed pushes are not lent the login without a question" };
     if (updates.items.len == 0) return unread;
+    if (!has(caps, "report-status") and !has(caps, "report-status-v2")) return .{ .refuse = "this push does not ask the host for its answer, so nobody would see what it did" };
     for (updates.items, 0..) |u, i| for (updates.items[0..i]) |o| if (eql(u8, u.ref, o.ref)) return unread;
     if (at < body.len and !startsWith(u8, body[at..], "PACK")) return unread;
     return .{ .request = .{ .updates = updates.items, .side_band = has(caps, "side-band-64k"), .pack_at = at } };
@@ -140,16 +142,25 @@ pub fn refusal(a: Allocator, r: Request) Allocator.Error![]const u8 {
     return out.items;
 }
 
-pub fn accepted(a: Allocator, reply: []const u8, side_band: bool) Allocator.Error![]const []const u8 {
+pub fn stopped(a: Allocator, head: []const u8, why: []const u8) Allocator.Error!?[]const u8 {
+    if (std.mem.indexOf(u8, head[0..@min(head.len, 4000)], " side-band-64k") == null) return null;
+    var out: std.ArrayList(u8) = .empty;
+    try line(a, &out, "\x02", try std.fmt.allocPrint(a, "awl: {s}.\n", .{why}));
+    try line(a, &out, "\x03", "awl refused this push\n");
+    try out.appendSlice(a, "0000");
+    return out.items;
+}
+
+pub fn accepted(a: Allocator, reply: []const u8, side_band: bool) (Allocator.Error || error{Bad})![]const []const u8 {
     var inner: std.ArrayList(u8) = .empty;
     if (side_band) {
         var at: usize = 0;
-        while (nextLine(reply, &at) catch null) |l| if (l.text.len > 0 and l.text[0] == 1) try inner.appendSlice(a, l.text[1..]);
+        while (try nextLine(reply, &at)) |l| if (l.text.len > 0 and l.text[0] == 1) try inner.appendSlice(a, l.text[1..]);
     } else try inner.appendSlice(a, reply);
     var refs: std.ArrayList([]const u8) = .empty;
     var at: usize = 0;
     var unpacked = false;
-    while (nextLine(inner.items, &at) catch null) |l| {
+    while (try nextLine(inner.items, &at)) |l| {
         const text = std.mem.trimEnd(u8, l.text, "\n");
         if (eql(u8, text, "unpack ok")) unpacked = true;
         if (unpacked and startsWith(u8, text, "ok refs/heads/")) try refs.append(a, text["ok refs/heads/".len..]);
@@ -177,21 +188,43 @@ fn commitsIn(a: Allocator, text: []const u8) (Allocator.Error || error{Bad})![]c
 
 const Workflows = std.StringHashMapUnmanaged([]const u8);
 
-fn workflowsIn(a: Allocator, ids: []const []const u8, text: []const u8) (Allocator.Error || error{Bad})!Workflows {
-    var out: Workflows = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    for (ids) |id| {
-        const root = it.next() orelse return error.Bad;
-        const folder = it.next() orelse return error.Bad;
-        const flows = it.next() orelse return error.Bad;
-        if (std.mem.indexOf(u8, root, " tree ") != 40) return error.Bad;
-        const gone = std.mem.endsWith(u8, flows, " missing");
-        if (gone and !startsWith(u8, flows, id)) return error.Bad;
-        if (!gone and (flows.len < 41 or !isId(flows[0..40]))) return error.Bad;
-        if (std.mem.endsWith(u8, folder, " missing") and !(startsWith(u8, folder, id) and gone)) return error.Bad;
-        try out.put(a, id, if (gone) "" else flows[0..40]);
+const Object = struct { id: []const u8, kind: []const u8, bytes: []const u8 };
+
+fn nextObject(text: []const u8, at: *usize) error{Bad}!?Object {
+    if (at.* == text.len) return null;
+    const end = std.mem.indexOfScalarPos(u8, text, at.*, '\n') orelse return error.Bad;
+    var it = std.mem.splitScalar(u8, text[at.*..end], ' ');
+    const id = it.next() orelse return error.Bad;
+    const kind = it.next() orelse return error.Bad;
+    const size = std.fmt.parseInt(usize, it.next() orelse return error.Bad, 10) catch return error.Bad;
+    if (!isId(id) or it.next() != null or size >= text.len - end) return error.Bad;
+    const bytes = text[end + 1 ..][0..size];
+    at.* = end + 1 + size;
+    if (at.* >= text.len or text[at.*] != '\n') return error.Bad;
+    at.* += 1;
+    return .{ .id = id, .kind = kind, .bytes = bytes };
+}
+
+const Entry = struct { mode: []const u8, id: [40]u8 };
+
+fn entryOf(tree: []const u8, name: []const u8) error{Bad}!?Entry {
+    var found: ?Entry = null;
+    var at: usize = 0;
+    while (at < tree.len) {
+        const space = std.mem.indexOfScalarPos(u8, tree, at, ' ') orelse return error.Bad;
+        const zero = std.mem.indexOfScalarPos(u8, tree, space, 0) orelse return error.Bad;
+        if (tree.len - zero - 1 < 20) return error.Bad;
+        if (eql(u8, tree[space + 1 .. zero], name)) {
+            if (found != null) return error.Bad;
+            found = .{ .mode = tree[at..space], .id = std.fmt.bytesToHex(tree[zero + 1 ..][0..20], .lower) };
+        }
+        at = zero + 21;
     }
-    return out;
+    return found;
+}
+
+fn isTree(mode: []const u8) bool {
+    return eql(u8, std.mem.trimStart(u8, mode, "0"), "40000");
 }
 
 const Kept = enum { yes, no, ask_base };
@@ -238,7 +271,7 @@ const Git = struct {
     }
 
     fn read(g: Git, name: []const u8) !?[]const u8 {
-        var b = Buf.init(4 << 20);
+        var b = Buf.init(64 << 20);
         const f = sys.open(try g.path(name), .{ .CLOEXEC = true }, 0) catch return null;
         defer sys.close(f);
         while (!b.full()) {
@@ -274,7 +307,7 @@ pub fn check(a: Allocator, p: Place, r: Request) !bool {
         }
     }
     if (!good) return false;
-    _ = try g.sh(&.{ try std.fmt.allocPrint(a, "tail -c +{d} push", .{r.pack_at + 1}), " >c.git/objects/pack/pack-push.pack && g index-pack --fsck-objects c.git/objects/pack/pack-push.pack >/dev/null 2>&1" }) orelse return all(r, "the objects in this push are damaged or not complete");
+    _ = try g.sh(&.{ try std.fmt.allocPrint(a, "tail -c +{d} push", .{r.pack_at + 1}), " >c.git/objects/pack/pack-push.pack && g index-pack c.git/objects/pack/pack-push.pack >/dev/null 2>&1" }) orelse return all(r, "the objects in this push are damaged or not complete");
     var news: std.ArrayList(u8) = .empty;
     for (r.updates) |*u| {
         const kind = try g.sh(&.{ "g cat-file -t ", u.new }) orelse return all(r, unsure);
@@ -330,19 +363,74 @@ fn hostHas(refs: []const u8, name: []const u8) []const u8 {
     return none;
 }
 
+fn objects(g: Git, ids: []const []const u8) !?std.StringHashMapUnmanaged([]const u8) {
+    var out: std.StringHashMapUnmanaged([]const u8) = .empty;
+    if (ids.len == 0) return out;
+    var q: std.ArrayList(u8) = .empty;
+    for (ids) |id| {
+        try q.appendSlice(g.a, id);
+        try q.append(g.a, '\n');
+    }
+    try g.write("ask", q.items);
+    _ = try g.sh(&.{"g cat-file --batch <ask >told"}) orelse return null;
+    const text = try g.read("told") orelse return null;
+    var at: usize = 0;
+    for (ids) |id| {
+        const o = (nextObject(text, &at) catch return null) orelse return null;
+        if (!eql(u8, o.id, id) or !eql(u8, o.kind, "tree")) return null;
+        try out.put(g.a, id, o.bytes);
+    }
+    return if (at == text.len) out else null;
+}
+
 fn workflowsOf(g: Git, ids: []const []const u8) !?Workflows {
-    if (ids.len == 0) return .empty;
+    var out: Workflows = .empty;
+    if (ids.len == 0) return out;
     var q: std.ArrayList(u8) = .empty;
     for (ids) |id| {
         if (!isId(id)) return null;
-        for ([_][]const u8{ "^{tree}\n", ":.github\n", ":.github/workflows\n" }) |s| {
-            try q.appendSlice(g.a, id);
-            try q.appendSlice(g.a, s);
-        }
+        try q.appendSlice(g.a, id);
+        try q.appendSlice(g.a, "^{tree}\n");
     }
     try g.write("ask", q.items);
-    _ = try g.sh(&.{"g cat-file --batch-check <ask >told"}) orelse return null;
-    return workflowsIn(g.a, ids, try g.read("told") orelse return null) catch return null;
+    _ = try g.sh(&.{"g cat-file --batch-check='%(objectname) %(objecttype)' <ask >told"}) orelse return null;
+    const text = try g.read("told") orelse return null;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var unique: std.ArrayList([]const u8) = .empty;
+    var roots: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    for (ids) |_| {
+        const l = it.next() orelse return null;
+        if (l.len != 45 or !isId(l[0..40]) or !eql(u8, l[40..], " tree")) return null;
+        try roots.append(g.a, l[0..40]);
+        if (!(try seen.getOrPut(g.a, l[0..40])).found_existing) try unique.append(g.a, l[0..40]);
+    }
+    const trees = try objects(g, unique.items) orelse return null;
+    var folders: std.ArrayList([]const u8) = .empty;
+    var under: std.StringHashMapUnmanaged(Entry) = .empty;
+    for (unique.items) |root| {
+        const e = entryOf(trees.get(root).?, ".github") catch return null;
+        const x = e orelse continue;
+        try under.put(g.a, root, x);
+        const id = try g.a.dupe(u8, &x.id);
+        if (isTree(x.mode) and !(try seen.getOrPut(g.a, id)).found_existing) try folders.append(g.a, id);
+    }
+    const inner = try objects(g, folders.items) orelse return null;
+    for (ids, roots.items) |id, root| {
+        const x = under.get(root) orelse {
+            try out.put(g.a, id, "");
+            continue;
+        };
+        const flows = if (!isTree(x.mode)) x else blk: {
+            const bytes = inner.get(&x.id) orelse trees.get(&x.id) orelse return null;
+            break :blk (entryOf(bytes, "workflows") catch return null) orelse {
+                try out.put(g.a, id, "");
+                continue;
+            };
+        };
+        try out.put(g.a, id, try std.mem.concat(g.a, u8, &.{ flows.mode, " ", &flows.id }));
+    }
+    return out;
 }
 
 const T = std.testing;
@@ -377,6 +465,8 @@ test "parse: a push as git sends it, and every form awl does not know is refused
         try pkt(a, first),
         try std.mem.concat(a, u8, &.{ try pkt(a, first), try pkt(a, none ++ " " ++ id_b ++ " refs/heads/f"), "0000PACK" }),
         try std.mem.concat(a, u8, &.{ try pkt(a, "shallow " ++ id_a), try pkt(a, first), "0000PACK" }),
+        try std.mem.concat(a, u8, &.{ try pkt(a, none ++ " " ++ id_a ++ " refs/heads/f\x00 side-band-64k"), "0000PACK" }),
+        try std.mem.concat(a, u8, &.{ try pkt(a, none ++ " " ++ id_a ++ " refs/heads/f\x00 report-status\tpush-options"), "0000PACK" }),
         try std.mem.concat(a, u8, &.{ try pkt(a, "push-cert\x00push-cert"), "0000PACK" }),
         try std.mem.concat(a, u8, &.{ try pkt(a, none ++ " " ++ id_a ++ " refs/heads/f\x00 report-status push-options"), "0000", try pkt(a, "merge_request.create"), "0000PACK" }),
     }) |bad| try T.expect(try parse(a, bad) == .refuse);
@@ -435,6 +525,14 @@ test "refusal and accepted: git's report, in a side band and without" {
     try T.expectEqual(@as(usize, 0), (try accepted(a, try std.mem.concat(a, u8, &.{ try pkt(a, "unpack broken\n"), try pkt(a, "ok refs/heads/f\n"), "0000" }), false)).len);
 }
 
+test "stopped: a reason that git shows, or none where git could not read it" {
+    var arena = std.heap.ArenaAllocator.init(T.allocator);
+    defer arena.deinit();
+    const said = (try stopped(arena.allocator(), "x\x00 side-band-64k", "too much")).?;
+    try T.expectEqualStrings("0014\x02awl: too much.\n001b\x03awl refused this push\n0000", said);
+    try T.expect(try stopped(arena.allocator(), "x\x00 report-status", "too much") == null);
+}
+
 test "kept: a commit leaves .github/workflows as its parents have it, and a merge takes only the side that changed it" {
     var arena = std.heap.ArenaAllocator.init(T.allocator);
     defer arena.deinit();
@@ -463,13 +561,19 @@ test "kept: a commit leaves .github/workflows as its parents have it, and a merg
     }) |c| try T.expectEqual(c[3], kept(&w, .{ .id = c[0], .parents = c[1] }, c[2]));
 }
 
-test "workflowsIn: git's answers, and one that is not whole is no answer" {
-    var arena = std.heap.ArenaAllocator.init(T.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const tree = id_c ++ " tree 36\n";
-    var w = try workflowsIn(a, &.{ id_a, id_b }, tree ++ tree ++ tree ++ tree ++ id_b ++ ":.github missing\n" ++ id_b ++ ":.github/workflows missing\n");
-    try T.expectEqualStrings(id_c, w.get(id_a).?);
-    try T.expectEqualStrings("", w.get(id_b).?);
-    for ([_][]const u8{ "", tree, tree ++ tree, id_a ++ "^{tree} missing\n" ++ tree ++ tree, tree ++ tree ++ "what\n", tree ++ id_a ++ ":.github missing\n" ++ tree }) |bad| try T.expectError(error.Bad, workflowsIn(a, &.{id_a}, bad));
+test "entryOf and nextObject: a folder as git stores it, and what is cut, doubled or not there is an error, never an empty answer" {
+    const raw = "\x01" ** 20;
+    const one = "100644 a\x00" ++ raw ++ "40000 .github\x00" ++ raw;
+    const e = (try entryOf(one, ".github")).?;
+    try T.expect(isTree(e.mode) and eql(u8, &e.id, "01" ** 20));
+    try T.expect(try entryOf(one, "b") == null and try entryOf("", "b") == null);
+    for ([_][]const u8{ one ++ "120000 .github\x00" ++ raw, one[0 .. one.len - 1], "100644 a", "100644" }) |bad| try T.expectError(error.Bad, entryOf(bad, ".github"));
+    var at: usize = 0;
+    const text = id_a ++ " tree 3\nabc\n" ++ id_b ++ " missing\n";
+    try T.expectEqualStrings("abc", (try nextObject(text, &at)).?.bytes);
+    try T.expectError(error.Bad, nextObject(text, &at));
+    for ([_][]const u8{ id_a ++ " tree 9\nabc\n", id_a ++ " tree 3\nabcd\n", id_a ++ " tree 3\nabc", "x" }) |bad| {
+        at = 0;
+        try T.expectError(error.Bad, nextObject(bad, &at));
+    }
 }

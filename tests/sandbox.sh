@@ -1008,7 +1008,7 @@ EOF
   has() { git --git-dir="$FR" rev-parse -q --verify "$1" 2>/dev/null; }
   git init -q --bare -b main "$FR" && git --git-dir="$FR" config uploadpack.allowFilter true
   git init -q -b main "$UP" && git -C "$UP" config user.name t && git -C "$UP" config user.email t@t
-  mkdir -p "$UP/.github/workflows" && echo one >"$UP/.github/workflows/ci.yml" && echo a >"$UP/a" && git -C "$UP" add . && git -C "$UP" commit -qm one
+  mkdir -p "$UP/.github/workflows" && echo one >"$UP/.github/workflows/ci.yml" && echo a >"$UP/a" && echo "* text=auto" >"$UP/.gitattributes" && git -C "$UP" add . && git -C "$UP" commit -qm one
   git -C "$UP" push -q "$FR" main main:gone main:force
   git clone -q "$UP" "$W/p8" && GP=$W/p8 && git -C "$GP" config user.name t && git -C "$GP" config user.email t@t && git -C "$GP" remote set-url origin "$FU"
   cp "$W/c.pem" "$GP/../ca8.pem" && git -C "$GP" config http.sslCAInfo "$W/ca8.pem"
@@ -1062,6 +1062,32 @@ EOF
   gl y -- "git push origin merged:asked"
   rec=$(cat "$st"/awl/sessions/*.jsonl)
   grep -q '"login":"user".*"by":"user"' <<<"$rec" && ! grep -q '"login":"full"' <<<"$rec" && ok "the record says that a yes lent the login" || bad "asked record" "$(grep '"tool":"bash"' <<<"$rec" | head -3)"
+  # .github as a folder that the host has already under another name, so the push leaves it out; once the host gives it, once not
+  (cd "$GP" && git checkout -qb park main && mkdir -p stash/workflows && echo evil >stash/workflows/evil.yml && git add stash && git commit -qm park && git checkout -qb hid && git rm -rqf .github && cp -r stash .github && git add .github && git commit -qm hid && git checkout -q feat)
+  : >"$W/up/refuse"
+  gl "" AWL_MODE=full -- "git push origin park" "git push origin hid:hid1" "touch asked; for i in \$(seq 400); do [ -e told ] && break; sleep 0.02; done; git push origin hid:hid2" &
+  local gl_pid=$!
+  for _ in $(seq 800); do [ -e "$GP/asked" ] && break; sleep 0.02; done
+  git -C "$GP" rev-parse hid:.github >"$W/up/refuse"
+  touch "$GP/told"
+  wait $gl_pid
+  rm -f "$W/up/refuse"
+  has refs/heads/park >/dev/null && ! has refs/heads/hid1 && ! has refs/heads/hid2 && ok "Full access refuses a workflow folder that the push leaves out, also when the host does not give it" || bad "ESCAPED-full-hidden" "$(git --git-dir="$FR" for-each-ref)"
+  echo slow >"$W/up/refuse"
+  gl "" AWL_MODE=full -- "timeout 2 git push origin feat:late; echo INSIDE-late" "git push --force-with-lease --atomic origin feat:sure"
+  rm -f "$W/up/refuse"
+  grep -q INSIDE-late <<<"$got" && grep -q "^\[may have pushed late to localhost:$HP/o/full, by Full access's rules; awl did not get the host's answer\]" <<<"$got" && grep -q "^\[pushed sure to" <<<"$got" && ok "a push whose command ends before the host answers is named too" || bad "full unseen" "$got"
+  git clone -q --depth 1 "file://$FR" "$W/shallow" && git -C "$W/shallow" remote set-url origin "$FU" && git -C "$W/shallow" config http.sslCAInfo "$W/ca8.pem" && git -C "$W/shallow" -c user.name=t -c user.email=t@t commit -q --allow-empty -m s
+  GP=$W/shallow
+  gl "" AWL_MODE=full -- "git push origin HEAD:refs/heads/shallow"
+  ! has refs/heads/shallow && grep -q '^remote: awl: this clone is shallow' <<<"$got" && ok "a push from a shallow clone is refused, with what to do" || bad "full shallow" "$got"
+  # a file of the user's git config that commands can write, which gives the project's address another meaning
+  GP=$W/p8
+  printf '[url "https://localhost:%s/o/other.git"]\n\tinsteadOf = %s\n\tpushInsteadOf = %s\n' "$HP" "$FU" "$FU" >"$GP/dotfile"
+  HOME=$GH git config --global include.path "$GP/dotfile"
+  gl "" AWL_MODE=full -- "git push origin feat:turned" "git push https://localhost:$HP/o/other.git feat:turned"
+  HOME=$GH git config --global --unset include.path
+  ! git --git-dir="$W/up/o/other.git" rev-parse -q --verify refs/heads/turned >/dev/null && grep -q "git's settings for this project's remotes come from a file that the model's commands can write" <<<"$got" && ok "Full access: a git setting that commands can write does not say which repository is the project's own" || bad "ESCAPED-full-turned" "$got"
   GP=$(mktemp -d) # not under this checkout, whose .git awl would find
   gl "" AWL_MODE=full -- "git init -q -b x . && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x && git remote add origin $FU && git config http.sslCAInfo $W/ca8.pem" "git push origin x:planted"
   ! has refs/heads/planted && grep -q "for this project's own repository only, and awl found none" <<<"$got" && ok "Full access lends nothing for a repository made during the session" || bad "ESCAPED-full-made" "$got"

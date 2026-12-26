@@ -158,11 +158,12 @@
   - **Full access lends the login without asking, for less.** So does `awl -p` with Full access, where nobody is watching. It is lent for a push to a branch of this project's own repository, and
     `gh pr create` and `gh pr view` there. The project's own repository is its `origin` (or its only remote) as it was when awl started.
     awl refuses the default branch, a force push, deleting a branch, tags, push options, signed pushes, any other repository, and every push with a
-    new commit that changes `.github/workflows`; one refused branch refuses the whole push. `git fetch`, `pull` and `clone` get no login.
+    new commit that changes `.github/workflows`; one refused branch refuses the whole push. When the project's remotes changed since then, or a file that
+    commands can write has a say in git's `remote` or `url` settings, it lends nothing. `git fetch`, `pull` and `clone` get no login.
     - The push itself is judged, not the command, so a hook or a script gets no more. awl keeps it in a repository of its own outside the
       sandbox, fetches the branches' history from the host, checks the two together, and sends on exactly what it checked. What it cannot check
-      (over 256 MB, over 2000 new commits, a host that does not answer) it refuses.
-    - One line names each branch that went out, from the host's answer. The session record says whether Full access or a yes lent the login (`awl log` shows it).
+      (over 256 MB, over 2000 new commits, a shallow clone, a folder that the host does not give out, a host that does not answer) it refuses.
+    - One line names each branch that went out, from the host's answer. When awl did not get that answer, for example as the command was stopped, it says `may have pushed`. The session record says whether Full access or a yes lent the login (`awl log` shows it).
     - **What this still allows, with nobody asked:** any program in the command can add commits to any branch but the default one, also one that somebody
       else works on or that a deployment follows, make new branches, and open pull requests. A push can start the workflows the repository has, and they run the
       files in the push, with whatever secrets they are given.
