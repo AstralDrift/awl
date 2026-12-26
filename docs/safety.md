@@ -640,7 +640,8 @@ Docker lets no mount be put there.
 
 One container serves the session, as one bubblewrap sandbox does: each command joins it (`docker exec`),
 so a server a background job starts is reachable from the next command. As there, a signal from inside
-(`kill -9 -1`) ends the processes in it, not the sandbox. awl itself, read-only at
+(`kill -9 -1`) ends the processes in it, not the sandbox (bubblewrap's needs `/usr/bin/setpriv`, of util-linux, for that; without
+it such a signal ends the sandbox, and the next command says so). awl itself, read-only at
 `/.awl/awl`, is its first process and runs each command, with the same seccomp filter and its own
 process group; when awl's side of a command is killed (a timeout, Ctrl-C, awl exiting) that group gets
 TERM, then KILL half a second later. What runs there is a copy of awl made when it starts, in
@@ -651,7 +652,7 @@ same pipe, kept in the container until they read it, so they too end when awl's 
 hidden path changes, awl kills the container's first process, so the container ends at once, as the
 bubblewrap sandbox does (where the daemon's process IDs are not the host's, as with Docker Desktop,
 awl kills its `docker run` instead and the daemon ends the container). The container ends when awl does: its first process waits on a pipe
-only awl holds. A command the user lets use the network, and a plan-mode command, get a container of
+only awl holds, which no command can open. A command the user lets use the network, and a plan-mode command, get a container of
 their own, as with bubblewrap, and so does `/undo`'s git.
 
 Berry's settings and awl's:

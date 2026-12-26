@@ -842,6 +842,7 @@ fn letKernelReapOrphans() bool {
 }
 
 pub fn holdMain() u8 {
+    _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
     if (!letKernelReapOrphans()) return 126;
     if (!sandbox.restrict()) return 126;
     sys.writeAll(1, "ready\n") catch return 1;
