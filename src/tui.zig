@@ -2188,7 +2188,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
         ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/compact")) {
-        if (listing.cancelledInWait()) ui.interrupted() else if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
+        if (listing.cancelledInWait()) ui.note("interrupted; nothing was compacted", .{}) else if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
     } else if (eq(u8, text, "/usage")) {
         var o = Buf.init(256 << 10);
         defer o.free();
@@ -2883,7 +2883,7 @@ fn modelPicker() void {
 /// Switch model. `ctx` 0: ask the server for this model's window (kept as is when it
 /// does not say) and whether it takes images, so trimming, compaction and read follow the new model.
 fn switchModel(id: []const u8, ctx: u64, vision: ?bool) void {
-    _ = listing.cancelledInWait();
+    const stopped = listing.cancelledInWait();
     agent.setModel(id);
     if (ctx > 0) {
         agent.setWindow(ctx);
@@ -2892,7 +2892,7 @@ fn switchModel(id: []const u8, ctx: u64, vision: ?bool) void {
         var ids = Buf.init(1 << 20);
         defer ids.free();
         var infos: [1024]llm.ModelInfo = undefined;
-        const l = llm.models(agent.cfg, &ids, &infos) catch &.{};
+        const l: []const llm.ModelInfo = if (stopped) &.{} else llm.models(agent.cfg, &ids, &infos) catch &.{};
         for (l) |m| if (std.mem.eql(u8, m.id, agent.cfg.model)) {
             if (m.ctx > 0) agent.setWindow(m.ctx);
             agent.listedVision(m.vision);

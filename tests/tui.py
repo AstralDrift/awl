@@ -2298,6 +2298,9 @@ def named_model():
     import ssl
     import threading
     d = tempfile.mkdtemp()
+    cache = os.path.join(HERE, "..", ".zig-cache")
+    os.makedirs(cache, exist_ok=True)
+    m = tempfile.mkdtemp(dir=cache)  # an MCP config and state folder under /tmp start no server
     got, held, conns = [], threading.Event(), [0]
     ctx = [None]
 
@@ -2396,21 +2399,33 @@ def named_model():
         os.write(g.f, b"two\r")
         check("a named model: ... and the next message is answered", g.until(b"answer 1.") and len(got) == 1, (got, g.out[-300:]))
         end(g)
-        mcp = os.path.join(d, "mcp.json")
+        mcp = os.path.join(m, "mcp.json")
         json.dump({"mcpServers": {"slow": {"command": "sleep", "args": ["60"]}}}, open(mcp, "w"))
-        g, up = begin(url, AWL_MCP=mcp, **extra)
+        g, up = begin(url, AWL_MCP=mcp, XDG_STATE_HOME=os.path.join(m, "state"), **extra)
         os.write(g.f, b"one\r")
         ok = g.until(b"list of models")
         os.write(g.f, b"\x03")
         g.wait(3.5)
-        check("a named model: ... also while an MCP server starts, which is waited for only by the next message", up and ok and got == [] and b"waiting for MCP" not in g.out, (got, g.out[-300:]))
+        sent, waited = list(got), b"waiting for MCP" in g.out
+        held.set()
+        os.write(g.f, b"two\r")
+        started = g.until(b"waiting for MCP")
+        check("a named model: ... also while an MCP server starts, which is waited for only by the next message", up and ok and sent == [] and not waited and started, (sent, waited, g.out[-300:]))
         end(g)
         g, up = begin(url, **extra)
         os.write(g.f, b"/compact\r")
         ok = g.until(b"list of models")
         os.write(g.f, b"\x03")
         g.wait(0.5)
-        check("a named model: ... and Ctrl-C while /compact waits is no first half of quitting", up and ok and b"again to quit" not in g.out, g.out[-300:])
+        check("a named model: ... and Ctrl-C while /compact waits is no first half of quitting", up and ok and b"nothing was compacted" in g.out and b"again to quit" not in g.out, g.out[-300:])
+        end(g)
+        g, up = begin(url, **extra)
+        os.write(g.f, b"/model named\r")
+        ok = g.until(b"list of models")
+        n = len(g.out)
+        os.write(g.f, b"\x03")
+        g.wait(0.5)
+        check("a named model: ... and one Ctrl-C ends the wait of /model NAME", up and ok and b"model: named" in g.out[n:], g.out[n:][-300:])
         end(g)
         held.set()
         g, up = begin(url, AWL_CTX="50000", **extra)
@@ -2424,6 +2439,7 @@ def named_model():
             code = os.waitstatus_to_exitcode(os.waitpid(g.pid, 0)[1])
             check("a named model: a certificate awl does not trust ends it with the reason, the terminal as it was", code == 2 and g.as_found() and b"AWL_CA_FILE=path points at" in g.out, (code, g.out[-300:]))
     finally:
+        shutil.rmtree(m, ignore_errors=True)
         s.close()
         shutil.rmtree(d, ignore_errors=True)
 
