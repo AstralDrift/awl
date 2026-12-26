@@ -1856,6 +1856,31 @@ EOF2
 [ $rc -eq 0 ] && [ "$out" = "small done" ] || bad "advisor tool run" "rc=$rc out=$out"
 stop
 kill "$APID" 2>/dev/null; wait "$APID" 2>/dev/null
+# a call that ran is recorded as run, with a hidden file named too; one that could not start (here a command that is too
+# long) takes none of the prompt's calls
+mkdir -p "$W/advrec"
+echo private >"$W/advrec/secret.txt"
+echo '[{"tool_calls":[{"name":"advisor","arguments":{"question":"sound?","files":["secret.txt"]}}]},{"tool_calls":[{"name":"advisor","arguments":{"question":"again?"}}]},{"content":"done"}]' >"$W/advrec.json"
+for how in runs long; do
+  serve "$W/advrec.json"
+  cmd="cat >$W/advrec.in; echo ADVICE"
+  [ $how = runs ] || cmd="$cmd #$(printf 'x%.0s' $(seq 5000))"
+  (cd "$W/advrec" && XDG_STATE_HOME=$W/advrec.$how AWL_ADVISOR_CMD=$cmd AWL_ADVISOR_MAX=1 AWL_SANDBOX_HIDE=secret.txt "$AWL" -p go >/dev/null 2>"$W/err")
+  cp "$LOG" "$W/advrec.$how.log"
+done
+python3 - "$W" 2>"$W/pe" <<'EOF' && ok "advisor tool: a call that ran is recorded as run, and one that could not start is not counted" || bad "advisor records" "$(tail -2 "$W/pe") $(tail -3 "$W/err")"
+import glob, json, sys
+def told(how):
+    m = [json.loads(l) for l in open("%s/advrec.%s.log" % (sys.argv[1], how))][-1]["messages"]
+    return [x["content"] for x in m if x["role"] == "tool"]
+r = [json.loads(l) for l in open(glob.glob(sys.argv[1] + "/advrec.runs/awl/sessions/*.jsonl")[0])]
+got = [(x["status"], x.get("by")) for x in r if x.get("awl") == "tool"]
+ran, long = told("runs"), told("long")
+given = open(sys.argv[1] + "/advrec.in").read()
+assert "secret.txt" in given and "private" not in given, given[-300:]
+assert got[0][0] == "ok" and got[0][1] != "sandbox" and ran[0].startswith("ADVICE") and "has answered 1 times" in ran[1], (got, ran)
+assert all("AWL_ADVISOR_CMD is too long" in x for x in long), [x[:200] for x in long]
+EOF
 # AWL_ADVISOR_CMD: any headless command; the prompt on its stdin, its stdout the advice.
 cat >"$W/adv-cmd.json" <<'EOF2'
 [{"tool_calls":[{"name":"advisor","arguments":{"question":"review this","files":["auth.py"]}}]},
@@ -5742,6 +5767,21 @@ assert got.startswith("done\n") and "background" not in got, got
 EOF
 stop
 
+# 8z0a. a prompt on stdin that breaks off (a read error after its first part) is not sent as the whole
+echo '[{"content":"answered half a prompt"}]' >"$W/half.json"
+serve "$W/half.json"
+out=$(cd "$W" && python3 - "$AWL" 2>&1 <<'EOF'
+import os, pty, subprocess, sys, tty
+m, s = pty.openpty()  # its other end closed, a terminal's master gives what was written, then an error
+tty.setraw(s)
+os.write(s, b"delete everything but")
+os.close(s)
+r = subprocess.run([sys.argv[1], "--sub"], stdin=m, capture_output=True, text=True, timeout=30)
+print(r.returncode, r.stdout, r.stderr)
+EOF
+)
+[ ! -s "$LOG" ] && grep -q '^2 ' <<<"$out" && grep -q 'the prompt on stdin broke off' <<<"$out" && ok "a prompt on stdin that breaks off is not sent, and awl says so" || bad "half a prompt" "$out $(head -c 300 "$LOG")"
+
 # 8z. fetch: a redirect is followed, HTML comes back as text, the text is saved in the named file;
 # AWL_NETWORK=off refuses it before any connection
 mkdir -p "$W/web"
@@ -5756,7 +5796,13 @@ class H(http.server.SimpleHTTPRequestHandler):
         if self.path == "/away":
             port = self.server.server_port
             self.send_response(301); self.send_header("Location", "http://awl-e2e.invalid:%d/spec.html" % port); self.send_header("Content-Length", "0"); self.end_headers(); return
-        to = {"/capitals": "HTTP://127.0.0.1:%d/spec.html" % self.server.server_port, "/ftp": "ftp://127.0.0.1/x", "/mailto": "mailto:a@b", "/AWAY": "HTTP://awl-e2e.invalid/"}.get(self.path)
+        if self.path == "/8mb" or self.path.startswith("/?"):
+            body = b"a line of a long page\n" * (400000 if self.path == "/8mb" else 1)
+            self.send_response(200); self.send_header("Content-Type", "text/plain"); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            try: self.wfile.write(body)
+            except OSError: pass
+            return
+        to = {"/login?next=/a/b": "spec.html", "/list": "?page=2", "/list?page=2": "/?q", "/capitals": "HTTP://127.0.0.1:%d/spec.html" % self.server.server_port, "/ftp": "ftp://127.0.0.1/x", "/mailto": "mailto:a@b", "/AWAY": "HTTP://awl-e2e.invalid/"}.get(self.path)
         if to:
             self.send_response(301); self.send_header("Location", to); self.send_header("Content-Length", "0"); self.end_headers(); return
         open("hits", "a").write(self.path + "\n")
@@ -5780,6 +5826,35 @@ assert "/spec.html; " in out and "1→Spec\nFile format\nA page & its cells.\n" 
 path = re.search(r"saved in (/tmp/awl-\d+-\d+\.txt)\]", out).group(1)
 assert open(path).read() == "Spec\nFile format\nA page & its cells.\n", open(path).read()
 EOF
+# a query is no part of the folder that a relative redirect starts from, and may follow the host; a page that is cut says so,
+# and one that /tmp has no room for is not said to be saved
+python3 - "$(cat "$W/web.port")" "$W/fetchmore.json" <<'EOF'
+import json, sys
+site = "http://127.0.0.1:%s" % sys.argv[1]
+json.dump([{"tool_calls": [{"name": "fetch", "arguments": {"url": site + p}}]} for p in ("/login?next=/a/b", "/list", "?x=1", "/8mb")] + [{"content": "ok"}], open(sys.argv[2], "w"))
+EOF
+serve "$W/fetchmore.json"
+(cd "$W" && AWL_SANDBOX=off AWL_MODE=full "$AWL" -p "read them" >/dev/null 2>"$W/fetch.err")
+python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "fetch: a relative redirect after a query, a query after the host, a page over 8 MB" || bad "fetch redirects and long pages" "$(tail -3 "$W/pe") $(tail -3 "$W/fetch.err")"
+import json, re, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"].split("]\n")[0] for x in m if x["role"] == "tool"]
+assert len(got) == 4, got
+for g, page in zip(got, ("/spec.html", "/?q", "?x=1", "/8mb")):
+    assert re.match(r"\[HTTP 200 from http://127\.0\.0\.1:\d+" + re.escape(page) + "; ", g), got
+assert "only the start" not in got[2] and got[3].endswith("; the page is longer than 8 MB, so this is only the start of it"), got
+EOF
+if /usr/bin/bwrap --dev-bind / / --size 65536 --tmpfs /tmp true 2>/dev/null; then
+  serve "$W/fetchmore.json"
+  cp "$AWL" "$W/awl-small-tmp"
+  (cd "$W" && AWL_SANDBOX=off AWL_MODE=full /usr/bin/bwrap --dev-bind / / --size 65536 --tmpfs /tmp --bind "$W" "$W" "$W/awl-small-tmp" -p "read them" >/dev/null 2>"$W/fetch.err")
+  python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "fetch: a page that does not fit in /tmp is not said to be saved" || bad "fetch with /tmp full" "$(tail -3 "$W/pe") $(tail -3 "$W/fetch.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"][:200] for x in m if x["role"] == "tool"]
+assert got[2].startswith("[HTTP 200 from ") and got[3].startswith("not fetched: ") and "could not be saved" in got[3], got
+EOF
+else skip "fetch with /tmp full (bubblewrap cannot start here)"; fi
 # a page that never ends, and headers that never end: the call has one end, here the run's stop point (#298)
 for kind in page head flood; do
   python3 "$HERE/drip.py" $kind >"$W/drip.port" &
