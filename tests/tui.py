@@ -3148,6 +3148,47 @@ class Tui:
         self.srv.kill()
 
 
+def git_login_question():
+    """A question about git push says which login it lends for which repository, or what is missing; the note says it again."""
+    cache = os.path.join(HERE, "..", ".zig-cache")
+    os.makedirs(cache, exist_ok=True)
+    d = tempfile.mkdtemp(dir=os.path.realpath(cache))  # not under /tmp: a gh and a git config that commands can write are not used
+    try:
+        for f in ("tools", "home/.config/git"):
+            os.makedirs(os.path.join(d, f))
+        gh = os.path.join(d, "tools", "gh")
+        open(gh, "w").write("#!/bin/sh\n[ -e \"$HOME/in\" ] && printf 'username=octo\\npassword=x%s\\n' yz\n")
+        os.chmod(gh, 0o755)
+        turns = []
+        for c in ("git push", "git push", "git push work HEAD"):
+            turns += [{"tool_calls": [{"name": "bash", "arguments": {"command": c, "network": True}}]}, {"content": "answered"}]
+        x = Tui(turns, HOME=os.path.join(d, "home"), XDG_CONFIG_HOME=os.path.join(d, "home", ".config"), AWL_TOOL_DIR=os.path.dirname(gh))
+        for a in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@t"], ["commit", "-q", "--allow-empty", "-m", "x"], ["remote", "add", "origin", "https://localhost:1/o/r.git"], ["remote", "add", "work", "git@work:o/r.git"]):
+            subprocess.run(["git", "-C", x.d] + a, check=True)
+
+        def asked(key):
+            x.out = b""
+            x.send("go\r")
+            x.until(ASKS)
+            time.sleep(READ)
+            x.send(key)
+            x.until("answered")
+            return " ".join(x.plain().replace("▌", " ").split())
+        out = asked("n")
+        check("git push, not logged in: the question says how to log in", "no login: awl found no login for localhost:1. Run `gh auth login --hostname localhost:1` in a terminal" in out, out[:900])
+        open(os.path.join(d, "home", "in"), "w").close()
+        out = asked("n")
+        check("git push, logged in: the question names repository and account", "can push to localhost:1/o/r as octo, for this call only. awl adds the login outside the sandbox: the command cannot read it." in out, out[:900])
+        out = asked("y")
+        check("git push without a login: a note on the screen says what is missing", "no git login for this command: the remote's host is a name from ~/.ssh/config" in out, out[-600:])
+        x.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+git_login_question()
+
+
 def child_ends():
     """The \u2190 view says how a subagent or a background agent ended, and why; it said "saved" for each subagent."""
     def ask(p, **k):

@@ -115,8 +115,10 @@ fn fromCmd(cmd: []const u8) bool {
 /// Run `cmd` with /bin/sh as the user (not the model: no sandbox, awl's own environment), stdin
 /// from /dev/null; stdout into `out` (its length is returned), stderr's start into `err`. Null when
 /// it could not run, exited non-zero, took over a minute, or Ctrl-C stopped it.
+pub var stopped = false;
 pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
     err_n.* = 0;
+    stopped = false;
     var po: [2]i32 = undefined;
     var pe: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&po, .{ .CLOEXEC = true })) != .SUCCESS) return null;
@@ -176,6 +178,7 @@ pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
         if (rc == 0) continue;
         if (p[3].revents != 0) {
             sys.drainSignals();
+            stopped = true;
             ok = false;
             break;
         }
@@ -349,4 +352,21 @@ test "what a key command writes to stderr is shown without the key in use or any
         try std.testing.expect(!fromCmd(cmd));
         try std.testing.expect(std.mem.indexOf(u8, detail, key[0..8]) == null and std.mem.indexOf(u8, detail, gh[0..12]) == null);
     }
+}
+
+test "run: Ctrl-C while the command runs is told apart from a command that failed" {
+    const saved = sys.sigfd;
+    defer sys.sigfd = saved;
+    var p: [2]i32 = undefined;
+    _ = try sys.check(linux.pipe2(&p, .{ .CLOEXEC = true, .NONBLOCK = true }));
+    defer for (p) |f| sys.close(f);
+    sys.sigfd = p[0];
+    var out: [8]u8 = undefined;
+    var err: [8]u8 = undefined;
+    var n: usize = 0;
+    try std.testing.expect(run("exit 3", &out, &err, &n) == null and !stopped);
+    try sys.writeAll(p[1], "x");
+    try std.testing.expect(run("sleep 20", &out, &err, &n) == null and stopped);
+    try std.testing.expectEqual(@as(?usize, 1), run("printf y", &out, &err, &n));
+    try std.testing.expect(!stopped);
 }

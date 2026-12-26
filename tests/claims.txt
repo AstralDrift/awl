@@ -21,6 +21,23 @@ tests/tui.py | /network on: a bash call reaches the host without asking | /netwo
 tests/tui.py | /network on: plan-mode commands stay offline | after /network on, plan-mode commands stay offline
 tests/tui.py | /offline: the next command is offline again | /network off (and /offline) takes the network back: the sandbox restarts offline
 tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on
+tests/sandbox.sh | git push with gh's login: the question names repository and account | git push works after one yes with the login that gh or git has, and the question names the repository and the account
+tests/sandbox.sh | ESCAPED-token, hook | a hook of the project cannot get the token during an approved push: not in its environment, git's settings, a trace, /proc or the relay's answers
+tests/sandbox.sh | ESCAPED-repo | the lent login reaches the repository in the question only: another one, the host's API and TRACE are refused, and so is who does not know the command's password
+tests/sandbox.sh | ESCAPED-spy | another command of the session cannot use the login while the push runs
+tests/sandbox.sh | ESCAPED-later | nor can a later command, with the network, once the push has ended
+tests/sandbox.sh | ESCAPED-sneaked | a yes to a command that only reads lets nothing push
+tests/sandbox.sh | ESCAPED-declined | a no lends nothing
+tests/sandbox.sh | ESCAPED-gh | awl runs no gh that commands could have written
+tests/sandbox.sh | ESCAPED-helper | nor a credential helper that commands could have written
+tests/sandbox.sh | ESCAPED-full | Full access asks nothing and lends no login
+tests/sandbox.sh | ESCAPED-neton | with the network on for every command no login is lent
+tests/sandbox.sh | ESCAPED-plan | in plan mode a yes lets git read the repository, never push
+tests/sandbox.sh | ssh alias | a host alias of ~/.ssh/config is not followed, and the result names the address to use
+tests/sandbox.sh | revoked login | a login the host refuses, or a missing one: the result says what to run
+tests/tui.py | def git_login_question | the question and the screen say which login is lent, or what is missing and how to get it
+src/gitlogin.zig | test "prepare: with AWL_SANDBOX=docker a push gets the reason and no relay, and drop forgets it" | with AWL_SANDBOX=docker no login is lent, and the result says so
+src/gitlogin.zig | test "the relay takes git's four requests for its repository and nothing else" | not Git LFS, and no address that only looks like the repository's
 tests/sandbox.sh | ESCAPED-userns | commands cannot create user namespaces
 tests/sandbox.sh | ESCAPED-keyring | commands cannot use the kernel keyring: add_key, keyctl and request_key fail with EPERM
 tests/sandbox.sh | ESCAPED-prockeys | /proc/keys and /proc/key-users are unreadable to commands
