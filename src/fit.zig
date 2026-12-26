@@ -32,7 +32,10 @@ pub fn piece(s: []const u8, i: usize, col: usize, drop: bool) Piece {
     };
 }
 
+var typed_calls: usize = 0;
+
 pub fn typed(s: []const u8, i: usize) Piece {
+    if (@import("builtin").is_test) typed_calls += 1;
     const c = s[i];
     if (marked.shown(c)) |as| return .{ .len = 1, .cols = as.len, .show = as };
     if (c == '\t') return .{ .len = 1, .cols = 1, .show = " " };
@@ -67,6 +70,42 @@ pub fn typedCols(s: []const u8) usize {
         i += p.len;
     }
     return n;
+}
+
+pub fn typedTail(s: []const u8, from: usize, w: usize) struct { start: usize, cols: usize } {
+    var i = from;
+    while (i < s.len and (s[i] & 0xC0) == 0x80) i += 1;
+    var n = typedCols(s[i..]);
+    while (n > w or (i < s.len and (s[i] & 0xC0) == 0x80)) {
+        const p = typed(s, i);
+        n -= p.cols;
+        i += p.len;
+    }
+    return .{ .start = i, .cols = n };
+}
+
+test "typedTail: the same start as measuring every tail anew, in a number of steps that grows with the width and not its square" {
+    const bits = [_][]const u8{ "a", "Ж", "漢", "\u{1f468}\u{200d}\u{1f4bb}", "e\u{301}", "\t", "\x1b", "\x00", "\xff", "\x80\x80", "\xf0\x9f", "\xe0\x80", "\u{202e}", "\n" };
+    var rnd = std.Random.DefaultPrng.init(7);
+    var b = Buf.init(4096);
+    defer b.free();
+    for (0..4000) |_| {
+        b.reset();
+        for (0..rnd.random().uintLessThan(usize, 60)) |_| b.add(bits[rnd.random().uintLessThan(usize, bits.len)]);
+        const s = b.items();
+        const w = rnd.random().uintLessThan(usize, 30);
+        const from = s.len -| (w * 4);
+        var i = from;
+        while (i < s.len and ((s[i] & 0xC0) == 0x80 or typedCols(s[i..]) > w)) i += 1;
+        const got = typedTail(s, from, w);
+        try t.expectEqual(i, got.start);
+        try t.expectEqual(typedCols(s[i..]), got.cols);
+    }
+    for ([_][]const u8{ "a" ** 4000, "Ж" ** 4000, "漢" ** 4000 }) |s| {
+        typed_calls = 0;
+        try t.expect(typedTail(s, s.len - 800, 200).cols == 200);
+        try t.expect(typed_calls > 200 and typed_calls <= 2 * 800);
+    }
 }
 
 test "typed: what is in the prompt keeps its characters, a control or a broken byte is one ?" {

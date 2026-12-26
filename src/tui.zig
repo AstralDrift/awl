@@ -225,14 +225,13 @@ fn fullDraw() void {
 fn busyRows(b: *Buf, w: usize) usize {
     b.print("{s}{s}{s}", .{ if (ui.asking()) ui.sty(.quiet) else ui.accent(), prompt, ui.plain() });
     const d = ui.draft.bytes;
-    var st = d.len -| (w * 4);
-    while (st < d.len and ((d[st] & 0xC0) == 0x80 or fit.typedCols(d[st..]) > w -| 4)) st += 1;
-    ui.draftRow(b, st, "");
+    const tail = fit.typedTail(d, d.len -| (w * 4), w -| 4);
+    ui.draftRow(b, tail.start, "");
     if (statusOn()) {
         b.byte('\n');
         footer(b, w);
     }
-    return indent.len + fit.typedCols(d[st..]);
+    return indent.len + tail.cols;
 }
 
 /// PgUp/PgDn and the mouse wheel scroll the full-screen view; End, scrolled up, returns to the newest output. `s` is a CSI sequence's
