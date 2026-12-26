@@ -52,7 +52,6 @@ pub fn render(o: *Buf, text: []const u8, view: View, opts: log.Opts, json: bool)
     var p = Page{ .a = rd.fba.allocator(), .s = scratch.allocator(), .view = view, .opts = opts, .json = json };
     defer p.list.free();
     defer p.given.free();
-    defer p.task.free();
     const was = doubts.on;
     defer doubts.on = was;
     if (view == .doubts) doubts.on = true;
@@ -76,7 +75,8 @@ const Page = struct {
     json: bool,
     list: Buf = Buf.init(1 << 31),
     given: Buf = Buf.init(1 << 28),
-    task: Buf = Buf.init(1 << 30),
+    task: doubts.Words = .{},
+    ranked: bool = false,
     day: i64 = std.math.minInt(i64),
     folder: []const u8 = "",
     meta: log.Rec = .{},
@@ -309,27 +309,28 @@ const Page = struct {
             .prompt => if (!log.byAwl(e) and !eq(u8, e.rec.str("by"), "steer")) {
                 try p.held("");
                 p.runs += 1;
-                p.taskWords(e);
-            } else if (!log.byAwl(e)) p.taskWords(e),
+                try p.task.add(p.a, e.text);
+            } else if (!log.byAwl(e)) try p.task.add(p.a, e.text),
             .reply => {
                 p.runs = @max(p.runs, 1);
                 doubts.at = e.t;
                 doubts.scan(e.reasoning);
-                if (e.calls.len > 0) doubts.scan(e.text) else if (e.text.len > 0) p.answer = e.text;
+                if (e.calls.len > 0) doubts.scan(e.text) else if (e.text.len > 0) {
+                    p.answer = e.text;
+                    if (!p.ranked) doubts.rank(e.text, &p.task);
+                    p.ranked = true;
+                }
             },
             .end => try p.held(e.rec.str("added")),
             else => {},
         }
     }
 
-    fn taskWords(p: *Page, e: *const log.Event) void {
-        p.task.add(e.text);
-        p.task.byte('\n');
-    }
-
     fn held(p: *Page, added: []const u8) !void {
         const answer = if (p.answer) |a| try p.join(&.{ a, "\n", added }) else null;
-        const more = try doubts.told(answer orelse "", p.task.items(), p, heldRow);
+        if (!p.ranked) doubts.rank("", &p.task);
+        p.ranked = false;
+        const more = try doubts.told(answer orelse "", p, heldRow);
         p.answer = null;
         if (more == 0) return;
         if (!p.json) return p.wrap(&p.list, 0, 4, try p.number("    more of that run, not shown: ", more));
@@ -750,6 +751,31 @@ test "doubts: a row each, by run, with whether the run's last answer or what awl
         \\
     );
     try expectView("{\"awl\":\"0.6.1\",\"model\":\"m0\",\"cwd\":\"/p\"}", .doubts, 100, false, "no doubt found: awl looks for English phrases in what the model wrote\n");
+}
+
+test "doubts: the place is the one at the run's first answer, with the task's words and the ones typed while it worked" {
+    const s =
+        \\{"awl":"0.6.1","model":"m0","cwd":"/p"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:00.000Z","by":"user"}
+        \\{"role":"user","content":"print the ledger"}
+        \\{"role":"assistant","content":"","reasoning_content":"The cache directory should be fine. The ledger should be fine. The invoice header currency should be fine. Hidden tests probably don't cover tabs.","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make\"}"}}]}
+        \\{"role":"tool","tool_call_id":"a","content":"ok"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:02.000Z","by":"steer"}
+        \\{"role":"user","content":"and invoice currency"}
+        \\{"role":"assistant","content":"Done. The tests probably don't cover tabs."}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:03.000Z","by":"awl"}
+        \\{"role":"user","content":"[awl: open doubts]"}
+        \\{"role":"assistant","content":"Done.","reasoning_content":"Negative widths should be fine."}
+        \\{"awl":"end","t":"2026-12-12T10:00:04.000Z","outcome":"done","ms":3000,"added":"Not settled:\n- \"The cache directory should be fine.\""}
+    ;
+    try expectView(s, .doubts, 100, true,
+        \\{"type":"doubt","run":1,"answer":"named","place":4,"text":"The cache directory should be fine."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":3,"text":"The ledger should be fine."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":1,"text":"The invoice header currency should be fine."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":2,"text":"Hidden tests probably don't cover tabs."}
+        \\{"type":"doubt","run":1,"answer":"left out","text":"Negative widths should be fine."}
+        \\
+    );
 }
 
 test "the page's parts: calls in two lines when narrow, thoughts, JSON" {

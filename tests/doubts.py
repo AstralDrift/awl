@@ -431,16 +431,17 @@ def subagent():
 
 
 def log_place():
-    """The place in awl log is the one in which awl gives the doubts back: the same five, in the same order, from a run saved with them off."""
+    """The place in awl log is the one in which awl gives the doubts back: the same five, in the same order, from a run saved with them off or on."""
     think = " ".join(["The comment is unlikely to be read.", "The cache directory should be fine.", "An exception from the socket is unlikely.", "The spec doesn't say if empty names count, probably not.",
                       "Speed won't matter here.", "I'll assume lines of spaces are blank lines.", "I'll assume the port is 8080."])
     r = Run({**WRITE, "reasoning": think}, {"content": "Done."}, {"content": "Done."}, {"content": "Done."})
     asked = re.findall(r"^D\d: (.*)$", r.sent[2][-1]["content"], re.M)
     saved = Run({**WRITE, "reasoning": think}, {"content": "Done."}, env={"AWL_DOUBTS": "off"})
-    out = subprocess.run([AWL, "log", saved.session(), "--doubts", "--json"], env={**os.environ, "XDG_STATE_HOME": f"{saved.d}/state"}, capture_output=True, text=True).stdout
-    rows = sorted(map(json.loads, out.splitlines()), key=lambda j: j["place"])
-    same([j["place"] for j in rows], list(range(1, 8)))
-    same([j["text"] for j in rows[:5]], asked)
+    for x in (saved, r):
+        out = subprocess.run([AWL, "log", x.session(), "--doubts", "--json"], env={**os.environ, "XDG_STATE_HOME": f"{x.d}/state"}, capture_output=True, text=True).stdout
+        rows = sorted(map(json.loads, out.splitlines()), key=lambda j: j["place"])
+        same([j["place"] for j in rows], list(range(1, 8)))
+        same([j["text"] for j in rows[:5]], asked)
 
 
 def log_view():

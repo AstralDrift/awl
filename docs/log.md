@@ -133,11 +133,12 @@ time      answer    place  the model's words
 ```
 
 `left out` does not say that the work is wrong, nor that nobody checked: look at the calls after that time. `no answer`: the run
-ended without one. `place` is where awl ranks the doubt among those of the run that the answer does not name: with
-`AWL_DOUBTS=on` it gives back 1 to 5 first, then five more at most. A run holds 1024 at most; `more of that run, not shown` counts the others. What is said again in nearly the same
+ended without one. `place` is the doubt's rank at the run's first answer, or at its end when there was none: with
+`AWL_DOUBTS=on` awl gives 1 to 5 back then, and in a second round those of them that are still open, then the next. A doubt that this
+answer names, or that came after it, has no place. A place does not say that awl asked: it does not in a run that changed nothing. A run holds 1024 at most; `more of that run, not shown` counts the others. What is said again in nearly the same
 words is one row, at its first time. `--full` shows a row whole: 320 bytes at most, cut around the words that guess.
 
-With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","place":1,"text":…}`, `place` left out for one that is named, `run` counting the runs of the session from
+With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","place":1,"text":…}`, `place` left out for one that has none, `run` counting the runs of the session from
 1, and `{"type":"doubts_not_shown","run":1,"n":…}` where there were more. A doubt that the model put on its checklist itself is in the
 run's `end` record, not here.
 
