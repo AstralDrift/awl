@@ -1964,7 +1964,7 @@ fn runSteps() Outcome {
                     ui.interrupted();
                     return .cancelled;
                 },
-                error.Connect => ui.err("cannot reach the model server at {s}. Is it running?", .{cfg.url.host}),
+                error.Connect => ui.err("cannot reach the model server at {s}. Is it running? `awl setup` checks it", .{cfg.url.host}),
                 error.Timeout => ui.err("no data from the model at {s} for {d} s (AWL_TIMEOUT); giving up", .{ cfg.url.host, @divTrunc(http.idle_ms, 1000) }),
                 error.Tls => ui.err("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ cfg.url.host, @import("tls.zig").detail }),
                 error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), ui.asIs(if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "") }),

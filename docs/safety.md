@@ -157,7 +157,7 @@
   session written before. `AWL_REDACT=off` sends tool output as it is (work on credential-handling code).
 - write/edit follow the same write rule after resolving symlinks, and ask before every change to `.git`,
   `AGENTS.md`, `GEMINI.md`, `.agents/` or another of the files listed above; read refuses the hidden paths. Without `/usr/bin/bwrap` the model's commands
-  are refused (install bubblewrap), and `awl -p` stops before it starts
+  are refused (`awl setup` shows the step), and `awl -p` stops before it starts
   ([Running awl in a benchmark or CI container](#running-awl-in-a-benchmark-or-ci-container)); `AWL_SANDBOX=off` turns all of it off. Your own `!` command (`!ls`) is never
   sandboxed.
 - `/undo` puts back what the last turn wrote, edited or changed with commands, and removes files it created;
@@ -402,8 +402,9 @@
       server installed under another project you run awl in (`~/src/foo-mcp`) can be rewritten by a
       session there, and then runs here as you.
     A server's stderr goes to a log in awl's session folder, which commands cannot read.
-- **awl's own settings.** `mcp.json`, `accounts.json` (its `token_cmd`) and `trusted` say what a later awl, in
-  any project, starts outside the sandbox and which folders it trusts; your system prompt files (below) instruct it. In most projects commands cannot reach
+- **awl's own settings.** `mcp.json`, `accounts.json` (its `token_cmd`), `trusted` and `settings` (its `AWL_KEY_CMD`,
+  its `AWL_SANDBOX`) say what a later awl, in any project, starts outside the sandbox, which folders it trusts and
+  whether there is a sandbox; your system prompt files (below) instruct it. In most projects commands cannot reach
   them. They could when the project is or holds `~/.config` or awl's folder in it, or when links lead from
   there into the project (dotfiles). awl follows each path to them, folder by folder and link by link: in this
   run's config folder, in `~/.config/awl`, and what `AWL_MCP` and `AWL_ACCOUNTS` name.
@@ -412,7 +413,7 @@
     single file a link leads to, is read-only to commands, `write` and `edit` from before the first command,
     and nothing above it can be renamed. The rest of the project is writable. A git command that would change
     them stops, and you can run it yourself. If the project is awl's config folder itself, only these files
-    are read-only; a missing one of the first three is made, empty.
+    are read-only; a missing one of the first four is made, empty.
   - *Otherwise nothing of the model's runs there*: a link in a folder commands can write, a file that is not
     there yet, a file with a second name (a hard link) where commands can write, the project mounted a second
     time around them. So it is with awl started in your home folder when `~/.config` is a link. When it
@@ -420,8 +421,8 @@
     set-up can stay as it is), the command that makes a missing file, or the variable to unset.
 
   `/tmp` and the caches count as folders commands can write. Only when `XDG_CONFIG_HOME` (or `HOME`) itself
-  names a place there that cannot be locked (CI, embedders) do commands run all the same: the `trusted` and
-  `accounts.json` in it are then not used, and awl says so. `awl quota` decides as a session in the same folder
+  names a place there that cannot be locked (CI, embedders) do commands run all the same: the `trusted`,
+  `accounts.json` and `settings` in it are then not used, and awl says so. `awl quota` decides as a session in the same folder
   would: where the project holds the accounts file (your home folder, say), it is not read.
 
   A relative `XDG_CONFIG_HOME` is ignored, as its specification says. Not covered:
@@ -457,6 +458,12 @@
   terminal sends without paste marks, which awl cannot tell from typing ([paste.md](paste.md)); what you paste inside the editor that Ctrl-G opens, when nothing in the
   prompt was pasted before; what follows a `/`, `!` or `@` that
   you typed yourself; and prompts that awl 0.7.0 or older wrote to the history file, which count as typed.
+- **Your settings file** (`~/.config/awl/settings`) can hold a key, so commands and `read` cannot see it, also where they
+  see the folder it is in, and `awl setup` makes it readable to you alone. It is locked with awl's own settings (above).
+  When awl reads it, it is held to what your system prompt (below) is held to: a file in `/tmp`, a cache or the project
+  (but with the project the home it is used), or behind a link in a folder of yours, is not used, and a note says why.
+  awl judges that by its environment alone, before it takes anything from the file. Its key goes to its `AWL_URL` only:
+  not to another server that your environment names, and not to an advisor's. Not covered: `AWL_SANDBOX=off`.
 - **Your system prompt** (`~/.config/awl/SYSTEM.md` and `APPEND_SYSTEM.md`) instructs every later run, so it is
   locked with awl's own settings (above), in this run's config folder and in `~/.config/awl`: read-only to
   commands, `write` and `edit`, and where that cannot be made certain nothing of the model's runs. If the project

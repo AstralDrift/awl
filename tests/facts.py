@@ -81,6 +81,8 @@ SETS = [
      "src/tui.zig", found(r'"(/[a-z]+)', (r"^const commands = \[_\]Cmd\{", r"^\};")), True),
     (USING, found(r"\w+", (r"^The model gets", r"There is no search tool")),
      TOOLS, found(r'"function":\{"name":"([a-z_]+)"'), False),
+    ("docs/ubuntu.md", found(r"[\w/.*-]*\w", (r"^If it prints nothing, .*?\n\n    ", r"^\n?It is loaded again")),
+     "src/setup.zig", found(r"[\w/.*-]*\w", (r"^const ubuntu_steps =\n +\\\\", "^;")), False),
     enum_row("AWL_VIEW", "src/ui.zig", "View"),
     enum_row("AWL_THINK_VIEW", "src/ui.zig", "ThinkView"),
     enum_row("AWL_WELCOME", "src/vector.zig", "Mode"),
