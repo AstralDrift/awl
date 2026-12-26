@@ -239,6 +239,7 @@ pub const Relay = struct {
         }
         if (!known_gh) return write(c, .{ .status = 401, .body = "{\"message\":\"awl: this is awl's relay for one gh command.\"}" });
         if (!graph) return write(c, .{ .status = 403, .body = "{\"message\":\"awl: gh gets the login for `gh pr create` and `gh pr view` only. The user can run this themselves: ! and the command at awl's prompt.\"}" });
+        http.idle_ms = 600_000;
         if (rq.left == null or rq.left.? > 1 << 20) return error.Http;
         var body = Buf.init(1 << 20);
         while (try rq.body()) |b| body.add(b);

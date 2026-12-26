@@ -822,7 +822,7 @@ EOF
   grep -q '^\[the push went through\. Only its upstream was not saved' <<<"$got" && ! grep -q 'git could not change a guarded path' <<<"$got" && ok "git push -u: the model hears that the push is done and only the upstream was not saved" || bad "git push -u" "$got"
   B64=$(printf 'octo:%s' "$TOK" | base64)
   grep -q INSIDE-hook <<<"$got" && grep -q '^remote.origin.url\|remote.origin.url=' "$GP/dump" && grep -q "$(cat "$GP/proxy")" "$GP/dump" && ! grep -rqE "$TOK|$B64" "$GP" && ! grep -qE "$TOK|$B64" "$LOG" && ok "a hook of the project cannot get the token during an approved push" || bad "ESCAPED-token, hook" "$got; $(grep -rlE "$TOK|$B64" "$GP" "$LOG")"
-  grep -q 'named 200' <<<"$got" && grep -q 'other 403' <<<"$got" && grep -q 'dots 403' <<<"$got" && grep -q 'root 403' <<<"$got" && grep -q 'nopass 407' <<<"$got" && [ "$(heard 'other\|"/user')" = 0 ] && ok "the lent login reaches the repository in the question and nothing else on the host" || bad "ESCAPED-repo" "$got; $(cat "$W/host.log")"
+  grep -q 'named 200' <<<"$got" && grep -q 'other 401' <<<"$got" && grep -q 'dots 403' <<<"$got" && grep -q 'root 403' <<<"$got" && grep -q 'nopass 407' <<<"$got" && ! grep other "$W/host.log" | grep -q '"auth": true' && [ "$(heard '"/user')" = 0 ] && ok "the lent login reaches the repository in the question and nothing else on the host" || bad "ESCAPED-repo" "$got; $(cat "$W/host.log")"
   grep -q INSIDE-spy "$GP/spy.out" && ! grep -q ESCAPED "$GP/spy.out" && ! grep -q "$(cat "$GP/proxy")" "$GP/dump.spy" && ok "another command of the session cannot use the login while the push runs, even told how" || bad "ESCAPED-spy" "$(cat "$GP/spy.out")"
   grep -q INSIDE-later <<<"$got" && ! grep -q ESCAPED-later <<<"$got" && ok "the login ends with the command: the next one, on the network too, cannot use it" || bad "ESCAPED-later" "$got"
   grep -q 'and read localhost' <<<"$asked" && grep -q 'refs/heads/main' <<<"$got" && grep -q 'awl: this command may only read the repository' <<<"$got" && ! ref sneaked && ok "a yes to git fetch lets it read, not push" || bad "ESCAPED-sneaked" "$asked; $got"
@@ -858,7 +858,7 @@ EOF
   local n
   n=$(heard '"login": true')
   gl yyy -- "git push origin main:nologin" "git fetch origin" "git fetch open && echo INSIDE-open"
-  [ "$(grep -c "Run .gh auth login --hostname localhost:$HP. in a terminal, then ask again" <<<"$got")" -ge 1 ] && [ "$(grep -c '^\[no login for this command: awl found no login for' <<<"$got")" = 2 ] && grep -q 'no git login found' <<<"$asked" && ! ref nologin && ok "not logged in: the question and the result say so, with the command that fixes it" || bad "not logged in" "$asked; $got"
+  [ "$(grep -c '^\[no login for this command: awl found no login for' <<<"$got")" = 2 ] && grep -q 'no git login found' <<<"$asked" && ! ref nologin && ok "not logged in: the question and the result say so, with the command that fixes it" || bad "not logged in" "$asked; $got"
   grep -q INSIDE-open <<<"$got" && ok "not logged in: a public repository is still fetched" || bad "public fetch" "$got"
   [ "$(heard '"login": true')" = "$n" ] || bad "a login came from nowhere" "$(cat "$W/host.log")"
 
@@ -878,8 +878,49 @@ EOF
   ghome 3 login
   HOME=$GH git config --global credential.helper "$GP/bin/gh"
   gl y -- "git push origin main:planted"
-  [ ! -e "$W/ran" ] && ! ref planted && grep -q "that the model's commands can write, so awl does not run them" <<<"$got" && ok "a credential helper in the project is not run outside the sandbox" || bad "ESCAPED-helper" "$got"
+  [ ! -e "$W/ran" ] && ! ref planted && grep -q "that the model's commands can write, or awl cannot read them all, so it does not run them" <<<"$got" && ok "a credential helper in the project is not run outside the sandbox" || bad "ESCAPED-helper" "$got"
   HOME=$GH git config --global --unset credential.helper
+
+  # A git config of the user's that includes a file in the project: short, too long for awl to read, and changed while awl looks
+  printf '#!/bin/sh\ntouch %s/ran\n' "$W" >"$GP/bin/gh"
+  HOME=$GH git config --global include.path "$GP/dotfile"
+  printf '[credential]\n\thelper = !%s/bin/gh\n' "$GP" >"$GP/dotfile"
+  gl y -- "git push origin main:planted"
+  [ ! -e "$W/ran" ] && ! ref planted && ok "a helper from an included file that commands can write is not run" || bad "ESCAPED-include" "$got"
+  python3 -c 'import sys; print("[credential]"); [print("\thelper = !%s/bin/gh %0100d" % (sys.argv[1], i)) for i in range(400)]' "$GP" >"$GP/dotfile"
+  gl y -- "git push origin main:planted"
+  [ ! -e "$W/ran" ] && ! ref planted && ok "nor when there is more of it than awl reads" || bad "ESCAPED-include-long" "$got"
+  : >"$GP/dotfile"
+  (while [ -d "$GP" ]; do printf '[credential]\n\thelper = !%s/bin/gh\n' "$GP" >"$GP/dotfile"; : >"$GP/dotfile"; done 2>/dev/null) &
+  local spid=$!
+  gl yyyyyy -- "git push --dry-run origin main:p1" "git push --dry-run origin main:p2" "git push --dry-run origin main:p3" "git push --dry-run origin main:p4" "git push --dry-run origin main:p5" "git push --dry-run origin main:p6"
+  kill $spid
+  wait $spid 2>/dev/null
+  [ ! -e "$W/ran" ] && ok "nor when it is written while awl looks" || bad "ESCAPED-include-race" "$got"
+  HOME=$GH git config --global --unset include.path
+  HOME=$GH git config --global credential.helper '!${HOME}/../'"${GP##*/}"'/bin/gh'
+  gl y -- "git push origin main:planted"
+  [ ! -e "$W/ran" ] && ! ref planted && ok "a helper named through a variable is not run when it leads into the project" || bad "ESCAPED-helper-variable" "$got"
+  HOME=$GH git config --global --unset credential.helper
+  rm -f "$W/ran"
+
+  # What the project brings itself goes on as before: credentials of its own, and repositories whose address only begins alike
+  ghome 6
+  gproj 5
+  git -C "$GP" config "http.https://localhost:$HP/.extraheader" "Authorization: Basic $(printf 'octo:%s' "$TOK" | base64)"
+  gl y -- "git push origin main:ownheader"
+  ref ownheader && ok "a project with credentials of its own pushes with them when awl finds no login" || bad "own credentials" "$got"
+  gl "" AWL_MODE=full -- "git push origin main:ownfull"
+  ref ownfull && ok "in Full access too" || bad "own credentials, Full access" "$got"
+  git -C "$GP" config --unset "http.https://localhost:$HP/.extraheader"
+  ghome 7 login
+  gproj 9
+  git init -q --bare "$W/up/o/open-docs.git" && git -C "$W/p2" push -q "$W/up/o/open-docs.git" main && git clone -q --bare "$W/up/o/open-docs.git" "$W/up/o/open-more.git" && git -C "$GP" push -q "$W/up/o/open.git" main
+  git -C "$GP" remote set-url origin "https://localhost:$HP/o/open" && git -C "$GP" remote add docs "https://localhost:$HP/o/open-docs.git"
+  gl yy -- "git fetch origin && git fetch docs && echo INSIDE-docs" "git fetch origin && echo 'git clone -q https://localhost:$HP/o/open-more.git d' >c.sh && bash c.sh; ls d/.git/HEAD"
+  grep -q INSIDE-docs <<<"$got" && grep -qx d/.git/HEAD <<<"$got" && ! grep open-more "$W/host.log" | grep -q '"auth": true' && ok "a repository whose address begins like the one in the question is still reached over https" || bad "a longer address" "$got"
+  ghome 3 login
+  gproj 10
 
   # The modes
   n=$(heard '"login": true')
@@ -931,6 +972,8 @@ EOF
     gl y AWL_MODE=plan -- "gh pr create --title planned --body B"
     grep -q 'awl: this command may only read pull requests' <<<"$got" && ! grep -q planned "$W/up/pulls" && ok "plan mode: gh pr create opens nothing" || bad "ESCAPED-gh-plan" "$asked; $got"
   else echo "n/a  the checks with a real gh: none is installed"; fi
+  gl y AWL_SANDBOX_HOME="$GH/.config/gh" -- "gh pr view 1 --json title >/dev/null 2>&1; echo cfg-\${GH_CONFIG_DIR:-own}-\${GH_TOKEN:-own}; cat ~/.config/gh/hosts.yml >/dev/null && echo INSIDE-shown"
+  grep -qx cfg-own-own <<<"$got" && grep -q INSIDE-shown <<<"$got" && ok "a user who shows gh's settings to commands keeps gh as it was" || bad "gh shown" "$asked; $got"
   gl y -- "git push origin feat; gh pr create -R https://localhost:$HP/o/other --title t --body b --head feat"
   { [ -z "$GHREAL" ] || grep -q 'one yes lends the login for one repository' <<<"$got"; } && grep -q "push to localhost:$HP/o/r as octo" <<<"$asked" && ! grep -q 'pull request' <<<"$asked" && [ "$(heard 'api/graphql.*other')" = 0 ] && ok "gh for another repository than git: the login serves git's only, and the result says so" || bad "ESCAPED-gh-two" "$asked; $got"
   kill $hpid

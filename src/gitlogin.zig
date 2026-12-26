@@ -202,6 +202,18 @@ const Config = struct {
         };
         return last;
     }
+    fn alike(c: Config, a: Allocator, raw: []const u8, other: []const u8) Allocator.Error![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.splitScalar(u8, c.text, 0);
+        while (it.next()) |kv| {
+            const cut = std.mem.indexOfScalar(u8, kv, '\n') orelse continue;
+            const url = kv[cut + 1 ..];
+            if (!std.mem.endsWith(u8, kv[0..cut], "url") or eql(u8, url, raw) or eql(u8, url, other)) continue;
+            if (!std.mem.startsWith(u8, url, raw) and (other.len == 0 or !std.mem.startsWith(u8, url, other))) continue;
+            if (out.items.len < 5) try out.append(a, url);
+        }
+        return out.items;
+    }
     fn onlyRemote(c: Config) ?[]const u8 {
         var it = std.mem.splitScalar(u8, c.text, 0);
         var one: ?[]const u8 = null;
@@ -241,7 +253,7 @@ fn sh(a: Allocator, parts: []const []const u8) (Allocator.Error || error{Cancel}
 
 const quiet_git = "unset GIT_DIR GIT_WORK_TREE GIT_CONFIG SSH_ASKPASS; export GIT_ASKPASS= GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never; ";
 
-const Target = struct { repo: Repo, raw: []const u8, other: []const u8 = "", push: bool };
+const Target = struct { repo: Repo, raw: []const u8, other: []const u8 = "", alike: []const []const u8 = &.{}, push: bool };
 
 fn targetOf(a: Allocator, u: Use) (Allocator.Error || error{Cancel})!?Target {
     if (u.dir.len == 0) return refusal("awl could not tell which repository it is for: run git as `cd FOLDER && git ...`, with the folder written out");
@@ -283,7 +295,7 @@ fn targetOf(a: Allocator, u: Use) (Allocator.Error || error{Cancel})!?Target {
                 },
                 else => other = "",
             };
-            return .{ .repo = r, .raw = raw, .other = other, .push = u.push };
+            return .{ .repo = r, .raw = raw, .other = other, .alike = try cfg.alike(a, raw, other), .push = u.push };
         },
         .alias => return refusal("the remote's host is a name from ~/.ssh/config, which awl does not follow. Give the remote its real address: `git remote set-url NAME https://github.com/OWNER/REPO.git`"),
         .not_https => return refusal("the remote's address starts with http://, and a login is sent over https only. Give it its https:// address: `git remote set-url NAME https://HOST/OWNER/REPO.git`"),
@@ -337,6 +349,12 @@ fn ghRepo(a: Allocator, g: Gh) (Allocator.Error || error{Cancel})!?Repo {
     };
 }
 
+fn ghShown() bool {
+    var b: [4200]u8 = undefined;
+    const dir = sys.getenv("GH_CONFIG_DIR") orelse sys.configPath(&b, "gh");
+    return dir.len > 0 and sys.exists(dir) and !sandbox.hidden(dir);
+}
+
 fn rank(name: []const u8) usize {
     return if (eql(u8, name, "upstream")) 3 else if (eql(u8, name, "github")) 2 else if (eql(u8, name, "origin")) 1 else 0;
 }
@@ -370,32 +388,42 @@ fn toolAt(a: Allocator, path: []const u8, name: []const u8) Allocator.Error!?[]c
 
 fn helperExposed(a: Allocator, path: []const u8, helper: []const u8) Allocator.Error!bool {
     const shell = std.mem.startsWith(u8, helper, "!");
-    var it = std.mem.tokenizeAny(u8, helper, "! \t'\";|&()=<>{}");
+    const home = sys.getenv("HOME") orelse "";
+    const plain = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, helper, "${HOME}", home), "$HOME", home);
+    var it = std.mem.tokenizeAny(u8, plain, "! \t\n'\";|&()=<>`");
     var first = true;
     while (it.next()) |x| : (first = false) {
-        const home_at: usize = if (std.mem.startsWith(u8, x, "~/")) 1 else if (std.mem.startsWith(u8, x, "$HOME/")) 5 else 0;
-        const p = if (home_at > 0) try homePath(a, x[home_at..]) else if (std.mem.indexOfScalar(u8, x, '/') != null) x else blk: {
+        const p = if (std.mem.startsWith(u8, x, "~/")) try homePath(a, x[1..]) else if (std.mem.indexOfScalar(u8, x, '/') != null) x else blk: {
             const name = if (shell) x else try std.mem.concat(a, u8, &.{ "git-credential-", x });
             break :blk if (first) try toolAt(a, path, name) orelse continue else continue;
         };
-        if (p[0] != '/' or sandbox.exposed(p)) return true;
+        if (p[0] != '/' or std.mem.indexOfAny(u8, p, "$~{}*?[\\") != null or sandbox.exposed(p)) return true;
     }
     return false;
 }
 
-fn helpersExposed(a: Allocator, path: []const u8) (Allocator.Error || error{Cancel})!bool {
+fn loginSettings(a: Allocator, path: []const u8) (Allocator.Error || error{ Cancel, Exposed })![]const u8 {
     const xdg = sys.getenv("XDG_CONFIG_HOME") orelse "";
     const files = [_][]const u8{ try homePath(a, "/.gitconfig"), if (xdg.len > 0) try std.mem.concat(a, u8, &.{ xdg, "/git/config" }) else try homePath(a, "/.config/git/config"), sys.getenv("GIT_CONFIG_GLOBAL") orelse "" };
-    for (files) |f| if (f.len > 0 and sandbox.exposed(f)) return true;
-    const list = try sh(a, &.{ quiet_git, "cd / && /usr/bin/git config --null --includes --show-origin --get-regexp '^credential\\.(.*\\.)?helper$'" }) orelse return false;
+    for (files) |f| if (f.len > 0 and sandbox.exposed(f)) return error.Exposed;
+    const list = try sh(a, &.{ quiet_git, "cd / && { /usr/bin/git config --null --includes --show-origin --get-regexp '^credential\\.'; [ $? -le 1 ]; }" }) orelse return error.Exposed;
+    var out: std.ArrayList(u8) = .empty;
     var it = std.mem.splitScalar(u8, list, 0);
+    var n: usize = 0;
     while (it.next()) |origin| {
         const kv = it.next() orelse break;
-        if (std.mem.startsWith(u8, origin, "file:/") and sandbox.exposed(origin[5..])) return true;
-        const cut = std.mem.indexOfScalar(u8, kv, '\n') orelse continue;
-        if (try helperExposed(a, path, kv[cut + 1 ..])) return true;
+        if (it.peek() == null) return error.Exposed;
+        if (std.mem.startsWith(u8, origin, "file:")) {
+            if (!std.mem.startsWith(u8, origin, "file:/") or sandbox.exposed(origin[5..])) return error.Exposed;
+        } else if (!std.mem.startsWith(u8, origin, "command line:")) return error.Exposed;
+        const cut = std.mem.indexOfScalar(u8, kv, '\n') orelse kv.len;
+        const value = if (cut == kv.len) "true" else kv[cut + 1 ..];
+        if (std.mem.endsWith(u8, kv[0..cut], ".helper") and try helperExposed(a, path, value)) return error.Exposed;
+        try out.appendSlice(a, try std.fmt.allocPrint(a, "GIT_CONFIG_KEY_{d}={s} GIT_CONFIG_VALUE_{d}={s} ", .{ n, try quoted(a, kv[0..cut]), n, try quoted(a, value) }));
+        n += 1;
     }
-    return false;
+    try out.appendSlice(a, try std.fmt.allocPrint(a, "GIT_CONFIG_COUNT={d} GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null ", .{n}));
+    return out.items;
 }
 
 fn field(text: []const u8, name: []const u8) []const u8 {
@@ -406,15 +434,19 @@ fn field(text: []const u8, name: []const u8) []const u8 {
 
 fn findLogin(a: Allocator, r: Repo) (Allocator.Error || error{Cancel})!?[2][]const u8 {
     const path = try safePath(a);
-    if (try helpersExposed(a, path)) {
-        reason = "git's login settings name a file or program that the model's commands can write, so awl does not run them. Run the command yourself";
-        return null;
-    }
+    const known_settings = loginSettings(a, path) catch |e| switch (e) {
+        error.Exposed => {
+            reason = "git's login settings name or come from a file or program that the model's commands can write, or awl cannot read them all, so it does not run them. Run the command yourself";
+            return null;
+        },
+        error.Cancel => return error.Cancel,
+        error.OutOfMemory => return error.OutOfMemory,
+    };
     const gh = try toolAt(a, path, "gh");
     const gh_ok = gh != null and !sandbox.exposed(gh.?);
     const ask_gh = if (gh_ok) try std.mem.concat(a, u8, &.{ "-c credential.helper=", try quoted(a, try std.mem.concat(a, u8, &.{ "!", try quoted(a, gh.?), " auth git-credential" })), " " }) else "";
     const who = if (r.user.len > 0) try std.mem.concat(a, u8, &.{ "username=", r.user }) else "";
-    const said = try sh(a, &.{ quiet_git, "cd / && printf 'protocol=https\\nhost=%s\\npath=%s\\n%s\\n\\n' ", r.host, " ", try quoted(a, r.path[1..]), " ", try quoted(a, who), " | PATH=", try quoted(a, path), " /usr/bin/git ", ask_gh, "credential fill" }) orelse "";
+    const said = try sh(a, &.{ quiet_git, "cd / && printf 'protocol=https\\nhost=%s\\npath=%s\\n%s\\n\\n' ", r.host, " ", try quoted(a, r.path[1..]), " ", try quoted(a, who), " | ", known_settings, "PATH=", try quoted(a, path), " /usr/bin/git ", ask_gh, "credential fill" }) orelse "";
     const pass = field(said, "password=");
     if (pass.len > 0 and pass.len < 4096) return .{ field(said, "username="), pass };
     const host_arg = if (eql(u8, r.host, "github.com")) "" else try std.mem.concat(a, u8, &.{ " --hostname ", r.host });
@@ -455,7 +487,7 @@ var account: []const u8 = "";
 pub var why: []const u8 = "";
 pub var asks: []const u8 = "";
 var pid: linux.pid_t = 0;
-var settings: [18][*:0]const u8 = undefined;
+var settings: [26][*:0]const u8 = undefined;
 var settings_n: usize = 0;
 
 fn refusal(text: []const u8) ?Target {
@@ -517,9 +549,10 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
     } else {
         if (uses.git) |u| target = try targetOf(a, u);
         if (uses.gh) |g| {
-            gh_repo = try ghRepo(a, g);
+            const own_login = ghShown();
+            if (!own_login) gh_repo = try ghRepo(a, g);
             gh_create = g.create and !read_only;
-            if (gh_repo == null and reason.len == 0) reason = "awl could not tell which repository gh is for: name it with --repo OWNER/REPO";
+            if (gh_repo == null and !own_login and reason.len == 0) reason = "awl could not tell which repository gh is for: name it with --repo OWNER/REPO";
         }
     }
     if (target) |*t| t.push = t.push and !read_only;
@@ -538,12 +571,9 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
         reason = nobody;
     } else login = try findLogin(a, repo);
     const l = login orelse {
-        const needs = gh_repo != null or (git_repo != null and target.?.push);
-        gh_repo = null;
-        if (target) |t| if (own_keys or (!t.repo.ssh and !t.push)) {
-            target = null;
-        };
-        if (!needs and target == null) return;
+        const works_without = gh_repo == null and (own_keys or (!repo.ssh and !target.?.push));
+        target, gh_repo = .{ null, null };
+        if (works_without) return;
         asks = "use the network, with no git login found";
         why = try without(a);
         return;
@@ -567,11 +597,9 @@ const nobody = "awl lends a login only to a command the user said yes to, and no
 
 pub fn start(yes: bool) void {
     if (!yes) {
-        login, gh_repo = .{ null, null };
-        if (target) |t| {
-            reason = nobody;
-            if (!t.repo.ssh and !t.push) target = null;
-        }
+        if (target != null or gh_repo != null) reason = nobody;
+        target, login, gh_repo = .{ null, null, null };
+        return;
     }
     relays() catch {
         target, login, gh_repo, settings_n = .{ null, null, null, 0 };
@@ -582,11 +610,9 @@ pub fn start(yes: bool) void {
 fn relays() !void {
     if (target == null and gh_repo == null) return;
     const host = if (target) |t| t.repo.host else gh_repo.?.host;
-    turned_down = if (login != null) try std.fmt.allocPrint(mem.allocator(), "{s} refused the login of {s}. Run `gh auth login` in a terminal", .{ host, account }) else reason;
+    turned_down = try std.fmt.allocPrint(mem.allocator(), "{s} refused the login of {s}. Run `gh auth login` in a terminal", .{ host, account });
     if (target) |t| pid = try relayFor(t);
-    if (gh_repo) |r| if (login) |l| {
-        gh_pid = try ghRelayFor(r, l[1]);
-    };
+    if (gh_repo) |r| gh_pid = try ghRelayFor(r, login.?[1]);
 }
 
 fn put(a: Allocator, name: []const u8, value: []const u8) Allocator.Error!void {
@@ -631,7 +657,8 @@ fn ghRelayFor(r: Repo, token: []const u8) !linux.pid_t {
     return @intCast(rc);
 }
 
-fn setting(a: Allocator, i: usize, key: []const []const u8, value: []const u8) Allocator.Error!void {
+fn setting(a: Allocator, key: []const []const u8, value: []const u8) Allocator.Error!void {
+    const i = settings_n / 2;
     settings[settings_n] = try std.fmt.allocPrintSentinel(a, "GIT_CONFIG_KEY_{d}={s}", .{ i, try std.mem.concat(a, u8, key) }, 0);
     settings[settings_n + 1] = try std.fmt.allocPrintSentinel(a, "GIT_CONFIG_VALUE_{d}={s}", .{ i, value }, 0);
     settings_n += 2;
@@ -649,12 +676,14 @@ fn relayFor(t: Target) !linux.pid_t {
     _ = try sys.check(linux.bind(l, @ptrCast(&addr), len));
     _ = try sys.check(linux.listen(l, 16));
     _ = try sys.check(linux.getsockname(l, @ptrCast(&addr), &len));
+    const host = try std.mem.concat(a, u8, &.{ "http://", t.repo.host, "/" });
     const base = try std.mem.concat(a, u8, &.{ "http://", t.repo.host, t.repo.path });
-    try setting(a, 0, &.{ "http.", base, ".proxy" }, try std.fmt.allocPrint(a, "http://awl:{s}@127.0.0.1:{d}", .{ &hex, std.mem.bigToNative(u16, addr.port) }));
-    try setting(a, 1, &.{ "http.", base, ".proxyAuthMethod" }, "basic");
-    try setting(a, 2, &.{ "url.", base, ".insteadOf" }, t.raw);
-    if (t.other.len > 0) try setting(a, 3, &.{ "url.", base, ".insteadOf" }, t.other);
-    settings[settings_n] = if (t.other.len > 0) "GIT_CONFIG_COUNT=4" else "GIT_CONFIG_COUNT=3";
+    try setting(a, &.{ "http.", host, ".proxy" }, try std.fmt.allocPrint(a, "http://awl:{s}@127.0.0.1:{d}", .{ &hex, std.mem.bigToNative(u16, addr.port) }));
+    try setting(a, &.{ "http.", host, ".proxyAuthMethod" }, "basic");
+    try setting(a, &.{ "url.", base, ".insteadOf" }, t.raw);
+    if (t.other.len > 0) try setting(a, &.{ "url.", base, ".insteadOf" }, t.other);
+    for (t.alike) |url| try setting(a, &.{ "url.", url, ".insteadOf" }, url);
+    settings[settings_n] = try std.fmt.allocPrintSentinel(a, "GIT_CONFIG_COUNT={d}", .{settings_n / 2}, 0);
     settings_n += 1;
     const page: *Shared = @ptrFromInt(try sys.check(linux.mmap(null, @sizeOf(Shared), .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .ANONYMOUS = true }, -1, 0)));
     defer _ = linux.munmap(@ptrCast(page), @sizeOf(Shared));
@@ -662,7 +691,7 @@ fn relayFor(t: Target) !linux.pid_t {
         .repo = t.repo,
         .push = t.push,
         .pass = try basic(a, "awl", &hex),
-        .login = if (login) |x| try basic(a, x[0], x[1]) else "",
+        .login = try basic(a, login.?[0], login.?[1]),
         .refused = try std.mem.concat(a, u8, &.{ "awl: ", turned_down, ending }),
         .shared = page,
     };
@@ -726,7 +755,7 @@ pub fn upstreamUnsaved(said: []const u8) bool {
 
 const Shared = extern struct { dot_git: u32 = 0 };
 const Service = enum { read, push };
-const Ask = struct { service: Service, post: bool };
+const Ask = struct { service: Service, post: bool, other: []const u8 = "" };
 
 fn answerAll(r: anytype, l: i32, parent: linux.pid_t) noreturn {
     _ = linux.setsid();
@@ -737,15 +766,24 @@ fn answerAll(r: anytype, l: i32, parent: linux.pid_t) noreturn {
     for (0..3) |f| _ = linux.dup2(nul, @intCast(f));
     sys.sigfd, sys.late_fd, sys.winch_fd, sys.key_fd, sys.event_fd = .{ -1, -1, -1, -1, -1 };
     sys.tick, sys.settle_at = .{ null, 0 };
-    http.idle_ms, http.until = .{ 600_000, 0 };
-    _ = linux.sigaction(.CHLD, &.{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 }, null);
+    http.idle_ms, http.until = .{ 10_000, 0 };
+    var busy: usize = 0;
     const me = linux.getpid();
     while (true) {
         const c: i32 = @intCast(sys.check(linux.accept4(l, null, null, linux.SOCK.CLOEXEC)) catch |e| {
             if (e == error.Interrupted) continue;
             linux.exit_group(1);
         });
-        if (linux.fork() == 0) {
+        var st: u32 = 0;
+        while (busy > 0) {
+            const done = linux.wait4(-1, &st, if (busy < 32) linux.W.NOHANG else 0, null);
+            if (linux.errno(done) == .INTR) continue;
+            if (linux.errno(done) != .SUCCESS or done == 0) break;
+            busy -= 1;
+        }
+        const rc = linux.fork();
+        if (linux.errno(rc) == .SUCCESS) busy += 1;
+        if (rc == 0) {
             _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
             if (linux.getppid() != me) linux.exit_group(0);
             sys.close(l);
@@ -769,7 +807,7 @@ const Relay = struct {
         const method = it.next() orelse return null;
         var at = it.next() orelse return null;
         if (!eql(u8, it.next() orelse "", "HTTP/1.1") or it.next() != null) return null;
-        for ([_][]const u8{ "http://", r.repo.host, r.repo.path }) |p| {
+        for ([_][]const u8{ "http://", r.repo.host }) |p| {
             if (!std.mem.startsWith(u8, at, p)) return null;
             at = at[p.len..];
         }
@@ -779,7 +817,14 @@ const Relay = struct {
             .{ "POST", "/git-upload-pack", .{ .service = .read, .post = true } },
             .{ "POST", "/git-receive-pack", .{ .service = .push, .post = true } },
         };
-        for (all) |x| if (eql(u8, method, x[0]) and eql(u8, at, x[1])) return x[2];
+        for (all) |x| if (eql(u8, method, x[0]) and std.mem.endsWith(u8, at, x[1])) {
+            const path = at[0 .. at.len - x[1].len];
+            if (eql(u8, path, r.repo.path)) return x[2];
+            if (path.len < 2 or path.len > 300 or path[0] != '/' or !plainName(path, "/._-~+") or std.mem.indexOf(u8, path, "..") != null) return null;
+            var other = x[2];
+            other.other = path;
+            return other;
+        };
         return null;
     }
 
@@ -796,6 +841,8 @@ const Relay = struct {
         var expects = false;
         var pb: [64]u8 = undefined;
         var protocol: []const u8 = "";
+        var own_b: [2048]u8 = undefined;
+        var own: []const u8 = "";
         while (true) {
             const h = try rq.rawLine();
             if (h.len == 0) break;
@@ -809,6 +856,10 @@ const Relay = struct {
             }{ .name = h[0..cut] };
             if (is.one("proxy-authorization")) {
                 known = ghlogin.same(v, r.pass);
+            } else if (is.one("authorization") and v.len <= own_b.len) {
+                for (v) |x| if (x < ' ' or x > '~') return error.Http;
+                @memcpy(own_b[0..v.len], v);
+                own = own_b[0..v.len];
             } else if (is.one("accept-encoding")) {
                 gzip = std.mem.indexOf(u8, v, "gzip") != null;
             } else if (is.one("content-encoding")) {
@@ -829,12 +880,14 @@ const Relay = struct {
         }
         if (rq.chunked and rq.left != null) return error.Http;
         if (!known) return say(c, 407, "this is awl's login relay for one command.");
-        const x = asked orelse return say(c, 403, "awl: the login is lent for the one repository in the question, and for git's own requests (not Git LFS). For anything else the user runs the command themselves: ! and the command at awl's prompt.");
-        if (x.service == .push and !r.push) return say(c, 403, "awl: this command may only read the repository. Run `git push` as a command of its own (not in plan mode).");
+        const x = asked orelse return say(c, 403, "awl: the login is lent for git's own requests (not Git LFS). For anything else the user runs the command themselves: ! and the command at awl's prompt.");
+        if (x.other.len == 0 and x.service == .push and !r.push) return say(c, 403, "awl: this command may only read the repository. Run `git push` as a command of its own (not in plan mode).");
         if (rq.chunked) rq.left = 0 else if (rq.left == null) rq.left = 0;
         if (!x.post and (rq.chunked or rq.left.? > 0)) return error.Http;
         if (expects) try http.sendAll(c, "HTTP/1.1 100 Continue\r\n\r\n");
 
+        http.idle_ms = 600_000;
+        const path = if (x.other.len > 0) x.other else r.repo.path;
         const size: ?usize = if (rq.chunked) null else rq.left;
         var u = http.Url{ .tls = true, .port = 443, .host = r.repo.host, .name = r.repo.host };
         if (std.mem.indexOfScalar(u8, r.repo.host, ':')) |i| {
@@ -848,13 +901,14 @@ const Relay = struct {
             var hb: [6144]u8 = undefined;
             var w: std.Io.Writer = .fixed(&hb);
             const service = if (x.service == .push) "git-receive-pack" else "git-upload-pack";
-            const dot = if (r.shared.dot_git != 0) ".git" else "";
-            if (x.post) try w.print("POST {s}{s}/{s} HTTP/1.1\r\nContent-Type: application/x-{s}-request\r\nAccept: application/x-{s}-result\r\n", .{ r.repo.path, dot, service, service, service }) else try w.print("GET {s}{s}/info/refs?service={s} HTTP/1.1\r\nAccept: */*\r\n", .{ r.repo.path, dot, service });
+            const dot = if (x.other.len == 0 and r.shared.dot_git != 0) ".git" else "";
+            if (x.post) try w.print("POST {s}{s}/{s} HTTP/1.1\r\nContent-Type: application/x-{s}-request\r\nAccept: application/x-{s}-result\r\n", .{ path, dot, service, service, service }) else try w.print("GET {s}{s}/info/refs?service={s} HTTP/1.1\r\nAccept: */*\r\n", .{ path, dot, service });
             try w.print("Host: {s}\r\nUser-Agent: git/2 (awl)\r\nConnection: close\r\n", .{r.repo.host});
             if (gzip) try w.writeAll("Accept-Encoding: gzip\r\n");
             if (packed_) try w.writeAll("Content-Encoding: gzip\r\n");
             if (protocol.len > 0) try w.print("Git-Protocol: {s}\r\n", .{protocol});
-            if (r.login.len > 0) try w.print("Authorization: {s}\r\n", .{r.login});
+            const auth_line = if (x.other.len > 0) own else r.login;
+            if (auth_line.len > 0) try w.print("Authorization: {s}\r\n", .{auth_line});
             if (x.post) if (size) |n| try w.print("Content-Length: {d}\r\n", .{n}) else try w.writeAll("Transfer-Encoding: chunked\r\n");
             try w.writeAll("\r\n");
             http.writeOut(s, u, w.buffered()) catch return failed(c, r.repo.host, "the connection broke");
@@ -865,6 +919,7 @@ const Relay = struct {
             };
             var up = http.Response{ .fd = s, .tls = true, .on_header = &keepHeader };
             up.readHead() catch return failed(c, r.repo.host, if (tls_ok) "no reply" else "the connection broke");
+            if (x.other.len > 0) return forward(c, &up);
             if (up.status == 401) return say(c, 403, r.refused);
             if (up.status >= 300 and up.status < 400) {
                 const to = up.location_b[0..up.location_n];
@@ -910,18 +965,26 @@ fn upload(rq: *http.Response, s: i32, u: http.Url, chunked: bool) !void {
 var reply_type_b: [120]u8 = undefined;
 var reply_type: []const u8 = "";
 var reply_gzip = false;
+var reply_asks_b: [200]u8 = undefined;
+var reply_asks: []const u8 = "";
 
 fn keepHeader(name: []const u8, v: []const u8) void {
     if (std.ascii.eqlIgnoreCase(name, "content-type") and v.len <= reply_type_b.len and plainName(v, "/-+.;= ")) {
         @memcpy(reply_type_b[0..v.len], v);
         reply_type = reply_type_b[0..v.len];
     }
+    if (std.ascii.eqlIgnoreCase(name, "www-authenticate") and v.len <= reply_asks_b.len and plainName(v, "/-+.;=:,\"' ")) {
+        @memcpy(reply_asks_b[0..v.len], v);
+        reply_asks = reply_asks_b[0..v.len];
+    }
     if (std.ascii.eqlIgnoreCase(name, "content-encoding")) reply_gzip = std.ascii.eqlIgnoreCase(v, "gzip");
 }
 
 fn forward(c: i32, up: *http.Response) !void {
-    var b: [400]u8 = undefined;
-    try http.sendAll(c, std.fmt.bufPrint(&b, "HTTP/1.1 {d} From-host\r\nContent-Type: {s}\r\n{s}Cache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", .{ up.status, if (reply_type.len > 0) reply_type else "application/octet-stream", if (reply_gzip) "Content-Encoding: gzip\r\n" else "" }) catch return error.Http);
+    var b: [3000]u8 = undefined;
+    const to = up.location_b[0..up.location_n];
+    const moved_to = if (up.status >= 300 and up.status < 400 and plainName(to, ":/._-~+?=&%")) to else "";
+    try http.sendAll(c, std.fmt.bufPrint(&b, "HTTP/1.1 {d} From-host\r\nContent-Type: {s}\r\n{s}{s}{s}{s}{s}{s}{s}Cache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", .{ up.status, if (reply_type.len > 0) reply_type else "application/octet-stream", if (reply_gzip) "Content-Encoding: gzip\r\n" else "", if (moved_to.len > 0) "Location: " else "", moved_to, if (moved_to.len > 0) "\r\n" else "", if (reply_asks.len > 0) "WWW-Authenticate: " else "", reply_asks, if (reply_asks.len > 0) "\r\n" else "" }) catch return error.Http);
     while (try up.body()) |x| {
         var nb: [24]u8 = undefined;
         try http.sendAll(c, std.fmt.bufPrint(&nb, "{x}\r\n", .{x.len}) catch return error.Http);
@@ -951,6 +1014,9 @@ test "prepare: the question names what the login found is for, and a read stays 
         url: []const u8 = "https://github.com/o/r.git",
         login: []const u8 = "protocol=https\nhost=github.com\nusername=octo\npassword=p\n",
         asked: usize = 0,
+        settings: []const u8 = "",
+        unread: bool = false,
+        filled: bool = false,
 
         fn run(ctx: *anyopaque, cmd: []const u8) fake.Ran {
             const g: *@This() = @ptrCast(@alignCast(ctx));
@@ -962,7 +1028,9 @@ test "prepare: the question names what the login found is for, and a read stays 
             if (has(cmd, "'^remote")) return .{ .out = "remote.origin.url\nhub:o/r\x00" };
             if (has(cmd, "symbolic-ref")) return .{ .out = "main\n" };
             if (has(cmd, "remote get-url") or has(cmd, "ls-remote --get-url")) return .{ .out = g.url };
+            if (has(cmd, "'^credential")) return .{ .out = g.settings, .ok = !g.unread };
             if (!has(cmd, "credential fill")) return .{ .ok = false };
+            g.filled = std.mem.indexOf(u8, cmd, "GIT_CONFIG_KEY_0='credential.helper' GIT_CONFIG_VALUE_0='store' GIT_CONFIG_COUNT=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null") != null;
             g.asked += 1;
             return .{ .out = g.login, .ok = g.login.len > 0 };
         }
@@ -977,7 +1045,7 @@ test "prepare: the question names what the login found is for, and a read stays 
     try prepare("git push", "/p", true, null);
     try T.expectEqualStrings("use the network and read github.com/o/r as octo", asks);
     try prepare("git push", "/p", false, .nobody_asked);
-    try T.expect(login == null and target != null and g.asked == 2);
+    try T.expect(login == null and target == null and g.asked == 2);
     try prepare("make", "/p", false, null);
     try T.expect(target == null and why.len == 0 and g.asked == 2);
     try T.expect(std.mem.indexOf(u8, why, "SSH") == null);
@@ -989,6 +1057,20 @@ test "prepare: the question names what the login found is for, and a read stays 
     g.url = "https://github.com/o/r.git";
     try prepare("git push", "/p", false, null);
     try T.expect(std.mem.endsWith(u8, why, "the command cannot read it."));
+    g.asked = 2;
+    g.settings = "file:/etc/gitconfig\x00credential.helper\nstore\x00";
+    try prepare("git push", "/p", false, null);
+    try T.expect(g.filled and g.asked == 3 and login != null);
+    for ([_][]const u8{ "file:/etc/gitconfig\x00credential.helper\nsto", "file:.gitconfig\x00credential.helper\nstore\x00", "blob:x\x00credential.helper\nstore\x00", "file:/etc/gitconfig\x00credential.helper\n!$X/helper\x00", "file:/etc/gitconfig\x00credential.helper\n!sub/helper\x00" }) |bad| {
+        g.settings = bad;
+        try prepare("git push", "/p", false, null);
+        try T.expect(login == null and g.asked == 3 and std.mem.indexOf(u8, why, "so it does not run them") != null);
+    }
+    g.settings = "";
+    g.unread = true;
+    try prepare("git push", "/p", false, null);
+    try T.expect(login == null and g.asked == 3);
+    g.unread = false;
     g.login = "";
     try prepare("git push", "/p", false, null);
     try T.expect(login == null and std.mem.startsWith(u8, why, "It gets the network, for this call only, and no login: awl found no login for github.com."));
@@ -1079,6 +1161,10 @@ test "Config.remote: the remote git would push to and fetch from" {
     try T.expectEqualStrings("up", try c.remote(a, "c", false));
     try T.expectEqualStrings("origin", try c.remote(a, "d", true));
     try T.expectEqualStrings("only", try (Config{ .text = "remote.only.url\nU\x00" }).remote(a, "d", true));
+    const near = Config{ .text = "remote.a.url\nhttps://h/o/r\x00remote.b.url\nhttps://h/o/r-docs\x00remote.c.url\nhttps://h/o/x\x00" };
+    const alike = try near.alike(a, "https://h/o/r", "");
+    try T.expectEqual(@as(usize, 1), alike.len);
+    try T.expectEqualStrings("https://h/o/r-docs", alike[0]);
     try T.expectEqualStrings("M", (try c.get(a, "remote.", "me", ".url")).?);
 }
 
@@ -1089,7 +1175,6 @@ test "the relay takes git's four requests for its repository and nothing else" {
     try T.expectEqual(Ask{ .service = .read, .post = true }, r.askOf("POST http://github.com/o/r.git/git-upload-pack HTTP/1.1").?);
     for ([_][]const u8{
         "GET http://github.com/o/r.git/git-upload-pack HTTP/1.1",
-        "GET http://github.com/o/r.git-other/info/refs?service=git-upload-pack HTTP/1.1",
         "GET http://github.com/o/r.git/../x/info/refs?service=git-upload-pack HTTP/1.1",
         "GET http://github.com/o/r.git/info/refs?service=git-upload-pack&x HTTP/1.1",
         "POST http://github.com/o/r.git/info/lfs/objects/batch HTTP/1.1",
@@ -1100,6 +1185,7 @@ test "the relay takes git's four requests for its repository and nothing else" {
         "GET",
         "",
     }) |l| try T.expectEqual(@as(?Ask, null), r.askOf(l));
+    try T.expectEqualStrings("/o/r.git-other", r.askOf("GET http://github.com/o/r.git-other/info/refs?service=git-upload-pack HTTP/1.1").?.other);
     try T.expect(!r.addsDotGit("https://github.com/o/new.git/info/refs?service=git-upload-pack"));
     const bare = Relay{ .repo = .{ .host = "gitlab.com", .path = "/o/r" }, .push = true, .pass = "", .login = "", .refused = "", .shared = &page };
     try T.expect(bare.addsDotGit("https://gitlab.com/o/r.git/info/refs?service=git-upload-pack"));
