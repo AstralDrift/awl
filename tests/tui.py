@@ -12798,6 +12798,30 @@ def after_fg():
         end(t)
         return got
 
+    def picker(full):
+        """The picker is drawn over its own rows only, and in full screen where it was."""
+        got, how = [], " --full" if full else ""
+        t = shell([{"content": "heard"}], "--full" if full else "")
+        t.send("go\r")
+        up = t.until("heard", 3)
+        time.sleep(0.5)
+        whole = b"\x1b[?1049h"
+        t.send("/resume\r")
+        up = t.until("Enter \u00b7 Esc", 3) and up
+        time.sleep(0.3)
+        at = lambda out: [(i, r) for i, r in enumerate(rows_of(out, 30, 100)) if "Enter \u00b7 Esc" in r]
+        was = at(whole + t.out)
+        up = stop(t, key=False) and up
+        up = fg(t) and up
+        rows = rows_of(t.out, 30, 100)
+        got.append(("fg%s: a picker is drawn again, once and in its place" % how, up and len(was) == 1 and (at(t.out) == was if full else len(at(t.out)) == 1 and rows[0].endswith("fg")), (was, rows)))
+        t.out = b""
+        t.send("zzz", 0.5)
+        got.append(("fg%s: ... and typing filters it there" % how, up and t.until("no match", 2), t.out[-300:]))
+        t.send("\x07")
+        end(t)
+        return got
+
     def raw_awl(t):
         """Is awl still there?"""
         try:
@@ -12841,7 +12865,7 @@ def after_fg():
         end(t)
         return got
 
-    jobs = [lambda: turn(False), lambda: turn(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: background(False), lambda: background(True)]
+    jobs = [lambda: turn(False), lambda: turn(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: picker(False), lambda: picker(True), lambda: background(False), lambda: background(True)]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for got in pool.map(lambda job: job(), jobs):
             for name, good, why in got:
