@@ -7,6 +7,7 @@ import base64
 import http.server
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -49,6 +50,8 @@ class Host(http.server.BaseHTTPRequestHandler):
             with open(pulls, "a") as f:
                 f.write(json.dumps(v["input"], sort_keys=True) + "\n")
             data = {"createPullRequest": {"pullRequest": {"id": "PR_1", "url": "https://localhost/o/r/pull/1"}}}
+        elif ":__type(" in text:
+            data = {t: {"fields": []} for t in re.findall(r"(\w+):__type", text)}
         else:
             one = {"id": "PR_1", "number": 1, "title": "the title", "state": "OPEN", "url": "https://localhost/o/r/pull/1"}
             data = {"repository": {"id": "R_" + v["name"], "name": v["name"], "owner": {"login": v["owner"]}, "viewerPermission": "WRITE", "defaultBranchRef": {"name": "main"}, "parent": None, "pullRequest": one, "pullRequests": {"nodes": []}}}

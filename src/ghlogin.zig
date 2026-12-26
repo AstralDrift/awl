@@ -12,13 +12,23 @@ const pr_fields =
     "statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename,...on StatusContext{context,state,targetUrl,createdAt,description},...on CheckRun{name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}},pageInfo{hasNextPage,endCursor}}}}}},id," ++
     "closed,closedAt,mergedAt,mergedBy{login},mergeCommit{oid},changedFiles,headRefOid,baseRefOid,mergeStateStatus,reviewDecision,updatedAt,potentialMergeCommit{oid},files(first:100){nodes{additions,deletions,path,changeType}},latestReviews(first:100){nodes{author{login},authorAssociation,submittedAt,body,state}},repository{id,name,nameWithOwner,databaseId,viewerPermission}";
 
-const Op = enum { RepositoryInfo, PullRequestForBranch, PullRequestByNumber, PullRequestCreate };
+const Op = enum { RepositoryInfo, PullRequestForBranch, PullRequestByNumber, PullRequestCreate, Issue_fields, PullRequest_fields, PullRequest_fields2, Repository_fields };
+
+fn fieldsOf(comptime types: []const []const u8) []const u8 {
+    comptime var all: []const u8 = "query Fields{";
+    inline for (types) |t| all = all ++ t ++ ":__type(name:\"" ++ t ++ "\"){fields(includeDeprecated:true){name}}";
+    return all ++ "}";
+}
 
 fn queryOf(op: Op) []const u8 {
     return switch (op) {
         .RepositoryInfo => "fragment repo on Repository{id,databaseId,name,owner{login},sshUrl,hasIssuesEnabled,description,hasWikiEnabled,viewerPermission,defaultBranchRef{name}} query RepositoryInfo($owner:String!,$name:String!){repository(owner:$owner,name:$name){...repo parent{...repo}mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed}}",
         .PullRequestForBranch => "query PullRequestForBranch($owner:String!,$name:String!,$headRefName:String!,$states:[PullRequestState!]){repository(owner:$owner,name:$name){pullRequests(headRefName:$headRefName,states:$states,first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{" ++ pr_fields ++ "}}defaultBranchRef{name}}}",
         .PullRequestByNumber => "query PullRequestByNumber($owner:String!,$name:String!,$pr_number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr_number){" ++ pr_fields ++ "}}}",
+        .Issue_fields => comptime fieldsOf(&.{"Issue"}),
+        .PullRequest_fields => comptime fieldsOf(&.{ "PullRequest", "StatusCheckRollupContextConnection" }),
+        .PullRequest_fields2 => comptime fieldsOf(&.{"WorkflowRun"}),
+        .Repository_fields => comptime fieldsOf(&.{"Repository"}),
         .PullRequestCreate => "mutation PullRequestCreate($input:CreatePullRequestInput!){createPullRequest(input:$input){pullRequest{id,url}}}",
     };
 }
@@ -53,9 +63,12 @@ fn opOf(query: []const u8) ?[]const u8 {
     return null;
 }
 
+const classic_projects = [_][]const u8{ "projectCards", "project", "column" };
+
 fn unknownField(query: []const u8, ours: []const u8) ?[]const u8 {
     var it = Names{ .s = query };
     next: while (it.next()) |n| {
+        for (classic_projects) |k| if (eql(u8, n, k)) continue :next;
         var known = Names{ .s = ours };
         while (known.next()) |k| if (eql(u8, n, k)) continue :next;
         return n;
@@ -93,6 +106,10 @@ pub const Relay = struct {
         const name = opOf(query) orelse return unread;
         if (eql(u8, name, "PullRequestProjectItems")) return .{ .refuse = "Field 'projectItems' doesn't exist on type 'PullRequest'" };
         const op = std.meta.stringToEnum(Op, name) orelse return .{ .refuse = try std.fmt.allocPrint(a, "awl: gh gets the login for `gh pr create` and `gh pr view` only, and this needs more ({s}). The user can run it themselves: ! and the command at awl's prompt.", .{name}) };
+        switch (op) {
+            .Issue_fields, .PullRequest_fields, .PullRequest_fields2, .Repository_fields => return .{ .send = .{ .op = op, .variables = .{ .object = .empty } } },
+            else => {},
+        }
         if (op != .RepositoryInfo) if (unknownField(query, queryOf(op))) |f| return .{ .refuse = try std.fmt.allocPrint(a, "awl: gh asked for {s}, which awl does not pass on. Leave it out, or the user runs the command themselves: ! and the command at awl's prompt.", .{f}) };
         const sent = all.object.get("variables") orelse return unread;
         if (sent != .object) return unread;
@@ -263,6 +280,9 @@ test "plan: gh's requests for the repository in the question, and what is refuse
     try T.expect(try planned(&r, "{\"query\":\"mutation PullRequestCreate{createPullRequest{id}}\",\"variables\":{\"input\":{\"title\":\"t\",\"headRepositoryId\":\"X\"}}}", "asked to set headRepositoryId"));
     try T.expect(try planned(&r, "{\"query\":\"mutation PullRequestCreate{createPullRequest{id}}\",\"variables\":{\"input\":{\"title\":{\"a\":1}}}}", "asked to set title"));
     for ([_][]const u8{ "", "[]", "{", "{\"query\":7}", "{\"query\":\"\"}", "{\"query\":\"query\"}", "{\"query\":\"query \\\"\"}", "{\"query\":\"query RepositoryInfo{id}\"}", "{\"query\":\"query RepositoryInfo{id}\",\"variables\":[]}", "{\"query\":\"mutation PullRequestCreate{id}\",\"variables\":{\"input\":[]}}" }) |bad| try T.expect(try planned(&r, bad, "not one awl can read"));
+    try T.expect(try planned(&r, "{\"query\":\"query Issue_fields{Issue: __type(name: \\\"Issue\\\"){fields{name}}}\"}", null));
+    try T.expectEqualStrings("query Fields{Issue:__type(name:\"Issue\"){fields(includeDeprecated:true){name}}}", queryOf(.Issue_fields));
+    try T.expect(try planned(&r, "{\"query\":\"query PullRequestByNumber{repository{pullRequest{title,projectCards(first:100){nodes{project{name}column{name}},totalCount}}}}\",\"variables\":{\"owner\":\"o\",\"repo\":\"r\",\"pr_number\":7}}", null));
     var reads = test_relay;
     reads.create = false;
     try T.expect(try planned(&reads, "{\"query\":\"mutation PullRequestCreate{createPullRequest{id}}\",\"variables\":{\"input\":{\"title\":\"t\"}}}", "may only read pull requests"));
