@@ -2102,7 +2102,7 @@ const Keys = struct {
 /// Argument names that other harnesses' tools use (Claude Code's file_path, old_str, cmd …): read, write, edit and
 /// bash run the call as if it had used awl's own, in every object of it (edits' items too), unless that object also
 /// has awl's name, or an earlier key of it was already renamed to it. The session keeps the call as the model wrote it.
-pub const arg_aliases = [_][2][]const u8{
+const arg_aliases = [_][2][]const u8{
     .{ "file_path", "path" },      .{ "filePath", "path" },       .{ "absolute_path", "path" },      .{ "filename", "path" },
     .{ "file", "path" },           .{ "cmd", "command" },         .{ "script", "command" },          .{ "old_str", "old_string" },
     .{ "oldText", "old_string" },  .{ "old_text", "old_string" }, .{ "new_str", "new_string" },      .{ "newText", "new_string" },
@@ -2110,9 +2110,22 @@ pub const arg_aliases = [_][2][]const u8{
     .{ "line_start", "offset" },   .{ "max_lines", "limit" },     .{ "timeout_seconds", "timeout" }, .{ "timeoutSeconds", "timeout" },
 };
 
-fn awlName(key: []const u8) ?[]const u8 {
+pub fn awlName(key: []const u8) ?[]const u8 {
     for (arg_aliases) |al| if (std.mem.eql(u8, al[0], key)) return al[1];
     return null;
+}
+
+pub fn argOf(args: []const u8, name: []const u8, out: []u8) []const u8 {
+    const own = agents.field(args, name, out);
+    return if (own.len > 0) own else argByAlias(args, name, out);
+}
+
+pub fn argByAlias(args: []const u8, name: []const u8, out: []u8) []const u8 {
+    for (arg_aliases) |al| if (std.mem.eql(u8, al[1], name)) {
+        const v = agents.field(args, al[0], out);
+        if (v.len > 0) return v;
+    };
+    return "";
 }
 
 pub fn aliased(args: []const u8, a: std.mem.Allocator) []const u8 {
@@ -5576,6 +5589,20 @@ test "bad tool arguments say what is wrong" {
     out.reset();
     _ = try run("write", "{}", &out);
     try t.expectEqualStrings("invalid arguments for write: missing path, content. write takes path (required), content (required)", out.items());
+}
+
+test "argOf: awl's own name for an argument first, then every other name in the table" {
+    var jb: [128]u8 = undefined;
+    var out: [16]u8 = undefined;
+    for (arg_aliases) |al| {
+        const other = try std.fmt.bufPrint(&jb, "{{\"{s}\":\"x\"}}", .{al[0]});
+        try std.testing.expectEqualStrings("x", argOf(other, al[1], &out));
+        try std.testing.expectEqualStrings("x", argByAlias(other, al[1], &out));
+        const both = try std.fmt.bufPrint(&jb, "{{\"{s}\":\"x\",\"{s}\":\"own\"}}", .{ al[0], al[1] });
+        try std.testing.expectEqualStrings("own", argOf(both, al[1], &out));
+    }
+    try std.testing.expectEqualStrings("", argOf("{\"other\":\"x\"}", "path", &out));
+    for ([_][]const u8{ "file_path", "filePath", "absolute_path", "filename", "file" }) |k| try std.testing.expectEqualStrings("path", awlName(k).?);
 }
 
 test "other harnesses' argument names work as awl's own" {
