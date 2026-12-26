@@ -4002,9 +4002,11 @@ def end_tmux(tmux):
 class Term:
     """A terminal grid that wraps and scrolls: rows x cols, a deferred wrap at the last column (lost by a
     cursor move, as tmux loses it), ESC 7/8 saving the row on the screen, not in the text. Each row keeps
-    whether text wrapped out of it, so text() joins a wrapped row to the next and breaks the others."""
-    def __init__(self, rows, cols, drops=False, fills=True):
-        self.rows, self.cols, self.drops, self.fills = rows, cols, drops, fills
+    whether text wrapped out of it, so text() joins a wrapped row to the next and breaks the others.
+    tmux: as tmux does, a backspace in the first column goes to the end of the row above if that one wrapped, and a row
+    erased from its start ends the wrap into it. answer: called with the reply to a question for the cursor's place."""
+    def __init__(self, rows, cols, drops=False, fills=True, tmux=False, answer=None):
+        self.rows, self.cols, self.drops, self.fills, self.tmux, self.answer = rows, cols, drops, fills, tmux, answer
         self.grid = [[" "] * cols for _ in range(rows)]
         self.wrapped = [False] * rows
         self.used = [0] * rows  # columns ever written since the row was erased from its start: tmux wraps those again
@@ -4073,10 +4075,13 @@ class Term:
                 seq = m.group(1)
                 i += 1 + len(seq)
                 self.drawing = seq == "[?2026h" or self.drawing and seq != "[?2026l"
-                if seq in ("D", "7", "8"):
+                if seq == "[6n" and self.answer:
+                    self.answer(b"\x1b[%d;%dR" % (self.r + 1, self.c + 1))
+                if seq in ("D", "E", "7", "8"):
                     self.pend = False
-                    if seq == "D":
+                    if seq in ("D", "E"):
                         self.down()
+                        self.c = 0 if seq == "E" else self.c
                     elif seq == "7":
                         self.saved = (self.r, self.c)
                     else:
@@ -4094,6 +4099,8 @@ class Term:
                         self.used[self.r] = 0 if self.c == 0 else self.used[self.r]
                         self.grid[self.r][self.c:] = [" "] * (self.cols - self.c)
                         self.wrapped[self.r] = False
+                        if self.tmux and self.c == 0 and self.r > 0:
+                            self.wrapped[self.r - 1] = False
                     else:  # J: to the end of the screen
                         if self.r == self.c == 0:  # the whole screen: tmux keeps what was on it
                             self.back += [("".join(g), w) for g, w in zip(self.grid, self.wrapped) if "".join(g).strip()]
@@ -4110,6 +4117,12 @@ class Term:
             elif ch == "\n":
                 self.pend = False
                 self.down()
+            elif ch == "\b" and self.tmux:
+                self.pend = False
+                if self.c > 0:
+                    self.c -= 1
+                elif self.r > 0 and self.wrapped[self.r - 1]:
+                    self.r, self.c = self.r - 1, self.cols - 1
             elif ch >= " ":
                 if self.pend:
                     self.wrapped[self.r] = True
@@ -4368,7 +4381,7 @@ def resizes(moment, sizes, above=0, way="", **says_it_is):
     if pid == 0:
         os.chdir(d)
         os.execve(AWL, [AWL], dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto", **says_it_is))
-    term = Term(30, 100, way == "drops", way != "blank")
+    term = Term(30, 100, way == "drops", way != "blank", bool(says_it_is), (lambda b: os.write(f, b)) if says_it_is else None)
     news, crossed = None, 0  # what awl wrote since the window got narrower; the frames for the old width among it
 
     def size(rows, cols, between=None):
@@ -12185,7 +12198,7 @@ def tmux_resizes():
     think = " ".join("Sentence %d checks field %d of the header against the whole spec, and then notes it." % (i, i) for i in range(400))
     ask = bash("\n".join("echo part %d of the script && make target-%d" % (i, i) for i in range(9)))
 
-    def run(turns, cols, rows, sizes, prompts, gap, tint=False, late=(), **extra):
+    def run(turns, cols, rows, sizes, prompts, gap, tint=False, late=(), rest=0, **extra):
         d = tempfile.mkdtemp()
         sp = os.path.join(d, "s.json")
         json.dump(turns, open(sp, "w"))
@@ -12217,6 +12230,7 @@ def tmux_resizes():
             for c, r in sizes:
                 subprocess.run(tm + ["resize-window", "-x", str(c), "-y", str(r)], check=True)
                 time.sleep(gap)
+            time.sleep(rest)
             return ok, text()
         finally:
             tail = None
@@ -12237,8 +12251,7 @@ def tmux_resizes():
         ok = run(turns, cols, rows, [] if held else [(c, rows) for c in sizes], (("PROMPT-A", "EARLIER two"), ("PROMPT-B", r"w01\d|01\d")), 0.6, late=late)[0]
         seen = re.sub(r"\s", "", ends[id(turns)])
         lost = [w for w in ["PROMPT-A", "PROMPT-B", "EARLIERone", "EARLIERtwo"] + (words if kind == "words" else wide) if w not in seen]
-        most = 2 if held else 1  # drawn for a width the terminal no longer had: awl cannot know, one old copy may stay
-        twice = [w for w in words if seen.count(w) > most]
+        twice = [w for w in words if seen.count(w) > 1]
         one_copy = ok and not lost and "WORKING" not in seen and all(seen.count(w) <= 2 for w in words)
         return at, one_copy and not twice, (lost[:9], twice[:9]), one_copy
 
@@ -12270,6 +12283,15 @@ def tmux_resizes():
         lost = [x for x in ["PROMPT-A", "PROMPT-B"] + ["p%02d" % i for i in range(30)] if len(re.findall(x + "$", seen, re.M)) != 1]
         return at, ok and not lost and "WORKING" not in seen, (lost, seen[-1800:])
 
+    def tall(at):
+        """Rows that tmux cut where awl takes them for wrapped, too many for the window: none of them is above it."""
+        cols, rows, sizes = at
+        late = [sys.executable, os.path.join(HERE, "late_size.py"), "Run this", ",".join("%dx%d" % (c, rows) for c in sizes), "0"]
+        script = bash("\n".join("echo part %d of the script && make target-%d and some more words here to be long" % (i, i) for i in range(9)))
+        ok, seen = run([{"content": "\n\n".join("p%02d" % i for i in range(30))}, script, {"content": "x"}], cols, rows, [], (("PROMPT-A", "p29"), ("PROMPT-B", "NEEDS YOU")), 0, late=late, rest=4, AWL_MODE="ask")
+        lost = [x for x in ["PROMPT-A", "PROMPT-B"] + ["p%02d" % i for i in range(30)] if len(re.findall(x + "$", seen, re.M)) != 1]
+        return at, ok and not lost and seen.count("Run this") == 1, (lost, seen[-1800:])
+
     drag = [(c, 24) for c in (50, 120, 60, 100)]
     replies = [("words", 100, 24, (80,)), ("words", 100, 24, (50,)), ("words", 100, 40, (90,)), ("words", 80, 24, (60,)), ("words", 120, 40, (110,)), ("words", 80, 24, (120,)),
                ("words", 100, 24, (50, 120, 60, 100)), ("wide characters", 100, 24, (50,)), ("wide characters", 100, 24, (71, 49)), ("wide characters", 80, 24, (120, 60))]
@@ -12277,13 +12299,16 @@ def tmux_resizes():
              ("question", 80, 24, [(12, 4), (80, 24)], 1), ("thinking", 80, 24, [(12, 4), (80, 24)], 1)]
     lates = [("words", 100, 40, (90,)), ("words", 80, 24, (60,)), ("words", 100, 40, (90, 120)), ("words", 80, 24, (120, 60)), ("words", 80, 12, ("60x12", "120x40"))]
     lates = [x + (part,) for x in lates for part in (0, 0.5)]
+    lates += [("words", 133, 24, (70,), 0.25), ("words", 100, 24, (60,), "line end"), ("words", 100, 24, (60, 120, 50), "line end"), ("wide characters", 100, 24, (60,), "line end")]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for (kind, cols, rows, sizes, part), good, why, _ in pool.map(reply, lates):
-            check("tmux from %dx%d to %s columns before it reads %s frame drawn for the old width: all of the reply, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), "half a" if part else "a"), good, why)
+            check("tmux from %dx%d to %s columns before it reads %s frame drawn for the old width: all of the reply, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), {0: "a", "line end": "the last printed line end of a"}.get(part, "half a")), good, why)
         for (kind, cols, rows, sizes), good, why, _ in pool.map(unforced, replies):
             check("tmux from %dx%d to %s columns while a reply of %s streams: all of it, the prompts and the answer before it are there" % (cols, rows, ", ".join(map(str, sizes)), kind), good, why)
         for (sizes, part), good, why in pool.map(shorter, [(x, part) for x in ("100x25,100x24,100x23", "100x29,100x30,100x29,100x30") for part in (0, 0.2, 0.5)]):
             check("tmux from 100x30 to %s before it reads a frame, or its rest from %.1f on: no line above the live rows is lost, no state line stays" % (sizes, part), good, why)
+        for (cols, rows, sizes), good, why in pool.map(tall, [(127, 36, (57, 100)), (99, 35, (59, 84)), (126, 35, (60, 77))]):
+            check("tmux from %dx%d to %s columns before it reads a frame of a tall question: no line above it is lost, and it is there once" % (cols, rows, ", ".join(map(str, sizes))), good, why)
         for (kind, cols, rows, sizes, most), good, why in pool.map(live, lives):
             check("tmux from %dx%d to %s: %s once%s" % (cols, rows, ", ".join("%dx%d" % x for x in sizes), kind, ", with one old copy at most" if most > 1 else ""), good, why)
 

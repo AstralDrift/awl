@@ -221,6 +221,26 @@ pub fn cursorQuestion() []const u8 {
     return "\x1b[6n";
 }
 
+pub const Climb = struct {
+    before: usize = 0,
+    unanswered: usize = 0,
+    at_top: usize = 0,
+
+    pub fn stuck(c: Climb) usize {
+        return if (c.unanswered > 0) 0 else c.at_top -| 1;
+    }
+};
+pub var climb = Climb{};
+
+pub fn climbStart() void {
+    climb = .{ .before = cursor_asks };
+}
+
+pub fn climbQuestion() []const u8 {
+    climb.unanswered += 1;
+    return cursorQuestion();
+}
+
 fn cursorAnswer(s: []const u8) ?usize {
     var n = [2]usize{ 0, 0 };
     var k: usize = 0;
@@ -232,6 +252,13 @@ fn cursorAnswer(s: []const u8) ?usize {
         'R' => {
             if (k == 0 or n[0] == 0) return 0;
             cursor_asks -= 1;
+            if (climb.before > 0) {
+                climb.before -= 1;
+            } else if (climb.unanswered > 0) {
+                climb.unanswered -= 1;
+                climb.at_top += @intFromBool(n[0] == 1);
+                return i + 1;
+            }
             if (cursor_asks == 0) cursor_row = n[0] - 1;
             return i + 1;
         },
@@ -394,6 +421,32 @@ test "the cursor's row: only the answer to the last question counts, and none is
     try t.expectEqualStrings("", S.keys(&b, "\x1b[12"));
     try t.expectEqualStrings("y", S.keys(&b, ";40Ry"));
     try t.expectEqual(@as(?usize, 11), cursor_row);
+}
+
+test "a climb counts the steps that end in the window's first row, and leaves the other questions their answers" {
+    const t = std.testing;
+    defer {
+        cursor_row = null;
+        climb = .{};
+    }
+    const S = struct {
+        fn answer(comptime s: []const u8) !void {
+            var b = s[0..s.len].*;
+            try t.expectEqual(@as(usize, 0), take(&b, b.len));
+        }
+    };
+    _ = cursorQuestion();
+    climbStart();
+    for (0..4) |_| _ = climbQuestion();
+    _ = cursorQuestion();
+    try S.answer("\x1b[1;1R\x1b[2;1R\x1b[1;1R\x1b[1;1R");
+    try t.expectEqual(@as(usize, 0), climb.stuck());
+    try S.answer("\x1b[1;1R");
+    try t.expectEqual(@as(usize, 2), climb.stuck());
+    try t.expectEqual(@as(?usize, null), cursor_row);
+    try S.answer("\x1b[9;1R");
+    try t.expectEqual(@as(?usize, 8), cursor_row);
+    try t.expectEqual(@as(usize, 2), climb.stuck());
 }
 
 test "a picture's answer is taken out of the keys wherever it is cut, and only while one is awaited" {
