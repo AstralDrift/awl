@@ -37,6 +37,10 @@ missing prints a `skip` line, which `e2e` counts as a failure under `CI=true`. `
 
     echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
 
+## The changelog
+
+What a user notices goes in a file of its own, `changelog/NAME.md` ([changelog/README.md](../changelog/README.md)).
+
 ## Writing a test
 
 - A check prints `ok   name` or `FAIL name: detail`; the suite exits 1 if any failed.
