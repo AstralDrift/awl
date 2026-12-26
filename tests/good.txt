@@ -1,0 +1,26 @@
+# Checks that caught a real mistake in a pull request or in an agent's work before a user met it (CI and agent sessions
+# of December 2026). A check that has paid for itself is trimmed with care, and never deleted because it is slow or odd.
+# file | text that must appear in that file (the check) | what it caught
+# tests/lint.sh fails when a check named here is gone. Add a line when a check catches something in awl itself.
+src/redact.zig | test "a scan takes time in line with its input | a pattern that took 1.5 s where 0.2 s is enough, on both machines
+src/redact.zig | test "an AWS secret key: after its name, or after a key id" | MY_AWS_SECRET_ACCESS_KEY=... was not withheld
+tests/check.sh | release panic | the release binary crashed under a memory limit after new buffers had grown it
+tests/e2e.sh | loop exit | a panic in a Debug build as awl ends: a copy of memory onto itself
+tests/e2e.sh | 400 not retried | the same panic after an error of the server
+tests/e2e.sh | "max steps" | the same panic at the step limit
+tests/e2e.sh | second task across resets | awl -c opened the older of two sessions begun in one second (#300)
+tests/e2e.sh | a pipe at .git/HEAD | awl -p hung before its first request: git read a pipe
+tests/e2e.sh | -c on a session locked by what a dead awl left | awl named a dead process as the awl that holds the session
+tests/lint.sh | has tests but main.zig's test block does not import it | a merge dropped a file's tests from the build, and nothing else said so
+tests/sandbox.sh | write over a FIFO | a rework of write refused to replace a pipe
+tests/sandbox.sh | a command cannot leave a new AGENTS.md | the panic above, in the sweep of guarded files
+tests/sandbox.sh | WSL: PATH folders on a drive | the sandbox did not start where a later mount covers a drive
+tests/tui.py | /diff in the sandbox shows the changes | the sandbox did not start (a fixed descriptor in use, #248), and a slow start on WSL
+tests/tui.py | /diff does not run what the repository's config names | the same two
+tests/tui.py | /help: each command on a row | a new command broke the two columns
+tests/tui.py | Tab opens the list on a pasted /t | the list of skills was in the order of the disk
+tests/tui.py | a row when it starts and one when it ends | a job that ended as awl looked had no time
+tests/tui.py | owl: absent on resume | a resumed session of one message counted as a new one
+tests/tui.py | one state line, | old state lines stayed when the window shrank in the middle of a draw
+tests/tui.py | the prompts and the answer before it are there | tmux: a resize in the middle of a draw lost a printed line (#272)
+tests/wsl.sh | WSL1: the refusal names WSL1 | awl gave another reason than WSL1

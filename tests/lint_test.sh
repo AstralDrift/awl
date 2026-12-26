@@ -128,19 +128,39 @@ fires "a local regex for the budget line" "strip the budget line with budget.str
 echo '// link_libc = true' >>build.zig
 fires "libc" "a dependency or libc"
 
-fires_effect() { # NAME CODE WHAT
+plant() { # NAME CODE WHAT: one more line that lint must name by its number
   printf 'fn planted(p: [*:0]const u8) void {\n    _ = %s;\n}\n' "$2" >>src/ui.zig
-  fires "$1" "effects: src/ui.zig:$(($(wc -l <src/ui.zig) - 1)) $3"
+  planted+=("$1|effects: src/ui.zig:$(($(wc -l <src/ui.zig) - 1)) $3")
 }
-fires_effect "a connection from a new file" 'linux.connect(0, @ptrCast(p), 0)' "opens a network connection"
-fires_effect "a program started from a new file" 'linux.execve(p, @ptrCast(p), @ptrCast(p))' "starts a program"
-fires_effect "a file deleted from a new file" 'linux.unlink(p)' "writes, creates, renames or deletes a file"
-fires_effect "a file written through sys.open" 'sys.open("x", .{ .ACCMODE = .WRONLY }, 0) catch 0' "writes, creates, renames or deletes a file"
-fires_effect "flags that lint cannot read" 'sys.open("x", @bitCast(p.*), 0) catch 0' "writes, creates, renames or deletes a file"
-fires_effect "flags from a function" 'sys.open("x", flags(p), @intCast(p[0])) catch 0' "writes, creates, renames or deletes a file"
-fires_effect "the standard library's web client" 'std.http.Client{ .allocator = undefined }' "opens a network connection"
-fires_effect "the standard library's program start" 'std.process.spawnPath(p)' "starts a program"
-fires_effect "a connection by a method of the standard library" 'p.connect(io, .{ .mode = .stream })' "opens a network connection"
+planted=()
+plant "a connection from a new file" 'linux.connect(0, @ptrCast(p), 0)' "opens a network connection"
+plant "a program started from a new file" 'linux.execve(p, @ptrCast(p), @ptrCast(p))' "starts a program"
+plant "a file deleted from a new file" 'linux.unlink(p)' "writes, creates, renames or deletes a file"
+plant "a file written through sys.open" 'sys.open("x", .{ .ACCMODE = .WRONLY }, 0) catch 0' "writes, creates, renames or deletes a file"
+plant "flags that lint cannot read" 'sys.open("x", @bitCast(p.*), 0) catch 0' "writes, creates, renames or deletes a file"
+plant "flags from a function" 'sys.open("x", flags(p), @intCast(p[0])) catch 0' "writes, creates, renames or deletes a file"
+plant "the standard library's web client" 'std.http.Client{ .allocator = undefined }' "opens a network connection"
+plant "the standard library's program start" 'std.process.spawnPath(p)' "starts a program"
+plant "a connection by a method of the standard library" 'p.connect(io, .{ .mode = .stream })' "opens a network connection"
+# one lint for them all
+out=$(lint)
+st=$?
+echo "$out" | grep 'LINT FAIL' >>"$F"
+for p in "${planted[@]}"; do
+  if [ $st != 0 ] && echo "$out" | grep '^LINT FAIL: ' | grep -qF -- "${p#*|} ("; then
+    echo "ok  ${p%%|*}"
+  else
+    echo "FAIL ${p%%|*}: lint did not say '${p#*|} ('"
+    echo "$out" | grep 'LINT FAIL' | sed 's/^/     /'
+    rc=1
+  fi
+done
+git reset -q --hard "$base" && git clean -fdq
+
+fires_effect() { # NAME CODE WHAT
+  plant "$@"
+  fires "$1" "${planted[-1]#*|}"
+}
 fires_effect "a rename by a method of the standard library" 'p.rename("a", p, "b", io)' "writes, creates, renames or deletes a file"
 fires_effect "a mode from a function" 'sys.open("x", @bitCast(p.*), mode(p)) catch 0' "writes, creates, renames or deletes a file"
 fires_effect "a system call by its full name" 'linux.syscall3(linux.SYS.connect, 0, 0, 0)' "opens a network connection"
@@ -179,6 +199,9 @@ fires "a changelog file with a heading" "a file in changelog/ is not entries"
 
 echo 'README.md | a check that exists nowhere zz | a promise' >>tests/claims.txt
 fires "a sandbox promise whose check is gone" "sandbox promise without a check"
+
+echo 'README.md | a check that exists nowhere zz | a mistake' >>tests/good.txt
+fires "a good test that is gone" "a check that caught a real mistake is gone"
 
 sed -i 's/^# Safety$/# Safety\n\nCommands can never read anything.\n/' docs/safety.md
 fires "a Safety promise with no claim" "docs/safety.md changed but tests/claims.txt did not"

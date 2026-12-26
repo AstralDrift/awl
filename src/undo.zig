@@ -2753,7 +2753,7 @@ test "R2: a file made unreadable between turns is left out, not written back wit
     f.sh("echo v1 >x");
     var tb: [40]u8 = undefined;
     try t.expect(tree(&tb)); // an earlier turn (or session) recorded x
-    f.sh("sleep 1; echo v2-user >x; chmod 000 x"); // the user, between turns
+    f.sh("echo v2-user >x; chmod 000 x"); // the user, between turns
     var out = Buf.init(8192);
     defer out.free();
     _ = f.turnUndo("chmod 644 x", &out);
@@ -3024,7 +3024,7 @@ test "X1: a file in a folder made unreadable between turns is left out, not writ
     f.sh("mkdir d; echo v1 >d/x");
     var tb: [40]u8 = undefined;
     try t.expect(tree(&tb));
-    f.sh("sleep 1; echo v2-user >d/x; chmod 000 d");
+    f.sh("echo v2-user >d/x; chmod 000 d");
     var out = Buf.init(8192);
     defer out.free();
     _ = f.turnUndo("chmod 755 d", &out);

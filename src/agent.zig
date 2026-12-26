@@ -2073,6 +2073,7 @@ fn runSteps() Outcome {
             ev.finish(c.name.get(), tool_t0, r.ok, false);
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
+            ev.own = own;
             ui.toolOutput(out.items(), r.ok, ev.ms);
             var th = Thens{};
             var res = &out; // the result: out, or with AWL_PLAN steps res_plan (out's text, then theirs)
@@ -2219,6 +2220,7 @@ const Thens = struct {
             const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
             if (was) sbuf.truncate(sbuf.len - mark.len);
             withholdAt(&sbuf, &own); // its note goes before the marker, which stays last
+            ev.own = own;
             const shown = if (cancelled) std.mem.trimEnd(u8, sbuf.items(), "\n") else sbuf.items();
             if (!cancelled or shown.len > 0) ui.toolOutput(shown, r.ok, ev.ms);
             if (was) sbuf.add(mark);
@@ -2283,7 +2285,8 @@ const Thens = struct {
         for (0..th.n) |k| {
             Summary.ran = th.ran[k];
             Summary.then_step = k + 1;
-            Summary.call("bash", th.args[k], text[@min(th.at[k][0], text.len)..@min(th.at[k][1], text.len)]);
+            const end = @min(th.at[k][1], text.len);
+            Summary.call("bash", th.args[k], text[@min(th.at[k][0] + th.evs[k].own, end)..end]);
             th.evs[k].write("bash", "");
         }
     }
@@ -5006,6 +5009,7 @@ const ToolEv = struct {
     network: bool = false,
     early: ?u64 = null,
     foot: u32 = 0,
+    own: usize = 0,
     then: ?usize = null, // an AWL_PLAN step of the call before it: its number, from 1
     trees: [2]?[40]u8 = .{ null, null },
 
@@ -5064,7 +5068,7 @@ fn pushSeen() void {
 }
 
 fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: ToolEv) void {
-    @import("summary.zig").call(c.name.get(), c.args.items(), text);
+    @import("summary.zig").call(c.name.get(), c.args.items(), text[@min(ev.own, text.len)..]);
     var ib: [64]u8 = undefined;
     ev.write(c.name.get(), callId(c, step, i, &ib));
     var m = Buf.init((text.len + c.id.n) * 6 + 256);
@@ -5110,7 +5114,7 @@ test "a reply's calls and their results go into the next request as valid JSON, 
         c.id.n = len;
         try t.expect(c.name.add("read"));
         c.args.add("{\"path\":\"");
-        @memset(c.args.extend(2 << 20), 'p');
+        @memset(c.args.extend(if (len == llm.max_id) 2 << 20 else 64 << 10), 'p');
         c.args.add("\"}");
         pushAssistant(3);
         pushResult(c, 3, 1, "ok", .{ .t = 0 });

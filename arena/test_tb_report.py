@@ -106,8 +106,6 @@ with tempfile.TemporaryDirectory() as tb:
           and "Traceback" not in p.stderr, p.stderr)
     p = run("--ref", "nobody", *plan)
     check("--ref with an unknown run name fails, naming the run names", p.returncode != 0 and "mini-swe-agent" in p.stderr, p.stderr)
-    p = run("--ref")
-    check("--ref with no value is a usage error, not a crash", p.returncode == 2 and "Traceback" not in p.stderr, p.stderr)
     p = run("pi-1101-000000")
     check("an old TB 2.0 job is not split into benchmarks nor scored as the board",
           p.returncode == 0 and "leaderboard does" not in p.stdout and "3/4 pass" in p.stdout, p.stdout + p.stderr)

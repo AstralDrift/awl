@@ -71,7 +71,6 @@ stopped() {
   (cd "$W/proj" && env "${envs[@]}" AWL_SUMMARY="$W/sum.json" "$@" "$AWL" -p tools --output-format json >"$W/stdout" 2>"$W/err")
   rc=$?
   stop
-  sleep 0.3
   [ $rc = 2 ] && [ ! -s "$LOG" ] && [ ! -e "$W/ran.txt" ] && ! ls "$XDG_STATE_HOME"/awl/sessions/view-* 2>/dev/null && ok "$name: awl -p stops before its first request (exit 2), and leaves no view file" || bad "$name: stops first" "exit $rc, $(wc -l <"$LOG") requests; $(ls "$XDG_STATE_HOME"/awl/sessions); $(cat "$W/err")"
   grep -q "stopped before its first request: .*$why.*AWL_SANDBOX=off in a throwaway container.*AWL_SANDBOX=docker.*AWL_SANDBOX=on" "$W/err" && [ "$(grep -c . "$W/err")" = 1 ] && ok "$name: one line on stderr says why, and AWL_SANDBOX=off, docker or on" || bad "$name: message" "$(cat "$W/err")"
   python3 - "$W/stdout" "$W/sum.json" "$why" <<'EOF2' && ok "$name: the JSON result and AWL_SUMMARY carry the same error" || bad "$name: JSON" "$(cat "$W/stdout" "$W/sum.json")"

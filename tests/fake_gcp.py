@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A fake of the three Google Cloud APIs `awl quota` reads (stdlib only), for tests.
 
-Usage: fake_gcp.py --log FILE [--mode ok|vpcsc|deny|norows|emptyrows|nullrows|echo] [--token T]
+Usage: fake_gcp.py --log FILE [--mode ok|vpcsc|deny|norows|echo] [--token T]
 Prints its port, then serves until killed. Each request is appended to --log as one JSON line:
 {"method","path","query","auth","user_project","body"}.
   POST /bigquery/v2/projects/P/queries            rows by day and model (dryRun: statistics only)
@@ -9,8 +9,7 @@ Prints its port, then serves until killed. Each request is appended to --log as 
   GET  /v1beta1/projects/P/services/aiplatform.googleapis.com/consumerQuotaMetrics  two pages (view=FULL: region buckets)
   GET  /v1/projects/P/services/aiplatform.googleapis.com                            ENABLED
 --mode vpcsc refuses BigQuery with a VPC Service Controls error; deny refuses everything with 403.
-norows, emptyrows and nullrows: a project nobody used, no quota limits and no time series; BigQuery's reply has no
-"rows", an empty list, or a row of nulls.
+norows: a project nobody used, no quota limits and no time series; BigQuery's reply has no "rows".
 ctl: names and messages with terminal sequences and line ends in them; ctlerr refuses everything with such a message.
 echo refuses everything with an error that quotes the token (401), or that a message cut at 400 bytes cuts in two.
 """
@@ -34,7 +33,6 @@ CTL = "\x1b]52;c;aGk=\x07\u009b31m\x7f\r\nok   token: forged"
 if opt["--mode"] == "ctl":
     ROWS = [(d, m + CTL, *n) for d, m, *n in ROWS]
 
-UNUSED = {"norows": {}, "emptyrows": {"rows": []}, "nullrows": {"rows": [{"f": [{"v": None}] * 6}]}}
 
 PAGE2 = "page+2/&x=#%41"
 QUOTA_PAGES = [
@@ -132,10 +130,10 @@ class H(BaseHTTPRequestHandler):
             req = json.loads(body)
             if req.get("dryRun"):
                 return self.reply(200, {"jobComplete": True, "statistics": {"totalBytesProcessed": "1024"}})
-            if opt["--mode"] in UNUSED:
-                return self.reply(200, {"jobComplete": True, "totalRows": "0", **UNUSED[opt["--mode"]]})
+            if opt["--mode"] == "norows":
+                return self.reply(200, {"jobComplete": True, "totalRows": "0"})
             return self.reply(200, {"jobComplete": True, "totalRows": str(len(ROWS)), "rows": [{"f": [{"v": x} for x in r]} for r in ROWS]})
-        if opt["--mode"] in UNUSED and p.endswith(("/timeSeries", "/consumerQuotaMetrics")):
+        if opt["--mode"] == "norows" and p.endswith(("/timeSeries", "/consumerQuotaMetrics")):
             return self.reply(200, {})
         if method == "GET" and p.endswith("/timeSeries"):
             f = q.get("filter", [""])[0]

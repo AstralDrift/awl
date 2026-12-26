@@ -34,7 +34,7 @@ jobs:
       - name: zig fmt, project rules, Zig pins, shellcheck, ruff, actionlint
         run: zig build lint
 
-  # Host-CPU build: unit tests, startup/RSS, end-to-end. The end-to-end suite runs as three parts
+  # Host-CPU build: unit tests, startup/RSS, end-to-end. The end-to-end suite runs as two parts
   # at the same time (tests/e2e.sh says what each holds; tests/parts_test.sh, in lint, fails when a
   # check is in none), and beside the sandbox suite. The release job runs it whole.
   suite:
@@ -43,7 +43,7 @@ jobs:
       matrix:
         # x86_64 and aarch64; nightly also Ubuntu 26.04
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
-        part: [core, tui1, tui2]
+        part: [core, tui]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -83,7 +83,7 @@ jobs:
       - name: End-to-end and TUI tests, this job's part
         run: bash tests/e2e.sh zig-out/bin/awl ${{ matrix.part }}
       - name: The contract with programs that run awl (docs/embedding.md)
-        if: matrix.part == 'tui2' # the shortest part
+        if: matrix.part == 'core'
         run: bash tests/embed.sh zig-out/bin/awl
       - name: The pre-push hook, against hostile commits too (needs bubblewrap, so not in the lint job)
         if: matrix.part == 'core'

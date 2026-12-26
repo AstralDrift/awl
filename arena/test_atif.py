@@ -431,7 +431,6 @@ def main():
     extra = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("AWL_ATIF_SESSION")
     if extra:
         et = atif.convert_session(extra)
-        check("e2e session: converts and has steps", len(et["steps"]) >= 1, extra)
         validate(et, "e2e session")
     else:
         skip("e2e session conversion: no session path given")

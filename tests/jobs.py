@@ -91,6 +91,18 @@ def awls(d):
     return out
 
 
+def copiers(d):
+    """The processes that copy a job's output to its log, in this run's folder."""
+    out = []
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if open(f"/proc/{p}/comm").read() == "joblog\n" and os.readlink(f"/proc/{p}/cwd") == d:
+                out.append(p)
+        except OSError:  # it ended, or is another user's
+            continue
+    return out
+
+
 def kill(r, *names):
     for n in names:
         if alive(r.pid(n)):
@@ -290,14 +302,14 @@ GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); 
 
 @check("a command past its timeout that sent its output elsewhere: the result says so, nothing copies it, and it is a job like any other")
 def elsewhere():
-    copiers = []
+    copying = []
 
     def during(r, pid):
-        copiers.extend(p for p in filter(str.isdigit, os.listdir("/proc")) if alive(p) and open(f"/proc/{p}/comm").read() == "joblog\n" and os.readlink(f"/proc/{p}/cwd") == r.d)
+        copying.extend(copiers(r.d))
     go = bash(f"echo begun; exec >own.log 2>&1; exec {S} srv", timeout=1)
     r = Run(go, up("srv"), bash("touch up; sleep 1"), {"content": "kept"}, env=BRIEF, during=during)
     try:
-        assert re.match(r"begun\n\n\[" + GONE, r.results()[0]) and not copiers, (r.results()[0], copiers)
+        assert re.match(r"begun\n\n\[" + GONE, r.results()[0]) and not copying, (r.results()[0], copying)
         assert r.rc == 0 and len(r.names()) == 1 and alive(r.pid("srv")), r.err[-400:]
         subprocess.run(["bash", "-c", r.names()[0][2]], check=True)
         assert gone(r.pid("srv")) and r.terms("srv") == 1
@@ -318,9 +330,9 @@ def no_awl():
     try:
         assert r.rc == 0 and len(r.names()) == 4, r.err[-600:]
         assert not awls(r.d), awls(r.d)
-        copiers = [p for p in filter(str.isdigit, os.listdir("/proc")) if alive(p) and open(f"/proc/{p}/comm").read() == "joblog\n" and os.readlink(f"/proc/{p}/cwd") == r.d]
-        shown = subprocess.run(["ps", "-o", "args=", "-p", ",".join(copiers)], capture_output=True, text=True).stdout.split("\n")
-        assert len(copiers) == 4 and [x.strip() for x in shown] == ["joblog"] * 4 + [""], shown
+        copying = copiers(r.d)
+        shown = subprocess.run(["ps", "-o", "args=", "-p", ",".join(copying)], capture_output=True, text=True).stdout.split("\n")
+        assert len(copying) == 4 and [x.strip() for x in shown] == ["joblog"] * 4 + [""], shown
         talks(r, *names)
     finally:
         kill(r, *names)
@@ -347,7 +359,8 @@ for how, turn in (("background: true", bash(BIG, background=True)), ("left with 
 
 @check("while an output over 64 MB goes on, the end of its log says where the newest is")
 def growing():
-    r = Run(bash(f"{BIG}; sleep 30", background=True), bash("sleep 3; log=$(ls /tmp/awl-$PPID-job1.log); tail -n 1 $log; head -c $(tail -n 1 $log | sed 's/.*head -c \\([0-9]*\\) .*/\\1/') $log | tail -n 1"), FAIL)
+    r = Run(bash(f"{BIG}; sleep 30", background=True), bash("log=/tmp/awl-$PPID-job1.log; for i in $(seq 100); do at=$(tail -n 1 $log | sed -n 's/.*head -c \\([0-9]*\\) .*/\\1/p'); "
+            "[ -n \"$at\" ] && [ \"$(head -c $at $log | tail -n 1)\" = 'FINAL RESULT 42' ] && break; sleep 0.05; done; tail -n 1 $log; head -c $at $log | tail -n 1"), FAIL)
     said = r.results()[1]
     assert "until the job ends, its newest output is not here at the end" in said and "\nFINAL RESULT 42\n" in said, said
 
@@ -393,7 +406,7 @@ if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode
         def lines(n):
             return f"seq 10000000 99999999 | head -c {n}000000"
         half = 32 << 20
-        for fill, total, want, last in ((40, 150, r": the first and the last 32 MB of the output \(\d+ KB\) are in \S+ \(lines", half), (70, 150, r" is in \S+ up to its first (9|10) MB, and its last 32 MB\. Read", half),
+        for fill, total, want, last in ((40, 100, r": the first and the last 32 MB of the output \(\d+ KB\) are in \S+ \(lines", half), (70, 100, r" is in \S+ up to its first (9|10) MB, and its last 32 MB\. Read", half),
                                         (40, 30, r" is in \S+ up to its first 32 MB, then part of its last 32 MB\. Read", 29000000),
                                         (70, 50, r" is in \S+ up to its first (9|10) MB, then from where the disk had room again\. Read", 49000000), (70, 0, r" is in \S+ up to its first (9|10) MB\. Read", 0)):
             r = Run(bash(f"head -c {fill}M /dev/zero >/tmp/fill; {lines(45)}; rm /tmp/fill; {lines(total)}"),
