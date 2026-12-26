@@ -402,6 +402,7 @@ pub const Stats = struct {
     yes: usize = 0,
     no: usize = 0,
     net_yes: usize = 0,
+    by_safe: usize = 0,
     resets: usize = 0,
     undone: usize = 0,
     files: *[512][]const u8 = &files_b, // paths write/edit changed, each once
@@ -482,6 +483,7 @@ pub const Stats = struct {
                 st.tools += 1;
                 st.tool_ms += e.rec.num("ms") orelse 0;
                 const z = e.status;
+                if (eq(u8, e.rec.str("by"), "safe")) st.by_safe += 1;
                 if (eq(u8, z, "unfinished")) st.unfinished += 1;
                 if (eq(u8, z, "refused")) st.refused += 1;
                 if (eq(u8, z, "declined")) st.declined += 1;
@@ -1259,6 +1261,7 @@ pub fn footer(o: *Buf, st: *const Stats, opts: Opts) void {
     o.print("\n  refused: {d} · declined by the user: {d}", .{ st.refused, st.declined });
     if (st.unfinished + st.no_end > 0) o.print("\n  stopped mid-run: {d} run{s} with no end recorded, {d} call{s} with no result", .{ st.no_end, if (st.no_end == 1) "" else "s", st.unfinished, if (st.unfinished == 1) "" else "s" });
     o.print("\n  approvals: {d} yes, {d} no · network approvals: {d}", .{ st.yes, st.no, st.net_yes });
+    if (st.by_safe > 0) o.print(" · run by /approve safe, nobody asked: {d}", .{st.by_safe});
     o.print("\n  files written: {d}", .{st.n_files + st.more_files});
     const named = @min(st.n_files, 32);
     for (st.files[0..named], 0..) |f, i| {
@@ -2130,7 +2133,7 @@ fn jsonRow(o: *Buf, nm: []const u8, p: []const u8, st: *const Stats, t0: ?i64, t
         o.add(",\"fork\":");
         bufm.str(o, st.fork);
     }
-    o.print(",\"recorded\":{s},\"prompts\":{d},\"tool_calls\":{d},\"commands\":{d},\"failed\":{d},\"timed_out\":{d},\"refused\":{d},\"declined\":{d},\"approvals\":{d},\"network_approvals\":{d},\"requests\":{d},\"tokens_in\":{d},\"tokens_out\":{d},\"tokens_cached\":{d},\"worked_ms\":{d},\"model_ms\":{d},\"first_token_ms\":{?d},\"tool_ms\":{d},\"approval_ms\":{d},\"retry_ms\":{d},\"other_ms\":{?d},\"compact_ms\":{d},\"unfinished\":{d},\"no_end\":{d},\"files_written\":[", .{ if (st.start != null) "true" else "false", st.prompts, st.tools, st.commands, st.failed, st.timed_out, st.refused, st.declined, st.yes, st.net_yes, st.requests, st.in, st.out, st.cached, st.worked_ms, st.model_ms, if (st.first_missing > 0) null else st.first_ms, st.tool_ms, st.asked_ms, st.retry_ms, otherMs(st), st.compact_ms, st.unfinished, st.no_end });
+    o.print(",\"recorded\":{s},\"prompts\":{d},\"tool_calls\":{d},\"commands\":{d},\"failed\":{d},\"timed_out\":{d},\"refused\":{d},\"declined\":{d},\"approvals\":{d},\"network_approvals\":{d},\"by_safe\":{d},\"requests\":{d},\"tokens_in\":{d},\"tokens_out\":{d},\"tokens_cached\":{d},\"worked_ms\":{d},\"model_ms\":{d},\"first_token_ms\":{?d},\"tool_ms\":{d},\"approval_ms\":{d},\"retry_ms\":{d},\"other_ms\":{?d},\"compact_ms\":{d},\"unfinished\":{d},\"no_end\":{d},\"files_written\":[", .{ if (st.start != null) "true" else "false", st.prompts, st.tools, st.commands, st.failed, st.timed_out, st.refused, st.declined, st.yes, st.net_yes, st.by_safe, st.requests, st.in, st.out, st.cached, st.worked_ms, st.model_ms, if (st.first_missing > 0) null else st.first_ms, st.tool_ms, st.asked_ms, st.retry_ms, otherMs(st), st.compact_ms, st.unfinished, st.no_end });
     for (st.files[0..st.n_files], 0..) |f, i| {
         if (i > 0) o.byte(',');
         bufm.str(o, f);
@@ -2293,6 +2296,38 @@ test "reader and timeline: a recorded session, as text" {
     o.reset();
     row(&o, opts, 7, &st, st.start, st.last);
     try tst.expectEqualStrings("   7  2026-12-11 23:59  9.3s    proj              m2                      1     3     1    1.5k  fix the tests  [1 failed, 1 declined]\n", o.items());
+}
+
+test "what /approve safe ran is no approval of the user's: counted apart, and in no group of --approvals" {
+    const text =
+        \\{"awl":"0.1.0","model":"m1","cwd":"/p"}
+        \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","version":"0.1.0","commit":"abc","pid":1,"ui":"tui","endpoint":"http://h","model":"m1","mode":"auto","sandbox":"on","network":"ask"}
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"git fetch\",\"network\":true}"}}]}
+        \\{"awl":"tool","t":"2026-12-12T10:00:01.000Z","ms":9,"tool":"bash","id":"a","status":"ok","net":true,"by":"safe"}
+        \\{"role":"tool","tool_call_id":"a","content":"(no output)"}
+        \\
+    ;
+    var z = Zone{};
+    var rd: Reader = undefined;
+    rd.init(text);
+    defer rd.deinit();
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    var st = Stats{};
+    var day: i64 = std.math.minInt(i64);
+    const opts = Opts{ .zone = &z };
+    while (rd.next()) |e| {
+        st.add(&e, rd.fba.allocator());
+        timeline(&o, &e, &st, opts, &day, rd.fba.allocator());
+    }
+    footer(&o, &st, opts);
+    for ([_][]const u8{ "allowed by /approve safe\n", "approvals: 0 yes, 0 no · network approvals: 0 · run by /approve safe, nobody asked: 1\n" }) |x| try tst.expect(std.mem.indexOf(u8, o.items(), x) != null);
+    try tst.expect(std.mem.indexOf(u8, o.items(), "allowed by the user") == null);
+    var arena = std.heap.ArenaAllocator.init(tst.allocator);
+    defer arena.deinit();
+    var rep = Approvals{ .a = arena.allocator() };
+    rep.add(text);
+    try tst.expectEqual(@as(usize, 0), rep.n);
 }
 
 test "timeline: a model switch names from, to and step" {

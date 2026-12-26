@@ -302,9 +302,9 @@ pub fn parseApprove(s: []const u8) ?bool {
     return if (std.ascii.eqlIgnoreCase(s, "off")) false else null;
 }
 
-fn approved(name: []const u8, text: []const u8) ?approve.Decision {
+fn approved(name: []const u8, text: []const u8, network: bool) ?approve.Decision {
     if (!approve_safe or mode == .plan or !sandbox.on) return null;
-    const kind: approve.Kind = if (std.mem.eql(u8, name, "bash")) .command else if (std.mem.eql(u8, name, "fetch")) .url else return null;
+    const kind: approve.Kind = if (std.mem.eql(u8, name, "bash")) (if (network) .network else .command) else if (std.mem.eql(u8, name, "fetch")) .url else return null;
     return approve.decide(kind, text, approve.here());
 }
 
@@ -333,7 +333,7 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
         return false;
     }
     if (!modeAsks(changes_files) or (changes_files and guard_ok)) return true;
-    const judged = if (changes_files) null else approved(name, text);
+    const judged = if (changes_files) null else approved(name, text, false);
     if (judged) |d| if (d.run) {
         verdict.by = .safe;
         return true;
@@ -1667,11 +1667,15 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         verdict.by = .mode;
         return true;
     }
-    const judged = approved(name, cmd);
+    const judged = approved(name, cmd, true);
     if (judged) |d| if (d.run) {
         verdict.by = .safe;
         return true;
     };
+    return askNetwork(name, cmd, judged, out);
+}
+
+fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out: *Buf) error{Cancel}!bool {
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
         if (judged != null) out.byte('.');
@@ -1758,6 +1762,11 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
         u.base = if (slash < u_s.len) u_s[slash..] else "/";
         http.resolve(&u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
+        if (verdict.by == .safe and !approve.publicIp(u.ip)) {
+            var why: [80]u8 = undefined;
+            const d: approve.Decision = .{ .run = false, .why = std.fmt.bufPrint(&why, "it leads to {d}.{d}.{d}.{d}, not a public address", .{ u.ip[0], u.ip[1], u.ip[2], u.ip[3] }) catch "" };
+            if (!try askNetwork("fetch", url, d, out)) return false;
+        }
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();

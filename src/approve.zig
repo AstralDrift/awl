@@ -6,21 +6,27 @@ pub const Decision = struct { run: bool, why: []const u8 = "" };
 
 pub const Repo = struct {
     cwd: []const u8 = "",
+    public: *const fn ([]const u8) bool,
+    network: bool = false,
     remote: *const fn (?[]const u8) ?[]const u8,
     tag: *const fn ([]const u8) bool,
 };
 
-pub const Kind = enum { command, url };
+pub const Kind = enum { command, network, url };
 
-pub fn decide(kind: Kind, text: []const u8, repo: Repo) Decision {
+pub fn decide(kind: Kind, text: []const u8, project: Repo) Decision {
+    var repo = project;
+    repo.network = kind == .network;
     const why: ?[]const u8 = switch (kind) {
-        .command => line(text, repo),
+        .command, .network => line(text, repo),
         .url => if (webUrl(text)) null else no_url,
     };
     return if (why) |w| .{ .run = false, .why = w } else .{ .run = true };
 }
 
 const no_url = "not a public web address";
+const no_public = "its address is not known to be a public one";
+const project_code = "it runs the project's own code with the network";
 const no_read = "shell syntax awl does not follow";
 const no_option = "an option awl does not know";
 const no_command = "not on awl's list of safe commands";
@@ -182,11 +188,11 @@ fn redirect(cmd: []const u8, at: usize) ?usize {
     return if (i >= cmd.len or std.mem.indexOfScalar(u8, " \t\n;|&", cmd[i]) != null) i else null;
 }
 
-const Args = enum { none, one, files, names, script, scripts, urls, wget, clone, remote, push, gh_repo, gh_api, new_branch };
+const Args = enum { none, one, files, names, script, scripts, urls, clone, remote, push, gh_repo, gh_api, new_branch };
 
 const reads_with_any_option = "cat head tail wc ls cut tr nl tac comm paste pwd stat du df basename dirname realpath readlink cmp md5sum sha1sum sha256sum grep echo true false sleep uname whoami nproc which";
 
-const Spec = struct { name: []const u8, args: Args, opts: []const u8 = "", one_dash_long: bool = false };
+const Spec = struct { name: []const u8, args: Args, opts: []const u8 = "", one_dash_long: bool = false, project_code: bool = false };
 
 const git_look = "-- -NUM -n: -p -u --patch --no-patch -s --stat? --shortstat --numstat --name-only --name-status --oneline --graph --all --branches? --tags? --remotes? --decorate? --no-decorate --abbrev-commit --abbrev? --format? --pretty? --date? --since? --until? --after? --before? --author? --committer? --grep? -i --invert-grep --merges --no-merges --first-parent --reverse --max-count? --skip? --follow --topo-order --date-order -S: -G: -L: --pickaxe-regex --color? --no-color --word-diff? -w --ignore-all-space -b --ignore-space-change --ignore-blank-lines -M? -C? --find-renames? --no-renames --diff-filter? --cached --staged --merge-base --quiet --exit-code --check --summary --minimal --patience --histogram -U: --unified? --no-ext-diff --no-textconv --left-right --cherry-pick --full-history --raw -z --text -a --relative? --source --compact-summary --dirstat?";
 const gh_out = " --json: -q: --jq: -t: --template: -R: --repo:";
@@ -275,8 +281,7 @@ const specs = [_]Spec{
     .{ .name = "gh search repos", .args = .files, .opts = gh_search },
     .{ .name = "gh api", .args = .gh_api, .opts = "-X: --method: -H: --header: -f: --raw-field: -F: --field: --paginate --slurp -q: --jq: -t: --template: --cache: -i --include --silent" },
 
-    .{ .name = "curl", .args = .urls, .opts = "-s --silent -S --show-error -L --location -f --fail --fail-with-body -I --head -i --include -v --verbose -N --no-buffer -4 -6 -g --globoff --compressed -m: --max-time: --connect-timeout: --retry: --retry-delay: --retry-max-time: --retry-all-errors --retry-connrefused --max-redirs: -A: --user-agent: -H: --header: -X: --request: -o: --output: -w: --write-out: -r: --range: --no-progress-meter --http1.1 --http2" },
-    .{ .name = "wget", .args = .wget, .opts = "-q --quiet -nv --no-verbose -S -T: --timeout: -t: --tries: -O:" },
+    .{ .name = "curl", .args = .urls, .opts = "-s --silent -S --show-error -f --fail --fail-with-body -I --head -i --include -v --verbose -N --no-buffer -4 -6 -g --globoff --compressed -m: --max-time: --connect-timeout: --retry: --retry-delay: --retry-max-time: --retry-all-errors --retry-connrefused --max-redirs: -A: --user-agent: -H: --header: -X: --request: -o: --output: -w: --write-out: -r: --range: --no-progress-meter --http1.1 --http2" },
 
     .{ .name = "npm install", .args = .names, .opts = npm_add },
     .{ .name = "npm i", .args = .names, .opts = npm_add },
@@ -286,22 +291,22 @@ const specs = [_]Spec{
     .{ .name = "npm ls", .args = .names, .opts = "-a --all --depth? --json --long -g --global" },
     .{ .name = "npm outdated", .args = .names, .opts = "--json" },
     .{ .name = "npm audit", .args = .none, .opts = "--json --omit?" },
-    .{ .name = "npm test", .args = .none, .opts = "-s --silent" },
-    .{ .name = "npm run", .args = .script, .opts = "-s --silent" },
+    .{ .name = "npm test", .project_code = true, .args = .none, .opts = "-s --silent" },
+    .{ .name = "npm run", .project_code = true, .args = .script, .opts = "-s --silent" },
     .{ .name = "pnpm install", .args = .none, .opts = pnpm_add },
     .{ .name = "pnpm i", .args = .none, .opts = pnpm_add },
     .{ .name = "pnpm add", .args = .names, .opts = pnpm_add },
-    .{ .name = "pnpm test", .args = .none },
-    .{ .name = "pnpm run", .args = .script },
+    .{ .name = "pnpm test", .project_code = true, .args = .none },
+    .{ .name = "pnpm run", .project_code = true, .args = .script },
     .{ .name = "yarn", .args = .none, .opts = yarn_add },
     .{ .name = "yarn install", .args = .none, .opts = yarn_add },
     .{ .name = "yarn add", .args = .names, .opts = yarn_add },
-    .{ .name = "yarn test", .args = .none },
-    .{ .name = "yarn run", .args = .script },
+    .{ .name = "yarn test", .project_code = true, .args = .none },
+    .{ .name = "yarn run", .project_code = true, .args = .script },
     .{ .name = "bun install", .args = .names, .opts = bun_add },
     .{ .name = "bun add", .args = .names, .opts = bun_add },
-    .{ .name = "bun test", .args = .names },
-    .{ .name = "bun run", .args = .script },
+    .{ .name = "bun test", .project_code = true, .args = .names },
+    .{ .name = "bun run", .project_code = true, .args = .script },
     .{ .name = "pip install", .args = .names, .opts = pip_add },
     .{ .name = "pip list", .args = .none, .opts = "--outdated --format:" },
     .{ .name = "pip show", .args = .names, .opts = "-f --files" },
@@ -313,13 +318,13 @@ const specs = [_]Spec{
     .{ .name = "uv pip install", .args = .names, .opts = "-r: --requirement: -e: --editable: -U --upgrade -q --quiet --system --no-deps" },
     .{ .name = "uv pip list", .args = .none },
     .{ .name = "poetry install", .args = .none, .opts = "--no-root -n --no-interaction --with: --without: --only: --all-extras -E: --extras: -q" },
-    .{ .name = "pytest", .args = .files, .opts = "-q -v -x -s -l -k: -m: -n: -r: --tb? --lf --ff --maxfail? --durations? --collect-only --co --no-header" },
+    .{ .name = "pytest", .project_code = true, .args = .files, .opts = "-q -v -x -s -l -k: -m: -n: -r: --tb? --lf --ff --maxfail? --durations? --collect-only --co --no-header" },
     .{ .name = "cargo fetch", .args = .none, .opts = "--locked --target: -q -v" },
-    .{ .name = "cargo build", .args = .none, .opts = cargo_run },
-    .{ .name = "cargo check", .args = .none, .opts = cargo_run },
-    .{ .name = "cargo clippy", .args = .none, .opts = cargo_run },
-    .{ .name = "cargo doc", .args = .none, .opts = cargo_run },
-    .{ .name = "cargo test", .args = .names, .opts = cargo_run },
+    .{ .name = "cargo build", .project_code = true, .args = .none, .opts = cargo_run },
+    .{ .name = "cargo check", .project_code = true, .args = .none, .opts = cargo_run },
+    .{ .name = "cargo clippy", .project_code = true, .args = .none, .opts = cargo_run },
+    .{ .name = "cargo doc", .project_code = true, .args = .none, .opts = cargo_run },
+    .{ .name = "cargo test", .project_code = true, .args = .names, .opts = cargo_run },
     .{ .name = "cargo add", .args = .names, .opts = "--dev --build --features: -F: --optional --no-default-features -p: --package: --rename: -q --dry-run" },
     .{ .name = "cargo update", .args = .none, .opts = "-p: --package: -w --workspace -q --dry-run" },
     .{ .name = "cargo install", .args = .names, .opts = "--locked --version: --features: --bin: -q" },
@@ -332,20 +337,20 @@ const specs = [_]Spec{
     .{ .name = "go install", .args = .names, .one_dash_long = true, .opts = "-v -x" },
     .{ .name = "go build", .args = .names, .one_dash_long = true, .opts = "-v -x -race -tags: -mod: -p:" },
     .{ .name = "go vet", .args = .names, .one_dash_long = true, .opts = "-v -tags: -json" },
-    .{ .name = "go test", .args = .names, .one_dash_long = true, .opts = "-v -race -short -cover -failfast -json -run: -skip: -count: -timeout: -bench: -tags: -p: -parallel:" },
+    .{ .name = "go test", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-v -race -short -cover -failfast -json -run: -skip: -count: -timeout: -bench: -tags: -p: -parallel:" },
     .{ .name = "go list", .args = .names, .one_dash_long = true, .opts = "-m -u -json -deps -e -f: -versions" },
     .{ .name = "go version", .args = .none },
-    .{ .name = "zig build", .args = .scripts, .one_dash_long = true, .opts = "-Doptimize: -Dtest-filter: --summary:" },
+    .{ .name = "zig build", .project_code = true, .args = .scripts, .one_dash_long = true, .opts = "-Doptimize: -Dtest-filter: --summary:" },
     .{ .name = "zig fetch", .args = .urls, .opts = "" },
     .{ .name = "zig version", .args = .none },
-    .{ .name = "make", .args = .scripts, .opts = "-j? -k -s -n -C: --silent --keep-going --dry-run" },
+    .{ .name = "make", .project_code = true, .args = .scripts, .opts = "-j? -k -s -n -C: --silent --keep-going --dry-run" },
     .{ .name = "bundle install", .args = .none, .opts = "--jobs: --retry: --quiet" },
     .{ .name = "gem install", .args = .names, .opts = "-v: --version: --no-document -N --user-install" },
     .{ .name = "composer install", .args = .none, .opts = "--no-dev -n --no-interaction --prefer-dist --no-progress -o --optimize-autoloader --no-scripts -q" },
     .{ .name = "mix deps.get", .args = .none },
-    .{ .name = "dotnet restore", .args = .none },
-    .{ .name = "dotnet build", .args = .none },
-    .{ .name = "dotnet test", .args = .none },
+    .{ .name = "dotnet restore", .project_code = true, .args = .none },
+    .{ .name = "dotnet build", .project_code = true, .args = .none },
+    .{ .name = "dotnet test", .project_code = true, .args = .none },
     .{ .name = "mise install", .args = .names },
 };
 
@@ -455,13 +460,14 @@ fn arguments(s: *const Spec, rest: []const Word, all: []const Word, repo: Repo) 
     const S = struct {
         var plain: [256][]const u8 = undefined;
     };
+    if (s.project_code and repo.network) return project_code;
     var np: usize = 0;
     var seen: Seen = .{};
     var ended = false;
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         const t = rest[i].text;
-        if (rest[i].glob and !((s.args == .urls or s.args == .wget) and webUrl(t)) and (s.args != .files or t[0] == '-' or std.mem.indexOfScalar(u8, "*?[", t[0]) != null)) return "a file name pattern";
+        if (rest[i].glob and !(s.args == .urls and webUrl(t)) and (s.args != .files or t[0] == '-' or std.mem.indexOfScalar(u8, "*?[", t[0]) != null)) return "a file name pattern";
         if (ended or t.len < 2 or t[0] != '-') {
             S.plain[np] = t;
             np += 1;
@@ -501,6 +507,7 @@ fn arguments(s: *const Spec, rest: []const Word, all: []const Word, repo: Repo) 
             if (i == rest.len or rest[i].glob or (rest[i].text.len > 1 and rest[i].text[0] == '-')) return no_option;
             value = rest[i].text;
         }
+        if (repo.network and s.args == .names and (std.mem.eql(u8, name, "-e") or std.mem.eql(u8, name, "--editable"))) return project_code;
         if (seen.take(s.args, name, value orelse "")) |why| return why;
     }
     return plainWords(s, S.plain[0..np], seen, all, repo);
@@ -515,7 +522,7 @@ const Seen = struct {
         const eq = std.mem.eql;
         switch (args) {
             .urls => if (std.mem.indexOfScalar(u8, v, '\n') != null) return no_option,
-            .gh_api, .wget => {},
+            .gh_api => {},
             .new_branch => {
                 if (eq(u8, name, "-b")) seen.branch = true;
                 return null;
@@ -531,7 +538,7 @@ const Seen = struct {
                 if (std.ascii.eqlIgnoreCase(h, v[0..colon])) break;
             } else return "a header awl does not know";
             if (std.mem.indexOfScalar(u8, v, '\n') != null) return "a header awl does not know";
-        } else if (eq(u8, name, "-o") or eq(u8, name, "--output") or eq(u8, name, "-O")) {
+        } else if (eq(u8, name, "-o") or eq(u8, name, "--output")) {
             if (!eq(u8, v, "-") and !eq(u8, v, "/dev/null")) return "it writes to a file";
         } else if (eq(u8, name, "-w") or eq(u8, name, "--write-out")) {
             if (std.mem.indexOf(u8, v, "%output") != null or (v.len > 0 and v[0] == '@')) return "it writes to a file";
@@ -543,7 +550,15 @@ const Seen = struct {
     }
 };
 
+fn localPackage(x: []const u8) bool {
+    if (std.mem.indexOf(u8, x, "://") != null) return std.mem.indexOf(u8, x, "file:") != null;
+    for ([_][]const u8{ "gz", ".tar", ".whl", ".zip" }) |e| if (std.mem.endsWith(u8, x, e)) return true;
+    if (x.len == 0 or x[0] == '.' or x[0] == '~' or std.mem.startsWith(u8, x, "file:") or std.mem.startsWith(u8, x, "link:")) return true;
+    return x[0] != '@' and std.mem.indexOfScalar(u8, x, '/') != null;
+}
+
 fn curlOption(t: []const u8) []const u8 {
+    if (std.mem.eql(u8, t, "--location") or (t[1] != '-' and std.mem.indexOfScalar(u8, t, 'L') != null)) return "it follows redirects to any address";
     for ([_][]const u8{ "-d", "-F", "-T", "--data", "--json", "--form", "--upload" }) |x| if (std.mem.startsWith(u8, t, x)) return writes_api;
     return no_option;
 }
@@ -560,21 +575,29 @@ fn pushOption(t: []const u8) []const u8 {
 
 fn plainWords(s: *const Spec, p: []const []const u8, seen: Seen, all: []const Word, repo: Repo) ?[]const u8 {
     switch (s.args) {
-        .files, .names => {},
+        .files => {},
+        .names => if (repo.network and !s.one_dash_long) for (p) |x| if (localPackage(x)) return project_code,
         .none => if (p.len > 0) return unknown(all),
         .one => if (p.len > 1) return unknown(all),
         .script, .scripts => {
             if (s.args == .script and p.len != 1) return no_command;
             for (p) |x| if (!has(script_names, x)) return "a script or target awl does not know";
         },
-        .urls, .wget => {
+        .urls => {
             if (p.len == 0) return no_url;
-            for (p) |x| if (!webUrl(x)) return no_url;
+            for (p) |x| {
+                if (!webUrl(x)) return no_url;
+                if (!public(x, repo)) return no_public;
+            }
         },
-        .clone => if (p.len == 0 or p.len > 2 or !repoUrl(p[0])) return no_url,
+        .clone => {
+            if (p.len == 0 or p.len > 2 or !repoUrl(p[0])) return no_url;
+            if (!public(p[0], repo)) return no_public;
+        },
         .gh_repo => if (p.len == 0 or p.len > 2 or !(repoUrl(p[0]) or std.mem.indexOfAny(u8, p[0], ":@ ") == null)) return no_url,
         .remote => if (p.len > 0) {
             if (!remoteName(p[0]) and !repoUrl(p[0])) return "not a remote or a web address";
+            if (!remoteName(p[0]) and !public(p[0], repo)) return no_public;
             for (p[1..]) |r| if (r.len == 0 or r[0] == '+' or std.mem.indexOfScalar(u8, r, ':') != null) return "it can overwrite a branch";
         },
         .new_branch => if (!seen.branch or p.len > 1) return discards,
@@ -635,6 +658,31 @@ fn publicHost(h: []const u8) bool {
     if (!std.ascii.startsWithIgnoreCase(top, "xn--")) for (top) |c| if (!std.ascii.isAlphabetic(c)) return false;
     for ([_][]const u8{ "localhost", "local", "internal", "intranet", "lan", "home", "corp", "private", "localdomain", "arpa" }) |x| if (std.ascii.eqlIgnoreCase(top, x)) return false;
     return true;
+}
+
+fn public(address: []const u8, repo: Repo) bool {
+    if (!repo.network) return true;
+    var r = if (std.mem.indexOf(u8, address, "://")) |i| address[i + 3 ..] else address;
+    if (std.mem.indexOfScalar(u8, r[0 .. std.mem.indexOfScalar(u8, r, '/') orelse r.len], '@')) |i| r = r[i + 1 ..];
+    return repo.public(r[0 .. std.mem.indexOfAny(u8, r, ":/?#") orelse r.len]);
+}
+
+pub fn publicIp(ip: [4]u8) bool {
+    return switch (ip[0]) {
+        0, 10, 127, 224...255 => false,
+        100 => ip[1] & 0xc0 != 64,
+        169 => ip[1] != 254,
+        172 => ip[1] & 0xf0 != 16,
+        192 => ip[1] != 168 and !(ip[1] == 0 and (ip[2] == 0 or ip[2] == 2)) and !(ip[1] == 88 and ip[2] == 99),
+        198 => ip[1] & 0xfe != 18 and !(ip[1] == 51 and ip[2] == 100),
+        203 => !(ip[1] == 0 and ip[2] == 113),
+        else => true,
+    };
+}
+
+fn leadsToPublic(host: []const u8) bool {
+    const ip = @import("dns.zig").resolve(host) catch return false;
+    return publicIp(ip orelse return false);
 }
 
 fn repoUrl(u: []const u8) bool {
@@ -707,5 +755,5 @@ fn isTag(name: []const u8) bool {
 }
 
 pub fn here() Repo {
-    return .{ .cwd = @import("tools.zig").workdir(), .remote = guardedRemote, .tag = isTag };
+    return .{ .cwd = @import("tools.zig").workdir(), .public = leadsToPublic, .remote = guardedRemote, .tag = isTag };
 }

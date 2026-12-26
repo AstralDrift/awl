@@ -1682,6 +1682,7 @@ if [ -x /usr/bin/bwrap ]; then
                 {"name":"bash","arguments":{"command":"git push origin loose","network":true}},
                 {"name":"bash","arguments":{"command":"git push origin packed","network":true}},
                 {"name":"bash","arguments":{"command":"git push nowhere","network":true}},
+                {"name":"bash","arguments":{"command":"make test","network":true}},
                 {"name":"bash","arguments":{"command":"git push -q origin main","network":true}}]},
  {"content":"end"}]
 EOF2
@@ -1698,13 +1699,23 @@ r = [x["content"] for x in m if x["role"] == "tool"]
 said = "does not cover it: "
 print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) else x.split(said)[1].split("\n")[0] if said in x else x.split("\n")[0][:11].split(":")[0] for x in r))' "$LOG")
     case $on in
-      safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address. | it publishes a tag. | it publishes a tag. | not a remote this project has. | (no output)" ;;
-      off) want="not run$(printf ' | not run%.0s' 1 2 3 4 5 6 7 8)" ;;
+      safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address. | it publishes a tag. | it publishes a tag. | not a remote this project has. | it runs the project's own code with the network. | (no output)" ;;
+      off) want="not run$(printf ' | not run%.0s' 1 2 3 4 5 6 7 8 9)" ;;
     esac
     pushed=$(git -C "$W/safe/o.git" for-each-ref --format='%(refname)')
     [ "$got" = "$want" ] && [ -e "$W/safe/f.txt" ] && [ "$pushed" = refs/heads/main ] && ok "AWL_APPROVE=$on under -p: $got" || bad "AWL_APPROVE=$on under -p" "got '$got' want '$want'; pushed: $pushed"
     stop
   done
+  if getent hosts awl-e2e.test >/dev/null 2>&1; then # a public-looking name that leads to this computer
+    echo '[{"tool_calls":[{"name":"fetch","arguments":{"url":"http://awl-e2e.test:1/"}},{"name":"bash","arguments":{"command":"curl http://awl-e2e.test:1/","network":true}}]},{"content":"end"}]' >"$W/inside.json"
+    serve "$W/inside.json"
+    (cd "$W/safe" && AWL_APPROVE=safe "$AWL" -p go >/dev/null 2>&1)
+    got=$(tail -1 "$LOG")
+    [[ $got == *"does not cover it: it leads to 127.0.0.1, not a public address."* && $got == *"does not cover it: its address is not known to be a public one."* ]] && ok "AWL_APPROVE=safe: a name that leads to this computer is refused, for fetch and curl" || bad "AWL_APPROVE=safe: a name that leads here" "$got"
+    stop
+  else
+    skip "AWL_APPROVE=safe: a name that leads here (no awl-e2e.test in /etc/hosts)"
+  fi
   # a repository that a command makes in the folder awl runs in: its config, and so its origin, is the model's
   cat >"$W/own.json" <<'EOF2'
 [{"tool_calls":[{"name":"bash","arguments":{"command":"git init -q && git remote add origin ../o.git && echo MADE"}},

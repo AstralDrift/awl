@@ -41,7 +41,11 @@ fn tag(name: []const u8) bool {
     return approve.tagIn(packed_refs, name);
 }
 
-const repo: approve.Repo = .{ .cwd = "/home/me/it", .remote = remote, .tag = tag };
+fn public(host: []const u8) bool {
+    return !std.mem.eql(u8, host, "inside.example.com");
+}
+
+const repo: approve.Repo = .{ .cwd = "/home/me/it", .public = public, .remote = remote, .tag = tag };
 
 fn expectRuns(commands: []const []const u8) !void {
     var wrong: usize = 0;
@@ -52,6 +56,15 @@ fn expectRuns(commands: []const []const u8) !void {
         wrong += 1;
     }
     try t.expectEqual(@as(usize, 0), wrong);
+}
+
+fn expectRunsWithNetwork(commands: []const []const u8) !void {
+    try expectRuns(commands);
+    for (commands) |c| {
+        const d = decide(.network, c, repo);
+        if (!d.run) std.debug.print("asks ({s}): {s}\n", .{ d.why, c });
+        try t.expect(d.run);
+    }
 }
 
 fn expectAsks(commands: []const [2][]const u8) !void {
@@ -66,7 +79,7 @@ fn expectAsks(commands: []const [2][]const u8) !void {
 }
 
 test "runs: fetching, cloning, pulling" {
-    try expectRuns(&.{
+    try expectRunsWithNetwork(&.{
         "git fetch",
         "git fetch origin main",
         "git fetch --all --tags -q",
@@ -85,7 +98,7 @@ test "runs: fetching, cloning, pulling" {
 }
 
 test "runs: an ordinary push" {
-    try expectRuns(&.{
+    try expectRunsWithNetwork(&.{
         "git push",
         "git push origin",
         "git push origin main",
@@ -131,7 +144,7 @@ test "runs: installing, building, testing" {
 }
 
 test "runs: reading the web, GitHub, files and the repository" {
-    try expectRuns(&.{
+    try expectRunsWithNetwork(&.{
         "gh pr view 12 --comments",
         "gh pr list -s open --json number,title -q '.[].number'",
         "gh run view 5 --log-failed | tail -50",
@@ -141,13 +154,11 @@ test "runs: reading the web, GitHub, files and the repository" {
         "gh api repos/a/b -H 'Accept: application/vnd.github+json'",
         "gh auth status",
         "curl https://example.com",
-        "curl -fsSL -m 10 https://example.com/a?b=c",
+        "curl -fsS -m 10 https://example.com/a?b=c",
         "curl -sS 'https://example.com/a?b=c&d=e' | jq '.[$x]'",
         "curl -X GET https://example.com",
         "curl -s -o /dev/null -w '%{http_code}' https://example.com",
         "curl -I https://example.com 2>&1 | head -5",
-        "wget -qO- https://example.com",
-        "wget https://example.com/a.tgz",
         "git status -sb; git log --oneline -5",
         "git diff --stat HEAD~2 -- src",
         "cat a.txt | grep -v 'x$' | wc -l",
@@ -338,9 +349,6 @@ test "asks: what changes something on GitHub or an API, writes a file or reaches
         .{ "curl -x http://p https://a.com", no_option },
         .{ "curl --next https://a.com", no_option },
         .{ "curl -G -d a=b https://a.com", no_option },
-        .{ "wget -O f https://a.com", "it writes to a file" },
-        .{ "wget --post-data=x https://a.com", no_option },
-        .{ "wget -i f", no_option },
         .{ "curl a.com", no_url },
         .{ "curl http://localhost:8080", no_url },
         .{ "curl http://127.0.0.1", no_url },
@@ -472,6 +480,35 @@ test "runs: each other command on the list, in its plain form" {
         "mise install",                                                                      "node --version",                                                        "cd . && git push",
         "gh api x -H 'accept-language: en' -H 'User-Agent: x' -H 'X-GitHub-Api-Version: 1'", "curl -H 'Cache-Control: no-cache' -H 'range: bytes=0-9' https://a.com",
     });
+}
+
+test "with the network: what runs the project's own code asks, offline it runs" {
+    const code = "it runs the project's own code with the network";
+    for ([_][]const u8{
+        "make",           "make test",                "npm test",       "npm run build",   "pnpm test",         "pnpm run lint",
+        "yarn test",      "yarn run lint",            "bun test",       "bun run build",   "pytest -q",         "cargo build",
+        "cargo check",    "cargo clippy",             "cargo doc",      "cargo test",      "go test ./...",     "zig build test",
+        "dotnet build",   "dotnet test",              "dotnet restore", "npm install ./a", "pip install .",     "pip install -e .",
+        "pip install a/", "pip install --editable=a", "npm i a.tgz",    "npm i file:a",    "uv pip install /a", "pip install file:///a",
+        "npm ci && make",
+    }) |c| {
+        try t.expect(decide(.command, c, repo).run);
+        try t.expectEqualStrings(code, decide(.network, c, repo).why);
+    }
+    try expectRunsWithNetwork(&.{ "npm install", "npm i @types/node x@1", "pip install -r requirements.txt", "uv sync", "cargo fetch", "go build ./...", "bundle install", "npm i https://a.com/a.tgz" });
+}
+
+test "with the network: a name that leads inside asks, a redirect cannot be followed there" {
+    for ([_][]const u8{ "curl https://inside.example.com:81/x", "git clone https://inside.example.com/a", "git clone git@inside.example.com:a/b", "git fetch ssh://git@inside.example.com:22/a", "curl https://a.com http://inside.example.com" }) |c| {
+        try t.expect(decide(.command, c, repo).run);
+        try t.expectEqualStrings("its address is not known to be a public one", decide(.network, c, repo).why);
+    }
+    for ([_][]const u8{ "curl -L https://a.com", "curl -sSfL https://a.com", "curl --location https://a.com" }) |c| try t.expectEqualStrings("it follows redirects to any address", decide(.network, c, repo).why);
+}
+
+test "publicIp: this computer, private, link-local, shared and reserved addresses are not" {
+    for ([_][4]u8{ .{ 127, 0, 0, 1 }, .{ 0, 0, 0, 0 }, .{ 10, 1, 2, 3 }, .{ 172, 16, 0, 1 }, .{ 172, 31, 9, 9 }, .{ 192, 168, 1, 1 }, .{ 169, 254, 169, 254 }, .{ 100, 64, 0, 1 }, .{ 100, 127, 0, 1 }, .{ 198, 19, 0, 1 }, .{ 224, 0, 0, 1 }, .{ 255, 255, 255, 255 } }) |ip| try t.expect(!approve.publicIp(ip));
+    for ([_][4]u8{ .{ 1, 1, 1, 1 }, .{ 172, 15, 0, 1 }, .{ 172, 32, 0, 1 }, .{ 192, 167, 1, 1 }, .{ 100, 63, 0, 1 }, .{ 100, 128, 0, 1 }, .{ 169, 253, 0, 1 }, .{ 198, 20, 0, 1 }, .{ 223, 1, 1, 1 } }) |ip| try t.expect(approve.publicIp(ip));
 }
 
 test "a repository's address: a public host by https or ssh" {
