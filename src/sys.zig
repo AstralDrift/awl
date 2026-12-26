@@ -324,13 +324,17 @@ test "systemTool: fixed folders, never PATH" {
 pub fn readFile(path: []const u8, buf: []u8) Error![]u8 {
     const fd = try open(path, .{ .CLOEXEC = true }, 0);
     defer close(fd);
+    return buf[0..try fill(fd, buf)];
+}
+
+pub fn fill(fd: fd_t, buf: []u8) Error!usize {
     var n: usize = 0;
     while (n < buf.len) {
         const r = try read(fd, buf[n..]);
         if (r == 0) break;
         n += r;
     }
-    return buf[0..n];
+    return n;
 }
 
 pub fn exists(path: []const u8) bool {
