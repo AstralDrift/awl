@@ -1583,6 +1583,35 @@ fn queueDraft() void {
     showQueue();
 }
 
+const diff_script =
+    \\
+    \\{ git rev-parse --git-dir >/dev/null || exit 0
+    \\git --no-pager diff --ignore-submodules=all $(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null)
+    \\mapfile -d '' -t new < <(git ls-files --others --exclude-standard -z)
+    \\if [ ${#new[@]} -gt 10 ] && mkdir -m 700 -- "$folder" 2>/dev/null; then
+    \\  trap 'rm -rf -- "$folder"' EXIT
+    \\  readable=() others=()
+    \\  for f in "${new[@]}"; do
+    \\    if [[ $f != */ && ( -L $f || -f $f && -r $f ) ]]; then readable+=("$f"); else others+=("$f"); fi
+    \\  done
+    \\  if (
+    \\    objects=$(realpath "$(git rev-parse --git-path objects)")
+    \\    export GIT_INDEX_FILE="$folder/index" GIT_OBJECT_DIRECTORY="$folder/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" GIT_LITERAL_PATHSPECS=1
+    \\    mkdir "$folder/objects" && printf '%s\0' "${readable[@]}" >"$folder/new" &&
+    \\      git -c core.splitIndex=false add -N --pathspec-from-file="$folder/new" --pathspec-file-nul &&
+    \\      git --no-pager diff --ignore-submodules=all --relative >"$folder/diff" 2>&1
+    \\  ) 2>/dev/null; then cat "$folder/diff"; new=("${others[@]}"); fi
+    \\fi
+    \\[ ${#new[@]} = 0 ] || printf '%s\0' "${new[@]}" | xargs -0 -n1 git --no-pager diff --no-index -- /dev/null
+    \\}
+;
+
+fn shellWord(b: *Buf, s: []const u8) void {
+    b.byte('\'');
+    for (s) |ch| if (ch == '\'') b.add("'\\''") else b.byte(ch);
+    b.byte('\'');
+}
+
 /// /diff: every change git sees, new files included, colored.
 fn showDiff() void {
     // The output goes through a descriptor to a file where commands cannot reach it, created
@@ -1592,13 +1621,25 @@ fn showDiff() void {
     // sandbox; with AWL_SANDBOX=off this is all there is.
     var pb: [600]u8 = undefined;
     const path = sandbox.scratch(&pb, "diff.txt") orelse return;
+    var tb: [600]u8 = undefined;
+    const folder = sandbox.scratch(&tb, "diff.d") orelse return;
     _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const w = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, 0o600) catch return; // not CLOEXEC: the command writes to it
-    var cb: [500]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "{{ git rev-parse --git-dir >/dev/null || exit 0; git --no-pager diff --ignore-submodules=all $(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null); git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
+    var c = Buf.init(16 << 10);
+    defer c.free();
+    c.add("folder=");
+    shellWord(&c, folder);
+    c.add(diff_script);
+    c.print(" >&{d} 2>&1\x00", .{w});
     var o = Buf.init(64 << 10);
     defer o.free();
-    _ = tools.ownGit(cmd, &o) catch {};
+    _ = tools.ownGit(c.items()[0 .. c.len - 1 :0], &o) catch {
+        c.len = 0;
+        c.add("rm -rf -- ");
+        shellWord(&c, folder);
+        c.byte(0);
+        _ = tools.ownGit(c.items()[0 .. c.len - 1 :0], &o) catch {};
+    };
     sys.close(w);
     var d = Buf.init(64 << 20);
     defer d.free();

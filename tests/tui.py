@@ -4,6 +4,7 @@ Usage: tui.py path/to/awl"""
 import base64
 import concurrent.futures
 import ctypes
+import difflib
 import glob
 import json
 import re
@@ -8432,6 +8433,54 @@ def diff_without_a_commit():
 
 
 diff_without_a_commit()
+
+
+def diff_new_files():
+    """/diff with many new files: one git shows them all, in the words of one git per file, and leaves nothing behind."""
+    setup = """git init -q && echo one >a && git add a && git -c user.email=t@t -c user.name=t commit -qm x && echo two >>a
+        mkdir gen && for i in $(seq 40); do echo "line $i" >gen/f$i; done && git add -N gen/f7 && git init -q gen/nest
+        ln -s a link && >empty && for n in -dash ':(top)' '*' 'sp ace' "qu'ote" $'new\\nline'; do echo named >"$n"; done"""
+    for sandbox in ("on", "off"):
+        b = tempfile.mkdtemp()  # a git that counts its runs, and whose `git add` fails or hangs on demand
+        open(b + "/git", "w").write(f"""#!/bin/bash
+echo "$*" >>{b}/ran
+case " $* " in *" add "*) [ -e {b}/fail ] && exit 1; [ -e {b}/hang ] && >{b}/hung && sleep 60;; esac
+exec {shutil.which("git")} "$@"
+""")
+        os.chmod(b + "/git", 0o755)
+        s = Drive([{"content": "ok"}], setup=setup, PATH=b + ":" + os.environ["PATH"], AWL_SANDBOX=sandbox)
+
+        def diff():
+            """The lines /diff shows, sorted (what git says of the nested repository moves), and how many gits ran."""
+            open(b + "/ran", "w").close()
+            s.say("/diff", " changed")
+            s.until("\0", 0.3)
+            text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", s.out.decode("utf-8", "replace")).replace("\r", "")
+            return sorted(text[text.find("diff --git"):text.find(" changed")].split("\n")), len(open(b + "/ran").readlines())
+
+        index = open(s.d + "/.git/index", "rb").read()
+        s.until("\0", 0.3)
+        fast, gits = diff()
+        open(b + "/fail", "w").close()
+        slow, each = diff()
+        os.unlink(b + "/fail")
+        check(f"/diff shows many new files as it shows them one by one (sandbox {sandbox})", fast == slow and fast.count("+named") == 6 and fast.count("+line 7") == 1, list(difflib.unified_diff(slow, fast))[:20])
+        check(f"/diff does not start a git for each new file (sandbox {sandbox})", 0 < gits < 12 and each > 47, (gits, each))
+        open(b + "/hang", "w").close()
+        s.say("/diff", "/diff")
+        end = time.time() + 5
+        while not os.path.exists(b + "/hung") and time.time() < end:
+            s.until("\0", 0.05)
+        os.write(s.fd, b"\x03")
+        s.until("changed")
+        s.until("\0", 0.3)
+        left = glob.glob(s.d + ".state/awl/sessions/.awl-*diff*") + glob.glob(f"/tmp/.awl-{s.pid}-diff*")
+        check(f"/diff leaves no folder behind, stopped or not, and the index alone (sandbox {sandbox})", os.path.exists(b + "/hung") and not left and open(s.d + "/.git/index", "rb").read() == index, left)
+        s.end("kill")
+        shutil.rmtree(b)
+
+
+diff_new_files()
 
 
 def diff_in_sandbox():
