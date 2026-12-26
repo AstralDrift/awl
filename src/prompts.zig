@@ -108,7 +108,7 @@ const closing = ".,;:!?)";
 
 pub const Mention = struct { start: usize, end: usize, skill: ?usize };
 
-fn isBlank(c: u8) bool {
+pub fn isBlank(c: u8) bool {
     return switch (c) {
         ' ', '\t', '\r', '\n' => true,
         else => false,
@@ -222,7 +222,7 @@ pub fn wordStart(text: []const u8) usize {
     return start;
 }
 
-fn inCode(text: []const u8, at: usize) bool {
+pub fn inCode(text: []const u8, at: usize) bool {
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, text[0..at], i, '`')) |tick| {
         i = codeEnd(text, tick);
@@ -517,6 +517,29 @@ pub fn list(root: []const u8, out: *Buf) void {
     for (skills.all()) |sk| out.print("/skill:{s}\t{s}\n", .{ sk.name, skills.cut(sk.desc, 80) }); // made clean at load
 }
 
+var cache_root_b: [4200]u8 = undefined;
+var cache_root_len: usize = 0;
+var cache_trusted: bool = false;
+var cache_built: bool = false;
+var cache: Buf = Buf.init(1 << 16);
+
+pub fn invalidateCache() void {
+    cache_built = false;
+}
+
+pub fn cachedList(root: []const u8) []const u8 {
+    if (!cache_built or cache_trusted != skills.project_trusted or !std.mem.eql(u8, cache_root_b[0..cache_root_len], root)) {
+        cache.reset();
+        list(root, &cache);
+        cache_built = true;
+        cache_trusted = skills.project_trusted;
+        const n = @min(root.len, cache_root_b.len);
+        @memcpy(cache_root_b[0..n], root[0..n]);
+        cache_root_len = n;
+    }
+    return cache.items();
+}
+
 fn add(out: *Buf, root: []const u8, name: []const u8) void {
     var lb: [80]u8 = undefined;
     const line = std.fmt.bufPrint(&lb, "\n/{s}\t", .{name}) catch return;
@@ -549,6 +572,45 @@ test "front matter gives the description" {
     try std.testing.expectEqualStrings("say hi", s.description);
     try std.testing.expectEqualStrings("hello $ARGUMENTS\n", s.body);
     try std.testing.expectEqualStrings("plain", split("plain").body);
+}
+
+test "cachedList: built once per root and trust state, list() stays fresh" {
+    const t = std.testing;
+    const linux = std.os.linux;
+    var db: [100]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&db, "/tmp/awl-cached-{d}", .{std.os.linux.getpid()});
+    var pb: [600]u8 = undefined;
+    var zb: [600]u8 = undefined;
+    const was_trusted = skills.project_trusted;
+    defer skills.project_trusted = was_trusted;
+    skills.project_trusted = true;
+    _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o700);
+    _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, try std.fmt.bufPrint(&pb, "{s}/.agents", .{dir})), 0o700);
+    _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, try std.fmt.bufPrint(&pb, "{s}/.agents/prompts", .{dir})), 0o700);
+    const write = struct {
+        fn write(root: []const u8, name: []const u8, body: []const u8) !void {
+            var wpb: [600]u8 = undefined;
+            const f = try sys.open(try std.fmt.bufPrint(&wpb, "{s}/.agents/prompts/{s}.md", .{ root, name }), .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
+            defer sys.close(f);
+            try sys.writeAll(f, body);
+        }
+    }.write;
+    try write(dir, "alpha", "---\ndescription: first one\n---\nalpha body\n");
+    try t.expect(std.mem.indexOf(u8, cachedList(dir), "/alpha\tfirst one\n") != null);
+    try t.expect(std.mem.indexOf(u8, cachedList(dir), "/review\t") != null);
+    try write(dir, "beta", "---\ndescription: second one\n---\nbeta body\n");
+    try t.expect(std.mem.indexOf(u8, cachedList(dir), "/beta") == null);
+    invalidateCache();
+    try t.expect(std.mem.indexOf(u8, cachedList(dir), "/beta\tsecond one\n") != null);
+    var fresh = Buf.init(1 << 16);
+    defer fresh.free();
+    list(dir, &fresh);
+    try t.expect(std.mem.indexOf(u8, fresh.items(), "/beta\tsecond one\n") != null);
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, try std.fmt.bufPrint(&pb, "{s}/.agents/prompts/alpha.md", .{dir})), 0);
+    _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, try std.fmt.bufPrint(&pb, "{s}/.agents/prompts/beta.md", .{dir})), 0);
+    _ = linux.rmdir(sys.z(&zb, try std.fmt.bufPrint(&pb, "{s}/.agents/prompts", .{dir})));
+    _ = linux.rmdir(sys.z(&zb, try std.fmt.bufPrint(&pb, "{s}/.agents", .{dir})));
+    _ = linux.rmdir(sys.z(&zb, dir));
 }
 
 test "xml attribute escaping" {

@@ -63,7 +63,8 @@ workflow artifact, kept 14 days. A nightly scheduled run adds the slow and netwo
 ## Cutting a release
 
 1. In a PR, set `.version` in `build.zig.zon` to the new version (semver; before 1.0 a
-   minor bump may break things). Merge it once CI is green.
+   minor bump may break things), and run `python3 scripts/changelog.py vX.Y.Z`: it moves the entries
+   that wait into that version's section of `CHANGELOG.md`. Merge the PR once CI is green.
 2. Wait for CI on that `main` commit to finish green (`gh run list -b main -L 1`).
 3. Tag that commit and push the tag:
 
@@ -77,7 +78,7 @@ workflow artifact, kept 14 days. A nightly scheduled run adds the slow and netwo
    release binary on each, the end-to-end, embedder-contract and sandbox suites
    (`tests/e2e.sh`, `embed.sh`, `sandbox.sh`, `nosandbox.sh`), and publishes only if all four builds are byte-identical
    and the attestation it just made for both binaries verifies.
-   Release notes are the tag's section of `CHANGELOG.md` (write it in the version PR), the
+   Release notes are the tag's section of `CHANGELOG.md` (the version PR makes it), the
    checksums, and GitHub's generated list of merged PRs.
 
 If the gate fails because CI was still running, re-run the workflow from the Actions tab

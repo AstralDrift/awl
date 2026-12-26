@@ -154,7 +154,7 @@ want = {"on": "Commands run without a sandbox; network on.",
         "off": "Commands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)."}[sys.argv[2]]
 assert [l for l in lines if l.startswith("Commands run ")] == [want], lines[:8]
 bash = [t for t in req["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["network"]["description"]
-assert bash == "the command uses the internet (install, download, clone, fetch a page)", bash
+assert bash == "the command uses the network (install, git fetch or push, gh, a page); awl asks the user if it has to", bash
 EOF2
   stop
 done
@@ -2640,6 +2640,11 @@ rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
 [ $rc -eq 1 ] && [ $ms -lt 5000 ] && grep -q "no time for a retry before the run's deadline" "$W/dlr/err" && ok "AWL_DEADLINE: a failing final report is not retried past the deadline (${ms} ms)" || bad "AWL_DEADLINE report retries" "rc=$rc ${ms} ms $(tail -3 "$W/dlr/err")"
 stop
+# a limit over 2097 s wrapped round to under a second
+echo '[{"content":"slow but fine","delay":2}]' >"$W/long.json"
+serve "$W/long.json"
+out=$(cd "$W" && AWL_TIMEOUT=2098 AWL_RETRIES=0 "$AWL" -p hi 2>&1)
+[ "$out" = "slow but fine" ] && ok "AWL_TIMEOUT=2098: a reply that takes 2 s is waited for" || bad "AWL_TIMEOUT=2098" "$out"
 # AWL_TIMEOUT=0 (no wait limit) with a deadline: the report's wait for data still ends at the deadline
 serve "$W/dlr.json"
 out=$(cd "$W/dlr" && AWL_TIMEOUT=0 AWL_DEADLINE=3 "$AWL" -p go 2>"$W/dlr/err")

@@ -202,6 +202,11 @@ usage). A failure that gives up early is cheap, so read an adopted edit's failur
 that setting, for example to tune the prompt for `AWL_PLAN=on` ([below](#the-plan-ab-awl_plan)) or `AWL_THINKING=off`. Both are fixed at `init` (`setup.json`), so a
 state's lessons never mix objectives; a state from before has the wall-time objective.
 
+## Failures from real sessions (`arena/fleet`)
+
+`python3 arena/fleet/run.py --kit before,base --repeat 3` replays situations in which agents failed their person in real sessions, with a prompt,
+tool descriptions, skills and rules you can edit in one folder ([arena/fleet/README.md](../arena/fleet/README.md)).
+
 ## The plan A/B (`AWL_PLAN`)
 
     arena/run.py t3 --h "awl awl-plan" --repeat 4       # same binary, AWL_PLAN off and on

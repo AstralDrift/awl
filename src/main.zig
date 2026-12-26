@@ -13,6 +13,7 @@ const bufm = @import("buf.zig");
 const agents = @import("agents.zig");
 const summary = @import("summary.zig");
 const auth = @import("auth.zig");
+const herdr = @import("herdr.zig");
 
 const build_options = @import("build_options");
 pub const version = build_options.version;
@@ -52,7 +53,7 @@ const usage =
     \\  -c          continue the latest session started in this directory; also --continue
     \\  -r FILE     resume a session file; also --conversation FILE
     \\  --model M   the model (AWL_MODEL)
-    \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, xhigh, off
+    \\  --effort E  reasoning effort (AWL_REASONING): minimal, low, medium, high, xhigh, off; /effort changes it in a session
     \\  --deadline S  seconds a run may take (AWL_DEADLINE): a wrap-up note at 80%, then a final report
     \\  --budget-tokens N  tokens a run may use, prompts and replies, subagents too (AWL_BUDGET_TOKENS): the same
     \\  --output-format text|json  with -p: the reply as text, or one JSON result line on stdout
@@ -143,6 +144,7 @@ fn advisorSettings() void {
 
 fn die(comptime f: []const u8, a: anytype) noreturn {
     if (sys.on_quit) |back| back();
+    herdr.release();
     ui.err(f, a);
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
     sys.exit(2);
@@ -324,7 +326,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     }
     if (sys.getenv("AWL_PRICE")) |s| agent.price = agent.parsePrice(s) orelse die("AWL_PRICE must be three prices in dollars per million tokens, input,cached,output (such as 0.5,0.05,2), not \"{s}\"", .{s});
     const timeout_s = num("AWL_TIMEOUT", u32, 600);
-    http.idle_ms = if (timeout_s == 0) -1 else @intCast(@min(timeout_s, 2_000_000) * 1000);
+    http.idle_ms = if (timeout_s == 0) -1 else @as(i32, @intCast(@min(timeout_s, 2_000_000))) * 1000;
     tui.keylog_path = sys.getenv("AWL_DEBUG_KEYS");
     if (sys.getenv("AWL_THINKING")) |s| agent.thinking = !std.mem.eql(u8, s, "off");
     if (sys.getenv("AWL_PLAN")) |s| @import("plan.zig").on = std.mem.eql(u8, s, "on");
@@ -349,6 +351,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     // A repository's own AGENTS.md, skills (.agents/skills) and prompt files are text its authors
     // put in front of the model: they load in a trusted folder only. -p and --bg never ask.
     const skills = @import("skills.zig");
+    if (!bg and !tools.subagent and !idle) herdr.start();
     trustProject(agent.projectRoot(cwd), cwd, trust, prompt == null and !idle and sys.isatty(sys.stdin) and sys.isatty(sys.stdout));
     // MCP servers: read the config now (nothing found costs a failed open), start them once the
     // model and the session are settled. A subagent has none. The config is hidden from commands
@@ -445,6 +448,8 @@ fn run(init: std.process.Init.Minimal) u8 {
     }
     if (prompt != null) {
         defer agents.end(); // a subagent's status file goes when it does
+        herdr.report(.working);
+        defer herdr.release();
         const t0 = sys.nowNs();
         agent.user(sent, agent.no_prompt);
         const o = agent.run();
@@ -540,6 +545,8 @@ fn askTrust(root: []const u8, n: usize, np: usize, na: usize, trust_path: []cons
     const always: [2][]const u8 = if (keep) .{ "a: always for ", skills.clean(&c2, root) } else .{ "a: this time only, a path with a line break is not kept", "" };
     const q = std.fmt.bufPrint(&qb, "{s} has {s} written by this repository's authors; loaded, they reach the model.\nLoad them? y: this time · {s}{s} · n: no (Enter) ", .{ skills.clean(&c1, root), skills.offText(&ob, n, np, na), always[0], always[1] }) catch return false;
     sys.writeAll(sys.stdout, q) catch {};
+    herdr.report(.blocked);
+    defer herdr.report(.idle);
     var ab: [64]u8 = undefined;
     const got = sys.read(sys.stdin, &ab) catch 0;
     const a = std.mem.trim(u8, ab[0..got], " \t\r\n");
@@ -677,6 +684,7 @@ test {
     _ = @import("tools.zig");
     _ = @import("undo.zig");
     _ = @import("unixsock.zig");
+    _ = @import("herdr.zig");
     _ = @import("reads.zig");
     _ = @import("jint.zig");
     _ = @import("session.zig");
