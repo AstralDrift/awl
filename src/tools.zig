@@ -16,6 +16,7 @@ const image = @import("image.zig");
 const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
 const fit = @import("fit.zig");
+const gitlogin = @import("gitlogin.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
@@ -672,6 +673,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (r.ok) r.open_items = p.items.len - done;
     } else if (eq(u8, name, "bash")) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
+        defer gitlogin.drop();
         ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
         if (p.network and sandbox.no_net) {
@@ -686,6 +688,10 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
                 refuse(.awl);
                 return r;
             }
+            gitlogin.prepare(p.command.v, workdir(), mode == .plan, if (sandbox.backend == .docker) .docker else if (mode == .full or ask == null) .nobody_asked else null) catch |e| {
+                out.add("[interrupted by user]");
+                return e;
+            };
             if (!try networkApproved(name, p.command.v, out)) return r;
         } else {
             ask_command = p.command.v;
@@ -727,6 +733,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         };
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
+        if (online) gitlogin.start(verdict.by == .user);
         verdict.network = online; // the host network, for this command, by the user's yes
         ro_once = ro;
         defer net_once = false;
@@ -740,8 +747,19 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (t_ms < asked and (summary.ran == .background or summary.ran == .timed_out)) tell(out, "\n[awl: that timeout was the time this run has left (AWL_DEADLINE), less a reserve for its final report]", .{});
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
-        if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
-        if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
+        const upstream = gitlogin.upstreamUnsaved(out.items()[base..]);
+        if ((sweepGuarded(out, git) or (!upstream and blockedGuarded(out.items()[base..]))) and git) guardedHint(out, p.command.v);
+        if (upstream) out.add("\n[the push went through. Only its upstream was not saved, as .git/config is read-only here: nothing to do again; name the remote and branch in the next push or pull]");
+        const advice = gitlogin.advice(out.items()[base..], online);
+        if (advice.len > 0) {
+            ui.note("no git login for this command: {s}", .{advice});
+            out.print("\n[no git login for this command: {s}. Tell the user, and do not look for another way to log in]", .{advice});
+        }
+        if (online) {
+            out.add(if (mode == .full) "\n[ran with network, allowed by full access mode" else "\n[ran with network, approved by the user for this command only");
+            gitlogin.lent(out);
+            out.add("]");
+        }
         if (track) {
             undo.shellAfter();
             tracked_after = true;
@@ -1617,8 +1635,8 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         refuse(.no_terminal);
         return false;
     };
-    ask_why = "It gets the network, for this call only.";
-    ask_reason = "use the network";
+    ask_why = if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.";
+    ask_reason = if (gitlogin.asks.len > 0) gitlogin.asks else "use the network";
     asking_once = true;
     defer {
         asking_once = false;
@@ -4335,7 +4353,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             sys.unblockAll();
             var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
             if (c.model) {
-                const e = sandbox.envp(sys.envp, &env);
+                const e = gitlogin.env(sandbox.envp(sys.envp, &env), &env);
                 if (c.own_sandbox) sandbox.execOnce(c.argv, e, @ptrCast(workdir().ptr), c.host_net, ro_once);
                 if (jobs_outlive) dropInherited();
                 if (sandbox.on) sandbox.execIn(c.argv, e, @ptrCast(workdir().ptr), c.inner_pid, false);

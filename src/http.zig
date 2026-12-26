@@ -310,7 +310,7 @@ pub fn connect(u: Url) Error!sys.fd_t {
     return fd;
 }
 
-fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
+pub fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
     if (fake.on) if (fake.wire) |*w| return w.send(data);
     if (u.tls) try tls.writeAll(data) else try sendAll(fd, data);
 }
@@ -362,6 +362,7 @@ pub const Response = struct {
     // How long the server asks to wait before the next request (Retry-After in seconds, or retry-after-ms,
     // which wins, as in the OpenAI and Anthropic SDKs). A date form is not read: the caller's backoff applies.
     retry_ms: ?u64 = null,
+    on_header: ?*const fn (name: []const u8, value: []const u8) void = null,
 
     fn fill(self: *Response) Error!bool {
         if (self.pos == self.end) {
@@ -378,7 +379,7 @@ pub const Response = struct {
     }
 
     /// A raw CRLF line from the wire (headers, chunk sizes). Short lines only.
-    fn rawLine(self: *Response) Error![]const u8 {
+    pub fn rawLine(self: *Response) Error![]const u8 {
         while (true) {
             if (std.mem.indexOfScalar(u8, self.buf[self.pos..self.end], '\n')) |i| {
                 const l = self.buf[self.pos .. self.pos + i];
@@ -423,6 +424,7 @@ pub const Response = struct {
             const c = std.mem.indexOfScalar(u8, h, ':') orelse continue;
             const name = h[0..c];
             const val = std.mem.trim(u8, h[c + 1 ..], " \t");
+            if (self.on_header) |f| f(name, val);
             if (std.ascii.eqlIgnoreCase(name, "transfer-encoding") and std.ascii.indexOfIgnoreCase(val, "chunked") != null) self.chunked = true;
             if (std.ascii.eqlIgnoreCase(name, "content-length")) self.left = std.fmt.parseInt(usize, val, 10) catch null;
             if (std.ascii.eqlIgnoreCase(name, "connection")) self.close = std.ascii.indexOfIgnoreCase(val, "close") != null;

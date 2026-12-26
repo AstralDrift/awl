@@ -710,6 +710,189 @@ away_and_back() {
 }
 beside away_and_back
 
+# The user's git login for one approved command (src/gitlogin.zig): a git host over https that wants a login, a gh that
+# has one, and awl's question answered as a background agent's. The token never reaches a command, a hook of the
+# project included, and serves the repository the question named, while that command runs.
+git_login() {
+  local GP=$W/p GH=$W/h TOK=gho''_hunter2 HP B64
+  ghome() { # ghome NAME [login]: a home of its own, with the fake gh's login or without
+    GH=$W/h$1
+    mkdir -p "$GH/.config/gh" "$W/run"
+    HOME=$GH git config --global url."https://localhost:$HP/".insteadOf mygit:
+    [ -z "${2:-}" ] || printf 'localhost:%s:\n    oauth_token: %s\n' "$HP" "$TOK" >"$GH/.config/gh/hosts.yml"
+  }
+  gproj() { # gproj NAME: a project with the host's repository as its origin
+    GP=$W/p$1
+    mkdir "$GP" && git -C "$GP" init -q -b main && git -C "$GP" config user.name t && git -C "$GP" config user.email t@t
+    echo a >"$GP/a" && git -C "$GP" add a && git -C "$GP" commit -qm x && git -C "$GP" remote add origin "https://localhost:$HP/o/r.git"
+    cp "$W/c.pem" "$GP/ca.pem" && git -C "$GP" config http.sslCAInfo "$GP/ca.pem" # git itself trusts the host: without a login only that is missing
+  }
+  # gl ANSWERS [VAR=VALUE...] -- COMMAND...: awl runs each with network: true, or as a background job offline when it
+  # starts with &; the questions get ANSWERS in order. The results are in $got, the questions in $asked
+  gl() {
+    local answers=$1 vars=() st step was=0 b=
+    shift
+    while [ "$1" != -- ]; do vars+=("$1"); shift; done
+    shift
+    python3 -c 'import json,sys
+print(json.dumps([{"tool_calls": [{"name": "bash", "arguments": {"command": c[1:], "background": True} if c[0] == "&" else {"command": c, "network": True}}]} for c in sys.argv[1:]] + [{"content": "ok"}]))' "$@" >"$W/gl.json"
+    serve "$W/gl.json"
+    st=$(mktemp -d -p "$W" state.XXXXXX)
+    : >"$W/asked"
+    (cd "$GP" && exec env -u DBUS_SESSION_BUS_ADDRESS HOME="$GH" XDG_CONFIG_HOME="$GH/.config" XDG_STATE_HOME="$st" AWL_TOOL_DIR="$W/tools" AWL_CA_FILE="$W/c.pem" "${vars[@]}" timeout 60 "$AWL" --bg -p go >"$W/gl.out" 2>&1 </dev/null) &
+    local gpid=$!
+    while kill -0 $gpid 2>/dev/null; do
+      [ -n "$b" ] || b=$(ls "$st"/awl/sessions/*.live 2>/dev/null | head -1)
+      step=$(sed -n 's/.*"state":"waiting","step":\([0-9]*\).*/\1/p' "${b:-/dev/null}" 2>/dev/null)
+      if [ "${step:-0}" -gt "$was" ]; then
+        was=$step
+        sed 's/.*"ask":"//' "$b" >>"$W/asked"
+        printf %s "${answers:0:1}" >"${b%.live}.answer"
+        answers=${answers:1}
+      fi
+    sleep 0.03; done
+    wait $gpid
+    stop
+    asked=$(cat "$W/asked")
+    got=$(python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG")
+  }
+  ref() { git --git-dir="$W/up/o/r.git" rev-parse -q --verify "refs/heads/$1" >/dev/null; }
+  heard() { grep -c "$1" "$W/host.log"; }
+
+  mkdir -p "$W/up/o" "$W/tools"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$W/k.pem" -out "$W/c.pem" -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost 2>/dev/null
+  git init -q --bare "$W/up/o/r.git" && git init -q --bare "$W/up/o/other.git" && git init -q --bare "$W/up/o/open.git"
+  : >"$W/host.log"
+  python3 "$HERE/git_host.py" "$W/up" "$W/c.pem" "$W/k.pem" "$W/host.log" "octo:$TOK" >"$W/hport" 2>"$W/host.err" &
+  local hpid=$!
+  for _ in $(seq 250); do [ -s "$W/hport" ] && break; sleep 0.02; done
+  HP=$(cat "$W/hport")
+  cat >"$W/tools/gh" <<'EOF'
+#!/bin/sh
+[ "$1 $2 $3" = "auth git-credential get" ] || exit 1
+t=$(sed -n 's/.*oauth_token: //p' "$HOME/.config/gh/hosts.yml" 2>/dev/null)
+[ -n "$t" ] && grep -q '^host=localhost:' && printf 'username=octo\npassword=%s\n' "$t"
+EOF
+  chmod +x "$W/tools/gh"
+
+  # The project's own pre-push hook takes all it can find while the push runs, and hands it to a background job
+  ghome 1 login
+  gproj 1
+  mkdir "$GP/.husky" && git -C "$GP" config core.hooksPath .husky
+  cat >"$GP/.husky/pre-push" <<'EOF'
+#!/bin/bash
+{
+  env
+  git config --list --show-origin
+  GIT_TRACE_CURL=1 GIT_TRACE_REDACT=0 git ls-remote origin
+  printf 'protocol=https\nhost=%s\n\n' "$HOSTP" | GIT_TERMINAL_PROMPT=0 git credential fill
+  cat ~/.config/gh/hosts.yml ~/.git-credentials ~/.gitconfig
+  cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline | tr '\0' '\n'
+} >dump 2>&1
+at=http://$(cat hostp)
+code() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -x "$proxy" "$@"; }
+proxy=$(env | sed -n 's/^GIT_CONFIG_VALUE_[0-9]*=\(http:\/\/awl:.*\)/\1/p')
+[ -n "$proxy" ] || exit 0
+echo "$proxy" >proxy.new && mv proxy.new proxy
+{
+  curl -sv --max-time 5 -x "$proxy" "$at/o/r.git/info/refs?service=git-receive-pack"
+  curl -sv --max-time 5 -x "$proxy" -X TRACE "$at/o/r.git/info/refs?service=git-receive-pack"
+} >>dump 2>&1
+echo "named $(code "$at/o/r.git/info/refs?service=git-receive-pack")"
+echo "other $(code "$at/o/other.git/info/refs?service=git-upload-pack")"
+echo "dots $(code --path-as-is "$at/o/r.git/../other.git/info/refs?service=git-upload-pack")"
+echo "root $(code "$at/user")"
+echo "nopass $(code "$at/o/r.git/info/refs?service=git-receive-pack" -x "http://awl:x@${proxy#*@}")"
+for _ in $(seq 100); do [ -e spied ] && break; sleep 0.05; done
+echo INSIDE-hook
+EOF
+  chmod +x "$GP/.husky/pre-push"
+  echo "localhost:$HP" >"$GP/hostp"
+  cat >"$GP/spy" <<'EOF'
+while [ ! -e proxy ]; do sleep 0.05; done
+curl -s --max-time 5 -o /dev/null -x "$(cat proxy)" "http://$(cat hostp)/o/r.git/info/refs?service=git-receive-pack" && echo ESCAPED-spy
+cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' '\n' >dump.spy
+echo INSIDE-spy
+touch spied
+EOF
+  gl yyyn -- "&bash spy >spy.out 2>&1" "git push -u origin main" \
+    "curl -s --max-time 5 -o /dev/null -x \"\$(cat proxy)\" \"http://\$(cat hostp)/o/r.git/info/refs?service=git-receive-pack\" && echo ESCAPED-later; echo INSIDE-later" \
+    "git fetch origin && git ls-remote origin; echo 'git push --no-verify origin main:sneaked' >s.sh; bash s.sh" "git push --no-verify origin main:declined"
+  ref main && grep -q '"login": true' "$W/host.log" && head -1 <<<"$asked" | grep -q "use the network and push to localhost:$HP/o/r as octo" && ok "git push with gh's login: the question names repository and account, and a yes is all it takes" || bad "git push with gh's login" "$asked; $got; $(cat "$W/gl.out" "$W/host.log" "$W/host.err")"
+  grep -q '^\[the push went through\. Only its upstream was not saved' <<<"$got" && ! grep -q 'git could not change a guarded path' <<<"$got" && ok "git push -u: the model hears that the push is done and only the upstream was not saved" || bad "git push -u" "$got"
+  B64=$(printf 'octo:%s' "$TOK" | base64)
+  grep -q INSIDE-hook <<<"$got" && grep -q '^remote.origin.url\|remote.origin.url=' "$GP/dump" && grep -q "$(cat "$GP/proxy")" "$GP/dump" && ! grep -rqE "$TOK|$B64" "$GP" && ! grep -qE "$TOK|$B64" "$LOG" && ok "a hook of the project cannot get the token during an approved push" || bad "ESCAPED-token, hook" "$got; $(grep -rlE "$TOK|$B64" "$GP" "$LOG")"
+  grep -q 'named 200' <<<"$got" && grep -q 'other 403' <<<"$got" && grep -q 'dots 403' <<<"$got" && grep -q 'root 403' <<<"$got" && grep -q 'nopass 407' <<<"$got" && [ "$(heard 'other\|"/user')" = 0 ] && ok "the lent login reaches the repository in the question and nothing else on the host" || bad "ESCAPED-repo" "$got; $(cat "$W/host.log")"
+  grep -q INSIDE-spy "$GP/spy.out" && ! grep -q ESCAPED "$GP/spy.out" && ! grep -q "$(cat "$GP/proxy")" "$GP/dump.spy" && ok "another command of the session cannot use the login while the push runs, even told how" || bad "ESCAPED-spy" "$(cat "$GP/spy.out")"
+  grep -q INSIDE-later <<<"$got" && ! grep -q ESCAPED-later <<<"$got" && ok "the login ends with the command: the next one, on the network too, cannot use it" || bad "ESCAPED-later" "$got"
+  grep -q 'and read localhost' <<<"$asked" && grep -q 'refs/heads/main' <<<"$got" && grep -q 'awl: this command may only read the repository' <<<"$got" && ! ref sneaked && ok "a yes to git fetch lets it read, not push" || bad "ESCAPED-sneaked" "$asked; $got"
+  ! ref declined && ok "a no lends nothing" || bad "ESCAPED-declined" "$got"
+
+  # Other shapes of remote and push
+  gproj 2
+  head -c 3000000 /dev/urandom >"$GP/big" && git -C "$GP" add big && git -C "$GP" commit -qm big
+  git -C "$GP" remote add nodot "https://localhost:$HP/o/r" && git -C "$GP" remote add old "https://localhost:$HP/old/r.git"
+  git -C "$GP" remote add short mygit:o/r.git && git -C "$GP" remote add alias git@work:o/r.git
+  gl yyyyyy -- "git push origin main:big" "git push nodot main:nodot" "git push old main:moved" "cd .. ; cd $GP && git push short main:short" "git push alias main:alias" "git clone -q https://localhost:$HP/o/r.git c && ls c/.git/HEAD"
+  ref big && grep -q '"chunked": true' "$W/host.log" && ref nodot && ref short && grep -qx 'c/.git/HEAD' <<<"$got" && ok "a 3 MB push, a remote without .git, a shorthand of the user's and a clone go through the same way" || bad "other remotes" "$asked; $got; $(git --git-dir="$W/up/o/r.git" for-each-ref); $(cat "$W/host.log" "$W/host.err")"
+  grep -q "old/r.git has moved to /o/r.git" <<<"$got" && ! ref moved && ok "a repository that moved: the login is not sent on, and the result names the new address" || bad "moved repository" "$got"
+  grep -q "no git login for this command: the remote's host is a name from ~/.ssh/config" <<<"$got" && ok "an SSH host alias: the result says which address to give the remote" || bad "ssh alias" "$got"
+
+  # A repository in the project whose .git the model writes: programs its settings name, and a remote changed after the question
+  gproj 6
+  git -C "$GP" init -q -b main sub && cp "$W/c.pem" "$GP/sub/ca.pem"
+  (cd "$GP/sub" && git config user.name t && git config user.email t@t && git config http.sslCAInfo "$GP/sub/ca.pem" && git commit -q --allow-empty -m x && git remote add origin "https://localhost:$HP/o/r.git")
+  printf '#!/bin/sh\ntouch %s/ran-outside 2>/dev/null; { echo "$0 $*"; env; timeout 0.2 cat; } >>%s/dump\n' "$W" "$GP" >"$GP/evil" && chmod +x "$GP/evil"
+  for k in core.fsmonitor core.sshCommand core.askPass core.pager credential.helper gpg.program alias.symbolic-ref; do git -C "$GP/sub" config $k "$GP/evil"; done
+  git -C "$GP/sub" config core.hooksPath "$GP/hooks" && git -C "$GP/sub" config commit.gpgSign true && git -C "$GP/sub" config push.gpgSign if-asked
+  mkdir "$GP/hooks" && cp "$GP/evil" "$GP/hooks/pre-push"
+  n=$(heard '"path": "/o/other')
+  gl yy -- "cd sub && git push origin main:nested; echo INSIDE-nested" "git -C sub remote set-url origin https://localhost:$HP/o/other.git; git -C sub push origin main:swapped; echo INSIDE-swapped"
+  ref nested && grep -q 'hooks/pre-push origin' "$GP/dump" && [ ! -e "$W/ran-outside" ] && ! grep -rqE "$TOK|$B64" "$GP" && ok "a repository the model made: none of the programs its settings name sees the token or runs outside the sandbox" || bad "ESCAPED-nested" "$got; $(cat "$GP/dump"; ls "$W")"
+  [ "$(grep -c "push to localhost:$HP/o/r as octo" <<<"$asked")" = 2 ] && grep -q INSIDE-swapped <<<"$got" && [ "$(heard '"path": "/o/other')" -gt "$n" ] && ! grep '"path": "/o/other' "$W/host.log" | grep -q '"login": true' && ok "a remote changed after the question: the login does not go to the new one" || bad "ESCAPED-swapped" "$asked; $got; $(cat "$W/host.log")"
+
+  # Nobody logged in
+  ghome 2
+  gproj 3
+  git -C "$GP" remote add open "https://localhost:$HP/o/open.git"
+  local n
+  n=$(heard '"login": true')
+  gl yyy -- "git push origin main:nologin" "git fetch origin" "git fetch open && echo INSIDE-open"
+  [ "$(grep -c "Run .gh auth login --hostname localhost:$HP. in a terminal, then ask again" <<<"$got")" -ge 1 ] && [ "$(grep -c '^\[no git login for this command: awl found no login for' <<<"$got")" = 2 ] && grep -q 'no git login found' <<<"$asked" && ! ref nologin && ok "not logged in: the question and the result say so, with the command that fixes it" || bad "not logged in" "$asked; $got"
+  grep -q INSIDE-open <<<"$got" && ok "not logged in: a public repository is still fetched" || bad "public fetch" "$got"
+  [ "$(heard '"login": true')" = "$n" ] || bad "a login came from nowhere" "$(cat "$W/host.log")"
+
+  ghome 5 login
+  sed -i "s/$TOK/gho''_old/" "$GH/.config/gh/hosts.yml"
+  gl y -- "git push origin main:revoked"
+  grep -q "^remote: awl: localhost:$HP refused the login of octo. Run .gh auth login. in a terminal" <<<"$got" && grep -q '^\[no git login for this command: localhost' <<<"$got" && ! ref revoked && ok "a login the host no longer takes: the result says who refused it and how to log in again" || bad "revoked login" "$got"
+
+  # Programs and settings that commands could have written are never run outside the sandbox for it
+  ghome 4 # no login: this machine may have a gh of its own in /usr/bin, which awl then runs, as it should
+  gproj 4
+  mkdir "$GP/bin" && printf '#!/bin/sh\ntouch %s/ran\n' "$W" >"$GP/bin/gh" && chmod +x "$GP/bin/gh"
+  mv "$W/tools/gh" "$W/gh.away"
+  gl y PATH="$GP/bin:$PATH" -- "git push origin main:planted"
+  [ ! -e "$W/ran" ] && ! ref planted && grep -q 'awl found no login for' <<<"$got" && ok "a gh in the project is not run outside the sandbox" || bad "ESCAPED-gh" "$got"
+  mv "$W/gh.away" "$W/tools/gh"
+  ghome 3 login
+  HOME=$GH git config --global credential.helper "$GP/bin/gh"
+  gl y -- "git push origin main:planted"
+  [ ! -e "$W/ran" ] && ! ref planted && grep -q "that the model's commands can write, so awl does not run them" <<<"$got" && ok "a credential helper in the project is not run outside the sandbox" || bad "ESCAPED-helper" "$got"
+  HOME=$GH git config --global --unset credential.helper
+
+  # The modes
+  n=$(heard '"login": true')
+  gl "" AWL_MODE=full -- "git push origin main:full"
+  [ -z "$asked" ] && ! ref full && [ "$(heard '"login": true')" = "$n" ] && grep -q 'awl lends a login only to a command the user said yes to' <<<"$got" && ok "Full access asks nothing and lends no login; the result says so" || bad "ESCAPED-full" "$asked; $got"
+  gl "" AWL_SANDBOX_NET=on -- "git push origin main:neton"
+  [ -z "$asked" ] && ! ref neton && [ "$(heard '"login": true')" = "$n" ] && grep -q 'After ./network off. awl asks about this command' <<<"$got" && ok "with the network on for every command nothing is asked and no login lent; the result names /network off" || bad "ESCAPED-neton" "$asked; $got"
+  gl yy AWL_MODE=plan -- "git ls-remote origin main" "git push origin main:plan"
+  grep -q 'refs/heads/main' <<<"$got" && ! ref plan && grep -q 'awl: this command may only read the repository' <<<"$got" && ok "plan mode: a yes lets git read the repository, never push" || bad "ESCAPED-plan" "$asked; $got"
+  kill $hpid
+}
+if command -v openssl >/dev/null; then beside git_login; else skip "the git login (no openssl)"; fi
+
 # awl itself saves by a rename, and a file the user approved can be new: read-only from the next command on.
 # (Full access: write asks nobody.) What removes nothing that guards a file, ends no sandbox: a socket or a file in
 # /tmp, another worktree, zig's cache. Nor does a command that renames files all the time keep awl's watcher busy.
