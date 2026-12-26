@@ -100,7 +100,7 @@ pub var ask: ?*const fn () Answer = null;
 /// what the sandbox allows, or no sandbox to run in. awl: a limit of awl's own.
 pub const Status = enum { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut };
 pub const By = enum { none, user, mode, prefix, env, no_terminal, sandbox, awl };
-pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, early_ms: ?u64 = null, trees: [2]?[40]u8 = .{ null, null }, job: ?usize = null } = .{};
+pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, login: @import("gitlogin.zig").Lent = .none, early_ms: ?u64 = null, trees: [2]?[40]u8 = .{ null, null }, job: ?usize = null } = .{};
 
 fn treeSeen(i: usize) void {
     var x: [40]u8 = undefined;
@@ -688,7 +688,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
                 refuse(.awl);
                 return r;
             }
-            gitlogin.prepare(p.command.v, workdir(), mode == .plan, if (sandbox.backend == .docker) .docker else if (mode == .full or ask == null) .nobody_asked else null) catch |e| {
+            gitlogin.prepare(p.command.v, workdir(), mode == .plan, if (sandbox.backend == .docker) .docker else if (mode == .full) .full else if (ask == null) .nobody_asked else null) catch |e| {
                 out.add("[interrupted by user]");
                 return e;
             };
@@ -733,7 +733,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         };
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
-        if (online) gitlogin.start(verdict.by == .user);
+        if (online) gitlogin.start(if (verdict.by == .user) .user else if (mode == .full and verdict.by == .mode) .full else .none);
+        verdict.login = gitlogin.lent_by;
         verdict.network = online; // the host network, for this command, by the user's yes
         ro_once = ro;
         defer net_once = false;
@@ -750,6 +751,10 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const upstream = gitlogin.upstreamUnsaved(out.items()[base..]);
         if ((sweepGuarded(out, git) or (!upstream and blockedGuarded(out.items()[base..]))) and git) guardedHint(out, p.command.v);
         if (upstream) out.add("\n[the push went through. Only its upstream was not saved, as .git/config is read-only here: nothing to do again; name the remote and branch in the next push or pull]");
+        for (gitlogin.pushed(a) catch &.{}) |branch| {
+            ui.note("pushed {s} to {s} (Full access)", .{ branch, gitlogin.pushedTo() });
+            out.print("\n[pushed {s} to {s}, by Full access's rules]", .{ branch, gitlogin.pushedTo() });
+        }
         const advice = gitlogin.advice(out.items()[base..], online);
         if (advice.len > 0) {
             ui.note("no login for this command: {s}", .{advice});

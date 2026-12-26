@@ -6,6 +6,7 @@ const auth = @import("auth.zig");
 const sandbox = @import("sandbox.zig");
 const session = @import("session.zig");
 const ghlogin = @import("ghlogin.zig");
+const pushcheck = @import("pushcheck.zig");
 const Buf = @import("buf.zig").Buf;
 const eql = std.mem.eql;
 const Allocator = std.mem.Allocator;
@@ -447,6 +448,71 @@ var other_gh = false;
 var can: []const u8 = "";
 var gh_pid: linux.pid_t = 0;
 var gh_dir: []const u8 = "";
+var push_dir: []const u8 = "";
+var page: ?*Shared = null;
+var free = false;
+var start_remotes: ?u64 = null;
+
+fn remotesNow() ?u64 {
+    var all = std.hash.Wyhash.init(0);
+    for ([_][]const u8{ "config", "config.worktree" }) |name| {
+        var pb: [4200]u8 = undefined;
+        const path = sandbox.gitFile(&pb, name);
+        if (path.len == 0) return null;
+        if (!sys.exists(path)) continue;
+        var b: [64 << 10]u8 = undefined;
+        const text = sys.readFile(path, &b) catch return null;
+        if (text.len == b.len) return null;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        var counts = false;
+        while (it.next()) |l| {
+            const t = std.mem.trimStart(u8, l, " \t");
+            if (t.len > 0 and t[0] == '[') {
+                if (std.ascii.startsWithIgnoreCase(t, "[include")) return null;
+                counts = std.ascii.startsWithIgnoreCase(t, "[remote") or std.ascii.startsWithIgnoreCase(t, "[url");
+            }
+            if (counts) all.update(l);
+        }
+    }
+    return all.final();
+}
+
+pub fn remember() void {
+    start_remotes = if (sandbox.on) remotesNow() else null;
+}
+
+fn ownRepo(a: Allocator) (Allocator.Error || error{Cancel})!?Repo {
+    const began = start_remotes orelse {
+        reason = "Full access lends the login for this project's own repository only, and awl found none that it can be sure of when it started (no .git, or a .git/config that includes other files)";
+        return null;
+    };
+    if (began != remotesNow()) {
+        reason = "the project's remotes changed since awl started, so Full access does not lend the login. Start awl again, or run the command yourself";
+        return null;
+    }
+    const git = try std.mem.concat(a, u8, &.{ quiet_git, "/usr/bin/git -C ", try quoted(a, sandbox.root), " " });
+    const cfg = Config{ .text = try sh(a, &.{ git, "config --null --includes --get-regexp '^remote\\.'" }) orelse "" };
+    const name = if (try cfg.get(a, "remote.", "origin", ".url") != null) "origin" else cfg.onlyRemote() orelse "";
+    if (name.len > 0) if (try sh(a, &.{ git, "remote get-url --push -- ", try quoted(a, name) })) |url| switch (try whereIs(a, url[0 .. std.mem.indexOfScalar(u8, url, '\n') orelse url.len])) {
+        .repo => |r| return r,
+        else => {},
+    };
+    reason = "Full access lends the login for the repository of this project's `origin` only, and awl cannot tell which that is";
+    return null;
+}
+
+fn sameRepo(x: Repo, y: Repo) bool {
+    return eql(u8, x.host, y.host) and std.ascii.eqlIgnoreCase(repoPath(x), repoPath(y));
+}
+
+fn removeAll(dir: []const u8) void {
+    if (dir.len == 0) return;
+    var b: [300]u8 = undefined;
+    var out: [1]u8 = undefined;
+    var err: [100]u8 = undefined;
+    var err_n: usize = 0;
+    _ = auth.run(std.fmt.bufPrint(&b, "rm -rf '{s}'", .{dir}) catch return, &out, &err, &err_n);
+}
 var login: ?[2][]const u8 = null;
 var reason: []const u8 = "";
 var turned_down: []const u8 = "";
@@ -477,7 +543,9 @@ pub fn drop() void {
         for ([_][]const u8{ "/s", "/config.yml" }) |f| _ = linux.unlink(std.fmt.bufPrintZ(&b, "{s}{s}", .{ gh_dir, f }) catch continue);
         _ = linux.rmdir(sys.z(&b, gh_dir));
     }
-    gh_dir, sandbox.lent_dir = .{ "", "" };
+    removeAll(push_dir);
+    if (page) |p| _ = linux.munmap(@ptrCast(p), @sizeOf(Shared));
+    gh_dir, push_dir, sandbox.lent_dir, page, free, lent_by = .{ "", "", "", null, false, .none };
     if (mem.end_index == 0) return;
     settings_n = 0;
     target, login, reason, turned_down, wants, account, why, asks = .{ null, null, "", "", false, "", "", "" };
@@ -487,7 +555,9 @@ pub fn drop() void {
     mem.reset();
 }
 
-pub const Refused = enum { nobody_asked, docker };
+pub const Refused = enum { nobody_asked, docker, full };
+pub const Lent = enum { none, user, full };
+pub var lent_by: Lent = .none;
 
 pub fn prepare(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) error{Cancel}!void {
     drop();
@@ -516,7 +586,26 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
         reason = "with AWL_SANDBOX=docker a command has no way to awl's login relay. Run the command yourself";
     } else {
         if (uses.git) |u| target = try targetOf(a, u);
-        if (uses.gh) |g| {
+        if (refused == .full) {
+            free = true;
+            const own = try ownRepo(a);
+            if (uses.git) |u| {
+                if (own == null) target = null else if (!u.push) {
+                    target = null;
+                    reason = "Full access lends the login for a push and for gh pr create and view, not for git fetch, pull or clone. Run the command yourself";
+                } else if (target) |t| if (!sameRepo(t.repo, own.?)) {
+                    target = null;
+                    reason = try std.mem.concat(a, u8, &.{ "Full access lends the login for ", own.?.host, repoPath(own.?), " only, this project's own repository. Run the command yourself" });
+                };
+            }
+            if (uses.gh) |g| {
+                const r = if (own != null) try ghRepo(a, g) else null;
+                if (r != null and sameRepo(r.?, own.?)) {
+                    gh_repo = r;
+                    gh_create = g.create;
+                } else if (own) |o| reason = try std.mem.concat(a, u8, &.{ "Full access lends gh the login for ", o.host, repoPath(o), " only, this project's own repository. Run the command yourself" });
+            }
+        } else if (uses.gh) |g| {
             gh_repo = try ghRepo(a, g);
             gh_create = g.create and !read_only;
             if (gh_repo == null and reason.len == 0) reason = "awl could not tell which repository gh is for: name it with --repo OWNER/REPO";
@@ -556,6 +645,7 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
     else
         try std.mem.concat(a, u8, &.{ pulls, " in ", name });
     asks = try std.fmt.allocPrint(a, "use the network and {s} as {s}", .{ can, account });
+    if (free) can = try std.mem.concat(a, u8, &.{ if (target) |_| "push branches (not the default one) to " else "", if (target != null) name else can, if (target != null and gh_repo != null) " and " else "", if (target != null and gh_repo != null) pulls else "", if (target != null and gh_repo != null) " there" else "" });
     why = try std.fmt.allocPrint(a, "It gets the network and can {s} as {s}, for this call only. awl adds the login outside the sandbox: the command cannot read it.{s}", .{ can, account, if (git_repo != null and repo.ssh) " It goes over https with that login, not with your SSH key." else "" });
 }
 
@@ -563,10 +653,10 @@ fn without(a: Allocator) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(a, "It gets the network, for this call only, and no login: {s}{s}", .{ reason, ending });
 }
 
-const nobody = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. In awl's prompt, Shift-Tab leaves Full access; or run the command yourself";
+const nobody = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. Run the command yourself";
 
-pub fn start(yes: bool) void {
-    if (!yes) {
+pub fn start(by: Lent) void {
+    if (by == .none or (by == .full) != free) {
         login, gh_repo = .{ null, null };
         if (target) |t| {
             reason = nobody;
@@ -577,6 +667,7 @@ pub fn start(yes: bool) void {
         target, login, gh_repo, settings_n = .{ null, null, null, 0 };
         reason = "awl could not start its login relay";
     };
+    if (login != null and (target != null or gh_repo != null)) lent_by = by;
 }
 
 fn relays() !void {
@@ -656,15 +747,34 @@ fn relayFor(t: Target) !linux.pid_t {
     if (t.other.len > 0) try setting(a, 3, &.{ "url.", base, ".insteadOf" }, t.other);
     settings[settings_n] = if (t.other.len > 0) "GIT_CONFIG_COUNT=4" else "GIT_CONFIG_COUNT=3";
     settings_n += 1;
-    const page: *Shared = @ptrFromInt(try sys.check(linux.mmap(null, @sizeOf(Shared), .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .ANONYMOUS = true }, -1, 0)));
-    defer _ = linux.munmap(@ptrCast(page), @sizeOf(Shared));
+    const shared: *Shared = @ptrFromInt(try sys.check(linux.mmap(null, @sizeOf(Shared), .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .ANONYMOUS = true }, -1, 0)));
+    page = shared;
+    var pass2: []const u8 = "";
+    if (free and login != null) {
+        var more: [16]u8 = undefined;
+        try sys.random(&more);
+        pass2 = try a.dupe(u8, &std.fmt.bytesToHex(more, .lower));
+        var sb: [400]u8 = undefined;
+        const sessions = session.dirPath(&sb) orelse return error.NoFolder;
+        session.mkdirs(sessions);
+        const dir = try std.fmt.allocPrint(a, "{s}/push-{s}", .{ sessions, pass2[0..8] });
+        if (std.mem.indexOfScalar(u8, dir, '\'') != null or dir.len > 200) return error.NoFolder;
+        var zb: [300]u8 = undefined;
+        _ = try sys.check(linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o700));
+        push_dir = dir;
+    }
     const relay = Relay{
         .repo = t.repo,
         .push = t.push,
         .pass = try basic(a, "awl", &hex),
         .login = if (login) |x| try basic(a, x[0], x[1]) else "",
         .refused = try std.mem.concat(a, u8, &.{ "awl: ", turned_down, ending }),
-        .shared = page,
+        .shared = shared,
+        .rules = if (push_dir.len > 0) .{
+            .dir = push_dir,
+            .pass = try basic(a, "awl", pass2),
+            .proxy = try std.fmt.allocPrint(a, "http://awl:{s}@127.0.0.1:{d}", .{ pass2, std.mem.bigToNative(u16, addr.port) }),
+        } else null,
     };
     const parent = linux.getpid();
     const rc = try sys.check(linux.fork());
@@ -708,7 +818,19 @@ pub fn advice(said: []const u8, online: bool) []const u8 {
 
 pub fn lent(out: *Buf) void {
     if (login == null or (target == null and gh_repo == null)) return;
-    out.print("; it could {s} as {s}, through awl", .{ can, account });
+    out.print("; {s} {s} as {s}, through awl", .{ if (lent_by == .full) "Full access let it" else "it could", can, account });
+}
+
+pub fn pushed(a: Allocator) Allocator.Error![]const []const u8 {
+    const p = page orelse return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, p.text[0..@min(@atomicLoad(usize, &p.n, .seq_cst), p.text.len)], '\n');
+    while (it.next()) |name| if (name.len > 0 and it.peek() != null) try out.append(a, name);
+    return out.items;
+}
+
+pub fn pushedTo() []const u8 {
+    return if (target) |t| std.mem.concat(mem.allocator(), u8, &.{ t.repo.host, repoPath(t.repo) }) catch t.repo.host else "";
 }
 
 pub fn upstreamUnsaved(said: []const u8) bool {
@@ -724,7 +846,8 @@ pub fn upstreamUnsaved(said: []const u8) bool {
     return config;
 }
 
-const Shared = extern struct { dot_git: u32 = 0 };
+const Shared = extern struct { dot_git: u32 = 0, n: usize = 0, text: [4000]u8 = undefined };
+const Rules = struct { dir: []const u8, pass: []const u8, proxy: []const u8 };
 const Service = enum { read, push };
 const Ask = struct { service: Service, post: bool };
 
@@ -763,6 +886,7 @@ const Relay = struct {
     login: []const u8,
     refused: []const u8,
     shared: *Shared,
+    rules: ?Rules = null,
 
     fn askOf(r: *const Relay, line: []const u8) ?Ask {
         var it = std.mem.splitScalar(u8, line, ' ');
@@ -791,6 +915,7 @@ const Relay = struct {
         @memcpy(lb[0..l.len], l);
         const asked = r.askOf(lb[0..l.len]);
         var known = false;
+        var checking = false;
         var gzip = false;
         var packed_ = false;
         var expects = false;
@@ -809,6 +934,7 @@ const Relay = struct {
             }{ .name = h[0..cut] };
             if (is.one("proxy-authorization")) {
                 known = ghlogin.same(v, r.pass);
+                if (r.rules) |x| checking = ghlogin.same(v, x.pass);
             } else if (is.one("accept-encoding")) {
                 gzip = std.mem.indexOf(u8, v, "gzip") != null;
             } else if (is.one("content-encoding")) {
@@ -828,13 +954,16 @@ const Relay = struct {
             }
         }
         if (rq.chunked and rq.left != null) return error.Http;
-        if (!known) return say(c, 407, "this is awl's login relay for one command.");
+        if (!known and !checking) return say(c, 407, "this is awl's login relay for one command.");
         const x = asked orelse return say(c, 403, "awl: the login is lent for the one repository in the question, and for git's own requests (not Git LFS). For anything else the user runs the command themselves: ! and the command at awl's prompt.");
+        if (checking and x.service == .push) return error.Http;
         if (x.service == .push and !r.push) return say(c, 403, "awl: this command may only read the repository. Run `git push` as a command of its own (not in plan mode).");
         if (rq.chunked) rq.left = 0 else if (rq.left == null) rq.left = 0;
         if (!x.post and (rq.chunked or rq.left.? > 0)) return error.Http;
         if (expects) try http.sendAll(c, "HTTP/1.1 100 Continue\r\n\r\n");
 
+        if (r.rules != null and x.service == .push) return r.judged(c, &rq, x.post, packed_);
+        const with_login = r.login.len > 0 and (r.rules == null or checking);
         const size: ?usize = if (rq.chunked) null else rq.left;
         var u = http.Url{ .tls = true, .port = 443, .host = r.repo.host, .name = r.repo.host };
         if (std.mem.indexOfScalar(u8, r.repo.host, ':')) |i| {
@@ -854,7 +983,7 @@ const Relay = struct {
             if (gzip) try w.writeAll("Accept-Encoding: gzip\r\n");
             if (packed_) try w.writeAll("Content-Encoding: gzip\r\n");
             if (protocol.len > 0) try w.print("Git-Protocol: {s}\r\n", .{protocol});
-            if (r.login.len > 0) try w.print("Authorization: {s}\r\n", .{r.login});
+            if (with_login) try w.print("Authorization: {s}\r\n", .{r.login});
             if (x.post) if (size) |n| try w.print("Content-Length: {d}\r\n", .{n}) else try w.writeAll("Transfer-Encoding: chunked\r\n");
             try w.writeAll("\r\n");
             http.writeOut(s, u, w.buffered()) catch return failed(c, r.repo.host, "the connection broke");
@@ -865,7 +994,7 @@ const Relay = struct {
             };
             var up = http.Response{ .fd = s, .tls = true, .on_header = &keepHeader };
             up.readHead() catch return failed(c, r.repo.host, if (tls_ok) "no reply" else "the connection broke");
-            if (up.status == 401) return say(c, 403, r.refused);
+            if (up.status == 401) return say(c, 403, if (r.rules != null and !checking) "awl: Full access lends the login for a push, not for reading. Run git fetch or pull yourself: ! and the command at awl's prompt." else r.refused);
             if (up.status >= 300 and up.status < 400) {
                 const to = up.location_b[0..up.location_n];
                 if (!x.post and r.shared.dot_git == 0 and r.addsDotGit(to)) {
@@ -877,6 +1006,119 @@ const Relay = struct {
             }
             return forward(c, &up);
         }
+    }
+
+    fn ask(r: *const Relay, a: Allocator, suffix: []const u8, file: ?struct { fd: i32, size: usize }) !struct { status: u16, body: []const u8 } {
+        var u = http.Url{ .tls = true, .port = 443, .host = r.repo.host, .name = r.repo.host };
+        if (std.mem.indexOfScalar(u8, r.repo.host, ':')) |i| {
+            u.name = r.repo.host[0..i];
+            u.port = std.fmt.parseInt(u16, r.repo.host[i + 1 ..], 10) catch return error.Http;
+        }
+        if (@import("dns.zig").parseIp(u.name)) |ip| u.ip = ip else u.named = !eql(u8, u.name, "localhost");
+        try http.resolve(&u);
+        while (true) {
+            const s = try http.connect(u);
+            const dot = if (r.shared.dot_git != 0) ".git" else "";
+            const kind = if (file) |f| try std.fmt.allocPrint(a, "Content-Type: application/x-git-receive-pack-request\r\nAccept: application/x-git-receive-pack-result\r\nContent-Length: {d}\r\n", .{f.size}) else "Accept: */*\r\n";
+            try http.writeOut(s, u, try std.fmt.allocPrint(a, "{s} {s}{s}{s} HTTP/1.1\r\nHost: {s}\r\nUser-Agent: git/2 (awl)\r\nConnection: close\r\nAuthorization: {s}\r\n{s}\r\n", .{ if (file == null) "GET" else "POST", r.repo.path, dot, suffix, r.repo.host, r.login, kind }));
+            if (file) |f| {
+                _ = linux.lseek(f.fd, 0, linux.SEEK.SET);
+                var left = f.size;
+                var b: [32 << 10]u8 = undefined;
+                while (left > 0) {
+                    const n = try sys.read(f.fd, b[0..@min(b.len, left)]);
+                    if (n == 0) return error.Http;
+                    try http.writeOut(s, u, b[0..n]);
+                    left -= n;
+                }
+            }
+            try http.flush(u);
+            var up = http.Response{ .fd = s, .tls = true };
+            defer up.deinit();
+            try up.readHead();
+            if (up.status >= 300 and up.status < 400 and file == null and r.shared.dot_git == 0 and r.addsDotGit(up.location_b[0..up.location_n])) {
+                r.shared.dot_git = 1;
+                continue;
+            }
+            var out = Buf.init(32 << 20);
+            while (try up.body()) |b| {
+                out.add(b);
+                if (out.full()) return error.Http;
+            }
+            return .{ .status = up.status, .body = out.items() };
+        }
+    }
+
+    fn judged(r: *const Relay, c: i32, rq: *http.Response, post: bool, squeezed: bool) !void {
+        _ = linux.sigaction(.CHLD, &.{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 }, null);
+        auth.most_ms = 170_000;
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        const a = arena.allocator();
+        if (!post) {
+            const got = r.ask(a, "/info/refs?service=git-receive-pack", null) catch |e| return failed(c, r.repo.host, if (e == error.Tls) @import("tls.zig").detail else "no answer");
+            if (got.status == 401) return say(c, 403, r.refused);
+            if (got.status != 200) return say(c, 403, try std.fmt.allocPrint(a, "awl: {s} answered {d}: {s}", .{ r.repo.host, got.status, plainText(a, got.body) }));
+            const offer = pushcheck.advertised(a, got.body) catch return say(c, 403, "awl: Full access cannot check a push to this kind of repository. The user can push: ! and the command at awl's prompt.");
+            return send(c, "application/x-git-receive-pack-advertisement", offer);
+        }
+        const kind = "application/x-git-receive-pack-result";
+        if (squeezed) return error.Http;
+        var secret: [8]u8 = undefined;
+        try sys.random(&secret);
+        const dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ r.rules.?.dir, &std.fmt.bytesToHex(secret, .lower) });
+        var zb: [300]u8 = undefined;
+        _ = try sys.check(linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o700));
+        const f = try sys.open(try std.fmt.allocPrint(a, "{s}/push", .{dir}), .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o600);
+        var head = Buf.init(1 << 20);
+        var size: usize = 0;
+        while (try rq.body()) |b| {
+            size += b.len;
+            if (size > pushcheck.most_bytes) return say(c, 403, "awl: Full access checks pushes of up to 256 MB. The user can push: ! and the command at awl's prompt.");
+            if (!head.full()) head.add(b[0..@min(b.len, (1 << 20) - head.len)]);
+            try sys.writeAll(f, b);
+        }
+        const q = switch (try pushcheck.parse(a, head.items())) {
+            .probe => return send(c, kind, ""),
+            .refuse => |text| return say(c, 403, try std.fmt.allocPrint(a, "awl: {s}.", .{text})),
+            .request => |x| x,
+        };
+        const up = r.ask(a, "/info/refs?service=git-upload-pack", null) catch |e| return failed(c, r.repo.host, if (e == error.Tls) @import("tls.zig").detail else "no answer");
+        const default = if (up.status == 200) pushcheck.defaultBranch(up.body) else "";
+        var good = true;
+        for (q.updates) |*x| {
+            x.why = if (default.len == 0) "awl could not learn the default branch from the host" else pushcheck.rule(x.*, default);
+            good = good and x.why.len == 0;
+        }
+        if (good) good = pushcheck.check(a, .{ .dir = dir, .url = try std.mem.concat(a, u8, &.{ "http://", r.repo.host, r.repo.path }), .proxy = r.rules.?.proxy }, q) catch blk: {
+            for (q.updates) |*x| x.why = "awl could not check this push";
+            break :blk false;
+        };
+        if (!good) return send(c, kind, try pushcheck.refusal(a, q));
+        const got = r.ask(a, "/git-receive-pack", .{ .fd = f, .size = size }) catch return failed(c, r.repo.host, "the connection broke");
+        if (got.status != 200) return say(c, 403, try std.fmt.allocPrint(a, "awl: {s} answered {d}: {s}", .{ r.repo.host, got.status, plainText(a, got.body) }));
+        for (try pushcheck.accepted(a, got.body, q.side_band)) |name| r.note(name);
+        return send(c, kind, got.body);
+    }
+
+    fn note(r: *const Relay, name: []const u8) void {
+        const at = @atomicRmw(usize, &r.shared.n, .Add, name.len + 1, .seq_cst);
+        if (at + name.len + 1 > r.shared.text.len) return;
+        @memcpy(r.shared.text[at..][0..name.len], name);
+        r.shared.text[at + name.len] = '\n';
+    }
+
+    fn plainText(a: Allocator, body: []const u8) []const u8 {
+        const out = a.dupe(u8, body[0..@min(body.len, 300)]) catch return "";
+        for (out) |*x| if (x.* < ' ' or x.* > '~') {
+            x.* = ' ';
+        };
+        return std.mem.trim(u8, out, " ");
+    }
+
+    fn send(c: i32, kind: []const u8, body: []const u8) !void {
+        var b: [300]u8 = undefined;
+        try http.sendAll(c, std.fmt.bufPrint(&b, "HTTP/1.1 200 Awl\r\nContent-Type: {s}\r\nCache-Control: no-cache\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ kind, body.len }) catch return error.Http);
+        try http.sendAll(c, body);
     }
 
     fn addsDotGit(r: *const Relay, to: []const u8) bool {
@@ -1003,7 +1245,7 @@ test "prepare: the question names what the login found is for, and a read stays 
 test "prepare: with AWL_SANDBOX=docker a push gets the reason and no relay, and drop forgets it" {
     try prepare("git push", "/nonexistent", false, .docker);
     defer drop();
-    start(true);
+    start(.user);
     try T.expect(pid == 0 and settings_n == 0 and target == null);
     try T.expect(std.mem.indexOf(u8, advice("fatal: could not read Username for 'https://github.com'", true), "AWL_SANDBOX=docker") != null);
     try T.expectEqualStrings("", advice("Everything up-to-date", true));
@@ -1083,8 +1325,8 @@ test "Config.remote: the remote git would push to and fetch from" {
 }
 
 test "the relay takes git's four requests for its repository and nothing else" {
-    var page = Shared{};
-    const r = Relay{ .repo = .{ .host = "github.com", .path = "/o/r.git" }, .push = true, .pass = "", .login = "", .refused = "", .shared = &page };
+    var shared = Shared{};
+    const r = Relay{ .repo = .{ .host = "github.com", .path = "/o/r.git" }, .push = true, .pass = "", .login = "", .refused = "", .shared = &shared };
     try T.expectEqual(Ask{ .service = .push, .post = false }, r.askOf("GET http://github.com/o/r.git/info/refs?service=git-receive-pack HTTP/1.1").?);
     try T.expectEqual(Ask{ .service = .read, .post = true }, r.askOf("POST http://github.com/o/r.git/git-upload-pack HTTP/1.1").?);
     for ([_][]const u8{
@@ -1101,7 +1343,7 @@ test "the relay takes git's four requests for its repository and nothing else" {
         "",
     }) |l| try T.expectEqual(@as(?Ask, null), r.askOf(l));
     try T.expect(!r.addsDotGit("https://github.com/o/new.git/info/refs?service=git-upload-pack"));
-    const bare = Relay{ .repo = .{ .host = "gitlab.com", .path = "/o/r" }, .push = true, .pass = "", .login = "", .refused = "", .shared = &page };
+    const bare = Relay{ .repo = .{ .host = "gitlab.com", .path = "/o/r" }, .push = true, .pass = "", .login = "", .refused = "", .shared = &shared };
     try T.expect(bare.addsDotGit("https://gitlab.com/o/r.git/info/refs?service=git-upload-pack"));
     try T.expect(bare.addsDotGit("/o/r.git/info/refs?service=git-upload-pack"));
     try T.expect(!bare.addsDotGit("https://evil.com/o/r.git/info/refs?service=git-upload-pack"));

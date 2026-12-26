@@ -150,7 +150,18 @@
     agent are not used. A host alias from `~/.ssh/config` is not followed: the result says which address to give the remote.
   - awl runs only programs and git settings for this that commands cannot write: not a `gh` in the project, nor a
     credential helper there.
-  - No question, no login. Full access, `awl -p` with it, and `/network on` ask nothing, so awl lends none there. In plan mode a yes lets git read,
+  - **Full access lends the login without asking, for less** (`awl -p` with it too): a push to a branch of this project's own repository, and
+    `gh pr create` and `gh pr view` there. The project's own repository is its `origin` (or its only remote) as it was when awl started.
+    awl refuses the default branch, a force push, deleting a branch, tags, push options, signed pushes, any other repository, and every push with a
+    new commit that changes `.github/workflows`; one refused branch refuses the whole push. `git fetch`, `pull` and `clone` get no login.
+    - The push itself is judged, not the command, so a hook or a script gets no more. awl keeps it in a repository of its own outside the
+      sandbox, fetches the branches' history from the host, checks the two together, and sends on exactly what it checked. What it cannot check
+      (over 256 MB, over 2000 new commits, a host that does not answer) it refuses.
+    - One line names each branch that went out, from the host's answer. The session record says whether Full access or a yes lent the login (`awl log` shows it).
+    - **What this still allows, with nobody asked:** any program in the command can add commits to any branch but the default one, also one that somebody
+      else works on or that a deployment follows, make new branches, and open pull requests. A push can start the workflows the repository has, and they run the
+      files in the push, with whatever secrets they are given.
+  - No question, no login, anywhere else: `/network on` and `AWL_SANDBOX_NET=on` ask nothing, so awl lends none there. In plan mode a yes lets git read,
     never push. `AWL_NETWORK=off` refuses the command. With `AWL_SANDBOX=docker` the container has no way to the relay. With
     `AWL_SANDBOX=off` commands run as you and git finds your login itself. Each time a login is missing, the result and the
     screen say why and what to do.

@@ -5209,6 +5209,7 @@ const ToolEv = struct {
     exit: ?u32 = null,
     job: ?usize = null,
     network: bool = false,
+    login: @TypeOf(tools.verdict.login) = .none,
     early: ?u64 = null,
     foot: u32 = 0,
     own: usize = 0,
@@ -5221,6 +5222,7 @@ const ToolEv = struct {
         e.ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
         e.by = tools.verdict.by;
         e.network = tools.verdict.network;
+        e.login = tools.verdict.login;
         e.early = tools.verdict.early_ms;
         e.trees = tools.verdict.trees;
         e.job = tools.verdict.job;
@@ -5249,6 +5251,7 @@ const ToolEv = struct {
         if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
         if (e.network) w.add(",\"net\":true");
+        if (e.login != .none) w.print(",\"login\":\"{s}\"", .{@tagName(e.login)});
         if (e.early) |x| w.print(",\"early\":{d}", .{x});
         if (e.then) |k| w.print(",\"then\":{d}", .{k});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});

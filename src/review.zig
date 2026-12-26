@@ -179,7 +179,7 @@ const Page = struct {
         const exit = if (eq(u8, z, "ok") or eq(u8, z, "failed")) r.num("exit") else null;
         const word = if (exit) |x| try p.number("exit ", x) else if (eq(u8, z, "timeout")) "timed out" else if (eq(u8, z, "unknown")) "unknown tool" else z;
         const by = if (eq(u8, z, "refused")) r.str("by") else "";
-        return p.join(&.{ word, if (r.flag("net")) ", network" else "", if (r.num("job")) |j| try p.number(", job ", j) else "", if (by.len > 0) " by " else "", by });
+        return p.join(&.{ word, if (r.flag("net")) ", network" else "", if (r.opt("login")) |l| (if (eq(u8, l, "full")) ", login lent by Full access" else ", login lent by a yes") else "", if (r.num("job")) |j| try p.number(", job ", j) else "", if (by.len > 0) " by " else "", by });
     }
 
     fn argument(p: *Page, tool: []const u8, args: []const u8) !?[]const u8 {
@@ -232,6 +232,7 @@ const Page = struct {
             for ([_][]const u8{ "exit", "job", "files", "http" }) |k| if (r.num(k)) |v| num(o, k, v);
             if (r.flag("agent")) o.add(",\"agent\":true");
             if (r.flag("net")) o.add(",\"net\":true");
+            if (r.opt("login")) |by| str(o, "login", by);
             if (e.kind == .shell) o.add(if (r.flag("ok")) ",\"ok\":true" else ",\"ok\":false");
             if (e.kind == .tool or e.kind == .prompt) str(o, "what", x.what);
             return o.add("}\n");

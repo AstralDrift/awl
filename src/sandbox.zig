@@ -1708,6 +1708,10 @@ pub fn sweepOps(report: *const fn ([]const u8, bool) void) void {
 }
 
 /// One line for the welcome screen and the system prompt.
+pub fn gitFile(buf: []u8, name: []const u8) []const u8 {
+    return if (gitdir.len == 0) "" else std.fmt.bufPrint(buf, "{s}/{s}", .{ gitdir, name }) catch "";
+}
+
 pub fn describe(buf: []u8) []const u8 {
     if (missing) return missingWhy();
     if (!on) return "sandbox off";

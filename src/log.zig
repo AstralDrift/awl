@@ -1075,6 +1075,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
                 z;
             paint(o, opts, if (bad) red else "", word);
             if (r.flag("net")) o.add(" · with network");
+            if (r.opt("login")) |by| o.add(if (eq(u8, by, "full")) " · git login lent by Full access, nobody asked" else " · git login lent by a yes");
             if (r.num("ms")) |m| o.print(" · {s}", .{fmtDur(m, &db)});
             if (r.opt("by")) |by| if (ran and !eq(u8, by, "awl")) o.print(" · allowed by {s}", .{byWord(by)});
             o.byte('\n');
