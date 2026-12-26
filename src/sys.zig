@@ -302,6 +302,35 @@ pub fn childEnvp(src: []const [*:0]const u8, own: []?[*:0]const u8) [*:null]cons
     return @ptrCast(buf.ptr);
 }
 
+const git_quiet = [_][*:0]const u8{ "GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0" };
+pub const git_quiet_sh = "export GIT_TRACE2=0 GIT_TRACE2_EVENT=0 GIT_TRACE2_PERF=0; ";
+
+pub fn gitEnvp(src: []const [*:0]const u8, own: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+    const buf = envRoom(own, src.len + git_quiet.len + 1) orelse own;
+    var n: usize = 0;
+    for (git_quiet) |e| {
+        buf[n] = e;
+        n += 1;
+    }
+    for (src) |e| {
+        const s = std.mem.span(e);
+        if (n + 1 >= buf.len) break;
+        if (std.mem.startsWith(u8, s, "AWL_") or std.mem.startsWith(u8, s, "GIT_TRACE")) continue;
+        buf[n] = e;
+        n += 1;
+    }
+    buf[n] = null;
+    return @ptrCast(buf.ptr);
+}
+
+test "gitEnvp: git logs nowhere, whatever the environment says, and awl's settings stay out" {
+    var b: [16]?[*:0]const u8 = undefined;
+    const got = gitEnvp(&.{ "HOME=/h", "GIT_TRACE2=/x", "GIT_TRACE=1", "AWL_KEY=k", "PATH=/p" }, &b);
+    const want = git_quiet ++ [_][*:0]const u8{ "HOME=/h", "PATH=/p" };
+    for (want, 0..) |w, i| try std.testing.expectEqualStrings(std.mem.span(w), std.mem.span(got[i].?));
+    try std.testing.expect(got[want.len] == null);
+}
+
 pub fn envRoom(own: []?[*:0]const u8, n: usize) ?[]?[*:0]const u8 {
     return if (n <= own.len) own else std.heap.page_allocator.alloc(?[*:0]const u8, n) catch null;
 }
