@@ -60,6 +60,7 @@ src/sandbox.zig | test "sandbox: environment allowlist" | names with TOKEN, KEY,
 tests/sandbox.sh | ESCAPED-procenv | commands cannot see other processes or their environment
 tests/sandbox.sh | ESCAPED-sshbash | commands cannot read ~/.ssh
 tests/sandbox.sh | ESCAPED-secrets | commands cannot read ~/.gnupg, ~/.aws, gh, keyrings, ~/.docker, ~/.kube and the other hidden folders
+tests/sandbox.sh | 230 linked worktrees, awl in ${d##*/} | the commondir, gitdir and config.worktree of linked worktrees are read-only however many there are
 tests/sandbox.sh | rg and grep -r find nothing in the secret folders | searches through bash (rg, grep -r) find nothing in the hidden folders
 tests/sandbox.sh | read, rg and grep -r hide ~/.ssh | read and searches through bash refuse ~/.ssh, directly and through links
 tests/sandbox.sh | read and bash hide ~/.ssh, the sandbox starts | secrets stay hidden when $HOME is a symlink or ends in a slash
