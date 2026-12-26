@@ -116,7 +116,7 @@ class Parser:
         kind, text, col = t
         if kind == "num":
             return int(text.replace("_", ""))
-        if kind == "name":
+        if kind == "name" and text != "let":
             if self.is_op("("):
                 if text not in FUNCS:
                     raise CalcError(f"unknown name {text}", col)
@@ -144,7 +144,7 @@ class Parser:
             if text not in self.env:
                 raise CalcError(f"unknown name {text}", col)
             return self.env[text]
-        if text == "(":
+        if kind == "op" and text == "(":
             v = self.expr()
             self.take(")")
             return v
@@ -158,10 +158,11 @@ def run_line(line, env):
     try:
         p = Parser(line, env)
         t0 = p.peek()
-        t1 = p.toks[1] if len(p.toks) > 1 else None
-        if t0 and t0[0] == "name" and t0[1] == "let" and t1 and t1[0] == "name":
-            p.i = 2
-            name = t1[1]
+        if t0[1] == "let":
+            p.take()
+            kind, name, col = p.take()
+            if kind != "name" or name == "let":
+                raise CalcError(f"unexpected '{name}'", col)
             p.take("=")
             v = p.expr()
             p.done()
@@ -195,4 +196,9 @@ class SpecTest(unittest.TestCase):
 
     def test_errors(self):
         self.assertEqual(run_line("1 / 0", {}), "error: division by zero at col 3")
+
+    def test_let_is_a_keyword(self):
+        self.assertEqual(run_line("let 5", {}), "error: unexpected '5' at col 5")
+        self.assertEqual(run_line("let let = 1", {}), "error: unexpected 'let' at col 5")
+        self.assertEqual(run_line("2 * let", {}), "error: unexpected 'let' at col 5")
 EOF
