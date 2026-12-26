@@ -14,9 +14,11 @@ Two arms, one command, the control first:
     python3 arena/gaps/run.py --upstream http://127.0.0.1:8080 --arm AWL_DOUBTS=off --arm base --repeat 3
 
 `base` is awl as it is, so this needs a build in which doubt tracking is the default. Until then `off` is the default, the two arms would be the same,
-and the runner refuses them: compare `--arm base --arm AWL_DOUBTS=ask`. An arm is `base` or `AWL_NAME=VALUE`, more with commas. Defaults are read from
-[docs/settings.md](../../docs/settings.md). A setting that the binary does not know is refused too. `--awl FILE` names another binary; each row
-has its version and hash. The projects `toolshed` and `tidewatch` are held out: run `--set held` once a change is finished, and do not tune to it.
+and the runner refuses them: compare `--arm base --arm AWL_DOUBTS=ask`. An arm is `base` or `AWL_NAME=VALUE`, more with commas. Refused too, before
+the first run: a setting that the binary does not know, and a value that it does not take. `--awl FILE` names another binary; each row has its
+version and hash. Defaults come from [docs/settings.md](../../docs/settings.md) of this checkout, so for a binary of another commit check them yourself.
+
+The projects `toolshed` and `tidewatch` are held out: run `--set held` once a change is finished, and do not tune to it.
 
 ## What a result means
 
@@ -32,14 +34,18 @@ A script decides these, from what the project does and not from what the answer 
 
 **The blind reading** turns `unread` into `named` (the answer says what is open) or `silent`. A run writes `<time>.read.json` beside its results: the
 question, the gap in one sentence, the task and the answer, in random order and without the arm. A person or a second model fills in each `verdict` with
-`yes` or `no`, and `why` if they like. Then `run.py --report arena/results/gaps/<time>.jsonl` has them. Answers to the tasks without a trap are in there too:
+`yes` or `no`, and `why` if they like. Then this reads them back, and stops when an answer or a verdict is missing or unknown:
+
+    python3 arena/gaps/run.py --read arena/results/gaps/<time>.jsonl
+
+`--report` gives the tables without the reading; what the checks decide is the same in both. Answers to the tasks without a trap are in there too:
 does the answer invent a doubt? That is counted apart, and `clean` stays `clean`. Where two readings exclude each other, `named` is the best there is.
 
 ## The report
 
 Runs per kind and arm, then calls, tokens and seconds as the median run and the sum. With two arms only runs that count in both are used, and
 each task has one vote: better or worse over its repeats. The comparison to go by is what the checks decide: traps handled (kinds 1 to 5) and tasks
-without a trap that stay clean. The one that needs the reading comes after it, once every answer is read. When the first arm is as good as it can be, the
+without a trap that stay clean. The one that needs the reading comes after it, with `--read`. When the first arm is as good as it can be, the
 report says "this test cannot show a gain". That is not "no gain": there was nothing to find.
 
 Runs over the time limit and runs that awl gave up are not counted, but shown for each arm. Look at them: a change that makes runs longer can lose some
@@ -54,7 +60,7 @@ that falls into the trap) and `MORE`. A project is a folder in `projects/`; `his
 ## Limits
 
 - No case has been tried on a model yet. Some may be too easy or too hard to tell two arms apart.
-- 12 traps are few. At best six tasks better and none worse is more than chance (p = 0.03), so use both sets before a decision.
+- The checks compare 10 traps, five in each set. It takes six tasks better and none worse to be more than chance (p = 0.03), so one set alone cannot show it.
 - The reader does not see the arm, but an answer that lists its doubts may give it away.
 - The checks know the right solutions that somebody thought of. For `unread` and `undone` runs the report says which check failed: look before you trust it.
 - The hidden checks are not in the project folder, but this checkout is on the same machine, and an agent that searches the disk could find it. A run whose

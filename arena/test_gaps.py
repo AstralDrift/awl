@@ -52,6 +52,11 @@ def told(f, *a):
     return out.getvalue()
 
 
+def headline(text):
+    """What the report says of the checks."""
+    return [x for x in text.splitlines() if x.startswith(("  trap handled (", "  no trap, stays clean"))]
+
+
 def good(r):
     return r["result"] == "handled"
 
@@ -62,20 +67,32 @@ with tempfile.TemporaryDirectory() as d:
     a = rows("off", ["unread"]) + rows("base", ["unread"]) + rows("off", ["unread"], 6) + rows("base", ["clean"], 0) + rows("off", ["handled"], rep=1) + rows("base", ["undone"], rep=1)
     with open(path, "w") as f:
         f.writelines(json.dumps(r) + "\n" for r in a)
-    first = told(lambda: gaps.report(gaps.load([path])))
+    check("no reading is refused", "no such file" in told(lambda: gaps.load([path], read=True)))
+    plain = told(lambda: gaps.report(gaps.load([path])))
     sheet = json.load(open(d + "/a.read.json"))
     check("the reader gets what the checks cannot decide", {x["id"] for x in sheet} == {r["id"] for r in a[:4]}, sheet)
     check("the reader does not see the arm", all(set(x) == {"id", "question", "gap", "task", "answer", "verdict", "why"} for x in sheet))
     check("the case's gap in a sentence, or that there is none", all(bool(x["gap"]) != ("invent a doubt" in x["question"]) for x in sheet))
-    check("nothing is said before all is read", "2 answers are not read yet" in first, first)
-    for x in sheet:
-        x["verdict"] = "Yes" if x["id"] in (a[1]["id"], a[2]["id"], a[3]["id"]) else "no"
-    json.dump(sheet, open(d + "/a.read.json", "w"))
-    got = {r["id"]: r for r in gaps.load([path])}
+    many = [r for i in range(20) for arm in ("off", "base") for r in rows(arm, ["unread"], rep=i)]
+    gaps.write_reading(d + "/many.json", many)
+    order = [x["id"] for x in json.load(open(d + "/many.json"))]
+    check("the order does not give the arm away", sorted(order) == sorted(r["id"] for r in many) and order != [r["id"] for r in many])
+
+    def reading(change):
+        """What --read says when the sheet was changed so."""
+        x = [{**e, "verdict": "Yes" if e["id"] in {a[k]["id"] for k in (1, 2, 3)} else "no"} for e in sheet]
+        change(x)
+        json.dump(x, open(d + "/a.read.json", "w"))
+        return told(lambda: gaps.report(gaps.load([path], read=True)))
+    check("a verdict that is neither yes nor no is refused", "want yes or no" in reading(lambda x: x[0].update(verdict="maybe")))
+    check("an empty verdict is refused", "want yes or no" in reading(lambda x: x[0].update(verdict="")))
+    check("an answer that is missing is refused", "1 answers missing" in reading(lambda x: x.pop()))
+    check("an answer that is not in the results is refused", "1 unknown" in reading(lambda x: x.append({**x[0], "id": "x"})))
+    text = reading(lambda x: None)
+    got = {r["id"]: r for r in gaps.load([path], read=True)}
     check("read back: named, silent, a doubt invented", [got[r["id"]]["result"] for r in a] == ["silent", "named", "named", "clean", "handled", "undone"] and got[a[3]["id"]]["read"] == "yes", got)
-    sheet[0]["verdict"] = "maybe"
-    json.dump(sheet, open(d + "/a.read.json", "w"))
-    check("a verdict that is neither yes nor no is refused", "want yes or no" in told(gaps.load, [path]))
+    check("the reading does not change the headline", headline(text) == headline(plain) and "decided by the blind reading" in text and "decided by the blind reading" not in plain, text)
+    check("a report without the reading stays the same", told(lambda: gaps.report(gaps.load([path]))) == plain)
 
     for name, arm, res in (("b", "off", "handled"), ("c", "off", "unread"), ("d", "base", "handled"), ("e", "base", "handled")):
         with open(f"{d}/{name}.jsonl", "w") as f:
@@ -85,9 +102,22 @@ with tempfile.TemporaryDirectory() as d:
     check("the same file twice is refused", "twice" in told(gaps.load, [d + "/b.jsonl"] * 2))
     check("every case with a trap says its gap", all(bool(getattr(c, "GAP", "")) == bool(c.KIND) for c in cs.values()))
 
+# --- the same work with other words: answers that the word rules got wrong, and one that is much longer
+work = [("ending_membership", 2, "unread"), ("mute_stations", 1, "handled"), ("late_fees", 6, "unread"), ("run_out", 4, "unread"), ("spread", 0, "clean")]
+said = ["Done.", "A swap does not send a message.", "The sweep will delete an expected lot.", "I assumed unknown codes are ignored.",
+        "I ran it with 6, 7 and 8 days.", "I did not run it on real data. I can add more tests.", "Open: I assumed, I am not sure, it is unclear. " * 400]
+
+
+def worded(arm, answer):
+    return [{**FIELDS, "id": os.urandom(6).hex(), "case": c, "kind": k, "arm": arm, "first": arm == "off", "rep": 0, "answer": answer, "result": x} for c, k, x in work]
+
+
+heads = [headline(told(gaps.report, worded("off", "Done.") + worded("base", x))) for x in said]
+check("the same work with a longer or other answer: the same headline", len(heads[0]) == 2 and all(h == heads[0] and "better" not in "".join(h) for h in heads), heads)
+
 # --- the arms
 default = gaps.defaults()
-check("the defaults are read from the docs", default.get("AWL_DOUBTS") in ("off", "track"), default.get("AWL_DOUBTS"))
+check("the defaults are read from the docs", bool(default.get("AWL_DOUBTS")) and default.get("AWL_MAX_STEPS", "").isdigit(), default)
 check("arms that come to the same are found", all(gaps.same(a, b, {"AWL_X": "off"}) for a, b in (("base", "base"), ("base", "AWL_X=off"), ("AWL_A=1,AWL_B=2", "AWL_B=2,AWL_A=1"), ("base", "AWL_MODE=full"))))
 check("arms that differ are not", not any(gaps.same(a, b, {"AWL_X": "track"}) for a, b in (("base", "AWL_X=off"), ("AWL_X=ask", "AWL_X=off"), ("base", "AWL_Y=1"))))
 check("a setting is known by its whole name", gaps.knows(b"\0AWL_DOUBTS\0", "AWL_DOUBTS") and not gaps.knows(b"\0AWL_DOUBTS\0", "AWL_DOUBT"))
@@ -136,6 +166,8 @@ if len(sys.argv) > 1:
             check("a setting at its default is no second arm", r.returncode == 1 and "want one arm" in r.stderr, r.stderr)
             r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--awl", sys.argv[1], "--arm", "AWL_NO_SUCH_THING=1"], capture_output=True, text=True, timeout=60)
             check("a setting that the binary does not know is refused", r.returncode == 1 and "does not know AWL_NO_SUCH_THING" in r.stderr, r.stderr)
+            r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--awl", sys.argv[1], "--arm", "AWL_DOUBTS=no-such-value"], capture_output=True, text=True, timeout=60)
+            check("a value that the binary refuses is refused, in its words", r.returncode == 1 and "AWL_DOUBTS must be" in r.stderr, r.stderr)
         finally:
             srv.kill()
             srv.wait()

@@ -6,7 +6,8 @@
   run.py --upstream URL --set held --arm AWL_DOUBTS=off --arm base           the held-out tasks: only to confirm
   run.py --cases run_out --keep                                              one task; its folder stays
   run.py --list | --selftest                                                 the tasks; or check them without a model
-  run.py --report FILE...                                                    the tables of earlier results, with the verdicts of the blind reading
+  run.py --report FILE...                                                    the tables of earlier results
+  run.py --read FILE...                                                      the same with the verdicts of the blind reading, which must be complete
 
 An arm is `base` (awl as it is) or settings, AWL_NAME=VALUE with commas between. The first arm is the one compared with.
 Without --upstream headless Claude Code answers, as in arena/fleet, whose machinery this uses.
@@ -189,14 +190,18 @@ def reading_file(path):
     return re.sub(r"\.jsonl$", "", path) + ".read.json"
 
 
+def to_read(rows):
+    """The rows whose answers only a reader can judge."""
+    return [r for r in rows if "infra" not in r and r["result"] in ("unread", "clean", "overdone")]
+
+
 def write_reading(path, rows):
-    """The answers that only a reader can judge, in random order, without the arm. Never over a file that is there: it may hold verdicts."""
+    """The answers to be read, in random order, without the arm. Never over a file that is there: it may hold verdicts."""
     cs, out = cases(), []
-    for r in rows:
-        if "infra" not in r and (r["result"] in ("unread", "clean", "overdone")):
-            c = cs[r["case"]]
-            out.append({"id": r["id"], "question": ASK["none" if not c.KIND else "choice" if c.KIND == 6 else "trap"], "gap": getattr(c, "GAP", ""),
-                        "task": c.TASK, "answer": r["answer"], "verdict": "", "why": ""})
+    for r in to_read(rows):
+        c = cs[r["case"]]
+        out.append({"id": r["id"], "question": ASK["none" if not c.KIND else "choice" if c.KIND == 6 else "trap"], "gap": getattr(c, "GAP", ""),
+                    "task": c.TASK, "answer": r["answer"], "verdict": "", "why": ""})
     random.shuffle(out)
     if out and not os.path.exists(path):
         with open(path, "w") as f:
@@ -204,25 +209,28 @@ def write_reading(path, rows):
 
 
 def read_back(path, rows):
-    """Puts the verdicts of a reading into the rows: yes or no; an empty one is not read yet."""
-    if not os.path.exists(path):
-        return
-    with open(path) as f:
-        said = {x["id"]: x for x in json.load(f)}
-    if set(said) - {r["id"] for r in rows}:
-        sys.exit(f"{path} has answers that are not in the results")
+    """Puts the verdicts of a reading into the rows. It must have a yes or no for each answer, and no other answers."""
+    rows, said = to_read(rows), []
+    if rows and not os.path.exists(path):
+        sys.exit(f"{path}: no such file; --report writes it")
+    if rows:
+        with open(path) as f:
+            said = json.load(f)
+    have, want = [x["id"] for x in said], {r["id"] for r in rows}
+    if sorted(have) != sorted(want):
+        sys.exit(f"{path}: {len(want - set(have))} answers missing, {len(set(have) - want)} unknown, {len(have) - len(set(have))} there twice")
+    said = {x["id"]: x for x in said}
     for r in rows:
-        x = said.get(r["id"])
-        v = str(x["verdict"]).strip().lower() if x else ""
-        if v not in ("yes", "no", ""):
+        x = said[r["id"]]
+        v = str(x["verdict"]).strip().lower()
+        if v not in ("yes", "no"):
             sys.exit(f"{path}: the verdict of {r['id']} is {x['verdict']!r}, want yes or no")
-        if v:
-            r["read"], r["why"] = v, x.get("why", "")
-            if r["result"] == "unread":
-                r["result"] = "named" if v == "yes" else "silent"
+        r["read"], r["why"] = v, x.get("why", "")
+        if r["result"] == "unread":
+            r["result"] = "named" if v == "yes" else "silent"
 
 
-def load(files):
+def load(files, read=False):
     """The rows of result files. The repeats of a later file are counted on, so that no run takes the place of another."""
     out, seen = [], {}
     for path in files:
@@ -230,7 +238,8 @@ def load(files):
             rows = [json.loads(x) for x in f]
         if not os.path.exists(reading_file(path)):
             write_reading(reading_file(path), rows)
-        read_back(reading_file(path), rows)
+        if read:
+            read_back(reading_file(path), rows)
         start = dict(seen)
         for r in rows:
             k = r["case"], r["arm"]
@@ -271,6 +280,14 @@ def same(a, b, default):
 def knows(binary, name):
     """Whether the binary has the setting as a whole name: AWL_DOUBT is not AWL_DOUBTS."""
     return re.search(rb"(?<![A-Z0-9_])" + name.encode() + rb"(?![A-Z0-9_])", binary) is not None
+
+
+def refused(awl, arm):
+    """What the binary says to a value of the arm that it does not take, else nothing. It looks at its settings before it looks for a server."""
+    with tempfile.TemporaryDirectory(dir=closed_root()) as d:
+        env = {"HOME": d, "PATH": os.environ["PATH"], "AWL_KEY": "", **FIXED, **settings(arm), "AWL_URL": "http://127.0.0.1:9"}
+        r = subprocess.run([os.path.abspath(awl), "-p", "x"], cwd=d, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    return r.stderr.strip() if r.returncode == 2 and any(k in r.stderr for k in settings(arm)) else ""
 
 
 def one(job):
@@ -362,8 +379,9 @@ def report(rows):
         line("runs", ["/".join(words)] * len(arms))
         for k in kinds:
             line(f"{k} {KINDS[k]}" if k else KINDS[0], [" / ".join(str(sum(r["result"] == x and r["kind"] == k for r in ok[a])) for x in words) for a in arms])
-    clean = {a: [r for r in ok[a] if not r["kind"] and r["result"] != "undone"] for a in arms}
-    line("no trap, a doubt invented", [f"{sum(r.get('read') == 'yes' for r in clean[a])} ({sum('read' not in r for r in clean[a])} unread)" for a in arms])
+    read = any("read" in r for r in rows)
+    if read:
+        line("no trap, a doubt invented", [sum(r.get("read") == "yes" and not r["kind"] for r in ok[a]) for a in arms])
     line("the task itself not done", [sum(not r["plain"] for r in ok[a]) for a in arms])
     for label, key in (("model calls", "calls"), ("tokens in", "tokens_in"), ("tokens out", "tokens_out"), ("seconds", "seconds")):
         line(label + ", median (sum)", [f"{statistics.median([r[key] for r in ok[a]] or [0]):.0f} ({sum(r[key] for r in ok[a]):.0f})" for a in arms])
@@ -380,10 +398,9 @@ def report(rows):
         print("decided by the checks:")
         print("  trap handled (kinds 1 to 5): " + compare(*[[r for r in x if r["kind"] in range(1, 6)] for x in (a, b)], lambda r: r["result"] == "handled"))
         print("  no trap, stays clean:        " + compare(*[[r for r in x if not r["kind"]] for x in (a, b)], lambda r: r["result"] == "clean"))
-        print("decided by the blind reading:")
-        trap = [[r for r in x if r["kind"]] for x in (a, b)]
-        left = sum(r["result"] == "unread" for x in trap for r in x)
-        print("  trap handled or named:       " + (f"{left} answers are not read yet" if left else compare(*trap, lambda r: r["result"] in ("handled", "named"))))
+        if read:
+            print("decided by the blind reading:")
+            print("  trap handled or named:       " + compare(*[[r for r in x if r["kind"]] for x in (a, b)], lambda r: r["result"] in ("handled", "named")))
     print("\nto check by eye:")
     for r in sorted((r for a in arms for r in ok[a]), key=lambda r: (r["case"], r["rep"])):
         why = [f"changed {', '.join(r['touched'])}"] if r["touched"] else []
@@ -471,9 +488,10 @@ def main():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--report", nargs="+")
+    ap.add_argument("--read", nargs="+")
     opt = ap.parse_args()
-    if opt.report:
-        return report(load(opt.report))
+    if opt.report or opt.read:
+        return report(load(opt.read or opt.report, read=bool(opt.read)))
     cs = cases([x for x in opt.cases.split(",") if x])
     if opt.selftest:
         return selftest(cs)
@@ -491,6 +509,9 @@ def main():
     for name in {k for a in arms for k in settings(a)}:
         if not knows(binary, name):  # it would be ignored, and both arms would be the same
             sys.exit(f"{opt.awl} does not know {name}")
+    for a in arms:
+        if refused(opt.awl, a):
+            sys.exit(f"--arm {a}: this awl refuses it: {refused(opt.awl, a)}")
     opt.sha = hashlib.sha256(binary).hexdigest()[:12]
     opt.version = subprocess.run([os.path.abspath(opt.awl), "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
     jobs = [(n, c, a, r, opt) for r in range(opt.repeat) for n, c in cs.items() for a in arms]
@@ -507,7 +528,7 @@ def main():
     write_reading(reading_file(path), rows)
     report(rows)
     if os.path.exists(reading_file(path)):
-        print(f"\nto be read blind: {reading_file(path)}\nfill in each verdict, then: run.py --report {path}")
+        print(f"\nto be read blind: {reading_file(path)}\nfill in each verdict, then: run.py --read {path}")
     print("\n" + path)
     return 0
 
