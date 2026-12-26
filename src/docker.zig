@@ -488,7 +488,7 @@ pub const Mnt = struct {
 };
 
 pub const Mounts = struct {
-    v: [1024]Mnt = undefined,
+    v: [4096]Mnt = undefined,
     n: usize = 0,
     overflow: bool = false,
 
