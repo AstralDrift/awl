@@ -1168,6 +1168,7 @@ var stale = false;
 /// and says so.
 var links: [guarded.len][]const u8 = @splat("");
 var links_b: [2048]u8 = undefined;
+var folder_links = [_]u64{no_link} ** guarded.len;
 
 /// The git folder that commands may write and the host's git trusts. The rule: a file in it that
 /// names a config, hooks or another git folder is read-only to commands (one that does not exist
@@ -1243,7 +1244,9 @@ pub fn setup(project_root: []const u8) void {
         h1.* = false;
         away[i] = false;
         l.* = "";
+        folder_links[i] = no_link;
         const p = guardedAt(&pb, g) orelse continue;
+        folder_links[i] = folderLink(p);
         if (!on or (kind == 0 and (std.mem.startsWith(u8, g, "/.git") or std.mem.eql(u8, g, "/HEAD")))) continue;
         a.* = !made(g, p);
         h1.* = !a.*;
@@ -1307,6 +1310,14 @@ fn readLink(p: []const u8, out: []u8) ?[]const u8 {
     if (out.len == 0 or p.len >= zb.len) return null;
     const rc = linux.readlink(sys.z(&zb, p), out.ptr, out.len);
     return if (linux.errno(rc) == .SUCCESS and rc < out.len) out[0..rc] else null;
+}
+
+const no_link = 0;
+fn folderLink(p: []const u8) u64 {
+    const d = std.fs.path.dirname(p) orelse return no_link;
+    if (std.mem.eql(u8, d, root) or std.mem.eql(u8, d, gitdir)) return no_link;
+    var b: [4096]u8 = undefined;
+    return std.hash.Wyhash.hash(0, readLink(d, &b) orelse return no_link) | 1;
 }
 
 /// A one-line file of git's that names a path, without `prefix`, made absolute against `base`
@@ -1393,6 +1404,7 @@ fn adopt() void {
     for (guarded, &absent, &links, 0..) |g, *a, *l, i| {
         if (!a.* and !had[i]) continue; // (git's files where there was no repository)
         const p = guardedAt(&pb, g) orelse continue;
+        folder_links[i] = folderLink(p);
         const now = readLink(p, &lb) orelse "";
         if (!std.mem.eql(u8, now, l.*)) {
             l.* = std.heap.page_allocator.dupe(u8, now) catch ""; // (once per link the user makes)
@@ -1419,11 +1431,14 @@ pub fn begin() void {
     if (stale) _ = ready(); // (one that does not start: the command says so)
 }
 
+fn hasEnded(pid_fd: i32) bool {
+    var pf = [1]linux.pollfd{.{ .fd = pid_fd, .events = linux.POLL.IN, .revents = 0 }};
+    return pid_fd >= 0 and sys.poll(&pf, 1, 0) == 1;
+}
+
 /// Only the sandbox's own processes are in it: nothing a finished command left.
 fn idle() bool {
-    if (holder == 0) return true;
-    var pf = [1]linux.pollfd{.{ .fd = pidfd, .events = linux.POLL.IN, .revents = 0 }};
-    if (pidfd >= 0 and sys.poll(&pf, 1, 0) == 1) return true; // ended
+    if (holder == 0 or hasEnded(pidfd)) return true;
     const now = firstKids() orelse return false;
     return table >= 0 and now == kids;
 }
@@ -1492,11 +1507,18 @@ pub fn sweepGuarded(moved: *[guarded.len][]const u8, stuck: *[guarded.len][]cons
         }
         if (!a) continue;
         if (!made(g, p)) continue; // (no link followed: a dangling one counts too)
-        if (moveAside(p)) {
-            moved[n] = g;
+        const link = folderLink(p);
+        const dir = std.fs.path.dirname(p) orelse "/";
+        const planted_link = link != no_link and link != folder_links[i];
+        const users_link = link != no_link and !planted_link;
+        const made_by_user = users_link and !writable(dir);
+        if (made_by_user) continue;
+        const name = if (planted_link) std.fs.path.dirname(g) orelse g else g;
+        if (if (planted_link) moveAside(dir, .not_a_link) else moveAside(p, if (users_link) .users_link else .not_a_link)) {
+            moved[n] = name;
             n += 1;
         } else {
-            stuck[n_stuck.*] = g;
+            stuck[n_stuck.*] = name;
             n_stuck.* += 1;
         }
     }
@@ -1505,17 +1527,29 @@ pub fn sweepGuarded(moved: *[guarded.len][]const u8, stuck: *[guarded.len][]cons
 
 /// Rename `p` to "<p>.awl-refused" (or, when a command put something there first, to that plus
 /// random hex it could not have guessed).
-fn moveAside(p: [:0]const u8) bool {
-    var qb: [4300]u8 = undefined;
+fn moveAside(p: []const u8, folder: enum { not_a_link, users_link }) bool {
+    const slash = std.mem.lastIndexOfScalar(u8, p, '/') orelse return false;
+    const dir = sys.open(p[0..@max(slash, 1)], .{ .PATH = true, .DIRECTORY = true, .NOFOLLOW = folder == .not_a_link, .CLOEXEC = true }, 0) catch return false;
+    defer sys.close(dir);
+    if (folder == .users_link) {
+        var fb: [32]u8 = undefined;
+        var rb: [4096]u8 = undefined;
+        if (!writable(readLink(std.fmt.bufPrint(&fb, "/proc/self/fd/{d}", .{dir}) catch unreachable, &rb) orelse return false)) return false;
+    }
+    var nb: [256]u8 = undefined;
+    const name = p[slash + 1 ..];
+    if (name.len >= nb.len) return false;
+    const from = sys.z(&nb, name);
+    var qb: [300]u8 = undefined;
     var k: usize = 0;
     while (k < 4) : (k += 1) {
         var rnd: [8]u8 = undefined;
         if (k > 0) sys.random(&rnd) catch return false;
-        const q = sys.z(&qb, (if (k == 0) std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused", .{p}) else std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused-{x}", .{ p, std.mem.readInt(u64, &rnd, .little) })) catch return false);
+        const q = sys.z(&qb, (if (k == 0) std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused", .{name}) else std.fmt.bufPrint(qb[0 .. qb.len - 1], "{s}.awl-refused-{x}", .{ name, std.mem.readInt(u64, &rnd, .little) })) catch return false);
         // RENAME_NOREPLACE: never over an earlier refused copy
-        const e = linux.errno(linux.renameat2(linux.AT.FDCWD, p, linux.AT.FDCWD, q, .{ .NOREPLACE = true }));
+        const e = linux.errno(linux.renameat2(dir, from, dir, q, .{ .NOREPLACE = true }));
         // a filesystem without rename flags: plain rename, to a name that is not there
-        if (e == .SUCCESS or (e == .INVAL and !sys.exists(q) and linux.errno(linux.renameat(linux.AT.FDCWD, p, linux.AT.FDCWD, q)) == .SUCCESS)) return true;
+        if (e == .SUCCESS or (e == .INVAL and linux.errno(linux.faccessat(dir, q, linux.F_OK, 0)) != .SUCCESS and linux.errno(linux.renameat(dir, from, dir, q)) == .SUCCESS)) return true;
     }
     return false;
 }
@@ -1661,7 +1695,7 @@ fn opsIn(d: []const u8, record: bool, report: ?*const fn ([]const u8, bool) void
     for ([_][]const u8{ "rebase-merge", "sequencer" }) |op| if (opRuns(d, op, record)) {
         var pb: [4300]u8 = undefined;
         const p = sys.z(&pb, std.fmt.bufPrint(pb[0 .. pb.len - 1], "{s}/{s}", .{ d, op }) catch continue);
-        if (report) |r| r(p, moveAside(p));
+        if (report) |r| r(p, moveAside(p, .not_a_link));
     };
 }
 
@@ -2516,6 +2550,8 @@ pub fn ready() ?[]const u8 {
     }
 }
 
+const immune_to_signals_from_inside = "--as-pid-1";
+
 /// bubblewrap ended before the sandbox was there: no command ran.
 var unstarted = false;
 var unsettled = false;
@@ -2526,6 +2562,11 @@ fn build() ?[]const u8 {
         var ab: [4200]u8 = undefined;
         for (guarded, had, links, &away) |g, h, l, *x| {
             if (h and !x.* and l.len == 0) x.* = !made(g, guardedAt(&ab, g) orelse continue);
+        }
+        const died = holder != 0 and hasEnded(pidfd) and watcherVerdict() == 0;
+        if (died) {
+            ended = .died;
+            stop();
         }
         const gone_mount = lost();
         const new_term = holder != 0 and terms(null, -1);
@@ -2574,7 +2615,7 @@ fn build() ?[]const u8 {
         return "pipe failed";
     };
     // "ready" comes from inside, so every mount is in place before the first command joins.
-    a.addAll(&.{ "--info-fd", a.zs.z(std.fmt.bufPrint(&sb, "{d}", .{info}) catch unreachable), "--", "/bin/sh", "-c", "echo ready; exec /usr/bin/sleep infinity" });
+    a.addAll(&.{ "--info-fd", a.zs.z(std.fmt.bufPrint(&sb, "{d}", .{info}) catch unreachable), immune_to_signals_from_inside, "--", "/bin/sh", "-c", "reap_orphans='/usr/bin/env --ignore-signal=CHLD'; $reap_orphans /bin/sh -c : 2>/dev/null || reap_orphans=; echo ready; exec $reap_orphans /usr/bin/sleep infinity" });
     if (a.overflow) {
         sys.close(p[0]);
         sys.close(info);
@@ -2766,7 +2807,7 @@ var table_sum: u64 = 0;
 var table_was: @import("buf.zig").Buf = .init(16 << 20); // what it said when the sandbox started
 var guards: @import("buf.zig").Buf = .init(1 << 20); // the guarded paths then, links followed too, each ended by a 0
 /// ready() ended a sandbox that did not have a guarded file read-only (else the watcher does).
-pub var ended: enum { no, restarted, replaced, terminal } = .no;
+pub var ended: enum { no, restarted, replaced, terminal, died } = .no;
 
 fn readTable(b: *@import("buf.zig").Buf) void {
     b.len = 0;
@@ -3023,7 +3064,11 @@ fn watchHidden(sum: u64) bool {
 }
 
 fn lookAll(ino: i32) void {
-    if (lost()) watchKill(if (termCovered(lostAt(), false)) 5 else 4);
+    if (lost()) {
+        const mounts_went_with_the_sandbox = hasEnded(3);
+        if (mounts_went_with_the_sandbox) linux.exit_group(0);
+        watchKill(if (termCovered(lostAt(), false)) 5 else 4);
+    }
     if (cameBack(ino)) watchKill(6);
     if (terms(null, ino)) watchKill(5);
 }
@@ -3125,6 +3170,13 @@ fn watchReap(flags: u32) void {
 /// A command ended by a signal: whether the watcher ended the sandbox under it (a hidden path
 /// changed: 3, a terminal's new socket: 5, a guarded file: 4, or 6 when it came back; 0: it did not). `note`: true once, for the user's note.
 pub fn watchStopped(note: *bool) u8 {
+    _ = watcherVerdict();
+    note.* = watch_fired != 0 and !watch_noted;
+    if (watch_fired != 0) watch_noted = true;
+    return watch_fired;
+}
+
+fn watcherVerdict() u8 {
     var tries: usize = 0;
     while (watch_pid != 0 and tries < 20) : (tries += 1) { // it exits right after the kill
         watchReap(1); // WNOHANG
@@ -3132,8 +3184,6 @@ pub fn watchStopped(note: *bool) u8 {
         const ts: linux.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
         sys.nap(&ts);
     }
-    note.* = watch_fired != 0 and !watch_noted;
-    if (watch_fired != 0) watch_noted = true;
     return watch_fired;
 }
 
@@ -4257,7 +4307,7 @@ test "sandbox: a refused file is moved aside without random bytes, and never to 
             const p = std.fmt.bufPrintZ(&pb, "{s}/g", .{b[0..n]}) catch return false;
             for (0..2) |k| {
                 tmp.dir.writeFile(t.io, .{ .sub_path = "g", .data = "" }) catch return false;
-                if (moveAside(p) != (k == 0)) return false;
+                if (moveAside(p, .not_a_link) != (k == 0)) return false;
             }
             return sys.exists(p);
         }

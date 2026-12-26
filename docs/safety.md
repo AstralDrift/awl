@@ -40,7 +40,8 @@
   A guarded path that does not exist yet cannot be made read-only, so if one that was not there appears while a command
   or background job runs, awl moves it to `<name>.awl-refused` after that tool call and says so; if you made it just then, move it
   back. One you make while nothing of the model's runs is yours, and stays (`.git/commondir`, which normally does not exist;
-  and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). No command can replace or
+  and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own).
+  Where a command puts a link in the place of the folder (`ln -s ~/.claude .claude`), awl moves the link, not the file it leads to. No command can replace or
   remove a guarded symbolic link. With `AWL_SANDBOX=docker`, or a kernel that cannot mount on a link, one can: awl cannot tell then
   whether you or a command did, keeps what is there, says so, and the next command has it read-only. A git command that stops on one of these (a reset, checkout or
   pull that changes `AGENTS.md` or adds a skill) tells the model to ask you to run it yourself, as
@@ -638,7 +639,8 @@ Unlike bubblewrap's sandbox, `/proc/key-users` (how many kernel keys each user i
 Docker lets no mount be put there.
 
 One container serves the session, as one bubblewrap sandbox does: each command joins it (`docker exec`),
-so a server a background job starts is reachable from the next command. awl itself, read-only at
+so a server a background job starts is reachable from the next command. As there, a signal from inside
+(`kill -9 -1`) ends the processes in it, not the sandbox. awl itself, read-only at
 `/.awl/awl`, is its first process and runs each command, with the same seccomp filter and its own
 process group; when awl's side of a command is killed (a timeout, Ctrl-C, awl exiting) that group gets
 TERM, then KILL half a second later. What runs there is a copy of awl made when it starts, in
@@ -658,7 +660,8 @@ Berry's settings and awl's:
 |---|---|
 | `--pull=never`, image by immutable ID or digest | `--pull=never`; `AWL_SANDBOX_IMAGE` by name or digest, resolved to its ID at start and run by that ID |
 | `--network=none` | `--network=none`; `bridge` when the network is allowed (Berry has no network option) |
-| `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--init` | the same |
+| `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges` | the same |
+| `--init` | none: awl is the first process and reaps what commands leave behind; Docker's init ends when a command kills its child |
 | `--memory` = `--memory-swap` (512 MiB) | the same, 4096 MiB (`AWL_SANDBOX_MEMORY`) |
 | `--cpus` (1) | `AWL_SANDBOX_CPUS`, no limit by default |
 | `--pids-limit` (64) | 1024 (`AWL_SANDBOX_PIDS`) |
