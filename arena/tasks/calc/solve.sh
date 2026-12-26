@@ -116,7 +116,7 @@ class Parser:
         kind, text, col = t
         if kind == "num":
             return int(text.replace("_", ""))
-        if kind == "name":
+        if kind == "name" and text != "let":  # a keyword, never a name
             if self.is_op("("):
                 if text not in FUNCS:
                     raise CalcError(f"unknown name {text}", col)
@@ -158,10 +158,11 @@ def run_line(line, env):
     try:
         p = Parser(line, env)
         t0 = p.peek()
-        t1 = p.toks[1] if len(p.toks) > 1 else None
-        if t0 and t0[0] == "name" and t0[1] == "let" and t1 and t1[0] == "name":
-            p.i = 2
-            name = t1[1]
+        if t0 and t0[1] == "let":
+            p.take()
+            kind, name, col = p.take()
+            if kind != "name" or name == "let":
+                raise CalcError(f"unexpected '{name}'", col)
             p.take("=")
             v = p.expr()
             p.done()
