@@ -6,8 +6,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-- `/undo` of a turn whose command changed a `.gitignore` no longer takes seconds in a project with thousands of ignored files that lie
-  beside tracked ones (`*.o`, `data/*`): with 40,000 of them the screen stood still for about 10 seconds.
 - In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
   install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
   Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
