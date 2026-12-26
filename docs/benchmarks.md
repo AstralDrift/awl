@@ -214,6 +214,11 @@ tool descriptions, skills and rules you can edit in one folder ([arena/fleet/REA
 `python3 arena/gaps/run.py --upstream URL --arm AWL_DOUBTS=off --arm base --repeat 3` gives `awl -p` small tasks with a trap. A script
 says whether the gap was handled; a reader who does not see the arm says whether the answer names it ([arena/gaps/README.md](../arena/gaps/README.md)).
 
+## A model as judge of network commands (`arena/judge`)
+
+`python3 arena/judge/run.py --repeat 3` shows a model 100 labelled commands and counts wrong yeses and wrong questions apart. awl has no such judge; the test
+is there to decide whether it should ([arena/judge/README.md](../arena/judge/README.md)).
+
 ## The plan A/B (`AWL_PLAN`)
 
     arena/run.py t3 --h "awl awl-plan" --repeat 4       # same binary, AWL_PLAN off and on

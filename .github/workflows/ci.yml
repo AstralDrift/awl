@@ -107,6 +107,9 @@ jobs:
       - name: Offline arena gaps test (every case with scripted runs, the report, two arms through awl)
         if: matrix.part == 'core'
         run: python3 arena/test_gaps.py "$PWD/zig-out/bin/awl"
+      - name: Offline arena judge test (the cases, what a judge is shown, stand-in judges with known mistakes)
+        if: matrix.part == 'core'
+        run: python3 arena/test_judge.py
       - name: Offline arena Harbor report test (every attempt, the leaderboard's scoring)
         if: matrix.part == 'core'
         run: python3 arena/test_tb_report.py

@@ -73,6 +73,7 @@ if touched '^arena/(gaps/|fleet/|(test_gaps|stats)\.py)'; then
   [ -x zig-out/bin/awl ] || run build zig build -Doptimize=ReleaseSmall
   run gaps python3 arena/test_gaps.py "$PWD/zig-out/bin/awl"
 fi
+if touched '^arena/(judge/|(test_judge|stats)\.py)'; then run judge python3 arena/test_judge.py; fi
 if touched '^(arena/(atif|test_atif)\.py|arena/harbor/awl_agent\.py|tests/e2e\.sh)'; then
   sess=""
   [ -f .zig-cache/atif-e2e-session.jsonl ] && sess=.zig-cache/atif-e2e-session.jsonl
