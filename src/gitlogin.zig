@@ -507,7 +507,10 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
     const a = mem.allocator();
     const uses = try usesOf(a, cmd, dir);
     other_gh = uses.other_gh;
-    if (uses.git == null and uses.gh == null) return;
+    if (uses.git == null and uses.gh == null) {
+        if (other_gh) why = "It gets the network, for this call only, and no login: awl lends gh one for `gh pr create` and `gh pr view` only. To run this gh command with yours, say no and type it with a leading !.";
+        return;
+    }
     wants = uses.git != null;
     if (refused == .docker) {
         reason = "with AWL_SANDBOX=docker a command has no way to awl's login relay. Run the command yourself";
@@ -553,7 +556,7 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
     else
         try std.mem.concat(a, u8, &.{ pulls, " in ", name });
     asks = try std.fmt.allocPrint(a, "use the network and {s} as {s}", .{ can, account });
-    why = try std.fmt.allocPrint(a, "It gets the network and can {s} as {s}, for this call only. awl adds the login outside the sandbox: the command cannot read it.", .{ can, account });
+    why = try std.fmt.allocPrint(a, "It gets the network and can {s} as {s}, for this call only. awl adds the login outside the sandbox: the command cannot read it.{s}", .{ can, account, if (git_repo != null and repo.ssh) " It goes over https with that login, not with your SSH key." else "" });
 }
 
 fn without(a: Allocator) Allocator.Error![]const u8 {
@@ -977,6 +980,15 @@ test "prepare: the question names what the login found is for, and a read stays 
     try T.expect(login == null and target != null and g.asked == 2);
     try prepare("make", "/p", false, null);
     try T.expect(target == null and why.len == 0 and g.asked == 2);
+    try T.expect(std.mem.indexOf(u8, why, "SSH") == null);
+    try prepare("gh pr list", "/p", false, null);
+    try T.expect(std.mem.indexOf(u8, why, "no login: awl lends gh one for `gh pr create`") != null and g.asked == 2);
+    g.url = "git@github.com:o/r.git";
+    try prepare("git push", "/p", false, null);
+    try T.expect(std.mem.endsWith(u8, why, "the command cannot read it. It goes over https with that login, not with your SSH key."));
+    g.url = "https://github.com/o/r.git";
+    try prepare("git push", "/p", false, null);
+    try T.expect(std.mem.endsWith(u8, why, "the command cannot read it."));
     g.login = "";
     try prepare("git push", "/p", false, null);
     try T.expect(login == null and std.mem.startsWith(u8, why, "It gets the network, for this call only, and no login: awl found no login for github.com."));
