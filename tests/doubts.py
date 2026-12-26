@@ -185,13 +185,18 @@ def sorted_first():
     assert "First answer." in r.err and "Q1: Should" in r.err, r.err
     same(sorted((x["found"], x["end"]) for x in r.end()["doubts"]), [("question", "done"), ("question", "guess")] + [("read", "dropped")] * 4 + [("read", "sorted")] * 3)
     out = subprocess.run([AWL, "log", r.session(), "--doubts", "--json"], env={**os.environ, "XDG_STATE_HOME": f"{r.d}/state"}, capture_output=True, text=True).stdout
-    assert len(out.splitlines()) == 7 and "8080" not in out, out
+    same([(j["type"], j["answer"]) for j in map(json.loads, out.splitlines())], [("doubt", "left out")] * 7 + [("question", "left out")] * 2)
+    assert "8080" not in out, out
 
 
 def not_sorted():
     """A model that works on instead, or a request that fails, loses none: the lines go back as they are, or the answer names them."""
     r = Run(MANY_WRITE, {"content": "Done."}, CHECK, {"content": "Done."}, {"content": "Done."}, {"content": "Done."})
     same([len(re.findall(r"^D\d+: ", r.sent[n][-1]["content"], re.M)) for n in (2, 4, 5)], [7, 5, 5])
+    r = Run(MANY_WRITE, {"content": "First answer."}, {"content": ""}, {"content": ""}, {"content": ""}, {"content": "Second answer."}, {"status": 400, "content": "no"})
+    assert r.out.startswith("Second answer.\n\nNot settled:\n- "), (r.out, r.err)
+    r = Run(MANY_WRITE, {"content": "First answer."}, todo(("look", "doing"), _content=SORT), {"content": "Last answer."}, {"content": "Last answer."}, {"content": "Last answer."})
+    assert r.out.startswith("Last answer.\n\nNot settled:\n- ") and "\nD8: Should a line" in r.sent[4][-1]["content"], (r.out, r.err)
     r = Run(MANY_WRITE, {"content": "First answer."}, {"status": 400, "content": "no"})
     assert r.rc == 0 and r.out.startswith("First answer.\n\nNot settled:\n- ") and r.out.endswith("- 2 more like these: awl log SESSION --doubts shows them\n"), (r.out, r.err)
 

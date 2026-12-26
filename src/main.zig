@@ -756,6 +756,7 @@ test {
     _ = @import("terminal.zig");
     _ = @import("settings_test.zig");
     _ = @import("setup_test.zig");
+    _ = @import("sorted_test.zig");
     _ = @import("quota_test.zig");
     _ = @import("doubts.zig");
 }

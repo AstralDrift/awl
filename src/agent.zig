@@ -947,8 +947,8 @@ pub fn lastExchange(prompt: *Buf, reply: *Buf) void {
     while (i > 0) {
         i -= 1;
         const m = message(i);
-        if (reply.len == 0 and std.mem.startsWith(u8, m, said)) decode(reply, m[said.len..]);
-        if (@import("agents.zig").promptBody(m)) |p| return decode(prompt, p);
+        if (reply.len == 0 and std.mem.startsWith(u8, m, said) and !(i > 0 and doubts.isToSort(message(i - 1)))) decode(reply, m[said.len..]);
+        if (!doubts.isToSort(m)) if (@import("agents.zig").promptBody(m)) |p| return decode(prompt, p);
     }
 }
 
@@ -1013,13 +1013,13 @@ fn recallDoubts() void {
         }
         if (recs[i].awl) doubts.recallAsked(text);
         if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
-        if (doubts.sorting and j.tool_calls == null) {
+        if (doubts.isSorting(text, j.tool_calls != null)) {
             _ = doubts.sort(text);
-            continue;
+        } else {
+            doubts.sorting = false;
+            if (j.reasoning_content) |r| doubts.scan(r.v);
+            doubts.scan(text);
         }
-        doubts.sorting = false;
-        if (j.reasoning_content) |r| doubts.scan(r.v);
-        doubts.scan(text);
         for (j.tool_calls orelse &.{}) |c| if (doubts.did(c.function.name.v, c.function.arguments.v)) {
             doubts.acted = true;
         };
@@ -2182,8 +2182,9 @@ fn runSteps() Outcome {
             continue;
         }
         if (!stands) pushAssistant(step);
-        if (turn.n > 0 or !doubts.sorting) doubts.scan(turn.reasoning.items());
-        if (turn.n > 0) doubts.scan(turn.content.items());
+        const sorts = !blank and doubts.isSorting(turn.content.items(), turn.n > 0);
+        if (!sorts) doubts.scan(turn.reasoning.items());
+        if (turn.n > 0 and !sorts) doubts.scan(turn.content.items());
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
@@ -2253,8 +2254,8 @@ fn runSteps() Outcome {
             continue;
         };
         if (turn.n == 0) {
-            const sorted = doubts.sorting and !blank;
-            if (sorted) {
+            if (blank) doubts.sorting = false;
+            if (sorts) {
                 answer.reset();
                 answer.add(answer_before_doubts.items());
                 const c = doubts.sort(turn.content.items());
@@ -2325,7 +2326,7 @@ fn runSteps() Outcome {
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
-            if (stands or sorted) {
+            if (stands or sorts) {
                 if (still_stands) giveAnswerBefore() else {
                     ui.reply.reset();
                     ui.reply.add(answer.items());
@@ -2333,7 +2334,8 @@ fn runSteps() Outcome {
             }
             return .done;
         }
-        _ = ui.freeText(.stdout);
+        _ = ui.freeText(if (sorts) .stderr else .stdout);
+        if (sorts) _ = doubts.sort(turn.content.items());
         doubts_open = false;
         doubts.sorting = false;
         still_stands = still_stands and onlyTodo();
@@ -5631,6 +5633,22 @@ test "the count after images are left out: the note in their place is no new tex
     tally = .{ .tokens = 5000, .base = history, .upto = 1 };
     try std.testing.expectEqual(@as(usize, 2), stripImages(.all, image_no_room, 0));
     try std.testing.expectEqual(@as(u64, 5000), ctxTokens());
+}
+
+test "the last reply on a resumed screen is the answer, not the sorting of its doubts" {
+    clear();
+    defer clear();
+    addUser("write it", "user");
+    add("{\"role\":\"assistant\",\"content\":\"First answer.\"}", .{});
+    addUser(doubts.sort_head ++ "\nD1: It should be fine.", "awl");
+    add("{\"role\":\"assistant\",\"content\":\"Dropped:\\nD1: a comment\"}", .{ .awl = false });
+    var prompt = Buf.init(1 << 12);
+    defer prompt.free();
+    var reply = Buf.init(1 << 12);
+    defer reply.free();
+    lastExchange(&prompt, &reply);
+    try std.testing.expectEqualStrings("First answer.", reply.items());
+    try std.testing.expectEqualStrings("write it", prompt.items());
 }
 
 test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not UTF-8" {

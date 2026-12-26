@@ -140,6 +140,9 @@ words is one row, at its first time. `--full` shows a row whole: 320 bytes at mo
 awl gives them back in this order: five or fewer to be settled, more to be sorted into questions first ([using.md](using.md#doubts)). A doubt that this answer
 names, or that came after it, has no place. A place does not say that awl asked: it does not in a run that changed nothing.
 
+The questions that the model sorted its doubts into are rows of their own, after the doubts: `question: …`, in `--json` with the
+type `question`. What became of each is in the run's `end` record.
+
 With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","place":1,"text":…}`, `place` left out for one that has none, `run` counting the runs of the session from
 1, and `{"type":"doubts_not_shown","run":1,"n":…}` where there were more. A doubt that the model put on its checklist itself is in the
 run's `end` record, not here.

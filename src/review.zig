@@ -77,7 +77,6 @@ const Page = struct {
     given: Buf = Buf.init(1 << 28),
     task: doubts.Words = .{},
     asked: bool = false,
-    sorting: bool = false,
     day: i64 = std.math.minInt(i64),
     folder: []const u8 = "",
     meta: log.Rec = .{},
@@ -313,13 +312,16 @@ const Page = struct {
                 try p.task.add(p.a, e.text);
             } else if (!log.byAwl(e)) try p.task.add(p.a, e.text) else if (doubts.isQuestion(e.text) or doubts.isToSort(e.text)) {
                 p.asked = true;
-                p.sorting = doubts.isToSort(e.text);
+                doubts.sorting = doubts.isToSort(e.text);
             },
             .reply => {
                 p.runs = @max(p.runs, 1);
-                defer p.sorting = false;
-                if (p.sorting and e.calls.len == 0) return;
                 doubts.at = e.t;
+                if (doubts.isSorting(e.text, e.calls.len > 0)) {
+                    _ = doubts.sort(e.text);
+                    return;
+                }
+                doubts.sorting = false;
                 doubts.scan(e.reasoning);
                 if (e.calls.len > 0) doubts.scan(e.text) else if (e.text.len > 0) {
                     p.answer = e.text;
@@ -350,7 +352,7 @@ const Page = struct {
         const how = if (p.answer == null) "no answer" else if (d.named) "named" else "left out";
         if (p.json) {
             var b: [24]u8 = undefined;
-            begin(o, "doubt", if (d.t) |ms| @import("session.zig").stamp(ms, &b) else null);
+            begin(o, if (d.isQuestion()) "question" else "doubt", if (d.t) |ms| @import("session.zig").stamp(ms, &b) else null);
             num(o, "run", p.runs);
             str(o, "answer", how);
             if (d.place > 0) num(o, "place", d.place);
@@ -361,8 +363,9 @@ const Page = struct {
         pad(o, how, 9);
         log.right(o, if (d.place > 0) p.number("", d.place) catch "" else "", 6);
         o.add("  ");
-        if (p.opts.full) return p.wrap(o, 27, 27, d.text());
-        _ = fit.addRow(o, d.text(), p.opts.width -| 27);
+        const text = if (d.isQuestion()) try p.join(&.{ "question: ", d.text() }) else d.text();
+        if (p.opts.full) return p.wrap(o, 27, 27, text);
+        _ = fit.addRow(o, text, p.opts.width -| 27);
         o.byte('\n');
     }
 
