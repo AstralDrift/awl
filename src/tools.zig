@@ -4225,11 +4225,61 @@ pub var running: Preview = .{};
 var tail_ring: [out_cap / 2]u8 = undefined;
 var tail_line: [12 * 1024]u8 = undefined;
 
-fn ringPut(byte: u8, tn: *usize, dropped: *usize, cap: usize) void {
-    if (tn.* >= cap) dropped.* += 1;
-    tail_ring[tn.* % cap] = byte;
-    tn.* += 1;
-}
+const Tail = struct {
+    cap: usize,
+    n: usize = 0, // bytes written into tail ring (monotonic)
+    dropped: usize = 0,
+    pend_n: usize = 0, // bash: the tail's current line, held back until its \n so a \r can drop its frame
+    cr: bool = false, // bash: a \r whose next byte decides (a progress frame, or \r\n)
+    line0: usize, // where the head's current line starts
+
+    fn ringPut(r: *Tail, s: []const u8) void {
+        r.dropped += @min(s.len, (r.n + s.len) -| r.cap);
+        const kept = s[s.len -| r.cap..];
+        const at = (r.n + s.len - kept.len) % r.cap;
+        const k = @min(kept.len, r.cap - at);
+        @memcpy(tail_ring[at..][0..k], kept[0..k]);
+        @memcpy(tail_ring[0 .. kept.len - k], kept[k..]);
+        r.n += s.len;
+    }
+
+    fn lines(r: *Tail, s: []const u8, out: *Buf) void {
+        var c = s;
+        while (c.len > 0) {
+            if (r.cr) {
+                r.cr = false;
+                if (c[0] != '\n') { // a progress frame: the line starts again
+                    r.pend_n = 0;
+                    if (r.n == 0) out.len = r.line0; // the line began in the head
+                }
+            }
+            if (c[0] == '\r') {
+                r.cr = true;
+                c = c[1..];
+                continue;
+            }
+            var part = c[0 .. std.mem.indexOfScalar(u8, c, '\r') orelse c.len];
+            c = c[part.len..];
+            if (std.mem.lastIndexOfScalar(u8, part, '\n')) |i| {
+                r.flush();
+                r.ringPut(part[0 .. i + 1]);
+                part = part[i + 1 ..];
+            }
+            while (part.len > 0) {
+                const k = @min(part.len, tail_line.len - r.pend_n);
+                @memcpy(tail_line[r.pend_n..][0..k], part[0..k]);
+                r.pend_n += k;
+                part = part[k..];
+                if (r.pend_n == tail_line.len) r.flush();
+            }
+        }
+    }
+
+    fn flush(r: *Tail) void {
+        r.ringPut(tail_line[0..r.pend_n]);
+        r.pend_n = 0;
+    }
+};
 var log_seq: usize = 0;
 
 /// fork+execve `argv` in its own process group with stdout+stderr on one pipe.
@@ -4310,8 +4360,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (log.fd < 0) log_path = "";
     }
     var total: usize = 0;
-    var dropped: usize = 0;
-    var tn: usize = 0; // bytes written into tail ring (monotonic)
+    var end = Tail{ .cap = tail_cap, .line0 = base };
     const deadline = if (sub) |x| x.t0 + sub_ms * std.time.ns_per_ms else sys.nowNs() + timeout_ms * std.time.ns_per_ms;
     var timed_out = false;
     var cancelled = false;
@@ -4325,10 +4374,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var eof = false;
     var held = false; // exited, yet something it started still holds the pipe (`cmd &`)
     var nl: usize = 0; // newlines in the whole output: line numbers for the log
-    var cr = false; // bash: a \r whose next byte decides (a progress frame, or \r\n)
-    var line0 = base; // where the head's current line starts
     var in_tail = false; // bash: the head is full; every later byte goes on in the tail
-    var pend_n: usize = 0; // bash: the tail's current line, held back until its \n so a \r can drop its frame
     var ev_off = false; // copy on select waits for the keys (see http.waitFor)
     if (kind == .bash) running.start();
     defer running.on = false;
@@ -4397,37 +4443,19 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (kind == .bash and sys.tick != null) running.feed(c, now);
         if (kind == .bash) { // progress frames (text\r) collapse to the last as they come, so they do not fill the head
             while (c.len > 0 and !in_tail and out.len - base < head_cap) : (c = c[1..]) {
-                if (cr) {
-                    cr = false;
-                    if (c[0] != '\n') out.len = line0;
+                if (end.cr) {
+                    end.cr = false;
+                    if (c[0] != '\n') out.len = end.line0;
                 }
                 if (c[0] == '\r') {
-                    cr = true;
+                    end.cr = true;
                     continue;
                 }
                 out.byte(c[0]);
-                if (c[0] == '\n') line0 = out.len;
+                if (c[0] == '\n') end.line0 = out.len;
             }
             if (c.len > 0) in_tail = true;
-            for (c) |byte| {
-                if (cr) {
-                    cr = false;
-                    if (byte != '\n') { // a progress frame: the line starts again
-                        pend_n = 0;
-                        if (tn == 0) out.len = line0; // the line began in the head
-                    }
-                }
-                if (byte == '\r') {
-                    cr = true;
-                    continue;
-                }
-                tail_line[pend_n] = byte;
-                pend_n += 1;
-                if (byte == '\n' or pend_n == tail_line.len) {
-                    for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap);
-                    pend_n = 0;
-                }
-            }
+            end.lines(c, out);
             continue;
         } else {
             const room = head_cap -| (out.len - base);
@@ -4437,9 +4465,11 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
                 c = c[k..];
             }
         }
-        for (c) |byte| ringPut(byte, &tn, &dropped, tail_cap);
+        end.ringPut(c);
     }
-    for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap); // a last line with no \n
+    end.flush(); // a last line with no \n
+    const tn = end.n;
+    var dropped = end.dropped;
     const adopted = timed_out and adoptable and adoptJob(pid, if (eof) null else p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
@@ -5825,6 +5855,71 @@ test "collapseCr and utf8Floor" {
     try t.expectEqual(@as(usize, 1), utf8Floor("a\xe2\x82"));
     try t.expectEqual(@as(usize, 0), utf8Floor("\xa9\xa9"));
 }
+
+test "Tail: lines and frames of any length give the same bytes as a copy of one at a time" {
+    var prng = std.Random.DefaultPrng.init(1);
+    const rnd = prng.random();
+    const S = struct {
+        var src: [80 * 1024]u8 = undefined;
+        var ring: [12 * 1024]u8 = undefined;
+        var line: [tail_line.len]u8 = undefined;
+    };
+    const alphabet = "ab\n\r";
+    for (0..300) |round| {
+        const len = rnd.intRangeAtMost(usize, 1, S.src.len);
+        const longest = ([_]usize{ 3, 200, 30_000 })[round % 3];
+        var n: usize = 0;
+        while (n < len) {
+            const ch = alphabet[rnd.uintLessThan(usize, alphabet.len)];
+            const k = @min(len - n, if (ch < ' ') 1 else rnd.intRangeAtMost(usize, 1, longest));
+            for (S.src[n..][0..k], 0..) |*x, i| x.* = if (ch < ' ') ch else ch + @as(u8, @intCast((n + i) % 23));
+            n += k;
+        }
+        const src = S.src[0..len];
+        const cap = ([_]usize{ 7, 4096, S.ring.len })[rnd.uintLessThan(usize, 3)];
+
+        var one_n: usize = 0;
+        var dropped: usize = 0;
+        var pend: usize = 0;
+        var cr = false;
+        var head: usize = 5;
+        for (src) |byte| {
+            if (cr and byte != '\n') {
+                pend = 0;
+                if (one_n == 0) head = 3;
+            }
+            cr = byte == '\r';
+            if (cr) continue;
+            S.line[pend] = byte;
+            pend += 1;
+            if (byte != '\n' and pend < S.line.len) continue;
+            for (S.line[0..pend]) |x| {
+                dropped += @intFromBool(one_n >= cap);
+                S.ring[one_n % cap] = x;
+                one_n += 1;
+            }
+            pend = 0;
+        }
+
+        var out = Buf.init(64);
+        defer out.free();
+        out.add("ab\ncd");
+        var r = Tail{ .cap = cap, .line0 = 3 };
+        var rest: []const u8 = src;
+        while (rest.len > 0) {
+            const k = @min(rest.len, rnd.intRangeAtMost(usize, 1, 16384));
+            r.lines(rest[0..k], &out);
+            rest = rest[k..];
+        }
+        try t.expectEqual(one_n, r.n);
+        try t.expectEqual(dropped, r.dropped);
+        try t.expectEqual(cr, r.cr);
+        try t.expectEqual(head, out.len);
+        try t.expectEqualSlices(u8, S.line[0..pend], tail_line[0..r.pend_n]);
+        try t.expectEqualSlices(u8, S.ring[0..@min(one_n, cap)], tail_ring[0..@min(one_n, cap)]);
+    }
+}
+
 test "spawn: progress frames collapse in the tail too, so they do not push real lines out of it" {
     var out = Buf.init(1 << 20);
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "seq 1 6000; for i in $(seq 1 2000); do printf 'p %d\\r' $i; done; echo; echo end" };
