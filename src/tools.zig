@@ -1622,8 +1622,6 @@ fn guardedHint(out: *Buf, cmd: []const u8) void {
 /// Set while the user is asked about a guarded path or the network: y/n only, never "all".
 pub var asking_once = false;
 
-/// write/edit to the project's .git, AGENTS.md or .agents: the user says yes every time, in
-/// every mode; with nobody to ask, no. true: refused, and `out` says why.
 fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
     var ab: [4096]u8 = undefined;
     var nb: [4096]u8 = undefined;

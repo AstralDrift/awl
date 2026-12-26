@@ -5435,13 +5435,18 @@ stop
 # path that is sent as written, or a name nothing has, which is said
 mkdir -p "$W/piped/conf/awl/prompts"
 printf -- '---\r\ndescription: >\r\n  look\r\n---\r\nLook at $1.\r\n' >"$W/piped/conf/awl/prompts/look.md"
-echo '[{"content":"one"},{"content":"two"}]' >"$W/piped.json"
+for k in aa bb; do
+  mkdir -p "$W/piped/home/.agents/skills/$k"
+  printf -- '---\nname: %s\ndescription: d\n---\nskill %s\n' $k $k >"$W/piped/home/.agents/skills/$k/SKILL.md"
+done
+echo '[{"content":"one"},{"content":"two"},{"content":"three"}]' >"$W/piped.json"
 serve "$W/piped.json"
-out=$(cd "$W/piped" && printf '/look lib.c\n/etc/hosts has a bug\n/comand\n/\n' | XDG_CONFIG_HOME=$W/piped/conf "$AWL" 2>&1)
-python3 - "$LOG" 2>"$W/pe" <<'EOF' && grep -q 'unknown command /comand (/help lists them)' <<<"$out" && grep -q '/ alone is not sent' <<<"$out" && ok "piped lines that start with /: a saved prompt, a path, and a name that nothing has" || bad "piped / lines" "$(tail -2 "$W/pe") $out"
+out=$(cd "$W/piped" && printf '/look lib.c\n/etc/hosts has a bug\n/comand\n/\n/aa then /bb\n' | HOME=$W/piped/home XDG_CONFIG_HOME=$W/piped/conf "$AWL" 2>&1)
+python3 - "$LOG" 2>"$W/pe" <<'EOF' && grep -q 'unknown command /comand (/help lists them)' <<<"$out" && grep -q '/ alone is not sent' <<<"$out" && grep -q 'skills used: /aa, /bb' <<<"$out" && ok "piped lines that start with /: a saved prompt, a path, and a name that nothing has" || bad "piped / lines" "$(tail -2 "$W/pe") $out"
 import json, sys
 said = [[m["content"] for m in json.loads(l)["messages"] if m["role"] == "user"][-1] for l in open(sys.argv[1])]
-assert said == ["Look at lib.c.", "/etc/hosts has a bug"], said
+assert said[:2] == ["Look at lib.c.", "/etc/hosts has a bug"], said
+assert len(said) == 3 and "skill aa" in said[2] and "skill bb" in said[2], said
 EOF
 
 # 8e5j. a resumed session file that cannot be appended to: awl says the conversation is not saved

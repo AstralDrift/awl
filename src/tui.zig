@@ -3456,6 +3456,7 @@ fn plainLine(text: []const u8) enum { quit, done, send } {
     if (promptCommand(.{ .bytes = text }, &expanded)) {
         if (expanded.len == 0) return .done;
         agent.user(expanded.items(), agent.no_prompt);
+        agent.noteSkills();
         _ = agent.run();
         return .done;
     }
