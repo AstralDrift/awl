@@ -227,11 +227,12 @@ pub fn sessionPrefix(cmd: []const u8) []const u8 {
     return "";
 }
 
-pub fn allowPrefix(p: []const u8) void {
-    if (n_prefixes == prefixes.len or p.len == 0 or p.len > 64) return;
+pub fn allowPrefix(p: []const u8) bool {
+    if (n_prefixes == prefixes.len or p.len == 0 or p.len > 64) return false;
     @memcpy(prefixes[n_prefixes][0..p.len], p);
     prefix_len[n_prefixes] = p.len;
     n_prefixes += 1;
+    return true;
 }
 
 /// Another conversation (/new, /resume): what was allowed for the last one asks again.
@@ -243,6 +244,14 @@ fn prefixAllowed(cmd: []const u8) bool {
     const p = sessionPrefix(cmd);
     if (p.len > 0) for (0..n_prefixes) |i| if (std.mem.eql(u8, prefixes[i][0..prefix_len[i]], p)) return true;
     return false;
+}
+
+test "a prefix there is no room for is not said to be allowed, and its command still asks" {
+    defer endPrefixes();
+    endPrefixes();
+    for (0..prefixes.len) |_| try std.testing.expect(allowPrefix("make"));
+    try std.testing.expect(!allowPrefix("jq"));
+    try std.testing.expect(!prefixAllowed("jq .a x.json") and prefixAllowed("make -j8"));
 }
 
 test "command prefixes" {
@@ -264,7 +273,7 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
     }) |c| {
         try std.testing.expectEqualStrings(c[1], sessionPrefix(c[0]));
         defer endPrefixes();
-        allowPrefix(c[1]);
+        try std.testing.expect(allowPrefix(c[1]));
         try std.testing.expect(prefixAllowed(c[0]));
     }
     // a prefix allowed by name still covers none of these: their arguments are commands or are evaluated,
@@ -286,7 +295,7 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
         .{ "zig build", "zig fmt ." },         .{ "", "" },
     }) |c| {
         defer endPrefixes();
-        allowPrefix(c[0]);
+        _ = allowPrefix(c[0]);
         if (sessionPrefix(c[1]).len > 0 and !std.mem.eql(u8, sessionPrefix(c[1]), "zig fmt") or prefixAllowed(c[1])) {
             std.debug.print("p for {s} covers {s}\n", .{ c[0], c[1] });
             return error.Covered;
