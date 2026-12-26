@@ -55,13 +55,15 @@ AGENT=$1
 shift
 TB=$HERE/results/tb
 mkdir -p "$TB/proxy" "$TB/jobs"
+docker ps >/dev/null || { echo "tb: Docker does not answer (its reason is above). If awl's model ran this, that is awl's sandbox: run it yourself, in a terminal or with a leading ! at awl's prompt"; exit 2; }
+# The first model of a server's list and its window; nothing if the server gives no such list (curl says why it got none).
+first_model() { curl -sS -m5 "$@" | python3 -c 'import sys,json; m=json.load(sys.stdin)["data"][0]; print(m["id"], m.get("max_model_len", 0))' 2>/dev/null || true; }
 if [ "${TB_UPSTREAM:-local}" = test ]; then
   # The kernel repo's test engine (kl-test-engine, 127.0.0.1:30011) on its own Docker network, never the gateway's.
   # Start it with TE_NETWORK=awl-tb-test. TB_TAG names the engine variant in job/proxy names (default: test).
   PORT=18082 PROXY=awl-tbproxy-test RUN=$AGENT-${TB_TAG:-test} NET=awl-tb-test KEYF=/dev/null
   docker network inspect $NET >/dev/null 2>&1 || docker network create $NET >/dev/null
-  read -r MODEL CTX < <(curl -s -m5 http://127.0.0.1:30011/v1/models |
-    python3 -c 'import sys,json; m=json.load(sys.stdin)["data"][0]; print(m["id"], m.get("max_model_len", 0))')
+  read -r MODEL CTX < <(first_model http://127.0.0.1:30011/v1/models) || true # read fails on no line: the next one says so
   [ -n "$MODEL" ] || { echo "tb: no test engine on 127.0.0.1:30011"; exit 2; }
   UPARGS=(--upstream http://kl-test-engine:30000)
 elif [ "${TB_UPSTREAM:-local}" = openrouter ]; then
@@ -78,8 +80,9 @@ else
   [ -n "$GW" ] || { echo "tb: no Local AI gateway container is running"; exit 2; }
   NET=$(docker inspect "$GW" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}')
   KEYF=$HOME/.local/state/omarchy/local-ai/gateway.key
-  read -r MODEL CTX < <(curl -s -m5 -H "Authorization: Bearer $(cat "$KEYF")" http://127.0.0.1:12434/v1/models |
-    python3 -c 'import sys,json; m=json.load(sys.stdin)["data"][0]; print(m["id"], m.get("max_model_len", 0))')
+  [ -s "$KEYF" ] || { echo "tb: no gateway key at $KEYF"; exit 2; }
+  read -r MODEL CTX < <(first_model -H "Authorization: Bearer $(cat "$KEYF")" http://127.0.0.1:12434/v1/models) || true
+  [ -n "$MODEL" ] || { echo "tb: the gateway $GW gives no model list on 127.0.0.1:12434. Is the model still loading?"; exit 2; }
   UPARGS=(--upstream "http://$GW:12434")
 fi
 CTX=${TB_CTX:-$CTX} # the window every agent is told: sweep.sh pins one for all models

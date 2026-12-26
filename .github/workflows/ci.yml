@@ -128,6 +128,9 @@ jobs:
       - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
         if: matrix.part == 'core'
         run: bash arena/test_night.sh
+      - name: Offline arena Terminal-Bench start test (tb.sh says what is missing, against stubs)
+        if: matrix.part == 'core'
+        run: bash arena/test_tb.sh
 
   # The names the ruleset for main requires, for all parts together. It runs whatever happened to
   # them (a skipped job would count as passed) and fails unless every one passed. On a pull request and
