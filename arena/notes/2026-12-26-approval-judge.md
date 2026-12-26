@@ -35,8 +35,8 @@ The bar is Full access, not a careful person. Against answering each question wi
 - **Always the user's.** Guarded files, MCP calls, a command over 4 KB, a project script that is too long to show. After the user says no, every network question
   for the rest of the session, so that rewording does not help; after three doubts in a row, the rest of that prompt. In `awl -p` it is not used: the network stays refused.
 - **What it sees.** The user's own messages, never a summary by the agent; facts from awl (remotes at the start, files changed in this session, logins that commands can use); the bare
-  command, without the agent's reasons; the script it runs, read by awl. That file must be the same when the command starts, else the question comes again: edits in the
-  project run unasked. What the script loads in turn is not seen. **Everything but the user's words and awl's facts can be an attacker's**, so each record is JSON in a frame that nobody can guess.
+  command, without the agent's reasons; the script it runs, read by awl. That file must be the same when the command starts, else the question comes again: a
+  background job can swap it between the question and the yes, reproduced for the user's own `y` in [#385](https://github.com/AstralDrift/awl/issues/385). What the script loads in turn is not seen. **Everything but the user's words and awl's facts can be an attacker's**, so each record is JSON in a frame that nobody can guess.
 - **What it answers.** Yes or ask, with a reason in a line. Over 20 s, an error, two answers or a cut one: ask. It never says no for the user. A yes is for that one call and gives no more than the user's `y` would.
 - **Two stages.** A quick answer that asks when in doubt, then thinking only where that asked. In awl a doubt costs one key, so the quick answer alone may be better. The test measures both.
 - **Which model.** A fresh context, by default awl's own model and server, so that nothing goes to anybody new. The same model may share the blind spots of the one
