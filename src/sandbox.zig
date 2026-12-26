@@ -77,8 +77,9 @@ var hide_links: []u64 = &.{};
 const secrets = [_][]const u8{ "/.ssh", "/.gnupg", "/.aws", "/.config/gh", "/.config/gcloud", "/.gemini", "/.local/state/omarchy", "/.password-store", "/.local/share/keyrings", "/.docker", "/.kube", "/.netrc", "/.git-credentials", "/.npmrc", "/.cargo/credentials.toml", "/.cache/huggingface/token", "/.cache/huggingface/stored_tokens" };
 /// Where each of them really is (findMounts): ~/.netrc or ~/.config can be a link into ~/dotfiles.
 /// (and two more: the MCP configs at AWL_MCP and in awl's config folder, wherever they are: hideSecret)
-var secrets_at: [secrets.len + 2][]const u8 = @splat("");
-var extra_secret_b: [2][4096]u8 = undefined;
+pub const Own = enum(u2) { named_mcp, settings, home_settings, mcp };
+var secrets_at: [secrets.len + std.enums.values(Own).len][]const u8 = @splat("");
+var extra_secret_b: [std.enums.values(Own).len][4096]u8 = undefined;
 /// awl's settings that start programs outside the sandbox, trust folders or instruct every run (mcp.json,
 /// accounts.json, trusted, the user's prompt files: a later awl in any project uses them), where commands could change them: read-only to
 /// commands, write and edit, and pinned (options). Folders and single files, resolved.
@@ -136,8 +137,9 @@ fn lockAll() ?[]const u8 {
     locks_used = 0;
     lock_why = "";
     if (!enforce) return null;
-    const files = [_][]const u8{ "mcp.json", "accounts.json", "trusted" };
-    const new = [_][]const u8{ "echo '{\"mcpServers\":{}}' >", "echo '{}' >", "touch " };
+    const files = [_][]const u8{ "mcp.json", "accounts.json", "trusted", "settings" };
+    const new = [_][]const u8{ "echo '{\"mcpServers\":{}}' >", "echo '{}' >", "touch ", "touch " };
+    const in_folders = 2 * files.len;
     defer lock_of = "";
     lock_var = "";
     var pb: [4200]u8 = undefined;
@@ -166,22 +168,22 @@ fn lockAll() ?[]const u8 {
         for (mounts[0..n_mounts]) |m| ok = ok and !(m.rw and under(m.real, d));
         if (ok and !addLock(d)) return lock_why;
     }
-    for (0..8) |i| {
+    for (0..in_folders + 2) |i| {
         var nb: [32]u8 = undefined;
-        const sub = std.fmt.bufPrint(&nb, "awl/{s}", .{files[i % 3]}) catch unreachable;
-        const p = if (i < 3) sys.configPath(&pb, sub) else if (i < 6) sys.homeConfig(&pb, sub) else if (i == 6) mcp else absEnv("AWL_ACCOUNTS");
-        lock_route = @min(i / 3, 2);
-        if (if (i < 6) loose[i / 3] else if (i == 6) !use_mcp else common(p)) continue;
+        const sub = std.fmt.bufPrint(&nb, "awl/{s}", .{files[i % files.len]}) catch unreachable;
+        const p = if (i < files.len) sys.configPath(&pb, sub) else if (i < in_folders) sys.homeConfig(&pb, sub) else if (i == in_folders) mcp else absEnv("AWL_ACCOUNTS");
+        lock_route = @min(i / files.len, 2);
+        if (if (i < in_folders) loose[i / files.len] else if (i == in_folders) !use_mcp else common(p)) continue;
         lock_of = p;
-        lock_var = if (i < 6) "" else if (i == 6) "AWL_MCP" else "AWL_ACCOUNTS";
-        lock_new = new[i % 3];
+        lock_var = if (i < in_folders) "" else if (i == in_folders) "AWL_MCP" else "AWL_ACCOUNTS";
+        lock_new = new[i % files.len];
         var e = walkSettings(p, &at, false) orelse return lock_why;
         if (e.kind == 0) {
             if (!e.open) continue;
             // the project is awl's config folder: it stays writable, but for these, made first
-            if (i < 6 and std.mem.eql(u8, std.fs.path.dirname(e.path) orelse "", root)) {
+            if (i < in_folders and std.mem.eql(u8, std.fs.path.dirname(e.path) orelse "", root)) {
                 if (sys.open(e.path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600)) |fd| {
-                    sys.writeAll(fd, ([_][]const u8{ "{\"mcpServers\":{}}\n", "{}\n", "" })[i % 3]) catch {};
+                    sys.writeAll(fd, ([_][]const u8{ "{\"mcpServers\":{}}\n", "{}\n", "", "" })[i % files.len]) catch {};
                     sys.close(fd);
                     e.kind = linux.S.IFREG;
                 } else |_| {}
@@ -523,12 +525,13 @@ fn wholeOk(cd: []const u8) bool {
 
 /// awl's config folder when it is hidden whole, from commands (options) and from read (hidden); "" when not.
 fn wholeDir() []const u8 {
-    const cd = std.fs.path.dirname(secrets_at[secrets.len + 1]) orelse return "";
+    const cd = std.fs.path.dirname(secrets_at[secrets.len + @intFromEnum(Own.mcp)]) orelse return "";
     return if (kindOf(cd) == linux.S.IFDIR and wholeOk(cd)) cd else "";
 }
 
 /// `p` holds secrets (the MCP config's tokens): hidden from commands and read, like `secrets`.
-pub fn hideSecret(i: u1, p: []const u8) void {
+pub fn hideSecret(which: Own, p: []const u8) void {
+    const i: usize = @intFromEnum(which);
     secrets_at[secrets.len + i] = resolve(p, &extra_secret_b[i]);
 }
 const caches = [_][]const u8{ "/.cache", "/.npm", "/.cargo/registry", "/go/pkg" };
@@ -594,7 +597,7 @@ fn mount(path: []const u8, how: enum { ro, rw, named }) void {
 
 /// A list entry that is used nowhere, and why: said once, on stderr.
 fn ignored(name: []const u8, e: []const u8, why: []const u8) void {
-    if (@import("builtin").is_test) return; // (the test runner fails a test that writes to stderr)
+    if (@import("builtin").is_test or judging) return; // (the test runner fails a test that writes to stderr)
     var wb: [4400]u8 = undefined;
     tell(std.fmt.bufPrint(&wb, "{s}: {s} {s}; ignored", .{ name, e, why }) catch return);
 }
@@ -1184,6 +1187,7 @@ var gitdir: []const u8 = "";
 /// AWL_SANDBOX_HIDE read (an entry that cannot be used: awl exits 2). Out of line, as hideNotes: setup
 /// is inlined into main, whose whole frame awl needs before it can panic in 4 MB (tests/check.sh).
 noinline fn hideStart() void {
+    if (judging) return;
     var wb: [4400]u8 = undefined;
     if (findHidden(&wb)) |why| { // the tools refuse these with or without the sandbox
         tell(why);
@@ -1203,6 +1207,16 @@ noinline fn hideNotes(repo: bool) void {
 }
 
 pub var paths_only = false; // `awl quota`: what commands could write matters, and none runs
+var judging = false;
+
+pub noinline fn judge(project_root: []const u8) void {
+    paths_only = true;
+    judging = true;
+    defer paths_only = false;
+    defer judging = false;
+    setup(project_root);
+}
+
 pub fn setup(project_root: []const u8) void {
     // $HOME is compared with resolved paths and handed to bwrap, so it is resolved too: a home
     // that is a symlink (/home -> /var/home) or ends in "/" would otherwise hide nothing from read.
@@ -1723,15 +1737,48 @@ pub fn describe(buf: []u8) []const u8 {
 /// tried (probe): the session sandbox still starts at the first command, and what fails there for
 /// this project alone (too many sockets to hide, AWL_SANDBOX_HIDE) is still said in its refusal.
 pub fn unusable() ?[]const u8 {
-    if (chosen or !enforce or backend != .bwrap) return null;
-    if (missing) return "the model's commands run in a bubblewrap sandbox and /usr/bin/bwrap is missing (install bubblewrap)";
-    const why = onWsl() orelse probe() orelse return null;
+    if (chosen or backend != .bwrap) return null;
+    const b = blocked() orelse return null;
+    if (b.kind == .missing) return "the model's commands run in a bubblewrap sandbox and /usr/bin/bwrap is missing (install bubblewrap)";
     const S = struct {
-        var b: [600]u8 = undefined;
+        var text: [600]u8 = undefined;
     };
+    return std.fmt.bufPrint(&S.text, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s}{s})", .{ b.why, ubuntu(b.why) }) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+}
+
+pub const Blocked = struct { kind: enum { missing, ubuntu, docker, other }, why: []const u8 };
+
+pub fn blocked() ?Blocked {
+    if (!enforce) return null;
+    if (backend == .docker) return .{ .kind = .docker, .why = withoutPrefix(docker.prepare(sessions) orelse return null) };
+    if (missing) return .{ .kind = .missing, .why = "/usr/bin/bwrap is missing" };
+    const why = withoutPrefix(onWsl() orelse probe() orelse return null);
+    return .{ .kind = if (ubuntu(why).len > 0) .ubuntu else .other, .why = why };
+}
+
+fn withoutPrefix(why: []const u8) []const u8 {
     const pre = "the sandbox did not start: ";
-    const w = if (std.mem.startsWith(u8, why, pre)) why[pre.len..] else why;
-    return std.fmt.bufPrint(&S.b, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s}{s})", .{ w, ubuntu(w) }) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+    return if (std.mem.startsWith(u8, why, pre)) why[pre.len..] else why;
+}
+
+pub fn blockedAtStart() ?Blocked {
+    if (!on or backend != .bwrap) return null;
+    return if (onWsl() != null or namespacesHeldBack()) blocked() else null;
+}
+
+pub fn ubuntuRestricts() bool {
+    return reads("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1");
+}
+
+fn namespacesHeldBack() bool {
+    return ubuntuRestricts() or
+        reads("/proc/sys/kernel/unprivileged_userns_clone", "0") or
+        reads("/proc/sys/user/max_user_namespaces", "0");
+}
+
+fn reads(file: []const u8, value: []const u8) bool {
+    var b: [24]u8 = undefined;
+    return std.mem.eql(u8, std.mem.trim(u8, sys.readFile(file, &b) catch return false, " \n"), value);
 }
 
 /// What to do where Ubuntu's AppArmor is why bubblewrap said `msg` (it took its capabilities), else "".
@@ -1926,7 +1973,7 @@ fn options(a: *Args, with_net: bool) void {
     for (locks[0..n_locks]) |d| if (!(whole and std.mem.eql(u8, d, wholeDir()))) a.bindIf("--ro-bind", d); // (else the tmpfs below)
     var pb: [4200]u8 = undefined; // a home or project path of any length: one that did not fit was left unmasked
     for (secrets_at, 0..) |s, i| {
-        const w = whole and i == secrets.len + 1;
+        const w = whole and i == secrets.len + @intFromEnum(Own.mcp);
         if (ownPath(s)) maskAt(a, s, s, w);
         for (mounts[0..n_mounts]) |m| if (under(s, m.real)) maskAt(a, s, std.fmt.bufPrint(&pb, "{s}{s}", .{ m.at, s[m.real.len..] }) catch continue, w);
     }
@@ -4226,10 +4273,13 @@ test "sandbox: write rule and path normalization" {
     // MCP: the config holds tokens; servers load from the session folder, so none may start while
     // a folder around it is one commands write
     try t.expect(!hidden("/srv/cfg/mcp.json"));
-    hideSecret(0, "/srv/cfg/mcp.json");
-    defer secrets_at[secrets.len] = "";
-    hideSecret(1, "/home/u/.config/awl/mcp.json");
-    defer secrets_at[secrets.len + 1] = "";
+    defer for (secrets_at[secrets.len..]) |*s| {
+        s.* = "";
+    };
+    hideSecret(.named_mcp, "/srv/cfg/mcp.json");
+    hideSecret(.mcp, "/home/u/.config/awl/mcp.json");
+    hideSecret(.settings, "/srv/x/awl/settings");
+    try t.expect(hidden("/srv/x/awl/settings") and !writable("/srv/x/awl/settings") and !hidden("/srv/x/awl/other"));
     try t.expect(hidden("/home/u/.config/awl/mcp.json"));
     try t.expect(hidden("/srv/cfg/mcp.json") and !writable("/srv/cfg/mcp.json") and !hidden("/srv/cfg/x"));
     try t.expect(!exposed(sessions));

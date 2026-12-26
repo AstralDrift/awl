@@ -1,10 +1,33 @@
 # Settings
 
-Environment variables only; `awl -h` lists them too.
+Each setting is an environment variable, or a line in `~/.config/awl/settings`. `awl -h` lists them too.
+
+## The settings file
+
+`awl setup` asks for your model's server, key, model and mode and writes them there. Every setting below can go in it:
+
+    # one on a line: NAME=value
+    AWL_URL=https://api.example.com
+    AWL_KEY=your-api-key
+    AWL_MODE=ask
+
+- **The environment wins.** A variable that is set, also to nothing, is used in place of the file's line.
+  `AWL_MODE=plan awl` changes one run.
+- **A key stays with its server.** If the environment names another `AWL_URL` than the file, the file's `AWL_KEY` and
+  `AWL_KEY_CMD` are not used. The same goes for the advisor's.
+- **The value** is the rest of the line, as it is: no `$NAME` and no `~`. Quotes around all of it are taken off, and
+  `export` before the name is allowed. A comment has a line of its own.
+- **A line that is no setting** stops awl with its number (exit 2); so does a setting that is there twice.
+- **Where.** `$XDG_CONFIG_HOME/awl/settings`, else `~/.config/awl/settings`; up to 16 KB. The model's commands can neither
+  read nor write it, and a file they could have written is not used ([safety.md](safety.md)): one in `/tmp`, in the
+  project you start awl in (your home folder is fine), or behind a link in a folder of yours. awl then says so.
+
+## All settings
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `AWL_URL` | `http://127.0.0.1:12434` | OpenAI-compatible server: `http://` or `https://`, an address or a host name (resolved through /etc/hosts and the resolv.conf nameservers), with an optional path (`https://openrouter.ai/api`; a path ending in `/v1`, `/openai` or `/openapi` is used as it is, any other gets `/v1` added). `gcp`: Vertex AI in the accounts file's project ([quota.md](quota.md#vertex-ai-as-awls-own-model-server)) |
+| `AWL_SETTINGS` | unset | `off`: the settings file is not read (clean evals and benchmarks). Only in the environment |
 | `AWL_CA_FILE` | system bundle | PEM file of trusted CAs for `https://` (default: the first of /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, /etc/ssl/ca-bundle.pem, /etc/ssl/cert.pem) |
 | `AWL_MODEL` | first model the server lists | model id; `--model` sets it for one run |
 | `AWL_KEY` | Local AI gateway key, if `AWL_URL` is `localhost` or `127.*` | bearer token |

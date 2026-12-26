@@ -193,7 +193,7 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
     var n: usize = 0;
     for (sys.envp) |e| {
         const s = std.mem.span(e);
-        if (std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
+        if (std.mem.startsWith(u8, s, "AWL_SETTINGS=") or std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
         if (url_e != null and std.mem.startsWith(u8, s, "AWL_URL=")) continue;
         if (effort_e != null and std.mem.startsWith(u8, s, "AWL_REASONING=")) continue;
         if (agy_e != null and std.mem.startsWith(u8, s, "AWL_AGY_MODEL=")) continue;
@@ -204,12 +204,12 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
         if (cmd_e != null and std.mem.startsWith(u8, s, "AWL_KEY_CMD=")) continue;
         if (dl_e != null and std.mem.startsWith(u8, s, "AWL_DEADLINE=")) continue;
         if (sub and std.mem.startsWith(u8, s, "AWL_BUDGET_TOKENS=")) continue;
-        if (n + 11 >= c.env.len) break;
+        if (n + 12 >= c.env.len) break;
         c.env[n] = e;
         n += 1;
     }
     const net_e: ?[:0]const u8 = if (sub) "AWL_NETWORK=off" else null;
-    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e, dl_e, bt_e }) |e| if (e) |v| {
+    for ([_]?[:0]const u8{ "AWL_SETTINGS=off", model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e, dl_e, bt_e }) |e| if (e) |v| {
         c.env[n] = v.ptr;
         n += 1;
     };
@@ -1364,9 +1364,9 @@ test "childEnv: a background agent runs agy on the /agy model one, over AWL_AGY_
     var got = Buf.init(1 << 16);
     defer got.free();
     for ([_]?[]const u8{ null, "gemini-4-flash", "" }, [_][]const u8{
-        "AWL_AGY_MODEL=gemini-4-neon-medium\nHOME=/h\nAWL_MODEL=m\nAWL_MODE=auto\n",
-        "HOME=/h\nAWL_MODEL=m\nAWL_MODE=auto\nAWL_AGY_MODEL=gemini-4-flash\n",
-        "HOME=/h\nAWL_MODEL=m\nAWL_MODE=auto\nAWL_AGY_MODEL=\n",
+        "AWL_AGY_MODEL=gemini-4-neon-medium\nHOME=/h\nAWL_SETTINGS=off\nAWL_MODEL=m\nAWL_MODE=auto\n",
+        "HOME=/h\nAWL_SETTINGS=off\nAWL_MODEL=m\nAWL_MODE=auto\nAWL_AGY_MODEL=gemini-4-flash\n",
+        "HOME=/h\nAWL_SETTINGS=off\nAWL_MODEL=m\nAWL_MODE=auto\nAWL_AGY_MODEL=\n",
     }) |m, want| {
         try std.testing.expect(agy.setModel(m));
         const env = childEnv(&c, "m", "auto", false).?;
@@ -1383,7 +1383,7 @@ test "childEnv: a background agent runs agy on the /agy model one, over AWL_AGY_
 test "childEnvAt: an advisor on another server gets its own key, never this awl's" {
     const saved = sys.envp;
     defer sys.envp = saved;
-    const e = [_][*:0]const u8{ "AWL_URL=http://small:1", "AWL_KEY=parent-key", "AWL_KEY_CMD=echo p", "AWL_AUTH=google", "AWL_CTX=32768", "HOME=/h", "AWL_REASONING=high" };
+    const e = [_][*:0]const u8{ "AWL_URL=http://small:1", "AWL_KEY=parent-key", "AWL_KEY_CMD=echo p", "AWL_AUTH=google", "AWL_CTX=32768", "AWL_SETTINGS=", "HOME=/h", "AWL_REASONING=high" };
     sys.envp = &e;
     var c: ChildEnv = .{};
     const env = childEnvAt(&c, "big", "plan", true, .{ .url = "https://big.example/v1", .key_cmd = "echo a" }).?;
@@ -1394,7 +1394,7 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.add(std.mem.span(v));
         got.byte('\n');
     }
-    try std.testing.expectEqualStrings("HOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_URL=https://big.example/v1\nAWL_NETWORK=off\nAWL_KEY_CMD=echo a\n", got.items());
+    try std.testing.expectEqualStrings("HOME=/h\nAWL_REASONING=high\nAWL_SETTINGS=off\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_URL=https://big.example/v1\nAWL_NETWORK=off\nAWL_KEY_CMD=echo a\n", got.items());
     // the same server: its key stays, an advisor key replaces it
     got.reset();
     const env2 = childEnvAt(&c, "big", "plan", true, .{ .key = "adv" }).?;
@@ -1403,7 +1403,7 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.add(std.mem.span(v));
         got.byte('\n');
     }
-    try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
+    try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_SETTINGS=off\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
 }
 
 test "childEnv: an effort named for this awl reaches the child as AWL_REASONING, over the inherited one" {
@@ -1441,7 +1441,7 @@ test "childEnv: an effort named for this awl reaches the child as AWL_REASONING,
         defer want.free();
         want.add("HOME=/h\n");
         if (x.child.len == 0) want.add("AWL_REASONING=low\n");
-        want.add("AWL_MODEL=m\nAWL_MODE=auto\n");
+        want.add("AWL_SETTINGS=off\nAWL_MODEL=m\nAWL_MODE=auto\n");
         if (x.child.len > 0) want.print("AWL_REASONING={s}\n", .{x.child});
         try std.testing.expectEqualStrings(want.items(), got.items());
     }

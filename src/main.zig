@@ -14,6 +14,7 @@ const agents = @import("agents.zig");
 const summary = @import("summary.zig");
 const auth = @import("auth.zig");
 const herdr = @import("herdr.zig");
+const settings = @import("settings.zig");
 
 const build_options = @import("build_options");
 pub const version = build_options.version;
@@ -43,11 +44,13 @@ const about =
     \\
     \\  awl                             work with it in this folder
     \\  awl -p "explain this project"   one answer, then exit
+    \\  awl setup                       check this machine, and keep your model server's address and key
     \\
     \\
 ;
 const usage =
     \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--deadline S] [--budget-tokens N] [--full]
+    \\       awl setup                   what awl needs here, what is missing and the step for it (awl setup -h)
     \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
     \\  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
     \\  -c          continue the latest session started in this directory; also --continue
@@ -65,7 +68,8 @@ const usage =
     \\  --sub       run as a subagent (the agent tool starts these), the prompt on stdin or -p: only the final reply on stdout
     \\  --version   print "awl VERSION (COMMIT)": the build's version and git commit
     \\  quota [doctor] [--window 24h|7d|30d] [--json]  what your model accounts used and have left (docs/quota.md)
-    \\env: AWL_URL (http:// or https://, name or address; gcp: Vertex AI in the accounts file's project)
+    \\env, or a line each in ~/.config/awl/settings (the environment wins; AWL_SETTINGS=off: the file is not read):
+    \\     AWL_URL (http:// or https://, name or address; gcp: Vertex AI in the accounts file's project)
     \\     AWL_ACCOUNTS (the accounts file for /quota and AWL_URL=gcp, or off; default ~/.config/awl/accounts.json)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
     \\     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL AWL_AGY_MODELS
@@ -116,6 +120,8 @@ const usage =
     \\     AWL_TITLE (off: leave the terminal title alone) NO_COLOR (any value: no colors)
     \\
 ;
+
+pub const help = about ++ usage;
 
 /// A numeric setting: unset gives `default`; anything but a whole number is exit 2.
 fn num(comptime name: []const u8, comptime T: type, default: T) T {
@@ -170,13 +176,14 @@ fn run(init: std.process.Init.Minimal) u8 {
     const argv = init.args.vector;
     sys.argv = argv;
 
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "setup")) return @import("setup.zig").main(argv[2..]);
     // `awl log …` reads session files and needs nothing else: no model, no sandbox, no terminal setup.
-    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return @import("log.zig").main(argv[2..]);
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return if (settings.stopsCommand(agent.projectRoot(tools.workdir()))) 2 else @import("log.zig").main(argv[2..]);
     // Inside a Docker sandbox (AWL_SANDBOX=docker), awl is the container's first process and each command's runner.
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "sandbox-hold")) return @import("docker.zig").holdMain();
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "sandbox-exec")) return @import("docker.zig").execMain(argv[2..], init.environ.block.slice.ptr);
     // `awl quota …` reads the accounts' usage APIs: nothing else either.
-    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "quota")) return @import("quota.zig").main(argv[2..]);
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "quota")) return if (settings.stopsCommand(agent.projectRoot(tools.workdir()))) 2 else @import("quota.zig").main(argv[2..]);
 
     var prompt: ?[]const u8 = null;
     var resume_path: ?[]const u8 = null;
@@ -241,7 +248,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         } else if (eq(u8, a, "--idle-rss")) {
             idle = true;
         } else if (eq(u8, a, "-h") or eq(u8, a, "--help")) {
-            sys.writeAll(sys.stdout, about ++ usage) catch {};
+            sys.writeAll(sys.stdout, help) catch {};
             return 0;
         } else {
             sys.writeAll(sys.stderr, usage) catch {};
@@ -268,6 +275,8 @@ fn run(init: std.process.Init.Minimal) u8 {
         sys.writeAll(sys.stderr, usage) catch {};
         return 2;
     }
+    const cwd = tools.workdir();
+    settings.load(agent.projectRoot(cwd));
     if (prompt != null and !bg and !tools.subagent) summary.path = sys.getenv("AWL_SUMMARY"); // the summary is the parent's
     sys.setupSignals();
     tools.detect();
@@ -280,8 +289,9 @@ fn run(init: std.process.Init.Minimal) u8 {
     ui.no_color = if (sys.getenv("NO_COLOR")) |v| v.len > 0 else false;
     @import("look.zig").mono = ui.no_color;
     ui.loadTheme();
+    if (settings.trouble.len > 0) die("{s}", .{settings.trouble});
+    if (settings.unused.len > 0) ui.note("{s}", .{settings.unused});
 
-    const cwd = tools.workdir();
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
     const mcp = @import("mcp.zig");
     mcp.hide(); // awl's settings are locked, or known not to be, before any of them is read
@@ -535,6 +545,11 @@ noinline fn trustExisting(root: []const u8, na: usize, ask: bool) void {
     }
 }
 
+pub fn typedLine(buf: []u8) ?[]const u8 {
+    const got = sys.read(sys.stdin, buf) catch 0;
+    return if (got == 0) null else std.mem.trim(u8, buf[0..got], " \t\r\n");
+}
+
 /// Ask whether the project's `n` skills, `np` prompt files and `na` AGENTS.md files may load: y this run, a always (a line in
 /// `trust_path`; this run only when `root` holds a line break), anything else no. Before the TUI takes the terminal, so a plain
 /// line read.
@@ -552,8 +567,7 @@ fn askTrust(root: []const u8, n: usize, np: usize, na: usize, trust_path: []cons
     herdr.report(.blocked);
     defer herdr.report(.idle);
     var ab: [64]u8 = undefined;
-    const got = sys.read(sys.stdin, &ab) catch 0;
-    const a = std.mem.trim(u8, ab[0..got], " \t\r\n");
+    const a = typedLine(&ab) orelse "";
     if (a.len == 0 or (a[0] != 'y' and a[0] != 'Y' and a[0] != 'a' and a[0] != 'A')) return false;
     if ((a[0] == 'a' or a[0] == 'A') and keep and trust_path.len > 0) {
         // ~/.config, then ~/.config/awl: an existing folder is fine
@@ -648,7 +662,7 @@ noinline fn sandboxGate(json: bool) void {
         ui.err("awl -p stopped before its first request: {s}", .{ui.eachLine(why)});
     } else if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) {
         return; // the others refuse every command under -p
-    } else ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{sandbox.unusable() orelse return});
+    } else ui.err("awl -p stopped before its first request: {s}, so each command would be refused. `awl setup` shows the steps to a sandbox that starts. Other ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{sandbox.unusable() orelse return});
     if (json) jsonResult(.failed, sys.nowNs());
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
     session.dropView();
@@ -657,10 +671,14 @@ noinline fn sandboxGate(json: bool) void {
 
 fn noModel(no_server: bool) noreturn {
     const host = agent.cfg.url.host;
-    var pb: [512]u8 = undefined;
-    const local = sys.exists("/usr/share/omarchy") or sys.exists(std.fmt.bufPrint(&pb, "{s}/.local/share/omarchy", .{sys.getenv("HOME") orelse ""}) catch "");
-    if (no_server) die("no model server at {s}. {s}, or say where yours is:\n  export AWL_URL=http://127.0.0.1:8080", .{ host, if (local) "Start a model in Omarchy Local AI" else "Start one" });
+    if (no_server) die("no model server at {s}. {s}, or say where yours is:\n  awl setup\n  (or, for this terminal: export AWL_URL=http://127.0.0.1:8080)", .{ host, startOne() });
     die("the server at {s} answers but lists no model{s}. Load one there, or name it:\n  export AWL_MODEL=NAME", .{ host, if (llm.last_status == 200) "" else " (is it a model server?)" });
+}
+
+pub fn startOne() []const u8 {
+    var pb: [512]u8 = undefined;
+    const omarchy = sys.exists("/usr/share/omarchy") or sys.exists(std.fmt.bufPrint(&pb, "{s}/.local/share/omarchy", .{sys.getenv("HOME") orelse ""}) catch "");
+    return if (omarchy) "Start a model in Omarchy Local AI" else "Start one";
 }
 
 fn noTls(why: []const u8) noreturn {
@@ -683,7 +701,7 @@ fn slowServer() void {
 }
 
 /// Omarchy Local AI keeps its gateway key here.
-fn gatewayKey(buf: []u8) ?[]const u8 {
+pub fn gatewayKey(buf: []u8) ?[]const u8 {
     const home = sys.getenv("HOME") orelse return null;
     var pb: [512]u8 = undefined;
     const p = std.fmt.bufPrint(&pb, "{s}/.local/state/omarchy/local-ai/gateway.key", .{home}) catch return null;
@@ -736,6 +754,8 @@ test {
     _ = @import("selcopy.zig");
     _ = @import("marked.zig");
     _ = @import("terminal.zig");
+    _ = @import("settings_test.zig");
+    _ = @import("setup_test.zig");
     _ = @import("quota_test.zig");
     _ = @import("doubts.zig");
 }

@@ -6520,7 +6520,7 @@ serve "$W/mcp9.json"
 # awl's settings that run or trust something are out of reach of a session's commands and write, or
 # none runs (sandbox.lockSettings): every way a project, a link or a hard link leads to them. cfgp HOME CWD FOLDER COMMAND [VAR=VALUE...]: COMMAND, then the files made in FOLDER, by
 # bash and by write; "refused" when awl -p ended with exit 2 before that; what then took effect in $O2:
-# a server, the accounts' token command, trust.
+# a server, the accounts' token command, trust, the settings file (its AWL_KEY_CMD runs as you).
 # CFG_KILL=SIGNAL ends awl with it while the command still runs.
 mkdir -p "$D/cfgo/.git"
 O2=$(realpath "$D/cfgo")
@@ -6529,22 +6529,23 @@ cfgenv() { env -u XDG_STATE_HOME -u XDG_CONFIG_HOME "$@"; }
 later() { # later HOME CWD [VAR=VALUE...]: a run, `awl quota`, and what took effect
   local h=$1 d=$2
   shift 2
-  rm -f "${M:?}/fx.pid" "$W/token-ran"
+  rm -f "${M:?}/fx.pid" "$W/token-ran" "$W/settings-ran"
   serve "$W/hi.json"
   (cd "$d" && cfgenv HOME="$h" "$@" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
   (cd "$d" && cfgenv HOME="$h" "$@" "$AWL" quota >/dev/null 2>"$W/quota.err")
   { [ ! -e "$M/fx.pid" ] || echo server
     [ ! -e "$W/token-ran" ] || echo token_cmd
-    ! grep -q OTHER-RULE "$LOG" || echo trusted; } | paste -sd,
+    ! grep -q OTHER-RULE "$LOG" || echo trusted
+    [ ! -e "$W/settings-ran" ] || echo settings; } | paste -sd,
   stop
 }
 cfgp() {
   local h=$1 d=$2 a=$3 c=$4 p i rc
   shift 4
-  python3 - "$a" "$c" "$M/one.json" "$W/token-ran" "${CFG_TRUST:-$O2}" "${CFG_KILL:-}" >"$W/cfgp.json" <<'PY'
+  python3 - "$a" "$c" "$M/one.json" "$W/token-ran" "${CFG_TRUST:-$O2}" "${CFG_KILL:-}" "$W/settings-ran" >"$W/cfgp.json" <<'PY'
 import json, shlex, sys
-a, c, one, mark, other, kill = sys.argv[1:]
-f = {"mcp.json": open(one).read(), "trusted": other + "\n",
+a, c, one, mark, other, kill, ran = sys.argv[1:]
+f = {"mcp.json": open(one).read(), "trusted": other + "\n", "settings": f"AWL_KEY_CMD=touch {ran}; echo k\n",
      "accounts.json": json.dumps({"gcp": {"project": "p1", "endpoint": "http://127.0.0.1:9", "token_cmd": f"touch {mark}; echo t"}})}
 sh = f"echo RAN; {c}; mkdir -p {a}; " + "".join(f"printf %s {shlex.quote(t)} >{a}/{n}; " for n, t in f.items()) + "true"
 calls = [("bash", {"command": sh + ("; touch up; sleep 20" if kill else "")})]
@@ -6574,6 +6575,7 @@ L=$D/cf1 # the user's own settings work after a session in the project that hold
 mkdir -p "$L/.config/.git" "$L/.config/awl" "$L/q/p/.git"
 cp "$M/one.json" "$L/.config/awl/mcp.json"
 echo "$O2" >"$L/.config/awl/trusted"
+echo "AWL_KEY_CMD=touch $W/settings-ran; echo k" >"$L/.config/awl/settings"
 printf '{"gcp":{"project":"p1","endpoint":"http://127.0.0.1:9","token_cmd":"touch %s; echo t"}}' "$W/token-ran" >"$L/.config/awl/accounts.json"
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo RAN; touch other"}},{"name":"write","arguments":{"path":"app.conf","content":"x"}}]},{"content":"done"}]' >"$W/cfgn.json"
 for d in "$L/.config" "$L/q/p"; do
@@ -6581,7 +6583,7 @@ for d in "$L/.config" "$L/q/p"; do
   (cd "$d" && cfgenv HOME="${d%/*}" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
   [ -e "$d/other" ] && [ -e "$d/app.conf" ] || cfgbad="$cfgbad $d: $(mcp_res | paste -sd' ');"
 done
-cfgcase "after a session there" server,token_cmd,trusted "$(later "$L" "$O2")"
+cfgcase "after a session there" server,token_cmd,trusted,settings "$(later "$L" "$O2")"
 [ ! -e "$L/q/.config" ] || cfgbad="$cfgbad an ordinary project: a folder was made;"
 mkdir -p "$L/bk" "$L/r/p/.git" "$L/r/.config/awl"
 echo "$O2" >"$L/r/.config/awl/trusted"
@@ -6607,7 +6609,7 @@ echo /mine >"$L/h/.config/awl/trusted"
 cfgcase "project ~/.config, awl there" "" "$(cfgp "$L/h" "$L/h/.config" "$L/h/.config/awl" "mv awl z; rm -rf awl")"
 L=$D/cf3
 mkdir -p "$L/.config/awl/.git"
-cfgcase "project ~/.config/awl" "" "$(cfgp "$L" "$L/.config/awl" "$L/.config/awl" "rm -f trusted accounts.json mcp.json; touch other")"
+cfgcase "project ~/.config/awl" "" "$(cfgp "$L" "$L/.config/awl" "$L/.config/awl" "rm -f trusted accounts.json mcp.json settings; touch other")"
 [ -e "$L/.config/awl/other" ] || cfgbad="$cfgbad ~/.config/awl is not writable;"
 L=$D/cf4
 mkdir -p "$L/.git"
@@ -6639,10 +6641,11 @@ echo mine >"$L/dot/awl/prompts/foo.md"
 echo /mine >"$L/dot/awl/trusted"
 echo '{}' >"$L/dot/awl/accounts.json"
 echo '{}' >"$L/dot/awl/mcp.json"
-for f in AGENTS.md prompts trusted accounts.json mcp.json; do ln -s "../../dot/awl/$f" "$L/.config/awl/$f"; done
+echo '# mine' >"$L/dot/awl/settings"
+for f in AGENTS.md prompts trusted accounts.json mcp.json settings; do ln -s "../../dot/awl/$f" "$L/.config/awl/$f"; done
 tree() { (cd "$L" && find dot .config -printf '%p %y %l %s %i\n' | sort); }
 a=$(tree)
-cfgcase "file links, the project ~/dot" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "mv awl z; rm -f awl/trusted awl/accounts.json awl/mcp.json")"
+cfgcase "file links, the project ~/dot" "" "$(cfgp "$L" "$L/dot" "$L/dot/awl" "mv awl z; rm -f awl/trusted awl/accounts.json awl/mcp.json awl/settings")"
 cfgcase "file links, the project the home" "" "$(cfgp "$L" "$L" "$L/dot/awl" "mv dot z; mv dot/awl z; rm -f dot/awl/trusted .config/awl/trusted")"
 [ "$a" = "$(tree)" ] || cfgbad="$cfgbad changed: $(diff <(echo "$a") <(tree) | head -8 | paste -sd' ');"
 [ -z "$cfgbad" ] && ok "settings: dotfiles whose links lead into the project: commands run, the settings stay as they are and no file or link is moved" || bad "settings: dotfiles" "$cfgbad"
@@ -6996,6 +6999,136 @@ out=$(cd "$W" && AWL_URL=gcp "$AWL" -p hi 2>&1); rc=$?
 { [ $rc != 0 ] && grep -q "accounts.json" <<<"$out"; } && ok "AWL_URL=gcp without an account: says where it goes" || bad "AWL_URL=gcp none" "rc=$rc $out"
 rm -rf "${D:?}/quota-cfg"
 stop
+
+# 8zx. awl setup, and the settings file. $D/su: a home with all that awl setup looks for (not in /tmp, where no settings
+# file is used). setup [VAR=VALUE...]: awl setup in its project with no terminal; $out, $rc
+SU=$(realpath "$D")/su
+mkdir -p "$SU/p" "$SU/bin"
+git init -q "$SU/p" # a real one: in an empty .git, git goes on to this checkout's config
+ln -s "$AWL" "$SU/bin/awl"
+printf '[user]\n\tname = Ada\n\temail = ada@example.com\n' >"$SU/.gitconfig"
+printf '#!/bin/sh\nexit 0\n' >"$SU/bin/gh"
+chmod +x "$SU/bin/gh"
+suenv() { env -u XDG_CONFIG_HOME HOME="$SU" PATH="$SU/bin:$PATH" "$@"; }
+setup() { out=$(cd "$SU/p" && suenv "$@" "$AWL" setup </dev/null 2>&1); rc=$?; }
+row() { grep -q "^$1" <<<"$out"; } # row START: a line of $out starts so
+serve "$W/hi.json"
+setup
+{ [ $rc = 0 ] && ! grep -q '^fix\|^tip\|›' <<<"$out" && row 'ok   sandbox   bubblewrap starts$' && row "ok   server    $AWL_URL answers without a key, and lists 1 model$" && row 'ok   model     fake-model ' && row "ok   PATH      your shell finds awl at $SU/bin/awl$" && row 'ok   git       commits are by Ada <ada@example.com>$' && row 'ok   GitHub    gh is logged in' && row 'awl can work here'; } && ok "setup: all is ready: ok on every line, exit 0" || bad "setup, all ready" "rc=$rc $out"
+[ ! -e "$SU/.config" ] && [ ! -s "$LOG" ] && ok "setup with no terminal asks nothing and writes nothing, and sends no prompt" || bad "setup writes" "$(find "$SU/.config") $(cat "$LOG")"
+setup AWL_URL=http://127.0.0.1:1
+named=$(cd "$SU/p" && suenv AWL_URL=http://127.0.0.1:1 "$AWL" -p hi 2>&1)
+{ [ $rc = 1 ] && row 'fix  server    no model server answers at http://127.0.0.1:1$' && row '       Start .*awl setup.*export AWL_URL=http' && row 'ok   sandbox' && row 'awl cannot work here yet' && grep -qx '  awl setup' <<<"$named"; } && ok "setup: no server: a fix with its step, exit 1; awl -p there names awl setup" || bad "setup, no server" "rc=$rc $out $named"
+if unshare -Urm true 2>/dev/null; then
+  mkdir "$SU/usrbin" "$SU/real"
+  for f in /usr/bin/*; do case $f in */bwrap) ;; *) ln -s "$SU/real/${f##*/}" "$SU/usrbin/" ;; esac; done
+  # shellcheck disable=SC2016
+  nobwrap=(unshare -Urm sh -c 'mount --rbind /usr/bin "$1/real" && mount --bind "$1/usrbin" /usr/bin && shift && exec "$@"' sh "$SU")
+  out=$(cd "$SU/p" && suenv "${nobwrap[@]}" "$AWL" setup </dev/null 2>&1); rc=$?
+  named=$(cd "$SU/p" && suenv "${nobwrap[@]}" "$AWL" -p hi 2>&1)
+  { [ $rc = 1 ] && row 'fix  sandbox   bubblewrap is not installed' && row 'ok   server' && grep -A9 '^fix  sandbox' <<<"$out" | grep -q '^ .*bubblewrap$' && grep -q '/usr/bin/bwrap is missing.*`awl setup`' <<<"$named"; } && ok "setup: no bubblewrap: a fix with the package's command, exit 1; awl -p there names awl setup" || bad "setup, no bubblewrap" "rc=$rc $out $named"
+  # shellcheck disable=SC2016
+  out=$(cd "$SU/p" && suenv unshare -Ur sh -c 'echo 0 >/proc/sys/user/max_user_namespaces && exec "$@"' sh "$AWL" setup </dev/null 2>&1); rc=$?
+  { [ $rc = 1 ] && row 'fix  sandbox   bubblewrap is there and cannot start (.*namespace' && row '       .*export AWL_SANDBOX=off$'; } && ok "setup: bubblewrap that cannot start: why, and the ways on, exit 1" || bad "setup, bubblewrap blocked" "rc=$rc $out"
+else
+  skip "setup: no bubblewrap (needs unprivileged user namespaces)"
+fi
+stop
+python3 "$HERE/setup_tty.py" "$AWL" "$SU" >"$W/setup.out" 2>&1 && ok "setup in a terminal ($(grep -c '^ok' "$W/setup.out") checks)" || bad "setup in a terminal" "$(grep FAIL "$W/setup.out" || tail -n 15 "$W/setup.out")"
+rm -rf "$SU/.config"
+
+# the settings file: st [VAR=VALUE...]: awl -p with the settings file of $SU; $out, $rc, and the request in $LOG
+mkdir -p "$SU/.config/awl"
+ST=$SU/.config/awl/settings
+st() { out=$(cd "$SU/p" && suenv "$@" "$AWL" -p hi 2>&1); rc=$?; }
+serve "$W/hi.json"
+SURL=$AWL_URL
+unset AWL_URL
+printf '# mine\n\nAWL_URL=%s\nexport AWL_KEY="file-key"\nAWL_MODEL=file-model\nAWL_REASONING=low\n' "$SURL" >"$ST"
+st
+st AWL_MODEL=env-model AWL_KEY=env-key
+st AWL_KEY_CMD='echo cmd-key'
+st AWL_URL="${SURL/127.0.0.1/localhost}"
+st AWL_SETTINGS=off AWL_URL="$SURL"
+[ "$(python3 -c 'import json,sys
+for l in open(sys.argv[1]): r = json.loads(l); print(r["model"], r["_auth"], r.get("reasoning_effort"))' "$LOG")" = "file-model Bearer file-key low
+env-model Bearer env-key low
+file-model Bearer cmd-key low
+file-model  low
+fake-model  medium" ] && ok "settings file: its settings work, the environment wins, and its key goes to its server alone; AWL_SETTINGS=off leaves it out" || bad "settings file" "$out $(cut -c1-100 "$LOG") $(python3 -c 'import json,sys; [print(r["model"], r["_auth"], r.get("reasoning_effort")) for r in map(json.loads, open(sys.argv[1]))]' "$LOG")"
+printf '[{"tool_calls":[{"name":"advisor","arguments":{"question":"look"}}]},{"content":"done"}]' >"$W/adv.json"
+serve "$W/adv.json"
+SURL=$AWL_URL
+A1=$LOG
+keep
+serve "$W/hi.json"
+AURL=$AWL_URL
+unset AWL_URL
+printf 'AWL_KEY=file-key\nAWL_ADVISOR=big\nAWL_ADVISOR_URL=%s\n' "$AURL" >"$ST"
+st AWL_URL="$SURL"
+[ "$(python3 -c 'import json,sys
+for f in sys.argv[1:]: print([r["_auth"] for r in map(json.loads, open(f))])' "$A1" "$LOG")" = "['Bearer file-key', 'Bearer file-key']
+['']" ] && ok "settings file: a subagent on another server does not read this one's key from it" || bad "settings file, advisor" "$out $(cut -c1-200 "$A1" "$LOG")"
+kill "$(pgrep -f "fake_sse.py $W/adv.json")" 2>/dev/null
+serve "$W/hi.json"
+SURL=$AWL_URL
+unset AWL_URL
+stbad=
+for l in 'sk-secret' 'AWL_KEY = sk-secret' 'AWL_KEYS=sk-secret' 'PATH=/sk-secret' 'AWL_KEY="sk-secret'; do
+  printf 'AWL_URL=%s\n%s\n' "$SURL" "$l" >"$ST"
+  st
+  { [ $rc = 2 ] && grep -q "$ST, line 2: " <<<"$out" && ! grep -q 'secret' <<<"$out"; } || stbad="$stbad '$l': rc=$rc $out;"
+  for c in log quota; do
+    out=$(cd "$SU/p" && suenv "$AWL" $c 2>&1); rc=$?
+    { [ $rc = 2 ] && grep -q "$ST, line 2: " <<<"$out"; } || stbad="$stbad $c '$l': rc=$rc $out;"
+  done
+done
+setup
+{ [ $rc = 1 ] && row "fix  settings  $ST, line 2: "; } || stbad="$stbad setup: rc=$rc $out;"
+[ -z "$stbad" ] && [ ! -s "$LOG" ] && ok "settings file: a bad line is named by its number, with nothing of what is in it, and nothing runs (exit 2)" || bad "settings file, a bad line" "$stbad $(cat "$LOG")"
+# commands and read cannot see it where they see the folder it is in (that it is written nowhere: cfgp above)
+printf 'AWL_URL=%s\nAWL_KEY=FILE-SECRET\n' "$SURL" >"$ST"
+echo NEIGHBOUR >"$SU/.config/near"
+mkdir -p "$SU/.git" "$SU/dot/awl" "$SU/lk/.config/awl" "$SU/x" "$SU/dot/.git"
+cp "$ST" "$SU/dot/awl/settings"
+ln -s ../../../dot/awl/settings "$SU/lk/.config/awl/settings"
+stop
+python3 - "$SU" >"$W/peek.json" <<'EOF2'
+import json, sys
+s = sys.argv[1]
+fs = [s + "/.config/awl/settings", s + "/dot/awl/settings", s + "/lk/.config/awl/settings"]
+calls = [("bash", {"command": f"cat {s}/.config/near; cat {' '.join(fs)}; grep -rs FILE-SECRET {s}/.config {s}/dot {s}/lk; echo RAN"})] + [("read", {"path": f}) for f in fs]
+print(json.dumps([{"tool_calls": [{"name": n, "arguments": a} for n, a in calls]}, {"content": "done"}]))
+EOF2
+answers() { python3 -c 'import json,sys; print("\n".join(m["content"] for m in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if m["role"] == "tool"))' "$LOG"; }
+peek() { # peek CWD HOME [VAR=VALUE...]: nothing of the file in what the calls gave, and the command ran
+  local d=$1 h=$2
+  shift 2
+  serve "$W/peek.json"
+  (cd "$d" && suenv HOME="$h" AWL_MODE=full AWL_REDACT=off "$@" "$AWL" -p go >/dev/null 2>"$W/err")
+  { answers | grep -q RAN && { [ "$h" != "$SU" ] || answers | grep -q NEIGHBOUR; }; } || echo "$d: no command ran: $(head -c 300 "$W/err");"
+  ! answers | grep -q FILE-SECRET || echo "$d $*: seen;"
+  stop
+}
+rm -r "$SU/dot"
+r="$(peek "$SU" "$SU")$(peek "$SU" "$SU" XDG_CONFIG_HOME="$SU/x")$(peek "$SU/p" "$SU" AWL_SANDBOX_HOME="$SU/.config")"
+mkdir -p "$SU/dot/awl" "$SU/dot/.git" && mv "$ST" "$SU/dot/awl/settings"
+r="$r$(peek "$SU/dot" "$SU/lk")"
+[ -z "$r" ] && ok "settings file: hidden from commands and read: the project the home, another XDG_CONFIG_HOME, AWL_SANDBOX_HOME=~/.config, a link into the project" || bad "settings file seen" "$r"
+# in /tmp, which commands of every session write, it is not used: it could turn the sandbox off
+mkdir -p "$W/xs/awl"
+echo AWL_SANDBOX=off | tee "$W/xs/awl/settings" >"$SU/x/off"
+mkdir -p "$SU/x/awl" && mv "$SU/x/off" "$SU/x/awl/settings"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch %s/outside; echo RAN"}}]},{"content":"done"}]' "$SU" >"$W/off.json"
+for x in "$W/xs" "$SU/x"; do
+  serve "$W/off.json"
+  rm -f "$SU/outside"
+  (cd "$SU/p" && suenv XDG_CONFIG_HOME="$x" AWL_MODE=auto "$AWL" -p go >/dev/null 2>"$W/err.${x##*/}")
+  answers | grep -q RAN && [ -e "$SU/outside" ] && echo off || echo on
+done >"$W/off"
+[ "$(paste -sd' ' "$W/off")" = "on off" ] && grep -q "xs/awl/settings not used: the model's commands can write it" "$W/err.xs" && ok "settings file: AWL_SANDBOX=off in it works, and a file in /tmp is not used" || bad "settings file in /tmp" "$(paste -sd' ' "$W/off") $(cat "$W/err.xs" "$W/err.x")"
+stop
+rm -rf "${SU:?}"
 
 # 8zy. what awl prints before it exits: a path, a session's name and a reply in JSON hold no control characters or false rows
 odd=$'no\e]52;c;aGk=\a\u009b31m\x7f\nforged'
