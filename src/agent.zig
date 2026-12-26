@@ -315,7 +315,7 @@ pub fn setEffort(value: ?[]const u8) bool {
     effort_refused = false;
     effort_refused_by_profile = false;
     if (!same) {
-        if (session.event("effort", sys.wallMs())) |w| {
+        if (session.event(.effort, sys.wallMs())) |w| {
             w.add(",\"from\":");
             bufm.str(w, userEffort() orelse "");
             w.add(",\"to\":");
@@ -622,7 +622,7 @@ pub fn setModel(name: []const u8) void {
 /// Session `model` record: `from`, `to`, and `step` (model replies so far), so `awl log` and
 /// mining can split a run at the switch. A unit test that opened no session writes nothing.
 fn switchRecord(from: []const u8, to: []const u8) void {
-    const w = session.event("model", sys.wallMs()) orelse return;
+    const w = session.event(.model, sys.wallMs()) orelse return;
     w.add(",\"from\":");
     bufm.str(w, from);
     w.add(",\"to\":");
@@ -637,7 +637,7 @@ fn switchRecord(from: []const u8, to: []const u8) void {
 /// resumed or rewound (`how`), so each process that wrote to the file is named in it.
 pub fn sessionStart(how: []const u8) void {
     const bo = @import("build_options");
-    const w = session.event("start", sys.wallMs()) orelse return;
+    const w = session.event(.start, sys.wallMs()) orelse return;
     w.print(",\"how\":\"{s}\",\"version\":\"{s}\",\"commit\":\"{s}\",\"pid\":{d},\"ui\":\"{s}\",\"endpoint\":", .{ how, bo.version, bo.commit[0..@min(7, bo.commit.len)], std.os.linux.getpid(), if (!ui.oneshot) "tui" else if (@import("agents.zig").kind == .bg) "bg" else if (tools.subagent) "sub" else "print" });
     // Scheme and host only: a proxy URL's path or query can carry a token.
     var eb: [300]u8 = undefined;
@@ -1432,7 +1432,7 @@ fn elide() void {
     tally.tokens = std.math.lossyCast(u64, @as(u128, tally.tokens) * weight(plus(sizeOf(head.items()), tally.base)) / covered);
     tally.guessed = tally.tokens;
     forgetCounts();
-    if (session.event("context", sys.wallMs())) |w| {
+    if (session.event(.context, sys.wallMs())) |w| {
         w.print(",\"action\":\"elide\",\"outputs\":{d},\"tokens\":{d}", .{ count, ctxTokens() });
         session.eventEnd();
     }
@@ -1680,7 +1680,7 @@ pub fn promptOf(i: usize) marked.Text {
 }
 
 fn promptRecord(by: []const u8, note_lines: usize) void {
-    const w = session.event("prompt", sys.wallMs()) orelse return;
+    const w = session.event(.prompt, sys.wallMs()) orelse return;
     w.print(",\"note_lines\":{d},\"by\":\"{s}\"", .{ note_lines, if (tools.subagent and std.mem.eql(u8, by, "user")) "parent" else by });
     session.eventEnd();
 }
@@ -1907,7 +1907,7 @@ pub fn run() Outcome {
         .max_steps => .steps,
         inline else => |x| @field(ui.End, @tagName(x)),
     }, run_secs, tools.files_changed.n - files0, std.fmt.bufPrint(&lb, "context {d}.{d}k{s} · {s}", .{ used / 1000, used % 1000 / 100, of, usageShort(token_use.since(used0), &ub) }) catch "");
-    if (session.event("end", sys.wallMs())) |w| {
+    if (session.event(.end, sys.wallMs())) |w| {
         w.print(",\"outcome\":\"{s}\",\"ms\":{d}", .{ @tagName(o), (sys.nowNs() - t0) / std.time.ns_per_ms });
         if (o == .failed) {
             w.add(",\"error\":");
@@ -2138,7 +2138,7 @@ fn runSteps() Outcome {
                 ui.err("the model sent no text and no tool call in 3 replies in a row; no answer was received", .{});
                 return .failed;
             }
-            if (session.event("retry", sys.wallMs())) |w| {
+            if (session.event(.retry, sys.wallMs())) |w| {
                 w.print(",\"reason\":\"empty\",\"n\":{d}", .{empty});
                 session.eventEnd();
             }
@@ -2157,7 +2157,7 @@ fn runSteps() Outcome {
         // A partial tool batch cannot be replayed or sent back as assistant history.
         if (turn.repeat == .bash or turn.repeat == .args) {
             ui.reply.reset();
-            if (session.event("repeat", sys.wallMs())) |w| {
+            if (session.event(.repeat, sys.wallMs())) |w| {
                 w.print(",\"in\":\"{s}\",\"block\":{d}", .{ @tagName(turn.repeat), turn.repeat_block });
                 session.eventEnd();
             }
@@ -2201,7 +2201,7 @@ fn runSteps() Outcome {
         // the three in a row, whichever note follows: a call written as text over and over (a server's parser
         // missing it) gets the text-call note below, which says it did not run.
         if (turn.repeat != .none) {
-            if (session.event("repeat", sys.wallMs())) |w| {
+            if (session.event(.repeat, sys.wallMs())) |w| {
                 w.print(",\"in\":\"{s}\",\"block\":{d}", .{ @tagName(turn.repeat), turn.repeat_block });
                 session.eventEnd();
             }
@@ -2229,7 +2229,7 @@ fn runSteps() Outcome {
         if (turn.n == 0 and out.len == 0) if (textCall()) |tc| {
             // The server's tool-call parser missed a call the model wrote as text: nothing ran, and
             // the reply may not be an answer. Ask again (at most twice in a row); the text never runs.
-            if (session.event("text_call", sys.wallMs())) |w| { // the third one too, before the run fails
+            if (session.event(.text_call, sys.wallMs())) |w| { // the third one too, before the run fails
                 w.add(",\"format\":");
                 bufm.str(w, tc.format);
                 w.add(",\"name\":");
@@ -3417,7 +3417,7 @@ fn requestRecord(t_wall: i64, t0: u64, use: ?Usage, err: ?llm.Error) void {
         .last_ms = if (got) (turn.last_ns - t0) / std.time.ns_per_ms else 0,
         .failed = if (err) |e| @errorName(e) else null,
     });
-    const w = session.event("request", t_wall) orelse return;
+    const w = session.event(.request, t_wall) orelse return;
     w.print(",\"ms\":{d}", .{(sys.nowNs() - t0) / std.time.ns_per_ms});
     if (turn.first_ns > t0) w.print(",\"ttft_ms\":{d},\"last_ms\":{d}", .{ (turn.first_ns - t0) / std.time.ns_per_ms, (turn.last_ns - t0) / std.time.ns_per_ms }) else if (err == null) w.add(",\"ttft_ms\":null"); // an empty reply: no token came (not a record from before ttft_ms)
     w.add(",\"model\":");
@@ -4669,7 +4669,7 @@ fn compact(most: u64) bool {
     forgetCounts();
     estimate();
     refit(most);
-    if (session.event("context", sys.wallMs())) |w| {
+    if (session.event(.context, sys.wallMs())) |w| {
         w.print(",\"action\":\"{s}\",\"dropped\":{d},\"tokens\":{d}", .{ if (retrieve) "reset" else "summary", dropped, ctxTokens() });
         session.eventEnd();
     }
@@ -5430,7 +5430,7 @@ const ToolEv = struct {
     }
 
     fn write(e: ToolEv, name: []const u8, id: []const u8) void {
-        const w = session.event("tool", e.t) orelse return;
+        const w = session.event(.tool, e.t) orelse return;
         w.print(",\"ms\":{d},\"tool\":", .{e.ms});
         bufm.str(w, name[0..@min(name.len, 64)]);
         if (id.len > 0 and id.len <= 256) {

@@ -1873,7 +1873,7 @@ fn shell(cmd: []const u8) void {
     }
     ui.userTool(c);
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
-    if (session.event("shell", t)) |w| {
+    if (session.event(.shell, t)) |w| {
         w.print(",\"ms\":{d},\"ok\":{}", .{ @max(0, sys.wallMs() - t), ok });
         session.eventEnd();
     }
@@ -2071,7 +2071,7 @@ fn isImagePath(w: []const u8) bool {
 }
 
 fn filesBack(files: usize) void {
-    const w = session.event("undo", sys.wallMs()) orelse return;
+    const w = session.event(.undo, sys.wallMs()) orelse return;
     w.print(",\"files\":{d}", .{files});
     session.eventEnd();
 }

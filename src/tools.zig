@@ -123,7 +123,7 @@ fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []co
     const a = f();
     verdict.by = .user;
     if (a == .cancel) verdict.status = .skipped; // the run stops at the question: the call never started
-    if (session.event("approval", at)) |w| {
+    if (session.event(.approval, at)) |w| {
         w.print(",\"ms\":{d},\"for\":\"{s}\",\"answer\":\"{s}\",\"by\":\"user\"", .{ (sys.nowNs() - t0) / std.time.ns_per_ms, what, if (n_prefixes > had) "prefix" else if (a == .cancel) "stop" else @tagName(a) });
         if (n_prefixes > had) {
             w.add(",\"prefix\":");
@@ -139,7 +139,7 @@ fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []co
 pub fn setMode(m: Mode, by: []const u8) void {
     if (m == mode) return;
     mode = m;
-    const w = session.event("mode", sys.wallMs()) orelse return;
+    const w = session.event(.mode, sys.wallMs()) orelse return;
     w.print(",\"mode\":\"{s}\",\"by\":\"{s}\"", .{ @tagName(m), by });
     session.eventEnd();
 }
@@ -157,7 +157,7 @@ pub fn setNetwork(on: bool) usize {
     for (jobs) |j| n += @intFromBool(j.pid != 0 and !j.stopped and linux.errno(linux.kill(j.pid, @enumFromInt(0))) == .SUCCESS);
     sandbox.net = on;
     sandbox.stop();
-    const w = session.event("network", sys.wallMs()) orelse return n;
+    const w = session.event(.network, sys.wallMs()) orelse return n;
     w.print(",\"network\":\"{s}\",\"by\":\"user\"", .{if (on) "on" else "off"});
     session.eventEnd();
     return n;
@@ -3733,7 +3733,7 @@ pub fn sessionCopied(from: u32, upto: u32) void {
 }
 
 fn jobEnded(id: usize, in: *const session.Place, agent: bool, exit: ?u32) void {
-    const w = session.event("job", sys.wallMs()) orelse return;
+    const w = session.event(.job, sys.wallMs()) orelse return;
     w.print(",\"job\":{d}", .{id});
     if (agent) w.add(",\"agent\":true");
     if (exit) |x| w.print(",\"end\":\"exited\",\"exit\":{d}", .{x}) else w.add(",\"end\":\"stopped\"");
