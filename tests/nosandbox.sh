@@ -114,6 +114,9 @@ for mode in "$@"; do
       # in a container it is the container that forbids namespaces, and the page would not help
       if [ ! -e /.dockerenv ] && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
         grep -q 'docs/ubuntu.md' "$W/err" && ok "blocked by Ubuntu's AppArmor: awl names the set-up page" || bad "Ubuntu hint" "$(cat "$W/err")"
+        (cd "$W/proj" && "$AWL" setup </dev/null >"$W/out" 2>&1)
+        rc=$?
+        [ $rc = 1 ] && grep -q "^fix  sandbox   Ubuntu's AppArmor keeps bubblewrap from starting (" "$W/out" && if grep -q '^VERSION_ID="24.04"' /etc/os-release; then grep -qx ' *sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict' "$W/out"; else grep -q 'docs/ubuntu.md$' "$W/out"; fi && ok "blocked by Ubuntu's AppArmor: awl setup prints the commands that load the profile" || bad "awl setup, Ubuntu's AppArmor" "rc=$rc $(cat "$W/out")"
       fi
       got=$(tool_run AWL_SANDBOX=on)
       refused "sandbox cannot start (this host), AWL_SANDBOX=on" 'not run: the sandbox did not start'

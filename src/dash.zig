@@ -842,7 +842,7 @@ fn draw() void {
         }
         var hb: [4096]u8 = undefined;
         var tb2: [4096]u8 = undefined;
-        const scope = if (all_folders) "all folders" else tailPath(homeShort(session.start_cwd, &hb), @max(w -| (o.col + 4), 12), &tb2);
+        const scope = if (all_folders) "all folders" else tailPath(ui.homeShort(session.start_cwd, &hb), @max(w -| (o.col + 4), 12), &tb2);
         const right_w = @min(cols(scope) + 2, w -| (o.col + 2));
         o.pad(w -| right_w);
         o.sgr(ui.muted());
@@ -1120,12 +1120,6 @@ fn tailPath(p: []const u8, w: usize, ob: []u8) []const u8 {
 fn shownTitle(r: *const Row) []const u8 {
     if (r.title().len > 0) return r.title();
     return if (isThis(r)) "new conversation" else "(starting…)";
-}
-
-fn homeShort(dir: []const u8, ob: []u8) []const u8 {
-    const home = sys.getenv("HOME") orelse "";
-    if (home.len > 1 and std.mem.startsWith(u8, dir, home)) return std.fmt.bufPrint(ob, "~{s}", .{dir[home.len..]}) catch dir;
-    return dir;
 }
 
 // ---- this awl's background shell jobs ----
@@ -1524,8 +1518,8 @@ fn loadPreview(r: *Row) void {
                 for ([_][]const u8{ "command", "path", "pattern" }) |k| {
                     s = agents.field(args, k, &sb);
                     if (s.len > 0) break;
-                } else for (tools.arg_aliases[0..7]) |al| { // file_path, cmd …: names awl takes for path and command
-                    s = agents.field(args, al[0], &sb);
+                } else for ([_][]const u8{ "path", "command" }) |k| {
+                    s = tools.argByAlias(args, k, &sb);
                     if (s.len > 0) break;
                 }
                 var eb: [700]u8 = undefined;
@@ -1662,7 +1656,7 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
     var tb: [4096]u8 = undefined;
     var ab: [16]u8 = undefined;
     var mb: [1200]u8 = undefined;
-    const meta = std.fmt.bufPrint(&mb, "{s} {s} · {s} · {s} · {s}", .{ lk.icon, lk.word, if (r.model().len > 0) r.model() else "?", tailPath(homeShort(r.cwd(), &hb), 36, &tb), if (watchable(r)) dur(r.live.elapsed(), &ab) else ago(sys.wallSec() - r.mtime, &ab) }) catch "";
+    const meta = std.fmt.bufPrint(&mb, "{s} {s} · {s} · {s} · {s}", .{ lk.icon, lk.word, if (r.model().len > 0) r.model() else "?", tailPath(ui.homeShort(r.cwd(), &hb), 36, &tb), if (watchable(r)) dur(r.live.elapsed(), &ab) else ago(sys.wallSec() - r.mtime, &ab) }) catch "";
     wrap(&rb, 'S', meta, w, "", "  ");
     if (r.fork_n > 0) wrap(&rb, 'S', r.fork(), w, "  ", "  ");
     if (r.has_live and r.live.alive and r.live.state == .waiting) {
@@ -1707,7 +1701,7 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
         var pb: [600]u8 = undefined;
         var sb: [600]u8 = undefined;
         var fb: [700]u8 = undefined;
-        wrap(&rb, 'S', std.fmt.bufPrint(&fb, "log: {s}", .{homeShort(agents.sidecar(r.path(&pb), ".log", &sb), &hb)}) catch "", w, "  ", "    ");
+        wrap(&rb, 'S', std.fmt.bufPrint(&fb, "log: {s}", .{ui.homeShort(agents.sidecar(r.path(&pb), ".log", &sb), &hb)}) catch "", w, "  ", "    ");
     }
     rb.add("_\n");
     // the conversation's end

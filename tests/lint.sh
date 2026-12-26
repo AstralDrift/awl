@@ -99,7 +99,7 @@ import glob, re
 LISTS = {
     "connect": "dns ghlogin gitlogin herdr http listing llm quota tools unixsock",
     "run": "agents auth docker gitlogin image listing mcp sandbox selcopy tools tui undo",
-    "write": "agents docker gitlogin main mcp prompts reads sandbox session summary sys tools tui undo",
+    "write": "agents docker gitlogin main mcp prompts reads sandbox session setup summary sys tools tui undo",
 }
 WHAT = {"connect": "opens a network connection", "run": "starts a program", "write": "writes, creates, renames or deletes a file"}
 NAMES = {
@@ -323,26 +323,27 @@ if have actionlint; then
   if actionlint; then ok actionlint; else fail actionlint; fi
 fi
 
-# The slash commands are written twice in tui.zig: the `commands` table (/help, the Tab picker, the
-# did-you-mean note) and the if-chain in command() that runs them. A command in one and not the
-# other is listed and does nothing, or works and is never shown. An alias is in a row's `.also`.
+# Each row of tui.zig's `commands` table names the function that runs it: /theme is run by cmdTheme, /copy
+# and /copy code by cmdCopy. Zig refuses a row without one, but not a row that names another command's
+# function, nor a function no row names, which is a command that works and can never be reached.
 if python3 - <<'PY'
 import re, sys
 t = open("src/tui.zig", encoding="utf-8").read()
 table = re.search(r"^const commands = \[_\]Cmd\{\n(.*?)^\};", t, re.S | re.M)
-chain = re.search(r"^fn command\(text: \[\]const u8, marked_text: marked\.Text\) \?bool \{\n(.*?)^\}", t, re.S | re.M)
-if not table or not chain:
-    print("  tui.zig: no `const commands = [_]Cmd{` table or no `fn command(text: []const u8, marked_text: marked.Text) ?bool`")
+if not table:
+    print("  tui.zig: no `const commands = [_]Cmd{` table")
     sys.exit(1)
-listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | {a for g in re.findall(r"\.also = &\.\{([^}]*)\}", table.group(1)) for a in re.findall(r"/[a-z]+", g)}
-run = set(re.findall(r'(?:eq|startsWith)\(u8, text, "(/[a-z]+)', chain.group(1)))
-bad = ["  %s is in the commands table but command() does not run it" % c for c in sorted(listed - run)]
-bad += ["  %s is run by command() but is not in the commands table" % c for c in sorted(run - listed)]
-if bad or not listed:
+rows = [r for r in table.group(1).splitlines() if r.strip()]
+named = [re.fullmatch(r'    \.\{ \.name = "/([a-z]+)(?: [a-z]+)?",.* \.run = (\w+) \},', r) for r in rows]
+bad = ["  a row this check cannot read: %s" % r.strip() for r, m in zip(rows, named) if not m]
+bad += ["  /%s is run by %s, not by cmd%s" % (m[1], m[2], m[1].capitalize()) for m in named if m and m[2] != "cmd" + m[1].capitalize()]
+made = set(re.findall(r"^fn (cmd[A-Z]\w*)\(", t, re.M))
+bad += ["  %s runs a command that is not in the table" % f for f in sorted(made - {m[2] for m in named if m})]
+if bad or not rows:
     print("\n".join(bad))
-sys.exit(1 if bad or not listed else 0)
+sys.exit(1 if bad or not rows else 0)
 PY
-then ok "every slash command is both listed and run"; else fail "slash commands: the table and command() in tui.zig disagree (see above)"; fi
+then ok "every slash command is both listed and run"; else fail "slash commands: the table and the functions that run them in tui.zig disagree (see above)"; fi
 
 # A unit test with no expectation passes whatever the code does.
 if python3 - <<'PY'

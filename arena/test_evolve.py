@@ -459,6 +459,7 @@ prompt = open("prompt.txt").read().rstrip() + "\\nKeep each reply to the result.
 rec = {
     "cwd": os.getcwd(),
     "mode": os.environ.get("AWL_MODE"),
+    "settings": os.environ.get("AWL_SETTINGS"),
     "url": os.environ.get("AWL_URL"),
     "model": os.environ.get("AWL_MODEL"),
     "system": os.environ.get("AWL_SYSTEM"),
@@ -485,6 +486,7 @@ print(json.dumps({"response": "<rationale>the fail rewrote a test at FAIL_EARLY_
     check("the Plan-mode proposer runs awl in plan mode in the context folder",
           rec["mode"] == "plan" and rec["cwd"] == os.path.join(d, "ctx", "2")
           and rec["url"] == "http://127.0.0.1:9" and rec["model"] == "fake-model")
+    check("the Plan-mode proposer runs without the user's settings file", rec["settings"] == "off", rec)
     check("the Plan-mode proposer is not given the evolving system prompt", rec["system"] is None)
     check("the Plan-mode proposer can read the passing and failing logs",
           "PASS_UNIQUE_STEP" in rec["pass_log"] and "FAIL_EARLY_STEP" in rec["fail_log"])
