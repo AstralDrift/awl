@@ -142,7 +142,7 @@ def save_prompt(d, text):
 def arena(prompt_file, tasks, tier, upstream, timeout, repeat=1, extra=None):
     """Run awl on `tasks` with this system prompt (and `extra` settings); return the result rows and the run directory."""
     before = set(os.listdir(os.path.join(ROOT, "results")))
-    env = dict(os.environ, **(extra or {}), AWL_SYSTEM=prompt_file)
+    env = dict(os.environ, **(extra or {}), AWL_SYSTEM=prompt_file, AWL_SETTINGS="off")
     cmd = [sys.executable, os.path.join(ROOT, "run.py"), tier, "--h", "awl", "--tasks", ",".join(tasks),
            "--repeat", str(repeat), "--upstream", upstream, "--timeout", str(timeout)]
     subprocess.run(cmd, env=env, check=False)
@@ -383,7 +383,7 @@ def ask_plan(ctx, upstream, model, task, timeout):
         return "", f"no awl binary at {binary}: zig build, or set AWL_BIN"
     env = dict(os.environ)
     env.pop("AWL_SYSTEM", None)  # the proposer is not the coding prompt under test
-    env.update(AWL_MODE="plan", AWL_URL=upstream, AWL_MODEL=model)
+    env.update(AWL_SETTINGS="off", AWL_MODE="plan", AWL_URL=upstream, AWL_MODEL=model)
     state = os.path.join(ctx, ".awl-state")
     os.makedirs(state, exist_ok=True)
     env["XDG_STATE_HOME"] = state

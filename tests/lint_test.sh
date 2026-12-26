@@ -295,10 +295,10 @@ echo 'nonsense: true' >>.github/workflows/ci.yml
 fires "a broken workflow" "actionlint"
 
 sed -i '/\.name = "\/theme"/d' src/tui.zig
-fires "a command that runs but is not listed" "slash commands: the table and command() in tui.zig disagree"
+fires "a command that runs but is not listed" "slash commands: the table and the functions that run them in tui.zig disagree"
 
-sed -i 's|} else if (eq(u8, text, "/theme")) {|} else if (eq(u8, text, "/thme")) {|' src/tui.zig
-fires "a command that is listed but does not run" "slash commands: the table and command() in tui.zig disagree"
+sed -i 's|\.run = cmdTheme }|.run = cmdHelp }|' src/tui.zig
+fires "a command that runs another command's function" "slash commands: the table and the functions that run them in tui.zig disagree"
 
 printf 'test "nothing" {\n    const x = 1;\n    _ = x;\n}\n' >>src/jint.zig
 fires "a unit test without an expectation" "a unit test that cannot fail"

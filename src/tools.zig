@@ -15,6 +15,7 @@ const quota = @import("quota.zig");
 const image = @import("image.zig");
 const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
+const doubts = @import("doubts.zig");
 const fit = @import("fit.zig");
 const gitlogin = @import("gitlogin.zig");
 
@@ -123,7 +124,7 @@ fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []co
     const a = f();
     verdict.by = .user;
     if (a == .cancel) verdict.status = .skipped; // the run stops at the question: the call never started
-    if (session.event("approval", at)) |w| {
+    if (session.event(.approval, at)) |w| {
         w.print(",\"ms\":{d},\"for\":\"{s}\",\"answer\":\"{s}\",\"by\":\"user\"", .{ (sys.nowNs() - t0) / std.time.ns_per_ms, what, if (n_prefixes > had) "prefix" else if (a == .cancel) "stop" else @tagName(a) });
         if (n_prefixes > had) {
             w.add(",\"prefix\":");
@@ -139,7 +140,7 @@ fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []co
 pub fn setMode(m: Mode, by: []const u8) void {
     if (m == mode) return;
     mode = m;
-    const w = session.event("mode", sys.wallMs()) orelse return;
+    const w = session.event(.mode, sys.wallMs()) orelse return;
     w.print(",\"mode\":\"{s}\",\"by\":\"{s}\"", .{ @tagName(m), by });
     session.eventEnd();
 }
@@ -157,7 +158,7 @@ pub fn setNetwork(on: bool) usize {
     for (jobs) |j| n += @intFromBool(j.pid != 0 and !j.stopped and linux.errno(linux.kill(j.pid, @enumFromInt(0))) == .SUCCESS);
     sandbox.net = on;
     sandbox.stop();
-    const w = session.event("network", sys.wallMs()) orelse return n;
+    const w = session.event(.network, sys.wallMs()) orelse return n;
     w.print(",\"network\":\"{s}\",\"by\":\"user\"", .{if (on) "on" else "off"});
     session.eventEnd();
     return n;
@@ -422,64 +423,129 @@ pub fn changedHere(path: []const u8) bool {
     return @as(i128, st.mtime.sec) * std.time.ns_per_s + st.mtime.nsec >= t0_ns;
 }
 
-const schema_core =
-    \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
-    \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the network (install, git fetch or push, gh, a page); awl asks the user if it has to"}},"required":["command"]}}},
+pub const Tool = enum {
+    read,
+    write,
+    edit,
+    bash,
+    fetch,
+    todo,
+    agent,
+    agy,
+    quota,
+    advisor,
+
+    fn on(tool: Tool) bool {
+        return switch (tool) {
+            .read, .write, .edit, .bash, .fetch => true,
+            .todo => with_todo,
+            .agent => !subagent,
+            .agy => !subagent and agy.path.len > 0,
+            .quota => !subagent and !sandbox.no_net and quota.gcp != null,
+            .advisor => advisorOn(),
+        };
+    }
+    fn text(tool: Tool) []const u8 {
+        return switch (tool) {
+            .read => schema_read,
+            .write => schema_write,
+            .edit => schema_edit,
+            .bash => schema_bash,
+            .fetch => schema_fetch,
+            .todo => schema_todo,
+            .agent => schema_agent,
+            .agy => schema_agy,
+            .quota => schema_quota,
+            .advisor => schema_advisor_a ++ schema_advisor_b,
+        };
+    }
+    fn required(tool: Tool) []const u8 {
+        const key = "\"required\":[";
+        const s = tool.text();
+        const at = (std.mem.lastIndexOf(u8, s, key) orelse return "") + key.len;
+        return s[at..][0..std.mem.indexOfScalar(u8, s[at..], ']').?];
+    }
+    fn named(name: []const u8) ?Tool {
+        const tool = std.meta.stringToEnum(Tool, name) orelse return null;
+        return if (tool.on()) tool else null;
+    }
+};
+pub const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
+const schema_read =
+    \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}}
+;
+const schema_write =
+    \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}}
+;
+const schema_edit =
+    \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}}
+;
+const schema_bash =
+    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the network (install, git fetch or push, gh, a page); awl asks the user if it has to"}},"required":["command"]}}}
+;
+const schema_fetch =
     \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
-++ (if (with_todo) schema_todo else "");
-const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
+;
 const schema_todo =
-    \\,{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
+    \\{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
 ;
 const schema_agent =
-    \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
+    \\{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
 ;
 const schema_agy =
-    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
+    \\{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
 ;
 const schema_quota =
-    \\,{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
+    \\{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
 ;
 // The advisor tool's text is the only place the model learns when to ask: the system prompt is
 // unchanged, so with no advisor set the request is byte for byte what it was.
 const schema_advisor_a =
-    \\,{"type":"function","function":{"name":"advisor","description":"Ask a stronger model for a second opinion. It sees none of this conversation: put in question the goal, what you did, what you are unsure of, and the relevant code or diff; list the key files in files (their text is attached). Ask before you call a non-trivial change done; when the work touches security (auth, crypto, permissions, sandboxing, secrets, parsing untrusted input) or code many callers depend on; when two attempts at the same problem have failed; or before a design choice that is hard to undo. Not for lookups you can do yourself. At most
+    \\{"type":"function","function":{"name":"advisor","description":"Ask a stronger model for a second opinion. It sees none of this conversation: put in question the goal, what you did, what you are unsure of, and the relevant code or diff; list the key files in files (their text is attached). Ask before you call a non-trivial change done; when the work touches security (auth, crypto, permissions, sandboxing, secrets, parsing untrusted input) or code many callers depend on; when two attempts at the same problem have failed; or before a design choice that is hard to undo. Not for lookups you can do yourself. At most
 ;
 const schema_advisor_b =
     \\ calls per prompt you get. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"question":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"session":{"type":"string"}},"required":["question"]}}}
 ;
-/// The quota tool: an account is set up, this is not a subagent, and the network is allowed.
-fn quotaOn() bool {
-    return !subagent and !sandbox.no_net and quota.gcp != null;
-}
 /// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep), nor agy.
 pub var subagent = false;
-/// Where AWL_PLAN's `then` goes in the bash entry: after its last property.
-const then_at = blk: {
+const doubt_status = ",\"doubt\"";
+const doubt_says = "A question that decides whether the work is right and is not settled yet, such as words of the task that can be read two ways, goes on it as a doubt the moment you see it, on a quick fix too: it ends as done, its text naming in `backticks` the command, file or words of the task that settled it and what came out, or as skip, a guess your answer names. ";
+fn placeOf(comptime s: []const u8, comptime mark: []const u8) usize {
     @setEvalBranchQuota(100_000);
-    const bash = std.mem.indexOf(u8, schema_core, "{\"name\":\"bash\"").?;
-    break :blk bash + std.mem.indexOf(u8, schema_core[bash..], "},\"required\":[\"command\"]").?;
-};
+    return comptime std.mem.indexOf(u8, s, mark).?;
+}
 const jobs_end = "awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it";
 const jobs_go_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs";
-const jobs_end_at = blk: {
-    @setEvalBranchQuota(100_000);
-    break :blk std.mem.indexOf(u8, schema_core, jobs_end).?;
-};
+fn addSchema(tool: Tool, out: *Buf) void {
+    switch (tool) {
+        .bash => {
+            const jobs_at = comptime placeOf(schema_bash, jobs_end);
+            const after_last_property = comptime schema_bash.len - "},\"required\":[\"command\"]}}}".len;
+            out.add(schema_bash[0..jobs_at]);
+            out.add(if (jobs_outlive) jobs_go_on else jobs_end);
+            out.add(schema_bash[jobs_at + jobs_end.len .. after_last_property]);
+            if (@import("plan.zig").on) out.add(@import("plan.zig").schema_then);
+            out.add(schema_bash[after_last_property..]);
+        },
+        .todo => if (doubts.in_prompt) {
+            const says_at = comptime placeOf(schema_todo, "Keep exactly one item doing.");
+            const last = "\"done\",\"skip\"";
+            const status_at = comptime placeOf(schema_todo, last) + last.len;
+            out.add(schema_todo[0..says_at]);
+            out.add(doubt_says);
+            out.add(schema_todo[says_at..status_at]);
+            out.add(doubt_status);
+            out.add(schema_todo[status_at..]);
+        } else out.add(schema_todo),
+        .advisor => out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b }),
+        else => out.add(tool.text()),
+    }
+}
 pub fn schema(out: *Buf) void {
-    out.add(schema_core[0..jobs_end_at]);
-    out.add(if (jobs_outlive) jobs_go_on else jobs_end);
-    if (@import("plan.zig").on) {
-        out.add(schema_core[jobs_end_at + jobs_end.len .. then_at]);
-        out.add(@import("plan.zig").schema_then);
-        out.add(schema_core[then_at..]);
-    } else out.add(schema_core[jobs_end_at + jobs_end.len ..]);
-    if (!subagent) out.add(schema_agent);
-    if (!subagent and agy.path.len > 0) out.add(schema_agy);
-    if (quotaOn()) out.add(schema_quota);
-    if (advisorOn()) out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b });
+    for (std.enums.values(Tool), 0..) |tool, i| if (tool.on()) {
+        if (i > 0) out.add(if (i <= @intFromEnum(Tool.fetch)) ",\n" else ",");
+        addSchema(tool, out);
+    };
 }
 
 /// AWL_ADVISOR*: a second model the model may ask (the advisor tool). main.zig fills it.
@@ -596,18 +662,19 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     said_to = null;
     const a = argAlloc();
     const eq = std.mem.eql;
-    const awl_tool = eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "bash");
+    const tool = Tool.named(name);
+    const awl_tool = tool == .read or tool == .write or tool == .edit or tool == .bash;
     const args = if (awl_tool) aliased(args_in, a) else args_in; // an MCP tool's file_path is its own name
     var r = Result{ .ok = false };
     const opts: std.json.ParseOptions = .{ .ignore_unknown_fields = true, .allocate = .alloc_if_needed };
-    if (eq(u8, name, "read")) {
+    if (tool == .read) {
         const p = std.json.parseFromSliceLeaky(struct { path: Str, offset: ?Int(usize) = null, limit: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         sum(&r, name, "{s}", .{path});
         if (cannotBePath(path, out)) return r;
         r.ok = try read(path, if (p.offset) |o| o.v else 1, if (p.limit) |l| l.v else null, out, true);
         if (r.ok) files_read.note(path);
-    } else if (eq(u8, name, "write")) {
+    } else if (tool == .write) {
         const p = std.json.parseFromSliceLeaky(struct { path: Str, content: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         const content = p.content.v;
@@ -623,7 +690,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (r.ok) files_changed.note(path);
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
-    } else if (eq(u8, name, "edit")) {
+    } else if (tool == .edit) {
         const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
@@ -664,14 +731,16 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const saved = save(path);
         r.ok = saved.done(path, editFile(path, pairs[0..n], out));
         if (r.ok) files_changed.note(path);
-    } else if (eq(u8, name, "todo")) {
+    } else if (tool == .todo) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);
-        var done: usize = 0;
-        for (p.items) |it| done += @intFromBool(eq(u8, it.status.v, "done") or eq(u8, it.status.v, "skip"));
-        sum(&r, name, "{d}/{d} done", .{ done, p.items.len });
-        r.ok = todo(p.items, out);
-        if (r.ok) r.open_items = p.items.len - done;
-    } else if (eq(u8, name, "bash")) {
+        const n = todo(p.items, out) orelse {
+            sum(&r, name, "not taken", .{});
+            return r;
+        };
+        sum(&r, name, "{d}/{d} done", .{ n.done, n.of });
+        r.ok = true;
+        r.open_items = n.of - n.done;
+    } else if (tool == .bash) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
         defer gitlogin.drop();
         ui.backgrounded = p.background;
@@ -750,6 +819,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         const upstream = gitlogin.upstreamUnsaved(out.items()[base..]);
         if ((sweepGuarded(out, git) or (!upstream and blockedGuarded(out.items()[base..]))) and git) guardedHint(out, p.command.v);
+        if (!r.ok and failedOnHiddenDockerSocket(out.items()[base..])) dockerHint(out);
         if (upstream) out.add("\n[the push went through. Only its upstream was not saved, as .git/config is read-only here: nothing to do again; name the remote and branch in the next push or pull]");
         for (gitlogin.pushed(a) catch &.{}) |branch| {
             ui.note("pushed {s} to {s} (Full access)", .{ branch, gitlogin.pushedTo() });
@@ -775,7 +845,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             changes_at = out.len;
             if (undo.copyLast(&after)) undo.appendChanges(out, &before, &after, &hadRead);
         }
-    } else if (eq(u8, name, "agent") and !subagent) {
+    } else if (tool == .agent) {
         const turn_t0 = sys.nowNs();
         const p = std.json.parseFromSliceLeaky(struct { prompt: ?Str = null, session: ?Str = null, background: bool = false, stop: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         if (p.stop) |id| {
@@ -805,7 +875,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return e;
         };
         endSub(&s, out);
-    } else if (eq(u8, name, "advisor") and advisorOn()) {
+    } else if (tool == .advisor) {
         const p = std.json.parseFromSliceLeaky(struct { question: Str, files: ?[]const Str = null, session: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.question.v});
         if (std.mem.trim(u8, p.question.v, " \t\r\n").len == 0) {
@@ -849,7 +919,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         }
         while (out.len > 0 and out.items()[out.len - 1] == '\n') out.truncate(out.len - 1); // a command's last newline
         out.print("\n[advisor: {d} of {d} calls left for this prompt]", .{ advisor.max - advisor.used, advisor.max });
-    } else if (eq(u8, name, "agy") and !subagent and agy.path.len > 0) {
+    } else if (tool == .agy) {
         const p = std.json.parseFromSliceLeaky(struct { prompt: Str, conversation: ?Str = null, model: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         // The call's own model, else the session's (/agy model, AWL_AGY_MODEL); "" is agy's default.
         const own_t = if (p.model) |x| std.mem.trim(u8, x.v, " \t\r\n") else "";
@@ -885,7 +955,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (!try gate(name, false, shown, out)) return r;
         const av = agy.argv(a, p.prompt.v, conv, own, mode == .plan) catch return badArgs(out, name, args, &r);
         r.ok = try runAgy(a, av, model, out);
-    } else if (eq(u8, name, "quota") and quotaOn()) {
+    } else if (tool == .quota) {
         // Reads the user's own accounts with their own login and changes nothing: no approval. Its result
         // (the project's name and usage) goes to the model's server like any tool result.
         const p = std.json.parseFromSliceLeaky(struct { window: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -900,7 +970,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             out.add("[interrupted by user]");
             return e;
         };
-    } else if (eq(u8, name, "fetch")) {
+    } else if (tool == .fetch) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
         if (sandbox.no_net) {
@@ -1101,22 +1171,15 @@ pub fn children(out: []Child) []Child {
 /// Whether `name` is a tool this awl offers (as run() takes it) or a connected MCP server's: for a call
 /// written as text.
 pub fn isTool(name: []const u8) bool {
-    const eq = std.mem.eql;
-    for ([_][]const u8{ "read", "write", "edit", "bash", "fetch" }) |o| if (eq(u8, o, name)) return true;
-    if (eq(u8, name, "todo")) return with_todo;
-    if (eq(u8, name, "agent")) return !subagent;
-    if (eq(u8, name, "advisor")) return advisorOn();
-    if (eq(u8, name, "agy")) return !subagent and agy.path.len > 0;
-    if (eq(u8, name, "quota")) return quotaOn();
-    return mcp.tool(name) != null;
+    return Tool.named(name) != null or mcp.tool(name) != null;
 }
 
 /// The tools this awl offers, as an unknown tool's result names them: a subagent has no agent tool.
 fn toolList(out: *Buf) void {
-    var on: [10][]const u8 = undefined;
+    var on: [std.enums.values(Tool).len][]const u8 = undefined;
     var n: usize = 0;
-    for ([_][]const u8{ "read", "write", "edit", "bash", "fetch", "todo", "agent", "agy", "quota", "advisor" }) |name| if (isTool(name)) {
-        on[n] = name;
+    for (std.enums.values(Tool)) |tool| if (tool.on()) {
+        on[n] = @tagName(tool);
         n += 1;
     };
     out.add(". The tools are ");
@@ -1580,6 +1643,23 @@ fn guardedHint(out: *Buf, cmd: []const u8) void {
     }
 }
 
+fn failedOnHiddenDockerSocket(text: []const u8) bool {
+    for ([_][]const u8{ "Cannot connect to the Docker daemon at unix://", "failed to connect to the docker API at unix://" }) |said| {
+        var rest = text;
+        while (std.mem.indexOf(u8, rest, said)) |i| {
+            rest = rest[i + said.len ..];
+            const end = std.mem.indexOfAny(u8, rest, " \t\r\n;,\"'") orelse rest.len;
+            if (sandbox.hidesHostSocket(std.mem.trimEnd(u8, rest[0..end], ".:"))) return true;
+        }
+    }
+    return false;
+}
+
+fn dockerHint(out: *Buf) void {
+    ui.note("a command needs Docker, which the sandbox keeps from commands. To run it, run it yourself outside the sandbox, after you read it: with a leading ! at this prompt, or in a terminal", .{});
+    out.add("\n[Docker is out of reach here: the sandbox hides its socket, since whoever can use it is root on the machine. This does not say whether the daemon runs. Do not try to start or install Docker, or to get around this. Ask the user to run the same command themselves, outside the sandbox: at awl's prompt with a leading !, or in their own terminal without it.]");
+}
+
 /// Set while the user is asked about a guarded path or the network: y/n only, never "all".
 pub var asking_once = false;
 
@@ -1983,10 +2063,12 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
         out.print("invalid arguments for {s}: not valid JSON (was the call cut off?)", .{name});
         return r.*;
     }
-    const need: []const []const u8 = if (eql(u8, name, "write")) &.{ "path", "content" } else if (eql(u8, name, "edit") or eql(u8, name, "read")) &.{"path"} else if (eql(u8, name, "bash")) &.{"command"} else if (eql(u8, name, "todo")) &.{"items"} else if (eql(u8, name, "fetch")) &.{"url"} else if (eql(u8, name, "advisor")) &.{"question"} else if (eql(u8, name, "agy")) &.{"prompt"} else &.{};
+    const tool = std.meta.stringToEnum(Tool, name) orelse return r.*;
+    const req = tool.required();
     var mb: [96]u8 = undefined;
     var m = std.ArrayListUnmanaged(u8).initBuffer(&mb);
-    for (need) |k| {
+    var need = std.mem.tokenizeAny(u8, req, "\",");
+    while (need.next()) |k| {
         var kb: [32]u8 = undefined;
         const q = std.fmt.bufPrint(&kb, "\"{s}\"", .{k}) catch continue;
         if (std.mem.indexOf(u8, args, q) != null) continue;
@@ -2006,30 +2088,17 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     // what the tool takes, from its schema, and what the call sent that it does not
     var names: [16][]const u8 = undefined;
     var n: usize = 0;
-    var nb: [48]u8 = undefined;
-    const q = std.fmt.bufPrint(&nb, "\"name\":\"{s}\"", .{name}) catch return r.*;
-    var found = false;
-    for ([_][]const u8{ schema_core, schema_todo, schema_agent, schema_agy, schema_quota, schema_advisor_a }) |sc0| {
-        const i = std.mem.indexOf(u8, sc0, q) orelse continue;
-        const sc = if (sc0.ptr == schema_advisor_a.ptr) schema_advisor_b else sc0[i..]; // advisor's is in two parts
-        const p = std.mem.indexOf(u8, sc, "\"properties\":") orelse break;
-        found = true;
-        var k = Keys{ .s = sc[p + 13 ..] };
-        while (k.next()) |key| : (n += 1) {
-            if (n == names.len) break;
-            names[n] = key;
-        }
-        const rq = sc[p + 13 + k.i ..];
-        const req = rq[0 .. std.mem.indexOfScalar(u8, rq, ']') orelse 0];
-        out.print(". {s} takes ", .{name});
-        for (names[0..n], 0..) |key, j| {
-            var kb: [40]u8 = undefined;
-            const kq = std.fmt.bufPrint(&kb, "\"{s}\"", .{key}) catch key;
-            out.print("{s}{s}{s}", .{ if (j > 0) ", " else "", key, if (std.mem.indexOf(u8, req, kq) != null) " (required)" else "" });
-        }
-        break;
+    var props = Keys{ .s = tool.text()[std.mem.indexOf(u8, tool.text(), "\"properties\":").? + 13 ..] };
+    while (props.next()) |key| : (n += 1) {
+        if (n == names.len) break;
+        names[n] = key;
     }
-    if (!found) return r.*;
+    out.print(". {s} takes ", .{name});
+    for (names[0..n], 0..) |key, j| {
+        var kb: [40]u8 = undefined;
+        const kq = std.fmt.bufPrint(&kb, "\"{s}\"", .{key}) catch key;
+        out.print("{s}{s}{s}", .{ if (j > 0) ", " else "", key, if (std.mem.indexOf(u8, req, kq) != null) " (required)" else "" });
+    }
     var k = Keys{ .s = args[std.mem.indexOfScalar(u8, args, '{') orelse return r.* ..] };
     var other: usize = 0;
     while (k.next()) |key| {
@@ -2074,7 +2143,7 @@ const Keys = struct {
 /// Argument names that other harnesses' tools use (Claude Code's file_path, old_str, cmd …): read, write, edit and
 /// bash run the call as if it had used awl's own, in every object of it (edits' items too), unless that object also
 /// has awl's name, or an earlier key of it was already renamed to it. The session keeps the call as the model wrote it.
-pub const arg_aliases = [_][2][]const u8{
+const arg_aliases = [_][2][]const u8{
     .{ "file_path", "path" },      .{ "filePath", "path" },       .{ "absolute_path", "path" },      .{ "filename", "path" },
     .{ "file", "path" },           .{ "cmd", "command" },         .{ "script", "command" },          .{ "old_str", "old_string" },
     .{ "oldText", "old_string" },  .{ "old_text", "old_string" }, .{ "new_str", "new_string" },      .{ "newText", "new_string" },
@@ -2082,9 +2151,22 @@ pub const arg_aliases = [_][2][]const u8{
     .{ "line_start", "offset" },   .{ "max_lines", "limit" },     .{ "timeout_seconds", "timeout" }, .{ "timeoutSeconds", "timeout" },
 };
 
-fn awlName(key: []const u8) ?[]const u8 {
+pub fn awlName(key: []const u8) ?[]const u8 {
     for (arg_aliases) |al| if (std.mem.eql(u8, al[0], key)) return al[1];
     return null;
+}
+
+pub fn argOf(args: []const u8, name: []const u8, out: []u8) []const u8 {
+    const own = agents.field(args, name, out);
+    return if (own.len > 0) own else argByAlias(args, name, out);
+}
+
+pub fn argByAlias(args: []const u8, name: []const u8, out: []u8) []const u8 {
+    for (arg_aliases) |al| if (std.mem.eql(u8, al[1], name)) {
+        const v = agents.field(args, al[0], out);
+        if (v.len > 0) return v;
+    };
+    return "";
 }
 
 pub fn aliased(args: []const u8, a: std.mem.Allocator) []const u8 {
@@ -2930,30 +3012,42 @@ test "Log: what is over 64 MB keeps its first and last 32 MB in order, read whil
 /// Results start with this; context elision keeps every message that carries it.
 pub const todo_marker = "Checklist (current):";
 
-fn todo(items: anytype, out: *Buf) bool {
+fn todo(items: anytype, out: *Buf) ?struct { done: usize, of: usize } {
     if (items.len > 50) {
         out.add("too many items (max 50); group them");
-        return false;
+        return null;
     }
-    for (items) |it| {
-        const known = for ([_][]const u8{ "pending", "doing", "done", "skip" }) |k| {
-            if (std.mem.eql(u8, it.status.v, k)) break true;
-        } else false;
-        if (!known) {
-            out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done or skip", .{ it.status.v, it.text.v });
-            return false;
+    const marks = [_][2][]const u8{ .{ "pending", "[ ]" }, .{ "doing", "[>]" }, .{ "done", "[x]" }, .{ "skip", "[-]" }, .{ "doubt", "[?]" } };
+    const known = marks[0 .. marks.len - @intFromBool(!doubts.on)];
+    const mark = struct {
+        fn of(status: []const u8, in: []const [2][]const u8) ?[]const u8 {
+            return for (in) |k| (if (std.mem.eql(u8, status, k[0])) break k[1]) else null;
         }
-    }
+    }.of;
+    for (items) |it| if (mark(it.status.v, known) == null) {
+        out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done{s}", .{ it.status.v, it.text.v, if (doubts.on) ", skip or doubt" else " or skip" });
+        return null;
+    };
     out.add(todo_marker);
-    var done: usize = 0;
+    var open: usize = 0;
+    var why = Buf.init(64 << 10);
+    defer why.free();
     for (items) |it| {
-        const eq = std.mem.eql;
-        const mark: []const u8 = if (eq(u8, it.status.v, "done")) "[x]" else if (eq(u8, it.status.v, "doing")) "[>]" else if (eq(u8, it.status.v, "skip")) "[-]" else "[ ]";
-        done += @intFromBool(eq(u8, it.status.v, "done") or eq(u8, it.status.v, "skip"));
-        out.print("\n{s} {s}", .{ mark, it.text.v });
+        const m = if (doubts.take(it.text.v, it.status.v, &why)) |d| blk: {
+            out.print("\n{s} D{d} {s}", .{ d.mark(), d.id, d.words() });
+            break :blk d.mark();
+        } else blk: {
+            const m = mark(it.status.v, known).?;
+            out.print("\n{s} {s}", .{ m, it.text.v });
+            break :blk m;
+        };
+        open += @intFromBool(m[1] != 'x' and m[1] != '-');
     }
-    out.print("\n({d}/{d} done)", .{ done, items.len });
-    return true;
+    const kept = doubts.rest(out);
+    const of = items.len + kept;
+    out.print("\n({d}/{d} done)", .{ of - open - kept, of });
+    out.add(why.items());
+    return .{ .done = of - open - kept, .of = of };
 }
 
 const max_edits = 64;
@@ -3693,7 +3787,7 @@ pub fn sessionCopied(from: u32, upto: u32) void {
 }
 
 fn jobEnded(id: usize, in: *const session.Place, agent: bool, exit: ?u32) void {
-    const w = session.event("job", sys.wallMs()) orelse return;
+    const w = session.event(.job, sys.wallMs()) orelse return;
     w.print(",\"job\":{d}", .{id});
     if (agent) w.add(",\"agent\":true");
     if (exit) |x| w.print(",\"end\":\"exited\",\"exit\":{d}", .{x}) else w.add(",\"end\":\"stopped\"");
@@ -4699,6 +4793,7 @@ fn utf8Floor(s: []const u8) usize {
 }
 
 // ---- tests ----
+
 const t = std.testing;
 
 // Put together at comptime, never written whole (secret scanners flag them).
@@ -5537,6 +5632,20 @@ test "bad tool arguments say what is wrong" {
     try t.expectEqualStrings("invalid arguments for write: missing path, content. write takes path (required), content (required)", out.items());
 }
 
+test "argOf: awl's own name for an argument first, then every other name in the table" {
+    var jb: [128]u8 = undefined;
+    var out: [16]u8 = undefined;
+    for (arg_aliases) |al| {
+        const other = try std.fmt.bufPrint(&jb, "{{\"{s}\":\"x\"}}", .{al[0]});
+        try std.testing.expectEqualStrings("x", argOf(other, al[1], &out));
+        try std.testing.expectEqualStrings("x", argByAlias(other, al[1], &out));
+        const both = try std.fmt.bufPrint(&jb, "{{\"{s}\":\"x\",\"{s}\":\"own\"}}", .{ al[0], al[1] });
+        try std.testing.expectEqualStrings("own", argOf(both, al[1], &out));
+    }
+    try std.testing.expectEqualStrings("", argOf("{\"other\":\"x\"}", "path", &out));
+    for ([_][]const u8{ "file_path", "filePath", "absolute_path", "filename", "file" }) |k| try std.testing.expectEqualStrings("path", awlName(k).?);
+}
+
 test "other harnesses' argument names work as awl's own" {
     ui.quiet = true;
     var db: [64]u8 = undefined;
@@ -5638,8 +5747,7 @@ test "every tool on offer is one isTool knows, the unknown tool's text lists and
             } else return error.NotListed;
             var bad = Buf.init(1 << 12);
             defer bad.free();
-            var r = Result{ .ok = false };
-            _ = badArgs(&bad, name, "{}", &r);
+            _ = try run(name, "[]", &bad);
             var tb: [32]u8 = undefined;
             try t.expect(std.mem.indexOf(u8, bad.items(), try std.fmt.bufPrint(&tb, ". {s} takes ", .{name})) != null);
         }
@@ -5715,6 +5823,7 @@ test "an edit's result shows the changed lines as the file now reads" {
 }
 
 test "todo renders the checklist and rejects unknown statuses" {
+    if (!with_todo) return;
     ui.quiet = true;
     var out = Buf.init(1 << 20);
     const r = try run("todo", "{\"items\":[{\"text\":\"read code\",\"status\":\"done\"},{\"text\":\"fix bug\",\"status\":\"doing\"},{\"text\":\"add test\",\"status\":\"pending\"},{\"text\":\"docs (skip: no public API change)\",\"status\":\"skip\"}]}", &out);
@@ -5725,6 +5834,46 @@ test "todo renders the checklist and rejects unknown statuses" {
     const bad = try run("todo", "{\"items\":[{\"text\":\"x\",\"status\":\"maybe\"}]}", &out);
     try t.expect(!bad.ok);
     try t.expectEqualStrings("unknown status \"maybe\" for \"x\"; use pending, doing, done or skip", out.items());
+}
+
+test "todo with doubts: awl's number and words, one left out put back, and the schema says so only while they are on" {
+    ui.quiet = true;
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    schema(&out);
+    const plain = out.len;
+    try t.expect(std.mem.indexOf(u8, out.items(), "doubt") == null);
+    if (!with_todo) return;
+    doubts.on = true;
+    doubts.in_prompt = true;
+    defer doubts.on = false;
+    defer doubts.in_prompt = false;
+    defer doubts.clear();
+    out.reset();
+    schema(&out);
+    try t.expectEqual(plain + doubt_says.len + doubt_status.len, out.len);
+    try t.expect(std.mem.indexOf(u8, out.items(), "\"enum\":[\"pending\",\"doing\",\"done\",\"skip\",\"doubt\"]") != null);
+    var all = Buf.init(1 << 20);
+    defer all.free();
+    all.byte('[');
+    all.add(out.items());
+    all.byte(']');
+    try t.expect(try std.json.validate(t.allocator, all.items()));
+    out.reset();
+    var r = try run("todo", "{\"items\":[{\"text\":\"are blanks kept?\",\"status\":\"doubt\"},{\"text\":\"write it\",\"status\":\"doing\"}]}", &out);
+    var b: [512]u8 = undefined;
+    const id = doubts.last_id;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&b, "Checklist (current):\n[?] D{d} are blanks kept?\n[>] write it\n(0/2 done)", .{id}), out.items());
+    try t.expectEqual(2, r.open_items.?);
+    out.reset();
+    r = try run("todo", "{\"items\":[{\"text\":\"write it\",\"status\":\"done\"}]}", &out);
+    try t.expectEqualStrings(try std.fmt.bufPrint(&b, "Checklist (current):\n[x] write it\n[?] D{d} are blanks kept?\n(1/2 done)", .{id}), out.items());
+    try t.expectEqualStrings("1/2 done", r.summary[0..r.summary_n]);
+    try t.expectEqual(1, r.open_items.?);
+    out.reset();
+    const bad = try run("todo", "{\"items\":[{\"text\":\"x\",\"status\":\"maybe\"}]}", &out);
+    try t.expect(!bad.ok);
+    try t.expectEqualStrings("unknown status \"maybe\" for \"x\"; use pending, doing, done, skip or doubt", out.items());
 }
 
 test "background jobs: start, log, exit notice, kill on exit" {
