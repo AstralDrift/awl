@@ -125,12 +125,25 @@ pub fn elsewhere() bool {
     return false;
 }
 
-fn drop(tn: u32, first: usize) void {
-    var off = first;
-    var kept = first;
+const undone = std.math.maxInt(u32);
+
+fn drop(tn: u32) void {
+    var may_be_pointed_at: usize = 0;
+    var off: usize = 0;
     while (off < log.len) {
         const r = at(off);
-        if (r.turn != tn) {
+        if (r.kind == .text and r.turn != tn and r.turn != undone) may_be_pointed_at = r.end;
+        off = r.end;
+    }
+    off = 0;
+    var kept: usize = 0;
+    while (off < log.len) {
+        const r = at(off);
+        const out = r.turn == tn or r.turn == undone;
+        if (r.end <= may_be_pointed_at) {
+            if (out) std.mem.writeInt(u32, log.items()[off..][0..4], undone, .little);
+            kept = r.end;
+        } else if (!out) {
             std.mem.copyForwards(u8, log.items()[kept..], log.items()[off..r.end]);
             kept += r.end - off;
         }
@@ -157,7 +170,7 @@ pub fn newest() u32 {
 
 /// Shell trees count once commands changed something between them.
 fn live(r: Rec) bool {
-    return r.kind != .left and (r.kind != .shell or !std.mem.eql(u8, r.bytes[0..40], r.bytes[40..80]));
+    return r.turn != undone and r.kind != .left and (r.kind != .shell or !std.mem.eql(u8, r.bytes[0..40], r.bytes[40..80]));
 }
 
 /// Undo every turn from `from` on, newest first (rewind). Returns files restored or removed.
@@ -175,14 +188,16 @@ pub fn undoFrom(from: u32, write: Write, out: *Buf) usize {
 
 const hdr_len = 23;
 const Kind = enum(u8) { absent, text, shell, left };
-const Rec = struct { turn: u32, kind: Kind, was: Was = .{ .file = 0, .folders = 0 }, path: []const u8, bytes: []const u8, end: usize };
+const kind_in_pieces = 4;
+const Rec = struct { turn: u32, kind: Kind, was: Was = .{ .file = 0, .folders = 0 }, path: []const u8, bytes: []const u8, end: usize, pieces: bool = false };
 
 fn at(off: usize) Rec {
     const b = log.items();
     const pl = std.mem.readInt(u16, b[off + 5 ..][0..2], .little);
     const n = std.mem.readInt(u32, b[off + 7 ..][0..4], .little);
     const p = off + hdr_len;
-    return .{ .turn = std.mem.readInt(u32, b[off..][0..4], .little), .kind = @enumFromInt(b[off + 4]), .was = .{ .file = std.mem.readInt(u16, b[off + 11 ..][0..2], .little), .folders = std.mem.readInt(u16, b[off + 13 ..][0..2], .little), .uid = std.mem.readInt(u32, b[off + 15 ..][0..4], .little), .gid = std.mem.readInt(u32, b[off + 19 ..][0..4], .little) }, .path = b[p .. p + pl], .bytes = b[p + pl .. p + pl + n], .end = p + pl + n };
+    const pieces = b[off + 4] == kind_in_pieces;
+    return .{ .turn = std.mem.readInt(u32, b[off..][0..4], .little), .kind = if (pieces) .text else @enumFromInt(b[off + 4]), .pieces = pieces, .was = .{ .file = std.mem.readInt(u16, b[off + 11 ..][0..2], .little), .folders = std.mem.readInt(u16, b[off + 13 ..][0..2], .little), .uid = std.mem.readInt(u32, b[off + 15 ..][0..4], .little), .gid = std.mem.readInt(u32, b[off + 19 ..][0..4], .little) }, .path = b[p .. p + pl], .bytes = b[p + pl .. p + pl + n], .end = p + pl + n };
 }
 
 pub fn giveBack(fd: i32, was: Was, perm: u32, out: *Buf) void {
@@ -286,9 +301,17 @@ fn commandStarts() void {
 fn shaIn(r: Rec) Sha {
     return switch (r.kind) {
         .left => r.bytes[0..40].*,
-        .text => shaOf(&.{r.bytes}),
+        .text => if (r.pieces) shaOfPieces(piecesOf(r)) else shaOf(&.{r.bytes}),
         else => absent,
     };
+}
+
+fn shaOfPieces(list: []align(1) const Piece) Sha {
+    var len: usize = 0;
+    for (list) |p| len += p.len;
+    var h = startSha(len);
+    for (list) |p| h.update(log.items()[p.at..][0..p.len]);
+    return std.fmt.bytesToHex(h.finalResult(), .lower);
 }
 
 /// Save `path` as it is now, unless this turn already saved it. Returns false when
@@ -372,8 +395,195 @@ fn save(key: []const u8, known: ?Sha) bool {
         got += n;
     }
     const whole = got == st.size and dst.len == st.size;
-    if (!whole or (known != null and std.mem.eql(u8, &known.?, &shaOf(&.{dst})))) log.truncate(start);
+    if (!whole or (known != null and std.mem.eql(u8, &known.?, &shaOf(&.{dst})))) log.truncate(start) else keepAsPieces(start);
     return whole;
+}
+
+const Piece = extern struct { at: u32, len: u32 };
+const pieces_max = 4096;
+const block = 64;
+
+fn piecesOf(r: Rec) []align(1) const Piece {
+    const end = r.bytes.len - 4;
+    const n = std.mem.readInt(u32, r.bytes[end..][0..4], .little);
+    return std.mem.bytesAsSlice(Piece, r.bytes[end - n * @sizeOf(Piece) .. end]);
+}
+
+fn wholeText(r: Rec, room: *Buf) []const u8 {
+    if (!r.pieces) return r.bytes;
+    room.reset();
+    for (piecesOf(r)) |p| room.add(log.items()[p.at..][0..p.len]);
+    return room.items();
+}
+
+fn keepAsPieces(start: usize) void {
+    const r = at(start);
+    const new = r.bytes;
+    if (new.len < 1024) return;
+    var before: ?Rec = null;
+    var off: usize = 0;
+    while (off < start) {
+        const o = at(off);
+        if (o.kind == .text and std.mem.eql(u8, o.path, r.path)) before = o;
+        off = o.end;
+    }
+    var room = Buf.init(max_file);
+    defer room.free();
+    const old = wholeText(before orelse return, &room);
+    const data = r.end - new.len;
+    var d = Pieces{ .before = before.?, .data = data, .own = Buf.init(new.len) };
+    defer d.own.free();
+    defer d.list.free();
+    const head = sameStart(old, new);
+    const tail = sameEnd(old[head..], new[head..]);
+    d.shared(0, head);
+    d.middle(old[0 .. old.len - tail], new[head .. new.len - tail], head);
+    d.shared(old.len - tail, tail);
+    const n: u32 = @intCast(d.list.len / @sizeOf(Piece));
+    if (d.many or d.own.len + d.list.len + 4 > new.len / 2) return;
+    if (!givesBack(d, new)) return;
+    log.items()[start + 4] = kind_in_pieces;
+    std.mem.writeInt(u32, log.items()[start + 7 ..][0..4], @intCast(d.own.len + d.list.len + 4), .little);
+    log.truncate(data);
+    log.add(d.own.items());
+    log.add(d.list.items());
+    log.add(&std.mem.toBytes(std.mem.nativeToLittle(u32, n)));
+}
+
+fn givesBack(d: Pieces, new: []const u8) bool {
+    var pos: usize = 0;
+    for (std.mem.bytesAsSlice(Piece, d.list.items())) |p| {
+        const b = if (p.at >= d.data) d.own.items()[p.at - d.data ..] else log.items()[p.at..];
+        if (p.len > new.len - pos or !std.mem.eql(u8, b[0..p.len], new[pos..][0..p.len])) return false;
+        pos += p.len;
+    }
+    return pos == new.len;
+}
+
+const Pieces = struct {
+    before: Rec,
+    data: usize,
+    own: Buf,
+    list: Buf = Buf.init(pieces_max * @sizeOf(Piece)),
+    many: bool = false,
+    before_k: usize = 0,
+    before_k_at: usize = 0,
+
+    fn add(d: *Pieces, from: usize, len: usize) void {
+        if (len == 0) return;
+        const list = std.mem.bytesAsSlice(Piece, d.list.items());
+        if (list.len > 0) {
+            const last = &list[list.len - 1];
+            if (last.at + last.len == from) {
+                last.len += @intCast(len);
+                return;
+            }
+        }
+        d.many = d.many or list.len == pieces_max;
+        if (!d.many) d.list.add(std.mem.asBytes(&Piece{ .at = @intCast(from), .len = @intCast(len) }));
+    }
+
+    fn only(d: *Pieces, b: []const u8) void {
+        d.add(d.data + d.own.len, b.len);
+        d.own.add(b);
+    }
+
+    fn shared(d: *Pieces, from: usize, len: usize) void {
+        if (len == 0) return;
+        if (!d.before.pieces) return d.add(d.before.end - d.before.bytes.len + from, len);
+        const list = piecesOf(d.before);
+        if (from < d.before_k_at) {
+            d.before_k = 0;
+            d.before_k_at = 0;
+        }
+        var pos = from;
+        while (true) {
+            const p = list[d.before_k];
+            if (pos < d.before_k_at + p.len) {
+                const skip = pos - d.before_k_at;
+                const n = @min(from + len - pos, p.len - skip);
+                d.add(p.at + skip, n);
+                pos += n;
+                if (pos == from + len) return;
+            }
+            d.before_k_at += p.len;
+            d.before_k += 1;
+        }
+    }
+
+    fn middle(d: *Pieces, old: []const u8, new: []const u8, head: usize) void {
+        var in_list: usize = 0;
+        if (old.len - head >= block and new.len >= block) {
+            const size = std.math.ceilPowerOfTwoAssert(usize, (old.len - head) / block * 2);
+            var mem = Buf.init(size * 4);
+            defer mem.free();
+            const slots: []u32 = @alignCast(std.mem.bytesAsSlice(u32, mem.extend(size * 4)));
+            var b = head + (old.len - head) / block * block;
+            while (b > head) {
+                b -= block;
+                slots[slotOf(hashOf(old[b..][0..block]), size)] = @intCast(b + 1);
+            }
+            var i: usize = 0;
+            var h = hashOf(new[0..block]);
+            while (true) {
+                const c = slots[slotOf(h, size)];
+                if (c > 0) {
+                    var from: usize = c - 1;
+                    var len = sameStart(old[from..], new[i..]);
+                    if (len >= block) {
+                        while (i > in_list and from > 0 and new[i - 1] == old[from - 1]) : (len += 1) {
+                            i -= 1;
+                            from -= 1;
+                        }
+                        d.only(new[in_list..i]);
+                        d.shared(from, len);
+                        i += len;
+                        in_list = i;
+                        if (d.many or i + block > new.len) break;
+                        h = hashOf(new[i..][0..block]);
+                        continue;
+                    }
+                }
+                if (i + block >= new.len) break;
+                h = h *% hash_mul +% new[i + block] -% hash_leaves *% new[i];
+                i += 1;
+            }
+        }
+        d.only(new[in_list..]);
+    }
+};
+
+fn sameStart(a: []const u8, b: []const u8) usize {
+    const max = @min(a.len, b.len);
+    var n: usize = 0;
+    while (n + 8 <= max and std.mem.readInt(u64, a[n..][0..8], .little) == std.mem.readInt(u64, b[n..][0..8], .little)) n += 8;
+    while (n < max and a[n] == b[n]) n += 1;
+    return n;
+}
+
+fn sameEnd(a: []const u8, b: []const u8) usize {
+    const max = @min(a.len, b.len);
+    var n: usize = 0;
+    while (n + 8 <= max and std.mem.readInt(u64, a[a.len - n - 8 ..][0..8], .little) == std.mem.readInt(u64, b[b.len - n - 8 ..][0..8], .little)) n += 8;
+    while (n < max and a[a.len - n - 1] == b[b.len - n - 1]) n += 1;
+    return n;
+}
+
+const hash_mul: u32 = 0x01000193;
+const hash_leaves = blk: {
+    var m: u32 = 1;
+    for (0..block) |_| m *%= hash_mul;
+    break :blk m;
+};
+
+fn hashOf(b: *const [block]u8) u32 {
+    var h: u32 = 0;
+    for (b) |c| h = h *% hash_mul +% c;
+    return h;
+}
+
+fn slotOf(h: u32, size: usize) usize {
+    return (h *% 0x9E3779B1 >> 7) & (size - 1);
 }
 
 /// Undo the newest turn that changed files. Lists what happened in `out`; returns the
@@ -455,7 +665,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         }
         off = r.end;
     }
-    drop(tn, first);
+    drop(tn);
     return plan.n;
 }
 
@@ -463,6 +673,8 @@ fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void
     var made: std.ArrayList(usize) = .empty;
     var tmp = Buf.init(4096);
     defer tmp.free();
+    var room = Buf.init(max_file);
+    defer room.free();
     var off = first;
     while (off < log.len) {
         const r = at(off);
@@ -471,6 +683,7 @@ fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void
         const rel = inWork(r.path);
         const x = plan.paths.getPtr(rel).?;
         if (x.write != off) continue;
+        const bytes = if (r.kind == .text) wholeText(r, &room) else "";
         var pb: [4097]u8 = undefined;
         const name = sys.z(&pb, r.path);
         const place = placeOf(r.path);
@@ -480,14 +693,14 @@ fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void
             if (!guarded(rel)) if (openParent(rel, c, plan)) |fd| sys.close(fd);
         };
         const folder = openFolder(std.fs.path.dirname(to) orelse "/") catch |e| {
-            plan.stays(rel, e, "", if (r.kind == .text) r.bytes else null, false);
+            plan.stays(rel, e, "", if (r.kind == .text) bytes else null, false);
             continue;
         };
         defer if (folder) |fd| sys.close(fd);
         var lb: [256]u8 = undefined;
         const leaf = leafOf(to, &lb);
         if (place == .elsewhere and (folder == null or inWork(to).len == to.len or sandbox.guardedPath(to) or plan.paths.contains(inWork(to)) or !holds(folder.?, leaf, x.left))) {
-            if (r.kind == .text) plan.stays(rel, error.Failed, "its folder is a link now", r.bytes, false) else if (sys.exists(name)) plan.left("left alone (its folder is a link now)", rel) else plan.gone(rel);
+            if (r.kind == .text) plan.stays(rel, error.Failed, "its folder is a link now", bytes, false) else if (sys.exists(name)) plan.left("left alone (its folder is a link now)", rel) else plan.gone(rel);
             continue;
         }
         if (r.kind == .absent) {
@@ -496,16 +709,16 @@ fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void
             continue;
         }
         const copy = if (folder) |fd| plan.keepNow(rel, x, fd, leaf) catch |e| {
-            plan.stays(rel, e, "", r.bytes, false);
+            plan.stays(rel, e, "", bytes, false);
             continue;
         } else "";
         if (folder) |fd| if (place == .link) {
             _ = linux.unlinkat(fd, leaf, 0);
         };
         tmp.reset();
-        if (write(to, &.{r.bytes}, r.was, &tmp)) plan.did("restored", rel, x, tmp.items(), copy) else {
+        if (write(to, &.{bytes}, r.was, &tmp)) plan.did("restored", rel, x, tmp.items(), copy) else {
             if (copy.len > 0) tmp.print("; a copy of what was there{s}: {s}", .{ asLink(x.copied_link), copy });
-            plan.stays(rel, error.Failed, tmp.items(), r.bytes, false);
+            plan.stays(rel, error.Failed, tmp.items(), bytes, false);
         }
     }
     while (made.pop()) |o| removeMade(at(o).path, at(o).was.folders);
@@ -1490,7 +1703,7 @@ fn removeFolder(path: []const u8) bool {
     return linux.errno(linux.unlinkat(dfd, leafOf(path, &lb), linux.AT.REMOVEDIR)) == .SUCCESS;
 }
 
-const Met = struct { link: bool, sha: []const u8, bytes: ?[]const u8 = null };
+const Met = struct { link: bool, sha: []const u8, rec: ?usize = null };
 const Info = struct {
     write: ?usize = null,
     rec: ?usize = null,
@@ -1586,11 +1799,11 @@ const Plan = struct {
                 .left => (try p.at(inWork(r.path))).left = r.bytes,
                 .text, .absent => {
                     const x = try p.at(inWork(r.path));
-                    const sha: []const u8 = if (r.kind == .text) try p.a.dupe(u8, &shaOf(&.{r.bytes})) else &absent;
+                    const sha: []const u8 = if (r.kind == .text) try p.a.dupe(u8, &shaIn(r)) else &absent;
                     if (x.write == null and x.rec == null) {
                         x.write = o;
                         x.sha = sha;
-                    } else try x.meet(p.a, .{ .link = false, .sha = sha, .bytes = r.bytes });
+                    } else try x.meet(p.a, .{ .link = false, .sha = sha, .rec = o });
                 },
                 .shell => if (commands and live(r)) {
                     try recs.append(p.a, o);
@@ -1619,7 +1832,7 @@ const Plan = struct {
         var want = Buf.init(64 << 20);
         defer want.free();
         for (p.paths.keys(), p.paths.values()) |path, *x| {
-            for (x.met.items) |m| if (m.bytes == null) want.print("{s}\n", .{m.sha});
+            for (x.met.items) |m| if (m.rec == null) want.print("{s}\n", .{m.sha});
             if (x.write != null or x.rec == null) continue;
             if (std.mem.indexOf(u8, path, ".awl-refused") != null or guarded(path)) {
                 x.act = .guarded;
@@ -1759,9 +1972,11 @@ const Plan = struct {
     }
 
     fn keepMet(p: *Plan) void {
+        var room = Buf.init(max_file);
+        defer room.free();
         for (p.paths.keys(), p.paths.values()) |path, *x| for (x.met.items) |m| {
             if (std.mem.eql(u8, m.sha, &x.copied)) continue;
-            const copy = p.keep(path, m.link, m.bytes orelse p.texts.get(m.sha) orelse "", null) orelse {
+            const copy = p.keep(path, m.link, if (m.rec) |o| wholeText(logAt(o), &room) else p.texts.get(m.sha) orelse "", null) orelse {
                 p.stuck = true;
                 if (p.says(.stays)) p.out.print("{s} held another {s} during that turn, and no copy of it could be kept\n", .{ asText(path), if (m.link) "link" else "text" });
                 continue;
@@ -3184,6 +3399,206 @@ test "what a first tree leaves out is kept in the shadow repository, not in the 
     newTurn();
     shellBefore();
     try t.expectEqual(@as(usize, hdr_len + 84), log.len);
+}
+
+const Saved = struct { turn: u32, name: u8, from: usize, len: usize };
+
+fn expectSaved(f: *Fix, want: []const Saved, bytes: []const u8) !void {
+    var room = Buf.init(max_file);
+    defer room.free();
+    var pb: [200]u8 = undefined;
+    var off: usize = 0;
+    var k: usize = 0;
+    while (off < log.len) {
+        const r = at(off);
+        off = r.end;
+        if (r.kind != .text or r.turn == undone) continue;
+        const w = want[k];
+        const was = bytes[w.from..][0..w.len];
+        try t.expectEqual(w.turn, r.turn);
+        try t.expectEqualStrings(f.path(&.{w.name}, &pb), r.path);
+        try t.expect(std.mem.eql(u8, was, wholeText(r, &room)));
+        try t.expectEqualStrings(&shaOf(&.{was}), &shaIn(r));
+        k += 1;
+    }
+    try t.expectEqual(want.len, k);
+}
+
+fn edited(rnd: std.Random, now: *Buf) void {
+    for (0..1 + rnd.uintLessThan(usize, 5)) |_| {
+        var next = Buf.init(4 << 20);
+        defer next.free();
+        const from = rnd.uintAtMost(usize, now.len);
+        const n = @min(now.len - from, rnd.uintLessThan(usize, if (rnd.uintLessThan(u32, 30) == 0) 1 << 17 else 300));
+        const fresh = rnd.uintLessThan(u32, 60) == 0;
+        if (!fresh) next.add(now.items()[0..from]);
+        for (0..if (fresh) 900 else rnd.uintLessThan(usize, 12)) |_| next.print("new {d}\n", .{rnd.int(u64)});
+        next.add(now.items()[from + n ..]);
+        if (rnd.boolean()) next.add(now.items()[from..][0..n]);
+        now.reset();
+        now.add(next.items());
+    }
+}
+
+test "a file edited in many turns is held once, and each /undo gives the bytes of its turn back" {
+    var f = Fix{};
+    try f.init("pieces");
+    defer f.deinit();
+    var pb: [200]u8 = undefined;
+    const p = f.path("a", &pb);
+    var now = Buf.init(4 << 20);
+    defer now.free();
+    var all = Buf.init(64 << 20);
+    defer all.free();
+    var rnd = std.Random.DefaultPrng.init(7);
+    for (0..5000) |i| now.print("line {d} {d}\n", .{ i, rnd.random().int(u32) });
+    var ends: [61]usize = @splat(0);
+    for (0..60) |k| {
+        try fileTest(p, now.items());
+        all.add(now.items());
+        ends[k + 1] = all.len;
+        newTurn();
+        const before = mark();
+        try t.expect(snapshot(p));
+        const after = mark();
+        try t.expect(after > before and snapshot(p) and mark() == after);
+        const at_ = rnd.random().uintLessThan(usize, now.len - 20);
+        @memcpy(now.items()[at_..][0..8], "changed\n");
+        try t.expect(fakeWrite(p, &.{now.items()}, null, &all));
+        try t.expect(snapshot(p) and mark() > after);
+        forget(after);
+        try t.expectEqual(after, mark());
+    }
+    try t.expect(log.len < 2 * ends[1]);
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var rb: [1 << 19]u8 = undefined;
+    var k: usize = 60;
+    while (k > 0) {
+        k -= 1;
+        try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+        try t.expect(std.mem.eql(u8, all.items()[ends[k]..ends[k + 1]], try f.read("a", &rb)));
+    }
+    try t.expectEqual(@as(usize, 0), log.len);
+}
+
+test "conversations that edit the same files undo their turns in any order, and every other turn keeps its bytes" {
+    var f = Fix{};
+    try f.init("mixed");
+    defer f.deinit();
+    const path_was = session.path;
+    defer session.path = path_was;
+    f.sh("touch s0.jsonl s1.jsonl s2.jsonl");
+    var sb: [3][200]u8 = undefined;
+    var talks: [3][]const u8 = undefined;
+    for (&talks, 0..) |*s, i| s.* = f.path(([_][]const u8{ "s0.jsonl", "s1.jsonl", "s2.jsonl" })[i], &sb[i]);
+    var prng = std.Random.DefaultPrng.init(11);
+    const rnd = prng.random();
+    var bytes = Buf.init(256 << 20);
+    defer bytes.free();
+    var want: std.ArrayList(Saved) = .empty;
+    defer want.deinit(t.allocator);
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    var now = Buf.init(4 << 20);
+    defer now.free();
+    var pb: [200]u8 = undefined;
+    for ("abc") |c| {
+        now.reset();
+        for (0..1500) |i| now.print("{c} {d} {d}\n", .{ c, i, rnd.int(u32) });
+        try fileTest(f.path(&.{c}, &pb), now.items());
+    }
+    var between: usize = 0;
+    for (0..400) |step| {
+        if (step == 150) {
+            forked(talks[0], talks[1]);
+            f.sh("rm s0.jsonl");
+        }
+        session.path = talks[if (step < 150) rnd.uintLessThan(usize, 3) else 1 + rnd.uintLessThan(usize, 2)];
+        out.reset();
+        if (rnd.uintLessThan(u32, 5) < 3) {
+            newTurn();
+            for ("abc") |c| if (rnd.boolean()) {
+                const p = f.path(&.{c}, &pb);
+                now.reset();
+                now.add(readAll(std.heap.page_allocator, p).?);
+                try want.append(t.allocator, .{ .turn = turn, .name = c, .from = bytes.len, .len = now.len });
+                bytes.add(now.items());
+                edited(rnd, &now);
+                try change(p, now.items());
+            };
+        } else {
+            const tn = newest();
+            if (tn == 0) continue;
+            const back = rnd.uintLessThan(u32, 6) == 0;
+            const from = if (back) tn -| 4 + 1 else tn;
+            var gone_: [8]u32 = @splat(0);
+            var n: usize = 0;
+            var u = tn;
+            while (u >= from and u > 0) : (u -= 1) if (mine(u)) {
+                gone_[n] = u;
+                n += 1;
+            };
+            _ = if (back) undoFrom(from, &fakeWrite, &out) else undo(&fakeWrite, &out);
+            var k: usize = want.items.len;
+            var last: [3]?Saved = @splat(null);
+            while (k > 0) {
+                k -= 1;
+                if (std.mem.indexOfScalar(u32, gone_[0..n], want.items[k].turn) == null) continue;
+                const w = want.orderedRemove(k);
+                last[w.name - 'a'] = w;
+                between += @intFromBool(k < want.items.len);
+            }
+            for (last) |l| if (l) |w| {
+                const got = readAll(std.heap.page_allocator, f.path(&.{w.name}, &pb)).?;
+                try t.expect(std.mem.eql(u8, bytes.items()[w.from..][0..w.len], got));
+            };
+        }
+        try expectSaved(&f, want.items, bytes.items());
+    }
+    try t.expect(between > 20 and want.items.len > 20);
+    for (talks[1..]) |s| {
+        session.path = s;
+        _ = undoFrom(1, &fakeWrite, &out);
+    }
+    try t.expectEqual(@as(usize, 0), log.len);
+}
+
+test "a text held as pieces is whole in the copies that /undo makes" {
+    var f = Fix{};
+    try f.init("piececopy");
+    defer f.deinit();
+    var pb: [200]u8 = undefined;
+    const p = f.path("a", &pb);
+    var one = Buf.init(1 << 16);
+    defer one.free();
+    for (0..500) |i| one.print("line {d}\n", .{i});
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var rb: [1 << 16]u8 = undefined;
+    var two_b: [1 << 16]u8 = undefined;
+    const two = try std.fmt.bufPrint(&two_b, "{s}by hand\n", .{one.items()});
+    try fileTest(p, one.items());
+    newTurn();
+    try change(p, "short\n");
+    newTurn();
+    try fileTest(p, one.items());
+    try t.expect(snapshot(p));
+    try fileTest(p, two);
+    try t.expect(snapshot(p));
+    var off: usize = 0;
+    var n: usize = 0;
+    while (off < log.len) : (off = at(off).end) n += @intFromBool(at(off).pieces);
+    try t.expectEqual(@as(usize, 2), n);
+    try fileTest(p, "by hand again\n");
+    const no = struct {
+        fn no(_: []const u8, _: []const []const u8, _: ?Was, _: *Buf) bool {
+            return false;
+        }
+    }.no;
+    _ = undo(&no, &out);
+    try t.expectEqualStrings(one.items(), try copyNamed(&out, " (a copy of what it was before that turn: ", &rb));
+    try t.expectEqualStrings(two, try copyNamed(&out, " held another text during that turn (a copy of it: ", &rb));
 }
 
 test "with the undo log full a file is not saved, and no record is cut short" {
