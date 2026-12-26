@@ -6,10 +6,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-- With `AWL_MODEL` (or `--model`) set, the prompt opens at once: awl asks the server for its model list meanwhile, where the prompt waited for
-  the answer (three round trips to a server far away, 15 s for one out of reach, up to `AWL_TIMEOUT` for one that never answers). The first
-  message still goes with the model's context length and on the same connection; it waits at most 3 s for a list that has not come. The
-  session's `start` record then has `window` 0.
 - In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
   install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
   Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
