@@ -52,9 +52,10 @@ READ = 0.6  # a key sooner than half a second after a question is drawn does not
 ASKS = " Esc \x1b"  # the key of a question, as it is sent: no other row has it
 
 
-def screen(data, rows, cols):
-    """What a terminal shows after `data`: its rows, scrolled-off ones first, and the cursor (row, column)."""
-    g = [[" "] * cols for _ in range(rows)]
+def screen(data, rows, cols, blank=" "):
+    """What a terminal shows after `data`: its rows, scrolled-off ones first, and the cursor (row, column).
+    `blank`: what stands where nothing was written, taken off a row's end."""
+    g = [[blank] * cols for _ in range(rows)]
     top = y = x = 0  # g[top:] is the window
     end = 0  # rows of the scroll region from the top, 0: the whole window, whose rows are kept when they scroll off
     saved = (0, 0)
@@ -67,11 +68,11 @@ def screen(data, rows, cols):
         if y == end:
             y -= 1
             g.pop(top)
-            g.insert(top + y, [" "] * cols)
+            g.insert(top + y, [blank] * cols)
         elif y == rows:
             y -= 1
             top += 1
-            g.append([" "] * cols)
+            g.append([blank] * cols)
 
     while i < len(s):
         c = s[i]
@@ -87,7 +88,7 @@ def screen(data, rows, cols):
                     y -= 1
                 elif s[i - 1] == "M":
                     g.pop(top + (end or rows) - 1)
-                    g.insert(top, [" "] * cols)
+                    g.insert(top, [blank] * cols)
                 continue
             if m.group(0)[1] in "]_" or m.group(1)[:1] in ("?", ">"):
                 continue
@@ -109,13 +110,13 @@ def screen(data, rows, cols):
                 end, y, x = int(m.group(1).partition(";")[2] or 0), 0, 0
             elif op == "L":
                 for _ in range(n):
-                    g.insert(top + y, [" "] * cols)
+                    g.insert(top + y, [blank] * cols)
                     g.pop()
             elif op in "JK":
                 row = g[top + y]
-                row[x:] = [" "] * (cols - min(x, cols))
+                row[x:] = [blank] * (cols - min(x, cols))
                 if op == "J":
-                    g[top + y + 1:] = [[" "] * cols for _ in range(rows - y - 1)]
+                    g[top + y + 1:] = [[blank] * cols for _ in range(rows - y - 1)]
             continue
         i += 1
         if c == "\r":
@@ -131,7 +132,7 @@ def screen(data, rows, cols):
             if wide:
                 g[top + y][x + 1] = ""
             x += 1 + wide
-    return ["".join(r).rstrip() for r in g], (y, x)
+    return ["".join(r).rstrip(blank).replace(blank, " ") for r in g], (y, x)
 
 
 STATE = re.compile(r"   (WORKING|NEEDS YOU|RETRYING)\b")  # the state line of a turn that runs
@@ -10439,7 +10440,7 @@ def approvals():
         def screen(s):
             """What is on the screen, as rows: all of them (--full), each positioned row's newest text (the agents view), or the stream's lines."""
             if s.full:
-                return rows_of(s.all, *s.size)[-s.size[0]:]
+                return screen(s.all, *s.size, blank="\0")[0][-s.size[0]:]  # with the spaces a row was cut after
             t = s.out.decode("utf-8", "replace")
             if not ("\x1b[?1049h" in t or "\x1b[1;1H" in t):
                 return [l.rstrip("\r") for l in sgr_re.sub("", t.replace("\x1b[B", "\n")).split("\n")]
@@ -10575,9 +10576,10 @@ def approvals():
     t.send(b"hi\r", 0.8)
     t.send(b"go\r", 0.2)
     t.send(b"\x1b[5~\x1b[5~", 0.2)
-    top = t.screen()[0]
+    first_row = lambda: re.split(" +[\u2191\u2193] ", t.screen()[0])[0]
+    top = first_row()
     t.until("no such text", 2.5)
-    check("--full: what you read stays in place while wrapped lines arrive", "text " in top and t.screen()[0] == top and any(" new · PgDn" in l for l in t.screen()), (top, t.screen()[:3]))
+    check("--full: what you read stays in place while wrapped lines arrive", "text " in top and first_row() == top and any(" new · PgDn" in l for l in t.screen()), (top, t.screen()[:3]))
     t.send(b"\x1b[F", 0.4)
     check("--full: End returns to the newest output", any("the last line" in l for l in t.screen()), t.screen()[-8:])
     t.close()
@@ -10634,6 +10636,7 @@ def approvals():
         t, p, live, asks = agent(hostile + long, (40, 120), args)
         asks("run a command")
         check(tag + "its status file holds the whole command", live().get("ask") == "run a command: bash " + hostile + long, live().get("ask", "")[-200:])
+        t.full = False  # the agents view sends all of its rows each time
         t.send(b"\x1b[D", 1.0)
         got = t.shown()
         check(tag + "the agents view shows the whole command", got.startswith("run a command: bash echo a\\u{1b}[2K") and got.endswith("echo last" + long), got[-300:])
