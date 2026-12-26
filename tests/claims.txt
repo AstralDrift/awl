@@ -37,6 +37,14 @@ tests/sandbox.sh | ESCAPED-neton | with the network on for every command no logi
 tests/sandbox.sh | ESCAPED-plan | in plan mode a yes lets git read the repository, never push
 tests/sandbox.sh | ssh alias | a host alias of ~/.ssh/config is not followed, and the result names the address to use
 tests/sandbox.sh | revoked login | a login the host refuses, or a missing one: the result says what to run
+tests/sandbox.sh | git push && gh pr create: one question, one yes, and the pull request is there | gh pr create works after one yes, together with the push
+tests/sandbox.sh | ESCAPED-gh-repo | gh's login reaches pull requests of the repository in the question: not another one, not the account, no other request; a yes to gh pr view opens none
+tests/sandbox.sh | ESCAPED-gh-token | a program started beside gh cannot get the token
+tests/sandbox.sh | ESCAPED-ghspy | another command of the session has no way to gh's socket
+tests/sandbox.sh | ESCAPED-gh-two | one yes lends the login for one repository, to git and gh together
+tests/sandbox.sh | ESCAPED-gh-plan | in plan mode gh pr create opens nothing
+src/ghlogin.zig | test "plan: gh's requests for the repository in the question, and what is refused" | a request awl does not know is refused, and so is a field or a setting it does not pass on
+src/ghlogin.zig | test "answer: a pull request goes to the repository awl looked up, whatever id gh sent, in awl's own words" | no query from the sandbox reaches GitHub, and the repository's id is the one awl looked up
 tests/tui.py | def git_login_question | the question and the screen say which login is lent, or what is missing and how to get it
 src/gitlogin.zig | test "prepare: with AWL_SANDBOX=docker a push gets the reason and no relay, and drop forgets it" | with AWL_SANDBOX=docker no login is lent, and the result says so
 src/gitlogin.zig | test "the relay takes git's four requests for its repository and nothing else" | not Git LFS, and no address that only looks like the repository's

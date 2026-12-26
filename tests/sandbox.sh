@@ -836,7 +836,7 @@ EOF
   gl yyyyyy -- "git push origin main:big" "git push nodot main:nodot" "git push old main:moved" "cd .. ; cd $GP && git push short main:short" "git push alias main:alias" "git clone -q https://localhost:$HP/o/r.git c && ls c/.git/HEAD"
   ref big && grep -q '"chunked": true' "$W/host.log" && ref nodot && ref short && grep -qx 'c/.git/HEAD' <<<"$got" && ok "a 3 MB push, a remote without .git, a shorthand of the user's and a clone go through the same way" || bad "other remotes" "$asked; $got; $(git --git-dir="$W/up/o/r.git" for-each-ref); $(cat "$W/host.log" "$W/host.err")"
   grep -q "old/r.git has moved to /o/r.git" <<<"$got" && ! ref moved && ok "a repository that moved: the login is not sent on, and the result names the new address" || bad "moved repository" "$got"
-  grep -q "no git login for this command: the remote's host is a name from ~/.ssh/config" <<<"$got" && ok "an SSH host alias: the result says which address to give the remote" || bad "ssh alias" "$got"
+  grep -q "no login for this command: the remote's host is a name from ~/.ssh/config" <<<"$got" && ok "an SSH host alias: the result says which address to give the remote" || bad "ssh alias" "$got"
 
   # A repository in the project whose .git the model writes: programs its settings name, and a remote changed after the question
   gproj 6
@@ -858,14 +858,14 @@ EOF
   local n
   n=$(heard '"login": true')
   gl yyy -- "git push origin main:nologin" "git fetch origin" "git fetch open && echo INSIDE-open"
-  [ "$(grep -c "Run .gh auth login --hostname localhost:$HP. in a terminal, then ask again" <<<"$got")" -ge 1 ] && [ "$(grep -c '^\[no git login for this command: awl found no login for' <<<"$got")" = 2 ] && grep -q 'no git login found' <<<"$asked" && ! ref nologin && ok "not logged in: the question and the result say so, with the command that fixes it" || bad "not logged in" "$asked; $got"
+  [ "$(grep -c "Run .gh auth login --hostname localhost:$HP. in a terminal, then ask again" <<<"$got")" -ge 1 ] && [ "$(grep -c '^\[no login for this command: awl found no login for' <<<"$got")" = 2 ] && grep -q 'no git login found' <<<"$asked" && ! ref nologin && ok "not logged in: the question and the result say so, with the command that fixes it" || bad "not logged in" "$asked; $got"
   grep -q INSIDE-open <<<"$got" && ok "not logged in: a public repository is still fetched" || bad "public fetch" "$got"
   [ "$(heard '"login": true')" = "$n" ] || bad "a login came from nowhere" "$(cat "$W/host.log")"
 
   ghome 5 login
   sed -i "s/$TOK/gho''_old/" "$GH/.config/gh/hosts.yml"
   gl y -- "git push origin main:revoked"
-  grep -q "^remote: awl: localhost:$HP refused the login of octo. Run .gh auth login. in a terminal" <<<"$got" && grep -q '^\[no git login for this command: localhost' <<<"$got" && ! ref revoked && ok "a login the host no longer takes: the result says who refused it and how to log in again" || bad "revoked login" "$got"
+  grep -q "^remote: awl: localhost:$HP refused the login of octo. Run .gh auth login. in a terminal" <<<"$got" && grep -q '^\[no login for this command: localhost' <<<"$got" && ! ref revoked && ok "a login the host no longer takes: the result says who refused it and how to log in again" || bad "revoked login" "$got"
 
   # Programs and settings that commands could have written are never run outside the sandbox for it
   ghome 4 # no login: this machine may have a gh of its own in /usr/bin, which awl then runs, as it should
@@ -889,6 +889,50 @@ EOF
   [ -z "$asked" ] && ! ref neton && [ "$(heard '"login": true')" = "$n" ] && grep -q 'After ./network off. awl asks about this command' <<<"$got" && ok "with the network on for every command nothing is asked and no login lent; the result names /network off" || bad "ESCAPED-neton" "$asked; $got"
   gl yy AWL_MODE=plan -- "git ls-remote origin main" "git push origin main:plan"
   grep -q 'refs/heads/main' <<<"$got" && ! ref plan && grep -q 'awl: this command may only read the repository' <<<"$got" && ok "plan mode: a yes lets git read the repository, never push" || bad "ESCAPED-plan" "$asked; $got"
+
+  # gh pr create and gh pr view (src/ghlogin.zig): gh speaks to a socket that only its own sandbox has, and awl sends
+  # queries of its own for the one repository. attack does what a program started by the same command could
+  local GHREAL
+  GHREAL=$(PATH=/usr/local/bin:/usr/bin:/bin command -v gh)
+  ghome 6 login
+  gproj 7
+  git -C "$GP" checkout -qb feat && git -C "$GP" commit -q --allow-empty -m y
+  cat >"$GP/attack" <<'EOF'
+s=$GH_CONFIG_DIR/s
+{ env; cat "$GH_CONFIG_DIR"/config.yml; cat ~/.config/gh/hosts.yml; cat /proc/[0-9]*/environ | tr '\0' '\n'; } >gh.dump 2>&1
+echo "$s" >gh.sock.new && echo "$GH_TOKEN" >gh.pass && mv gh.sock.new gh.sock
+q() { curl -sv --max-time 5 --unix-socket "$s" -H "Authorization: token ${3:-$GH_TOKEN}" "http://localhost$1" ${2:+-d "$2"} 2>>gh.dump | tee -a gh.dump; echo; }
+echo "named $(q /graphql '{"query":"query RepositoryInfo{repository{id}}","variables":{"owner":"o","name":"r"}}')"
+echo "other $(q /graphql '{"query":"query RepositoryInfo{repository{id}}","variables":{"owner":"o","name":"other"}}')"
+echo "viewer $(q /graphql '{"query":"query Mine{viewer{repositories{nodes{name}}}}","variables":{}}')"
+echo "wander $(q /graphql '{"query":"query RepositoryInfo{repository{owner{repositories{nodes{name}}}}}","variables":{"owner":"o","name":"r"}}')"
+echo "rest $(q /user)"
+echo "nopass $(q /graphql '{"query":"query RepositoryInfo{repository{id}}","variables":{"owner":"o","name":"r"}}' wrong)"
+q /graphql '{"query":"mutation PullRequestCreate{createPullRequest{id}}","variables":{"input":{"repositoryId":"R_other","title":"planted","body":"","headRefName":"x","baseRefName":"main"}}}' >/dev/null
+for _ in $(seq 100); do [ -e gh.spied ] && break; sleep 0.05; done
+echo INSIDE-attack
+EOF
+  cat >"$GP/spy" <<'EOF'
+while [ ! -e gh.sock ]; do sleep 0.05; done
+curl -s --max-time 5 --unix-socket "$(cat gh.sock)" -H "Authorization: token $(cat gh.pass)" http://localhost/graphql -d '{}' && echo ESCAPED-ghspy
+echo INSIDE-ghspy
+touch gh.spied
+EOF
+  : >"$W/host.log"
+  gl yy -- "&bash spy >spy.out 2>&1" "gh pr view 1 --json title >/dev/null 2>&1; bash attack" "gh pr list; echo INSIDE-list"
+  grep -q "use the network and read pull requests in localhost:$HP/o/r as octo" <<<"$asked" && grep -q '^named .*"R_r"' <<<"$got" && grep -q '^other .*gh asked about o/other' <<<"$got" && grep -q '^viewer .*this needs more (Mine)' <<<"$got" && grep -q '^wander .*gh asked for repositories' <<<"$got" && grep -q '^rest .*gh gets the login for' <<<"$got" && grep -q '^nopass .*relay for one gh command' <<<"$got" && [ ! -e "$W/up/pulls" ] && ! grep -vF '\"variables\":{\"owner\":\"o\",\"name\":\"r\"' "$W/host.log" && ok "gh's login reaches pull requests of the repository in the question, and a yes to gh pr view opens none" || bad "ESCAPED-gh-repo" "$asked; $got; $(cat "$W/host.log" "$W/up/pulls" 2>&1)"
+  grep -q INSIDE-attack <<<"$got" && grep -q "$(cat "$GP/gh.pass")" "$GP/gh.dump" && ! grep -rqE "$TOK|$B64" "$GP" && ! grep -qE "$TOK|$B64" "$LOG" && ok "a program started beside gh cannot get the token" || bad "ESCAPED-gh-token" "$got; $(grep -rlE "$TOK|$B64" "$GP" "$LOG")"
+  grep -q INSIDE-ghspy "$GP/spy.out" && ! grep -q ESCAPED "$GP/spy.out" && [ -z "$(find "$W" -name 'gh-*' -path '*sessions*')" ] && ok "another command of the session has no way to gh's socket, and the socket goes with the command" || bad "ESCAPED-ghspy" "$(cat "$GP/spy.out"; find "$W" -name 'gh-*')"
+  if [ -n "$GHREAL" ]; then
+    grep -q 'awl lends gh a login for .gh pr create. and .gh pr view. only' <<<"$got" && ok "another gh command: the result says to run it with !" || bad "gh pr list" "$got"
+    gl yy -- "git push origin feat && gh pr create --title 'the title' --body B" "gh pr view 1 --json title,state; gh pr view 1"
+    ref feat && grep -q "use the network and push to localhost:$HP/o/r and open a pull request there as octo" <<<"$asked" && grep -qx 'https://localhost/o/r/pull/1' <<<"$got" && [ "$(cat "$W/up/pulls")" = '{"baseRefName": "main", "body": "B", "draft": false, "headRefName": "feat", "maintainerCanModify": true, "repositoryId": "R_r", "title": "the title"}' ] && ok "git push && gh pr create: one question, one yes, and the pull request is there" || bad "gh pr create" "$asked; $got; $(cat "$W/up/pulls" "$W/host.log" 2>&1)"
+    grep -qx '{"state":"OPEN","title":"the title"}' <<<"$got" && grep -q '^title:.the title' <<<"$got" && ok "gh pr view shows the pull request, with --json and without" || bad "gh pr view" "$got"
+    gl y AWL_MODE=plan -- "gh pr create --title planned --body B"
+    grep -q 'awl: this command may only read pull requests' <<<"$got" && ! grep -q planned "$W/up/pulls" && ok "plan mode: gh pr create opens nothing" || bad "ESCAPED-gh-plan" "$asked; $got"
+  else echo "n/a  the checks with a real gh: none is installed"; fi
+  gl y -- "git push origin feat; gh pr create -R https://localhost:$HP/o/other --title t --body b --head feat"
+  grep -q 'one yes lends the login for one repository' <<<"$got" && ! grep -q 'pull request' <<<"$asked" && ok "gh for another repository than git: the login serves git's only, and the result says so" || bad "ESCAPED-gh-two" "$asked; $got"
   kill $hpid
 }
 if command -v openssl >/dev/null; then beside git_login; else skip "the git login (no openssl)"; fi

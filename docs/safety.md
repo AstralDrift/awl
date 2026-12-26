@@ -154,7 +154,10 @@
     never push. `AWL_NETWORK=off` refuses the command. With `AWL_SANDBOX=docker` the container has no way to the relay. With
     `AWL_SANDBOX=off` commands run as you and git finds your login itself. Each time a login is missing, the result and the
     screen say why and what to do.
-  - `gh` itself (`gh pr create`) gets no login: run it yourself with `!`.
+  - **`gh pr create` and `gh pr view` get it too**, and `git push && gh pr create` asks once for both. `gh` talks to a socket that only its own
+    sandbox has. awl does not pass on what `gh` sends: it knows these two commands' requests, and asks GitHub in its own words, about the repository
+    in the question and no other. So a program in the command can open a pull request there while it runs, and can do nothing else with
+    the login. After a yes to `gh pr view`, and in plan mode, it can only read them. Every other `gh` command is refused, and the result says to run it yourself with `!`.
 - **Credentials in tool output are withheld.** Before a tool result reaches the model, the screen or the
   session file, awl replaces private key blocks, AWS key ids and secret keys, GitHub, GitLab, Hugging Face
   and npm tokens, `sk-` API keys, Stripe and Google API keys, Slack tokens and JWTs with `[REDACTED]` and

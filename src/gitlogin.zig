@@ -4,10 +4,14 @@ const sys = @import("sys.zig");
 const http = @import("http.zig");
 const auth = @import("auth.zig");
 const sandbox = @import("sandbox.zig");
+const session = @import("session.zig");
+const ghlogin = @import("ghlogin.zig");
 const Buf = @import("buf.zig").Buf;
 const eql = std.mem.eql;
 const Allocator = std.mem.Allocator;
 
+const Gh = struct { create: bool, repo: []const u8 = "", dir: []const u8 };
+const Uses = struct { git: ?Use = null, gh: ?Gh = null, other_gh: bool = false };
 const Use = struct { push: bool, remote: []const u8 = "", dir: []const u8 };
 
 const Words = struct {
@@ -55,10 +59,10 @@ fn within(a: Allocator, dir: []const u8, sub: []const u8) Allocator.Error![]cons
     return a.dupe(u8, sandbox.absolute(sub, dir, &b));
 }
 
-fn useOf(a: Allocator, cmd: []const u8, from: []const u8) Allocator.Error!?Use {
+fn usesOf(a: Allocator, cmd: []const u8, from: []const u8) Allocator.Error!Uses {
     var w = Words{ .s = cmd };
     var dir = from;
-    var found: ?Use = null;
+    var found: Uses = .{};
     var begins = true;
     while (try w.next(a)) |first| {
         if (first.ends) {
@@ -75,11 +79,43 @@ fn useOf(a: Allocator, cmd: []const u8, from: []const u8) Allocator.Error!?Use {
             begins = to.ends;
             continue;
         }
-        if (!eql(u8, std.fs.path.basename(first.text), "git")) continue;
+        const program = std.fs.path.basename(first.text);
+        if (eql(u8, program, "gh")) {
+            const g = try ghUse(a, &w, dir, &begins) orelse {
+                found.other_gh = true;
+                continue;
+            };
+            if (found.gh == null or (g.create and !found.gh.?.create)) found.gh = g;
+            continue;
+        }
+        if (!eql(u8, program, "git")) continue;
         const u = try gitUse(a, &w, dir, &begins) orelse continue;
-        if (found == null or (u.push and !found.?.push)) found = u;
+        if (found.git == null or (u.push and !found.git.?.push)) found.git = u;
     }
     return found;
+}
+
+fn ghUse(a: Allocator, w: *Words, dir: []const u8, ended: *bool) Allocator.Error!?Gh {
+    var names: [2][]const u8 = .{ "", "" };
+    var n: usize = 0;
+    var repo: []const u8 = "";
+    while (try w.next(a)) |x| {
+        if (x.ends) {
+            ended.* = true;
+            break;
+        }
+        if (eql(u8, x.text, "-R") or eql(u8, x.text, "--repo")) {
+            repo = (try w.next(a) orelse break).text;
+        } else if (std.mem.startsWith(u8, x.text, "--repo=")) {
+            repo = x.text[7..];
+        } else if (n < names.len and !std.mem.startsWith(u8, x.text, "-")) {
+            names[n] = x.text;
+            n += 1;
+        }
+    }
+    if (!eql(u8, names[0], "pr")) return null;
+    const create = oneOf(names[1], &.{ "create", "new" });
+    return if (create or eql(u8, names[1], "view")) .{ .create = create, .repo = repo, .dir = dir } else null;
 }
 
 fn gitUse(a: Allocator, w: *Words, from: []const u8, ended: *bool) Allocator.Error!?Use {
@@ -255,6 +291,56 @@ fn targetOf(a: Allocator, u: Use) (Allocator.Error || error{Cancel})!?Target {
     }
 }
 
+fn twoNames(r: Repo) ?[2][]const u8 {
+    const p = repoPath(r)[1..];
+    const slash = std.mem.indexOfScalar(u8, p, '/') orelse return null;
+    if (slash == 0 or slash + 1 == p.len or std.mem.indexOfScalarPos(u8, p, slash + 1, '/') != null) return null;
+    return .{ p[0..slash], p[slash + 1 ..] };
+}
+
+fn repoPath(r: Repo) []const u8 {
+    return if (std.mem.endsWith(u8, r.path, ".git")) r.path[0 .. r.path.len - 4] else r.path;
+}
+
+fn named(a: Allocator, text: []const u8) Allocator.Error!?Repo {
+    const url = if (std.mem.indexOfScalar(u8, text, ':') != null) text else if (std.mem.count(u8, text, "/") == 2) try std.mem.concat(a, u8, &.{ "https://", text }) else try std.mem.concat(a, u8, &.{ "https://github.com/", text });
+    return switch (try whereIs(a, url)) {
+        .repo => |r| if (twoNames(r) != null) r else null,
+        else => null,
+    };
+}
+
+fn ghRepo(a: Allocator, g: Gh) (Allocator.Error || error{Cancel})!?Repo {
+    if (g.repo.len > 0) return named(a, g.repo);
+    if (g.dir.len == 0) return null;
+    const git = try std.mem.concat(a, u8, &.{ quiet_git, "/usr/bin/git -C ", try quoted(a, g.dir), " " });
+    const cfg = Config{ .text = try sh(a, &.{ git, "config --null --includes --get-regexp '^remote\\.'" }) orelse "" };
+    var best: []const u8 = "";
+    var it = std.mem.splitScalar(u8, cfg.text, 0);
+    while (it.next()) |kv| {
+        const cut = std.mem.indexOfScalar(u8, kv, '\n') orelse continue;
+        const key = kv[0..cut];
+        if (std.mem.endsWith(u8, key, ".gh-resolved")) {
+            if (!eql(u8, kv[cut + 1 ..], "base")) return named(a, kv[cut + 1 ..]);
+            best = key[7 .. key.len - 12];
+            break;
+        }
+        if (!std.mem.endsWith(u8, key, ".url") or key.len < 12) continue;
+        const name = key[7 .. key.len - 4];
+        if (best.len == 0 or rank(name) > rank(best)) best = name;
+    }
+    if (best.len == 0) return null;
+    const url = try sh(a, &.{ git, "remote get-url -- ", try quoted(a, best) }) orelse return null;
+    return switch (try whereIs(a, url[0 .. std.mem.indexOfScalar(u8, url, '\n') orelse url.len])) {
+        .repo => |r| if (twoNames(r) != null) r else null,
+        else => null,
+    };
+}
+
+fn rank(name: []const u8) usize {
+    return if (eql(u8, name, "upstream")) 3 else if (eql(u8, name, "github")) 2 else if (eql(u8, name, "origin")) 1 else 0;
+}
+
 fn homePath(a: Allocator, sub: []const u8) Allocator.Error![]const u8 {
     return std.mem.concat(a, u8, &.{ sys.getenv("HOME") orelse "", sub });
 }
@@ -355,6 +441,12 @@ const ending = ", then ask again.";
 var mem_b: [64 << 10]u8 = undefined;
 var mem: std.heap.FixedBufferAllocator = .init(&mem_b);
 var target: ?Target = null;
+var gh_repo: ?Repo = null;
+var gh_create = false;
+var other_gh = false;
+var can: []const u8 = "";
+var gh_pid: linux.pid_t = 0;
+var gh_dir: []const u8 = "";
 var login: ?[2][]const u8 = null;
 var reason: []const u8 = "";
 var turned_down: []const u8 = "";
@@ -363,7 +455,7 @@ var account: []const u8 = "";
 pub var why: []const u8 = "";
 pub var asks: []const u8 = "";
 var pid: linux.pid_t = 0;
-var settings: [12][*:0]const u8 = undefined;
+var settings: [18][*:0]const u8 = undefined;
 var settings_n: usize = 0;
 
 fn refusal(text: []const u8) ?Target {
@@ -372,15 +464,24 @@ fn refusal(text: []const u8) ?Target {
 }
 
 pub fn drop() void {
-    if (pid > 0) {
-        _ = linux.kill(pid, .KILL);
-        var st: u32 = 0;
-        _ = linux.wait4(pid, &st, 0, null);
+    for ([_]*linux.pid_t{ &pid, &gh_pid }) |p| {
+        if (p.* > 0) {
+            _ = linux.kill(p.*, .KILL);
+            var st: u32 = 0;
+            _ = linux.wait4(p.*, &st, 0, null);
+        }
+        p.* = 0;
     }
-    pid = 0;
+    if (gh_dir.len > 0) {
+        var b: [200]u8 = undefined;
+        for ([_][]const u8{ "/s", "/config.yml" }) |f| _ = linux.unlink(std.fmt.bufPrintZ(&b, "{s}{s}", .{ gh_dir, f }) catch continue);
+        _ = linux.rmdir(sys.z(&b, gh_dir));
+    }
+    gh_dir, sandbox.lent_dir = .{ "", "" };
     if (mem.end_index == 0) return;
     settings_n = 0;
     target, login, reason, turned_down, wants, account, why, asks = .{ null, null, "", "", false, "", "", "" };
+    gh_repo, gh_create, other_gh, can = .{ null, false, false, "" };
     const used = @min(mem_b.len, mem.end_index + (16 << 10));
     std.crypto.secureZero(u8, mem_b[0..used]);
     mem.reset();
@@ -396,7 +497,7 @@ pub fn prepare(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refu
             return error.Cancel;
         },
         error.OutOfMemory => {
-            target, login = .{ null, null };
+            target, login, gh_repo = .{ null, null, null };
             reason = "the command or git's settings are too long for awl to read";
         },
     };
@@ -404,32 +505,55 @@ pub fn prepare(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refu
 
 fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (Allocator.Error || error{Cancel})!void {
     const a = mem.allocator();
-    const u = try useOf(a, cmd, dir) orelse return;
-    wants = true;
+    const uses = try usesOf(a, cmd, dir);
+    other_gh = uses.other_gh;
+    if (uses.git == null and uses.gh == null) return;
+    wants = uses.git != null;
     if (refused == .docker) {
         reason = "with AWL_SANDBOX=docker a command has no way to awl's login relay. Run the command yourself";
-    } else target = try targetOf(a, u);
-    const t = if (target) |*x| x else {
+    } else {
+        if (uses.git) |u| target = try targetOf(a, u);
+        if (uses.gh) |g| {
+            gh_repo = try ghRepo(a, g);
+            gh_create = g.create and !read_only;
+            if (gh_repo == null and reason.len == 0) reason = "awl could not tell which repository gh is for: name it with --repo OWNER/REPO";
+        }
+    }
+    if (target) |*t| t.push = t.push and !read_only;
+    const git_repo: ?Repo = if (target) |t| t.repo else null;
+    if (git_repo != null and gh_repo != null and !(eql(u8, git_repo.?.host, gh_repo.?.host) and std.ascii.eqlIgnoreCase(repoPath(git_repo.?), repoPath(gh_repo.?)))) {
+        gh_repo = null;
+        reason = "one yes lends the login for one repository, and gh is for another one than git: run gh as a command of its own";
+    }
+    const repo = git_repo orelse gh_repo orelse {
         if (reason.len > 0) why = try without(a);
         return;
     };
-    t.push = t.push and !read_only;
     var sb: [4200]u8 = undefined;
-    const own_keys = t.repo.ssh and !sandbox.hidden(std.fmt.bufPrint(&sb, "{s}/.ssh", .{sys.getenv("HOME") orelse ""}) catch "");
+    const own_keys = repo.ssh and !sandbox.hidden(std.fmt.bufPrint(&sb, "{s}/.ssh", .{sys.getenv("HOME") orelse ""}) catch "");
     if (refused == .nobody_asked) {
         reason = nobody;
-    } else login = try findLogin(a, t.repo);
-    if (login == null and (own_keys or (!t.repo.ssh and !t.push))) target = null;
+    } else login = try findLogin(a, repo);
     const l = login orelse {
-        if (target == null) return;
+        const needs = gh_repo != null or (git_repo != null and target.?.push);
+        gh_repo = null;
+        if (target) |t| if (own_keys or (!t.repo.ssh and !t.push)) {
+            target = null;
+        };
+        if (!needs and target == null) return;
         asks = "use the network, with no git login found";
         why = try without(a);
         return;
     };
     account = if (plainName(l[0], "._-@") and !eql(u8, l[0], "x-access-token")) l[0] else "your saved login";
-    const can = if (t.push) "push to" else "read";
-    asks = try std.fmt.allocPrint(a, "use the network and {s} {s} as {s}", .{ can, try repoName(a, t.repo), account });
-    why = try std.fmt.allocPrint(a, "It gets the network and can {s} {s} as {s}, for this call only. awl adds the login outside the sandbox: the command cannot read it.", .{ can, try repoName(a, t.repo), account });
+    const name = try std.mem.concat(a, u8, &.{ repo.host, repoPath(repo) });
+    const pulls = if (gh_create) "open a pull request" else "read pull requests";
+    can = if (target) |t|
+        try std.mem.concat(a, u8, &.{ if (t.push) "push to " else "read ", name, if (gh_repo != null) " and " else "", if (gh_repo != null) pulls else "", if (gh_repo != null) " there" else "" })
+    else
+        try std.mem.concat(a, u8, &.{ pulls, " in ", name });
+    asks = try std.fmt.allocPrint(a, "use the network and {s} as {s}", .{ can, account });
+    why = try std.fmt.allocPrint(a, "It gets the network and can {s} as {s}, for this call only. awl adds the login outside the sandbox: the command cannot read it.", .{ can, account });
 }
 
 fn without(a: Allocator) Allocator.Error![]const u8 {
@@ -438,24 +562,70 @@ fn without(a: Allocator) Allocator.Error![]const u8 {
 
 const nobody = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. In awl's prompt, Shift-Tab leaves Full access; or run the command yourself";
 
-fn repoName(a: Allocator, r: Repo) Allocator.Error![]const u8 {
-    return std.mem.concat(a, u8, &.{ r.host, if (std.mem.endsWith(u8, r.path, ".git")) r.path[0 .. r.path.len - 4] else r.path });
-}
-
 pub fn start(yes: bool) void {
-    if (target == null) return;
     if (!yes) {
-        login = null;
-        reason = nobody;
-        if (!target.?.repo.ssh and !target.?.push) {
-            target = null;
-            return;
+        login, gh_repo = .{ null, null };
+        if (target) |t| {
+            reason = nobody;
+            if (!t.repo.ssh and !t.push) target = null;
         }
     }
-    relayFor(target.?) catch {
-        target, login, settings_n = .{ null, null, 0 };
+    relays() catch {
+        target, login, gh_repo, settings_n = .{ null, null, null, 0 };
         reason = "awl could not start its login relay";
     };
+}
+
+fn relays() !void {
+    if (target == null and gh_repo == null) return;
+    const host = if (target) |t| t.repo.host else gh_repo.?.host;
+    turned_down = if (login != null) try std.fmt.allocPrint(mem.allocator(), "{s} refused the login of {s}. Run `gh auth login` in a terminal", .{ host, account }) else reason;
+    if (target) |t| pid = try relayFor(t);
+    if (gh_repo) |r| if (login) |l| {
+        gh_pid = try ghRelayFor(r, l[1]);
+    };
+}
+
+fn put(a: Allocator, name: []const u8, value: []const u8) Allocator.Error!void {
+    settings[settings_n] = try std.fmt.allocPrintSentinel(a, "{s}={s}", .{ name, value }, 0);
+    settings_n += 1;
+}
+
+fn ghRelayFor(r: Repo, token: []const u8) !linux.pid_t {
+    const a = mem.allocator();
+    var secret: [16]u8 = undefined;
+    try sys.random(&secret);
+    const hex = try a.dupe(u8, &std.fmt.bytesToHex(secret, .lower));
+    var sb: [400]u8 = undefined;
+    const sessions = session.dirPath(&sb) orelse return error.NoFolder;
+    session.mkdirs(sessions);
+    const dir = try std.fmt.allocPrint(a, "{s}/gh-{s}", .{ sessions, hex[0..8] });
+    var un: linux.sockaddr.un = .{ .path = @splat(0) };
+    const at = try std.fmt.bufPrintZ(&un.path, "{s}/s", .{dir});
+    var zb: [200]u8 = undefined;
+    _ = try sys.check(linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, dir), 0o700));
+    gh_dir = dir;
+    const f = try sys.open(try std.fmt.allocPrint(a, "{s}/config.yml", .{dir}), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o600);
+    defer sys.close(f);
+    try sys.writeAll(f, try std.fmt.allocPrint(a, "version: \"1\"\nhttp_unix_socket: \"{s}\"\n", .{at}));
+    const l: i32 = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
+    defer sys.close(l);
+    _ = try sys.check(linux.bind(l, @ptrCast(&un), @sizeOf(linux.sockaddr.un)));
+    _ = try sys.check(linux.listen(l, 16));
+    const host = r.host[0 .. std.mem.indexOfScalar(u8, r.host, ':') orelse r.host.len];
+    try put(a, "GH_CONFIG_DIR", dir);
+    try put(a, "GH_HOST", host);
+    try put(a, "GH_TOKEN", hex);
+    try put(a, "GH_ENTERPRISE_TOKEN", hex);
+    try put(a, "GH_PROMPT_DISABLED", "1");
+    try put(a, "GH_NO_UPDATE_NOTIFIER", "1");
+    const names = twoNames(r).?;
+    const relay = ghlogin.Relay{ .host = r.host, .owner = names[0], .name = names[1], .create = gh_create, .pass = hex, .token = token, .refused = try std.mem.concat(a, u8, &.{ "awl: ", turned_down, ending }) };
+    const parent = linux.getpid();
+    const rc = try sys.check(linux.fork());
+    if (rc == 0) answerAll(&relay, l, parent);
+    sandbox.lent_dir = dir;
+    return @intCast(rc);
 }
 
 fn setting(a: Allocator, i: usize, key: []const []const u8, value: []const u8) Allocator.Error!void {
@@ -464,7 +634,7 @@ fn setting(a: Allocator, i: usize, key: []const []const u8, value: []const u8) A
     settings_n += 2;
 }
 
-fn relayFor(t: Target) !void {
+fn relayFor(t: Target) !linux.pid_t {
     const a = mem.allocator();
     var secret: [16]u8 = undefined;
     try sys.random(&secret);
@@ -485,7 +655,6 @@ fn relayFor(t: Target) !void {
     settings_n += 1;
     const page: *Shared = @ptrFromInt(try sys.check(linux.mmap(null, @sizeOf(Shared), .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .ANONYMOUS = true }, -1, 0)));
     defer _ = linux.munmap(@ptrCast(page), @sizeOf(Shared));
-    turned_down = if (login != null) try std.fmt.allocPrint(a, "{s} refused the login of {s}. Run `gh auth login` in a terminal", .{ t.repo.host, account }) else reason;
     const relay = Relay{
         .repo = t.repo,
         .push = t.push,
@@ -496,8 +665,8 @@ fn relayFor(t: Target) !void {
     };
     const parent = linux.getpid();
     const rc = try sys.check(linux.fork());
-    if (rc == 0) relay.run(l, parent);
-    pid = @intCast(rc);
+    if (rc == 0) answerAll(&relay, l, parent);
+    return @intCast(rc);
 }
 
 fn basic(a: Allocator, user: []const u8, pass: []const u8) Allocator.Error![]const u8 {
@@ -525,16 +694,18 @@ fn loginMissing(said: []const u8) bool {
 
 pub fn advice(said: []const u8, online: bool) []const u8 {
     if (turned_down.len > 0 and std.mem.indexOf(u8, said, turned_down) != null) return turned_down;
-    if (sandbox.on and std.mem.indexOf(u8, said, "please run:  gh auth login") != null) return "gh itself gets no login in the sandbox, whether or not the user is logged in. The user can run the gh command themselves, at awl's prompt with a leading !";
-    if (!loginMissing(said)) return "";
+    const gh = sandbox.on and std.mem.indexOf(u8, said, "please run:  gh auth login") != null;
+    if (gh and other_gh and reason.len == 0) return "awl lends gh a login for `gh pr create` and `gh pr view` only, whether or not the user is logged in. The user can run this gh command themselves, at awl's prompt with a leading !";
+    if (!gh and !loginMissing(said)) return "";
     if (reason.len > 0) return reason;
     if (!online and sandbox.net) return "while the network is on for every command, awl asks no question and lends no login. After `/network off` awl asks about this command, and lends it";
+    if (gh) return if (online) "awl lends the login to a command line that names it: run `gh pr create` as a command of its own, with network: true" else "";
     return if (online and !wants) "awl lends the login to a command line that names it: run `git push` (fetch, pull, clone, ls-remote) as a command of its own, with network: true" else "";
 }
 
 pub fn lent(out: *Buf) void {
-    if (login == null or target == null) return;
-    out.print("; it could {s} {s}{s} as {s}, through awl", .{ if (target.?.push) "push to" else "read", target.?.repo.host, target.?.repo.path, account });
+    if (login == null or (target == null and gh_repo == null)) return;
+    out.print("; it could {s} as {s}, through awl", .{ can, account });
 }
 
 pub fn upstreamUnsaved(said: []const u8) bool {
@@ -554,6 +725,34 @@ const Shared = extern struct { dot_git: u32 = 0 };
 const Service = enum { read, push };
 const Ask = struct { service: Service, post: bool };
 
+fn answerAll(r: anytype, l: i32, parent: linux.pid_t) noreturn {
+    _ = linux.setsid();
+    _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
+    _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
+    if (linux.getppid() != parent) linux.exit_group(0);
+    const nul = sys.open("/dev/null", .{ .ACCMODE = .RDWR }, 0) catch linux.exit_group(1);
+    for (0..3) |f| _ = linux.dup2(nul, @intCast(f));
+    sys.sigfd, sys.late_fd, sys.winch_fd, sys.key_fd, sys.event_fd = .{ -1, -1, -1, -1, -1 };
+    sys.tick, sys.settle_at = .{ null, 0 };
+    http.idle_ms, http.until = .{ 600_000, 0 };
+    _ = linux.sigaction(.CHLD, &.{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 }, null);
+    const me = linux.getpid();
+    while (true) {
+        const c: i32 = @intCast(sys.check(linux.accept4(l, null, null, linux.SOCK.CLOEXEC)) catch |e| {
+            if (e == error.Interrupted) continue;
+            linux.exit_group(1);
+        });
+        if (linux.fork() == 0) {
+            _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
+            if (linux.getppid() != me) linux.exit_group(0);
+            sys.close(l);
+            r.serve(c) catch linux.exit_group(1);
+            linux.exit_group(0);
+        }
+        sys.close(c);
+    }
+}
+
 const Relay = struct {
     repo: Repo,
     push: bool,
@@ -561,34 +760,6 @@ const Relay = struct {
     login: []const u8,
     refused: []const u8,
     shared: *Shared,
-
-    fn run(r: *const Relay, l: i32, parent: linux.pid_t) noreturn {
-        _ = linux.setsid();
-        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
-        _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
-        if (linux.getppid() != parent) linux.exit_group(0);
-        const nul = sys.open("/dev/null", .{ .ACCMODE = .RDWR }, 0) catch linux.exit_group(1);
-        for (0..3) |f| _ = linux.dup2(nul, @intCast(f));
-        sys.sigfd, sys.late_fd, sys.winch_fd, sys.key_fd, sys.event_fd = .{ -1, -1, -1, -1, -1 };
-        sys.tick, sys.settle_at = .{ null, 0 };
-        http.idle_ms, http.until = .{ 600_000, 0 };
-        _ = linux.sigaction(.CHLD, &.{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 }, null);
-        const me = linux.getpid();
-        while (true) {
-            const c: i32 = @intCast(sys.check(linux.accept4(l, null, null, linux.SOCK.CLOEXEC)) catch |e| {
-                if (e == error.Interrupted) continue;
-                linux.exit_group(1);
-            });
-            if (linux.fork() == 0) {
-                _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
-                if (linux.getppid() != me) linux.exit_group(0);
-                sys.close(l);
-                r.serve(c) catch linux.exit_group(1);
-                linux.exit_group(0);
-            }
-            sys.close(c);
-        }
-    }
 
     fn askOf(r: *const Relay, line: []const u8) ?Ask {
         var it = std.mem.splitScalar(u8, line, ' ');
@@ -634,7 +805,7 @@ const Relay = struct {
                 }
             }{ .name = h[0..cut] };
             if (is.one("proxy-authorization")) {
-                known = v.len == r.pass.len and same(v, r.pass);
+                known = ghlogin.same(v, r.pass);
             } else if (is.one("accept-encoding")) {
                 gzip = std.mem.indexOf(u8, v, "gzip") != null;
             } else if (is.one("content-encoding")) {
@@ -722,12 +893,6 @@ const Relay = struct {
         return say(c, 403, std.fmt.bufPrint(&b, "awl: {s}{s} has moved to {s}, and the login is not sent there. Give the remote its new address: `git remote set-url NAME URL`, which the user runs as it changes .git/config.", .{ r.repo.host, r.repo.path, new }) catch "awl: the repository has moved.");
     }
 };
-
-fn same(a: []const u8, b: []const u8) bool {
-    var d: u8 = 0;
-    for (a, b) |x, y| d |= x ^ y;
-    return d == 0;
-}
 
 fn upload(rq: *http.Response, s: i32, u: http.Url, chunked: bool) !void {
     while (try rq.body()) |b| {
@@ -834,7 +999,7 @@ test "prepare: with AWL_SANDBOX=docker a push gets the reason and no relay, and 
     try T.expectEqualStrings("", reason);
 }
 
-test "useOf: which command lines name a git request, for which folder and remote" {
+test "usesOf: which command lines name a git request, for which folder and remote" {
     var arena = std.heap.ArenaAllocator.init(T.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -857,7 +1022,7 @@ test "useOf: which command lines name a git request, for which folder and remote
         .{ "", null },
     }) |c| {
         errdefer std.debug.print("{s}\n", .{c[0]});
-        try T.expectEqualDeep(c[1], try useOf(a, c[0], "/p"));
+        try T.expectEqualDeep(c[1], (try usesOf(a, c[0], "/p")).git);
     }
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A git host over https for the tests: git http-backend behind a login, as GitHub has it.
 Usage: git_host.py ROOT CERT KEY LOG USER:TOKEN. Prints its port; one JSON line per request goes to LOG.
-ROOT holds bare repositories. /o/open* is read without a login; everything else wants it. /old/* has moved to /o/*,
+/api/graphql answers as GitHub's. ROOT holds bare repositories. /o/open* is read without a login; everything else wants it. /old/* has moved to /o/*,
 and a repository asked for without its .git redirects to the name with it, as GitLab does."""
 import base64
 import http.server
@@ -39,12 +39,29 @@ class Host(http.server.BaseHTTPRequestHandler):
         self.rfile.readline()
         return out
 
+    def graphql(self, sent, auth):
+        """GitHub's API as far as awl asks it: one repository, and pull requests kept in ROOT/pulls"""
+        if auth != "Bearer " + login.split(":", 1)[1]:
+            return self.reply(401, b'{"message":"Bad credentials"}', Content_Type="application/json")
+        text, v = sent["query"], sent["variables"]
+        pulls = os.path.join(root, "pulls")
+        if "mutation" in text:
+            with open(pulls, "a") as f:
+                f.write(json.dumps(v["input"], sort_keys=True) + "\n")
+            data = {"createPullRequest": {"pullRequest": {"id": "PR_1", "url": "https://localhost/o/r/pull/1"}}}
+        else:
+            one = {"id": "PR_1", "number": 1, "title": "the title", "state": "OPEN", "url": "https://localhost/o/r/pull/1"}
+            data = {"repository": {"id": "R_" + v["name"], "name": v["name"], "owner": {"login": v["owner"]}, "viewerPermission": "WRITE", "defaultBranchRef": {"name": "main"}, "parent": None, "pullRequest": one, "pullRequests": {"nodes": []}}}
+        self.reply(200, json.dumps({"data": data}).encode(), Content_Type="application/json")
+
     def serve(self):
         body = self.body()
         auth = self.headers.get("Authorization")
         with open(log, "a") as f:
-            f.write(json.dumps({"method": self.command, "path": self.path, "login": auth == want, "auth": auth is not None, "chunked": self.headers.get("Transfer-Encoding") == "chunked", "protocol": self.headers.get("Git-Protocol")}) + "\n")
+            f.write(json.dumps({"method": self.command, "path": self.path, "login": auth == want, "auth": auth is not None, "sent": body.decode() if self.path.startswith("/api") else "", "chunked": self.headers.get("Transfer-Encoding") == "chunked", "protocol": self.headers.get("Git-Protocol")}) + "\n")
         path, _, query = self.path.partition("?")
+        if path == "/api/graphql":
+            return self.graphql(json.loads(body), auth)
         if path.startswith("/old/"):
             return self.reply(301, Location=self.path.replace("/old/", "/o/", 1))
         if ".git/" not in path:

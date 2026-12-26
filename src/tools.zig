@@ -752,8 +752,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (upstream) out.add("\n[the push went through. Only its upstream was not saved, as .git/config is read-only here: nothing to do again; name the remote and branch in the next push or pull]");
         const advice = gitlogin.advice(out.items()[base..], online);
         if (advice.len > 0) {
-            ui.note("no git login for this command: {s}", .{advice});
-            out.print("\n[no git login for this command: {s}. Tell the user, and do not look for another way to log in]", .{advice});
+            ui.note("no login for this command: {s}", .{advice});
+            out.print("\n[no login for this command: {s}. Tell the user, and do not look for another way to log in]", .{advice});
         }
         if (online) {
             out.add(if (mode == .full) "\n[ran with network, allowed by full access mode" else "\n[ran with network, approved by the user for this command only");
