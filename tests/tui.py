@@ -5656,11 +5656,16 @@ class Forks(Tui):
 
     def delete(self, title):
         """Delete the session whose row in the agents view has `title` (a pattern); what it asked. Each key waits for
-        the one before to show: sent blind while awl was slow to open the view, they went past the row."""
+        the one before to show, in a whole frame: in half of one no row is picked, and one j too many picks another.
+        Only the list is read: the folder beside it has a random name, which can end in the title."""
         def at():
-            return next(((n, r) for n, r in enumerate(self.view()) if "\u258c" in r), (-1, ""))
+            seen = self.out[self.out.rfind(b"\x1b[?1049h"):]
+            rows = grid(seen[:seen.rfind(b"\x1b[?2026l") + 1], self.rows, self.cols)
+            return next(((n, r.split("\u2502")[0]) for n, r in enumerate(rows) if "\u258c" in r), (-1, ""))
         self.send("\x1b[D")
-        self.seen("\u258c")
+        end = time.time() + 6
+        while at()[0] < 0 and time.time() < end:
+            time.sleep(0.02)
         for _ in range(8):
             n, row = at()
             if re.search("\u258c.*" + title, row):
