@@ -35,10 +35,12 @@ pub noinline fn load(root: []const u8) void {
         unused = say("{s} not used: {s} (docs/settings.md)", .{ path, why });
         return;
     }
-    const text = read() orelse return;
+    apply(read() orelse return);
+}
+
+pub fn apply(text: []const u8) void {
     var found: [lines_max]Setting = undefined;
-    const settings = parse(text, &found) orelse return;
-    merge(settings);
+    merge(parse(text, &found) orelse return);
 }
 
 fn say(comptime f: []const u8, a: anytype) []const u8 {
@@ -181,71 +183,4 @@ pub fn stopsCommand(root: []const u8) bool {
     const said = if (trouble.len > 0) trouble else unused;
     if (said.len > 0) for ([_][]const u8{ "awl: ", @import("fit.zig").row(said, std.math.maxInt(usize)), "\n" }) |s| sys.show(sys.stderr, s);
     return trouble.len > 0;
-}
-
-const t = std.testing;
-
-fn expectSetting(name: []const u8, value: []const u8, line: []const u8) !void {
-    const s = lineOf(line).setting;
-    try t.expectEqualStrings(name, s.name);
-    try t.expectEqualStrings(value, s.value);
-}
-
-test "a line is a setting as a shell's startup file has it, a comment or a mistake" {
-    try expectSetting("AWL_URL", "http://h:1/v1?a=b#c", "AWL_URL=http://h:1/v1?a=b#c");
-    try expectSetting("AWL_KEY_CMD", "pass show 'a b' | head -1", "  export AWL_KEY_CMD=\"pass show 'a b' | head -1\"\r");
-    try expectSetting("AWL_KEY_CMD", "gcloud auth print-access-token", "AWL_KEY_CMD=gcloud auth print-access-token  ");
-    try expectSetting("AWL_X", "a # b", "AWL_X='a # b'");
-    try expectSetting("AWL_SYSTEM", "", "AWL_SYSTEM=");
-    for ([_][]const u8{ "", "  ", "# AWL_KEY=x", "\r" }) |l| try t.expect(lineOf(l) == .nothing);
-    for ([_][]const u8{ "AWL_URL", "=x", "AWL_URL = x", "AWL_URL= x", "awl_url=x", "sk-abc=", "AWL_URL=x # mine", "AWL_URL=\"x\" # mine", "AWL_URL=\"x", "AWL_URL=\"", "AWL_URL=a\x1b[2J", "AWL_URL=a\x00b" }) |l| {
-        errdefer std.debug.print("{s}\n", .{l});
-        try t.expect(lineOf(l) == .wrong);
-    }
-}
-
-test "the settings awl -h names are known, and nothing else" {
-    for ([_][]const u8{ "AWL_URL", "AWL_KEY", "AWL_KEY_CMD", "AWL_MODE", "AWL_MODEL", "AWL_SANDBOX", "AWL_SETTINGS", "NO_COLOR" }) |n| try t.expect(known(n));
-    for ([_][]const u8{ "AWL_UR", "AWL_URLS", "AWL_", "PATH", "HOME", "FILE", "UNIX_TIME", "LD_PRELOAD" }) |n| try t.expect(!known(n));
-}
-
-test "what is wrong names the line and never what may be a key" {
-    defer trouble = "";
-    path = "/c/awl/settings";
-    defer path = "";
-    var found: [lines_max]Setting = undefined;
-    const cases = [_][2][]const u8{
-        .{ "# mine\n\nsk-secret\n", "/c/awl/settings, line 3: not NAME=value, with no space around the =" },
-        .{ "AWL_KEY=sk-secret\nAWL_KEYS=sk-secret", "/c/awl/settings, line 2: AWL_KEYS: awl has no such setting" },
-        .{ "AWL_KEY=sk-secret\nAWL_KEY=sk-secret2", "/c/awl/settings, line 2: AWL_KEY: it is set twice" },
-    };
-    for (cases) |c| {
-        try t.expect(parse(c[0], &found) == null);
-        try t.expectEqualStrings(c[1], trouble);
-    }
-}
-
-fn mergedKey(env: Env, text: []const u8) !?[]const u8 {
-    var found: [lines_max]Setting = undefined;
-    sys.envp = env;
-    merge(parse(text, &found).?);
-    try t.expect(@as([*]const ?[*:0]const u8, @ptrCast(sys.envp.ptr))[sys.envp.len] == null);
-    return sys.getenv("AWL_KEY") orelse sys.getenv("AWL_KEY_CMD");
-}
-
-test "the environment wins, and a key goes only to the server the file gives it for" {
-    const was = sys.envp;
-    defer sys.envp = was;
-    const file = "AWL_URL=http://a\nAWL_KEY=k\nAWL_MODE=ask\n";
-    try t.expectEqualStrings("k", (try mergedKey(&.{"AWL_MODE=plan"}, file)).?);
-    try t.expectEqualStrings("plan", sys.getenv("AWL_MODE").?);
-    try t.expectEqualStrings("http://a", sys.getenv("AWL_URL").?);
-    try t.expectEqualStrings("k", (try mergedKey(&.{"AWL_URL=http://a"}, file)).?);
-    try t.expectEqualStrings("k", (try mergedKey(&.{"AWL_URL=http://b"}, "AWL_KEY=k")).?);
-    try t.expect(try mergedKey(&.{"AWL_URL=http://b"}, file) == null);
-    try t.expectEqualStrings("ask", sys.getenv("AWL_MODE").?);
-    try t.expectEqualStrings("theirs", (try mergedKey(&.{"AWL_KEY_CMD=theirs"}, file)).?);
-    try t.expectEqualStrings("", (try mergedKey(&.{"AWL_KEY="}, file)).?);
-    _ = try mergedKey(&.{"AWL_ADVISOR_URL=http://b"}, "AWL_ADVISOR_URL=http://a\nAWL_ADVISOR_KEY=k");
-    try t.expect(sys.getenv("AWL_ADVISOR_KEY") == null);
 }

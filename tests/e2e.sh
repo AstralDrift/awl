@@ -6997,11 +6997,11 @@ stop
 # 8zx. awl setup, and the settings file. $D/su: a home with all that awl setup looks for (not in /tmp, where no settings
 # file is used). setup [VAR=VALUE...]: awl setup in its project with no terminal; $out, $rc
 SU=$(realpath "$D")/su
-mkdir -p "$SU/p" "$SU/bin" "$SU/none"
+mkdir -p "$SU/p" "$SU/bin"
 git init -q "$SU/p" # a real one: in an empty .git, git goes on to this checkout's config
 ln -s "$AWL" "$SU/bin/awl"
 printf '[user]\n\tname = Ada\n\temail = ada@example.com\n' >"$SU/.gitconfig"
-printf '#!/bin/sh\necho "$*" >>%s\n[ ! -e %s ]\n' "$SU/gh.log" "$SU/out" >"$SU/bin/gh"
+printf '#!/bin/sh\nexit 0\n' >"$SU/bin/gh"
 chmod +x "$SU/bin/gh"
 suenv() { env -u XDG_CONFIG_HOME HOME="$SU" PATH="$SU/bin:$PATH" "$@"; }
 setup() { out=$(cd "$SU/p" && suenv "$@" "$AWL" setup </dev/null 2>&1); rc=$?; }
@@ -7010,29 +7010,17 @@ serve "$W/hi.json"
 setup
 { [ $rc = 0 ] && ! grep -q '^fix\|^tip\|›' <<<"$out" && row 'ok   sandbox   bubblewrap starts$' && row "ok   server    $AWL_URL answers without a key, and lists 1 model$" && row 'ok   model     fake-model ' && row "ok   PATH      your shell finds awl at $SU/bin/awl$" && row 'ok   git       commits are by Ada <ada@example.com>$' && row 'ok   GitHub    gh is logged in' && row 'awl can work here'; } && ok "setup: all is ready: ok on every line, exit 0" || bad "setup, all ready" "rc=$rc $out"
 [ ! -e "$SU/.config" ] && [ ! -s "$LOG" ] && ok "setup with no terminal asks nothing and writes nothing, and sends no prompt" || bad "setup writes" "$(find "$SU/.config") $(cat "$LOG")"
-touch "$SU/out"
-setup HOME="$SU/none" PATH="$SU/bin:$PATH" AWL_MODEL=other
-{ [ $rc = 0 ] && row "tip  model     other is not in the server's list" && row 'tip  git       git has no name and email' && row '       git config --global user.name "Your Name"$' && row 'tip  GitHub    gh is not logged in' && row '       gh auth login$'; } && ok "setup: what awl can work without is a tip with its command, exit 0" || bad "setup tips" "rc=$rc $out"
-rm "$SU/out"
-out=$(cd "$SU/p" && env -u XDG_CONFIG_HOME HOME="$SU" PATH=/usr/bin:/bin "$AWL" setup </dev/null 2>&1)
-{ row 'tip  PATH      your shell does not find `awl`' && row "       sudo ln -s $AWL /usr/local/bin/awl$"; } && ok "setup: awl not on PATH: the command for it" || bad "setup PATH" "$out"
-out=$(cd "$SU/p" && suenv "$AWL" setup now 2>&1 </dev/null); rc=$?
-[ $rc = 2 ] && row 'usage: awl setup' && ok "setup: an argument it does not know: the usage, exit 2" || bad "setup usage" "rc=$rc $out"
 setup AWL_URL=http://127.0.0.1:1
-{ [ $rc = 1 ] && row 'fix  server    no model server answers at http://127.0.0.1:1$' && row '       Start .*awl setup.*export AWL_URL=http' && row 'ok   sandbox' && row 'awl cannot work here yet'; } && ok "setup: no server: a fix with its step, exit 1" || bad "setup, no server" "rc=$rc $out"
-out=$(cd "$SU/p" && suenv AWL_URL=http://127.0.0.1:1 "$AWL" -p hi 2>&1)
-grep -qx '  awl setup' <<<"$out" && ok "awl with no server names awl setup" || bad "no server names setup" "$out"
+named=$(cd "$SU/p" && suenv AWL_URL=http://127.0.0.1:1 "$AWL" -p hi 2>&1)
+{ [ $rc = 1 ] && row 'fix  server    no model server answers at http://127.0.0.1:1$' && row '       Start .*awl setup.*export AWL_URL=http' && row 'ok   sandbox' && row 'awl cannot work here yet' && grep -qx '  awl setup' <<<"$named"; } && ok "setup: no server: a fix with its step, exit 1; awl -p there names awl setup" || bad "setup, no server" "rc=$rc $out $named"
 if unshare -Urm true 2>/dev/null; then
   mkdir "$SU/usrbin" "$SU/real"
   for f in /usr/bin/*; do case $f in */bwrap) ;; *) ln -s "$SU/real/${f##*/}" "$SU/usrbin/" ;; esac; done
   # shellcheck disable=SC2016
   nobwrap=(unshare -Urm sh -c 'mount --bind /usr/bin "$1/real" && mount --bind "$1/usrbin" /usr/bin && shift && exec "$@"' sh "$SU")
   out=$(cd "$SU/p" && suenv "${nobwrap[@]}" "$AWL" setup </dev/null 2>&1); rc=$?
-  { [ $rc = 1 ] && row 'fix  sandbox   bubblewrap is not installed' && row 'ok   server' && grep -A9 '^fix  sandbox' <<<"$out" | grep -q '^ .*bubblewrap$'; } && ok "setup: no bubblewrap: a fix with the package's command, exit 1" || bad "setup, no bubblewrap" "rc=$rc $out"
-  out=$(cd "$SU/p" && suenv "${nobwrap[@]}" "$AWL" -p hi 2>&1); rc=$?
-  [ $rc = 2 ] && grep -q '/usr/bin/bwrap is missing.*`awl setup`' <<<"$out" && ok "awl -p with no bubblewrap names awl setup" || bad "no bubblewrap names setup" "rc=$rc $out"
-  setup AWL_SANDBOX=off
-  [ $rc = 0 ] && row 'tip  sandbox   off (AWL_SANDBOX=off)' && ok "setup: AWL_SANDBOX=off is said, exit 0" || bad "setup, sandbox off" "rc=$rc $out"
+  named=$(cd "$SU/p" && suenv "${nobwrap[@]}" "$AWL" -p hi 2>&1)
+  { [ $rc = 1 ] && row 'fix  sandbox   bubblewrap is not installed' && row 'ok   server' && grep -A9 '^fix  sandbox' <<<"$out" | grep -q '^ .*bubblewrap$' && grep -q '/usr/bin/bwrap is missing.*`awl setup`' <<<"$named"; } && ok "setup: no bubblewrap: a fix with the package's command, exit 1; awl -p there names awl setup" || bad "setup, no bubblewrap" "rc=$rc $out $named"
   # shellcheck disable=SC2016
   out=$(cd "$SU/p" && suenv unshare -Ur sh -c 'echo 0 >/proc/sys/user/max_user_namespaces && exec "$@"' sh "$AWL" setup </dev/null 2>&1); rc=$?
   { [ $rc = 1 ] && row 'fix  sandbox   bubblewrap is there and cannot start (.*namespace' && row '       .*export AWL_SANDBOX=off$'; } && ok "setup: bubblewrap that cannot start: why, and the ways on, exit 1" || bad "setup, bubblewrap blocked" "rc=$rc $out"

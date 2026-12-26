@@ -42,8 +42,10 @@ const ubuntu_steps =
 
 const Mark = enum { ok, fix, tip };
 
+pub var report: ?*Buf = null;
+
 fn put(s: []const u8) void {
-    sys.show(sys.stdout, s);
+    if (report) |b| b.add(s) else sys.show(sys.stdout, s);
 }
 
 fn say(comptime f: []const u8, a: anytype) void {
@@ -87,9 +89,16 @@ pub fn main(args: []const [*:0]const u8) u8 {
     const sandbox_ok = checkSandbox();
     const kept_ok = checkSettings();
     var server_ok = checkServer(asks);
-    checkPath();
-    checkGit();
-    checkGitHub();
+    var self_b: [4096]u8 = undefined;
+    const rc = linux.readlink("/proc/self/exe", &self_b, self_b.len);
+    const self = if (linux.errno(rc) == .SUCCESS) self_b[0..rc] else "";
+    var profile_b: [16 << 10]u8 = undefined;
+    var found_b: [4200]u8 = undefined;
+    var name_b: [4200]u8 = undefined;
+    const profile = std.fmt.bufPrint(&name_b, "{s}/.profile", .{sys.getenv("HOME") orelse ""}) catch "";
+    checkPath(self, find("awl", &found_b), sys.readFile(profile, &profile_b) catch "");
+    checkGit(find("git", &found_b));
+    checkGitHub(find("gh", &found_b));
 
     if (asks and kept_ok) {
         const written = askAll(server_ok) catch {
@@ -108,7 +117,7 @@ pub fn main(args: []const [*:0]const u8) u8 {
     return if (good) 0 else 1;
 }
 
-fn checkSandbox() bool {
+pub fn checkSandbox() bool {
     const what = "sandbox";
     if (!sandbox.enforce) {
         line(.tip, what, "off (AWL_SANDBOX=off): the model's commands run as you, and nothing holds them back", .{});
@@ -171,7 +180,7 @@ fn isNoble(os: []const u8) bool {
     return std.mem.eql(u8, osField(os, "ID"), "ubuntu") and std.mem.eql(u8, osField(os, "VERSION_ID"), "24.04");
 }
 
-fn installer(os: []const u8) ?[]const u8 {
+pub fn installer(os: []const u8) ?[]const u8 {
     const by = [_][2][]const u8{
         .{ "arch", "sudo pacman -S --needed " },      .{ "ubuntu", "sudo apt install " },
         .{ "debian", "sudo apt install " },           .{ "fedora", "sudo dnf install " },
@@ -292,7 +301,7 @@ fn reach(address: []const u8, key: Key) Reply {
     return r;
 }
 
-fn checkServer(asked_next: bool) bool {
+pub fn checkServer(asked_next: bool) bool {
     const what = "server";
     const url = sys.getenv("AWL_URL") orelse default_url;
     const r = reach(url, .set);
@@ -357,14 +366,10 @@ fn onPath(dir: []const u8) bool {
     return false;
 }
 
-fn checkPath() void {
+pub fn checkPath(self: []const u8, found: ?[]const u8, profile: []const u8) void {
     const what = "PATH";
-    var self_b: [4096]u8 = undefined;
-    const rc = linux.readlink("/proc/self/exe", &self_b, self_b.len);
-    const self = if (linux.errno(rc) == .SUCCESS) self_b[0..rc] else "";
-    var pb: [4200]u8 = undefined;
     var rb: [4096]u8 = undefined;
-    if (find("awl", &pb)) |p| {
+    if (found) |p| {
         if (self.len == 0 or std.mem.eql(u8, sandbox.resolve(p, &rb), self)) return line(.ok, what, "your shell finds awl at {s}", .{p});
         line(.tip, what, "`awl` is {s}, not the one you just ran ({s})", .{ p, self });
         return;
@@ -373,9 +378,6 @@ fn checkPath() void {
     const home = std.mem.trimEnd(u8, sys.getenv("HOME") orelse "", "/");
     var hb: [4200]u8 = undefined;
     const bin = std.fmt.bufPrint(&hb, "{s}/.local/bin", .{home}) catch return;
-    var profile_b: [16 << 10]u8 = undefined;
-    var name_b: [4200]u8 = undefined;
-    const profile = sys.readFile(std.fmt.bufPrint(&name_b, "{s}/.profile", .{home}) catch return, &profile_b) catch "";
     const quoted = sandbox.Typed{ .s = self };
     var cb: [9000]u8 = undefined;
     const in_bin = std.mem.eql(u8, std.fs.path.dirname(self) orelse "", bin);
@@ -388,11 +390,8 @@ fn checkPath() void {
 
 const Ran = union(enum) { said: []const u8, failed, unchecked: []const u8, missing };
 
-fn ask(program: []const u8, args: []const u8, out: []u8) Ran {
-    const S = struct {
-        var path: [4200]u8 = undefined;
-    };
-    const p = find(program, &S.path) orelse return .missing;
+fn ask(program: ?[]const u8, args: []const u8, out: []u8) Ran {
+    const p = program orelse return .missing;
     if (sandbox.exposed(p)) return .{ .unchecked = p };
     var cb: [4096]u8 = undefined;
     const cmd = std.fmt.bufPrint(&cb, "{f} {s}", .{ sandbox.Typed{ .s = p }, args }) catch return .failed;
@@ -402,12 +401,12 @@ fn ask(program: []const u8, args: []const u8, out: []u8) Ran {
     return .{ .said = std.mem.trim(u8, out[0..n], " \r\n") };
 }
 
-fn checkGit() void {
+pub fn checkGit(program: ?[]const u8) void {
     const what = "git";
     var name_b: [512]u8 = undefined;
     var email_b: [512]u8 = undefined;
-    const name = ask("git", "config --get user.name", &name_b);
-    const email = ask("git", "config --get user.email", &email_b);
+    const name = ask(program, "config --get user.name", &name_b);
+    const email = ask(program, "config --get user.email", &email_b);
     switch (name) {
         .missing => {
             line(.tip, what, "git is not installed; awl's /diff and the model's commits need it", .{});
@@ -426,10 +425,10 @@ fn checkGit() void {
     }
 }
 
-fn checkGitHub() void {
+pub fn checkGitHub(program: ?[]const u8) void {
     const what = "GitHub";
     var none: [1]u8 = undefined;
-    switch (ask("gh", "auth token --hostname github.com >/dev/null", &none)) {
+    switch (ask(program, "auth token --hostname github.com >/dev/null", &none)) {
         .missing => line(.tip, what, "gh, GitHub's command line, is not installed (only for work with GitHub): https://cli.github.com", .{}),
         .unchecked => |p| line(.tip, what, "{s} not run: the model's commands can write there from this folder", .{p}),
         .said => line(.ok, what, "gh is logged in to github.com", .{}),
@@ -481,7 +480,7 @@ fn yes(comptime question: []const u8, when_empty: bool) Stopped!bool {
     return if (a.len == 0) when_empty else a[0] == 'y' or a[0] == 'Y';
 }
 
-const Kept = struct { name: []const u8, value: ?[]const u8 };
+pub const Kept = struct { name: []const u8, value: ?[]const u8 };
 var url_b: [2048]u8 = undefined;
 var key_b: [4096]u8 = undefined;
 var model_b: [1024]u8 = undefined;
@@ -531,7 +530,7 @@ fn askAll(server_ok: bool) Stopped!bool {
     return keep(&kept);
 }
 
-fn withScheme(a: []const u8) []const u8 {
+pub fn withScheme(a: []const u8) []const u8 {
     const S = struct {
         var b: [2100]u8 = undefined;
     };
@@ -607,7 +606,7 @@ fn keep(kept: []const Kept) Stopped!bool {
     return true;
 }
 
-fn compose(out: *Buf, old: []const u8, kept: []const Kept) bool {
+pub fn compose(out: *Buf, old: []const u8, kept: []const Kept) bool {
     var done: usize = 0;
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, old, "\n"), '\n');
     if (old.len == 0) out.add("# awl's settings, NAME=value on a line each (docs/settings.md); your environment wins over them\n") else next: while (lines.next()) |raw| {
@@ -626,7 +625,7 @@ fn compose(out: *Buf, old: []const u8, kept: []const Kept) bool {
     return true;
 }
 
-fn setLine(out: *Buf, name: []const u8, value: []const u8) bool {
+pub fn setLine(out: *Buf, name: []const u8, value: []const u8) bool {
     const from = out.len;
     for ([_][]const u8{ "", "\"", "'" }) |quote| {
         out.print("{s}={s}{s}{s}", .{ name, quote, value, quote });
@@ -654,39 +653,4 @@ fn write(text: []const u8) bool {
     if (ok) ok = if (sys.check(linux.renameat(linux.AT.FDCWD, temp, linux.AT.FDCWD, sys.z(&zb, real)))) |_| true else |_| false;
     if (!ok) _ = linux.unlinkat(linux.AT.FDCWD, temp, 0);
     return ok;
-}
-
-const t = std.testing;
-
-test "the package command is the distribution's own, or that of the one it is like" {
-    const cases = [_][2][]const u8{
-        .{ "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\n", "sudo apt install " },
-        .{ "ID=omarchy\nID_LIKE=arch\n", "sudo pacman -S --needed " },
-        .{ "ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n", "sudo dnf install " },
-        .{ "ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n", "sudo zypper install " },
-    };
-    for (cases) |c| try t.expectEqualStrings(c[1], installer(c[0]).?);
-    try t.expect(installer("ID=nixos\n") == null and installer("") == null);
-    try t.expect(isNoble(cases[0][0]) and !isNoble("ID=ubuntu\nVERSION_ID=\"26.04\"\n") and !isNoble(cases[1][0]));
-}
-
-test "an address without http:// gets the one that fits" {
-    for ([_][2][]const u8{
-        .{ "https://openrouter.ai/api", "https://openrouter.ai/api" }, .{ "gcp", "gcp" },
-        .{ "openrouter.ai/api", "https://openrouter.ai/api" },         .{ "localhost/v1", "http://localhost/v1" },
-        .{ "gpu.lan:8080", "http://gpu.lan:8080" },                    .{ "192.168.1.5", "http://192.168.1.5" },
-    }) |c| try t.expectEqualStrings(c[1], withScheme(c[0]));
-}
-
-test "the file's other lines stay as they are, and what is written reads back" {
-    var b = Buf.init(4096);
-    defer b.free();
-    const old = "# mine\nexport AWL_URL=http://a\nAWL_CTX=9\nAWL_KEY=old\nAWL_MODE=ask";
-    try t.expect(compose(&b, old, &.{ .{ .name = "AWL_URL", .value = "http://b" }, .{ .name = "AWL_KEY", .value = null }, .{ .name = "AWL_MODEL", .value = "a # b" }, .{ .name = "AWL_MODE", .value = "ask" } }));
-    try t.expectEqualStrings("# mine\nAWL_URL=http://b\nAWL_CTX=9\nAWL_MODE=ask\nAWL_MODEL=\"a # b\"\n", b.items());
-    b.reset();
-    try t.expect(setLine(&b, "AWL_KEY", "\"a\" #'b"));
-    try t.expectEqualStrings("\"a\" #'b", settings.lineOf(std.mem.trimEnd(u8, b.items(), "\n")).setting.value);
-    b.reset();
-    try t.expect(!setLine(&b, "AWL_KEY", "a\nAWL_SANDBOX=off") and b.len == 0);
 }
