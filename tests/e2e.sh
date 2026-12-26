@@ -3573,6 +3573,72 @@ assert open(sys.argv[2] + "/loop.txt").read() == "start " + "|foo[0-9]+bar" * 40
 assert open(sys.argv[2] + "/sib.txt").read() == "x" and open(sys.argv[2] + "/ok.txt").read() == "ran"
 EOF2
 stop
+# A bash call that repeats a short unit stops long before a 32K token cap: the three loops of #341, each as long as it was.
+# A stopped reply has no usage, so the 32768 tokens the server would report at the cap are in no record
+mkdir -p "$W/repcap"
+for unit in 0 9 list; do
+  python3 - "$unit" >"$W/repcap.json" <<'EOF2'
+import json, sys
+u, n = (",".join(str(i) for i in range(10, 280, 10)) + ",", 60000) if sys.argv[1] == "list" else (sys.argv[1], 98304)
+a = '{"command": "touch ran.txt; python3 -c \'x=[' + (u * (n // len(u) + 1))[:n]
+print(json.dumps([{"tool_calls": [{"name": "bash", "arguments": a}], "finish": "length", "usage": {"prompt_tokens": 100, "completion_tokens": 32768}}, {"content": "done"}]))
+EOF2
+  serve "$W/repcap.json"
+  rm -rf "$W/repcap/state"
+  out=$(cd "$W/repcap" && AWL_MAX_TOKENS=32768 XDG_STATE_HOME=$W/repcap/state "$AWL" -p go 2>"$W/o")
+  python3 - "$LOG" "$out" "$W/repcap" <<'EOF2' && ok "a bash call stuck repeating a short unit ($unit) is stopped long before the reply's cap" || bad "a looping bash call ($unit)" "$out $(tail -3 "$W/o" | cut -c1-300)"
+import glob, json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+d = sys.argv[3]
+assert sys.argv[2] == "done" and len(r) == 2, (sys.argv[2][:300], len(r))
+assert r[1]["messages"][:-1] == r[0]["messages"] and "kept repeating" in r[1]["messages"][-1]["content"], r[1]["messages"][-1]
+assert not os.path.exists(d + "/ran.txt")
+text = "".join(open(f).read() for f in glob.glob(d + "/state/awl/sessions/*.jsonl"))
+assert '"in":"args"' in text and "32768" not in text, text[-600:]
+EOF2
+  stop
+done
+# ... and one that the cap itself cut (the limit of every tool but bash is higher: a wrong stop there costs a file) is told the same, not to write less
+python3 -c "import json; print(json.dumps([{'tool_calls': [{'name': 'write', 'arguments': '{\"path\": \"cutloop.txt\", \"content\": \"' + '0' * 98304}], 'finish': 'length'}, {'content': 'done'}]))" >"$W/repcut.json"
+serve "$W/repcut.json"
+out=$(cd "$W/repcap" && AWL_MAX_TOKENS=32768 "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" "$W/repcap/cutloop.txt" <<'EOF2' && ok "a looping call cut at the token limit gets the note on repeating, not on length" || bad "a loop cut at the limit" "$out $(tail -3 "$W/o" | cut -c1-300)"
+import json, os, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "done" and len(r) == 2 and not os.path.exists(sys.argv[3]), (sys.argv[2][:300], len(r))
+m = r[1]["messages"]
+assert m[:-1] == r[0]["messages"] and "kept repeating" in m[-1]["content"] and "less text" not in json.dumps(m), m[-1]
+EOF2
+stop
+# not a loop: what a file or a command can honestly hold, through write and through bash; every byte arrives
+python3 - "$W/rephon.json" "$W/rephon.want" <<'EOF2'
+import base64, json, random, sys
+rnd = random.Random(341)
+want = {
+    "table": "".join(" ".join("%8.3f" % rnd.uniform(0, 999) for _ in range(12)) + "\n" for _ in range(800)),
+    "base64": base64.b64encode(rnd.randbytes(60000)).decode() + "\n",
+    "rules": "=" * 8000 + "\n" + "-" * 8000 + "\n",
+    "zeros": "0" * 12000 + "\n" + "0," * 6000 + "\n",
+    "art": (" " * 70 + "|\n" + "|" + "#" * 69 + "|\n") * 600,
+    "rows": "[\n" + '  {"id": 0, "name": "", "tags": [], "ok": true},\n' * 1500 + "  {}\n]\n",
+}
+calls = []
+for n, x in want.items():
+    calls += [{"name": "write", "arguments": {"path": "w-" + n, "content": x}}, {"name": "bash", "arguments": {"command": f"cat >b-{n} <<'E'\n{x}E"}}]
+json.dump([{"tool_calls": calls}, {"content": "done"}], open(sys.argv[1], "w"))
+json.dump(want, open(sys.argv[2], "w"))
+EOF2
+serve "$W/rephon.json"
+mkdir -p "$W/rephon"
+out=$(cd "$W/rephon" && AWL_MAX_TOKENS=32768 "$AWL" -p go 2>"$W/o")
+python3 - "$LOG" "$out" "$W/rephon" "$W/rephon.want" <<'EOF2' && ok "a table of numbers, base64, long rules, zeros, ASCII art and equal JSON rows in calls are not loops" || bad "honest repetition in calls" "$out $(tail -3 "$W/o" | cut -c1-300)"
+import json, sys
+assert sys.argv[2] == "done" and len(open(sys.argv[1]).readlines()) == 2, sys.argv[2][:300]
+for n, x in json.load(open(sys.argv[4])).items():
+    for how in "wb":
+        assert open(f"{sys.argv[3]}/{how}-{n}").read() == x, (how, n)
+EOF2
+stop
 # a loop in a bash command, in a call's arguments and in the text count toward the same three in a row
 python3 -c "import json,sys; p=sys.argv[1]; print(json.dumps([{'tool_calls': [{'name': 'write', 'arguments': {'path': 'sib.txt', 'content': 'x'}}, {'name': 'bash', 'arguments': {'command': 'touch bash.txt; ' + 'true; ' * 30000}}]}, {'tool_calls': [{'name': 'write', 'arguments': {'path': 'loop.txt', 'content': '0' * 300000}}]}, {'content': 'C.\n' + p * 100}, {'content': 'never'}]))" "$P" > "$W/repmix.json"
 serve "$W/repmix.json"

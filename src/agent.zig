@@ -1993,6 +1993,7 @@ fn runSteps() Outcome {
         }
         empty = 0;
         if (!stands) answer.reset();
+        llm.cutLoop(&turn);
         // A partial tool batch cannot be replayed or sent back as assistant history.
         if (turn.repeat == .bash or turn.repeat == .args) {
             ui.reply.reset();
