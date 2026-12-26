@@ -168,7 +168,24 @@ fn write() void {
 /// the current model and `mode`, the advisor's server and key when `srv` names them, and
 /// --effort, since the child starts as plain `awl`, and AWL_AGY_MODEL when /agy model set one;
 /// a subagent (`sub`) also gets AWL_NETWORK=off. The strings live in `c`.
-pub const ChildEnv = struct { own: [1024]?[*:0]const u8 = undefined, env: []?[*:0]const u8 = &.{}, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [272]u8 = undefined, db: [40]u8 = undefined, tb: [48]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined, gb: [230]u8 = undefined };
+pub const ChildEnv = struct {
+    own: [1024]?[*:0]const u8 = undefined,
+    env: []?[*:0]const u8 = &.{},
+    mb: [300]u8 = undefined,
+    ob: [32]u8 = undefined,
+    eb: [272]u8 = undefined,
+    db: [40]u8 = undefined,
+    tb: [48]u8 = undefined,
+    ub: [4200]u8 = undefined,
+    kb: [8200]u8 = undefined,
+    cb: [4200]u8 = undefined,
+    gb: [230]u8 = undefined,
+
+    pub fn free(c: *ChildEnv) void {
+        if (c.env.len > c.own.len) std.heap.page_allocator.free(c.env);
+        c.env = &.{};
+    }
+};
 /// The advisor's server and key (AWL_ADVISOR_URL, AWL_ADVISOR_KEY, AWL_ADVISOR_KEY_CMD), for childEnv.
 /// With a url of its own, none of this awl's server settings or keys reach the child: a key goes
 /// only to the server it was given for. --effort was for this awl's model, so the child gets none.
@@ -229,6 +246,7 @@ pub fn spawn(prompt: marked.Text, resume_path: ?[]const u8, model: []const u8, m
     _ = linux.lseek(pf, 0, linux.SEEK.SET);
     var rb: [600]u8 = undefined;
     var ce: ChildEnv = .{};
+    defer ce.free();
     const env = childEnv(&ce, model, mode, false) orelse return false;
     var argv: [8:null]?[*:0]const u8 = .{ "awl", "--bg", "--typed", null, null, null, null, null };
     var an: usize = 3;
@@ -1391,6 +1409,7 @@ test "childEnv: AWL_URL reaches a subagent behind any number of variables" {
     src[src.len - 1] = "AWL_URL=http://h:1";
     sys.envp = &src;
     var c: ChildEnv = .{};
+    defer c.free();
     const got = std.mem.span(childEnv(&c, "m", "plan", true).?);
     for (got) |e| {
         if (std.mem.eql(u8, std.mem.span(e.?), "AWL_URL=http://h:1")) break;

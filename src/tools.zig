@@ -1313,6 +1313,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
     }
     if (cmd == null) s.share = @import("agent.zig").subShare(k); // a command's tokens are not known
     var ce: agents.ChildEnv = .{};
+    defer ce.free();
     const env = if (cmd == null) subEnv(&ce, adv, s.share) else null;
     const written = sys.writeAll(m, prompt);
     const why: []const u8 = if (std.meta.isError(written)) "the subagent's prompt could not be passed on whole" else if (cmd != null and linux.errno(linux.access("/bin/sh", linux.X_OK)) != .SUCCESS) "AWL_ADVISOR_CMD could not start: /bin/sh is missing" else if (cmd == null and env == null) "the subagent could not start (its environment or the model name is too large)" else "";

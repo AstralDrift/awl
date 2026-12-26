@@ -3525,18 +3525,29 @@ killed_in_a_turn()
 
 def many_files():
     """The @ picker has every file of a project whose names are over 64 KB together; it says so only when it left some out."""
+    # in memory the newest name is listed first: what the first few have in common, 09, is not what all have
+    top = tempfile.mkdtemp(dir="/dev/shm" if os.access("/dev/shm", os.W_OK) else None)
+    parts = os.path.join(top, "parts")
+    os.mkdir(parts)
+    made = 0
+
     def picker(n, query):
-        t = Tui([], run=("/bin/sh", "-c", 'mkdir -p proj/parts && cd proj && (cd parts && seq -f "component-%%05g-controller.tsx" %d | xargs touch) && exec "$0"' % n, AWL), rows=30, cols=100)
+        nonlocal made
+        for k in range(made + 1, n + 1):  # before awl starts: on a slow disk this takes longer than a prompt may
+            os.close(os.open(os.path.join(parts, "component-%05d-controller.tsx" % k), os.O_CREAT | os.O_WRONLY))
+        made = n
+        t = Tui([], run=("/bin/sh", "-c", 'cd "$1" && exec "$0"', AWL, top), rows=30, cols=100)
         t.send("@parts/component-0\t")
-        t.until("attach a file")
+        t.until("attach a file", 20)
         t.send(query)
-        found = t.until("component-0%scontroller.tsx" % query)
+        found = t.until("component-0%scontroller.tsx" % query, 20)
         said = t.plain()
         t.close()
-        return found, " of %d " % min(n, 20000) in said, "only 20000 are listed" in said
+        return found, " of %d " % min(n, 20000) in said, "only 20000 are listed" in said, "" if found else said[-300:]
 
     got = [picker(n, q) for n, q in ((3001, "1500-"), (20000, "9999-"), (20001, "1500-"))]
-    check("@: the picker has the files in the middle of a long list, and says when it left some out", got == [(True, True, False), (True, True, False), (True, True, True)], got)
+    check("@: the picker has the files in the middle of a long list, and says when it left some out", got == [(True, True, False, ""), (True, True, False, ""), (True, True, True, "")], got)
+    shutil.rmtree(top, ignore_errors=True)
 
 
 many_files()
