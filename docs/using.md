@@ -271,7 +271,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   Tab fills the highlighted one in, Esc closes. Enter runs a name you typed in full, as it stands; on
   `/` alone, on part of a name, or after ↑↓ to another name, it fills in the highlighted one, and the next
   Enter runs it. Typing or deleting a character drops what ↑↓ chose. Tab on `/` alone, on a name that
-  nothing matches, or with the menu closed opens the picker.
+  nothing matches, or with the menu closed opens the picker. `/` alone and Enter with the menu closed sends
+  nothing, and a line says so.
 - A skill's name counts only as a word of its own, with a space or line start before it, and a space,
   the end or `. , ; : ! ? )` after it. Paths, URLs, names awl does not know, and code in backticks
   stay text. At the very start a command or saved prompt of that name wins; `/skill:NAME` is always

@@ -2397,6 +2397,14 @@ def welcome_owl():
               and "\n".join([" \u203a line 0"] + ["   " + l for l in lines[1:]]) in "\n".join(rows), rows)
         close(pid)
 
+        pid, f, out, until = run(28, 100, wait=3, AWL_SANDBOX="off")
+        os.write(f, b"/")
+        until("Esc closes".encode())
+        until(b"never", 1.6)
+        rows, _ = screen(out[0], 28, 100)
+        check("owl: the / menu that scrolls its top off ends the animation: one whole owl", owls(rows) == (1, 1) and any("Esc closes" in r for r in rows), rows)
+        close(pid)
+
         pid, f, out, until = run(40, 100, args=("-c",))
         check("owl: absent on resume", OWL not in plain(out[0]) and b"awl " + VERSION in plain(out[0]), plain(out[0])[:300])
         close(pid)
@@ -5656,16 +5664,17 @@ class Forks(Tui):
 
     def delete(self, title):
         """Delete the session whose row in the agents view has `title` (a pattern); what it asked."""
+        def picked():
+            return [r for r in self.view() if re.search("\u258c", r)]
         self.send("\x1b[D", 0.4)
         for _ in range(8):
-            if any(re.search("\u258c.*" + title, r) for r in self.view()):
+            was = picked()
+            if any(re.search(title, r) for r in was):
                 break
-            was = [r for r in self.view() if "\u258c" in r]
-            self.send("j", 0.1)
-            for _ in range(40):  # until the picked row has changed: one j too many picks another session
-                if [r for r in self.view() if "\u258c" in r] != was:
-                    break
-                self.send("", 0.05)
+            self.send("j")
+            end = time.time() + 5
+            while picked() in ([], was) and time.time() < end:
+                time.sleep(0.03)
         self.send("\x7f", 0.3)
         asked = "\n".join(self.view())
         self.send("y", 0.3)
@@ -9408,6 +9417,13 @@ def slash_menu():
     def names(t):
         return [r[2:].split("  ")[0] for r in menu(t)[:-1]]
 
+    def drawn(read, good, wait=5):
+        """What `read` gives once it is `good`, or at the end of the wait."""
+        end = time.time() + wait
+        while not good(read()) and time.time() < end:
+            time.sleep(0.03)
+        return read()
+
     def runs(whole):
         """Exact names and Enter, a key at a time or with every byte in one read."""
         how = " in one read" if whole else ""
@@ -9567,11 +9583,14 @@ def slash_menu():
                 t.type(*keys[0], wait=0.05)
                 keys = keys[1:]
             t.type(*keys, wait=0.05)
-            m = menu(t)
-            got.append(("menu: after %r the first row is chosen again" % (keys,), m[:1] != [] and m[0].startswith(first), m))
+            chosen = lambda m: m[:1] != [] and m[0].startswith(first)
+            m = drawn(lambda: menu(t), chosen)
+            got.append(("menu: after %r the first row is chosen again" % (keys,), chosen(m), m))
         clear()
         t.type(*"/mode", up, wait=0.05)
-        got.append(("menu: \u2191 on a whole name: its footer does not say that Enter fills in", menu(t)[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Tab fills in \u00b7 Esc closes"], menu(t)))
+        foot = ["  commands \u00b7 \u2191\u2193 \u00b7 Tab fills in \u00b7 Esc closes"]
+        m = drawn(lambda: menu(t), lambda m: m[-1:] == foot)
+        got.append(("menu: \u2191 on a whole name: its footer does not say that Enter fills in", m[-1:] == foot, m))
         clear()
         t.type("/", wait=0.1)
         got.append(("menu: the footer on / alone", menu(t)[-1:] == ["  commands \u00b7 \u2191\u2193 \u00b7 Enter fills in \u00b7 Tab lists all \u00b7 Esc closes"], menu(t)))
@@ -9640,17 +9659,38 @@ def slash_menu():
                 return rows_, back, (rows_[r], c)
             how = "a window of %d rows%s" % (n, ", --full" if full else "")
             t.type(*["%s\x1b\r" % w for w in ("one", "two", "three")], *"four /t", wait=0.08)
-            a, back, at_ = seen()
-            got.append(("menu: under four lines in %s: the cursor's line, the choice, the keys and the status line are there" % how,
-                        "   four /t" in a and at_ in (None, ("   four /t", 10)) and any(x.startswith("\u25b8 /tdd ") for x in a) and any(x.startswith("  skills \u00b7 ") for x in a) and "fake-model" in a[-1], (a, at_)))
+            under = lambda s: ("   four /t" in s[0] and s[2] in (None, ("   four /t", 10)) and any(x.startswith("\u25b8 /tdd ") for x in s[0])
+                               and any(x.startswith("  skills \u00b7 ") for x in s[0]) and "fake-model" in s[0][-1])
+            a, back, at_ = drawn(seen, under)
+            got.append(("menu: under four lines in %s: the cursor's line, the choice, the keys and the status line are there" % how, under((a, back, at_)), (a, at_)))
             got.append(("menu: ... and no copy of the prompt scrolled off", not [x for x in back if "more lines" in x or x[3:] in ("one", "two", "three", "four /", "four /t")], back))
             t.type("\x03", "\x1b\rone\x1b\rtwo\x1b\rthree", *["\x1b[D"] * 14, "/", "t", wait=0.08)
-            a, back, at_ = seen()
-            got.append(("menu: on the first of four lines in %s: the cursor's line and the choice are there" % how, " \u203a /t" in a and at_ in (None, (" \u203a /t", 5)) and any(x.startswith("\u25b8 /think ") for x in a), (a, at_)))
+            first = lambda s: " \u203a /t" in s[0] and s[2] in (None, (" \u203a /t", 5)) and any(x.startswith("\u25b8 /think ") for x in s[0])
+            a, back, at_ = drawn(seen, first)
+            got.append(("menu: on the first of four lines in %s: the cursor's line and the choice are there" % how, first((a, back, at_)), (a, at_)))
             t.close()
         return got
 
-    jobs = [lambda: runs(False), lambda: runs(True), rows, pastes_stay, trust, low, choice, *[(lambda n=n: space(n)) for n in (24, 8, 5)], lambda: lines(False), lambda: lines(True)]
+    def alone():
+        """/ and Enter with the menu closed: nothing for the model."""
+        got = []
+        for how, keys, more in (("after Esc", ("/", "\x1b", ENTER), {}), ("pasted", (pasted("/"), ENTER), {}), ("in a window of 4 rows", ("/", ENTER), dict(rows=4))):
+            t = Prompt(cols=80, **more)
+            t.type(*keys, wait=0.25)
+            said = t.until("/ alone is not sent", 3)
+            time.sleep(0.3)
+            got.append(("menu: / and Enter %s: awl says so and sends nothing" % how, said and not t.reqs(), (t.plain()[-300:], t.users())))
+            t.close()
+        t = Prompt([{"delay": 2, "content": "ANSWER"}, {"content": "MORE"}])
+        t.type("go" + ENTER, wait=0.5)
+        t.type("/", ENTER, wait=0.2)
+        said = t.until("/ alone is not sent", 3) and t.until("ANSWER", 5)
+        time.sleep(0.5)
+        got.append(("menu: ... while a turn runs too", said and len(t.reqs()) == 1, t.users()))
+        t.close()
+        return got
+
+    jobs = [alone, lambda: runs(False), lambda: runs(True), rows, pastes_stay, trust, low, choice, *[(lambda n=n: space(n)) for n in (24, 8, 5)], lambda: lines(False), lambda: lines(True)]
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
         for got in pool.map(lambda job: job(), jobs):
             for name, good, why in got:
@@ -10292,7 +10332,7 @@ def key_drops_output():
             time.sleep(0.5)
         return open("/proc/%d/stat" % kid(t)).read().rsplit(")", 1)[1].split()[0]
 
-    t, state, before, after = key(b"\x1a", quiet, run=("bash", "-mc", '"$0"; exec sleep 60', AWL))
+    t, state, before, after = key(b"\x1a", quiet, run=("bash", "-mc", '"$0"; sleep 60; :', AWL))
     check("Ctrl-Z in a streaming reply: awl stops, and what the terminal has not taken is dropped", state == "T" and before >= 6000 and after < before, (state, before, after))
     os.kill(kid(t), signal.SIGKILL)
     t.close()
@@ -12127,7 +12167,7 @@ def herdr_state():
     x.send("fg\r")
     check("herdr: after Ctrl-Z and fg the state is said again (Herdr drops it while the shell has the pane)",
           up and h.until(["idle", "working", "working"]), h.states())
-    x.send("\x03")  # not Esc: bash gives the terminal back in line mode, and awl sets its own when the turn ends
+    x.send("\x03")
     up = h.until(["idle", "working", "working", "idle"])
     x.send("!touch begun; sleep 3\r")
     end = time.time() + 8
@@ -12179,6 +12219,305 @@ def herdr_state():
     x.close()
 
 
+def after_fg():
+    """A real bash stops awl and gives the terminal back in its own line mode, its paste marks off, over what awl drew."""
+    def bash(c):
+        return {"tool_calls": [{"name": "bash", "arguments": {"command": c}}]}
+
+    def shell(turns, args="", **extra):
+        t = Tui(turns, rows=30, cols=100, run=("bash", "--norc", "--noprofile", "-i"), **dict(dict(AWL=AWL, PS1="sh\u203a ", INPUTRC="/dev/null", AWL_WELCOME="off"), **extra))
+        t.send('"$AWL" %s\r' % args)
+        t.until("\x1b[?1004h")
+        time.sleep(0.4)
+        t.awl = int(subprocess.run(["pgrep", "-P", str(t.pid)], capture_output=True, text=True).stdout.split()[0])
+        t.out = b""
+        return t
+
+    def state(t):
+        return open("/proc/%d/stat" % t.awl).read().rsplit(") ", 1)[1][0]
+
+    def is_state(t, want, s=5.0):
+        end = time.time() + s
+        while state(t) not in want and time.time() < end:
+            time.sleep(0.02)
+        return state(t) in want
+
+    def raw(t):
+        return not termios.tcgetattr(t.f)[3] & termios.ICANON
+
+    def stop(t, key=True):
+        t.out = b""
+        if key:
+            t.send("\x1a")
+        else:
+            os.kill(t.awl, signal.SIGTSTP)
+        ok = is_state(t, "T") and t.until("Stopped")
+        time.sleep(0.4)
+        return ok
+
+    def fg(t, s=3.0):
+        """`fg`, and whether awl has its own terminal mode again."""
+        t.out = b""
+        t.send("fg\r")
+        end = time.time() + s
+        while time.time() < end and not (b"\x1b[?2004h" in t.out[t.out.rfind(b"\x1b[?2004l"):] and raw(t)):
+            time.sleep(0.02)
+        time.sleep(0.3)
+        return raw(t) and t.out.rfind(b"\x1b[?2004h") > t.out.rfind(b"\x1b[?2004l")
+
+    def end(t):
+        for p in (t.awl, t.pid):
+            try:
+                os.kill(p, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        os.waitpid(t.pid, 0)
+        t.srv.kill()
+
+    def ticks(t):
+        """The processor time awl takes in a second, in hundredths."""
+        used = lambda: sum(map(int, open("/proc/%d/stat" % t.awl).read().rsplit(") ", 1)[1].split()[11:13]))
+        was = used()
+        time.sleep(1)
+        return used() - was
+
+    slow = {"delay": 60, "content": "never"}
+
+    def turn(full):
+        got, how = [], " --full" if full else ""
+        h = Herdr()
+        t = shell([slow], "--full" if full else "", **h.env())
+        t.send("go\r")
+        up = h.until(["idle", "working"])
+        for n in (1, 2):
+            up = stop(t) and up
+            mode = fg(t)
+            got.append(("fg%s: in a turn awl sets its terminal mode again, time %d" % (how, n), up and mode, t.out[-300:]))
+            got.append(("fg%s: ... Herdr is told each time" % how, h.until(["idle"] + ["working"] * (n + 1), 3), h.states()))
+            got.append(("fg%s: ... focus reports and the title are asked for again" % how, b"\x1b[?1004h" in t.out and "\x1b]2;\u22ef ".encode() in t.out, t.out[-300:]))
+            if full:
+                got.append(("fg --full: ... the alternate screen and the mouse too, and the screen is drawn", b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h" in t.out and b"WORKING" in t.out, t.out[-300:]))
+            else:
+                rows = [r for r in rows_of(t.out, 30, 100) if r]
+                got.append(("fg: ... what the shell wrote stays, and the live rows are under it", rows[0].endswith("fg") and any("WORKING" in r for r in rows[1:]), rows))
+        t.send("typed \x1b[200~pas\x03ted\x1b[201~", 0.4)
+        t.out = b""
+        t.send("\x1b")
+        got.append(("fg%s: Esc then stops the turn at once" % how, t.until("STOPPED", 2), t.out[-300:]))
+        got.append(("fg%s: ... and what was typed and pasted since is in the prompt" % how, t.until("typed pasted", 2), t.plain()[-300:]))
+        end(t)
+        return got
+
+    def question():
+        got = []
+        t = shell([bash("touch ran"), {"content": "over"}], AWL_MODE="ask")
+        t.send("go\r")
+        asked = t.until(ASKS)
+        time.sleep(READ)
+        ran = os.path.join(t.d, "ran")
+        up = stop(t) and asked
+        got.append(("fg: at a question awl sets its terminal mode again", fg(t) and up, t.out[-300:]))
+        got.append(("fg: ... and does not call the Ctrl-Z a key that came too soon", "too soon" not in t.plain(), t.plain()[-300:]))
+        time.sleep(READ)
+        t.send("y")
+        got.append(("fg: ... and one key answers it", t.until("over", 3) and os.path.exists(ran), t.out[-300:]))
+        end(t)
+        t = shell([bash("touch ran"), {"content": "over"}], AWL_MODE="ask")
+        t.send("go\r")
+        up = t.until(ASKS)
+        time.sleep(READ)
+        up = stop(t) and up
+        t.send("fg\ry\r")
+        up = t.until("NEEDS YOU") and up
+        time.sleep(0.3)
+        got.append(("fg: ... but no key typed with the fg does", up and is_state(t, "S") and not os.path.exists(os.path.join(t.d, "ran")), t.out[-300:]))
+        end(t)
+        return got
+
+    def left_at_question(full):
+        got, how = [], " --full" if full else ""
+        t = shell([bash("touch ran"), {"content": "over"}], "--full" if full else "", AWL_MODE="ask")
+        t.send("go\r")
+        up = t.until(ASKS)
+        time.sleep(READ)
+        for n in (1, 2):
+            up = stop(t) and up
+            t.send("bg\r")
+            up = is_state(t, "SR") and up
+            time.sleep(0.6)
+            used = ticks(t)
+            got.append(("bg%s: a question on the screen at the Ctrl-Z does not make awl spin, time %d" % (how, n), up and state(t) in "SR" and used < 20, (state(t), used)))
+            up = fg(t) and up
+            got.append(("bg%s: ... and fg shows it, with no word of a key" % how, up and "touch ran" in t.plain() and "too soon" not in t.plain(), t.plain()[-300:]))
+        time.sleep(READ)
+        t.send("y")
+        got.append(("bg%s: ... and one key answers it" % how, t.until("over", 3) and os.path.exists(os.path.join(t.d, "ran")), t.out[-300:]))
+        end(t)
+        return got
+
+    def asked_in_background():
+        got = []
+        h = Herdr()
+        t = shell([bash("touch ran"), {"content": "over"}], AWL_MODE="ask", **h.env())
+        t.srv.send_signal(signal.SIGSTOP)  # no answer before the bg, however slow the machine is
+        t.send("go\r")
+        up = h.until(["idle", "working"])
+        up = stop(t) and up
+        t.out = b""
+        t.send("bg\r")
+        up = is_state(t, "SR") and up
+        t.srv.send_signal(signal.SIGCONT)
+        up = h.until(["idle", "working", "blocked"]) and up
+        time.sleep(0.6)
+        quiet = ASKS not in t.out.decode(errors="replace") and state(t) in "SR"
+        up = fg(t) and up
+        got.append(("bg: a question asked there waits, and fg shows it", up and quiet and t.until(ASKS, 3) and "touch ran" in t.plain(), (h.states(), t.out[-300:])))
+        time.sleep(READ)
+        t.send("y")
+        got.append(("bg: ... and one key answers it", t.until("over", 3) and os.path.exists(os.path.join(t.d, "ran")), t.out[-300:]))
+        end(t)
+        return got
+
+    def input_waits():
+        """The line after the bg is there when awl goes on, and is the shell's."""
+        got = []
+        t = shell([slow])
+        t.send("go\r")
+        up = t.until("WORKING")
+        up = stop(t) and up
+        t.send("bg; sleep 1.5\recho a-$((40+2))-b\r")
+        up = is_state(t, "SR") and up
+        time.sleep(0.8)
+        got.append(("bg: awl does not stop for input that was there before it went on", up and state(t) in "SR", state(t)))
+        got.append(("bg: ... which the shell gets", t.until("a-42-b", 4), t.out[-300:]))
+        end(t)
+        return got
+
+    def tostop():
+        """A terminal on which a write from the background stops the writer."""
+        got = []
+        t = shell([slow])
+        t.send("go\r")
+        up = t.until("WORKING")
+        up = stop(t) and up
+        t.send("stty tostop; bg\r")
+        up = is_state(t, "SR") and up
+        time.sleep(1)
+        got.append(("bg, stty tostop: awl goes on", up and state(t) in "SR", state(t)))
+        os.kill(t.awl, signal.SIGTERM)
+        until = time.time() + 5
+        while raw_awl(t) and time.time() < until:
+            time.sleep(0.03)
+        got.append(("bg, stty tostop: SIGTERM ends it", up and not raw_awl(t), state(t) if raw_awl(t) else ""))
+        end(t)
+        return got
+
+    def started_in_background():
+        got = []
+        t = Tui([{"content": "heard"}], rows=30, cols=100, run=("bash", "--norc", "--noprofile", "-i"), AWL=AWL, PS1="sh\u203a ", INPUTRC="/dev/null")
+        t.send('"$AWL" &\r')
+        kids, until = [], time.time() + 5
+        while not kids and time.time() < until:
+            kids = subprocess.run(["pgrep", "-P", str(t.pid)], capture_output=True, text=True).stdout.split()
+        t.awl = int(kids[0])
+        stopped = is_state(t, "T")
+        time.sleep(0.6)
+        got.append(("awl &: it stops before it draws or asks the terminal anything", stopped and b"coding agent" not in t.out and b"\x1b]1" not in t.out and b"\x1b[?1004h" not in t.out, (state(t), t.out[-300:])))
+        up = fg(t)
+        got.append(("awl &: ... and fg starts it", up and t.until("\x1b[?1004h") and b"coding agent" in t.out, t.out[-300:]))
+        t.send("go\r")
+        got.append(("awl &: ... and it takes keys", t.until("heard", 3), t.out[-300:]))
+        end(t)
+        return got
+
+    def command():
+        got = []
+        t = shell([{"content": "x"}])
+        t.send("!touch begun; sleep 6; touch over\r")
+        until = time.time() + 5
+        while not os.path.exists(os.path.join(t.d, "begun")) and time.time() < until:
+            time.sleep(0.02)
+        up = os.path.exists(os.path.join(t.d, "begun"))
+        up = stop(t) and up
+        got.append(("fg: during a !command awl sets its terminal mode again", fg(t) and up, t.out[-300:]))
+        t.out = b""
+        t.send("\x03")
+        got.append(("fg: ... and Ctrl-C stops it", t.until("\x1b[?2004h", 2) and not os.path.exists(os.path.join(t.d, "over")), t.out[-300:]))
+        end(t)
+        return got
+
+    def prompt(full):
+        got, how = [], " --full" if full else ""
+        t = shell([{"content": "heard"}], "--full" if full else "")
+        t.send("half ")
+        t.until("half")
+        up = stop(t, key=False)
+        back = fg(t)
+        got.append(("fg%s: at the prompt awl sets its terminal mode again and draws it" % how, up and back and "\u203a half" in t.plain(), t.plain()[-300:]))
+        t.send("done\r")
+        got.append(("fg%s: ... and it takes keys" % how, t.until("heard", 3) and t.reqs()[-1]["messages"][-1]["content"] == "half done", t.plain()[-300:]))
+        time.sleep(0.3)
+        t.send("\x1b[D")
+        up = t.until("SESSIONS", 3)
+        up = stop(t, key=False) and up
+        back = fg(t)
+        got.append(("fg%s: in the agents view too, which is drawn again on the alternate screen" % how, up and back and b"\x1b[?1049h" in t.out and b"SESSIONS" in t.out, t.out[-300:]))
+        t.send("\x1b", 0.5)
+        t.send("\x04")
+        got.append(("fg%s: ... and Esc closes it, and Ctrl-D quits" % how, t.until("sh\u203a ", 3) and not raw_awl(t), t.out[-300:]))
+        end(t)
+        return got
+
+    def raw_awl(t):
+        """Is awl still there?"""
+        try:
+            return state(t) not in "ZX"
+        except (OSError, IndexError):
+            return False
+
+    def background(full):
+        got, how = [], " --full" if full else ""
+        t = shell([{"delay": 4, "content": "said in the background"}, slow], "--full" if full else "")
+        t.send("go\r")
+        t.until("WORKING")
+        up = stop(t)
+        t.out = b""
+        t.send("bg\r")
+        up = is_state(t, "SR") and up
+        time.sleep(0.6)
+        t.out = b""
+        t.send("echo a-$((40+2))-b\r")
+        ran = t.until("a-42-b", 3)
+        time.sleep(5)
+        t.send("echo $((50+5))-c; sleep 1.5\r")
+        ran = t.until("55-c", 3) and ran
+        t.send("x")
+        used = ticks(t)
+        got.append(("bg%s: awl goes on when the turn ends there, and no key for the shell stops it" % how, up and state(t) in "SR", state(t)))
+        got.append(("bg%s: ... nor makes it spin" % how, used < 20, used))
+        got.append(("bg%s: ... the shell reads its own keys in its own mode, and awl writes nothing there" % how, ran and b"said in" not in t.out and b"\x1b[?1004h" not in t.out and b"WORKING" not in t.out, t.out[-400:]))
+        time.sleep(1)
+        t.send("\x15")
+        got.append(("bg%s: fg then gives awl the terminal, with what was said meanwhile and the prompt" % how, fg(t) and t.until("said in the background", 2) and t.until(" \u203a ", 2), t.out[-400:]))
+        t.send("again\r")
+        got.append(("bg%s: ... and it takes keys" % how, t.until("WORKING", 3), t.out[-300:]))
+        up = stop(t)
+        t.send("bg\r")
+        up = is_state(t, "SR") and up
+        time.sleep(0.5)
+        os.kill(t.awl, signal.SIGTERM)
+        time.sleep(0.8)
+        got.append(("bg%s: SIGTERM ends it there" % how, up and not raw_awl(t), state(t) if raw_awl(t) else ""))
+        end(t)
+        return got
+
+    jobs = [lambda: turn(False), lambda: turn(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: background(False), lambda: background(True)]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for got in pool.map(lambda job: job(), jobs):
+            for name, good, why in got:
+                check(name, good, why)
+
+
 true_rows()
 tmux_resizes()
 resized_rows()
@@ -12199,6 +12538,7 @@ key_drops_output()
 quit_signals()
 notifications()
 herdr_state()
+after_fg()
 copy_on_select()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)
