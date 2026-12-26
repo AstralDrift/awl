@@ -2,7 +2,7 @@
 
 Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-linux-aarch64` and
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
-(docs/embedding.md); a patch release never does.
+(docs/embedding.md); a patch release never does. Entries for the next release are also in `changelog/`.
 
 ## Unreleased
 
