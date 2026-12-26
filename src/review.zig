@@ -769,10 +769,10 @@ test "doubts: the place is the one at the run's first answer, with the task's wo
         \\{"awl":"end","t":"2026-12-12T10:00:04.000Z","outcome":"done","ms":3000,"added":"Not settled:\n- \"The cache directory should be fine.\""}
     ;
     try expectView(s, .doubts, 100, true,
-        \\{"type":"doubt","run":1,"answer":"named","place":4,"text":"The cache directory should be fine."}
-        \\{"type":"doubt","run":1,"answer":"left out","place":3,"text":"The ledger should be fine."}
+        \\{"type":"doubt","run":1,"answer":"named","place":3,"text":"The cache directory should be fine."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":2,"text":"The ledger should be fine."}
         \\{"type":"doubt","run":1,"answer":"left out","place":1,"text":"The invoice header currency should be fine."}
-        \\{"type":"doubt","run":1,"answer":"left out","place":2,"text":"Hidden tests probably don't cover tabs."}
+        \\{"type":"doubt","run":1,"answer":"left out","place":4,"text":"Hidden tests probably don't cover tabs."}
         \\{"type":"doubt","run":1,"answer":"left out","text":"Negative widths should be fine."}
         \\
     );
