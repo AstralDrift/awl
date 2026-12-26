@@ -543,7 +543,8 @@ pub fn upstreamUnsaved(said: []const u8) bool {
     var config = false;
     while (it.next()) |l| {
         if (std.mem.indexOf(u8, l, "Device or resource busy") == null and std.mem.indexOf(u8, l, "Read-only file system") == null) continue;
-        if (!std.mem.startsWith(u8, l, "error: could not write config file ")) return false;
+        const newer = std.mem.startsWith(u8, l, "error: file ") and std.mem.indexOf(u8, l, "config unwritable: ") != null;
+        if (!newer and !std.mem.startsWith(u8, l, "error: could not write config file ")) return false;
         config = true;
     }
     return config;
@@ -931,6 +932,8 @@ test "the relay takes git's four requests for its repository and nothing else" {
 
 test "upstreamUnsaved: a push that went through and only did not save its upstream" {
     try T.expect(upstreamUnsaved(" * [new branch] b -> b\nerror: could not write config file .git/config: Device or resource busy\nbranch 'b' set up to track 'origin/b'.\n"));
+    try T.expect(upstreamUnsaved(" * [new branch] b -> b\nerror: file .git/config unwritable: Read-only file system\nbranch 'b' set up to track 'origin/b'.\n"));
+    try T.expect(!upstreamUnsaved("error: file AGENTS.md unwritable: Read-only file system\nbranch 'b' set up to track 'origin/b'.\n"));
     try T.expect(!upstreamUnsaved("error: could not write config file .git/config: Device or resource busy\n"));
     try T.expect(!upstreamUnsaved("error: unable to unlink old 'AGENTS.md': Device or resource busy\nerror: could not write config file .git/config: Device or resource busy\nbranch 'b' set up to track 'origin/b'.\n"));
 }

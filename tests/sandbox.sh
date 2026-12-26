@@ -868,13 +868,14 @@ EOF
   grep -q "^remote: awl: localhost:$HP refused the login of octo. Run .gh auth login. in a terminal" <<<"$got" && grep -q '^\[no git login for this command: localhost' <<<"$got" && ! ref revoked && ok "a login the host no longer takes: the result says who refused it and how to log in again" || bad "revoked login" "$got"
 
   # Programs and settings that commands could have written are never run outside the sandbox for it
-  ghome 3 login
+  ghome 4 # no login: this machine may have a gh of its own in /usr/bin, which awl then runs, as it should
   gproj 4
   mkdir "$GP/bin" && printf '#!/bin/sh\ntouch %s/ran\n' "$W" >"$GP/bin/gh" && chmod +x "$GP/bin/gh"
   mv "$W/tools/gh" "$W/gh.away"
   gl y PATH="$GP/bin:$PATH" -- "git push origin main:planted"
   [ ! -e "$W/ran" ] && ! ref planted && grep -q 'awl found no login for' <<<"$got" && ok "a gh in the project is not run outside the sandbox" || bad "ESCAPED-gh" "$got"
   mv "$W/gh.away" "$W/tools/gh"
+  ghome 3 login
   HOME=$GH git config --global credential.helper "$GP/bin/gh"
   gl y -- "git push origin main:planted"
   [ ! -e "$W/ran" ] && ! ref planted && grep -q "that the model's commands can write, so awl does not run them" <<<"$got" && ok "a credential helper in the project is not run outside the sandbox" || bad "ESCAPED-helper" "$got"
