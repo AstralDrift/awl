@@ -1179,7 +1179,7 @@ var folder_links = [_]u64{no_link} ** guarded.len;
 /// for a linked worktree the main repository's, which git needs to commit (linkedGit). "" for
 /// no repository, and for one that commands cannot write anyway.
 var gitdir_b: [4096]u8 = undefined;
-var gitdir: []const u8 = "";
+pub var gitdir: []const u8 = "";
 
 /// AWL_SANDBOX_HIDE read (an entry that cannot be used: awl exits 2). Out of line, as hideNotes: setup
 /// is inlined into main, whose whole frame awl needs before it can panic in 4 MB (tests/check.sh).

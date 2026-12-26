@@ -1063,6 +1063,117 @@ def mode_key_and_network():
 mode_key_and_network()
 
 
+def approve_safe():
+    """AWL_APPROVE=safe and /approve: a network command awl knows to destroy nothing runs without a question; a forced
+    push asks and says why; off, Plan mode, guarded files and AWL_NETWORK=off are as without it."""
+    d = tempfile.mkdtemp()
+    git = lambda *a: subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "init", "-q", "--bare", os.path.join(d, "origin.git")], check=True)
+    git("init", "-q", "-b", "main")
+    git("remote", "add", "origin", os.path.join(d, "origin.git"))
+    open(os.path.join(d, "f.txt"), "w").write("one\n")
+    git("add", "f.txt")
+    git("commit", "-qm", "one")
+    pushed = lambda: subprocess.run(["git", "-C", os.path.join(d, "origin.git"), "rev-parse", "-q", "--verify", "main"], capture_output=True, text=True).stdout.strip()
+    space = "readlink /proc/self/ns/net"  # the host's network, or one of the sandbox's own
+    bash = lambda c, net=True: {"tool_calls": [{"name": "bash", "arguments": dict({"command": c}, **({"network": True} if net else {}))}]}
+    turns = [bash("git push origin main"), bash(space), {"content": "one over"},
+             bash("git fetch && git push --force origin main"), {"content": "two over"},
+             bash(space), {"content": "three over"},
+             bash(space), {"content": "four over"},
+             bash(space), {"content": "five over"},
+             {"tool_calls": [{"name": "write", "arguments": {"path": "AGENTS.md", "content": "x"}}]}, {"content": "six over"},
+             bash("cat f.txt", False), bash("rm f.txt", False), {"content": "seven over"},
+             bash(space), {"content": "eight over"}]
+    sp, lg, state = (os.path.join(d, x) for x in ("s.json", "req.jsonl", "state"))
+    json.dump(turns, open(sp, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", lg], stdout=subprocess.PIPE)
+    port = srv.stdout.readline().decode().strip()
+
+    def start(**extra):
+        p, f = pty.fork()
+        if p == 0:
+            os.chdir(d)
+            os.execve(AWL, [AWL], dict(env, AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=state, AWL_APPROVE="safe", **extra))
+        return p, f
+    p, f = start(AWL_MODE="auto")
+    out = [b""]
+    seen = lambda: " ".join(re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").replace("\u258c", " ").split())
+
+    def until(pat, t=10.0):
+        end = time.time() + t
+        while pat not in seen() and pat.encode() not in out[0] and time.time() < end:
+            if select.select([f], [], [], 0.05)[0]:
+                try:
+                    out[0] += os.read(f, 65536)
+                except OSError:
+                    break
+        return pat in seen() or pat.encode() in out[0]
+
+    def results():
+        return [x["content"] for x in json.loads(log_lines(lg)[-1])["messages"] if x["role"] == "tool"]
+
+    def turn(text, over, answer=None):
+        """Send `text`, and `answer` to the question when one is expected. Was there one?"""
+        out[0] = b""
+        os.write(f, text.encode() + b"\r")
+        if answer and until(ASKS):
+            time.sleep(READ)
+            os.write(f, answer)
+        until(over)
+        return back_at_prompt(f, out, d, out[0].find(over.encode())) and ASKS.encode() in out[0]
+
+    def command(text, said):
+        out[0] = b""
+        os.write(f, text.encode() + b"\r")
+        return until(said)
+    host = os.readlink("/proc/self/ns/net")
+    shown = until("Auto \u00b7 approve safe")
+    asked = turn("push", "one over")
+    r = results()
+    check("/approve safe: an ordinary push runs without a question", not asked and pushed() == git("rev-parse", "main"), (asked, pushed(), r))
+    check("/approve safe: the command had the host's network; the row, the status line and the result say why it ran",
+          r[1].startswith(host) and "\n[ran with network, allowed by the user's setting for commands that destroy nothing]" in r[1] and seen().count("ran as safe") == 2 and shown, (r[1], shown, seen()[-600:]))
+    git("commit", "-q", "--amend", "-m", "other")
+    before = pushed()
+    asked = turn("force", "two over", b"n")
+    check("/approve safe: a forced push asks, and the question says why", asked and "gets the network, for this call only. /approve safe does not cover it: a force push." in seen() and pushed() == before != "" and "declined" in results()[-1], (pushed(), results()[-1], seen()[:1500]))
+    wrong = command("/approve all", "/approve safe or /approve off") and until("approve: safe")
+    said = command("/approve off", "approve off: the mode alone decides")
+    check("/approve off: the same command asks; a wrong word changes nothing", wrong and said and turn("look", "three over", b"n") and "does not cover" not in seen() and "declined" in results()[-1], (wrong, said, results()[-1]))
+    command("/approve safe", "approve safe: fetches")
+    asked = turn("again", "four over")
+    m = [x["content"] for x in json.loads(log_lines(lg)[-1])["messages"] if x["role"] == "user"][-1]
+    check("/approve safe: on again, runs unasked, told to the model", not asked and results()[-1].startswith(host) and "[The user turned on /approve safe" in m, (asked, results()[-1], m[:200]))
+    command("/mode plan", "mode: Plan")
+    plan = turn("plan", "five over", b"n") and "declined" in results()[-1]
+    command("/mode auto", "mode: Auto")
+    file = turn("agents", "six over", b"n") and not os.path.exists(os.path.join(d, "AGENTS.md"))
+    check("/approve safe: Plan mode and a guarded file still ask", plan and file, (plan, file, results()[-1]))
+    command("/mode ask", "mode: Supervised")
+    asked = turn("look", "seven over", b"n")
+    r = results()
+    check("/approve safe in Supervised: cat runs, rm asks", asked and "does not cover it: it can delete or overwrite files." in seen() and r[-2].startswith("one\n") and "declined" in r[-1] and os.path.exists(os.path.join(d, "f.txt")), r[-2:])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    sdir = os.path.join(state, "awl", "sessions")
+    recs = [json.loads(l) for x in sorted(os.listdir(sdir)) if x.endswith(".jsonl") for l in open(os.path.join(sdir, x)) if l.startswith('{"awl":"tool"')]
+    got = [(r["status"], r.get("by"), r.get("net", False)) for r in recs]
+    no = ("declined", "user", False)
+    check("records: by safe for what ran because of /approve safe", got == [("ok", "safe", True), ("ok", "safe", True), no, no, ("ok", "safe", True), no, no, ("ok", "safe", False), no], got)
+    p, f = start(AWL_MODE="auto", AWL_NETWORK="off")
+    out[0] = b""
+    until("\u203a ")
+    asked = turn("off", "eight over")
+    check("/approve safe under AWL_NETWORK=off: refused", not asked and results()[-1].startswith("not run: AWL_NETWORK=off"), results()[-1])
+    os.kill(p, signal.SIGKILL)
+    os.waitpid(p, 0)
+    srv.kill()
+
+
+approve_safe()
+
+
 def images():
     """Ctrl-V pastes the clipboard's image (wl-paste) and @x.png attaches one: both reach the request as
     image_url parts; a server that refuses one gets the request again without it; a resumed session
@@ -3886,7 +3997,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 30 of 30 \u00b7 20 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 31 of 31 \u00b7 21 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)

@@ -90,6 +90,7 @@ const usage =
     \\     AWL_DOCKER_PLATFORM_OK (1: run a docker image of another architecture, emulated and slow)
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
     \\     AWL_SANDBOX_HIDE=path:path (files and folders of the project hidden from the model)
+    \\     AWL_APPROVE (safe: commands awl knows to destroy nothing run without asking, the network included; docs/safety.md)
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
     \\     AWL_REDACT (off: send credentials found in tool output to the model as they are)
     \\     AWL_VISION (0: read refuses images, for a model without vision)
@@ -349,6 +350,9 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_FULL")) |s| tui.start_full = tui.start_full or std.mem.eql(u8, s, "1");
     if (sys.getenv("AWL_MODE")) |s| tools.mode = tools.parseMode(s) orelse die("AWL_MODE must be ask (supervised), edits, auto, full or plan", .{});
     if (skip_perms) tools.mode = .auto;
+    if (sys.getenv("AWL_APPROVE")) |s| if (s.len > 0) {
+        tools.approve_safe = tools.parseApprove(s) orelse die("AWL_APPROVE must be safe or off, not \"{s}\"", .{s});
+    };
     advisorSettings();
 
     // A repository's own AGENTS.md, skills (.agents/skills) and prompt files are text its authors
@@ -646,8 +650,8 @@ noinline fn sandboxGate(json: bool) void {
     const sandbox = @import("sandbox.zig");
     if (sandbox.unlockable()) |why| {
         ui.err("awl -p stopped before its first request: {s}", .{ui.eachLine(why)});
-    } else if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) {
-        return; // the others refuse every command under -p
+    } else if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan and !tools.approve_safe) {
+        return;
     } else ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{sandbox.unusable() orelse return});
     if (json) jsonResult(.failed, sys.nowNs());
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
@@ -737,5 +741,6 @@ test {
     _ = @import("marked.zig");
     _ = @import("terminal.zig");
     _ = @import("quota_test.zig");
+    _ = @import("approve_test.zig");
     _ = @import("doubts.zig");
 }
