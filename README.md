@@ -20,7 +20,7 @@ model. Say it "owl".*
 awl runs on Linux (x86_64; the aarch64 build is experimental) and needs [bubblewrap](https://github.com/containers/bubblewrap):
 
 - **Omarchy and Arch:** `sudo pacman -S --needed bubblewrap`
-- **Ubuntu 24.04:** follow [the one-time set-up](docs/ubuntu.md).
+- **Ubuntu 24.04:** follow [the one-time set-up](docs/ubuntu.md). Ubuntu 26.04 is experimental.
 - **Other distributions:** most have a package named `bubblewrap`.
 
 awl does not support WSL or macOS.
