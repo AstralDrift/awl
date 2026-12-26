@@ -1,5 +1,5 @@
 #!/bin/bash
-# No end-to-end check is in no CI part. CI runs tests/e2e.sh as parts (core, tui1, tui2) in jobs of
+# No end-to-end check is in no CI part. CI runs tests/e2e.sh as parts (core, tui) in jobs of
 # their own; a check outside every part, a part or a test file no job runs, or a part the release does not
 # wait for would be lost without a word. The rules read the tree, so a new check has no list or count to
 # update. Runs no suite: a second or two. Then it plants each of those mistakes in a scratch copy and must
@@ -19,11 +19,10 @@ sys.path.insert(0, os.path.join(root, "tests"))
 read = lambda p: open(os.path.join(root, p), encoding="utf-8").read()
 bad = []
 looks = lambda f: sys.argv[2] in ("", f)
-PARTS = ["core", "tui1", "tui2"]
+PARTS = ["core", "tui"]
 
 # e2e.sh: between lib.sh and the summary every line is in a block that starts `if [ "$PART" ...` and ends
-# `fi # name` at the left margin. A run without a part enters every block; core and tui2 their own; the TUI's
-# block is entered by both halves.
+# `fi # name` at the left margin. A run without a part enters every block, a part its own.
 def e2e():
     text = read("tests/e2e.sh")
     body = text[text.index('\n. "$HERE/lib.sh"\n'):text.index('\necho "e2e: $pass passed')].split("\n")[2:]
@@ -32,30 +31,29 @@ def e2e():
         if not inside and line.startswith('if [ "$PART" '):
             opens.append(line.split("; then")[0] + "; then")
             inside = True
-        elif inside and re.match(r"fi # (core|tui|tui2)$", line):
+        elif inside and re.match(r"fi # (core|tui)$", line):
             inside = False
         elif not inside and line.strip() and not line.startswith("#"):
             bad.append("e2e.sh: this runs in every part or in none; put it before `fi # core`: " + line[:80])
-        elif inside and "PART" in line and not line.startswith(("tui=${PART/", 'python3 "$HERE/tui_part.py" "$AWL" "$PART" ')):
+        elif inside and "PART" in line:
             bad.append("e2e.sh: a condition on PART inside a part: " + line[:80])
     def entered(part):
         script = "PART=%s\n" % part + "\n".join("%s echo %d; fi" % (c, i) for i, c in enumerate(opens))
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.split()
     runs = {p: entered(p) for p in ["all"] + PARTS}
-    if inside or runs != {"all": ["0", "1", "2"], "core": ["0"], "tui1": ["1"], "tui2": ["1", "2"]}:
+    if inside or len(opens) != 2 or runs != {"all": ["0", "1"], "core": ["0"], "tui": ["1"]}:
         bad.append("e2e.sh: the parts do not cover its blocks once each: %s" % runs)
 if looks("tests/e2e.sh"):
     e2e()
 
-# tui.py: its halves are its sections, each once, in order; read a second way, from the text
+# tui.py: every section runs, each once; read a second way, from the text
 def tui():
-    import tui_part
+    import tui_run
     try:
-        steps = tui_part.plan(read("tests/tui.py"))
-        one, two, every = (tui_part.sections(steps, p) for p in ("tui1", "tui2", "all"))
+        every = tui_run.sections(tui_run.plan(read("tests/tui.py")))
         calls = list(dict.fromkeys(re.findall(r"^([a-z_0-9]+)\(\)(?:  ?#.*)?$", read("tests/tui.py"), re.M)))
-        if not one or not two or one + two != every or every != ["first_session"] + calls:
-            bad.append("tui.py: sections in no half or in both: %s" % sorted(set(every) ^ set(["first_session"] + calls)))
+        if every != ["first_session"] + calls:
+            bad.append("tui.py: sections that do not run: %s" % sorted(set(every) ^ set(["first_session"] + calls)))
         for f in re.findall(r"^def (\w+)", read("tests/tui.py"), re.M):
             if len(re.findall(r"\b%s\b" % f, read("tests/tui.py"))) < 2:
                 bad.append("tui.py: nothing calls %s()" % f)
@@ -133,7 +131,7 @@ rejects "a block for a part that does not exist" tests/e2e.sh 's/^fi # tui$/&\ni
 rejects "a check only an unsplit run makes" tests/e2e.sh 's/^fi # core$/[ "$PART" != all ] || ok "new"\n&/' "a condition on PART inside a part"
 rejects "a TUI check outside every section" tests/tui.py 's/^copy_on_select()$/&\nfor f in (1, 2):\n    check("new", True)/' "put this in a function"
 rejects "a TUI section that takes an argument" tests/tui.py 's/^copy_on_select()$/&\nnew_section(1)/' "put this in a function"
-rejects "a part no job runs" .github/workflows/ci.yml 's/part: \[core, tui1, tui2\]/part: [core, tui1]/' "does not run every part"
+rejects "a part no job runs" .github/workflows/ci.yml 's/part: \[core, tui\]/part: [core]/' "does not run every part"
 rejects "a TUI function nothing calls" tests/tui.py 's/^copy_on_select()$//' "nothing calls copy_on_select()"
 ci=.github/workflows/ci.yml
 rejects "no job for the embedder contract" $ci '/^  suite:/,/^  test:/{/embed\.sh/d}' "runs tests/embed.sh"
@@ -144,7 +142,7 @@ rejects "a step in a part that does not exist" $ci "s/if: matrix.part == 'core'$
 rejects "continue-on-error on a step" $ci 's/^        run: zig build lint/        continue-on-error: true\n&/' "a failure is let through"
 rejects "a sandbox suite that may fail" $ci 's/^        run: zig build sandbox/& || true/' "a failure is let through"
 rejects "a test job that is skipped when a part fails" .github/workflows/ci.yml '/^    if: always()/d' "does not fail when a part failed"
-rejects "a release that does not wait for a part" .github/workflows/release.yml 's/ "suite (ubuntu-24.04-arm, tui2)"//' "passes without 'suite (ubuntu-24.04-arm, tui2)'"
+rejects "a release that does not wait for a part" .github/workflows/release.yml 's/ "suite (ubuntu-24.04-arm, tui)"//' "passes without 'suite (ubuntu-24.04-arm, tui)'"
 
 # a run that ends before its last line fails, whatever its exit status: here with nothing between
 ends() { # ends NAME TEXT COMMAND...: the command fails and says TEXT
@@ -153,10 +151,24 @@ ends() { # ends NAME TEXT COMMAND...: the command fails and says TEXT
   if out=$("$@" 2>&1); then echo "FAIL $name: it passed"; rc=1
   else case "$out" in *"$text"*) echo "ok  $name" ;; *) echo "FAIL $name: wrong message: $out"; rc=1 ;; esac; fi
 }
-mkdir -p "$T/e/tests" && cp "$HERE"/{lib.sh,tui_part.py} "$T/e/tests/"
+mkdir -p "$T/e/tests" && cp "$HERE"/{lib.sh,tui_run.py} "$T/e/tests/"
 sed 's/^if \[ "$PART" = all .*core.*/exit 0\n&/' "$HERE/e2e.sh" >"$T/e/tests/e2e.sh"
 sed -i '/^case $HERE\/ in \/tmp\//d' "$T/e/tests/e2e.sh" # this copy may be in /tmp
 ends "an early exit 0 in e2e.sh" "ended before its last line" bash "$T/e/tests/e2e.sh" /bin/true
+cat >"$T/e/beside.sh" <<'EOF'
+W=$(mktemp -d) HERE=$1 pass=0 fail=0
+trap 'rm -rf "$W"' EXIT
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1: $2"; fail=1; }
+. "$HERE/lib.sh"
+whole() { ok "all of it"; }
+early() { ok "a part"; exit 0; }
+beside whole
+beside early
+besides
+exit $fail
+EOF
+ends "checks that run beside the rest and end early" "FAIL early ended before its last line" bash "$T/e/beside.sh" "$T/e/tests"
 U=$(mktemp -d /tmp/awl-parts.XXXXXX)
 cp "$HERE"/{e2e,sandbox}.sh "$U/"
 ends "e2e.sh from a checkout in /tmp" "this checkout is in /tmp" bash "$U/e2e.sh" /bin/true
@@ -166,17 +178,17 @@ import sys
 class pty: fork = staticmethod(lambda: (0, 0))
 class srv: kill = staticmethod(lambda: None)
 def early(): sys.exit(0)
-def pastes(): pass
+def later(): pass
 pid, fd = pty.fork()
 srv.kill()
 early()
-pastes()
+later()
 sys.exit(0)
 PY
-ends "an early exit 0 in tui.py" "ended before its last line" python3 -B "$T/e/tests/tui_part.py" /bin/true all
-sed -i 's/^def early.*/def early(): print("ran early")/; s/^def pastes.*/def pastes(): print("ran pastes")/' "$T/e/tests/tui.py"
-ends "a section tui.py does not have" "no section nosuch" python3 -B "$T/e/tests/tui_part.py" /bin/true early nosuch
-if [ "$(python3 -B "$T/e/tests/tui_part.py" /bin/true pastes | grep '^ran')" = "ran pastes" ]; then echo "ok  one section of tui.py runs alone"
+ends "an early exit 0 in tui.py" "ended before its last line" python3 -B "$T/e/tests/tui_run.py" /bin/true
+sed -i 's/^def early.*/def early(): print("ran early")/; s/^def later.*/def later(): print("ran later")/' "$T/e/tests/tui.py"
+ends "a section tui.py does not have" "no section nosuch" python3 -B "$T/e/tests/tui_run.py" /bin/true early nosuch
+if [ "$(python3 -B "$T/e/tests/tui_run.py" /bin/true later | grep '^ran')" = "ran later" ]; then echo "ok  one section of tui.py runs alone"
 else echo "FAIL one section of tui.py does not run alone"; rc=1; fi
 [ $rc = 0 ] && echo "PARTS TEST PASS"
 exit $rc

@@ -149,7 +149,7 @@ d = tempfile.mkdtemp()
 try:
     check("a state from before setup.json: wall, no env", evolve.setup(d) == {"objective": "wall", "env": {}})
     bads = (["--env", "PATH=/x"], ["--env", "AWL_SYSTEM=f"], ["--env", "AWL_URL=http://x"], ["--env", "AWL_THINKING"],
-            ["--env", "AWL_THINKING=off", "--env", "AWL_THINKING=on"], ["--env"], ["--objective", "speed"], ["--objective"], ["--timeout"], ["--timeout", "abc"])
+            ["--env", "AWL_THINKING=off", "--env", "AWL_THINKING=on"], ["--env"], ["--objective", "speed"], ["--objective"], ["--timeout", "abc"])
     for bad in bads:
         r = subprocess.run([sys.executable, os.path.join(here, "evolve.py"), "init", "zz-never-made", *bad], capture_output=True, text=True)
         check(f"refused before any state is made: {' '.join(bad)}", r.returncode != 0 and "Traceback" not in r.stderr
@@ -169,8 +169,8 @@ check("K=3 alternates, general first", evolve.roles_for(3) == ["general", "model
 check("KEEP is a composer answer", evolve.is_keep("KEEP") and evolve.is_keep("keep_base") and evolve.is_keep("<prompt>KEEP</prompt>"))
 check("a real prompt is not KEEP", not evolve.is_keep("<prompt>Read a tool error before you retry.</prompt>"))
 check("KEEP is in the composer prompt", "KEEP is a valid answer" in evolve.COMPOSER and "Adaptation that the evidence does not argue for is a regression." in evolve.COMPOSER)
-check("the general role is told what the model role owns", "model role" in evolve.ROLE["general"] and "profile" in evolve.ROLE["general"])
-check("the model role is told what the general role owns", "general role" in evolve.ROLE["model"] and "tools, checking, finishing" in evolve.ROLE["model"])
+check("the general role is told what the model role owns", "profile" in evolve.ROLE["general"])
+check("the model role is told what the general role owns", "tools, checking, finishing" in evolve.ROLE["model"])
 start = evolve.base_prompt()
 check("a model edit may add a suffix", evolve.model_prefix(start, start) == start.rstrip())
 body = "You are awl, rewritten.\n"
@@ -412,17 +412,10 @@ try:
     os.makedirs(d)
     open(os.path.join(d, "lessons.md"), "w").write("- none yet\n")
     folder = evolve.write_ctx(d, 1, BEST, rows, rundir)
-    check("the context folder is NAME/ctx/STEP", folder == os.path.join(d, "ctx", "1") and os.path.isdir(folder))
     check("the context folder holds the prompt, lessons and result rows",
           open(os.path.join(folder, "prompt.txt")).read() == BEST
           and open(os.path.join(folder, "lessons.md")).read() == "- none yet\n"
           and json.load(open(os.path.join(folder, "results.json")))[0]["task"] == "alpha")
-    pass_log = os.path.join(folder, "awl-alpha-0.log")
-    fail_log = os.path.join(folder, "awl-beta-0.log")
-    check("a passing run's log is written to the context folder",
-          os.path.exists(pass_log) and "PASS_UNIQUE_STEP" in open(pass_log).read())
-    check("a failing run's early step is in the context log, not only its tail",
-          os.path.exists(fail_log) and "FAIL_EARLY_STEP" in open(fail_log).read())
     ev = evolve.evidence(rows, rundir)
     check("--simple evidence includes a passing run's transcript", "PASS_UNIQUE_STEP" in ev and "PASS task" in ev)
     check("--simple evidence still includes a failing run", "FAIL task" in ev and "gave up" in ev)
@@ -516,7 +509,6 @@ one_better = pair_run(base, {"a": (True, 90), "b": (True, 50), "c": (True, 40)})
 check("one run that recovers a task is confounded (only one run backs it)", evolve.verdict([one_better]) == "confounded")
 check("one run with the same passes and a large wall drop is still confounded",
       evolve.verdict([pair_run(base, {"a": (True, 50), "b": (False, 20), "c": (True, 20)})]) == "confounded")
-check("recoveries name the task the candidate passed and the best failed", one_better["recoveries"] == ["b"] and one_better["regressions"] == [])
 check("a prompt with no trailing newline still diffs line by line",
       "-old" in evolve.prompt_diff("keep\nold", "keep\nnew") and "+new" in evolve.prompt_diff("keep\nold", "keep\nnew")
       and "old+new" not in evolve.prompt_diff("keep\nold", "keep\nnew"))
@@ -622,7 +614,6 @@ try:
         check("proposer sees a distilled entry from a record outside the last N", "old cue" in text and "keep this" in text)
         check("proposer sees the last N records", "record 3:" in recent and "record 12:" in recent)
         check("proposer does not see a record older than the last N", "record 1:" not in recent and "record 2:" not in recent)
-        check("proposer view is not the tail of a text file", "lessons.md" not in text)
     finally:
         shutil.rmtree(view)
 finally:

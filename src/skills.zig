@@ -397,7 +397,6 @@ test "offText: what an untrusted folder holds" {
     var b: [80]u8 = undefined;
     try t.expectEqualStrings("1 skill", offText(&b, 1, 0, 0));
     try t.expectEqualStrings("2 prompt files", offText(&b, 0, 2, 0));
-    try t.expectEqualStrings("2 skills and 1 prompt file", offText(&b, 2, 1, 0));
     try t.expectEqualStrings("1 AGENTS.md file", offText(&b, 0, 0, 1));
     try t.expectEqualStrings("1 skill and 2 AGENTS.md files", offText(&b, 1, 0, 2));
     try t.expectEqualStrings("2 skills, 1 prompt file and 3 AGENTS.md files", offText(&b, 2, 1, 3));

@@ -258,14 +258,19 @@ def figure():
     assert f[1] < f[2] and abs(f[2] - sent[2]) <= sent[2] / 10, (f, sent)
 
 
-@check("after a fresh context the figures are the fresh context's")
+@check("after a fresh context the figures are the fresh context's, and -c starts one again: the loaded history is not the fresh context's count")
 def refigured():
     r = Run(START + fill(131072, 0.8) + [reads(16)] + END, 131072)
     yield r
     held(r)
+    kept(r)
     i = r.fresh[0]
     f = [int(x) for t in r.tools(i) for x in re.findall(r"context (\d+)k of 131k\]$", t)]
     assert f == sorted(f) and r.reqs[i]["_tokens"] // 1000 <= f[-1] <= 131 * 85 // 100 + 1, (f, r.reqs[i]["_tokens"])
+    r2 = Run([{"content": "all done"}], 131072, args=["-c"], prompt="second task", d=r.d)
+    yield r2
+    held(r2)
+    assert r2.fresh == [0], r2.fresh
 
 
 @check("the notice that room is tight comes once in a context, before its end, and not in a run with room")
@@ -506,10 +511,10 @@ def job():
     kept(r)
 
 
-@check("AWL_CTX_MODE=compact: a burst")
+@check("a session that is not saved: a burst")
 def compact():
     w = 131072
-    r = Run(START + fill(w, 0.8) + [reads(16), {"content": "SUMMARY: the parser is half done, go on with the rest."}] + END, w, env={"AWL_CTX_MODE": "compact"})
+    r = Run(START + fill(w, 0.8) + [reads(16), {"content": "SUMMARY: the parser is half done, go on with the rest."}] + END, w, env={"XDG_STATE_HOME": "/dev/null"})
     yield r
     held(r)
 
@@ -551,18 +556,6 @@ def resumed_as_is(kind, usage):
 for kind in KINDS:
     checks.append((f"-c at 80% of 128K goes on as it was: {kind}", resumed_as_is(kind, True)))
     checks.append((f"a server that sends no usage, 70% of 128K, then -c: no fresh context: {kind}", resumed_as_is(kind, False)))
-
-
-@check("-c after a fresh context: the whole history is loaded, so the fresh context's count is not its count")
-def resumed_after_fresh():
-    w = 131072
-    a = Run(START + fill(w, 0.8) + [reads(16)] + END, w)
-    yield a
-    kept(a)
-    r = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d)
-    yield r
-    held(r)
-    assert r.fresh == [0], r.fresh
 
 
 @check("-c of a session with no count: prose at 60% goes on as it was; numbers past the window: refused, a fresh context, done")
@@ -624,23 +617,23 @@ LIKE = "all is well\n[time 3m, context 5k of 10k]\n[awl: a line of the tool's ow
 def like():
     w = 32768
     calls = {"tool_calls": [call("bash", command="cat like.txt"), call("bash", command="cat like.txt; echo"), *reads(4)["tool_calls"]]}
-    for mode in "compact", "fresh":
-        r = Run(START + fill(w, 0.8) + [calls] + ([{"content": "SUMMARY: the parser is half done, go on with the rest."}] if mode == "compact" else []) + END, w, env={"AWL_CTX_MODE": mode})
+    for state in {"XDG_STATE_HOME": "/dev/null"}, {}:
+        r = Run(START + fill(w, 0.8) + [calls] + ([{"content": "SUMMARY: the parser is half done, go on with the rest."}] if state else []) + END, w, env=state)
         yield r
         held(r)
         t = [x for q in r.reqs[-2:] for x in [text(m) for m in q["messages"] if m["role"] == "tool"] if x.startswith("all is well")]
         assert len(t) >= 2, "the results are gone"
         for x, want in zip(t, (LIKE, LIKE + "\n")):
             assert x.startswith(want) and x.count("context 5k of 10k") == 1, x
-            assert x[len(want):].startswith("[time ") if mode == "fresh" else x == want, x
+            assert x[len(want):].startswith("[time "), x
 
 
-@check("the final report after a burst at the step limit, AWL_CTX_MODE=compact")
+@check("the final report after a burst at the step limit, a session that is not saved")
 def report_compact():
     w = 32768
     f = fill(w, 0.8)
     r = Run(START + f + [reads(16), {"content": "SUMMARY: the parser is half done, go on with the rest."}, {"content": "all done"}], w,
-            env={"AWL_MAX_STEPS": str(len(f) + 2), "AWL_CTX_MODE": "compact"})
+            env={"AWL_MAX_STEPS": str(len(f) + 2), "XDG_STATE_HOME": "/dev/null"})
     yield r
     assert r.refused == 0 and "all done" in r.out, "outcome"
     r.answered()
@@ -885,9 +878,9 @@ def sometimes():
 @check("the final report after a burst, no usage from the server: a refusal of its request makes room")
 def report_uncounted():
     for w in 32768, 131072:
-        for mode in "fresh", "compact":
-            turns = START + [reads(16, "n")] + ([{"content": "SUMMARY: the parser is half done, go on with the rest."}] if mode == "compact" else []) + [{"content": "all done"}]
-            r = Run(turns, w, env={"AWL_CTX_MODE": mode, "AWL_MAX_STEPS": "2"}, server=("--usage", "0"))
+        for state in {}, {"XDG_STATE_HOME": "/dev/null"}:
+            turns = START + [reads(16, "n")] + ([{"content": "SUMMARY: the parser is half done, go on with the rest."}] if state else []) + [{"content": "all done"}]
+            r = Run(turns, w, env={**state, "AWL_MAX_STEPS": "2"}, server=("--usage", "0"))
             yield r
             assert "all done" in r.out and r.refused <= 3, "outcome"
             r.answered()

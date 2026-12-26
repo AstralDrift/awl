@@ -95,8 +95,8 @@ else ok "std lib only, no libc"; fi
 effects=$(python3 - <<'PY'
 import glob, re
 LISTS = {
-    "connect": "dns herdr http llm quota tools unixsock",
-    "run": "agents auth docker image mcp sandbox selcopy tools tui undo",
+    "connect": "dns herdr http listing llm quota tools unixsock",
+    "run": "agents auth docker image listing mcp sandbox selcopy tools tui undo",
     "write": "agents docker main mcp prompts reads sandbox session summary sys tools tui undo",
 }
 WHAT = {"connect": "opens a network connection", "run": "starts a program", "write": "writes, creates, renames or deletes a file"}
@@ -176,16 +176,18 @@ if out=$(python3 tests/facts.py --test); then ok "the docs repeat the code's val
 selftest tests/parts_test.sh "every end-to-end check is in a CI part, every part in a job"
 
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
-if python3 - <<'PY'
+# tests/good.txt: the checks that caught a real mistake, so that none goes unnoticed.
+named() { # FILE: each line names a check that is there
+  python3 - "$1" <<'PY'
 import sys
 gone = []
 n = 0
-for i, line in enumerate(open("tests/claims.txt"), 1):
+for i, line in enumerate(open(sys.argv[1]), 1):
     if not line.strip() or line.startswith("#"):
         continue
     parts = [p.strip() for p in line.split(" | ")]
     if len(parts) != 3 or not all(parts):
-        gone.append("  line %d: want 'file | check text | promise'" % i)
+        gone.append("  line %d: want 'file | check text | what it is for'" % i)
         continue
     n += 1
     try:
@@ -193,12 +195,14 @@ for i, line in enumerate(open("tests/claims.txt"), 1):
     except OSError:
         found = False
     if not found:
-        gone.append("  line %d: no '%s' in %s (promise: %s)" % (i, parts[1], parts[0], parts[2]))
+        gone.append("  line %d: no '%s' in %s (%s)" % (i, parts[1], parts[0], parts[2]))
 if gone or n == 0:
-    print("tests/claims.txt: a sandbox promise has lost its check:\n" + "\n".join(gone))
+    print(sys.argv[1] + ": a check named here is gone:\n" + "\n".join(gone))
 sys.exit(1 if gone or n == 0 else 0)
 PY
-then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sandbox promise without a check (tests/claims.txt)"; fi
+}
+if named tests/claims.txt; then ok "every sandbox promise in tests/claims.txt has its check"; else fail "sandbox promise without a check (tests/claims.txt)"; fi
+if named tests/good.txt; then ok "every check in tests/good.txt is there"; else fail "a check that caught a real mistake is gone (tests/good.txt)"; fi
 
 # docs/safety.md is where awl makes its promises: a change to it comes with a line in
 # tests/claims.txt naming the check (3 of 9 agent runs on 2026-12-09 added a promise and no claim).

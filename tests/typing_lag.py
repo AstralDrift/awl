@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keystroke-to-echo latency of the awl TUI in a pty, against fake_sse.py.
 Usage: typing_lag.py path/to/awl [--keys N] [--check]
-Types N single keys (one byte, then wait for it on the screen) in each case:
+Types N single keys (one byte, then wait for it on the screen) in each case, all cases at the same time:
   idle    at the prompt, nothing running
   paste   the same behind a pasted text of 1 MB
   stream  while a reply streams, after a message was queued (type-ahead)
@@ -11,6 +11,7 @@ Types N single keys (one byte, then wait for it on the screen) in each case:
 Prints p50/p99 ms and bytes written per key. --check fails when a busy case's p99 is more than
 3x idle's p99 + 30 ms, a margin a loaded CI machine stays within and a 200 ms key poll does not."""
 import json
+import multiprocessing
 import os
 import pty
 import random
@@ -172,7 +173,8 @@ def stream(r):
 
 def think(r):
     r.send(b"go\r")
-    time.sleep(1.2)
+    if not r.until(b"thinking ", 5):  # the reasoning streams
+        return False
     r.send(b"queued one\r")
     return r.until(b"1 queued", 3)
 
@@ -186,20 +188,23 @@ def bg(r):
     r.send(b"/bg do the work\r")
     if not r.until(b"agent", 5):
         return False
-    time.sleep(1.5)  # the agent is up and its model streams
+    time.sleep(0.5)  # the agent is up and its model streams
     r.drain()
     return True
 
 
 paced = {"pace": 0.02, "content": LONG}
-res = dict([
-    case("idle", [{"content": "x"}], idle),
-    case("paste", [{"content": "x"}], paste),
-    case("stream", [paced], stream),
-    case("think", [{"pace": 0.02, "reasoning": LONG.replace("lorem", "think")}], think),
-    case("tool", [{"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 90"}}]}, {"content": "x"}], tool),
-    case("bg", [paced], bg),
-])
+CASES = [
+    ("idle", [{"content": "x"}], idle),
+    ("paste", [{"content": "x"}], paste),
+    ("stream", [paced], stream),
+    ("think", [{"pace": 0.02, "reasoning": LONG.replace("lorem", "think")}], think),
+    ("tool", [{"tool_calls": [{"name": "bash", "arguments": {"command": "sleep 90"}}]}, {"content": "x"}], tool),
+    ("bg", [paced], bg),
+]
+# At the same time: a case mostly waits between two keys, and all of them have the same load beside them
+with multiprocessing.get_context("fork").Pool(len(CASES)) as pool:
+    res = dict(pool.starmap(case, CASES, chunksize=1))
 if CHECK:
     fails = 0
     base = res["idle"]

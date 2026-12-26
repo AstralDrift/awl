@@ -1,0 +1,1 @@
+- A command that prints a lot is read up to four times as fast: awl copied its output a byte at a time. What the model gets is the same.

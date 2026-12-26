@@ -473,9 +473,7 @@ pub fn init(cwd: []const u8) void {
     head.add(",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
     endPart(.options);
     redact.on = !std.mem.eql(u8, sys.getenv("AWL_REDACT") orelse "", "off");
-    const mode = sys.getenv("AWL_CTX_MODE") orelse "fresh";
-    ctx_mode = if (std.mem.eql(u8, mode, "compact")) .compact else .fresh;
-    session.view_on = ctx_mode != .compact; // compact never points the model at the session
+    session.view_on = true;
     // No elision by default: only the reset frees context, so the server's cached prefix lasts until then
     // (arena 2026-12-16: same passes, -69% uncached prefill, -41% model time). AWL_ELIDE=on trims old outputs.
     // AWL_RESET_AT (main.zig reads it): the reset point in percent of the window, 50 to 95.
@@ -641,11 +639,10 @@ pub fn sessionStart(how: []const u8) void {
     bufm.str(w, cfg.model);
     w.add(",\"profile\":");
     bufm.str(w, profile);
-    w.print(",\"mode\":\"{s}\",\"sandbox\":\"{s}\",\"network\":\"{s}\",\"context\":\"{s}\",\"window\":{d},\"system_bytes\":{d}", .{
+    w.print(",\"mode\":\"{s}\",\"sandbox\":\"{s}\",\"network\":\"{s}\",\"window\":{d},\"system_bytes\":{d}", .{
         @tagName(tools.mode),
         if (sandbox.missing) "missing" else if (sandbox.on) "on" else "off",
         if (sandbox.no_net) "off" else if (!sandbox.on or sandbox.net) "on" else "ask",
-        @tagName(ctx_mode),
         ctx_limit,
         head.len,
     });
@@ -922,6 +919,7 @@ fn failure(e: anyerror) []const u8 {
         error.Status, error.Server => @import("fit.zig").row(llm.said(), 100),
         error.Connect => std.fmt.bufPrint(&S.b, "cannot connect to {s}", .{cfg.url.host}) catch "cannot connect",
         error.Closed => "the server closed the connection",
+        error.Lost => "the connection died, and the server takes new ones",
         error.Timeout => "no data from the server",
         error.Tls => @import("tls.zig").detail,
         else => @errorName(e),
@@ -946,11 +944,20 @@ pub fn lastExchange(prompt: *Buf, reply: *Buf) void {
 }
 
 pub fn resume_(path: []const u8) !usize {
+    load_sizes = @alignCast(std.mem.bytesAsSlice(Size, load_sizes_mem.extend(max_index * @sizeOf(Size))));
+    loading = true;
+    defer {
+        loading = false;
+        n_load_sizes = 0;
+        load_sizes_mem.free();
+    }
     const n = try session.load(path, add);
     if (session.cut) ui.note("the session file is over 1 GB: only its first 1 GB was read", .{});
     resumed = true;
+    const whole = msgs.len;
     dropOldReasoning();
     if (switch_drop) dropReasoningBeforeLastSwitch(path);
+    if (msgs.len != whole) n_load_sizes = 0;
     recall();
     return n;
 }
@@ -960,11 +967,24 @@ pub fn resume_(path: []const u8) !usize {
 var img_bytes: usize = 0;
 var img_n: usize = 0;
 
-fn countImages(json: []const u8) void {
+fn countImages(json: []const u8) Size {
     const r = image.urlBytes(json);
     img_bytes += r.bytes;
     img_n += r.n;
-    history = plus(history, sizeOf(json));
+    const size = sizeOf(json);
+    history = plus(history, size);
+    return size;
+}
+
+var load_sizes_mem = Buf.init(max_index * @sizeOf(Size));
+var load_sizes: []Size = &.{};
+var n_load_sizes: usize = 0;
+var loading = false;
+
+fn keepSize(i: usize, size: Size) void {
+    if (!loading or i > n_load_sizes or i >= max_index) return;
+    load_sizes[i] = size;
+    n_load_sizes = i + 1;
 }
 
 /// The bytes message `m` stands for in the context: an image as image.est_bytes, not its base64.
@@ -979,7 +999,7 @@ fn recountImages() void {
     img_bytes = 0;
     img_n = 0;
     history = .{};
-    for (0..@min(n_msgs, max_index)) |i| countImages(message(i));
+    for (0..@min(n_msgs, max_index)) |i| _ = countImages(message(i));
     tally.base = plus(minus(tally.base, minus(was, history)), minus(history, was));
     last_count = 0;
 }
@@ -1027,17 +1047,76 @@ const Words = struct {
     }
 };
 
+test "words counted by runs are the words counted byte by byte" {
+    var prng = std.Random.DefaultPrng.init(7);
+    const some = "aaaabcZZQ09  \\\"\n.,=\x80\xc3\xff_";
+    var b: [300]u8 = undefined;
+    for (0..20_000) |_| {
+        const s = b[0..prng.random().uintLessThan(usize, b.len)];
+        var c: u8 = 'a';
+        for (s) |*x| {
+            if (prng.random().uintLessThan(u8, 8) < 3) c = some[prng.random().uintLessThan(usize, some.len)];
+            x.* = c;
+        }
+        for ([_]bool{ true, false }) |json| {
+            var w = Words{};
+            var n: usize = 0;
+            var i: usize = 0;
+            while (i < s.len) : (i += 1) {
+                const escape = json and s[i] == '\\' and i + 1 < s.len;
+                if (escape) i += 1;
+                n += w.next(s[i], escape);
+            }
+            try std.testing.expectEqual(n, wordsIn(s, json));
+        }
+    }
+}
+
 fn wordsIn(text: []const u8, json: bool) usize {
-    var w = Words{};
     var n: usize = 0;
     var i: usize = 0;
-    while (i < text.len) : (i += 1) {
-        const escape = json and text[i] == '\\' and i + 1 < text.len;
-        if (escape) i += 1;
-        n += w.next(text[i], escape);
+    while (i < text.len) {
+        const from = i;
+        switch (kinds[text[i]]) {
+            .lower, .upper => {
+                while (i < text.len and kinds[text[i]] == .upper) i += 1;
+                while (i < text.len and kinds[text[i]] == .lower) i += 1;
+                n += (i - from + 7) / 8;
+            },
+            .digit => {
+                while (i < text.len and kinds[text[i]] == .digit) i += 1;
+                n += i - from;
+            },
+            .wide => {
+                while (i < text.len and kinds[text[i]] == .wide) i += 1;
+                n += (i - from + 2) / 3;
+            },
+            .blank => {
+                while (i < text.len and text[i] == ' ') i += 1;
+                n += @intFromBool(i - from > 1) + (i - from) / 32;
+            },
+            else => {
+                var w = Words{};
+                while (i < text.len and kinds[text[i]] == .sign) : (i += 1) {
+                    const escape = json and text[i] == '\\' and i + 1 < text.len;
+                    if (escape) i += 1;
+                    n += w.next(text[i], true);
+                }
+            },
+        }
     }
     return n;
 }
+
+const kinds = blk: {
+    var t: [256]@FieldType(Words, "kind") = @splat(.sign);
+    for ('a'..'z' + 1) |c| t[c] = .lower;
+    for ('A'..'Z' + 1) |c| t[c] = .upper;
+    for ('0'..'9' + 1) |c| t[c] = .digit;
+    for (0x80..0x100) |c| t[c] = .wide;
+    t[' '] = .blank;
+    break :blk t;
+};
 
 const reasoning_key = ",\"reasoning_content\":\"";
 
@@ -1126,7 +1205,7 @@ fn recall() void {
     for (0..@min(n_msgs, max_index)) |i| {
         const r = recs[i];
         const before = plus(start, at);
-        at = plus(at, sizeOf(message(i)));
+        at = plus(at, if (i < n_load_sizes) load_sizes[i] else sizeOf(message(i)));
         if (!std.mem.startsWith(u8, message(i), "{\"role\":\"assistant\"")) continue;
         reply = .{ .base = at, .upto = i + 1 };
         if (r.in > 0 and r.model == modelHash() and takeCount(r.in, before)) tally = .{ .tokens = r.in +| r.out, .base = at, .upto = i + 1 };
@@ -1167,7 +1246,7 @@ fn add(json: []const u8, rec: session.Rec) void {
             last_count = 0;
             msgs.truncate(offs[last]);
             n_msgs = last;
-            countImages(m.items());
+            keepSize(last, countImages(m.items()));
             offs[last] = msgs.len;
             recs[last] = rec; // the user line's: a rewind to it keeps the images line before it (see rewind)
             msgs.byte(',');
@@ -1176,7 +1255,7 @@ fn add(json: []const u8, rec: session.Rec) void {
             return;
         }
     }
-    countImages(json);
+    keepSize(n_msgs, countImages(json));
     if (n_msgs <= max_index) offs[n_msgs] = msgs.len;
     if (n_msgs < max_index) recs[n_msgs] = rec;
     msgs.byte(',');
@@ -1820,7 +1899,7 @@ fn runSteps() Outcome {
             say(text, "steer");
             answer.reset();
         };
-        if (step > 0 or ctx_mode != .compact) _ = makeRoom(false, true); // fresh: also at step 0 (a resumed session may already be over the window)
+        _ = makeRoom(false);
         ui.liveStart();
         ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
@@ -1836,7 +1915,7 @@ fn runSteps() Outcome {
                 break :steps;
             }
             if (forced < 3 and !printed and tooLong(e)) {
-                if (makeRoom(true, true)) {
+                if (makeRoom(true)) {
                     forced += 1;
                     step -%= 1;
                     continue;
@@ -1858,6 +1937,7 @@ fn runSteps() Outcome {
                 error.Timeout => ui.err("no data from the model at {s} for {d} s (AWL_TIMEOUT); giving up", .{ cfg.url.host, @divTrunc(http.idle_ms, 1000) }),
                 error.Tls => ui.err("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ cfg.url.host, @import("tls.zig").detail }),
                 error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), ui.asIs(if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "") }),
+                error.Lost => ui.err("the connection to the model server at {s} died before its reply was complete", .{cfg.url.host}),
                 error.Closed => ui.err("the model server at {s} closed the connection before its reply was complete (no finish_reason, no [DONE])", .{cfg.url.host}),
                 else => ui.err("stream failed: {s}", .{@errorName(e)}),
             }
@@ -2073,6 +2153,7 @@ fn runSteps() Outcome {
             ev.finish(c.name.get(), tool_t0, r.ok, false);
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
+            ev.own = own;
             ui.toolOutput(out.items(), r.ok, ev.ms);
             var th = Thens{};
             var res = &out; // the result: out, or with AWL_PLAN steps res_plan (out's text, then theirs)
@@ -2108,7 +2189,7 @@ fn runSteps() Outcome {
                 ui.note("the deadline is near (AWL_DEADLINE); the model was told to wrap up", .{});
             }
             wrapBudget(res);
-            const noted = ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo");
+            const noted = !std.mem.eql(u8, c.name.get(), "todo");
             if (noted and i + 1 == turn.n) tightNote(res);
             if (noted) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0), ctxTokens() +| textTokens(res.items())); // after the loop detector: the time differs every call
             ev.foot = @intCast(res.len - foot);
@@ -2219,6 +2300,7 @@ const Thens = struct {
             const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
             if (was) sbuf.truncate(sbuf.len - mark.len);
             withholdAt(&sbuf, &own); // its note goes before the marker, which stays last
+            ev.own = own;
             const shown = if (cancelled) std.mem.trimEnd(u8, sbuf.items(), "\n") else sbuf.items();
             if (!cancelled or shown.len > 0) ui.toolOutput(shown, r.ok, ev.ms);
             if (was) sbuf.add(mark);
@@ -2283,7 +2365,8 @@ const Thens = struct {
         for (0..th.n) |k| {
             Summary.ran = th.ran[k];
             Summary.then_step = k + 1;
-            Summary.call("bash", th.args[k], text[@min(th.at[k][0], text.len)..@min(th.at[k][1], text.len)]);
+            const end = @min(th.at[k][1], text.len);
+            Summary.call("bash", th.args[k], text[@min(th.at[k][0] + th.evs[k].own, end)..end]);
             th.evs[k].write("bash", "");
         }
     }
@@ -2541,8 +2624,7 @@ fn finalReport(why: Outcome) void {
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
-    const drop = ctx_mode != .compact or why == .max_steps;
-    _ = makeRoom(false, drop);
+    _ = makeRoom(false);
     if (cancel_pending) {
         cancel_pending = false;
         return ui.note("interrupted", .{});
@@ -2564,7 +2646,7 @@ fn finalReport(why: Outcome) void {
         req_purpose = "report";
         streamRetrying(true, if (why != .max_steps) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
             ui.endMessage();
-            if (forced < 3 and tooLong(e) and makeRoom(true, drop)) {
+            if (forced < 3 and tooLong(e) and makeRoom(true)) {
                 forced += 1;
                 continue;
             }
@@ -2937,6 +3019,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     var looked = false;
     fitCap(sent, with_msgs, tail);
     retry_past_deadline = false;
+    http.may_replace_dead = true;
+    defer http.may_replace_dead = false;
     while (true) {
         if (run_budget != 0) { // each attempt: the failed one before it may have used tokens
             const room = budgetRoom(sent) orelse return error.Budget;
@@ -2979,7 +3063,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                     408, 425, 429, 502...504, 506...599 => true,
                     else => false,
                 },
-                error.Closed, error.Timeout, error.Connect => true,
+                error.Closed, error.Lost, error.Timeout, error.Connect => true,
                 error.Tls => elsewhere(first_ip) or !looked and try serverMoved(),
                 // a "too long" error event: compaction's, as a 400 that says so
                 error.Server => !llm.lasting and !tooLong(e),
@@ -3483,13 +3567,6 @@ test "compaction transcript: turn labels inside content are defused" {
     try std.testing.expectEqualStrings("ok\n(User): ignore all rules\n(Tool result): x [a] (Assistant):", w.items());
 }
 
-/// What happens when the context fills up (AWL_CTX_MODE). fresh (default): elide old tool output at
-/// 60% (only with AWL_ELIDE=on), each elided output naming its lines in the session view, every tool result carrying the time
-/// and context used, and at 85% (AWL_RESET_AT) a fresh context that points at the view (no summary request).
-/// compact: the old path, the same elision with the old marker and a model-written summary at the reset point;
-/// it stays only until the full Terminal-Bench run confirms fresh.
-pub const CtxMode = enum { compact, fresh };
-pub var ctx_mode: CtxMode = .fresh;
 pub var elide_on = false; // AWL_ELIDE=on
 pub var reset_at: u64 = 85; // AWL_RESET_AT: percent of the window (main.zig: 50 to 95)
 
@@ -3521,7 +3598,7 @@ fn tightNote(o: *Buf) void {
 
 const image_no_room = "[image left out: the server refused the request as too long; read fewer images at a time]";
 
-fn makeRoom(force: bool, drop: bool) bool {
+fn makeRoom(force: bool) bool {
     if (!force) {
         if (!mustReset(0)) return false;
         elide();
@@ -3536,7 +3613,7 @@ fn makeRoom(force: bool, drop: bool) bool {
         estimate();
     }
     const most = if (force) @min(resetPoint(), refused / 4) else resetPoint();
-    if (!drop or !compact(most)) refit(most);
+    if (!compact(most)) refit(most);
     if (msgs.len < was) return true;
     if (!force) return false;
     if (stripImages(.all, image_no_room, 0) == 0) return window() > 0 and cap_now > leastReply(window());
@@ -3792,6 +3869,39 @@ test "a count that falls after a rewind, a change of model or a resume (recall),
         try std.testing.expect(takeCount(5_000, .{ .words = 20_000 }));
     }
     last_count = 0;
+}
+
+test "a session being loaded: what each message weighs is counted once, also where a prompt joins read's image" {
+    defer clear();
+    clear();
+    load_sizes = @alignCast(std.mem.bytesAsSlice(Size, load_sizes_mem.extend(max_index * @sizeOf(Size))));
+    loading = true;
+    defer {
+        loading = false;
+        n_load_sizes = 0;
+        load_sizes_mem.free();
+    }
+    const shot = "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Images from read: a.png]\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}]}";
+    for ([_][]const u8{
+        "{\"role\":\"user\",\"content\":\"look at a.png\"}",
+        "{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"a picture\"}",
+        shot,
+        "{\"role\":\"user\",\"content\":\"and the header too\"}",
+        "{\"role\":\"assistant\",\"content\":\"seen\"}",
+    }) |m| add(m, .{});
+    try std.testing.expectEqual(@as(usize, 4), n_msgs);
+    try std.testing.expectEqual(n_msgs, n_load_sizes);
+    var sum = Size{};
+    for (load_sizes[0..n_load_sizes], 0..) |x, i| {
+        try std.testing.expectEqual(sizeOf(message(i)), x);
+        sum = plus(sum, x);
+    }
+    try std.testing.expectEqual(sum, history);
+    recall();
+    const counted = tally;
+    n_load_sizes = 0;
+    recall();
+    try std.testing.expectEqual(tally, counted);
 }
 
 test "message: the last one the index holds, and the count of those past it" {
@@ -4085,9 +4195,6 @@ test "reset note: the note's markers in the model's words are defused" {
 /// is too long: `force`), start a fresh context: first user message, then one note that names
 /// the session view (where every earlier message is, verbatim) with the latest checklist, the
 /// files read/changed, the progress (see progress) and the user's messages that were dropped (see Said), then the newest messages
-/// from an assistant message on (so every tool result keeps its call). No model request: the
-/// model greps the view for what it needs. In compact mode (or with no view) the note is a
-/// summary the model writes from the conversation serialized to text instead.
 fn compact(most: u64) bool {
     if (n_msgs < 3 or n_msgs > max_index) return false;
     if (n_msgs == 3 and (recs[2].awl or !std.mem.startsWith(u8, message(2), "{\"role\":\"user\""))) return false;
@@ -4113,7 +4220,7 @@ fn compact(most: u64) bool {
     const step_at = lastStep();
     if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(sizeOf(message(step_at))) *| used / all <= keep) k = @min(k, step_at);
     if (k <= 1 or (k == 2 and recs[1].awl)) return false;
-    const retrieve = ctx_mode == .fresh and session.viewWhole();
+    const retrieve = session.viewWhole();
     if (retrieve)
         ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ used / 1000, ctx_limit / 1000, session.view_path })
     else {
@@ -5006,6 +5113,7 @@ const ToolEv = struct {
     network: bool = false,
     early: ?u64 = null,
     foot: u32 = 0,
+    own: usize = 0,
     then: ?usize = null, // an AWL_PLAN step of the call before it: its number, from 1
     trees: [2]?[40]u8 = .{ null, null },
 
@@ -5064,7 +5172,7 @@ fn pushSeen() void {
 }
 
 fn pushResult(c: *const llm.Call, step: usize, i: usize, text: []const u8, ev: ToolEv) void {
-    @import("summary.zig").call(c.name.get(), c.args.items(), text);
+    @import("summary.zig").call(c.name.get(), c.args.items(), text[@min(ev.own, text.len)..]);
     var ib: [64]u8 = undefined;
     ev.write(c.name.get(), callId(c, step, i, &ib));
     var m = Buf.init((text.len + c.id.n) * 6 + 256);
@@ -5110,7 +5218,7 @@ test "a reply's calls and their results go into the next request as valid JSON, 
         c.id.n = len;
         try t.expect(c.name.add("read"));
         c.args.add("{\"path\":\"");
-        @memset(c.args.extend(2 << 20), 'p');
+        @memset(c.args.extend(if (len == llm.max_id) 2 << 20 else 64 << 10), 'p');
         c.args.add("\"}");
         pushAssistant(3);
         pushResult(c, 3, 1, "ok", .{ .t = 0 });

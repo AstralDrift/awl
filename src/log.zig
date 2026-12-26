@@ -1337,7 +1337,7 @@ const File = struct {
     text: Buf = Buf.init(1 << 31),
     mtime_ms: i64 = 0,
 
-    fn read(f: *File, p: []const u8) bool {
+    fn read(f: *File, p: []const u8, lower_needle: []const u8) bool {
         f.text.reset();
         const fd = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
         defer sys.close(fd);
@@ -1349,11 +1349,37 @@ const File = struct {
             f.text.truncate(f.text.len - (dst.len - n));
             if (n == 0) break;
         }
+        if (lower_needle.len > 0 and !mayHoldOnceRedacted(f.text.items(), lower_needle)) return false;
         // a session from before redaction, or written with it off: its keys do not go to the screen
         if (redact.on) f.text.truncate(redact.scan(f.text.items()).len);
         return true;
     }
 };
+
+fn mayHoldOnceRedacted(raw: []const u8, needle: []const u8) bool {
+    var piece: []const u8 = "";
+    var it = std.mem.splitAny(u8, needle, escaped_or_in_marker);
+    while (it.next()) |x| if (x.len > piece.len) {
+        piece = x;
+    };
+    const may_be_marker = std.mem.indexOf(u8, "redacted", piece) != null;
+    if (piece.len == 0 or may_be_marker) return true;
+    return find(raw, piece) != null or hasEscapedPrintable(raw);
+}
+const escaped_or_in_marker = blk: {
+    var b: []const u8 = "\"\\/[]\x7f";
+    for (0..0x20) |c| b = b ++ [_]u8{c};
+    for (0x80..0x100) |c| b = b ++ [_]u8{c};
+    break :blk b;
+};
+fn hasEscapedPrintable(raw: []const u8) bool {
+    var rest = raw;
+    while (find(rest, "\\u00")) |i| {
+        rest = rest[i + 4 ..];
+        if (rest.len > 0 and rest[0] >= '2' and rest[0] <= '7') return true;
+    }
+    return false;
+}
 
 /// Every session file's name (without .jsonl), newest first, each ending in 0.
 fn names(d: []const u8, into: *Buf) usize {
@@ -1395,10 +1421,22 @@ fn lower(c: u8) u8 {
     return std.ascii.toLower(c);
 }
 
+fn sameLetter(x: @Vector(32, u8), lowercase: u8) @Vector(32, bool) {
+    return (x == @as(@Vector(32, u8), @splat(lowercase))) | (x == @as(@Vector(32, u8), @splat(std.ascii.toUpper(lowercase))));
+}
+
 /// Where `needle` (lowercase) is in `hay`, letter case ignored.
 fn find(hay: []const u8, needle: []const u8) ?usize {
     if (needle.len == 0 or hay.len < needle.len) return null;
     var i: usize = 0;
+    const last = needle.len - 1;
+    while (i + last + 32 <= hay.len) : (i += 32) {
+        var ends_match: u32 = @bitCast(sameLetter(hay[i..][0..32].*, needle[0]) & sameLetter(hay[i + last ..][0..32].*, needle[last]));
+        while (ends_match != 0) : (ends_match &= ends_match - 1) {
+            const at = i + @ctz(ends_match);
+            if (std.ascii.eqlIgnoreCase(hay[at..][0..needle.len], needle)) return at;
+        }
+    }
     while (i + needle.len <= hay.len) : (i += 1) {
         if (lower(hay[i]) != needle[0]) continue;
         var k: usize = 1;
@@ -1434,6 +1472,21 @@ fn matches(o: *Buf, opts: Opts, t: ?i64, what: []const u8, text: []const u8, nee
         base = @min(to + 1, text.len);
         rest = text[base..];
         if (to >= text.len) break;
+    }
+}
+
+fn search(o: *Buf, opts: Opts, e: *const Event, needle: []const u8, shown: *usize, total: *usize) void {
+    switch (e.kind) {
+        .prompt => matches(o, opts, e.t, "prompt", e.text, needle, shown, total),
+        .reply => {
+            matches(o, opts, e.t, "thought", e.reasoning, needle, shown, total);
+            matches(o, opts, e.t, "reply", e.text, needle, shown, total);
+        },
+        .tool => {
+            matches(o, opts, e.t, e.name, e.args, needle, shown, total);
+            matches(o, opts, e.t, "output", e.text, needle, shown, total);
+        },
+        else => {},
     }
 }
 
@@ -1738,7 +1791,7 @@ fn showApprovals(o: *Buf, folder: []const u8, f: Filter) u8 {
             if (!std.mem.endsWith(u8, head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len], cw.items())) continue;
         }
         if (f.limit) |lim| if (lim > 0 and rep.sessions == lim) break;
-        if (!file.read(p)) continue;
+        if (!file.read(p, "")) continue;
         if (std.mem.indexOf(u8, file.text.items(), "\"role\":") == null and std.mem.indexOf(u8, file.text.items(), "\"awl\":") == null) continue;
         rep.add(file.text.items());
     }
@@ -1848,7 +1901,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             nm = hit;
             p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, hit }) catch return 2;
         }
-        if (!file.read(p)) return fail("cannot read {s}", .{p});
+        if (!file.read(p, "")) return fail("cannot read {s}", .{p});
         if (view) |v| {
             if (v == .review and !f.json) {
                 var b: [128]u8 = undefined;
@@ -1896,7 +1949,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
             passed += 1;
             continue;
         }
-        if (!file.read(p)) continue;
+        if (!file.read(p, needle)) continue;
         var rd: Reader = undefined;
         rd.init(file.text.items());
         rd.clean = !f.json;
@@ -1908,19 +1961,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         var n_hits: usize = 0;
         while (rd.next()) |e| {
             st.add(&e, rd.fba.allocator());
-            if (needle.len == 0) continue;
-            switch (e.kind) {
-                .prompt => matches(&hits, opts, e.t, "prompt", e.text, needle, &n_shown, &n_hits),
-                .reply => {
-                    matches(&hits, opts, e.t, "thought", e.reasoning, needle, &n_shown, &n_hits);
-                    matches(&hits, opts, e.t, "reply", e.text, needle, &n_shown, &n_hits);
-                },
-                .tool => {
-                    matches(&hits, opts, e.t, e.name, e.args, needle, &n_shown, &n_hits);
-                    matches(&hits, opts, e.t, "output", e.text, needle, &n_shown, &n_hits);
-                },
-                else => {},
-            }
+            if (needle.len > 0) search(&hits, opts, &e, needle, &n_shown, &n_hits);
         }
         if (st.run_open) st.no_end += 1;
         if (needle.len > 0 and n_hits == 0) continue;
@@ -2592,6 +2633,74 @@ test "search: letter case ignored, the matching line shown" {
     try tst.expectEqualStrings("       00:00:05  output: rm -rf Build/\n       00:00:05  output: last RM\n", o.items());
     try tst.expectEqual(@as(usize, 2), total);
     try tst.expect(find("abc", "d") == null);
+}
+
+fn hitsOf(raw: []const u8, needle: []const u8, o: *Buf) usize {
+    var text = Buf.init(1 << 20);
+    defer text.free();
+    text.add(raw);
+    if (redact.on) text.truncate(redact.scan(text.items()).len);
+    var rd: Reader = undefined;
+    rd.init(text.items());
+    defer rd.deinit();
+    var z = Zone{};
+    var shown: usize = 0;
+    var total: usize = 0;
+    while (rd.next()) |e| search(o, .{ .zone = &z }, &e, needle, &shown, &total);
+    return total;
+}
+
+test "search: a file is passed over only when the text cannot be in it, and a redacted key is never shown" {
+    const key_id = "AKIA" ++ "IOSFODNN7EXAMPLE";
+    const secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+    const token = "ghp_" ++ "A1b2C3d4" ** 5;
+    const text = "{\"awl\":\"0.1.0\",\"model\":\"m\",\"cwd\":\"/p\"}\n" ++
+        "{\"role\":\"user\",\"content\":\"Fix the B\\u0075ild in src\\/log.zig, caf\u{e9}\"}\n" ++
+        "{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"first\\nsecond\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"cat k\\\"}\"}}]}\n" ++
+        "{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"" ++ token ++ " and " ++ key_id ++ "\"}\n" ++
+        "{\"role\":\"user\",\"content\":\"" ++ secret ++ "\"}\n";
+    const colored = "{\"role\":\"user\",\"content\":\"Colors \\u001b[1m and " ++ token ++ "\"}\n";
+    const Case = struct { file: []const u8, grep: []const u8, lines: usize, read: bool };
+    for ([_]Case{
+        .{ .file = text, .grep = "build", .lines = 1, .read = true },
+        .{ .file = text, .grep = "src/log.zig", .lines = 1, .read = true },
+        .{ .file = text, .grep = "caf\u{e9}", .lines = 1, .read = true },
+        .{ .file = text, .grep = "\u{e9}", .lines = 1, .read = true },
+        .{ .file = text, .grep = "{\"command\":\"cat", .lines = 1, .read = true },
+        .{ .file = text, .grep = "redact", .lines = 2, .read = true },
+        .{ .file = text, .grep = "[redacted] and [red", .lines = 1, .read = true },
+        .{ .file = text, .grep = "ghp_", .lines = 0, .read = true },
+        .{ .file = text, .grep = "wjalr", .lines = 0, .read = true },
+        .{ .file = text, .grep = "examplekey", .lines = 0, .read = true },
+        .{ .file = colored, .grep = "colors", .lines = 1, .read = true },
+        .{ .file = colored, .grep = "acted", .lines = 1, .read = true },
+        .{ .file = colored, .grep = "\x1b[1m", .lines = 1, .read = true },
+        .{ .file = colored, .grep = "\u{e9}", .lines = 0, .read = true },
+        .{ .file = colored, .grep = "ghp_", .lines = 0, .read = true },
+        .{ .file = colored, .grep = "nosuchtext", .lines = 0, .read = false },
+        .{ .file = colored, .grep = "no \"such\" text", .lines = 0, .read = false },
+        .{ .file = colored, .grep = "redacted colors", .lines = 0, .read = false },
+    }) |c| {
+        var o = Buf.init(1 << 16);
+        defer o.free();
+        errdefer std.debug.print("-g {s}\n", .{c.grep});
+        try std.testing.expectEqual(c.lines, hitsOf(c.file, c.grep, &o));
+        try std.testing.expectEqual(c.read, mayHoldOnceRedacted(c.file, c.grep));
+        for ([_][]const u8{ token, key_id, secret }) |k| try std.testing.expect(std.mem.indexOf(u8, o.items(), k) == null);
+    }
+}
+
+test "find: the first place, at every offset and length around a block of 32" {
+    var hay: [100]u8 = undefined;
+    for (1..40) |n| for (0..hay.len - n + 1) |at| {
+        @memset(&hay, 'a');
+        @memset(hay[at..][0..n], 'B');
+        const needle = "b" ** 40;
+        try std.testing.expectEqual(@as(?usize, at), find(&hay, needle[0..n]));
+        try std.testing.expectEqual(@as(?usize, null), find(&hay, needle[0 .. n + 1]));
+        try std.testing.expectEqual(@as(?usize, null), find(hay[0 .. at + n - 1], needle[0..n]));
+    };
+    try std.testing.expectEqual(@as(?usize, null), find("[@", "{"));
 }
 
 test "files written: each once, however many" {

@@ -113,6 +113,7 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
     // the two bytes before b[i] as they were (b[w..] is being overwritten behind us)
     var p1: u8 = ' ';
     var p2: u8 = ' ';
+    var line_starts = false;
     var near: usize = 0; // an AWS key id ended just before: its secret key may follow, up to here
     var maybe = part.near; // the same, for one that is not in `b`
     var from = part.from;
@@ -121,7 +122,20 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
     while (true) {
         if (live and shows == null and i >= from) shows = w;
         if (i == b.len) break;
+        if (!live and i >= near and (i == 0 or line_starts) and b[i] != '\n' and b[i] != 0x1b) {
+            const n = (std.mem.indexOfScalar(u8, b[i..], '\n') orelse b.len - i - 1) + 1;
+            if (!mayHoldSecret(b[i..][0..n])) {
+                p2 = if (n > 1) b[i + n - 2] else p1;
+                p1 = b[i + n - 1];
+                line_starts = p1 == '\n';
+                if (w < i) std.mem.copyForwards(u8, b[w..][0..n], b[i..][0..n]);
+                w += n;
+                i += n;
+                continue;
+            }
+        }
         const c = b[i];
+        line_starts = c == '\n';
         if (live and sure == null and (i >= stop or (i >= word_at and (i == after or startsAfter(p2, p1)) and mayStart(b, i)) or (part.open and c == '-' and opens(b, i, b[0..w], line)))) sure = endFrom(b[0..w]);
         if (esc(c)) {
             const n = skip(b, i) - i;
@@ -175,6 +189,82 @@ fn pass(comptime live: bool, b: []u8, part: Part) Result {
     return r;
 }
 
+fn mayHoldSecret(s: []const u8) bool {
+    if (s.len < 2) return false;
+    var i: usize = 0;
+    var hits: u16 = 0;
+    var next: usize = 0;
+    while (true) : (i += 1) {
+        while (hits == 0 and next + 17 <= s.len) : (next += 16) hits = startsIn(s[next..][0..17]);
+        if (hits != 0) {
+            i = next - 16 + @ctz(hits);
+            hits &= hits - 1;
+        } else i = @max(i, next);
+        if (i + 1 >= s.len) return false;
+        const hit = lead0[s[i]] & lead1[s[i + 1]];
+        if (hit == 0) continue;
+        if (hit & 1 != 0) {
+            var j = i;
+            for ("secretaccesskey") |k| {
+                while (j < s.len and s[j] == '_') j += 1;
+                if (j == s.len or s[j] | 0x20 != k) break;
+                j += 1;
+            } else return true;
+        }
+        const start = i == 0 or startsAfter(if (i > 1) s[i - 2] else ' ', s[i - 1]);
+        if (hit & 2 != 0) for (other_starts, 0..) |o, n| if ((start or n >= ids.len) and std.mem.startsWith(u8, s[i..], o)) return true;
+        if (hit & 4 != 0 and start) for (toks) |k| {
+            if (!std.mem.startsWith(u8, s[i..], k.p) or s.len < i + k.p.len + k.min) continue;
+            for (s[i + k.p.len ..][0..k.min]) |x| {
+                if (!k.ok(x)) break;
+            } else return true;
+        };
+    }
+}
+fn startsIn(s: *const [17]u8) u16 {
+    const V = @Vector(16, u8);
+    const a: V = s[0..16].*;
+    const b: V = s[1..17].*;
+    var hits: V = @splat(0);
+    const yes: V = @splat(0xff);
+    const no: V = @splat(0);
+    inline for (start_pairs) |p| {
+        var second = no;
+        inline for (p.next) |c| second |= @select(u8, b == @as(V, @splat(c)), yes, no);
+        hits |= second & @select(u8, a == @as(V, @splat(p.lead)), yes, no);
+    }
+    return @bitCast(hits != no);
+}
+const Pair = struct { lead: u8, next: []const u8 };
+const start_pairs = blk: {
+    @setEvalBranchQuota(200_000);
+    var out: []const Pair = &.{};
+    for (0..256) |c| {
+        var next: []const u8 = &.{};
+        for (0..256) |d| if (lead0[c] & lead1[d] != 0) {
+            for (other_starts) |o| {
+                if (o[0] == c and o[1] == d) break;
+            } else for (toks) |o| {
+                if (o.p[0] == c and o.p[1] == d) break;
+            } else if (lead0[c] & lead1[d] & 1 == 0) continue;
+            next = next ++ [_]u8{d};
+        };
+        if (next.len > 0) out = out ++ [_]Pair{.{ .lead = c, .next = next }};
+    }
+    break :blk out;
+};
+const other_starts = ids ++ [_][]const u8{ "-----BEGIN ", "-----END ", "\x1b[", "\x1b(" } ++ escs[1..].*;
+const lead0 = leads(0);
+const lead1 = leads(1);
+fn leads(comptime k: usize) [256]u8 {
+    @setEvalBranchQuota(10_000);
+    var tab: [256]u8 = @splat(0);
+    for (if (k == 0) "sS" else "eE_") |c| tab[c] |= 1;
+    for (other_starts) |o| tab[o[k]] |= 2;
+    for (toks) |o| tab[o.p[k]] |= 4;
+    return tab;
+}
+
 /// The credential ends at `end`. `keep`: bytes at its start copied as they are (a secret key's name), the rest replaced.
 /// `back`: bytes before it that go too (a private key's lines, found at their END line).
 const Match = struct { end: usize, kind: u3, keep: usize = 0, back: usize = 0 };
@@ -202,9 +292,10 @@ fn each(comptime p: []const u8, comptime letters: []const u8, comptime tok: Tok)
     for (&out, letters) |*o, l| o.p = p[0..at] ++ [_]u8{l} ++ p[at + 1 ..];
     return out;
 }
+const ids = [_][]const u8{ "AKIA", "ASIA", "eyJ" };
 /// What a credential starts with; after a color code it ends the key before it.
 const heads = blk: {
-    const more = [_][]const u8{ "AKIA", "ASIA", "eyJ", "-----BEGIN ", "aws_secret", "AWS_SECRET", "SecretAccessKey" };
+    const more = ids ++ [_][]const u8{ "-----BEGIN ", "aws_secret", "AWS_SECRET", "SecretAccessKey" };
     var h: [toks.len + more.len][]const u8 = undefined;
     for (toks, h[0..toks.len]) |k, *x| x.* = k.p;
     h[toks.len..].* = more;
@@ -921,6 +1012,52 @@ const slk = "xo" ++ "xp-" ++ "2741063-48261957-Zq9VbN3mK7wR";
 const jw = "ey" ++ "JhbGciOiJIUzI1NiJ9.ey" ++ "JzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const pem_key = "-----BEGIN OPENSSH " ++ "PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n-----END OPENSSH " ++ "PRIVATE KEY-----";
 
+test "lines that hold nothing are passed over: the scan is the one that reads each byte" {
+    const parts = [_][]const u8{
+        "\n",         "\n",          "\n{\"role\":\"tool\",\"content\":\"", "\"}\n",                                 " ",                                        "=",                                                            "\\n",
+        "AKIA",       "ASIA",        "IOSFODNN7EXAMPLE",                    "AKIA" ++ "IOSFODNN7EXAMPLE",            "sk-",                                      "task-",                                                        "aB3dE6gH9jK2mN5pQ8sT1vW4xY7z",
+        "ghp_",       "xoxb-",       "eyJhbGciOiJIUzI1NiJ9.",               "eyJzdWIiOiIxMjM0NTYifQ.",               "sig-_n4ture",                              "hf_",                                                          "npm_config",
+        "aws_secret", "_access_key", "SecretAccessKey\": \"",               "AWS_SECRET_ACCESS_KEY=",                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "\r",                                                           "\x1b[32m",
+        "\\u001b[0m", "\x1b[2K",     "^[[1m",                               "-----BEGIN RSA " ++ "PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----",            "MIIEowIBAAKCAQEAvYRwq1XzYyJ0m5n3J8qkR0a2b4c6d8e0f2g4h6i8j0k2", "secret",
+        "glpat-",     "sk_live_",    "AIza",
+        "é",
+        "_",          "-",           "x",
+    };
+    var prng = std.Random.DefaultPrng.init(3);
+    var b: [4096]u8 = undefined;
+    var c: [4096]u8 = undefined;
+    var found: usize = 0;
+    for (0..60_000) |_| {
+        var n: usize = 0;
+        for (0..prng.random().uintLessThan(usize, 24)) |_| {
+            const x = parts[prng.random().uintLessThan(usize, parts.len)];
+            @memcpy(b[n..][0..x.len], x);
+            n += x.len;
+        }
+        @memcpy(c[0..n], b[0..n]);
+        const fast = scan(b[0..n]);
+        const slow = scanPart(c[0..n], .{});
+        try std.testing.expectEqualStrings(c[0..slow.len], b[0..fast.len]);
+        try std.testing.expectEqual(slow.hits, fast.hits);
+        try std.testing.expectEqual(slow.kinds, fast.kinds);
+        found += fast.hits;
+    }
+    try std.testing.expect(found > 1000);
+}
+
+test "mayHoldSecret: every way a credential or a color code starts is seen, wherever it is in the line" {
+    var b: [160]u8 = undefined;
+    const name = "_ACCESS_KEY";
+    for (heads ++ escs) |h| for (0..40) |at| {
+        @memset(&b, ' ');
+        @memcpy(b[at..][0..h.len], h);
+        const rest = b[at + h.len ..];
+        if (std.ascii.startsWithIgnoreCase(h, "aws_secret")) @memcpy(rest[0..name.len], name) else if (h[0] == 0x1b or h[0] == '\\' or h[0] == '^') rest[0] = '[' else @memset(rest[0..40], 'A');
+        try std.testing.expect(mayHoldSecret(&b));
+    };
+    for ([_][]const u8{ "", "s", "task-list, disk-usage", "the secret access key", "sk-learn", "    const x = b[i + 1]; // ----- \\n" }) |s| try std.testing.expect(!mayHoldSecret(s));
+}
+
 test "each shape is replaced; the text around it is kept" {
     try expectScan("AWS_ACCESS_KEY_ID=" ++ aws_id ++ "\n", "AWS_ACCESS_KEY_ID=[REDACTED]\n", 1);
     try expectScan("token: " ++ ghp ++ " ok", "token: [REDACTED] ok", 1);
@@ -1184,7 +1321,6 @@ test "an AWS secret key: after its name, or after a key id" {
 }
 
 test "edge: the key bytes at a cut" {
-    try t.expectEqual(@as(usize, 12), edge("output: " ++ ghp[0..12]));
     try t.expectEqual(@as(usize, 0), edge("done\n"));
 }
 

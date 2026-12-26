@@ -48,12 +48,15 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
 containers() { docker ps -aq --filter "name=^awl-$1-" --filter "volume=$W/proj" | wc -l; } # this run's: another may run beside it
 
 # 1. Commands run in the image, as the user, in the project; what they write there is the user's.
-CALLS=$(bash_call 'grep -h ^ID= /etc/os-release; echo "uid=$(id -u) gid=$(id -g)"; pwd; echo made >made.txt; env | grep -c PROBE_SECRET_TOKEN')
+CALLS=$(bash_call 'grep -h ^ID= /etc/os-release; echo "uid=$(id -u) gid=$(id -g)"; pwd; echo made >made.txt; env | grep -c PROBE_SECRET_TOKEN; echo shared >/tmp/awl-docker-test-'$$)
 CALLS="$CALLS,"$(bash_call 'cat '"$HOME"'/.ssh/id_probe || echo NO-SSH; cat .env.local && echo ENV-EMPTY; touch /etc/x '"$HOME"'/x /x 2>&1 | grep -c "Read-only file system"; echo x >>.git/config || echo NO-GITCONFIG; ls /var/run/docker.sock 2>&1 | grep -c "No such"')
 CALLS="$CALLS,"$(bash_call 'ls /sys/class/net; ulimit -f; ulimit -u; cat /sys/fs/cgroup/pids.max /sys/fs/cgroup/pids/pids.max 2>/dev/null; cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null; grep -c Seccomp:.2 /proc/self/status; grep ^NoNewPrivs /proc/self/status; grep ^CapEff /proc/self/status')
 CALLS="$CALLS,"'{"name":"bash","arguments":{"command":"echo bg-ran >bg.txt; sleep 300","background":true}}'
 CALLS="$CALLS,"$(bash_call 'sleep 1; cat bg.txt; unshare -Ur true 2>&1 | grep -c "Operation not permitted"')
 got=$(tool_run AWL_SANDBOX_HIDE=.env.local)
+# the host's /tmp, as in the bubblewrap sandbox: a job's log is there for both
+[ "$(cat /tmp/awl-docker-test-$$ 2>/dev/null)" = shared ] && ok "/tmp is the host's by default" || bad "shared tmp" "$got"
+rm -f /tmp/awl-docker-test-$$
 grep -q "^ID=$(docker run --rm --pull=never --entrypoint /bin/sh "$IMAGE" -c '. /etc/os-release; echo $ID')" <<<"$got" && ok "commands run in the image" || bad "commands run in the image" "$got $(cat "$W/out")"
 grep -qx "uid=$(id -u) gid=$(id -g)" <<<"$got" && grep -qx "$W/proj" <<<"$got" && ok "as the user, in the project at its own path" || bad "user and path" "$got"
 [ "$(stat -c %u "$W/proj/made.txt" 2>/dev/null)" = "$(id -u)" ] && ok "a file a command makes in the project is the user's" || bad "made.txt" "$(ls -ln "$W/proj")"
@@ -87,19 +90,13 @@ got=$(tool_run AWL_SANDBOX_NET=on)
 [ "$(python3 "$HERE/abstract.py" try host "$AB")" = "host open open" ] && grep -qx 'abstract: Connection refused' <<<"$got" && ! grep -q 'abstract Unix sockets' "$W/out" && ok "AWL_SANDBOX_NET=on: the host's abstract Unix sockets are not in the container's network, and no note" || bad "abstract sockets" "$got $(cat "$W/out")"
 kill $ABP; wait $ABP 2>/dev/null
 
-# 3. The host's /tmp by default (as the bubblewrap sandbox): a job's log is there for both.
-CALLS=$(bash_call 'echo shared >/tmp/awl-docker-test-'$$'; echo done')
-got=$(tool_run)
-[ "$(cat /tmp/awl-docker-test-$$ 2>/dev/null)" = shared ] && ok "/tmp is the host's by default" || bad "shared tmp" "$got"
-rm -f /tmp/awl-docker-test-$$
-
-# 4. awl's runner in the container: the pid line first, and a command's whole group killed when
+# 3. awl's runner in the container: the pid line first, and a command's whole group killed when
 # its stdin (the lifeline from awl's side) closes.
 out=$( (sleep 1) | timeout 20 docker run --rm -i --pull=never --network=none --mount "type=bind,source=$AWL,target=/.awl/awl,readonly" --entrypoint /.awl/awl "$IMAGE" sandbox-exec lp -- /bin/sh -c 'sleep 100 & sleep 100; echo NOT-KILLED' 2>&1)
 rc=$?
 [ $rc = 143 ] || [ $rc = 137 ] && grep -Eqx '[0-9]+' <<<"$(head -1 <<<"$out")" && ! grep -q NOT-KILLED <<<"$out" && ok "a command and what it started end when awl's side of it goes" || bad "lifeline" "rc=$rc $out"
 
-# 4b. A command with input (read's PDF tools) gets it in frames on the same lifeline.
+# 3b. A command with input (read's PDF tools) gets it in frames on the same lifeline.
 frames() { python3 -c 'import sys,struct; sys.stdout.buffer.write(struct.pack("<I",6)+b"hello\n"+struct.pack("<I",0))'; }
 out=$( (frames; sleep 2) | timeout 20 docker run --rm -i --pull=never --network=none --mount "type=bind,source=$AWL,target=/.awl/awl,readonly" --entrypoint /.awl/awl "$IMAGE" sandbox-exec lf -- /bin/sh -c 'cat; sleep 100; echo NOT-KILLED' 2>&1)
 rc=$?
@@ -110,18 +107,29 @@ rc=$?
 hold=awl-docker-test-$$
 docker run -d --rm --name "$hold" --pull=never --network=none --mount "type=bind,source=$AWL,target=/.awl/awl,readonly" "$IMAGE" sleep 120 >/dev/null
 bigframes() { python3 -c 'import sys,struct; sys.stdout.buffer.write((struct.pack("<I",60000)+b"x"*60000)*20+struct.pack("<I",0))'; }
-( (bigframes; sleep 30) | docker exec -i "$hold" /.awl/awl sandbox-exec lf -- /bin/sh -c 'sleep 100' >/dev/null 2>&1 ) &
-sleep 3
+sleeping() { docker exec "$hold" sh -c 'ps -eo args | grep -c "^sleep 100"'; }
+started=
+left=
+# (nobody waits for its last sleep, so it holds none of this script's output)
+( (bigframes; touch "$W/sent"; sleep 30) | docker exec -i "$hold" /.awl/awl sandbox-exec lf -- /bin/sh -c 'sleep 100') >/dev/null 2>&1 &
+for _ in $(seq 100); do
+  [ "$started" = 1 ] || started=$(sleeping)
+  [ "$started" = 1 ] && [ -e "$W/sent" ] && break
+  sleep 0.1
+done
+sleep 0.5 # docker passes on what it took
 pkill -KILL -f "docker exec -i $hold" || true
-sleep 3
-left=$(docker exec "$hold" sh -c 'ps -eo args | grep -c "^sleep 100"')
-[ "$left" = 0 ] && ok "a command that leaves its input unread still ends when awl's side goes" || bad "unread input" "$left left"
+for _ in $(seq 100); do
+  left=$(sleeping)
+  [ "$left" = 0 ] && break
+  sleep 0.1
+done
+[ "$started" = 1 ] && [ "$left" = 0 ] && ok "a command that leaves its input unread still ends when awl's side goes" || bad "unread input" "started: $started, $left left"
 got=$( (bigframes; sleep 3) | docker exec -i "$hold" /.awl/awl sandbox-exec lf -- /bin/sh -c 'sleep 1; wc -c')
 [ "$got" = 1200000 ] && ok "a command that reads its input late gets all of it" || bad "late reader" "$got"
 docker rm -f "$hold" >/dev/null
-wait
 
-# 4c. Docker's own config does not configure the containers (its proxies, with their passwords,
+# 3c. Docker's own config does not configure the containers (its proxies, with their passwords,
 # would reach every command past the allowlist); a folder hidden whole is empty, even where awl
 # pinned files in it; containers run awl's own copy of itself, not the file it was started from.
 mkdir -p "$W/dockercfg"
@@ -134,7 +142,7 @@ got=$(tool_run DOCKER_CONFIG="$W/dockercfg" AWL_SANDBOX_HIDE=.git)
 got=$(tool_run)
 [ "$(find "$XDG_STATE_HOME/awl/sessions/.awl-docker" -name 'awl-*' | wc -l)" -le 1 ] && ok "the copies of awls that ended are removed" || bad "copies" "$(ls -la "$XDG_STATE_HOME/awl/sessions/.awl-docker")"
 
-# 4d. read's PDF tools run in the container, their input passed whole (a stand-in pdftotext in
+# 3d. read's PDF tools run in the container, their input passed whole (a stand-in pdftotext in
 # the project, which is at the same path inside).
 mkdir -p "$W/proj/tools"
 printf '#!/bin/sh\necho "pdf of $(wc -c) bytes"\n' >"$W/proj/tools/pdftotext"
@@ -145,7 +153,7 @@ got=$(tool_run AWL_TOOL_DIR="$W/proj/tools")
 grep -q "pdf of $(stat -c %s "$W/proj/doc.pdf") bytes" <<<"$got" && ok "read's PDF tools get the whole PDF in the container" || bad "pdf input" "$got"
 rm -rf "$W/proj/tools" "$W/proj/doc.pdf"
 
-# 5. What stops awl or refuses commands.
+# 4. What stops awl or refuses commands.
 for bad_setting in AWL_SANDBOX_MEMORY=0 AWL_SANDBOX_CPUS=lots AWL_SANDBOX_IMAGE=--privileged AWL_SANDBOX_TMP=-1; do
   out=$(cd "$W/proj" && env "$bad_setting" "$AWL" -p hi 2>&1)
   rc=$?

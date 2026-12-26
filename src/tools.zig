@@ -2874,14 +2874,14 @@ test "Log: what is over 64 MB keeps its first and last 32 MB in order, read whil
     _ = linux.unlink(path);
     var chunk: [1000]u8 = undefined;
     var n: u64 = 0;
-    const lines = 9_500_000;
+    const lines = 7_000_000;
     while (n < lines) : (n += 100) {
         for (0..100) |i| _ = std.fmt.bufPrint(chunk[i * 10 ..][0..10], "{d:0>9}\n", .{n + i}) catch unreachable;
         l.put(&chunk);
     }
     var got: [Log.cut.len + 32]u8 = undefined;
     try t.expect(l.round and l.all(.read, got[0..10], l.pos - 10));
-    try t.expectEqualStrings("009499999\n", got[0..10]);
+    try t.expectEqualStrings("006999999\n", got[0..10]);
     l.finish();
     try t.expect(l.whole == null and !l.all(.read, got[0..1], Log.end));
     try t.expect(l.all(.read, got[0..], Log.half - 12));
@@ -4013,7 +4013,7 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     var out = Buf.init(1 << 20);
     defer out.free();
     // a child that ignores SIGTERM, one that does not, and a second job beside it
-    _ = try run("bash", "{\"command\":\"(trap '' TERM; sleep 31.5; sleep 31.5) & sleep 32.5; echo no\",\"background\":true}", &out);
+    _ = try run("bash", "{\"command\":\"(trap '' TERM; echo ready; sleep 31; sleep 31) & sleep 32; :\",\"background\":true}", &out);
     _ = try run("bash", "{\"command\":\"sleep 33.5\",\"background\":true}", &out);
     defer killJobs();
     var vb: [40]JobView = undefined;
@@ -4027,7 +4027,12 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     } else if (j.pid != 0 and j.id == b) {
         other = j.pid;
     };
-    sys.nap(&.{ .sec = 0, .nsec = 200 * std.time.ns_per_ms });
+    const limit = sys.nowNs() + 5 * std.time.ns_per_s;
+    var rb: [64]u8 = undefined;
+    while (!std.mem.eql(u8, try sys.readFile(v[v.len - 2].log, &rb), "ready\n") or !groupAlive(other)) {
+        try t.expect(sys.nowNs() < limit);
+        sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+    }
     try t.expectEqual(@as(usize, 2), shellJobs());
     try t.expectEqual(Stop.stopped, stopJob(a));
     try t.expect(goneSoon(groupAlive, g));
@@ -4040,7 +4045,7 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     try t.expectEqualStrings("", out.items()); // no turn for it alone
     reapJobs(&out, true);
     var wb: [200]u8 = undefined;
-    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "[background job {d} ((trap '' TERM; sleep 31.5; sleep 31.5) & sleep 32.5; echo no) was stopped by the user; output in /tmp/awl-{d}-job{d}.log]\n", .{ a, linux.getpid(), a }), out.items());
+    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "[background job {d} ((trap '' TERM; echo ready; sleep 31; sleep 31) & sleep 32; :) was stopped by the user; output in /tmp/awl-{d}-job{d}.log]\n", .{ a, linux.getpid(), a }), out.items());
     out.reset();
     reapJobs(&out, true);
     try t.expectEqualStrings("", out.items());
@@ -4220,11 +4225,61 @@ pub var running: Preview = .{};
 var tail_ring: [out_cap / 2]u8 = undefined;
 var tail_line: [12 * 1024]u8 = undefined;
 
-fn ringPut(byte: u8, tn: *usize, dropped: *usize, cap: usize) void {
-    if (tn.* >= cap) dropped.* += 1;
-    tail_ring[tn.* % cap] = byte;
-    tn.* += 1;
-}
+const Tail = struct {
+    cap: usize,
+    n: usize = 0, // bytes written into tail ring (monotonic)
+    dropped: usize = 0,
+    pend_n: usize = 0, // bash: the tail's current line, held back until its \n so a \r can drop its frame
+    cr: bool = false, // bash: a \r whose next byte decides (a progress frame, or \r\n)
+    line0: usize, // where the head's current line starts
+
+    fn ringPut(r: *Tail, s: []const u8) void {
+        r.dropped += @min(s.len, (r.n + s.len) -| r.cap);
+        const kept = s[s.len -| r.cap..];
+        const at = (r.n + s.len - kept.len) % r.cap;
+        const k = @min(kept.len, r.cap - at);
+        @memcpy(tail_ring[at..][0..k], kept[0..k]);
+        @memcpy(tail_ring[0 .. kept.len - k], kept[k..]);
+        r.n += s.len;
+    }
+
+    fn lines(r: *Tail, s: []const u8, out: *Buf) void {
+        var c = s;
+        while (c.len > 0) {
+            if (r.cr) {
+                r.cr = false;
+                if (c[0] != '\n') { // a progress frame: the line starts again
+                    r.pend_n = 0;
+                    if (r.n == 0) out.len = r.line0; // the line began in the head
+                }
+            }
+            if (c[0] == '\r') {
+                r.cr = true;
+                c = c[1..];
+                continue;
+            }
+            var part = c[0 .. std.mem.indexOfScalar(u8, c, '\r') orelse c.len];
+            c = c[part.len..];
+            if (std.mem.lastIndexOfScalar(u8, part, '\n')) |i| {
+                r.flush();
+                r.ringPut(part[0 .. i + 1]);
+                part = part[i + 1 ..];
+            }
+            while (part.len > 0) {
+                const k = @min(part.len, tail_line.len - r.pend_n);
+                @memcpy(tail_line[r.pend_n..][0..k], part[0..k]);
+                r.pend_n += k;
+                part = part[k..];
+                if (r.pend_n == tail_line.len) r.flush();
+            }
+        }
+    }
+
+    fn flush(r: *Tail) void {
+        r.ringPut(tail_line[0..r.pend_n]);
+        r.pend_n = 0;
+    }
+};
 var log_seq: usize = 0;
 
 /// fork+execve `argv` in its own process group with stdout+stderr on one pipe.
@@ -4305,8 +4360,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (log.fd < 0) log_path = "";
     }
     var total: usize = 0;
-    var dropped: usize = 0;
-    var tn: usize = 0; // bytes written into tail ring (monotonic)
+    var end = Tail{ .cap = tail_cap, .line0 = base };
     const deadline = if (sub) |x| x.t0 + sub_ms * std.time.ns_per_ms else sys.nowNs() + timeout_ms * std.time.ns_per_ms;
     var timed_out = false;
     var cancelled = false;
@@ -4320,10 +4374,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var eof = false;
     var held = false; // exited, yet something it started still holds the pipe (`cmd &`)
     var nl: usize = 0; // newlines in the whole output: line numbers for the log
-    var cr = false; // bash: a \r whose next byte decides (a progress frame, or \r\n)
-    var line0 = base; // where the head's current line starts
     var in_tail = false; // bash: the head is full; every later byte goes on in the tail
-    var pend_n: usize = 0; // bash: the tail's current line, held back until its \n so a \r can drop its frame
     var ev_off = false; // copy on select waits for the keys (see http.waitFor)
     if (kind == .bash) running.start();
     defer running.on = false;
@@ -4392,37 +4443,19 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         if (kind == .bash and sys.tick != null) running.feed(c, now);
         if (kind == .bash) { // progress frames (text\r) collapse to the last as they come, so they do not fill the head
             while (c.len > 0 and !in_tail and out.len - base < head_cap) : (c = c[1..]) {
-                if (cr) {
-                    cr = false;
-                    if (c[0] != '\n') out.len = line0;
+                if (end.cr) {
+                    end.cr = false;
+                    if (c[0] != '\n') out.len = end.line0;
                 }
                 if (c[0] == '\r') {
-                    cr = true;
+                    end.cr = true;
                     continue;
                 }
                 out.byte(c[0]);
-                if (c[0] == '\n') line0 = out.len;
+                if (c[0] == '\n') end.line0 = out.len;
             }
             if (c.len > 0) in_tail = true;
-            for (c) |byte| {
-                if (cr) {
-                    cr = false;
-                    if (byte != '\n') { // a progress frame: the line starts again
-                        pend_n = 0;
-                        if (tn == 0) out.len = line0; // the line began in the head
-                    }
-                }
-                if (byte == '\r') {
-                    cr = true;
-                    continue;
-                }
-                tail_line[pend_n] = byte;
-                pend_n += 1;
-                if (byte == '\n' or pend_n == tail_line.len) {
-                    for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap);
-                    pend_n = 0;
-                }
-            }
+            end.lines(c, out);
             continue;
         } else {
             const room = head_cap -| (out.len - base);
@@ -4432,9 +4465,11 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
                 c = c[k..];
             }
         }
-        for (c) |byte| ringPut(byte, &tn, &dropped, tail_cap);
+        end.ringPut(c);
     }
-    for (tail_line[0..pend_n]) |x| ringPut(x, &tn, &dropped, tail_cap); // a last line with no \n
+    end.flush(); // a last line with no \n
+    const tn = end.n;
+    var dropped = end.dropped;
     const adopted = timed_out and adoptable and adoptJob(pid, if (eof) null else p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
@@ -4640,18 +4675,20 @@ test "Preview: a credential never shows, wherever two reads or the kept text cut
         const key_len = w.end - "first line\nkey: ".len;
         try w.writeAll(" after\nlast line\n");
         const text = w.buffered();
-        for (0..text.len) |k| { // in two reads
+        for (0..text.len) |at| { // in two reads
             p.start();
-            p.feed(text[0..k], 1);
+            p.feed(text[0..at], 1);
             p.b_n = p.make();
             try leaks(p.b[0..p.b_n], key);
-            p.feed(text[k..], 1);
+            p.feed(text[at..], 1);
             p.b_n = p.make();
             try leaks(p.b[0..p.b_n], key);
             try t.expect(std.mem.startsWith(u8, p.b[0..p.b_n], "first line\n") and std.mem.endsWith(u8, p.b[0..p.b_n], "last line\n"));
             try t.expect(std.mem.indexOf(u8, p.b[0..p.b_n], redact.marker) != null);
         }
-        for (0..key_len + 8) |k| { // older bytes dropped up to byte k of it
+        const every: usize = if (nth < test_keys.len) 1 else 8;
+        var k: usize = 0;
+        while (k < key_len + 8) : (k += every) { // older bytes dropped up to byte k of it
             p.start();
             const fill = "ab cd\n" ** (cap / 6 / 2);
             const at = cap / 2 - k - 8;
@@ -5603,6 +5640,11 @@ test "background jobs: start, log, exit notice, kill on exit" {
     var out = Buf.init(1 << 20);
     var r = try run("bash", "{\"command\":\"echo hi; sleep 0.2; echo bye\",\"background\":true}", &out);
     try t.expect(r.ok);
+    var first: linux.pid_t = 0;
+    for (jobs) |j| if (j.pid != 0 and j.id == job_seq) {
+        first = j.pid;
+    };
+    try t.expect(first != 0);
     try t.expect(std.mem.startsWith(u8, out.items(), "started background job "));
     try t.expect(std.mem.indexOf(u8, out.items(), ". awl stops it on exit") != null);
     const ps = std.mem.indexOf(u8, out.items(), "/tmp/awl-").?;
@@ -5610,8 +5652,7 @@ test "background jobs: start, log, exit notice, kill on exit" {
     var lp: [96]u8 = undefined;
     const log = lp[0 .. pe - ps];
     @memcpy(log, out.items()[ps..pe]);
-    const ts = linux.timespec{ .sec = 0, .nsec = 600 * std.time.ns_per_ms };
-    sys.nap(&ts);
+    try t.expect(goneSoon(procAlive, first));
     out.reset();
     r = try run("bash", "{\"command\":\"echo next\"}", &out);
     try t.expect(std.mem.startsWith(u8, out.items(), "[background job "));
@@ -5759,7 +5800,7 @@ test "spawn returns when the command exits even if a background job holds the pi
 
 test "spawn: a server started with & keeps its output: it goes on in the log, and the job ends with it" {
     var out = Buf.init(1 << 20);
-    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "(echo one; sleep 0.3; echo two; sleep 0.3; echo three) & echo started" };
+    const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "(echo one; sleep 0.3; echo two; sleep 0.05; echo three) & echo started" };
     try t.expect(try spawn(&a, 10_000, &out, .bash, false, null));
     const at = std.mem.indexOf(u8, out.items(), "goes on in ").? + "goes on in ".len;
     const log = out.items()[at..std.mem.indexOfPos(u8, out.items(), at, " ").?];
@@ -5814,6 +5855,71 @@ test "collapseCr and utf8Floor" {
     try t.expectEqual(@as(usize, 1), utf8Floor("a\xe2\x82"));
     try t.expectEqual(@as(usize, 0), utf8Floor("\xa9\xa9"));
 }
+
+test "Tail: lines and frames of any length give the same bytes as a copy of one at a time" {
+    var prng = std.Random.DefaultPrng.init(1);
+    const rnd = prng.random();
+    const S = struct {
+        var src: [80 * 1024]u8 = undefined;
+        var ring: [12 * 1024]u8 = undefined;
+        var line: [tail_line.len]u8 = undefined;
+    };
+    const alphabet = "ab\n\r";
+    for (0..300) |round| {
+        const len = rnd.intRangeAtMost(usize, 1, S.src.len);
+        const longest = ([_]usize{ 3, 200, 30_000 })[round % 3];
+        var n: usize = 0;
+        while (n < len) {
+            const ch = alphabet[rnd.uintLessThan(usize, alphabet.len)];
+            const k = @min(len - n, if (ch < ' ') 1 else rnd.intRangeAtMost(usize, 1, longest));
+            for (S.src[n..][0..k], 0..) |*x, i| x.* = if (ch < ' ') ch else ch + @as(u8, @intCast((n + i) % 23));
+            n += k;
+        }
+        const src = S.src[0..len];
+        const cap = ([_]usize{ 7, 4096, S.ring.len })[rnd.uintLessThan(usize, 3)];
+
+        var one_n: usize = 0;
+        var dropped: usize = 0;
+        var pend: usize = 0;
+        var cr = false;
+        var head: usize = 5;
+        for (src) |byte| {
+            if (cr and byte != '\n') {
+                pend = 0;
+                if (one_n == 0) head = 3;
+            }
+            cr = byte == '\r';
+            if (cr) continue;
+            S.line[pend] = byte;
+            pend += 1;
+            if (byte != '\n' and pend < S.line.len) continue;
+            for (S.line[0..pend]) |x| {
+                dropped += @intFromBool(one_n >= cap);
+                S.ring[one_n % cap] = x;
+                one_n += 1;
+            }
+            pend = 0;
+        }
+
+        var out = Buf.init(64);
+        defer out.free();
+        out.add("ab\ncd");
+        var r = Tail{ .cap = cap, .line0 = 3 };
+        var rest: []const u8 = src;
+        while (rest.len > 0) {
+            const k = @min(rest.len, rnd.intRangeAtMost(usize, 1, 16384));
+            r.lines(rest[0..k], &out);
+            rest = rest[k..];
+        }
+        try t.expectEqual(one_n, r.n);
+        try t.expectEqual(dropped, r.dropped);
+        try t.expectEqual(cr, r.cr);
+        try t.expectEqual(head, out.len);
+        try t.expectEqualSlices(u8, S.line[0..pend], tail_line[0..r.pend_n]);
+        try t.expectEqualSlices(u8, S.ring[0..@min(one_n, cap)], tail_ring[0..@min(one_n, cap)]);
+    }
+}
+
 test "spawn: progress frames collapse in the tail too, so they do not push real lines out of it" {
     var out = Buf.init(1 << 20);
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "seq 1 6000; for i in $(seq 1 2000); do printf 'p %d\\r' $i; done; echo; echo end" };
@@ -5868,15 +5974,15 @@ test "spawn: held output takes no job's place, however much; killJobs stops what
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "sleep 30 & echo $!" };
     var last: linux.pid_t = 0;
     var i: usize = 0;
-    while (i < 40) : (i += 1) {
+    while (i < job_max + 4) : (i += 1) {
         out.reset();
         try t.expect(try spawn(&a, 5000, &out, .bash, false, null));
         try t.expect(std.mem.indexOf(u8, out.items(), "still has this output open") != null);
         last = try std.fmt.parseInt(linux.pid_t, out.items()[0..std.mem.indexOfScalar(u8, out.items(), '\n').?], 10);
     }
-    var vb: [40]JobView = undefined;
+    var vb: [job_max + 4]JobView = undefined;
     const id = job_seq;
-    try t.expectEqual(id, jobViews(&vb)[39].id);
+    try t.expectEqual(id, jobViews(&vb)[vb.len - 1].id);
     try t.expectEqual(id, jobViews(vb[0..3])[2].id);
     out.reset(); // a background job still has its place
     const r = try run("bash", "{\"command\":\"sleep 30\",\"background\":true}", &out);

@@ -38,7 +38,14 @@ pub fn writeAll(fd: fd_t, bytes: []const u8) Error!void {
     if (written(fd, bytes) < bytes.len) return if (last_errno == .ACCES or last_errno == .PERM) error.Access else error.Sys;
 }
 
+pub var screen_lost: std.atomic.Value(bool) = .init(true);
+
 pub fn written(fd: fd_t, bytes: []const u8) usize {
+    if (fd == stdout or fd == stderr) screen_lost.store(true, .monotonic);
+    return putFrame(fd, bytes);
+}
+
+pub fn putFrame(fd: fd_t, bytes: []const u8) usize {
     var n: usize = 0;
     while (n < bytes.len) n += check(linux.write(fd, bytes[n..].ptr, bytes.len - n)) catch |e| {
         if (e == error.Interrupted) continue;
@@ -317,13 +324,17 @@ test "systemTool: fixed folders, never PATH" {
 pub fn readFile(path: []const u8, buf: []u8) Error![]u8 {
     const fd = try open(path, .{ .CLOEXEC = true }, 0);
     defer close(fd);
+    return buf[0..try fill(fd, buf)];
+}
+
+pub fn fill(fd: fd_t, buf: []u8) Error!usize {
     var n: usize = 0;
     while (n < buf.len) {
         const r = try read(fd, buf[n..]);
         if (r == 0) break;
         n += r;
     }
-    return buf[0..n];
+    return n;
 }
 
 pub fn exists(path: []const u8) bool {
@@ -381,6 +392,9 @@ pub fn runEvent() bool {
 pub fn eventPoll() linux.pollfd {
     return .{ .fd = if (event != null and !in_event) event_fd else -1, .events = linux.POLL.IN, .revents = 0 };
 }
+
+pub var late_fd: fd_t = -1;
+pub var on_late: *const fn () void = undefined;
 
 /// Output held for the next frame: waits wake by `settle_at` (ns, 0: nothing due) and run `settle`.
 pub var settle: ?*const fn () void = null;

@@ -167,7 +167,7 @@ Your scratch `HOME` is part of the contract. awl reads, if present:
 - `$HOME/.local/state/omarchy/local-ai/gateway.key`: sent only when `AWL_KEY` is unset and `AWL_URL` is `localhost` or `127.*`.
 - `$HOME/.local/state/omarchy/current/theme/colors.toml`: theme colors (read under `-p` too, unused there).
 
-Under `-p` it writes only session files (plus, with `AWL_CTX_MODE=fresh`, a `view-<pid>.txt` next
+Under `-p` it writes only session files (plus a `view-<pid>.txt` next
 to them for the run's duration). The TUI also keeps a status file next to each session and a
 prompt history file in the state directory. `-p` writes no status file. Like
 every awl it locks its session file while it runs, so another awl that tries to resume that file is refused.
@@ -234,7 +234,7 @@ may appear; a changed or removed one is a breaking change.
 
 | `awl` | Fields |
 |---|---|
-| `start` | Once per process that writes to the file. `how`: `new`, `resume` (`-c`, `-r`) or `rewind`. `version`, `commit` (7 digits or `unknown`), `pid`, `ui` (`print` for `-p`, `tui`, `bg` for a background agent, `sub` for a subagent), `endpoint` (scheme and host only: no path, query or key), `cwd` (the folder this process runs in), `model`, `profile` (the per-model profile's match, `file`, `off` or `none`), `mode`, `sandbox` (`on`, `off`, `missing`), `network` (`ask`, `on`, `off`), `context` (`fresh`, `compact`), `window` (tokens, 0 unknown), `system_bytes`, `elide` (`on`, `off`), `reset_at` (percent), in a git repository `git_branch` (empty when detached) and `git_commit`, and last `instructions`: an array of what the model was given or not ([log.md](log.md)), each `as`, `file`, `bytes`, `state` (`sent`, `out`), and `why`, `hash`, `found`, `listed`, `names` where they apply. |
+| `start` | Once per process that writes to the file. `how`: `new`, `resume` (`-c`, `-r`) or `rewind`. `version`, `commit` (7 digits or `unknown`), `pid`, `ui` (`print` for `-p`, `tui`, `bg` for a background agent, `sub` for a subagent), `endpoint` (scheme and host only: no path, query or key), `cwd` (the folder this process runs in), `model`, `profile` (the per-model profile's match, `file`, `off` or `none`), `mode`, `sandbox` (`on`, `off`, `missing`), `network` (`ask`, `on`, `off`), `context` (`fresh`, `compact`), `window` (tokens, 0 unknown, as it is in the TUI with `AWL_MODEL` set: the server is still being asked), `system_bytes`, `elide` (`on`, `off`), `reset_at` (percent), in a git repository `git_branch` (empty when detached) and `git_commit`, and last `instructions`: an array of what the model was given or not ([log.md](log.md)), each `as`, `file`, `bytes`, `state` (`sent`, `out`), and `why`, `hash`, `found`, `listed`, `names` where they apply. |
 | `prompt` | `by`: `user`, `steer`, `parent` (a subagent's, from the agent that started it), or `awl` (a note awl wrote to the model). `note_lines`: how many lines at the start of the message are a note of awl's, before the user's words. |
 | `typed` | Right after a user message from the TUI, for `/rewind`. `typed`: the prompt as it stood in the input line. In it U+001D, U+001E and U+001F stand for an `@`, `!` and `/` that were pasted, and U+001C stands before and after a long paste. |
 | `request` | One model request; a retry is its own record. `t` is when it was sent, `ms` how long it took, `ttft_ms` how long until the first thinking, text or call arrived and `last_ms` until the last one (when none did: `"ttft_ms":null` and no `last_ms` on a reply; neither key on a failed request with no token, or on a record from before awl kept them), `model` the model asked. `in`, `out`, `cached`: tokens as the server counted them, or bytes / 4 with `estimated: true`. `reasoning_tokens`: of `out`, the reasoning tokens, when the server counts them; `reasoning_hidden: true` when it streamed less than a byte of reasoning per token, so `ttft_ms` is the first visible token, not the first generated. `purpose`: `summary` or `report` when it was not a step. On failure: `error` (awl's error name), and for a server's answer `http` and `detail`; no assistant message follows. |
@@ -320,13 +320,12 @@ also have awl's own, or another name already taken for it; MCP tools get their a
 file keeps the call as the model sent it. An `invalid arguments for TOOL: …` result goes on with
 `. TOOL takes NAME (required), NAME, …` and, for names it does not take, `; this call also had NAME, …`.
 
-In the default context mode (`fresh`), every tool result except `todo`'s then ends with one more
+Every tool result except `todo`'s then ends with one more
 line, after the endings above: `\n[time T, context C of W]` (time since the run started, the context
 used and the window, e.g. `[time 3m12s, context 48k of 180k]`), or `\n[time T]` when the window is
 unknown. With `AWL_DEADLINE` the time has its limit: `[time 3m12s of 15m, context 48k of 180k]`.
 With `AWL_BUDGET_TOKENS` the run's tokens follow, `…, context 48k of 180k, tokens 1.2M of 3M]`; with `AWL_METER=full`
 their parts too, and the cost when `AWL_PRICE` is set: `…, tokens 1.2M (in 1.2M, cached 1.1M, out 22k), cost $0.84]`.
-`AWL_CTX_MODE=compact` leaves it out.
 
 Notes awl adds at the end of a result, each on its own line, for the model's sake:
 `[awl: you have made this exact call N times …]`, `[awl stopped your reply here: at most 16 tool calls

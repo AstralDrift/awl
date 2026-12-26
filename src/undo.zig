@@ -2,7 +2,6 @@
 //! undo puts the newest turn's files back and removes the files that turn created.
 //! Shell commands: before a turn's first command, and after each, the working directory is
 //! recorded as a tree in a git repository of awl's own (<sessions>/undo/<hash of the path>: its
-//! own GIT_DIR, the working directory as work tree, so the project's .git is never read or written;
 //! .gitignore is honoured). Undo puts every path that differs between the turn's first and last
 //! tree back as it was in the first. Not tracked: without git, in $HOME or /, after a snapshot over
 //! its time limit (the session goes on without; /undo says so once), a background job's changes
@@ -126,12 +125,25 @@ pub fn elsewhere() bool {
     return false;
 }
 
-fn drop(tn: u32, first: usize) void {
-    var off = first;
-    var kept = first;
+const undone = std.math.maxInt(u32);
+
+fn drop(tn: u32) void {
+    var may_be_pointed_at: usize = 0;
+    var off: usize = 0;
     while (off < log.len) {
         const r = at(off);
-        if (r.turn != tn) {
+        if (r.kind == .text and r.turn != tn and r.turn != undone) may_be_pointed_at = r.end;
+        off = r.end;
+    }
+    off = 0;
+    var kept: usize = 0;
+    while (off < log.len) {
+        const r = at(off);
+        const out = r.turn == tn or r.turn == undone;
+        if (r.end <= may_be_pointed_at) {
+            if (out) std.mem.writeInt(u32, log.items()[off..][0..4], undone, .little);
+            kept = r.end;
+        } else if (!out) {
             std.mem.copyForwards(u8, log.items()[kept..], log.items()[off..r.end]);
             kept += r.end - off;
         }
@@ -158,7 +170,7 @@ pub fn newest() u32 {
 
 /// Shell trees count once commands changed something between them.
 fn live(r: Rec) bool {
-    return r.kind != .left and (r.kind != .shell or !std.mem.eql(u8, r.bytes[0..40], r.bytes[40..80]));
+    return r.turn != undone and r.kind != .left and (r.kind != .shell or !std.mem.eql(u8, r.bytes[0..40], r.bytes[40..80]));
 }
 
 /// Undo every turn from `from` on, newest first (rewind). Returns files restored or removed.
@@ -176,14 +188,16 @@ pub fn undoFrom(from: u32, write: Write, out: *Buf) usize {
 
 const hdr_len = 23;
 const Kind = enum(u8) { absent, text, shell, left };
-const Rec = struct { turn: u32, kind: Kind, was: Was = .{ .file = 0, .folders = 0 }, path: []const u8, bytes: []const u8, end: usize };
+const kind_in_pieces = 4;
+const Rec = struct { turn: u32, kind: Kind, was: Was = .{ .file = 0, .folders = 0 }, path: []const u8, bytes: []const u8, end: usize, pieces: bool = false };
 
 fn at(off: usize) Rec {
     const b = log.items();
     const pl = std.mem.readInt(u16, b[off + 5 ..][0..2], .little);
     const n = std.mem.readInt(u32, b[off + 7 ..][0..4], .little);
     const p = off + hdr_len;
-    return .{ .turn = std.mem.readInt(u32, b[off..][0..4], .little), .kind = @enumFromInt(b[off + 4]), .was = .{ .file = std.mem.readInt(u16, b[off + 11 ..][0..2], .little), .folders = std.mem.readInt(u16, b[off + 13 ..][0..2], .little), .uid = std.mem.readInt(u32, b[off + 15 ..][0..4], .little), .gid = std.mem.readInt(u32, b[off + 19 ..][0..4], .little) }, .path = b[p .. p + pl], .bytes = b[p + pl .. p + pl + n], .end = p + pl + n };
+    const pieces = b[off + 4] == kind_in_pieces;
+    return .{ .turn = std.mem.readInt(u32, b[off..][0..4], .little), .kind = if (pieces) .text else @enumFromInt(b[off + 4]), .pieces = pieces, .was = .{ .file = std.mem.readInt(u16, b[off + 11 ..][0..2], .little), .folders = std.mem.readInt(u16, b[off + 13 ..][0..2], .little), .uid = std.mem.readInt(u32, b[off + 15 ..][0..4], .little), .gid = std.mem.readInt(u32, b[off + 19 ..][0..4], .little) }, .path = b[p .. p + pl], .bytes = b[p + pl .. p + pl + n], .end = p + pl + n };
 }
 
 pub fn giveBack(fd: i32, was: Was, perm: u32, out: *Buf) void {
@@ -287,9 +301,17 @@ fn commandStarts() void {
 fn shaIn(r: Rec) Sha {
     return switch (r.kind) {
         .left => r.bytes[0..40].*,
-        .text => shaOf(&.{r.bytes}),
+        .text => if (r.pieces) shaOfPieces(piecesOf(r)) else shaOf(&.{r.bytes}),
         else => absent,
     };
+}
+
+fn shaOfPieces(list: []align(1) const Piece) Sha {
+    var len: usize = 0;
+    for (list) |p| len += p.len;
+    var h = startSha(len);
+    for (list) |p| h.update(log.items()[p.at..][0..p.len]);
+    return std.fmt.bytesToHex(h.finalResult(), .lower);
 }
 
 /// Save `path` as it is now, unless this turn already saved it. Returns false when
@@ -373,8 +395,195 @@ fn save(key: []const u8, known: ?Sha) bool {
         got += n;
     }
     const whole = got == st.size and dst.len == st.size;
-    if (!whole or (known != null and std.mem.eql(u8, &known.?, &shaOf(&.{dst})))) log.truncate(start);
+    if (!whole or (known != null and std.mem.eql(u8, &known.?, &shaOf(&.{dst})))) log.truncate(start) else keepAsPieces(start);
     return whole;
+}
+
+const Piece = extern struct { at: u32, len: u32 };
+const pieces_max = 4096;
+const block = 64;
+
+fn piecesOf(r: Rec) []align(1) const Piece {
+    const end = r.bytes.len - 4;
+    const n = std.mem.readInt(u32, r.bytes[end..][0..4], .little);
+    return std.mem.bytesAsSlice(Piece, r.bytes[end - n * @sizeOf(Piece) .. end]);
+}
+
+fn wholeText(r: Rec, room: *Buf) []const u8 {
+    if (!r.pieces) return r.bytes;
+    room.reset();
+    for (piecesOf(r)) |p| room.add(log.items()[p.at..][0..p.len]);
+    return room.items();
+}
+
+fn keepAsPieces(start: usize) void {
+    const r = at(start);
+    const new = r.bytes;
+    if (new.len < 1024) return;
+    var before: ?Rec = null;
+    var off: usize = 0;
+    while (off < start) {
+        const o = at(off);
+        if (o.kind == .text and std.mem.eql(u8, o.path, r.path)) before = o;
+        off = o.end;
+    }
+    var room = Buf.init(max_file);
+    defer room.free();
+    const old = wholeText(before orelse return, &room);
+    const data = r.end - new.len;
+    var d = Pieces{ .before = before.?, .data = data, .own = Buf.init(new.len) };
+    defer d.own.free();
+    defer d.list.free();
+    const head = sameStart(old, new);
+    const tail = sameEnd(old[head..], new[head..]);
+    d.shared(0, head);
+    d.middle(old[0 .. old.len - tail], new[head .. new.len - tail], head);
+    d.shared(old.len - tail, tail);
+    const n: u32 = @intCast(d.list.len / @sizeOf(Piece));
+    if (d.many or d.own.len + d.list.len + 4 > new.len / 2) return;
+    if (!givesBack(d, new)) return;
+    log.items()[start + 4] = kind_in_pieces;
+    std.mem.writeInt(u32, log.items()[start + 7 ..][0..4], @intCast(d.own.len + d.list.len + 4), .little);
+    log.truncate(data);
+    log.add(d.own.items());
+    log.add(d.list.items());
+    log.add(&std.mem.toBytes(std.mem.nativeToLittle(u32, n)));
+}
+
+fn givesBack(d: Pieces, new: []const u8) bool {
+    var pos: usize = 0;
+    for (std.mem.bytesAsSlice(Piece, d.list.items())) |p| {
+        const b = if (p.at >= d.data) d.own.items()[p.at - d.data ..] else log.items()[p.at..];
+        if (p.len > new.len - pos or !std.mem.eql(u8, b[0..p.len], new[pos..][0..p.len])) return false;
+        pos += p.len;
+    }
+    return pos == new.len;
+}
+
+const Pieces = struct {
+    before: Rec,
+    data: usize,
+    own: Buf,
+    list: Buf = Buf.init(pieces_max * @sizeOf(Piece)),
+    many: bool = false,
+    before_k: usize = 0,
+    before_k_at: usize = 0,
+
+    fn add(d: *Pieces, from: usize, len: usize) void {
+        if (len == 0) return;
+        const list = std.mem.bytesAsSlice(Piece, d.list.items());
+        if (list.len > 0) {
+            const last = &list[list.len - 1];
+            if (last.at + last.len == from) {
+                last.len += @intCast(len);
+                return;
+            }
+        }
+        d.many = d.many or list.len == pieces_max;
+        if (!d.many) d.list.add(std.mem.asBytes(&Piece{ .at = @intCast(from), .len = @intCast(len) }));
+    }
+
+    fn only(d: *Pieces, b: []const u8) void {
+        d.add(d.data + d.own.len, b.len);
+        d.own.add(b);
+    }
+
+    fn shared(d: *Pieces, from: usize, len: usize) void {
+        if (len == 0) return;
+        if (!d.before.pieces) return d.add(d.before.end - d.before.bytes.len + from, len);
+        const list = piecesOf(d.before);
+        if (from < d.before_k_at) {
+            d.before_k = 0;
+            d.before_k_at = 0;
+        }
+        var pos = from;
+        while (true) {
+            const p = list[d.before_k];
+            if (pos < d.before_k_at + p.len) {
+                const skip = pos - d.before_k_at;
+                const n = @min(from + len - pos, p.len - skip);
+                d.add(p.at + skip, n);
+                pos += n;
+                if (pos == from + len) return;
+            }
+            d.before_k_at += p.len;
+            d.before_k += 1;
+        }
+    }
+
+    fn middle(d: *Pieces, old: []const u8, new: []const u8, head: usize) void {
+        var in_list: usize = 0;
+        if (old.len - head >= block and new.len >= block) {
+            const size = std.math.ceilPowerOfTwoAssert(usize, (old.len - head) / block * 2);
+            var mem = Buf.init(size * 4);
+            defer mem.free();
+            const slots: []u32 = @alignCast(std.mem.bytesAsSlice(u32, mem.extend(size * 4)));
+            var b = head + (old.len - head) / block * block;
+            while (b > head) {
+                b -= block;
+                slots[slotOf(hashOf(old[b..][0..block]), size)] = @intCast(b + 1);
+            }
+            var i: usize = 0;
+            var h = hashOf(new[0..block]);
+            while (true) {
+                const c = slots[slotOf(h, size)];
+                if (c > 0) {
+                    var from: usize = c - 1;
+                    var len = sameStart(old[from..], new[i..]);
+                    if (len >= block) {
+                        while (i > in_list and from > 0 and new[i - 1] == old[from - 1]) : (len += 1) {
+                            i -= 1;
+                            from -= 1;
+                        }
+                        d.only(new[in_list..i]);
+                        d.shared(from, len);
+                        i += len;
+                        in_list = i;
+                        if (d.many or i + block > new.len) break;
+                        h = hashOf(new[i..][0..block]);
+                        continue;
+                    }
+                }
+                if (i + block >= new.len) break;
+                h = h *% hash_mul +% new[i + block] -% hash_leaves *% new[i];
+                i += 1;
+            }
+        }
+        d.only(new[in_list..]);
+    }
+};
+
+fn sameStart(a: []const u8, b: []const u8) usize {
+    const max = @min(a.len, b.len);
+    var n: usize = 0;
+    while (n + 8 <= max and std.mem.readInt(u64, a[n..][0..8], .little) == std.mem.readInt(u64, b[n..][0..8], .little)) n += 8;
+    while (n < max and a[n] == b[n]) n += 1;
+    return n;
+}
+
+fn sameEnd(a: []const u8, b: []const u8) usize {
+    const max = @min(a.len, b.len);
+    var n: usize = 0;
+    while (n + 8 <= max and std.mem.readInt(u64, a[a.len - n - 8 ..][0..8], .little) == std.mem.readInt(u64, b[b.len - n - 8 ..][0..8], .little)) n += 8;
+    while (n < max and a[a.len - n - 1] == b[b.len - n - 1]) n += 1;
+    return n;
+}
+
+const hash_mul: u32 = 0x01000193;
+const hash_leaves = blk: {
+    var m: u32 = 1;
+    for (0..block) |_| m *%= hash_mul;
+    break :blk m;
+};
+
+fn hashOf(b: *const [block]u8) u32 {
+    var h: u32 = 0;
+    for (b) |c| h = h *% hash_mul +% c;
+    return h;
+}
+
+fn slotOf(h: u32, size: usize) usize {
+    return (h *% 0x9E3779B1 >> 7) & (size - 1);
 }
 
 /// Undo the newest turn that changed files. Lists what happened in `out`; returns the
@@ -456,7 +665,7 @@ fn undoTurn(tn: u32, write: Write, out: *Buf, at_once: bool) usize {
         }
         off = r.end;
     }
-    drop(tn, first);
+    drop(tn);
     return plan.n;
 }
 
@@ -464,6 +673,8 @@ fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void
     var made: std.ArrayList(usize) = .empty;
     var tmp = Buf.init(4096);
     defer tmp.free();
+    var room = Buf.init(max_file);
+    defer room.free();
     var off = first;
     while (off < log.len) {
         const r = at(off);
@@ -472,6 +683,7 @@ fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void
         const rel = inWork(r.path);
         const x = plan.paths.getPtr(rel).?;
         if (x.write != off) continue;
+        const bytes = if (r.kind == .text) wholeText(r, &room) else "";
         var pb: [4097]u8 = undefined;
         const name = sys.z(&pb, r.path);
         const place = placeOf(r.path);
@@ -481,14 +693,14 @@ fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void
             if (!guarded(rel)) if (openParent(rel, c, plan)) |fd| sys.close(fd);
         };
         const folder = openFolder(std.fs.path.dirname(to) orelse "/") catch |e| {
-            plan.stays(rel, e, "", if (r.kind == .text) r.bytes else null, false);
+            plan.stays(rel, e, "", if (r.kind == .text) bytes else null, false);
             continue;
         };
         defer if (folder) |fd| sys.close(fd);
         var lb: [256]u8 = undefined;
         const leaf = leafOf(to, &lb);
         if (place == .elsewhere and (folder == null or inWork(to).len == to.len or sandbox.guardedPath(to) or plan.paths.contains(inWork(to)) or !holds(folder.?, leaf, x.left))) {
-            if (r.kind == .text) plan.stays(rel, error.Failed, "its folder is a link now", r.bytes, false) else if (sys.exists(name)) plan.left("left alone (its folder is a link now)", rel) else plan.gone(rel);
+            if (r.kind == .text) plan.stays(rel, error.Failed, "its folder is a link now", bytes, false) else if (sys.exists(name)) plan.left("left alone (its folder is a link now)", rel) else plan.gone(rel);
             continue;
         }
         if (r.kind == .absent) {
@@ -497,16 +709,16 @@ fn writesUndo(plan: *Plan, first: usize, tn: u32, kind: Kind, write: Write) void
             continue;
         }
         const copy = if (folder) |fd| plan.keepNow(rel, x, fd, leaf) catch |e| {
-            plan.stays(rel, e, "", r.bytes, false);
+            plan.stays(rel, e, "", bytes, false);
             continue;
         } else "";
         if (folder) |fd| if (place == .link) {
             _ = linux.unlinkat(fd, leaf, 0);
         };
         tmp.reset();
-        if (write(to, &.{r.bytes}, r.was, &tmp)) plan.did("restored", rel, x, tmp.items(), copy) else {
+        if (write(to, &.{bytes}, r.was, &tmp)) plan.did("restored", rel, x, tmp.items(), copy) else {
             if (copy.len > 0) tmp.print("; a copy of what was there{s}: {s}", .{ asLink(x.copied_link), copy });
-            plan.stays(rel, error.Failed, tmp.items(), r.bytes, false);
+            plan.stays(rel, error.Failed, tmp.items(), bytes, false);
         }
     }
     while (made.pop()) |o| removeMade(at(o).path, at(o).was.folders);
@@ -542,6 +754,7 @@ var dir_b: [600]u8 = undefined;
 var shadow: []const u8 = ""; // the shadow repository
 var env_b: [8][700]u8 = undefined;
 var env: [16:null]?[*:0]const u8 = @splat(null);
+const env_index = 2;
 var lock_fd: i32 = -1; // shared while the session runs; a session that gets it alone prunes
 /// Files left out of tracking this session (over 16 MB), NUL-separated; /undo names them once.
 var skipped = Buf.init(1 << 20);
@@ -640,6 +853,111 @@ fn setup(state: []const u8) void {
     };
     if (ex.len > 1 and (ex.full() or !writeFile(own(&qb, "exclude"), ex.items(), true))) return;
     shell = .on;
+}
+
+fn seed() bool {
+    var pb: [700]u8 = undefined;
+    const has_the_last_sessions_index = sys.exists(own(&pb, "index"));
+    if (has_the_last_sessions_index) return false;
+    var top: []const u8 = work;
+    var db: [4200]u8 = undefined;
+    const dotgit = while (top.len > 1) : (top = std.fs.path.dirname(top) orelse return false) {
+        const g = std.fmt.bufPrint(&db, "{s}/.git", .{top}) catch return false;
+        if (sys.exists(g)) break g;
+    } else return false;
+    var ob: [4096]u8 = undefined;
+    var cb: [4096]u8 = undefined;
+    var fb: [4200]u8 = undefined;
+    const gitdir = sandbox.gitPointer(dotgit, "gitdir: ", top, &ob) orelse dotgit;
+    const common = sandbox.gitPointer(std.fmt.bufPrint(&fb, "{s}/commondir", .{gitdir}) catch return false, "", gitdir, &cb) orelse gitdir;
+    const packs = std.fmt.bufPrintZ(&fb, "{s}/objects/pack", .{common}) catch return false;
+    has_pack = false;
+    eachEntry(packs, struct {
+        fn f(_: i32, name: []const u8) void {
+            if (std.mem.endsWith(u8, name, ".pack")) has_pack = true;
+        }
+    }.f);
+    if (!has_pack) return false;
+    session.mkdirs(inShadow(&pb, "seed"));
+    const only_packs = inShadow(&pb, "seed/pack");
+    const seeded_before = linux.errno(linux.symlink(packs, only_packs)) != .SUCCESS;
+    if (seeded_before) return false;
+    const copied = copyPacked(top, gitdir);
+    if (!copied) _ = linux.unlink(only_packs);
+    return copied;
+}
+
+var has_pack = false;
+
+fn copyPacked(top: []const u8, gitdir: []const u8) bool {
+    const deadline = sys.nowNs() + first_ms * 2 / 5 * std.time.ns_per_ms;
+    const saved = env;
+    defer env = saved;
+    var pb: [700]u8 = undefined;
+    var to: [700]u8 = undefined;
+    var ab: [800]u8 = undefined;
+    const slot = for (&env, 0..) |e, i| {
+        if (e == null) break i;
+    } else return false;
+    env[slot] = (std.fmt.bufPrintZ(&ab, "GIT_ALTERNATE_OBJECT_DIRECTORIES={s}", .{inShadow(&pb, "seed")}) catch return false).ptr;
+    var list = Buf.init(256 << 20);
+    defer list.free();
+    {
+        const own_index = env[env_index];
+        defer env[env_index] = own_index;
+        var ib: [4200]u8 = undefined;
+        env[env_index] = (std.fmt.bufPrintZ(&ib, "GIT_INDEX_FILE={s}/index", .{gitdir}) catch return false).ptr;
+        if (runGit(&.{ "ls-files", "-s", "-z" }, null, &list, deadline) != 0) return false;
+    }
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var asked: std.AutoHashMapUnmanaged(Sha, void) = .empty;
+    var ask = Buf.init(64 << 20);
+    defer ask.free();
+    var it = std.mem.splitScalar(u8, list.items(), 0);
+    while (it.next()) |e| {
+        if (e.len < 51 or e[49] != '\t' or !inWorkOf(top, e[50..])) continue;
+        const g = asked.getOrPut(a, e[7..47].*) catch return false;
+        if (!g.found_existing) ask.print("{s}\n", .{e[7..47]});
+    }
+    var want = Buf.init(64 << 20);
+    defer want.free();
+    var o = Buf.init(128 << 20);
+    defer o.free();
+    const rounds_of_delta_bases = 10;
+    const few = 100 * (@sizeOf(Sha) + 1);
+    for (0..rounds_of_delta_bases) |_| {
+        if (ask.len < few and want.len > 0) break;
+        o.reset();
+        if (ask.full() or !writeFile(own(&pb, "in"), ask.items(), false) or
+            runGit(&.{ "cat-file", "--batch-check=%(objectname) %(deltabase) %(objectsize)" }, own(&pb, "in").ptr, &o, deadline) != 0) return false;
+        ask.reset();
+        var lines = std.mem.tokenizeScalar(u8, o.items(), '\n');
+        while (lines.next()) |l| {
+            const missing = l.len < 83;
+            if (missing) continue;
+            const size = std.fmt.parseInt(u64, l[82..], 10) catch continue;
+            if (size > max_file) continue;
+            want.print("{s}\n", .{l[0..40]});
+            const base = l[41..81].*;
+            if (std.mem.eql(u8, &base, &absent)) continue;
+            const g = asked.getOrPut(a, base) catch return false;
+            if (!g.found_existing) ask.print("{s}\n", .{&base});
+        }
+    }
+    return want.len > 0 and !want.full() and writeFile(own(&pb, "in"), want.items(), false) and
+        runGit(&.{ "-c", "pack.compression=1", "pack-objects", "-q", "--window=0", "--delta-base-offset", inShadow(&to, "objects/pack/pack").ptr }, own(&pb, "in").ptr, null, deadline) == 0;
+}
+
+fn inWorkOf(top: []const u8, path: []const u8) bool {
+    if (work.len > top.len and !(std.mem.startsWith(u8, path, work[top.len + 1 ..]) and path.len > work.len - top.len - 1 and path[work.len - top.len - 1] == '/')) return false;
+    for (sandbox.hiddenPaths()) |h| {
+        if (h.len <= top.len + 1 or !std.mem.startsWith(u8, h, top) or h[top.len] != '/') continue;
+        const rel = h[top.len + 1 ..];
+        if (std.mem.startsWith(u8, path, rel) and (path.len == rel.len or path[rel.len] == '/')) return false;
+    }
+    return true;
 }
 
 const LOCK_SH = 1;
@@ -811,8 +1129,10 @@ fn tree(tb: *[40]u8) bool {
         stopShell(why);
         return false;
     };
+    const before_seed = sys.nowNs();
+    const start = if (first_snap and seed()) before_seed else sys.nowNs();
     timed_out = false;
-    const deadline = sys.nowNs() + @as(u64, if (first_snap) first_ms else next_ms) * std.time.ns_per_ms;
+    const deadline = start + @as(u64, if (first_snap) first_ms else next_ms) * std.time.ns_per_ms;
     const was_first = first_snap;
     first_snap = false;
     var o = Buf.init(4096);
@@ -954,13 +1274,20 @@ fn inList(list: []const u8, p: []const u8) bool {
     return false;
 }
 
+const Left = std.StringHashMapUnmanaged(void);
+
+fn leftSet(a: std.mem.Allocator, kept_list: []const u8) !Left {
+    var set: Left = .empty;
+    try set.ensureTotalCapacity(a, @intCast(std.mem.countScalar(u8, kept_list, 0) + 1));
+    var it = std.mem.tokenizeScalar(u8, kept_list, 0);
+    while (it.next()) |e| set.putAssumeCapacity(e, {});
+    return set;
+}
+
 /// `p` is in `list` (ls-files -o --directory: what the first tree left out) or under a folder there.
-fn covered(list: []const u8, p: []const u8) bool {
-    var it = std.mem.splitScalar(u8, list, 0);
-    while (it.next()) |e| {
-        if (e.len == 0) continue;
-        if (std.mem.eql(u8, e, p) or (e[e.len - 1] == '/' and std.mem.startsWith(u8, p, e))) return true;
-    }
+fn covered(list: *const Left, p: []const u8) bool {
+    if (list.contains(p)) return true;
+    for (p, 1..) |c, k| if (c == '/' and list.contains(p[0..k])) return true;
     return false;
 }
 
@@ -1376,7 +1703,7 @@ fn removeFolder(path: []const u8) bool {
     return linux.errno(linux.unlinkat(dfd, leafOf(path, &lb), linux.AT.REMOVEDIR)) == .SUCCESS;
 }
 
-const Met = struct { link: bool, sha: []const u8, bytes: ?[]const u8 = null };
+const Met = struct { link: bool, sha: []const u8, rec: ?usize = null };
 const Info = struct {
     write: ?usize = null,
     rec: ?usize = null,
@@ -1413,7 +1740,7 @@ const Plan = struct {
     blobs: Buf = Buf.init(4096),
     ignored: Buf = Buf.init(64 << 20),
     texts: std.StringHashMapUnmanaged([]const u8) = .empty,
-    lefts: std.AutoHashMapUnmanaged(usize, []const u8) = .empty,
+    lefts: std.AutoHashMapUnmanaged(usize, Left) = .empty,
     modes: std.AutoHashMapUnmanaged(usize, Modes) = .empty,
     ign: ?usize = null,
     dir: []const u8 = "",
@@ -1453,11 +1780,12 @@ const Plan = struct {
         return g.value_ptr;
     }
 
-    fn leftOut(p: *Plan, rec: usize) ![]const u8 {
-        const g = try p.lefts.getOrPut(p.a, rec);
+    fn leftOut(p: *Plan, rec: usize) !*const Left {
+        if (p.lefts.getPtr(rec)) |l| return l;
         var lb: [700]u8 = undefined;
-        if (!g.found_existing) g.value_ptr.* = readAll(p.a, leftFile(&lb, logAt(rec))) orelse return error.Git;
-        return g.value_ptr.*;
+        const set = try leftSet(p.a, readAll(p.a, leftFile(&lb, logAt(rec))) orelse return error.Git);
+        try p.lefts.put(p.a, rec, set);
+        return p.lefts.getPtr(rec).?;
     }
 
     fn read(p: *Plan, first: usize, tn: u32, commands: bool) error{ Git, TooMuch, OutOfMemory }!void {
@@ -1471,11 +1799,11 @@ const Plan = struct {
                 .left => (try p.at(inWork(r.path))).left = r.bytes,
                 .text, .absent => {
                     const x = try p.at(inWork(r.path));
-                    const sha: []const u8 = if (r.kind == .text) try p.a.dupe(u8, &shaOf(&.{r.bytes})) else &absent;
+                    const sha: []const u8 = if (r.kind == .text) try p.a.dupe(u8, &shaIn(r)) else &absent;
                     if (x.write == null and x.rec == null) {
                         x.write = o;
                         x.sha = sha;
-                    } else try x.meet(p.a, .{ .link = false, .sha = sha, .bytes = r.bytes });
+                    } else try x.meet(p.a, .{ .link = false, .sha = sha, .rec = o });
                 },
                 .shell => if (commands and live(r)) {
                     try recs.append(p.a, o);
@@ -1504,7 +1832,7 @@ const Plan = struct {
         var want = Buf.init(64 << 20);
         defer want.free();
         for (p.paths.keys(), p.paths.values()) |path, *x| {
-            for (x.met.items) |m| if (m.bytes == null) want.print("{s}\n", .{m.sha});
+            for (x.met.items) |m| if (m.rec == null) want.print("{s}\n", .{m.sha});
             if (x.write != null or x.rec == null) continue;
             if (std.mem.indexOf(u8, path, ".awl-refused") != null or guarded(path)) {
                 x.act = .guarded;
@@ -1550,7 +1878,9 @@ const Plan = struct {
         var pos: usize = 0;
         while (pos < p.blobs.len) {
             const sha = p.blobs.items()[pos..][0..40];
-            try p.texts.put(p.a, sha, nextBlob(p.blobs.items(), &pos) orelse return error.Git);
+            const text = nextBlob(p.blobs.items(), &pos) orelse return error.Git;
+            if (!std.mem.eql(u8, sha, &shaOf(&.{text}))) return error.Git;
+            try p.texts.put(p.a, sha, text);
         }
         var shas = std.mem.tokenizeScalar(u8, want.items(), '\n');
         while (shas.next()) |sha| if (!p.texts.contains(sha)) return error.Git;
@@ -1642,9 +1972,11 @@ const Plan = struct {
     }
 
     fn keepMet(p: *Plan) void {
+        var room = Buf.init(max_file);
+        defer room.free();
         for (p.paths.keys(), p.paths.values()) |path, *x| for (x.met.items) |m| {
             if (std.mem.eql(u8, m.sha, &x.copied)) continue;
-            const copy = p.keep(path, m.link, m.bytes orelse p.texts.get(m.sha) orelse "", null) orelse {
+            const copy = p.keep(path, m.link, if (m.rec) |o| wholeText(logAt(o), &room) else p.texts.get(m.sha) orelse "", null) orelse {
                 p.stuck = true;
                 if (p.says(.stays)) p.out.print("{s} held another {s} during that turn, and no copy of it could be kept\n", .{ asText(path), if (m.link) "link" else "text" });
                 continue;
@@ -1840,7 +2172,7 @@ fn shellRemove(p: *Plan) void {
             var dp = path;
             while (std.mem.lastIndexOfScalar(u8, dp, '/')) |k| {
                 dp = dp[0..k];
-                if (covered(p.lefts.get(x.rec.?).?, dp) or !removeFolder(dp)) break;
+                if (covered(p.lefts.getPtr(x.rec.?).?, dp) or !removeFolder(dp)) break;
             }
         },
     };
@@ -1853,7 +2185,7 @@ fn shellPut(p: *Plan) void {
     };
     var named: usize = 0;
     var ig = std.mem.tokenizeScalar(u8, p.ignored.items(), 0);
-    while (ig.next()) |f| if (!covered(p.lefts.get(p.ign.?).?, f)) {
+    while (ig.next()) |f| if (!covered(p.lefts.getPtr(p.ign.?).?, f)) {
         if (named < list_max) p.out.print("left in place (new since that turn's command changed a .gitignore that ignores it): {s}\n", .{asText(f)});
         named += 1;
     };
@@ -2378,13 +2710,50 @@ test "diff-tree and cat-file output, covered, excludeLine and plainPath" {
     try t.expectEqualStrings("x\ny", nextBlob(b, &bp).?);
     try t.expectEqualStrings("", nextBlob(b, &bp).?);
     try t.expect(nextBlob(b, &bp) == null);
-    try t.expect(covered("ign/\x00.env\x00", "ign/a/b") and covered("ign/\x00.env\x00", ".env") and !covered("ign/\x00.env\x00", "ignx") and !covered("ign/\x00", "ign"));
+    var l = try leftSet(t.allocator, "ign/\x00.env\x00");
+    defer l.deinit(t.allocator);
+    try t.expect(covered(&l, "ign/a/b") and covered(&l, ".env") and !covered(&l, "ignx") and !covered(&l, "ign"));
     var ex = Buf.init(4096);
     defer ex.free();
     try t.expect(excludeLine(&ex, "a b/*[x]?\\") and !excludeLine(&ex, "a\nb"));
     try t.expectEqualStrings("/a\\ b/\\*\\[x]\\?\\\\\n", ex.items());
     try t.expect(plainPath("a/b.txt"));
     try t.expect(!plainPath(".git/index") and !plainPath("sub/.git/HEAD") and !plainPath("a/../b") and !plainPath("a//b"));
+}
+
+test "covered says what a scan of the whole left-out list says" {
+    const scan = struct {
+        fn covered(list: []const u8, p: []const u8) bool {
+            var it = std.mem.tokenizeScalar(u8, list, 0);
+            while (it.next()) |e| if (std.mem.eql(u8, e, p) or (e[e.len - 1] == '/' and std.mem.startsWith(u8, p, e))) return true;
+            return false;
+        }
+    }.covered;
+    const share_a_start = [_][]const u8{ "ign", "ignx", "i", ".env", "a b", "x.o" };
+    var rng = std.Random.DefaultPrng.init(40);
+    const r = rng.random();
+    var yes: usize = 0;
+    var no: usize = 0;
+    for (0..400) |_| {
+        var list = Buf.init(1 << 16);
+        defer list.free();
+        for (0..r.uintLessThan(usize, 12)) |_| {
+            for (0..r.uintLessThan(usize, 3)) |_| list.print("{s}/", .{share_a_start[r.uintLessThan(usize, share_a_start.len)]});
+            list.print("{s}{s}\x00", .{ share_a_start[r.uintLessThan(usize, share_a_start.len)], if (r.boolean()) "/" else "" });
+        }
+        var set = try leftSet(t.allocator, list.items());
+        defer set.deinit(t.allocator);
+        for (0..50) |_| {
+            var p = Buf.init(4096);
+            defer p.free();
+            for (0..r.uintLessThan(usize, 4)) |_| p.print("{s}/", .{share_a_start[r.uintLessThan(usize, share_a_start.len)]});
+            p.print("{s}{s}", .{ share_a_start[r.uintLessThan(usize, share_a_start.len)], if (r.uintLessThan(u8, 4) == 0) "/" else "" });
+            const want = scan(list.items(), p.items());
+            try t.expectEqual(want, covered(&set, p.items()));
+            if (want) yes += 1 else no += 1;
+        }
+    }
+    try t.expect(yes > 1000 and no > 1000);
 }
 
 /// A fresh working directory /tmp/awl-undo-<pid>-<name> (and its state next to it) with tracking set up.
@@ -2617,6 +2986,93 @@ test "2: undo never removes what was there before the turn but outside its first
     try t.expect(std.mem.indexOf(u8, out.items(), "left alone (it was there before that turn, untracked): .env") != null);
 }
 
+fn expectObjects(want: []const u8) !void {
+    var o = Buf.init(4096);
+    defer o.free();
+    try t.expectEqual(@as(?u8, 0), runGit(&.{ "count-objects", "-v" }, null, &o, sys.nowNs() + 10 * std.time.ns_per_s));
+    var got = Buf.init(4096);
+    defer got.free();
+    var it = std.mem.tokenizeScalar(u8, o.items(), '\n');
+    while (it.next()) |l| if (std.mem.startsWith(u8, l, "count:") or std.mem.startsWith(u8, l, "in-pack:")) got.print("{s} ", .{l});
+    try t.expectEqualStrings(want, got.items());
+}
+
+const as_t = "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t; ";
+
+test "a git project's packed files are copied, not compressed again: the tree is the same, with a filter, UTF-16 and line ends too" {
+    const made = as_t ++ "git init -q; git config gc.auto 0; printf 'a filter=up\nw working-tree-encoding=UTF-16LE\nc text eol=crlf\n' >.gitattributes; " ++
+        "git config filter.up.clean 'tr a-z A-Z'; echo lower >a; printf 'h\\0i\\0' >w; printf 'x\\r\\n' >c; echo plain >p; seq 2000 >'n 1'; " ++
+        "echo old >m; echo d >d; mkdir s; echo in >s/f; ln -s p l; echo i >i; ";
+    const commit = "git add -A; git commit -qm m; git repack -adq; ";
+    const cases = [_]struct { what: []const u8, run: []const u8, objects: []const u8 }{
+        .{ .what = "no index", .run = "", .objects = "count: 13 in-pack: 0 " },
+        .{ .what = "loose objects only", .run = "git add -A; git commit -qm m; ", .objects = "count: 13 in-pack: 0 " },
+        .{ .what = "packed: all but a, w, c, m, u and the trees are copied", .run = commit, .objects = "count: 7 in-pack: 11 " },
+        .{ .what = "index v4", .run = "git add -A; git update-index --index-version 4; git commit -qm m; git repack -adq; ", .objects = "count: 7 in-pack: 11 " },
+        .{ .what = "a delta whose base is in the history", .run = "seq 2001 >'n 1'; git add -A; git commit -qm m; seq 2000 >'n 1'; git add -A; git commit -qm m; git repack -adfq --window=50; ", .objects = "" },
+        .{ .what = "an index cut short", .run = commit ++ "head -c 300 .git/index >x; mv x .git/index; ", .objects = "" },
+        .{ .what = "a pack cut short", .run = commit ++ "chmod -R u+w .git/objects; for p in .git/objects/pack/*.pack; do head -c 90 $p >x; mv x $p; done; ", .objects = "" },
+    };
+    var first: Sha = undefined;
+    for (cases, 0..) |c, i| {
+        var f = Fix{};
+        var nb: [32]u8 = undefined;
+        try f.init(try std.fmt.bufPrint(&nb, "seed{d}", .{i}));
+        defer f.deinit();
+        var cb: [1900]u8 = undefined;
+        f.sh(try std.fmt.bufPrint(&cb, "{s}{s}echo i >.gitignore; echo new >m; rm d; echo u >u", .{ made, c.run }));
+        var tb: Sha = undefined;
+        errdefer std.debug.print("{s}\n", .{c.what});
+        try t.expect(tree(&tb));
+        if (i == 0) first = tb;
+        try t.expectEqualStrings(&first, &tb);
+        if (c.objects.len > 0) try expectObjects(c.objects);
+    }
+}
+
+test "undo does not need the project's .git: removed, or its objects deleted" {
+    var f = Fix{};
+    try f.init("gone");
+    defer f.deinit();
+    f.sh(as_t ++ "git init -q; echo main >m; git add -A; git commit -qm m; git checkout -qb side; mkdir d; seq 3000 >d/one; echo two >two; git add -A; git commit -qm s; git repack -adq");
+    var out = Buf.init(8192);
+    defer out.free();
+    newTurn();
+    shellBefore();
+    try expectObjects("count: 2 in-pack: 3 ");
+    f.sh("git checkout -q -; git branch -qD side; git reflog expire --expire=now --all; git gc -q --prune=now");
+    shellAfter();
+    try t.expect(!f.has("two"));
+    try t.expectEqual(@as(usize, 2), undo(&fakeWrite, &out));
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("two\n", try f.read("two", &rb));
+    f.sh("seq 3000 | cmp - d/one && echo same >same");
+    try t.expect(f.has("same"));
+    try t.expectEqual(@as(usize, 2), f.turnUndo("rm -rf .git m two", &out));
+    try t.expectEqualStrings("two\n", try f.read("two", &rb));
+    try t.expectEqualStrings("main\n", try f.read("m", &rb));
+}
+
+test "copied from the project's packs: only what the working directory holds and nothing hidden, also in a linked worktree" {
+    var f = Fix{};
+    try f.init("top/sub");
+    var tb: Sha = undefined;
+    var cb: [400]u8 = undefined;
+    defer {
+        f.deinit();
+        shTest(std.fmt.bufPrintZ(&cb, "rm -rf {s}", .{std.fs.path.dirname(f.d).?}) catch unreachable);
+    }
+    f.sh("cd ..; " ++ as_t ++ "git init -q; echo no >no; mkdir subs; echo no2 >subs/x; echo one >sub/one; mkdir sub/s; echo two >sub/s/two; git add no subs sub; git commit -qm m; git repack -adq");
+    try t.expect(tree(&tb));
+    try expectObjects("count: 2 in-pack: 2 ");
+    var g = Fix{};
+    try g.init("linked");
+    defer g.deinit();
+    g.sh(try std.fmt.bufPrint(&cb, "git -C {s}/.. worktree add -q --detach {s}", .{ f.d, g.d }));
+    try t.expect(tree(&tb));
+    try expectObjects("count: 4 in-pack: 4 ");
+}
+
 test "3: bytes come back as they were, whatever .gitattributes says" {
     var f = Fix{};
     try f.init("crlf");
@@ -2753,7 +3209,7 @@ test "R2: a file made unreadable between turns is left out, not written back wit
     f.sh("echo v1 >x");
     var tb: [40]u8 = undefined;
     try t.expect(tree(&tb)); // an earlier turn (or session) recorded x
-    f.sh("sleep 1; echo v2-user >x; chmod 000 x"); // the user, between turns
+    f.sh("echo v2-user >x; chmod 000 x"); // the user, between turns
     var out = Buf.init(8192);
     defer out.free();
     _ = f.turnUndo("chmod 644 x", &out);
@@ -2945,6 +3401,206 @@ test "what a first tree leaves out is kept in the shadow repository, not in the 
     try t.expectEqual(@as(usize, hdr_len + 84), log.len);
 }
 
+const Saved = struct { turn: u32, name: u8, from: usize, len: usize };
+
+fn expectSaved(f: *Fix, want: []const Saved, bytes: []const u8) !void {
+    var room = Buf.init(max_file);
+    defer room.free();
+    var pb: [200]u8 = undefined;
+    var off: usize = 0;
+    var k: usize = 0;
+    while (off < log.len) {
+        const r = at(off);
+        off = r.end;
+        if (r.kind != .text or r.turn == undone) continue;
+        const w = want[k];
+        const was = bytes[w.from..][0..w.len];
+        try t.expectEqual(w.turn, r.turn);
+        try t.expectEqualStrings(f.path(&.{w.name}, &pb), r.path);
+        try t.expect(std.mem.eql(u8, was, wholeText(r, &room)));
+        try t.expectEqualStrings(&shaOf(&.{was}), &shaIn(r));
+        k += 1;
+    }
+    try t.expectEqual(want.len, k);
+}
+
+fn edited(rnd: std.Random, now: *Buf) void {
+    for (0..1 + rnd.uintLessThan(usize, 5)) |_| {
+        var next = Buf.init(4 << 20);
+        defer next.free();
+        const from = rnd.uintAtMost(usize, now.len);
+        const n = @min(now.len - from, rnd.uintLessThan(usize, if (rnd.uintLessThan(u32, 30) == 0) 1 << 17 else 300));
+        const fresh = rnd.uintLessThan(u32, 60) == 0;
+        if (!fresh) next.add(now.items()[0..from]);
+        for (0..if (fresh) 900 else rnd.uintLessThan(usize, 12)) |_| next.print("new {d}\n", .{rnd.int(u64)});
+        next.add(now.items()[from + n ..]);
+        if (rnd.boolean()) next.add(now.items()[from..][0..n]);
+        now.reset();
+        now.add(next.items());
+    }
+}
+
+test "a file edited in many turns is held once, and each /undo gives the bytes of its turn back" {
+    var f = Fix{};
+    try f.init("pieces");
+    defer f.deinit();
+    var pb: [200]u8 = undefined;
+    const p = f.path("a", &pb);
+    var now = Buf.init(4 << 20);
+    defer now.free();
+    var all = Buf.init(64 << 20);
+    defer all.free();
+    var rnd = std.Random.DefaultPrng.init(7);
+    for (0..5000) |i| now.print("line {d} {d}\n", .{ i, rnd.random().int(u32) });
+    var ends: [61]usize = @splat(0);
+    for (0..60) |k| {
+        try fileTest(p, now.items());
+        all.add(now.items());
+        ends[k + 1] = all.len;
+        newTurn();
+        const before = mark();
+        try t.expect(snapshot(p));
+        const after = mark();
+        try t.expect(after > before and snapshot(p) and mark() == after);
+        const at_ = rnd.random().uintLessThan(usize, now.len - 20);
+        @memcpy(now.items()[at_..][0..8], "changed\n");
+        try t.expect(fakeWrite(p, &.{now.items()}, null, &all));
+        try t.expect(snapshot(p) and mark() > after);
+        forget(after);
+        try t.expectEqual(after, mark());
+    }
+    try t.expect(log.len < 2 * ends[1]);
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var rb: [1 << 19]u8 = undefined;
+    var k: usize = 60;
+    while (k > 0) {
+        k -= 1;
+        try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+        try t.expect(std.mem.eql(u8, all.items()[ends[k]..ends[k + 1]], try f.read("a", &rb)));
+    }
+    try t.expectEqual(@as(usize, 0), log.len);
+}
+
+test "conversations that edit the same files undo their turns in any order, and every other turn keeps its bytes" {
+    var f = Fix{};
+    try f.init("mixed");
+    defer f.deinit();
+    const path_was = session.path;
+    defer session.path = path_was;
+    f.sh("touch s0.jsonl s1.jsonl s2.jsonl");
+    var sb: [3][200]u8 = undefined;
+    var talks: [3][]const u8 = undefined;
+    for (&talks, 0..) |*s, i| s.* = f.path(([_][]const u8{ "s0.jsonl", "s1.jsonl", "s2.jsonl" })[i], &sb[i]);
+    var prng = std.Random.DefaultPrng.init(11);
+    const rnd = prng.random();
+    var bytes = Buf.init(256 << 20);
+    defer bytes.free();
+    var want: std.ArrayList(Saved) = .empty;
+    defer want.deinit(t.allocator);
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    var now = Buf.init(4 << 20);
+    defer now.free();
+    var pb: [200]u8 = undefined;
+    for ("abc") |c| {
+        now.reset();
+        for (0..1500) |i| now.print("{c} {d} {d}\n", .{ c, i, rnd.int(u32) });
+        try fileTest(f.path(&.{c}, &pb), now.items());
+    }
+    var between: usize = 0;
+    for (0..400) |step| {
+        if (step == 150) {
+            forked(talks[0], talks[1]);
+            f.sh("rm s0.jsonl");
+        }
+        session.path = talks[if (step < 150) rnd.uintLessThan(usize, 3) else 1 + rnd.uintLessThan(usize, 2)];
+        out.reset();
+        if (rnd.uintLessThan(u32, 5) < 3) {
+            newTurn();
+            for ("abc") |c| if (rnd.boolean()) {
+                const p = f.path(&.{c}, &pb);
+                now.reset();
+                now.add(readAll(std.heap.page_allocator, p).?);
+                try want.append(t.allocator, .{ .turn = turn, .name = c, .from = bytes.len, .len = now.len });
+                bytes.add(now.items());
+                edited(rnd, &now);
+                try change(p, now.items());
+            };
+        } else {
+            const tn = newest();
+            if (tn == 0) continue;
+            const back = rnd.uintLessThan(u32, 6) == 0;
+            const from = if (back) tn -| 4 + 1 else tn;
+            var gone_: [8]u32 = @splat(0);
+            var n: usize = 0;
+            var u = tn;
+            while (u >= from and u > 0) : (u -= 1) if (mine(u)) {
+                gone_[n] = u;
+                n += 1;
+            };
+            _ = if (back) undoFrom(from, &fakeWrite, &out) else undo(&fakeWrite, &out);
+            var k: usize = want.items.len;
+            var last: [3]?Saved = @splat(null);
+            while (k > 0) {
+                k -= 1;
+                if (std.mem.indexOfScalar(u32, gone_[0..n], want.items[k].turn) == null) continue;
+                const w = want.orderedRemove(k);
+                last[w.name - 'a'] = w;
+                between += @intFromBool(k < want.items.len);
+            }
+            for (last) |l| if (l) |w| {
+                const got = readAll(std.heap.page_allocator, f.path(&.{w.name}, &pb)).?;
+                try t.expect(std.mem.eql(u8, bytes.items()[w.from..][0..w.len], got));
+            };
+        }
+        try expectSaved(&f, want.items, bytes.items());
+    }
+    try t.expect(between > 20 and want.items.len > 20);
+    for (talks[1..]) |s| {
+        session.path = s;
+        _ = undoFrom(1, &fakeWrite, &out);
+    }
+    try t.expectEqual(@as(usize, 0), log.len);
+}
+
+test "a text held as pieces is whole in the copies that /undo makes" {
+    var f = Fix{};
+    try f.init("piececopy");
+    defer f.deinit();
+    var pb: [200]u8 = undefined;
+    const p = f.path("a", &pb);
+    var one = Buf.init(1 << 16);
+    defer one.free();
+    for (0..500) |i| one.print("line {d}\n", .{i});
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var rb: [1 << 16]u8 = undefined;
+    var two_b: [1 << 16]u8 = undefined;
+    const two = try std.fmt.bufPrint(&two_b, "{s}by hand\n", .{one.items()});
+    try fileTest(p, one.items());
+    newTurn();
+    try change(p, "short\n");
+    newTurn();
+    try fileTest(p, one.items());
+    try t.expect(snapshot(p));
+    try fileTest(p, two);
+    try t.expect(snapshot(p));
+    var off: usize = 0;
+    var n: usize = 0;
+    while (off < log.len) : (off = at(off).end) n += @intFromBool(at(off).pieces);
+    try t.expectEqual(@as(usize, 2), n);
+    try fileTest(p, "by hand again\n");
+    const no = struct {
+        fn no(_: []const u8, _: []const []const u8, _: ?Was, _: *Buf) bool {
+            return false;
+        }
+    }.no;
+    _ = undo(&no, &out);
+    try t.expectEqualStrings(one.items(), try copyNamed(&out, " (a copy of what it was before that turn: ", &rb));
+    try t.expectEqualStrings(two, try copyNamed(&out, " held another text during that turn (a copy of it: ", &rb));
+}
+
 test "with the undo log full a file is not saved, and no record is cut short" {
     const kept = log;
     defer log = kept;
@@ -3024,7 +3680,7 @@ test "X1: a file in a folder made unreadable between turns is left out, not writ
     f.sh("mkdir d; echo v1 >d/x");
     var tb: [40]u8 = undefined;
     try t.expect(tree(&tb));
-    f.sh("sleep 1; echo v2-user >d/x; chmod 000 d");
+    f.sh("echo v2-user >d/x; chmod 000 d");
     var out = Buf.init(8192);
     defer out.free();
     _ = f.turnUndo("chmod 755 d", &out);
@@ -3070,6 +3726,24 @@ test "X6: a blob missing from the shadow repository: nothing changes" {
     var rb: [64]u8 = undefined;
     try t.expectEqualStrings("v2\n", try f.read("a.txt", &rb));
     try t.expect(f.has("b.txt"));
+}
+
+test "X7: an object in the shadow repository that is not what its name says: nothing changes" {
+    var f = Fix{};
+    try f.init("x7");
+    defer f.deinit();
+    f.sh("echo v1-unique-x7 >a.txt; echo other >o.txt");
+    var out = Buf.init(8192);
+    defer out.free();
+    newTurn();
+    shellBefore();
+    f.sh("echo v2 >a.txt");
+    shellAfter();
+    var cb: [700]u8 = undefined;
+    f.sh(try std.fmt.bufPrint(&cb, "o() {{ h=$(echo $1 | git hash-object --stdin); echo {s}/objects/${{h%${{h#??}}}}/${{h#??}}; }}; cp -f $(o other) $(o v1-unique-x7)", .{shadow}));
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    var rb: [64]u8 = undefined;
+    try t.expectEqualStrings("v2\n", try f.read("a.txt", &rb));
 }
 
 test "a first snapshot over its time limit, before any command ran, skips the folder for a day" {
@@ -3284,10 +3958,13 @@ test "AWL_SANDBOX_HIDE: undo leaves hidden paths out of its snapshots and never 
     }
     sandbox.root = try std.fmt.bufPrint(&nb, "/tmp/awl-undo-{d}-hide", .{linux.getpid()});
     sys.envp = &.{"AWL_SANDBOX_HIDE=secret.txt:keys"};
-    var f = Fix{ .pre = "echo s1 >secret.txt; mkdir keys; echo k1 >keys/a; echo x1 >x.txt" };
+    var f = Fix{ .pre = "echo s1 >secret.txt; mkdir keys; echo k1 >keys/a; echo x1 >x.txt; " ++ as_t ++ "git init -q; git add -A; git commit -qm m; git repack -adq" };
     try f.init("hide");
     defer f.deinit();
     try t.expectEqual(@as(usize, 2), sandbox.hiddenPaths().len);
+    var hb: Sha = undefined;
+    try t.expect(tree(&hb));
+    try expectObjects("count: 1 in-pack: 1 ");
     var out = Buf.init(4096);
     defer out.free();
     _ = f.turnUndo("echo s2 >secret.txt; rm keys/a; echo k2 >keys/b; echo x2 >x.txt", &out);

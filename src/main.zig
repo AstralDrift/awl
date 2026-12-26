@@ -106,7 +106,6 @@ const usage =
     \\     AWL_VIEW (compact, normal, detailed or behind: how much of the work shows; Ctrl-O cycles)
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default: the view's)
     \\     AWL_THINK_ROWS (reasoning rows at most in peek, 0: off; default: from the window's height)
-    \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
     \\     AWL_ELIDE (on: trim old tool outputs from 60%; default off, so the cache prefix lasts to the reset)
     \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 85)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
@@ -377,9 +376,10 @@ fn run(init: std.process.Init.Minimal) u8 {
     }
     if (prompt == null) tui.takeKeys();
     var no_server = false;
-    const info: ?llm.ModelInfo = llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
-        error.Tls => die("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ agent.cfg.url.host, @import("tls.zig").detail }),
-        error.Connect, error.Closed, error.Timeout => blk: {
+    const later = prompt == null and want != null and sys.isatty(sys.stdin) and sys.isatty(sys.stdout) and @import("listing.zig").ask(agent.cfg, want.?, &listed);
+    const info: ?llm.ModelInfo = if (later) null else llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
+        error.Tls => noTls(@import("tls.zig").detail),
+        error.Connect, error.Closed, error.Lost, error.Timeout => blk: {
             no_server = true;
             break :blk null;
         },
@@ -654,6 +654,20 @@ fn noModel(no_server: bool) noreturn {
     die("the server at {s} answers but lists no model{s}. Load one there, or name it:\n  export AWL_MODEL=NAME", .{ host, if (llm.last_status == 200) "" else " (is it a model server?)" });
 }
 
+fn noTls(why: []const u8) noreturn {
+    die("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ agent.cfg.url.host, why });
+}
+
+fn listed(s: @import("listing.zig").Said) void {
+    const m = switch (s) {
+        .tls => |why| noTls(why),
+        .info => |m| m,
+    };
+    if (!std.mem.eql(u8, m.model, agent.cfg.model)) return;
+    if (num("AWL_CTX", u64, 0) == 0) agent.setWindow(m.ctx);
+    agent.listedVision(m.vision);
+}
+
 fn slowServer() void {
     sys.settle_at = 0;
     for ([_][]const u8{ "waiting for the model server at ", agent.cfg.url.host, " (Ctrl-C stops)\n" }) |s| sys.show(sys.stderr, s);
@@ -679,6 +693,7 @@ test {
     _ = @import("redact.zig");
     _ = @import("http.zig");
     _ = @import("llm.zig");
+    _ = @import("listing.zig");
     _ = @import("sys.zig");
     _ = @import("skills.zig");
     _ = @import("tools.zig");

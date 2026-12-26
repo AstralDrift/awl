@@ -87,7 +87,6 @@ better_q = frontier.pareto_lift(0.95, 2000.0, base, edge, decades)
 better_c = frontier.pareto_lift(0.8, 500.0, base, edge, decades)
 check("better on both axes scores more than quality alone", both > better_q, f"{both} vs {better_q}")
 check("better on both axes scores more than cost alone", both > better_c, f"{both} vs {better_c}")
-check("better on both axes scores most among these three", both > better_q and both > better_c)
 
 # remaining_area under 5% refuses.
 # One baseline at pass 1.0 and P = 0.96 covers 0.96 of the square.

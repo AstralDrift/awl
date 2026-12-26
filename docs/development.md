@@ -22,12 +22,12 @@ While you work, from the fastest:
 
     zig build types                                   # compile errors only
     zig build test -Dtest-filter='redact.test.'       # the unit tests with that in "file.test.name"
-    python3 tests/tui_part.py zig-out/bin/awl pastes  # one section of tests/tui.py; --list all names them
+    python3 tests/tui_run.py zig-out/bin/awl pastes   # one section of tests/tui.py; --list all names them
 
 One suite alone, against any binary:
 
-    bash tests/e2e.sh zig-out/bin/awl            # everything; with core, tui1 or tui2 after it, that part
-    python3 tests/tui.py zig-out/bin/awl
+    bash tests/e2e.sh zig-out/bin/awl            # everything; with core or tui after it, that part
+    python3 tests/tui_run.py zig-out/bin/awl            # the TUI alone; with sections of tests/tui.py after it, those
     bash tests/sandbox.sh zig-out/bin/awl
     python3 tests/context.py zig-out/bin/awl 128K   # only the checks with 128K in their name
 
@@ -53,5 +53,9 @@ What a user notices goes in a file of its own, `changelog/NAME.md` ([changelog/R
 - A check added to `tests/e2e.sh` goes before the line `fi # core`.
 - A sandbox promise in [safety.md](safety.md) gets a line in `tests/claims.txt` naming the
   check that proves it.
+- A check that caught a real mistake in awl gets a line in `tests/good.txt`. Lint fails when a
+  check named there is gone.
+- Wait for what the check needs (a line in `$LOG`, a file, a text on the screen), with a limit. A
+  fixed `sleep` is slow on a fast machine and flaky on a slow one.
 
 Measuring a change on real tasks: [benchmarks.md](benchmarks.md). Releases: [releasing.md](releasing.md).

@@ -81,6 +81,8 @@ var last_live: u64 = 0;
 var ino: sys.fd_t = -1; // session directory; -1: poll on the old intervals
 var watch_live = false;
 var watch_list = false;
+var watch_rows = false;
+var written_rows: [max_rows]bool = @splat(false);
 
 /// The inotify fd the view waits on with the keys (-1: none).
 pub fn waitFd() sys.fd_t {
@@ -101,6 +103,8 @@ fn stopWatch() void {
     ino = -1;
     watch_live = false;
     watch_list = false;
+    watch_rows = false;
+    written_rows = @splat(false);
 }
 
 fn startWatch() void {
@@ -113,10 +117,17 @@ fn startWatch() void {
     ino = agents.watchDir(d, mask);
 }
 
-fn listedWithoutLive(live_name: []const u8) bool {
-    const stem = live_name[0 .. live_name.len - ".live".len];
-    for (rows) |*r| if (std.mem.eql(u8, std.fs.path.stem(r.name()), stem)) return !r.has_live;
-    return false;
+fn written(name: []const u8, live: bool) void {
+    const stem = std.fs.path.stem(name);
+    for (rows, 0..) |*r, i| if (std.mem.eql(u8, std.fs.path.stem(r.name()), stem)) {
+        if (live and !r.has_live or r.title_n == 0) watch_list = true;
+        written_rows[i] = true;
+        watch_rows = true;
+        return;
+    };
+    if (live or !all_folders and agents.isForeign(session.start_cwd, name)) return;
+    if (rows.len == max_rows and std.mem.order(u8, name, rows[max_rows - 1].name()) == .lt) return;
+    watch_list = true;
 }
 
 fn drainWatch() void {
@@ -145,12 +156,10 @@ fn drainWatch() void {
                     }
                     const name = ev.getName() orelse continue;
                     const created = ev.mask & (linux.IN.CREATE | linux.IN.DELETE | linux.IN.MOVED_FROM | linux.IN.MOVED_TO) != 0;
-                    if (std.mem.endsWith(u8, name, ".live")) {
-                        watch_live = true;
-                        if (created or listedWithoutLive(name)) watch_list = true;
-                    } else if (created or std.mem.endsWith(u8, name, ".jsonl") or std.mem.endsWith(u8, name, ".title")) {
+                    const live = std.mem.endsWith(u8, name, ".live");
+                    if (created or std.mem.endsWith(u8, name, ".title")) {
                         watch_list = true;
-                    }
+                    } else if (live or std.mem.endsWith(u8, name, ".jsonl")) written(name, live);
                 }
             },
             .INTR => continue,
@@ -203,16 +212,25 @@ pub fn open() void {
     startWatch();
 }
 
+pub fn again() void {
+    out("\x1b[?25l\x1b[H\x1b[2J");
+    last_frame.reset();
+    draw();
+}
+
 /// Give the screen back.
 pub fn close() void {
     on = false;
     stopWatch();
     out("\x1b[0m\x1b[H\x1b[2J\x1b[?25h");
     if (!screen.on) out("\x1b[?1049l");
+    agents.forgetForeign();
     rows_mem.free();
     frame.free();
     last_frame.free();
     pv.free();
+    pv_rows.free();
+    pv_rows_width = null;
     tail.free();
     q_mem.free();
 }
@@ -241,7 +259,7 @@ fn refresh() void {
     jobs = tools.jobViews(&jobs_b);
     if (!std.mem.eql(usize, &was, &jobIds())) rebuild();
     const live_every: u64 = if (ino >= 0) 2000 else 250;
-    if (watch_live or watch_list or now -| last_live > live_every * std.time.ns_per_ms) {
+    if (watch_live or now -| last_live > live_every * std.time.ns_per_ms) {
         last_live = now;
         watch_live = false;
         for (rows) |*r| if (r.has_live) r.refreshLive();
@@ -252,7 +270,12 @@ fn refresh() void {
         last_scan = now;
         watch_list = false;
         rescan();
+    } else if (watch_rows) {
+        for (rows, written_rows[0..rows.len]) |*r, d| if (d) r.refreshFiles();
+        rebuild();
     }
+    if (watch_rows) written_rows = @splat(false);
+    watch_rows = false;
 }
 
 // ---- the list ----
@@ -926,7 +949,7 @@ fn draw() void {
     b.add("\x1b[0m\x1b[K");
     if (cursor) |c| b.print("\x1b[{d};{d}H\x1b[?25h", .{ c[0], c[1] }) else b.add("\x1b[?25l");
     b.add("\x1b[?2026l");
-    if (std.mem.eql(u8, frame.items(), last_frame.items())) return;
+    if (@import("terminal.zig").away or std.mem.eql(u8, frame.items(), last_frame.items())) return;
     out(frame.items());
     last_frame.reset();
     last_frame.add(frame.items());
@@ -1430,6 +1453,8 @@ fn kidRow(o: *Out, k: *const Kid, w: usize, title_w: usize) void {
 
 // ---- the preview: state, the pending question, the conversation's end ----
 
+var pv_rows = Buf.init(4 << 20);
+var pv_rows_width: ?usize = null;
 var pv = Buf.init(8 << 20); // entries: a style byte ('u' you, 'a' the model, 't' a tool), text, 0
 var pv_name_b: [72]u8 = undefined;
 var pv_name_n: usize = 0;
@@ -1447,6 +1472,7 @@ fn loadPreview(r: *Row) void {
     pv_name_n = r.name_n;
     pv_size = size;
     pv.reset();
+    pv_rows_width = null;
     last_tool_at = 0;
     last_tool_n = 0;
     const keep: u64 = 512 << 10;
@@ -1685,8 +1711,14 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
     rb.add("_\n");
     // the conversation's end
     loadPreview(r);
-    var cv = Buf.init(4 << 20);
-    defer cv.free();
+    paint(rb.items(), previewRows(w), x, y, w, h);
+}
+
+fn previewRows(w: usize) []const u8 {
+    const cv = &pv_rows;
+    if (pv_rows_width == w) return cv.items();
+    pv_rows_width = w;
+    cv.reset();
     var it = std.mem.splitScalar(u8, pv.items(), 0);
     var prev: u8 = 0;
     while (it.next()) |e| {
@@ -1695,8 +1727,8 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
         const t = e[1..];
         if (st == 'u' and prev != 0) cv.add("_\n");
         switch (st) {
-            'u' => wrap(&cv, 'u', cutLines(t, 8), w, user_mark ++ " ", "  "),
-            'a' => wrap(&cv, 'a', t, w, "", ""),
+            'u' => wrap(cv, 'u', cutLines(t, 8), w, user_mark ++ " ", "  "),
+            'a' => wrap(cv, 'a', t, w, "", ""),
             else => { // one row: the tool and what it worked on
                 cv.add("t  ▸ ");
                 cv.add(short(t, w -| 4));
@@ -1705,8 +1737,8 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
         }
         prev = st;
     }
-    if (pv.len == 0) wrap(&cv, 't', "(nothing yet)", w, "", "");
-    paint(rb.items(), cv.items(), x, y, w, h);
+    if (pv.len == 0) wrap(cv, 't', "(nothing yet)", w, "", "");
+    return cv.items();
 }
 
 /// Show the rows of `head`, then as much of the end of `body` as fits (`scroll` rows further up).
@@ -1958,6 +1990,72 @@ test "a status file seen before its first line is read again once it has one" {
     try sys.writeAll(f, "{\"pid\":1,\"kind\":\"sub\",\"state\":\"running\",\"step\":1,\"doing\":\"\"}\n");
     refresh();
     try t.expect(rows[0].has_live and watchable(&rows[0]));
+    last_scan = sys.nowNs();
+    last_live = last_scan;
+    const scanned = last_scan;
+    const size = rows[0].size;
+    session.append("{\"role\":\"assistant\",\"content\":\"looking\"}\n");
+    const second_step = "{\"pid\":1,\"kind\":\"sub\",\"state\":\"running\",\"step\":2,";
+    _ = linux.pwrite(f, second_step, second_step.len, 0);
+    refresh();
+    try t.expect(rows[0].size > size);
+    try t.expectEqual(@as(u32, 2), rows[0].live.step);
+    try t.expectEqual(scanned, last_scan);
+    var ob: [600]u8 = undefined;
+    const other = try std.fmt.bufPrint(&ob, "{s}/awl/sessions/20200101-000000-1.jsonl", .{root});
+    const o = try sys.open(other, .{ .ACCMODE = .WRONLY, .CREAT = true }, 0o600);
+    defer sys.close(o);
+    var oz: [600]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&oz, other));
+    try sys.writeAll(o, "{\"awl\":\"1\",\"cwd\":\"/another\"}\n");
+    refresh();
+    try t.expect(last_scan > scanned);
+    const learned = last_scan;
+    try sys.writeAll(o, "{\"role\":\"user\",\"content\":\"theirs\"}\n");
+    refresh();
+    try t.expectEqual(learned, last_scan);
+    try t.expectEqual(@as(usize, 1), rows.len);
+    agents.forgetForeign();
+    try sys.writeAll(o, "\n");
+    refresh();
+    try t.expect(last_scan > learned);
+}
+
+test "the preview's rows are kept between frames, and made again for another width or a longer session" {
+    const t = std.testing;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-pvrows-{d}", .{linux.getpid()});
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    session.setMeta("m", "/w");
+    session.create(session.start_meta);
+    defer {
+        var zb: [600]u8 = undefined;
+        _ = linux.unlink(sys.z(&zb, session.path));
+        session.close();
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&eb, "{s}{s}", .{ root, sub }) catch ""));
+        pv.reset();
+        pv_rows.reset();
+        pv_rows_width = null;
+        pv_name_n = 0;
+    }
+    var r: Row = .{};
+    const nm = std.fs.path.basename(session.path);
+    r.name_n = nm.len;
+    @memcpy(r.name_b[0..nm.len], nm);
+    session.append("{\"role\":\"assistant\",\"content\":\"one two three\"}\n");
+    loadPreview(&r);
+    try t.expectEqualStrings("aone two three\n", previewRows(40));
+    pv_rows.truncate(4);
+    loadPreview(&r);
+    try t.expectEqualStrings("aone", previewRows(40));
+    try t.expectEqualStrings("aone two\nathree\n", previewRows(10));
+    session.append("{\"role\":\"assistant\",\"content\":\"four\"}\n");
+    loadPreview(&r);
+    try t.expectEqualStrings("aone two\nathree\nafour\n", previewRows(10));
 }
 
 test "a session file with a name longer than any in the list is not selected in it" {

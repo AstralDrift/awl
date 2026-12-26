@@ -24,9 +24,12 @@ const terminal = @import("terminal.zig");
 
 var orig: linux.termios = undefined;
 var have_orig = false;
+var mode_signals = false;
+var mode_set: linux.termios = undefined;
 
 fn setMode(signals: bool) void {
     if (!have_orig) return;
+    mode_signals = signals;
     var t = orig;
     t.lflag.ECHO = false;
     t.lflag.ICANON = false;
@@ -37,7 +40,12 @@ fn setMode(signals: bool) void {
     t.cc[@intFromEnum(linux.V.MIN)] = 1;
     t.cc[@intFromEnum(linux.V.TIME)] = 0;
     t.cc[@intFromEnum(linux.V.QUIT)] = 0; // _POSIX_VDISABLE: no SIGQUIT (and core dump) mid-turn
+    if (editor != null and !terminal.inFront()) {
+        terminal.continued = true;
+        return;
+    }
     _ = linux.ioctl(sys.stdin, linux.T.CSETS, @intFromPtr(&t));
+    mode_set = t;
     out("\x1b[?2004h"); // bracketed paste, asked for again each time: the shell turns it off around Ctrl-Z and fg
 }
 
@@ -50,6 +58,13 @@ fn leave() void {
 pub fn restore() void {
     herdr.release();
     if (!have_orig) return;
+    terminal.away = false;
+    const front = terminal.inFront();
+    if (!front) {
+        var set = linux.sigemptyset();
+        linux.sigaddset(&set, .TTOU);
+        _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+    }
     if (dash.on) dash.close(); // the agents view's alternate screen
     leaveFull();
     selcopy.stop();
@@ -57,11 +72,15 @@ pub fn restore() void {
     settle(false);
     terminal.lend();
     sys.event = null;
-    _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
-    out("\x1b[?2004l\x1b[?1004l\x1b[?25h\x1b[0m");
+    if (front) {
+        _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
+        out("\x1b[?2004l");
+    }
+    out("\x1b[?1004l\x1b[?25h\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
 }
 
+const listing = @import("listing.zig");
 const herdr = @import("herdr.zig");
 const look = @import("look.zig");
 const vector = @import("vector.zig");
@@ -81,9 +100,11 @@ fn settle(keep: bool) void {
 }
 
 var title_on = false; // AWL_TITLE=off keeps the terminal's title
+var title_mark: []const u8 = "";
 
 /// The terminal's title: a state mark (⋯ working, ? waiting for you) and the folder's name.
 fn setTitle(mark: []const u8) void {
+    title_mark = mark;
     if (!title_on) return;
     var nb: [128]u8 = undefined;
     var n: usize = 0;
@@ -106,6 +127,7 @@ fn setTitle(mark: []const u8) void {
 }
 
 fn out(s: []const u8) void {
+    if (terminal.away) return;
     ui.sceneEnd();
     sys.writeAll(sys.stdout, s) catch {};
 }
@@ -132,18 +154,22 @@ fn leaveFull() void {
     screen.on = false;
     ui.redraw = null;
     out(vector.hide());
-    out(mouse_off ++ "\x1b[?25h\x1b[?1049l");
+    out(mouse_off ++ "\x1b[r\x1b[?25h\x1b[?1049l");
     const t = screen.all();
     out(t);
     if (t.len > 0 and t[t.len - 1] != '\n') out("\r\n");
     screen.reset();
 }
 
+var full_size = [2]u16{ 0, 0 };
+
 /// Full-screen mode: compose the rows under the conversation (live area while a turn
 /// runs, the input, the status line) and draw.
 fn fullDraw() void {
-    const w: usize = sys.termCols();
-    const h: usize = sys.termRows();
+    if (terminal.away) return;
+    full_size = .{ sys.termRows(), sys.termCols() };
+    const w: usize = full_size[1];
+    const h: usize = full_size[0];
     var b = Buf.init(1 << 20);
     defer b.free();
     var rows: [128][]const u8 = undefined;
@@ -225,14 +251,13 @@ fn fullDraw() void {
 fn busyRows(b: *Buf, w: usize) usize {
     b.print("{s}{s}{s}", .{ if (ui.asking()) ui.sty(.quiet) else ui.accent(), prompt, ui.plain() });
     const d = ui.draft.bytes;
-    var st = d.len -| (w * 4);
-    while (st < d.len and ((d[st] & 0xC0) == 0x80 or fit.typedCols(d[st..]) > w -| 4)) st += 1;
-    ui.draftRow(b, st, "");
+    const tail = fit.typedTail(d, d.len -| (w * 4), w -| 4);
+    ui.draftRow(b, tail.start, "");
     if (statusOn()) {
         b.byte('\n');
         footer(b, w);
     }
-    return indent.len + fit.typedCols(d[st..]);
+    return indent.len + tail.cols;
 }
 
 /// PgUp/PgDn and the mouse wheel scroll the full-screen view; End, scrolled up, returns to the newest output. `s` is a CSI sequence's
@@ -351,6 +376,7 @@ pub fn repl() u8 {
             setMode(true);
             ed.putBack();
             ui.userEcho(t);
+            listing.waitForAnswer();
             agent.say(t, "user");
             runAgent(&ed);
             if (screen.on) ui.raw("") else ui.write("\n");
@@ -364,6 +390,7 @@ pub fn repl() u8 {
             agent.withhold(&wake_note);
             const note = std.mem.trimEnd(u8, wake_note.items(), "\n");
             ui.background(note);
+            listing.waitForAnswer();
             agent.wake(note);
             wake_note.reset();
             runAgent(&ed);
@@ -375,6 +402,10 @@ pub fn repl() u8 {
         var typed = Buf.init(text.len);
         defer typed.free();
         (marked.Text{ .bytes = text }).addPlain(&typed);
+        if (std.mem.eql(u8, typed.items(), "/")) {
+            noteBareSlash();
+            continue;
+        }
         const is_command = std.mem.startsWith(u8, text, "/");
         if (is_command) if (command(typed.items(), .{ .bytes = text })) |quit| {
             if (quit) {
@@ -415,6 +446,7 @@ pub fn repl() u8 {
         defer msg.free();
         msg.add(sent);
         if (!from_file) attach(.{ .bytes = text }, &msg);
+        listing.waitForAnswer();
         agent.user(msg.items(), given);
         agent.noteSkills();
         runAgent(&ed);
@@ -627,7 +659,11 @@ fn stepAside() void {
     if (editor) |e| if (e.up and !modal) e.aside();
 }
 
+var resizes: usize = 0;
+
 fn resized() void {
+    sys.screen_lost.store(true, .monotonic);
+    resizes +%= 1;
     ui.redrawAll();
     if (screen.on or ui.busy or modal or dash.on) return;
     ui.sceneEnd();
@@ -981,10 +1017,10 @@ fn askUser() tools.Answer {
     const asked_at = sys.nowNs();
     var size: ?[2]u16 = null; // the window's size when it was asked
     while (true) {
-        tellAgain();
+        if (tellAgain()) ready_at = sys.nowNs() + read_ns;
         var now = [2]u16{ sys.termRows(), sys.termCols() };
         if (size == null or !std.mem.eql(u16, &now, &size.?)) {
-            if (size != null and !screen.on) {
+            if (size != null and !screen.on and !terminal.away) {
                 var w = [1]linux.pollfd{.{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 }};
                 while (sys.check(sys.poll(&w, 1, 300)) catch 0 > 0) sys.drainResize();
                 ui.askCursor();
@@ -1018,7 +1054,7 @@ fn askUser() tools.Answer {
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 },
         };
-        if (sys.check(sys.poll(&p, p.len, if (screen.on) 250 else 1000)) catch 0 == 0) {
+        if (sys.check(sys.poll(&p, p.len, if (screen.on or terminal.continued) 250 else 1000)) catch 0 == 0) {
             ui.tick();
             continue;
         }
@@ -1028,6 +1064,10 @@ fn askUser() tools.Answer {
         }
         if (p[2].revents != 0) {
             sys.drainResize();
+            continue;
+        }
+        if (terminal.continued) {
+            if (terminal.away) _ = dropInput();
             continue;
         }
         var b: [512]u8 = undefined;
@@ -1059,6 +1099,7 @@ fn askUser() tools.Answer {
             }
             continue;
         }
+        if (b[0] == 0) continue;
         const answers = ui.offers(std.ascii.toLower(b[0]));
         if (sys.nowNs() < ready_at or !answers) {
             if (sys.nowNs() < ready_at) ui.askHint(too_soon);
@@ -1164,7 +1205,7 @@ fn stopWaits() bool {
 }
 
 fn pump() bool {
-    tellAgain();
+    _ = tellAgain();
     pollKids();
     if (dash_busy) {
         busyDash();
@@ -1254,7 +1295,7 @@ fn closeBusyDash() void {
     if (editor) |ed| ed.pasting = false;
     dash_closed_at = sys.nowNs();
     setMode(true);
-    ui.hold(false);
+    ui.hold(terminal.away);
     watch_until = sys.nowNs() + 15 * std.time.ns_per_s; // an agent may have been started
     _ = pollAgentsAs(true);
     if (screen.on) fullDraw();
@@ -1499,6 +1540,10 @@ fn heldCommand() []const u8 {
     return taken.items();
 }
 
+fn noteBareSlash() void {
+    ui.note("/ alone is not sent · /help lists the commands", .{});
+}
+
 fn quitUnsent() void {
     while (q_n > 0) {
         const end = queuedEnd(0);
@@ -1521,6 +1566,11 @@ fn noteUnsent(t: []const u8) void {
 fn queueDraft() void {
     const t = std.mem.trim(u8, draft_mem[0..draft_n], " \t\n");
     if (t.len == 0) return;
+    if (t.len == 1 and marked.isSlash(t[0])) {
+        draft_n = 0;
+        ui.draft_changed = true;
+        return noteBareSlash();
+    }
     const kind: u8 = if (waitsForTurn(t)) queued_command else queued_text;
     if (kind == queued_text and prompts.refuses(.{ .bytes = t })) return noteRefused();
     if (q_n + t.len + 2 > q_mem.len) return ui.note("too much is queued: not sent yet", .{});
@@ -1533,6 +1583,35 @@ fn queueDraft() void {
     showQueue();
 }
 
+const diff_script =
+    \\
+    \\{ git rev-parse --git-dir >/dev/null || exit 0
+    \\git --no-pager diff --ignore-submodules=all $(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null)
+    \\mapfile -d '' -t new < <(git ls-files --others --exclude-standard -z)
+    \\if [ ${#new[@]} -gt 10 ] && mkdir -m 700 -- "$folder" 2>/dev/null; then
+    \\  trap 'rm -rf -- "$folder"' EXIT
+    \\  readable=() others=()
+    \\  for f in "${new[@]}"; do
+    \\    if [[ $f != */ && ( -L $f || -f $f && -r $f ) ]]; then readable+=("$f"); else others+=("$f"); fi
+    \\  done
+    \\  if (
+    \\    objects=$(realpath "$(git rev-parse --git-path objects)")
+    \\    export GIT_INDEX_FILE="$folder/index" GIT_OBJECT_DIRECTORY="$folder/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" GIT_LITERAL_PATHSPECS=1
+    \\    mkdir "$folder/objects" && printf '%s\0' "${readable[@]}" >"$folder/new" &&
+    \\      git -c core.splitIndex=false add -N --pathspec-from-file="$folder/new" --pathspec-file-nul &&
+    \\      git --no-pager diff --ignore-submodules=all --relative >"$folder/diff" 2>&1
+    \\  ) 2>/dev/null; then cat "$folder/diff"; new=("${others[@]}"); fi
+    \\fi
+    \\[ ${#new[@]} = 0 ] || printf '%s\0' "${new[@]}" | xargs -0 -n1 git --no-pager diff --no-index -- /dev/null
+    \\}
+;
+
+fn shellWord(b: *Buf, s: []const u8) void {
+    b.byte('\'');
+    for (s) |ch| if (ch == '\'') b.add("'\\''") else b.byte(ch);
+    b.byte('\'');
+}
+
 /// /diff: every change git sees, new files included, colored.
 fn showDiff() void {
     // The output goes through a descriptor to a file where commands cannot reach it, created
@@ -1542,13 +1621,25 @@ fn showDiff() void {
     // sandbox; with AWL_SANDBOX=off this is all there is.
     var pb: [600]u8 = undefined;
     const path = sandbox.scratch(&pb, "diff.txt") orelse return;
+    var tb: [600]u8 = undefined;
+    const folder = sandbox.scratch(&tb, "diff.d") orelse return;
     _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
     const w = sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true }, 0o600) catch return; // not CLOEXEC: the command writes to it
-    var cb: [500]u8 = undefined;
-    const cmd = std.fmt.bufPrintZ(&cb, "{{ git rev-parse --git-dir >/dev/null || exit 0; git --no-pager diff --ignore-submodules=all $(git rev-parse -q --verify HEAD || git hash-object -t tree /dev/null); git ls-files --others --exclude-standard -z | xargs -0 -r -n1 git --no-pager diff --no-index -- /dev/null; }} >&{d} 2>&1", .{w}) catch unreachable;
+    var c = Buf.init(16 << 10);
+    defer c.free();
+    c.add("folder=");
+    shellWord(&c, folder);
+    c.add(diff_script);
+    c.print(" >&{d} 2>&1\x00", .{w});
     var o = Buf.init(64 << 10);
     defer o.free();
-    _ = tools.ownGit(cmd, &o) catch {};
+    _ = tools.ownGit(c.items()[0 .. c.len - 1 :0], &o) catch {
+        c.len = 0;
+        c.add("rm -rf -- ");
+        shellWord(&c, folder);
+        c.byte(0);
+        _ = tools.ownGit(c.items()[0 .. c.len - 1 :0], &o) catch {};
+    };
     sys.close(w);
     var d = Buf.init(64 << 20);
     defer d.free();
@@ -1775,7 +1866,7 @@ fn shell(cmd: []const u8) void {
     const t = sys.wallMs();
     const t0 = sys.nowNs();
     ui.startTurn();
-    sys.tick = &ui.tick;
+    sys.tick = &shellTick;
     defer {
         sys.tick = null;
         ui.endTurn();
@@ -2097,6 +2188,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
         ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/compact")) {
+        listing.waitForAnswer();
         if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
     } else if (eq(u8, text, "/usage")) {
         var o = Buf.init(256 << 10);
@@ -2362,19 +2454,58 @@ fn watching() bool {
 /// Read the agents' status files; print a note for each one that finished or needs an
 /// answer. True when the status line changed (or a note was printed).
 fn pollAgents() bool {
-    tellRest();
+    _ = tellRest();
     return pollAgentsAs(false);
 }
 
-fn tellRest() void {
-    if (dash.busy) return;
-    tellAgain();
-    herdr.report(if (tools.agentsAtWork()) .working else .idle);
+fn tellRest() bool {
+    const back = tellAgain();
+    const wakes = tools.agentsRunning() > 0 and if (editor) |e| e.wakeable() else false;
+    if (!dash.busy) herdr.report(if (wakes or tools.agentsAtWork()) .working else .idle);
+    return back;
 }
 
-fn tellAgain() void {
-    if (terminal.continued) herdr.repeat() else herdr.retry();
-    terminal.continued = false;
+fn tellAgain() bool {
+    const was_away = terminal.away;
+    const back = terminal.continued and terminal.regained();
+    if (back) takeUp(was_away or lentToShell()) else if (terminal.away and !was_away) takenOver();
+    if (back) herdr.repeat() else herdr.retry();
+    return back;
+}
+
+fn takenOver() void {
+    play = null;
+    ui.scene = null;
+    if (editor) |e| {
+        e.up = false;
+        e.row = 0;
+    }
+    ui.takenOver(terminal.away);
+}
+
+fn lentToShell() bool {
+    defer terminal.suspended = false;
+    var now: linux.termios = undefined;
+    if (terminal.suspended or linux.errno(linux.ioctl(sys.stdin, linux.T.CGETS, @intFromPtr(&now))) != .SUCCESS) return true;
+    return !std.meta.eql(now.lflag, mode_set.lflag) or !std.meta.eql(now.iflag, mode_set.iflag);
+}
+
+fn takeUp(lent: bool) void {
+    if (lent) takenOver();
+    setMode(mode_signals);
+    if (editor != null) out("\x1b[?1004h");
+    if (screen.on or dash.on) out("\x1b[?1049h");
+    if (screen.on) out(mouse_on);
+    out(vector.hide());
+    if (lent) out("\x1b[?25h");
+    setTitle(title_mark);
+    if (!dash_busy) ui.hold(false);
+    if (dash.on) dash.again() else ui.tick();
+}
+
+fn shellTick() void {
+    _ = tellAgain();
+    ui.tick();
 }
 
 /// `quiet`: just catch up (the dashboard already showed what changed).
@@ -2450,10 +2581,11 @@ fn dashWait(ms: i32) sys.Error!bool {
 /// The dashboard reads keys through the editor's input buffer.
 fn dashKey(ms: i32) dash.Key {
     const ed = editor orelse return .eof;
-    tellRest();
+    _ = tellRest();
     if (paste.left.len > 0) return pastedKey();
     if (ed.in_i == ed.in_n) {
-        const ready = if (dash.waitFd() < 0) http.wait(terminal.fd, ms) catch return .eof else dashWait(ms) catch return .eof;
+        const slice = if (terminal.continued) @min(ms, 250) else ms;
+        const ready = if (dash.waitFd() < 0) http.wait(terminal.fd, slice) catch return .eof else dashWait(slice) catch return .eof;
         if (!ready) return .none;
     }
     const c = ed.byte() orelse return .eof;
@@ -2752,6 +2884,7 @@ fn modelPicker() void {
 /// Switch model. `ctx` 0: ask the server for this model's window (kept as is when it
 /// does not say) and whether it takes images, so trimming, compaction and read follow the new model.
 fn switchModel(id: []const u8, ctx: u64, vision: ?bool) void {
+    listing.waitForAnswer();
     agent.setModel(id);
     if (ctx > 0) {
         agent.setWindow(ctx);
@@ -3287,27 +3420,29 @@ const Editor = struct {
         while (self.in_i == self.in_n) {
             // A Ctrl-C pressed just as a turn ended arrives as SIGINT: treat it as the key.
             if (screen.on) { // full screen: redraw when the window changes size
-                var size = [2]u16{ sys.termRows(), sys.termCols() };
+                var lost = resizes;
                 while (!(http.wait(terminal.fd, 250) catch return 3)) {
                     if (self.woken()) return null;
-                    tellRest();
+                    if (tellRest()) break;
                     selcopy.expire();
                     sys.event_fd = selcopy.pollFd();
-                    const now = [2]u16{ sys.termRows(), sys.termCols() };
-                    var redraw = now[0] != size[0] or now[1] != size[1];
-                    size = now;
+                    var redraw = sys.termRows() != full_size[0] or sys.termCols() != full_size[1];
+                    if (!modal and lost != resizes) {
+                        lost = resizes;
+                        redraw = true;
+                    }
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }
             } else while (true) {
                 const ms: i32 = if (owlDue()) |due| due else if (self.wakeable()) 500 else if (!modal and (watching() or sys.nowNs() < ui.sel_until)) 1000 else if (selcopy.busy()) 1000 else -1;
-                if (http.wait(terminal.fd, if (ms < 0 and herdr.waits()) 1000 else ms) catch return 3) break;
+                if (http.wait(terminal.fd, if (terminal.continued) 250 else if (ms < 0 and herdr.waits()) 1000 else ms) catch return 3) break;
                 if (owlDue() != null) {
                     owlTick();
                     continue;
                 }
                 if (self.woken()) return null;
-                tellRest();
+                if (tellRest()) break;
                 selcopy.expire(); // a selection still being read after 5 s is dropped
                 sys.event_fd = selcopy.pollFd();
                 if (modal or ms < 0) continue;
@@ -3316,6 +3451,7 @@ const Editor = struct {
                 _ = pollAgents();
                 self.render();
             }
+            _ = tellAgain();
             if (!self.fill()) return null;
             if (owlDue() != null and !modal and play.?.frame() > play.?.was) owlTick();
         }
@@ -4251,6 +4387,7 @@ const Editor = struct {
     }
 
     fn render(self: *Editor) void {
+        if (terminal.away) return;
         if (screen.on) {
             if (!self.up) ui.gap();
             self.up = true;
@@ -4279,7 +4416,7 @@ const Editor = struct {
         defer b.free();
         const drawn = hi - lo + @intFromBool(lo > 0) + @intFromBool(foot);
         if (play) |*p| {
-            if (p.t0 != 0 and p.up(self, @max(p.low, drawn)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn);
+            if (p.t0 != 0 and p.up(self, @max(p.low, drawn + offered_rows)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn + offered_rows);
         }
         const room = @as(usize, sys.termRows()) -| (drawn + @max(offered_rows, 1));
         if (self.up) {
@@ -4349,15 +4486,23 @@ const Editor = struct {
         return .{ .text = folded.items(), .cur = cur };
     }
 
-    fn wholeWords(text: []const u8, room: usize) usize {
-        var end: usize = 0;
-        for (text[0..@min(text.len, room)], 0..) |c, i| switch (c) {
-            '\n' => return i,
-            ' ' => end = i + 1,
-            '!'...'~' => {},
-            else => if (marked.sourceOf(c) == .typed) return end,
-        };
-        return if (text.len <= room) text.len else end;
+    const Words = struct { len: usize = 0, cols: usize = 0 };
+
+    fn wholeWords(text: []const u8, room: usize) Words {
+        var end = Words{};
+        var i: usize = 0;
+        var n: usize = 0;
+        while (i < text.len and n < room) : (n += 1) {
+            const c = text[i];
+            i += switch (c) {
+                '\n' => return .{ .len = i, .cols = n },
+                ' ', '!'...'~' => 1,
+                0xC3...0xCB, 0xCE...0xD3 => if (i + 1 < text.len and text[i + 1] & 0xC0 == 0x80) 2 else return end,
+                else => if (marked.sourceOf(c) == .typed) return end else 1,
+            };
+            if (c == ' ') end = .{ .len = i, .cols = n + 1 };
+        }
+        return if (i == text.len) .{ .len = i, .cols = n } else end;
     }
 
     fn layoutOf(text: []const u8, cur: usize, w: usize, lo: usize, hi: usize, b: ?*Buf) Layout {
@@ -4396,9 +4541,9 @@ const Editor = struct {
             }
             if ((b == null or !show(row, lo, hi)) and (i == 0 or text[i - 1] == ' ' or text[i - 1] == '\n')) {
                 const n = wholeWords(text[i..], w -| (col + 1));
-                if (n > 0 and (cur <= i or cur >= i + n)) {
-                    i += n;
-                    col += n;
+                if (n.len > 0 and (cur <= i or cur >= i + n.len)) {
+                    i += n.len;
+                    col += n.cols;
                     continue;
                 }
             }
@@ -4429,10 +4574,20 @@ const Editor = struct {
     }
 };
 
+test "layout: a word of Greek or Cyrillic letters is counted whole, as an ASCII word is" {
+    const Words = Editor.Words;
+    try std.testing.expectEqual(Words{ .len = 11, .cols = 11 }, Editor.wholeWords("the server ", 40));
+    try std.testing.expectEqual(Words{ .len = 25, .cols = 13 }, Editor.wholeWords("сервер падает", 40));
+    try std.testing.expectEqual(Words{ .len = 13, .cols = 7 }, Editor.wholeWords("сервер падает", 12));
+    try std.testing.expectEqual(Words{ .len = 11, .cols = 6 }, Editor.wholeWords("λόγος \u{301}", 40));
+    try std.testing.expectEqual(Words{ .len = 3, .cols = 2 }, Editor.wholeWords("é \xd0", 40));
+    try std.testing.expectEqual(Words{ .len = 3, .cols = 2 }, Editor.wholeWords("é 漢字", 40));
+}
+
 test "layout: rows that are only counted come out as rows that are drawn" {
     var random = std.Random.DefaultPrng.init(239);
     const r = random.random();
-    const parts = [_][]const u8{ "a", "word", "/path/to", " ", " ", "  ", "\n", "\t", "é", "漢字", "\xff\xfe\xfd", "\x1b", "=" ** 30 };
+    const parts = [_][]const u8{ "a", "word", "/path/to", " ", " ", "  ", "\n", "\t", "é", "漢字", "\xff\xfe\xfd", "\x1b", "=" ** 30, "слово", "λόγος", "и\u{301}", "\xd0", "ж" ** 30 };
     var text = Buf.init(4096);
     defer text.free();
     var drawn = Buf.init(1 << 16);

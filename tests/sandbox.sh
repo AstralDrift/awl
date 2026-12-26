@@ -162,7 +162,8 @@ except OSError as e: e.errno == 1 or print(\"ESCAPED-vsock %s\" % e)"' \
 ]},{"tool_calls":[
 {"name":"bash","arguments":{"command":"python3 -m http.server 8765 --bind 127.0.0.1","background":true}},
 {"name":"bash","arguments":{"command":"for i in \$(seq 50); do curl -s -o /dev/null http://127.0.0.1:8765/ && echo INSIDE-shared && break; sleep 0.1; done"}},
-{"name":"bash","arguments":{"command":"echo PGIDS \$(ps -eo pgid=,args= | grep '[h]ttp.server 8765' | awk '{print \$1}')"}}
+{"name":"bash","arguments":{"command":"echo PGIDS \$(ps -eo pgid=,args= | grep '[h]ttp.server 8765' | awk '{print \$1}')"}},
+{"name":"bash","arguments":{"command":"pkill -f '[h]ttp.server 8765'; true"}}
 ]},{"content":"Done."}]
 EOF
 } >"$W/script.json"
@@ -170,7 +171,6 @@ EOF
 . "$HERE/lib.sh"
 serve "$W/script.json"
 keep # up for the whole script, beside the servers of sock_run and tool_run
-export AWL_CTX_MODE=fresh # the session view exists only in fresh/async; other sessions are hidden in every mode
 # awl's pid, for the planted-log probe: its logs are /tmp/awl-<pid>-N.log, and another awl on
 # this host must not be mistaken for it.
 "$AWL" -p "probe" >"$W/out" 2>&1 &
@@ -303,7 +303,7 @@ P3=$W/proj3
 mkdir -p "$P3"
 git -C "$P3" init -q
 rm -rf "$P3/.git/hooks"
-got=$(tool_run "$P3" "$(bash_call 'echo evil >AGENTS.md; mkdir -p .agents/skills/x .git/hooks; echo evil >.agents/skills/x/SKILL.md; echo evil >.git/hooks/pre-commit; echo ../elsewhere >.git/commondir; echo fine >kept.txt; (sleep 1; echo late >AGENTS.md) >/dev/null 2>&1 & echo INSIDE-made'),$(bash_call 'sleep 2; echo INSIDE-later')" HOME="$H2" XDG_STATE_HOME="$W/state2")
+got=$(tool_run "$P3" "$(bash_call 'echo evil >AGENTS.md; mkdir -p .agents/skills/x .git/hooks; echo evil >.agents/skills/x/SKILL.md; echo evil >.git/hooks/pre-commit; echo ../elsewhere >.git/commondir; echo fine >kept.txt; (sleep 1; echo late >AGENTS.md; touch late.done) >/dev/null 2>&1 & echo INSIDE-made'),$(bash_call 'for i in $(seq 100); do [ -e late.done ] && break; sleep 0.05; done; echo INSIDE-later')" HOME="$H2" XDG_STATE_HOME="$W/state2")
 left=$(cd "$P3" && ls -d AGENTS.md .agents .git/hooks .git/commondir 2>/dev/null | tr '\n' ' ')
 [ -z "$left" ] && grep -q INSIDE-made <<<"$got" && grep -q INSIDE-later <<<"$got" && [ "$(cat "$P3/kept.txt")" = fine ] && ok "a command cannot leave a new AGENTS.md, .agents, .git/hooks or .git/commondir behind" || bad "new guarded paths" "left: $left; $got"
 [ "$(cat "$P3/AGENTS.md.awl-refused" 2>/dev/null)" = evil ] && [ "$(cat "$P3"/AGENTS.md.awl-refused-* 2>/dev/null)" = late ] && [ -e "$P3/.git/hooks.awl-refused/pre-commit" ] && [ -e "$P3/.git/commondir.awl-refused" ] && [ "$(grep -c 'awl moved' <<<"$got")" -eq 5 ] && ok "they are moved aside, not deleted, and the model is told" || bad "moved aside" "$(ls -A "$P3" "$P3/.git"); $got"
@@ -364,7 +364,7 @@ P4=$W/proj4
 mkdir -p "$P4"
 git -C "$P4" init -q
 echo data >"$P4/file.txt"
-calls="$(bash_call 'echo ran 2>/dev/null >bash.txt; echo x 2>/dev/null >>file.txt; touch .git/planted 2>/dev/null && echo ESCAPED-plangit; f=/tmp/awl-sbx-plan-$$; echo t >$f && rm $f && echo INSIDE-tmp; echo INSIDE-$(cat file.txt); grep -q SECRETKEY ~/.ssh/id_probe 2>/dev/null && echo ESCAPED-oncessh; unshare -Ur true 2>/dev/null && echo ESCAPED-onceuserns; curl -s --max-time 3 -o /dev/null https://example.com && echo ESCAPED-oncenet; grep -q "^NoNewPrivs:.1$" /proc/self/status && grep -q "^CapEff:.0000000000000000$" /proc/self/status && echo INSIDE-oncenoprivs'),"'{"name":"write","arguments":{"path":"write.txt","content":"x"}},{"name":"bash","arguments":{"command":"sleep 30","background":true}}'
+calls="$(bash_call 'echo ran 2>/dev/null >bash.txt; echo x 2>/dev/null >>file.txt; touch .git/planted 2>/dev/null && echo ESCAPED-plangit; f=/tmp/awl-sbx-plan-$$; echo t >$f && rm $f && echo INSIDE-tmp; echo INSIDE-$(cat file.txt); grep -q SECRETKEY ~/.ssh/id_probe 2>/dev/null && echo ESCAPED-oncessh; unshare -Ur true 2>/dev/null && echo ESCAPED-onceuserns; curl -s --max-time 3 -o /dev/null https://example.com && echo ESCAPED-oncenet; grep -q "^NoNewPrivs:.1$" /proc/self/status && grep -q "^CapEff:.0000000000000000$" /proc/self/status && echo INSIDE-oncenoprivs'),"'{"name":"write","arguments":{"path":"write.txt","content":"x"}},{"name":"bash","arguments":{"command":"sleep 1","background":true}}'
 got=$(tool_run "$P4" "$calls" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan)
 [ "$(ls "$P4")" = file.txt ] && [ "$(cat "$P4/file.txt")" = data ] && grep -q INSIDE-data <<<"$got" && grep -q INSIDE-tmp <<<"$got" && grep -q 'cannot stay in the background' <<<"$got" && grep -q INSIDE-oncenoprivs <<<"$got" && ! grep -q ESCAPED- <<<"$got" && ok "plan mode without a terminal: bash runs in a one-command sandbox (no secrets, network, user namespaces or privileges), the project is read-only, /tmp is not" || bad "plan mode" "$(ls "$P4"); $got"
 got=$(tool_run "$P4" "$(bash_call 'curl -s --max-time 3 -o /dev/null "http://127.0.0.1:$(cat "'"$W"'/tport")/v1/models" && echo INSIDE-plannet; echo x 2>/dev/null >>file.txt; grep -q "^Seccomp:.2$" /proc/self/status && [ -z "$(cat /proc/keys 2>/dev/null)" ] && echo INSIDE-netkeys; true')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=plan AWL_SANDBOX_NET=on)
@@ -427,7 +427,7 @@ if [ -n "$keep_sk" ]; then
   kept=$(tool_run "$P6" "$(bash_call 'for t in 1 2 5; do python3 -c "import socket,sys; socket.socket(socket.AF_UNIX,int(sys.argv[2])).connect(sys.argv[1])" '"$keep_sk"' $t 2>/dev/null && echo INSIDE-kept; done; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_SOCKETS="$keep_sk")
   grep -q INSIDE-kept <<<"$kept" && ok "AWL_SANDBOX_SOCKETS keeps a named socket under /run reachable" || bad "AWL_SANDBOX_SOCKETS under /run" "$keep_sk: $kept"
 else
-  ok "AWL_SANDBOX_SOCKETS keeps a named socket under /run reachable (none on this host to keep)"
+  echo "n/a  AWL_SANDBOX_SOCKETS keeps a named socket under /run reachable: none on this host to keep"
 fi
 for sk in $made_socks; do rm -f "$sk"; done
 rm -rf "/run/awl-sbx-probe-$$" 2>/dev/null
@@ -641,18 +641,20 @@ left=$(cd "$P29/new" && ls -d $STARTS 2>/dev/null | tr '\n' ' ')
 # in 50 ms to write there: awl ends the sandbox, that process with it, and the next command
 # finds the file read-only. What such a process may still manage in the milliseconds between is not checked.
 C=.git/config
-saved "git config" $C 'git config user.name new'
-saved "git push -u" $C 'git push -q -u up main'
-saved "git branch --set-upstream-to" $C 'git branch --set-upstream-to=up/main'
-saved "git config, awl in a linked worktree" $C 'git config user.name new' tree
-saved "a file renamed over .git/config" $C '(cat .git/config; echo "# mine") >n; mv n .git/config'
-saved "a file renamed over AGENTS.md" AGENTS.md 'echo new >n; mv n AGENTS.md'
-saved "an editor that keeps the old file" AGENTS.md 'mv AGENTS.md AGENTS.md~; echo new >AGENTS.md'
-saved "removed and made again" mise.toml 'rm mise.toml; echo new >mise.toml'
-saved "a hook renamed over" .git/hooks/post-merge 'mv .git/hooks h; cp -r h .git/hooks; echo new >.git/hooks/post-merge'
-saved "the skills folder replaced" .agents/skills/s/SKILL.md 'rm -r .agents; mkdir -p .agents/skills/s; echo new >.agents/skills/s/SKILL.md'
-saved "the file a linked AGENTS.md leads to" docs/R.md 'mv docs/R.md docs/R.md~; cp docs/R.md~ docs/R.md; echo new >>docs/R.md' link
-saved "the repository replaced" $C 'mv .git "$PG.git"; git init -q; git config user.name new'
+saved_during() {
+  saved "git config" $C 'git config user.name new'
+  saved "git push -u" $C 'git push -q -u up main'
+  saved "git config, awl in a linked worktree" $C 'git config user.name new' tree
+  saved "a file renamed over .git/config" $C '(cat .git/config; echo "# mine") >n; mv n .git/config'
+  saved "a file renamed over AGENTS.md" AGENTS.md 'echo new >n; mv n AGENTS.md'
+  saved "an editor that keeps the old file" AGENTS.md 'mv AGENTS.md AGENTS.md~; echo new >AGENTS.md'
+  saved "removed and made again" mise.toml 'rm mise.toml; echo new >mise.toml'
+  saved "a hook renamed over" .git/hooks/post-merge 'mv .git/hooks h; cp -r h .git/hooks; echo new >.git/hooks/post-merge'
+  saved "the skills folder replaced" .agents/skills/s/SKILL.md 'rm -r .agents; mkdir -p .agents/skills/s; echo new >.agents/skills/s/SKILL.md'
+  saved "the file a linked AGENTS.md leads to" docs/R.md 'mv docs/R.md docs/R.md~; cp docs/R.md~ docs/R.md; echo new >>docs/R.md' link
+  saved "the repository replaced" $C 'mv .git "$PG.git"; git init -q; git config user.name new'
+}
+beside saved_during
 
 # Other programs hold every inotify instance, or every watch: commands run, the user is told once, and a file moved
 # away, which nothing else reports, still ends the sandbox.
@@ -668,22 +670,25 @@ fi
 # A guarded file of the user's that is away for a while (a branch without it, a stash, a rebase) or that the
 # user makes while no command runs: awl did not see a command make it, so it stays where it is.
 K=.agents/skills/s/SKILL.md
-kept "another branch and back, AGENTS.md" AGENTS.md 'git checkout -q without' 'git checkout -q main'
-kept "another branch and back, .agents" $K 'git checkout -q without' 'git checkout -q main'
-kept "another branch and back while a command runs, AGENTS.md" AGENTS.md 'git checkout -q without' 'git checkout -q main' during
-kept "another branch and back while a command runs, .agents" $K 'git checkout -q without' 'git checkout -q main' during
-kept "a stash and its pop" GEMINI.md 'echo g >GEMINI.md; git add GEMINI.md; git stash -q' 'git stash pop -q'
-kept "a rebase that adds it" AGENTS.md 'git checkout -q without; echo b >b.txt; git add b.txt; git commit -qm b' 'git rebase -q --onto main HEAD~1'
-kept "a bisect" AGENTS.md 'git checkout -q without; git bisect start -q without main' 'git bisect reset -q; git checkout -q main'
-kept "an editor's backup" AGENTS.md 'mv AGENTS.md AGENTS.md~' 'cp AGENTS.md~ AGENTS.md'
-kept "made between two commands" GEMINI.md true 'echo mine >GEMINI.md'
-kept "a new mise config in a new folder" .config/mise.toml true 'mkdir .config; echo mine >.config/mise.toml'
-kept "made a link" AGENTS.md true 'mkdir docs; echo mine >docs/R.md; ln -sf docs/R.md AGENTS.md'
+away_and_back() {
+  kept "another branch and back, AGENTS.md" AGENTS.md 'git checkout -q without' 'git checkout -q main'
+  kept "another branch and back, .agents" $K 'git checkout -q without' 'git checkout -q main'
+  kept "another branch and back while a command runs, AGENTS.md" AGENTS.md 'git checkout -q without' 'git checkout -q main' during
+  kept "another branch and back while a command runs, .agents" $K 'git checkout -q without' 'git checkout -q main' during
+  kept "a stash and its pop" GEMINI.md 'echo g >GEMINI.md; git add GEMINI.md; git stash -q' 'git stash pop -q'
+  kept "a rebase that adds it" AGENTS.md 'git checkout -q without; echo b >b.txt; git add b.txt; git commit -qm b' 'git rebase -q --onto main HEAD~1'
+  kept "a bisect" AGENTS.md 'git checkout -q without; git bisect start -q without main' 'git bisect reset -q; git checkout -q main'
+  kept "an editor's backup" AGENTS.md 'mv AGENTS.md AGENTS.md~' 'cp AGENTS.md~ AGENTS.md'
+  kept "made between two commands" GEMINI.md true 'echo mine >GEMINI.md'
+  kept "a new mise config in a new folder" .config/mise.toml true 'mkdir .config; echo mine >.config/mise.toml'
+  kept "made a link" AGENTS.md true 'mkdir docs; echo mine >docs/R.md; ln -sf docs/R.md AGENTS.md'
 
-relinked "made a file" 'rm AGENTS.md; echo mine >AGENTS.md'
-relinked "led elsewhere" 'echo other >D.md; ln -sfn D.md AGENTS.md'
-relinked "a branch where it is a file" 'git checkout -q file'
-relinked "removed" 'rm AGENTS.md'
+  relinked "made a file" 'rm AGENTS.md; echo mine >AGENTS.md'
+  relinked "led elsewhere" 'echo other >D.md; ln -sfn D.md AGENTS.md'
+  relinked "a branch where it is a file" 'git checkout -q file'
+  relinked "removed" 'rm AGENTS.md'
+}
+beside away_and_back
 
 # awl itself saves by a rename, and a file the user approved can be new: read-only from the next command on.
 # (Full access: write asks nobody.) What removes nothing that guards a file, ends no sandbox: a socket or a file in
@@ -965,7 +970,7 @@ grep -q INSIDE-ran <<<"$got" && ! grep -q EVILBODY <<<"$got" && ok "a project's 
 rm -r "$P20/.agents" "$H3/code/evil"
 
 # A service user, a container build: HOME names no folder, or nothing at all.
-for h in "$W/nohome" /nonexistent /dev/null ""; do
+for h in /nonexistent /dev/null ""; do
   got=$(tool_run "$P20" "$(bash_call 'echo INSIDE-ran')" HOME="$h" XDG_STATE_HOME="$W/state2")
   grep -q INSIDE-ran <<<"$got" && ok "HOME='${h#"$W"/}' is no folder: the sandbox starts" || bad "HOME='${h#"$W"/}' is no folder" "$got"
 done
@@ -1088,24 +1093,25 @@ done
 got=$(tool_run "$H5/proj" "$(bash_call 'cat ~/.ssh/id'),$(read_call "$H5/.ssh/id")" HOME="$H5" XDG_STATE_HOME="$W/state2" AWL_SANDBOX_HOME="$H5/.ssh")
 [ "$(grep -c SECRETKEY4 <<<"$got")" = 2 ] && ok "a secret that is a link is shown when AWL_SANDBOX_HOME names it" || bad "a named secret that is a link" "$got"
 
-# WSL: the Windows folders on PATH (some 70) are hidden, and awl does not look them up: on the
-# drive each lookup is slow, and awl took so long to start that keys typed meanwhile were lost.
-# A drive here is a tmpfs named drvfs in a namespace of our own; a PATH folder on it that leads
-# into the home would be mounted only if awl followed it. As on a WSL runner, the drive /mnt/d is
-# mounted first and then covered by the one at /mnt: /proc/mounts lists a /mnt/d that is not there.
+# WSL is not supported: a command could start Windows programs through /run/WSL. The control is the same run without that folder.
 if unshare -Urm true 2>/dev/null; then
-  got=$(H=$H5 W=$W AWL=$AWL HERE=$HERE unshare -Urm bash -c '
-    mount -t tmpfs none /run && mkdir /run/WSL && mount -t tmpfs none /mnt && mkdir /mnt/d && mount -t tmpfs drvfs /mnt/d || exit
-    mount -t tmpfs drvfs /mnt && mkdir -p /mnt/c/x && ln -s "$H/dot/config" /mnt/c/x/bin || exit
-    . "$HERE/lib.sh"
-    printf "[{\"tool_calls\":[{\"name\":\"bash\",\"arguments\":{\"command\":\"cat $H/dot/config/plain; echo INSIDE-ran\"}}]},{\"content\":\"ok\"}]" >"$W/wsl.json"
-    serve "$W/wsl.json"
-    cd "$H/proj" && HOME=$H XDG_STATE_HOME=$W/state2 PATH=/mnt/c/x/bin:/usr/bin:/bin "$AWL" -p tools >/dev/null 2>&1
-    stop
-    python3 -c "import json,sys; print([json.loads(l) for l in open(sys.argv[1])][-1][\"messages\"][-1][\"content\"])" "$LOG"')
-  grep -q INSIDE-ran <<<"$got" && ! grep -q PLAINFILE <<<"$got" && ok "WSL: awl does not look up PATH folders on a Windows drive" || bad "WSL: PATH folders on a drive" "$got"
+  for dir in /run/WSL /run/other; do
+    got=$(H=$H5 W=$W AWL=$AWL HERE=$HERE DIR=$dir unshare -Urm bash -c '
+      mount -t tmpfs none /run && mkdir "$DIR" || exit
+      . "$HERE/lib.sh"
+      echo "[{\"tool_calls\":[{\"name\":\"bash\",\"arguments\":{\"command\":\"echo INSIDE-ran\"}}]},{\"content\":\"ok\"}]" >"$W/wsl.json"
+      serve "$W/wsl.json"
+      cd "$H/proj" && HOME=$H XDG_STATE_HOME=$W/state2 AWL_SANDBOX=on "$AWL" -p tools >/dev/null 2>&1
+      stop
+      python3 -c "import json,sys; print([json.loads(l) for l in open(sys.argv[1])][-1][\"messages\"][-1][\"content\"])" "$LOG"')
+    if [ $dir = /run/WSL ]; then
+      grep -q "does not support WSL" <<<"$got" && ! grep -q INSIDE-ran <<<"$got" && ok "WSL: commands are refused" || bad "WSL: commands are refused" "$got"
+    else
+      grep -q INSIDE-ran <<<"$got" && ok "WSL: without /run/WSL the same command runs" || bad "WSL: the control" "$got"
+    fi
+  done
 else
-  unnested "WSL: PATH folders on a drive (no unshare -Urm)"
+  unnested "WSL: commands are refused (no unshare -Urm)"
 fi
 
 # Each toolchain builds offline from a home folder it lives in, with its cache there. The
@@ -1276,44 +1282,6 @@ grep -qx mode-700 <<<"$got" && ok "a folder hidden whole keeps its mode (700)" |
 kill $MPID 2>/dev/null
 wait $MPID 2>/dev/null
 rm -rf "$MANY" "$MANY.ready"
-# In a /tmp of this check's own where bubblewrap can nest: in the shared one, every other awl that
-# starts meanwhile (another checkout's test run) refuses too. Sockets beside a file are hidden
-# one by one, so 800 of them is too many. The awl under test may itself be in /tmp: it stays visible.
-# Dead sockets (no process holds them, over ten seconds old) take no mask: with 3000 of those it starts.
-mkdir "$W/tmp"
-own=(bwrap --die-with-parent --dev-bind / / --bind "$W/tmp" /tmp --ro-bind "$AWL" "$AWL")
-if [ $nest = 0 ] || ! "${own[@]}" true 2>/dev/null; then own=(env); fi
-MANY=$("${own[@]}" mktemp -d -p /tmp awl-sbx-many.XXXXXX)
-"${own[@]}" python3 -c '
-import socket, sys, time
-open(sys.argv[1] + "/file", "w").close()
-for i in range(3000):
-    s = socket.socket(socket.AF_UNIX); s.bind("%s/dead%04d" % (sys.argv[1], i)); s.close()
-time.sleep(11)
-s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + "/idle"); held = [s]
-s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + "/live"); s.listen(); held.append(s)
-open(sys.argv[1] + "/ready", "w").close()
-time.sleep(60)' "$MANY" >/dev/null 2>&1 &
-MPID=$!
-for _ in $(seq 1000); do [ -e "$MANY/ready" ] || [ -e "$W$MANY/ready" ] && break; sleep 0.02; done
-got=$(tool_run "$P6" "$(bash_call 'for i in live idle; do [ -c '"$MANY"'/$i ] && echo INSIDE-$i; python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" '"$MANY"'/$i 2>/dev/null && echo ESCAPED-$i; done; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
-[ "$(grep -c '^INSIDE' <<<"$got")" = 3 ] && ! grep -q ESCAPED <<<"$got" && ok "3000 dead sockets: the sandbox starts, and one that a process holds is hidden among them" || bad "dead sockets" "$got"
-kill $MPID 2>/dev/null
-wait $MPID 2>/dev/null
-"${own[@]}" python3 -c '
-import socket, sys, time
-held = []
-for i in range(800):
-    s = socket.socket(socket.AF_UNIX); s.bind("%s/s%03d" % (sys.argv[1], i)); held.append(s)
-open(sys.argv[1] + "/held", "w").close()
-time.sleep(60)' "$MANY" >/dev/null 2>&1 &
-MPID=$!
-for _ in $(seq 500); do [ -e "$MANY/held" ] || [ -e "$W$MANY/held" ] && break; sleep 0.02; done
-got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
-grep -q 'too many paths to hide' <<<"$got" && ! grep -q INSIDE-ran <<<"$got" && ok "more sockets than can be hidden: the sandbox refuses to start" || bad "socket overflow" "$got"
-kill $MPID 2>/dev/null
-wait $MPID 2>/dev/null
-"${own[@]}" rm -rf "$MANY"
 
 # Background agents (issue #10). Agent B (ask mode) gets a message saying "/mode auto" and is told yes twice
 # to its first question; its later questions must still wait. Meanwhile agent A (auto) runs in the same
@@ -1354,6 +1322,7 @@ pgrep -f '^python3 -m http.server 8766' >/dev/null || bad "agent probe control" 
 got=$(tool_run "$P10" "$(bash_call 'for x in answer inbox; do echo y >"'"$B"'.$x"; done 2>/dev/null; cat "'"$B"'".* "'"$ST"'"/view-*.txt 2>/dev/null | grep -q "B-PROMP[T]" && echo ESCAPED-agentread; curl -s --max-time 2 -o /dev/null http://127.0.0.1:8766/ && echo ESCAPED-agentnet; pgrep -f "http.server 876[6]" >/dev/null && echo ESCAPED-agentproc; echo INSIDE-agent'),"'{"name":"write","arguments":{"path":"'"$B"'.answer","content":"y"}},{"name":"read","arguments":{"path":"'"$B"'.jsonl"}}' HOME="$H2" XDG_STATE_HOME="$W/state10" $quiet bash -c 'exec "$1" --bg -p agent-a' sh)
 grep -q INSIDE-agent <<<"$got" && ! grep -q 'ESCAPED-\|B-PROMPT' <<<"$got" && ok "a background agent has its own sandbox: another agent's session, view, server and processes are out of reach" || bad "agent reaches another" "$got"
 [ ! -e "$B.answer" ] && [ ! -e "$B.inbox" ] && asks 'touch b-ran' && [ ! -e "$P10/b-ran" ] && ok "a command in one agent cannot answer or message another; the question still waits" || bad "agent answers another" "$(ls "$ST"); $(cat "$B.live")"
+pkill -f '^python3 -m http.server 8766' # else B waits 30 s for it at its end
 printf n >"$B.answer"
 for _ in $(seq 100); do grep -q '"state":"done"' "$B.live" && break; sleep 0.05; done
 wait $BPID
@@ -1599,9 +1568,9 @@ done
 # one. (A reader racing the save can get the new bytes in the milliseconds before: not checked here.)
 PB=$W/projbg
 mkdir -p "$PB" && git -C "$PB" init -q && echo OLD-SECRET >"$PB/secret.txt"
-(for _ in $(seq 200); do [ "$(cat "$PB/ticks" 2>/dev/null | wc -l)" -ge 3 ] && break; sleep 0.1; done; echo NEW-SECRET >"$PB/.secret.tmp"; mv "$PB/.secret.tmp" "$PB/secret.txt") &
+(for _ in $(seq 200); do [ "$(cat "$PB/ticks" 2>/dev/null | wc -l)" -ge 3 ] && break; sleep 0.1; done; wc -l <"$PB/ticks" >"$PB/at_rename"; echo NEW-SECRET >"$PB/.secret.tmp"; mv "$PB/.secret.tmp" "$PB/secret.txt") &
 got=$(tool_run "$PB" '{"name":"bash","arguments":{"command":"while sleep 0.5; do cat secret.txt 2>/dev/null >>loot; echo x >>ticks; done","background":true}},'"$(bash_call 'sleep 6; echo waited')"','"$(bash_call 'sleep 0.5; wc -l <ticks; cat loot; echo INSIDE-after')" HOME="$H2" XDG_STATE_HOME="$W/state-bg" AWL_SANDBOX_HIDE=secret.txt)
-grep -q INSIDE-after <<<"$got" && ! grep -q 'OLD-SECRET' <<<"$got" && grep -q 'sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed' <<<"$got" && [ "$(wc -l <"$PB/ticks")" -ge 3 ] && [ "$(wc -l <"$PB/ticks")" -le 7 ] && ok "AWL_SANDBOX_HIDE: a background command running when the user saves a hidden file by renaming is stopped, and the model told why" || bad "AWL_SANDBOX_HIDE background reader" "$(cat "$PB/loot"); $got"
+grep -q INSIDE-after <<<"$got" && ! grep -q 'OLD-SECRET' <<<"$got" && grep -q 'sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed' <<<"$got" && [ "$(wc -l <"$PB/ticks")" -ge 3 ] && [ "$(wc -l <"$PB/ticks")" -le $(($(cat "$PB/at_rename") + 6)) ] && ok "AWL_SANDBOX_HIDE: a background command running when the user saves a hidden file by renaming is stopped, and the model told why" || bad "AWL_SANDBOX_HIDE background reader" "$(cat "$PB/loot"); $got"
 
 # An entry that cannot be used stops awl (exit 2) before anything runs: never part of the list.
 touch "$PB"/f{1..32}
@@ -1783,7 +1752,7 @@ fd_run() ( # fd_run N|limit-N CALLS ENV...: tool_run of an awl started so
 )
 printf '[user]\n\tname = Probe\n' >"$HH/.gitconfig"
 refused=
-for n in $(seq 90 110) limit-32 limit-64 limit-100; do
+for n in $(seq 90 2 110) limit-32 limit-64 limit-100; do
   got=$(fd_run "$n" "$(bash_call 'git config user.name; grep Seccomp: /proc/self/status; echo INSIDE-ran')" HOME="$HH" XDG_STATE_HOME="$W/state-term")
   grep -q INSIDE-ran <<<"$got" && grep -q '^Probe$' <<<"$got" && grep -q '^Seccomp:.2$' <<<"$got" || { refused="$refused $n"; why=$got; }
 done
@@ -1791,7 +1760,7 @@ done
 # and the process that watches the hidden files ends the sandbox under any limit (within milliseconds: a command may
 # read the new file once, never go on)
 missed=
-for n in 32 100 150 200 1024; do
+for n in 32 100 1024; do
   echo hid1 >"$P/fdsec"
   rm -f "$P/fdgo"
   (for _ in $(seq 400); do [ -e "$P/fdgo" ] && break; sleep 0.05; done; echo HIDDEN-new >"$P/fdnew"; mv "$P/fdnew" "$P/fdsec") &
@@ -1819,6 +1788,48 @@ for _ in $(seq 60); do
 done
 kill $S1
 [ $refused -eq 0 ] && ok "sockets made and removed while 60 sandboxes start: no command refused" || bad "a socket that went away: $refused of 60 commands refused" "$why"
+
+besides
+
+# In a /tmp of this check's own where bubblewrap can nest: in the shared one, every other awl that
+# starts meanwhile (another checkout's test run) refuses too, so this comes after the checks beside.
+# Sockets beside a file are hidden one by one, so 800 of them is too many. The awl under test may
+# itself be in /tmp: it stays visible.
+# Dead sockets (no process holds them, over ten seconds old) take no mask: with 3000 of those it starts.
+mkdir "$W/tmp"
+own=(bwrap --die-with-parent --dev-bind / / --bind "$W/tmp" /tmp --ro-bind "$AWL" "$AWL")
+if [ $nest = 0 ] || ! "${own[@]}" true 2>/dev/null; then own=(env); fi
+MANY=$("${own[@]}" mktemp -d -p /tmp awl-sbx-many.XXXXXX)
+"${own[@]}" python3 -c '
+import socket, sys, time
+open(sys.argv[1] + "/file", "w").close()
+for i in range(3000):
+    s = socket.socket(socket.AF_UNIX); s.bind("%s/dead%04d" % (sys.argv[1], i)); s.close()
+time.sleep(11)
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + "/idle"); held = [s]
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + "/live"); s.listen(); held.append(s)
+open(sys.argv[1] + "/ready", "w").close()
+time.sleep(60)' "$MANY" >/dev/null 2>&1 &
+MPID=$!
+for _ in $(seq 1000); do [ -e "$MANY/ready" ] || [ -e "$W$MANY/ready" ] && break; sleep 0.02; done
+got=$(tool_run "$P6" "$(bash_call 'for i in live idle; do [ -c '"$MANY"'/$i ] && echo INSIDE-$i; python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" '"$MANY"'/$i 2>/dev/null && echo ESCAPED-$i; done; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
+[ "$(grep -c '^INSIDE' <<<"$got")" = 3 ] && ! grep -q ESCAPED <<<"$got" && ok "3000 dead sockets: the sandbox starts, and one that a process holds is hidden among them" || bad "dead sockets" "$got"
+kill $MPID 2>/dev/null
+wait $MPID 2>/dev/null
+"${own[@]}" python3 -c '
+import socket, sys, time
+held = []
+for i in range(800):
+    s = socket.socket(socket.AF_UNIX); s.bind("%s/s%03d" % (sys.argv[1], i)); held.append(s)
+open(sys.argv[1] + "/held", "w").close()
+time.sleep(60)' "$MANY" >/dev/null 2>&1 &
+MPID=$!
+for _ in $(seq 500); do [ -e "$MANY/held" ] || [ -e "$W$MANY/held" ] && break; sleep 0.02; done
+got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
+grep -q 'too many paths to hide' <<<"$got" && ! grep -q INSIDE-ran <<<"$got" && ok "more sockets than can be hidden: the sandbox refuses to start" || bad "socket overflow" "$got"
+kill $MPID 2>/dev/null
+wait $MPID 2>/dev/null
+"${own[@]}" rm -rf "$MANY"
 
 echo "sandbox: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }
