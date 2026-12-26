@@ -170,7 +170,7 @@ pub var err_event = false;
 /// The last error.Server comes again on the same request (a tool call id or name over 1 MB): not retried.
 pub var lasting = false;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
-pub const need_key = "the server wants a key: export AWL_KEY=YOUR_KEY";
+pub const need_key = "the server wants a key: `awl setup` asks for it and keeps it (or export AWL_KEY=YOUR_KEY)";
 
 const fit = @import("fit.zig");
 

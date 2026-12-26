@@ -621,7 +621,8 @@ its place ([settings.md](settings.md)).
   check that comes out differently if it is wrong, with the words of the task that answer it, or by building what fits
   both readings. Work that turns out to be right is to be left as it is. At most twice in a run, five at a time: one said
   twice is there once, the model's own checklist items come first, then those about what the task or the program's
-  behavior is about, and ones about comments or speed last. A note says so.
+  behavior is about, and ones about comments or speed last. `awl log SESSION --doubts` shows their
+  [places](log.md#what-the-model-doubted). A note says so.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.

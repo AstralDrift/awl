@@ -210,16 +210,21 @@ pub noinline fn replaceable(p: []const u8) ?[]const u8 {
 }
 
 var user_b: [4200]u8 = undefined;
+var settings_b: [4200]u8 = undefined;
+var home_settings_b: [4200]u8 = undefined;
 /// The configs hold tokens: hidden from commands and read whether or not servers start (-p,
 /// AWL_NETWORK=off, a subagent), and awl's settings locked. Before the sandbox's first command.
 pub fn hide() void {
     if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/' and sandbox.plainFile(v)) {
-        sandbox.hideSecret(0, v);
+        sandbox.hideSecret(.named_mcp, v);
     };
     const user = userPath(&user_b);
     if (user.len > 0) {
-        sandbox.hideSecret(1, user);
+        sandbox.hideSecret(.mcp, user);
         sandbox.showConfig(std.fs.path.dirname(user) orelse "");
+    }
+    for ([_]sandbox.Own{ .settings, .home_settings }, [_][]const u8{ sys.configPath(&settings_b, "awl/settings"), sys.homeConfig(&home_settings_b, "awl/settings") }) |which, p| {
+        if (p.len > 0) sandbox.hideSecret(which, p);
     }
     _ = sandbox.lockSettings();
 }

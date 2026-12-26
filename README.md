@@ -17,24 +17,21 @@ model. Say it "owl".*
 
 ## Install
 
-awl runs on Linux (x86_64; the aarch64 build is experimental) and needs [bubblewrap](https://github.com/containers/bubblewrap):
-
-- **Omarchy and Arch:** `sudo pacman -S --needed bubblewrap`
-- **Ubuntu 24.04:** follow [the one-time set-up](docs/ubuntu.md). Ubuntu 26.04 is experimental.
-- **Other distributions:** most have a package named `bubblewrap`.
-
-awl does not support WSL or macOS.
-
-Then download the latest release, check it and put it in `~/.local/bin`:
+awl runs on Linux (x86_64; the aarch64 build is experimental), not on WSL or macOS. Download the latest release, check it,
+put it in `~/.local/bin` and let it look at your machine:
 
     base=https://github.com/AstralDrift/awl/releases/latest/download
     file=awl-linux-$(uname -m)
     curl -fsSLO "$base/$file" &&
     curl -fsSL "$base/SHA256SUMS" | sha256sum -c --ignore-missing &&
     install -D "$file" ~/.local/bin/awl && rm "$file"
+    ~/.local/bin/awl setup
 
-If your shell cannot find `awl` afterwards, add `~/.local/bin` to your PATH. Releases are signed too:
-[verify a download](docs/releasing.md#verifying-a-download).
+`awl setup` says what is ready and gives the command for what is not. It installs nothing and never runs sudo. What it
+most often finds missing is [bubblewrap](https://github.com/containers/bubblewrap), which makes the sandbox; Ubuntu 24.04
+needs [one more step](docs/ubuntu.md) for it, once. Ubuntu 26.04 is experimental.
+
+Releases are signed too: [verify a download](docs/releasing.md#verifying-a-download).
 
 To build awl yourself, with [mise](https://mise.jdx.dev):
 
@@ -44,12 +41,9 @@ To build awl yourself, with [mise](https://mise.jdx.dev):
 
 ## First session
 
-**1. Tell awl where your model is.** Skip this step if Omarchy Local AI is running: awl finds it by itself.
-For any other server, add these lines to your shell's startup file (`~/.bashrc`) and open a new terminal:
-
-    export AWL_URL=https://api.example.com  # or http://127.0.0.1:PORT for a local one
-    export AWL_KEY=your-api-key             # if the server wants one
-    export AWL_MODEL=your-model-name        # leave out for the server's first model
+**1. Tell awl where your model is.** `awl setup` asks for the server's address, its key and the model, and keeps them in
+`~/.config/awl/settings`. Skip this if Omarchy Local AI is running: awl finds it by itself. Every
+[setting](docs/settings.md) can go in that file or in the environment, which wins.
 
 **2. Start awl in your project:**
 
