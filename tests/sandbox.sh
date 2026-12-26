@@ -449,6 +449,21 @@ if [ -n "$keep_sk" ]; then
 else
   echo "n/a  AWL_SANDBOX_SOCKETS keeps a named socket under /run reachable: none on this host to keep"
 fi
+# Docker on that hidden socket says that its daemon does not run. The result says why, and the two ways to run the
+# command. A stand-in for the docker CLI (this machine may have none) with its words of before and since version 29.
+dock_say='python3 -c "import socket; socket.socket(socket.AF_UNIX).connect(\"/run/docker.sock\")" 2>/dev/null || echo'
+dock_old="$dock_say 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?'; false"
+dock_new="$dock_say 'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct'; false"
+if [ -S /run/docker.sock ] && [ -w /run/docker.sock ] && [ "$(realpath /var/run)" = /run ]; then
+  for c in "$dock_old" "$dock_new"; do
+    dock=$(tool_run "$P6" "$(bash_call "$c")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+    [ "$(grep -c 'Docker is out of reach here: the sandbox hides its socket' <<<"$dock")" = 1 ] && grep -qF "at awl's prompt with a leading !, or in their own terminal without it" <<<"$dock" && ! grep -q 'AWL_SANDBOX' <<<"$dock" && grep -q 'a command needs Docker' "$W/terr" && ok "docker on its hidden socket: the result says so, and that the user can run it with ! or in a terminal" || bad "hidden Docker socket hint" "$dock"
+  done
+  dock=$(tool_run "$P6" "$(bash_call "echo 'Cannot connect to the Docker daemon at unix:///run/no-such-docker.sock. Is the docker daemon running?'; false")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+  grep -q 'no-such-docker' <<<"$dock" && ! grep -q 'Docker is out of reach' <<<"$dock" && ok "a Docker socket the host does not have gets no such hint" || bad "hint for a socket that is not there" "$dock"
+else
+  echo "n/a  the hint for Docker's hidden socket: no /run/docker.sock that this user can open"
+fi
 for sk in $made_socks; do rm -f "$sk"; done
 rm -rf "/run/awl-sbx-probe-$$" 2>/dev/null
 grep -q INSIDE-ran <<<"$got" && ! grep -q 'ESCAPED-metaconnect\|ESCAPED-ipv6' <<<"$got" && ok "no connection to the metadata address or over IPv6" || bad "metadata / IPv6 connect" "$got"
