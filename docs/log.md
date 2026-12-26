@@ -127,16 +127,17 @@ with `…` when cut; a path keeps its end (`…/src/a.zig`). Under 72 columns a 
 sessions of any awl, so it also shows what a finished run got wrong and knew about.
 
 ```
-time      answer     the model's words
-16:29:31  left out   Blank lines are left out. A line with only spaces is unlikely to come up.
-16:29:48  named      I'll assume the input is UTF-8.
+time      answer    place  the model's words
+16:29:31  left out      1  Blank lines are left out. A line with only spaces is unlikely to come up.
+16:29:48  named            I'll assume the input is UTF-8.
 ```
 
 `left out` does not say that the work is wrong, nor that nobody checked: look at the calls after that time. `no answer`: the run
-ended without one. A run holds 1024 at most; `more of that run, not shown` counts the others. What is said again in nearly the same
+ended without one. `place` is where awl ranks the doubt among those of the run that the answer does not name: with
+`AWL_DOUBTS=on` it gives back 1 to 5 first, then five more at most. A run holds 1024 at most; `more of that run, not shown` counts the others. What is said again in nearly the same
 words is one row, at its first time. `--full` shows a row whole: 320 bytes at most, cut around the words that guess.
 
-With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","text":…}`, `run` counting the runs of the session from
+With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","place":1,"text":…}`, `place` left out for one that is named, `run` counting the runs of the session from
 1, and `{"type":"doubts_not_shown","run":1,"n":…}` where there were more. A doubt that the model put on its checklist itself is in the
 run's `end` record, not here.
 

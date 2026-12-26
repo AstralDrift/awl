@@ -27,6 +27,7 @@ pub const Doubt = struct {
     text_n: usize = 0,
     note_n: usize = 0,
     before: bool = false,
+    place: usize = 0,
     about_n: usize = 0,
     text_b: [text_max]u8 = undefined,
     note_b: [text_max]u8 = undefined,
@@ -843,11 +844,15 @@ fn weightiest(into: *[held_max]usize) []const usize {
     var words = Buf.init(16 << 20);
     defer words.free();
     if (task) |f| f(&words);
+    return byWeight(words.items(), into);
+}
+
+fn byWeight(task_words: []const u8, into: *[held_max]usize) []const usize {
     var w: [held_max]i32 = undefined;
     var k: usize = 0;
     for (list[0..n], 0..) |*d, i| {
         if (!binding(d)) continue;
-        w[i] = weight(d, words.items());
+        w[i] = weight(d, task_words);
         var j = k;
         while (j > 0 and w[into[j - 1]] < w[i]) : (j -= 1) into[j] = into[j - 1];
         into[j] = i;
@@ -1022,9 +1027,12 @@ fn byNumber(id: u32) ?*Doubt {
 }
 
 pub var at: ?i64 = null;
-pub fn told(answer: []const u8, context: anytype, comptime f: fn (@TypeOf(context), *const Doubt) error{OutOfMemory}!void) !usize {
+pub fn told(answer: []const u8, task_words: []const u8, context: anytype, comptime f: fn (@TypeOf(context), *const Doubt) error{OutOfMemory}!void) !usize {
     defer clear();
     hear(answer, false);
+    acted = true;
+    var b: [held_max]usize = undefined;
+    for (byWeight(task_words, &b), 1..) |i, place| list[i].place = place;
     for (list[0..n]) |*d| try f(context, d);
     return too_many;
 }

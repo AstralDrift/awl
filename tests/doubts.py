@@ -3,6 +3,7 @@
 open is in the answer. Usage: tests/doubts.py [path/to/awl] [part of a check's name]"""
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -429,6 +430,19 @@ def subagent():
     assert sub and '"doubt"' not in json.dumps(sub[0]["tools"]), len(sub)
 
 
+def log_place():
+    """The place in awl log is the one in which awl gives the doubts back: the same five, in the same order, from a run saved with them off."""
+    think = " ".join(["The comment is unlikely to be read.", "The cache directory should be fine.", "An exception from the socket is unlikely.", "The spec doesn't say if empty names count, probably not.",
+                      "Speed won't matter here.", "I'll assume lines of spaces are blank lines.", "I'll assume the port is 8080."])
+    r = Run({**WRITE, "reasoning": think}, {"content": "Done."}, {"content": "Done."}, {"content": "Done."})
+    asked = re.findall(r"^D\d: (.*)$", r.sent[2][-1]["content"], re.M)
+    saved = Run({**WRITE, "reasoning": think}, {"content": "Done."}, env={"AWL_DOUBTS": "off"})
+    out = subprocess.run([AWL, "log", saved.session(), "--doubts", "--json"], env={**os.environ, "XDG_STATE_HOME": f"{saved.d}/state"}, capture_output=True, text=True).stdout
+    rows = sorted(map(json.loads, out.splitlines()), key=lambda j: j["place"])
+    same([j["place"] for j in rows], list(range(1, 8)))
+    same([j["text"] for j in rows[:5]], asked)
+
+
 def log_view():
     """awl log SESSION --doubts: what the model wrote, and whether the answer names it, in a session of any awl."""
     r = Run(WRITE, call("bash", command="true", _content="I'll assume UTF-8 input files."), {"content": "Done. I assumed that the input files are UTF-8."}, env={"AWL_DOUBTS": "off"})
@@ -436,10 +450,10 @@ def log_view():
     rows = subprocess.run([AWL, "log", r.session(), "--doubts", "--json"], env=env, capture_output=True, text=True).stdout.splitlines()
     same([(j["answer"], j["text"]) for j in map(json.loads, rows)], [("left out", "Blank lines are left out. " + SPACES), ("named", "I'll assume UTF-8 input files.")])
     text = subprocess.run([AWL, "log", r.session(), "--doubts"], env=env, capture_output=True, text=True).stdout
-    assert "left out   Blank lines are left out." in text and "named      I'll assume UTF-8" in text, text
+    assert "left out      1  Blank lines are left out." in text and "named            I'll assume UTF-8" in text, text
 
 
-CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, few, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view]
+CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, few, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view, log_place]
 
 
 def run(f):

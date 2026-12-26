@@ -52,6 +52,7 @@ pub fn render(o: *Buf, text: []const u8, view: View, opts: log.Opts, json: bool)
     var p = Page{ .a = rd.fba.allocator(), .s = scratch.allocator(), .view = view, .opts = opts, .json = json };
     defer p.list.free();
     defer p.given.free();
+    defer p.task.free();
     const was = doubts.on;
     defer doubts.on = was;
     if (view == .doubts) doubts.on = true;
@@ -75,6 +76,7 @@ const Page = struct {
     json: bool,
     list: Buf = Buf.init(1 << 31),
     given: Buf = Buf.init(1 << 28),
+    task: Buf = Buf.init(1 << 30),
     day: i64 = std.math.minInt(i64),
     folder: []const u8 = "",
     meta: log.Rec = .{},
@@ -307,7 +309,8 @@ const Page = struct {
             .prompt => if (!log.byAwl(e) and !eq(u8, e.rec.str("by"), "steer")) {
                 try p.held("");
                 p.runs += 1;
-            },
+                p.taskWords(e);
+            } else if (!log.byAwl(e)) p.taskWords(e),
             .reply => {
                 p.runs = @max(p.runs, 1);
                 doubts.at = e.t;
@@ -319,9 +322,14 @@ const Page = struct {
         }
     }
 
+    fn taskWords(p: *Page, e: *const log.Event) void {
+        p.task.add(e.text);
+        p.task.byte('\n');
+    }
+
     fn held(p: *Page, added: []const u8) !void {
         const answer = if (p.answer) |a| try p.join(&.{ a, "\n", added }) else null;
-        const more = try doubts.told(answer orelse "", p, heldRow);
+        const more = try doubts.told(answer orelse "", p.task.items(), p, heldRow);
         p.answer = null;
         if (more == 0) return;
         if (!p.json) return p.wrap(&p.list, 0, 4, try p.number("    more of that run, not shown: ", more));
@@ -339,14 +347,16 @@ const Page = struct {
             begin(o, "doubt", if (d.t) |ms| @import("session.zig").stamp(ms, &b) else null);
             num(o, "run", p.runs);
             str(o, "answer", how);
+            if (d.place > 0) num(o, "place", d.place);
             str(o, "text", d.text());
             return o.add("}\n");
         }
         log.clock(o, p.opts, d.t, &p.day);
         pad(o, how, 9);
+        log.right(o, if (d.place > 0) p.number("", d.place) catch "" else "", 6);
         o.add("  ");
-        if (p.opts.full) return p.wrap(o, 21, 21, d.text());
-        _ = fit.addRow(o, d.text(), p.opts.width -| 21);
+        if (p.opts.full) return p.wrap(o, 27, 27, d.text());
+        _ = fit.addRow(o, d.text(), p.opts.width -| 27);
         o.byte('\n');
     }
 
@@ -413,7 +423,7 @@ const Page = struct {
                 if (!p.json and p.list.len == 0) o.add("no thought recorded\n");
             },
             .doubts => {
-                if (!p.json and p.list.len > 0) p.title(o, "time      answer     the model's words");
+                if (!p.json and p.list.len > 0) p.title(o, "time      answer    place  the model's words");
                 o.add(p.list.items());
                 if (!p.json) p.wrap(o, 0, 0, if (p.list.len > 0) "left out: the run's last answer does not say it. Whether a check settled it is for you to see (awl log SESSION, or --calls). awl looks for English phrases: a doubt in other words is not here." else "no doubt found: awl looks for English phrases in what the model wrote");
             },
@@ -726,16 +736,16 @@ test "doubts: a row each, by run, with whether the run's last answer or what awl
         \\{"role":"assistant","content":"","reasoning_content":"Negative widths should be fine.","tool_calls":[{"id":"b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make\"}"}}]}
     ;
     try expectView(s, .doubts, 100, false,
-        \\time      answer     the model's words
-        \\10:00:01  left out   A tab in a name is unlikely.
-        \\10:00:01  named      I'll assume UTF-8 input files.
-        \\10:01:01  no answer  Negative widths should be fine.
+        \\time      answer    place  the model's words
+        \\10:00:01  left out      1  A tab in a name is unlikely.
+        \\10:00:01  named            I'll assume UTF-8 input files.
+        \\10:01:01  no answer     1  Negative widths should be fine.
         \\left out: the run's last answer does not say it. Whether a check settled it is for you to see (awl
         \\log SESSION, or --calls). awl looks for English phrases: a doubt in other words is not here.
         \\
     );
     try expectView(s[0 .. std.mem.indexOf(u8, s, "{\"awl\":\"end\"").? - 1], .doubts, 100, true,
-        \\{"type":"doubt","t":"2026-12-12T10:00:01.000Z","run":1,"answer":"left out","text":"A tab in a name is unlikely."}
+        \\{"type":"doubt","t":"2026-12-12T10:00:01.000Z","run":1,"answer":"left out","place":1,"text":"A tab in a name is unlikely."}
         \\{"type":"doubt","t":"2026-12-12T10:00:01.000Z","run":1,"answer":"named","text":"I'll assume UTF-8 input files."}
         \\
     );
