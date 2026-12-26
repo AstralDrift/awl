@@ -23,28 +23,11 @@ REPO = Path(__file__).resolve().parents[1]
 THEN_RECORD = "then"
 
 
-def _zig_strings(text, name):
-    m = re.search(rf"const {name} =\n((?:    \\\\.*\n)+)", text)
-    if not m:
-        return ""
-    parts = []
-    for line in m.group(1).splitlines():
-        s = line.strip()
-        if s.startswith("\\\\"):
-            parts.append(s[2:])
-    return "".join(parts)
-
-
 def builtin_tools(subagent=False):
     """OpenAI tool objects from src/tools.zig. Subagents get no agent tool."""
     src = (REPO / "src" / "tools.zig").read_text(encoding="utf-8")
-    raw = _zig_strings(src, "schema_core") + _zig_strings(src, "schema_todo")
-    if not subagent:
-        raw += _zig_strings(src, "schema_agent")
-    raw = raw.lstrip(",")
-    if not raw:
-        return []
-    return json.loads("[" + raw + "]")
+    names = ["read", "write", "edit", "bash", "fetch", "todo"] + ([] if subagent else ["agent"])
+    return [json.loads(re.search(rf"^const schema_{n} =\n    \\\\(.*)\n;$", src, re.M).group(1)) for n in names]
 
 
 def _tool_stub(name):
