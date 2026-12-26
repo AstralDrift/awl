@@ -108,7 +108,7 @@ pub fn connect(s: i32, host: []const u8) Error!void {
     client = Client.init(&sock_in, &sock_out, .{
         .host = .{ .explicit = host },
         .ca = .{ .bundle = .{ .gpa = std.heap.page_allocator, .io = no_io, .lock = &bundle_lock, .bundle = &bundle } },
-        .write_buffer = &tls_out,
+        .write_buffer = tls_out[0..std.crypto.tls.max_ciphertext_inner_record_len],
         .read_buffer = &tls_in,
         .entropy = &entropy,
         .realtime_now = .{ .nanoseconds = @as(i96, sys.wallSec()) * std.time.ns_per_s },
