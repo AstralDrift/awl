@@ -157,6 +157,7 @@ fn drainWatch() void {
                     const name = ev.getName() orelse continue;
                     const created = ev.mask & (linux.IN.CREATE | linux.IN.DELETE | linux.IN.MOVED_FROM | linux.IN.MOVED_TO) != 0;
                     const live = std.mem.endsWith(u8, name, ".live");
+                    if (created and agents.isForeign(session.start_cwd, name)) agents.forgetForeign();
                     if (created or std.mem.endsWith(u8, name, ".title")) {
                         watch_list = true;
                     } else if (live or std.mem.endsWith(u8, name, ".jsonl")) written(name, live);
@@ -2019,6 +2020,17 @@ test "a status file seen before its first line is read again once it has one" {
     try sys.writeAll(o, "\n");
     refresh();
     try t.expect(last_scan > learned);
+    var tb: [600]u8 = undefined;
+    var tz: [600]u8 = undefined;
+    const ours = try std.fmt.bufPrint(&tb, "{s}.new", .{other});
+    const n = try sys.open(ours, .{ .ACCMODE = .WRONLY, .CREAT = true }, 0o600);
+    var first_b: [1000]u8 = undefined;
+    try sys.writeAll(n, try std.fmt.bufPrint(&first_b, "{{\"awl\":\"1\",\"cwd\":\"{s}\"}}\n", .{session.start_cwd}));
+    try sys.writeAll(n, "{\"role\":\"user\",\"content\":\"now ours\"}\n");
+    sys.close(n);
+    _ = try sys.check(linux.rename(sys.z(&tz, ours), sys.z(&oz, other)));
+    refresh();
+    try t.expectEqual(@as(usize, 2), rows.len);
 }
 
 test "the preview's rows are kept between frames, and made again for another width or a longer session" {

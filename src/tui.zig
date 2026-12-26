@@ -2490,6 +2490,7 @@ fn lentToShell() bool {
 }
 
 fn takeUp(lent: bool) void {
+    if (lent or screen.on) picker_lost_its_place = true;
     if (lent) takenOver();
     setMode(mode_signals);
     if (editor != null) out("\x1b[?1004h");
@@ -2677,6 +2678,8 @@ fn score(s: []const u8, q: []const u8) u3 {
 /// `match`: what typing filters on, when that is not the whole row (a command's name, not its description).
 const PickOpts = struct { start: usize = 0, paths: bool = false, match: ?[]const []const u8 = null };
 
+var picker_lost_its_place = false;
+
 fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: PickOpts) ?usize {
     const ed = editor orelse return null;
     if (items.len == 0) return null;
@@ -2696,12 +2699,18 @@ fn pick(title: []const u8, items: []const []const u8, query: []const u8, opts: P
     var drawn = false;
     var b = Buf.init(64 << 10);
     defer b.free();
-    if (screen.on) { // room at the foot of the screen
-        const top_row = @as(usize, sys.termRows()) -| @min(@as(usize, 12), @as(usize, sys.termRows()) -| 2);
-        b.print("\x1b[{d};1H\x1b[J\x1b[?25h", .{top_row});
-        out(b.items());
-    }
+    picker_lost_its_place = screen.on;
     while (true) {
+        if (picker_lost_its_place) {
+            picker_lost_its_place = false;
+            drawn = false;
+            if (screen.on) { // room at the foot of the screen
+                const top_row = @as(usize, sys.termRows()) -| @min(@as(usize, 12), @as(usize, sys.termRows()) -| 2);
+                b.reset();
+                b.print("\x1b[{d};1H\x1b[J\x1b[?25h", .{top_row});
+                out(b.items());
+            }
+        }
         // filter: name matches first, then path matches, then in-order letter matches
         var n: usize = 0;
         const all = items[0..@min(items.len, max_items)];
