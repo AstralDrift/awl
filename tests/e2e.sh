@@ -193,7 +193,7 @@ for net in on off; do
 import json, sys
 req = json.loads(open(sys.argv[1]).readline())
 lines = req["messages"][0]["content"].split("\n")
-want = {"on": "Commands run without a sandbox; network on.",
+want = {"on": "Commands run with no sandbox; host network.",
         "off": "Commands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)."}[sys.argv[2]]
 assert [l for l in lines if l.startswith("Commands run ")] == [want], lines[:8]
 bash = [t for t in req["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["network"]["description"]
@@ -315,6 +315,41 @@ assert t[0].startswith("6001\n") and "\n9000\n" in t[0] and "[exit 4]" in t[0], 
 assert "[exit 5]" in t[1] and t[2].startswith("late\n"), t[1:3]
 assert all(x.startswith("sub") for x in t[3:]), t[3:]
 assert not any("background" in x for x in t), t
+EOF2
+  stop
+done
+
+# ... and a job that ended while a command runs is gone for that command (kill -0), not a zombie until it returns; its exit
+# code, output and end notice still come, once
+python3 - "$W/polls.json" <<'EOF2'
+import json, sys
+def bash(command, **a): return {"tool_calls": [{"name": "bash", "arguments": dict(a, command=command)}]}
+poll = "until [ -s pid ]; do sleep 0.05; done; p=$(cat pid); a=$(date +%s%N); for i in $(seq 120); do kill -0 $p 2>/dev/null || break; sleep 0.1; done; echo polled $((($(date +%s%N) - a) / 1000000)) ms"
+json.dump([bash("echo $$ >pid.new; mv pid.new pid; sleep 2; echo from the job; exit 7", background=True), bash(poll), bash("echo next"), bash("echo last"), {"content": "polls done"}], open(sys.argv[1], "w"))
+EOF2
+for how in sandbox no-sandbox no-pidfd; do
+  mkdir -p "$W/polls-$how"
+  serve "$W/polls.json"
+  out=$(cd "$W/polls-$how" && { [ $how = sandbox ] || export AWL_SANDBOX=off; } && timeout 60 python3 - "$how" "$AWL" 2>"$W/o" <<'EOF2'
+import ctypes, os, struct, sys
+if sys.argv[1] == "no-pidfd":  # as above
+    rules = b"".join(struct.pack("HBBI", *r) for r in ((0x20, 0, 0, 0), (0x15, 0, 1, 434), (0x06, 0, 0, 0x00050000 | 38), (0x06, 0, 0, 0x7FFF0000)))
+    buf = ctypes.create_string_buffer(rules)
+    prog = ctypes.create_string_buffer(struct.pack("HxxxxxxQ", 4, ctypes.addressof(buf)))
+    c = ctypes.CDLL(None, use_errno=True)
+    assert c.prctl(38, 1, 0, 0, 0) == 0 and c.prctl(22, 2, prog, 0, 0) == 0, ctypes.get_errno()
+os.execv(sys.argv[2], [sys.argv[2], "-p", "go"])
+EOF2
+  )
+  python3 - "$LOG" "$out" <<'EOF2' && ok "a command that polls a background job's PID sees it end ($how)" || bad "polling a job's PID ($how)" "$out $(tail -3 "$W/o")"
+import json, re, sys
+t = [m["content"] for m in json.loads(open(sys.argv[1]).read().splitlines()[-1])["messages"] if m["role"] == "tool"]
+assert sys.argv[2] == "polls done" and len(t) == 4, (sys.argv[2], t)
+ms = int(re.search(r"polled (\d+) ms", t[1]).group(1))
+assert 1000 < ms < 4000, t[1]
+end = [x for x in t if "[background job 1 " in x]
+assert len(end) == 1 and "exited with code 7" in end[0] and end[0] == t[2], t
+assert "from the job" in open(re.search(r"output in (/tmp/\S+?\.log)", end[0]).group(1)).read(), end
 EOF2
   stop
 done
