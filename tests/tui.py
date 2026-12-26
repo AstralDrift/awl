@@ -5543,15 +5543,25 @@ class Forks(Tui):
         self.send("\x15", 0.2)
 
     def delete(self, title):
-        """Delete the session whose row in the agents view has `title` (a pattern); what it asked."""
-        self.send("\x1b[D", 0.4)
+        """Delete the session whose row in the agents view has `title` (a pattern); what it asked. Each key waits for
+        the one before to show: sent blind while awl was slow to open the view, they went past the row."""
+        def at():
+            return next(((n, r) for n, r in enumerate(self.view()) if "\u258c" in r), (-1, ""))
+        self.send("\x1b[D")
+        self.seen("\u258c")
         for _ in range(8):
-            if any(re.search("\u258c.*" + title, r) for r in self.view()):
+            n, row = at()
+            if re.search("\u258c.*" + title, row):
                 break
-            self.send("j", 0.1)
-        self.send("\x7f", 0.3)
+            self.send("j")
+            end = time.time() + 2
+            while at()[0] == n and time.time() < end:
+                time.sleep(0.02)
+        self.send("\x7f")
+        self.seen("delete this session|in use: stop it first")
         asked = "\n".join(self.view())
-        self.send("y", 0.3)
+        self.send("y")
+        self.seen("deleted \u201c", 2)
         self.send("\x1b", 0.4)
         return asked
 
