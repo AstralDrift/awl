@@ -987,13 +987,13 @@ fn userWords(o: *Buf) void {
 
 fn recallDoubts() void {
     doubts.clear();
-    doubts.over = true;
+    doubts.over = session.ended == .no;
     if (n_msgs == 0 or n_msgs > max_index) return;
     var region = Buf.init(1 << 30);
     defer region.free();
     _ = region.extend(0);
     const last = message(n_msgs - 1);
-    const stopped = !session.told and (!std.mem.startsWith(u8, last, "{\"role\":\"assistant\"") or std.mem.indexOf(u8, last, ",\"tool_calls\":[{") != null);
+    const stopped = session.ended != .told and (!std.mem.startsWith(u8, last, "{\"role\":\"assistant\"") or std.mem.indexOf(u8, last, ",\"tool_calls\":[{") != null);
     var from: usize = n_msgs;
     while (from > 0) {
         from -= 1;
@@ -1887,8 +1887,8 @@ pub fn run() Outcome {
     const used0 = token_use;
     var o = if (stopped) notStarted() else runSteps();
     if (o == .failed and still_stands) o = answerStands(@import("summary.zig").lastError());
-    if (o == .cancelled and doubts_open) doubts.clear();
     const printed = put_off and ui.oneshot;
+    if (o == .cancelled and doubts_open and !printed) doubts.clear();
     if (printed) {
         ui.note("no answer came after that; the one from before it is given", .{});
         giveAnswerBefore();
@@ -1915,9 +1915,11 @@ pub fn run() Outcome {
         if (held.done + held.guess + held.open > 0) w.print(",\"doubts_settled\":{d},\"doubts_guessed\":{d},\"doubts_open\":{d}", .{ held.done, held.guess, held.open });
         if (unsettled.len > 0) {
             w.add(",\"added\":");
-            bufm.str(w, unsettled.items());
+            bufm.str(w, @import("agents.zig").cutUtf8(unsettled.items(), 8 << 10));
         }
         if (doubts.record.len > 0) w.print(",\"doubts\":[{s}]", .{doubts.record.items()});
+        if (doubts.unrecorded > 0) w.print(",\"doubts_left_out\":{d}", .{doubts.unrecorded});
+        doubts.unrecorded = 0;
         doubts.record.reset();
         session.eventEnd();
     }
@@ -3292,7 +3294,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         defer field.free();
         if (!(no_think and no_think_effort)) addEffort(&field, no_think or std.mem.eql(u8, req_purpose, "summary"));
         const with_effort = field.len > 0;
-        llm.late_by = if (still_stands and stop_at != 0) stop_at else if (end_at == 0 or late_ms < 0) 0 else @max(end_at, t0) + @as(u64, @intCast(late_ms)) * std.time.ns_per_ms;
+        llm.no_later = if (still_stands) stop_at else 0;
+        llm.late_by = if (end_at == 0 or late_ms < 0) 0 else @max(end_at, t0) + @as(u64, @intCast(late_ms)) * std.time.ns_per_ms;
         llm.stream(cfg, &.{ h[0..from], field.items(), h[to..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;

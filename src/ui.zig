@@ -1811,6 +1811,7 @@ fn textOut(s: []const u8) void {
 }
 
 pub fn dropHeld() void {
+    if (held_text.len > 0) texts -= 1;
     held_text.reset();
 }
 
@@ -1822,7 +1823,10 @@ pub fn freeText(to: enum { stdout, stderr }) bool {
         textStarts();
         textOut(held_text.items());
         if (unsent_text.len > 0) answerPart("");
-    } else writeSafe(sys.stderr, held_text.items());
+    } else {
+        writeSafe(sys.stderr, held_text.items());
+        texts -= 1;
+    }
     reply_text = .{};
     held_text.reset();
     return true;

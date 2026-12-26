@@ -304,6 +304,10 @@ def in_time():
     r = Run(WRITE, {"content": "First answer."}, {"content": "Late.", "delay": 30}, env={"AWL_DEADLINE": "5"})
     took = time.time() - t
     assert r.rc == 0 and r.out.startswith("First answer.\n\nNot settled:\n- ") and took < 9, (r.rc, r.out, took)
+    t = time.time()
+    s = Run(WRITE, {"content": "First answer."}, {"reasoning": "word after word " * 40, "content": "Late.", "pace": 0.3}, env={"AWL_DEADLINE": "5"})
+    took = time.time() - t
+    assert s.rc == 0 and s.out.startswith("First answer.\n\nNot settled:\n- ") and took < 9, (s.rc, s.out, took)
     c = Run({"content": "Yes."}, args=("-c", "-p", "is it done?"), d=r.d)
     same((len(c.sent), c.out), (1, "Yes.\n"))
 
@@ -399,6 +403,30 @@ def killed_later():
     same([b.end()[k] for k in ("doubts_settled", "doubts_open")], [1, 1])
 
 
+def interrupted():
+    """Ctrl-C at awl's question: the answer is printed with its doubts, and a question after -c is not held up by them, only a run that does work."""
+    def stop(r, p):
+        while not os.path.exists(r.log) or sum(1 for _ in open(r.log)) < 3:
+            time.sleep(0.02)
+        time.sleep(0.3)
+        p.send_signal(signal.SIGINT)
+    a = Run(WRITE, {"content": "First answer."}, {"content": "x", "delay": 30}, during=stop)
+    assert a.rc == 130 and a.out.startswith("First answer.\n\nNot settled:\n- "), (a.rc, a.out)
+    b = Run({"content": "It is 4."}, {"content": "never asked for"}, args=("-c", "-p", "what is 2+2?"), d=a.d)
+    same((len(b.sent), b.out), (1, "It is 4.\n"))
+    a = Run(WRITE, {"content": "x", "delay": 30}, during=lambda r, p: (time.sleep(1.5), p.send_signal(signal.SIGINT)))
+    b = Run({"content": "It is 4."}, {"content": "never asked for"}, args=("-c", "-p", "what is 2+2?"), d=a.d)
+    same((a.rc, len(b.sent), b.out), (130, 1, "It is 4.\n"))
+
+
+def very_many():
+    """A run with more doubts than its record holds still has the record, which says how many are left out."""
+    think = " ".join(f"It is unlikely that alpha{i} beta{i} gamma{i} delta{i} are in the file at the same time." for i in range(600))
+    r = Run({**WRITE, "reasoning": think}, {"content": "Done."}, {"content": "Done."}, {"content": "Done."})
+    e = r.end()
+    same((e["outcome"], e["doubts_open"], len(e["doubts"]) + e["doubts_left_out"]), ("done", 600, 600))
+
+
 def subagent():
     """A subagent answers to its parent: nothing is asked of it, and its tools have no doubt."""
     r = Run(call("agent", prompt="LOOK"), {"for": "LOOK", "reasoning": SPACES, "tool_calls": [{"name": "bash", "arguments": {"command": "true; echo x"}}]}, {"for": "LOOK", "content": "Found."},
@@ -417,7 +445,7 @@ def log_view():
     assert "left out   Blank lines are left out." in text and "named      I'll assume UTF-8" in text, text
 
 
-CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, few, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view]
+CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, few, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view]
 
 
 def run(f):

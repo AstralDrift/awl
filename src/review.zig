@@ -309,6 +309,7 @@ const Page = struct {
                 p.runs += 1;
             },
             .reply => {
+                p.runs = @max(p.runs, 1);
                 doubts.at = e.t;
                 doubts.scan(e.reasoning);
                 if (e.calls.len > 0) doubts.scan(e.text) else if (e.text.len > 0) p.answer = e.text;

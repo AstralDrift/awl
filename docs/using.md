@@ -626,8 +626,8 @@ its place ([settings.md](settings.md)).
   tool call goes to stdout as always.
 - **Settled takes evidence.** `done` counts only when its text quotes a command that ran, or a file that was opened or
   changed, since the doubt was given its number, or words of yours. So the test that passed earlier, with the guess in
-  it, does not count. A quote is whole words, in `backticks` or in quotes; of yours it takes eight letters at least.
-  Words of yours count when they share a word with the doubt, or when the text beside them says what
+  it, does not count. A quote is whole words, in `backticks` or in quotes; of yours it takes eight letters, a
+  single word twelve. Words of yours count when they share a word with the doubt, or when the text beside them says what
   they answer. A guess about what tests check ("the tests probably don't cover this") closes nothing, neither as `done`
   nor as `skip`. awl can tell that a check ran and what a quote is about, not that it was the right check or that the
   quote is a good answer.
@@ -642,7 +642,7 @@ its place ([settings.md](settings.md)).
   time for the final report (`AWL_DEADLINE`). When no whole reply comes to it, or none after the model closed the doubts,
   the answer from before stands, with the doubts named. Once the model has gone back to work, the run ends as any other,
   and when it brings no answer after that, `awl -p` prints the one from before. Esc at awl's question, or a message of
-  yours, ends it; doubts of a run you stopped earlier come back only in a run that does work. Subagents and plan mode's
+  yours, ends it; doubts of a run you stopped come back only in a run that does work, also after `awl -c`. Subagents and plan mode's
   reasoning are left out.
 
 What it costs: about 200 tokens in every request (a rule in the prompt and `todo`'s `doubt`), and in a run with open
