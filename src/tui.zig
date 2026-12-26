@@ -1777,8 +1777,23 @@ fn isNamed(table: []const Cmd, name: []const u8) bool {
     return false;
 }
 
+test "commandOf: every command by each of its names, and with words only where it takes them" {
+    for (&commands) |*c| {
+        try std.testing.expectEqual(c, commandOf(c.name).?);
+        for (c.also) |other| try std.testing.expectEqual(c, commandOf(other).?);
+        var b: [64]u8 = undefined;
+        for ([_]u8{ ' ', '\t' }) |sep| {
+            const found = commandOf(try std.fmt.bufPrint(&b, "{s}{c}word", .{ c.name, sep }));
+            const takes = if (sep == ' ') c.takes != .nothing else c.takes == .words_after_tab;
+            try std.testing.expectEqual(if (takes) c else null, found);
+        }
+        try std.testing.expectEqual(null, commandOf(try std.fmt.bufPrint(&b, "{s}x", .{c.name})));
+    }
+    for ([_][]const u8{ "", "/", "help", "/online now", "/copy  code", "/undo 2" }) |no| try std.testing.expectEqual(null, commandOf(no));
+}
+
 test "isNamed: a command's name and its aliases, not a name in its description" {
-    const table = [_]Cmd{.{ .name = "/diff", .also = &.{"/changes"}, .desc = "changes, as /tidy shows them (also /clean)" }};
+    const table = [_]Cmd{.{ .name = "/diff", .also = &.{"/changes"}, .desc = "changes, as /tidy shows them (also /clean)", .run = cmdDiff }};
     for ([_][]const u8{ "diff", "changes" }) |name| try std.testing.expect(isNamed(&table, name));
     for ([_][]const u8{ "tidy", "clean", "dif", "" }) |name| try std.testing.expect(!isNamed(&table, name));
     for ([_][]const u8{ "new", "clear", "online", "offline", "quit", "exit" }) |name| try std.testing.expect(isNamed(&commands, name));
@@ -1873,7 +1888,7 @@ fn shell(cmd: []const u8) void {
     }
     ui.userTool(c);
     const ok = tools.userShell(zb.items()[0..c.len :0], &o) catch false;
-    if (session.event("shell", t)) |w| {
+    if (session.event(.shell, t)) |w| {
         w.print(",\"ms\":{d},\"ok\":{}", .{ @max(0, sys.wallMs() - t), ok });
         session.eventEnd();
     }
@@ -2071,242 +2086,339 @@ fn isImagePath(w: []const u8) bool {
 }
 
 fn filesBack(files: usize) void {
-    const w = session.event("undo", sys.wallMs()) orelse return;
+    const w = session.event(.undo, sys.wallMs()) orelse return;
     w.print(",\"files\":{d}", .{files});
     session.eventEnd();
 }
 
 /// Returns null if `text` is not a known command, true to quit.
 fn command(text: []const u8, marked_text: marked.Text) ?bool {
-    const eq = std.mem.eql;
-    if (eq(u8, text, "/quit") or eq(u8, text, "/exit")) return true;
-    if (eq(u8, text, "/clear") or eq(u8, text, "/new")) {
-        agent.clear();
-        tools.endPrefixes();
-        ui.clearPlan();
-        session.restart();
-        ui.note("new conversation", .{});
-    } else if (eq(u8, text, "/resume") or std.mem.startsWith(u8, text, "/resume ")) {
-        var ents: [40]session.Entry = undefined;
-        const l = session.list(session.start_cwd, &ents);
-        var arg = std.mem.trim(u8, text[7..], " ");
-        var nb: [8]u8 = undefined;
-        if (arg.len == 0 and editor != null) {
-            if (l.len == 0) {
-                ui.note("no saved sessions for this folder", .{});
-                return false;
-            }
-            const k = resumePicker(l) orelse return false;
-            arg = std.fmt.bufPrint(&nb, "{d}", .{k + 1}) catch return false;
-        }
-        if (arg.len == 0) {
-            if (l.len == 0) {
-                ui.note("no saved sessions for this folder", .{});
-                return false;
-            }
-            for (l, 1..) |*e, k| {
-                var ab: [32]u8 = undefined;
-                var named = Buf.init(4096);
-                defer named.free();
-                addNamed(&named, e, 400);
-                ui.note("{d:>2}  {s:<10}  {s}", .{ k, e.age(&ab), named.items() });
-            }
-            ui.note("/resume N to open one", .{});
-        } else {
-            const k = std.fmt.parseInt(usize, arg, 10) catch 0;
-            if (k == 0 or k > l.len) {
-                ui.note("no session {s}; /resume lists them", .{arg});
-                return false;
-            }
-            var pb: [512]u8 = undefined;
-            const p = session.pathOf(&l[k - 1], &pb) orelse return false;
-            openSession(p, .saved);
-        }
-    } else if (eq(u8, text, "/fork") or std.mem.startsWith(u8, text, "/fork ")) {
-        if (text.len > "/fork".len) {
-            ui.note("/fork takes no words: fork first, then send them", .{});
-            if (editor) |e| e.keep(marked_text.bytes);
-            return false;
-        }
-        var pb: [600]u8 = undefined;
-        const p = dash.fork(session.path, &pb) catch |e| {
-            ui.note("{s}", .{session.whyNoFork(e)});
-            return false;
-        };
-        openSession(p, .forked_here);
-    } else if (eq(u8, text, "/copy") or eq(u8, text, "/copy code")) {
-        const all = ui.reply.items();
-        const t = if (text.len > 5) ui.lastCodeBlock(all) orelse "" else std.mem.trim(u8, all, "\n");
-        if (t.len == 0) {
-            ui.note("{s}", .{if (text.len > 5) "no code block in the last reply" else "nothing to copy yet"});
-        } else {
-            copy(t);
-        }
-    } else if (eq(u8, text, "/undo")) {
-        var o = Buf.init(4 << 20);
-        defer o.free();
-        const n = tools.undoLast(&o);
-        const list = std.mem.trimEnd(u8, o.items(), "\n");
-        if (n == 0) {
-            ui.note("nothing to undo{s}{s}{s}", .{ if (@import("undo.zig").elsewhere()) " in this conversation" else "", ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
-        } else {
-            ui.note("{s}", .{ui.eachLine(list)});
-            filesBack(n);
-            agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nA file it calls restored is as it was before that turn; you may not be able to open the copies it names.]", .{list});
-        }
-    } else if (eq(u8, text, "/mode") or std.mem.startsWith(u8, text, "/mode ")) {
-        const arg = std.mem.trim(u8, text[5..], " ");
-        if (arg.len == 0) {
-            ui.note("mode: {s} · Shift-Tab cycles it", .{tools.modeName(tools.mode)});
-            modeList();
-        } else userMode(tools.parseMode(arg) orelse {
-            ui.note("unknown mode: {s}", .{arg});
-            modeList();
-            return false;
-        });
-    } else if (eq(u8, text, "/approve") or std.mem.startsWith(u8, text, "/approve ")) {
-        approveCommand(std.mem.trim(u8, text["/approve".len..], " "));
-    } else if (eq(u8, text, "/network") or std.mem.startsWith(u8, text, "/network ") or eq(u8, text, "/online") or eq(u8, text, "/offline")) {
-        networkCommand(if (eq(u8, text, "/online")) "on" else if (eq(u8, text, "/offline")) "off" else std.mem.trim(u8, text[8..], " "));
-    } else if (eq(u8, text, "/model") or std.mem.startsWith(u8, text, "/model ")) {
-        const arg = std.mem.trim(u8, text[6..], " ");
-        if (arg.len == 0 and editor != null) {
-            modelPicker();
-            return false;
-        }
-        if (arg.len > 0) switchModel(arg, 0, null) else ui.note("model: {s}  (/model NAME to switch)", .{agent.cfg.model});
-    } else if (eq(u8, text, "/effort") or std.mem.startsWith(u8, text, "/effort ")) {
-        const arg = std.mem.trim(u8, text[7..], " ");
-        if (std.mem.indexOfAny(u8, arg, "\r\n") != null) {
-            const back = if (editor) |e| e.preset == 0 else false;
-            ui.note("/effort takes one level, on a line of its own · not sent, {s}", .{if (back) "your text is back in the prompt" else "↑ has your text"});
-            if (editor) |e| e.keep(marked_text.bytes);
-            return false;
-        }
-        effortCommand(arg);
-    } else if (eq(u8, text, "/advisor") or std.mem.startsWith(u8, text, "/advisor ")) {
-        var o = Buf.init(16 << 10);
-        defer o.free();
-        tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
-        ui.note("{s}", .{ui.eachLine(o.items())});
-    } else if (eq(u8, text, "/compact")) {
-        if (listing.cancelledInWait()) ui.note("interrupted; nothing was compacted", .{}) else if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
-    } else if (eq(u8, text, "/usage")) {
-        var o = Buf.init(256 << 10);
-        defer o.free();
-        agent.usagePanel(&o, sys.termCols());
-        bgUsage(&o);
-        ui.note("{s}", .{ui.eachLine(o.items())});
-    } else if (eq(u8, text, "/context")) {
-        var o = Buf.init(64 << 10);
-        defer o.free();
-        o.print("context: {d:.1}k", .{@as(f64, @floatFromInt(agent.ctxTokens())) / 1000});
-        if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctxTokens() * 100 / agent.ctx_limit });
-        o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, tools.modeName(tools.mode) });
-        if (!std.mem.eql(u8, agent.profile, "none")) o.print(" · profile {s}", .{agent.profile});
-        agent.promptReport(&o);
-        agent.usageReport(&o);
-        if (tools.files_changed.n > 0) {
-            o.add("\nchanged: ");
-            for (0..tools.files_changed.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", fit.row(tools.files_changed.buf[i][0..tools.files_changed.len[i]], 512) });
-        }
-        if (tools.files_read.n > 0) {
-            o.add("\nread: ");
-            for (0..tools.files_read.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", fit.row(tools.files_read.buf[i][0..tools.files_read.len[i]], 512) });
-        }
-        ui.note("{s}", .{ui.eachLine(o.items())});
-    } else if (eq(u8, text, "/diff")) {
-        showDiff();
-    } else if (eq(u8, text, "/rewind")) {
-        if (editor) |e| {
-            if (e.preset > 0) histPush(&e.hist, e.text[0..e.preset]);
-            e.len = e.preset;
-            e.rewind();
-            e.preset = e.len;
-        } else ui.note("/rewind needs a terminal", .{});
-    } else if (eq(u8, text, "/agy") or std.mem.startsWith(u8, text, "/agy ") or std.mem.startsWith(u8, text, "/agy\t")) {
-        const arg = std.mem.trim(u8, text[4..], " \t");
-        var o = Buf.init(64 << 10);
-        defer o.free();
-        if (arg.len == 0) {
-            tools.agyInfo(&o);
-        } else if (eq(u8, arg, "model") or std.mem.startsWith(u8, arg, "model ") or std.mem.startsWith(u8, arg, "model\t")) {
-            tools.agyModel(std.mem.trim(u8, arg[5..], " \t"), &o);
-        } else o.print("unknown: /agy {s} (/agy, or /agy model [NAME])", .{arg});
-        ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, o.items(), "\n"))});
-    } else if (eq(u8, text, "/quota") or std.mem.startsWith(u8, text, "/quota ")) {
-        const quota = @import("quota.zig");
-        const arg = std.mem.trim(u8, text[6..], " \t");
-        var o = Buf.init(1 << 20);
-        defer o.free();
-        if (eq(u8, arg, "doctor")) {
-            _ = quota.doctor(&o) catch o.add("[interrupted]");
-        } else if (std.meta.stringToEnum(quota.Window, if (arg.len == 0) "7d" else arg)) |w| {
-            _ = quota.panel(w, &o) catch o.add("[interrupted]");
-        } else o.print("unknown: /quota {s} (/quota [24h|7d|30d], or /quota doctor)", .{arg});
-        ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, o.items(), "\n"))});
-    } else if (eq(u8, text, "/mcp")) {
-        const mcp = @import("mcp.zig");
-        mcp.ready();
-        var o = Buf.init(64 << 10);
-        defer o.free();
-        mcp.info(&o);
-        ui.note("{s}", .{ui.eachLine(o.items())});
-    } else if (eq(u8, text, "/agents")) {
-        if (editor) |e| e.dashboard() else ui.note("/agents needs a terminal", .{});
-    } else if (eq(u8, text, "/bg") or std.mem.startsWith(u8, text, "/bg ")) {
-        const task = marked.Text{ .bytes = std.mem.trim(u8, marked_text.bytes[3..], " ") };
-        if (task.bytes.len == 0) {
-            ui.note("/bg TASK starts a background agent on TASK in this folder; ← shows it", .{});
-            return false;
-        }
-        if (prompts.refuses(task)) {
-            noteRefused();
-            if (editor) |ed| ed.keep(marked_text.bytes);
-        } else if (agents.spawn(task, null, agent.cfg.model, @tagName(tools.mode))) {
-            ui.note("◆ background agent started · ← to watch it", .{});
-            agent.noteSkills();
-            watch_until = sys.nowNs() + 15 * std.time.ns_per_s;
-        } else ui.err("could not start a background agent", .{});
-    } else if (eq(u8, text, "/full")) {
-        if (screen.on) leaveFull() else {
-            enterFull();
-            ui.note("full screen · PgUp/PgDn or the wheel scroll · drag copies, Shift-drag selects · /full again to leave", .{});
-        }
-    } else if (eq(u8, text, "/expand") or std.mem.startsWith(u8, text, "/expand ")) {
-        ui.expand(std.fmt.parseInt(usize, std.mem.trim(u8, text[7..], " "), 10) catch 0);
-    } else if (eq(u8, text, "/think") or std.mem.startsWith(u8, text, "/think ")) {
-        const arg = std.mem.trim(u8, text[6..], " ");
-        if (eq(u8, arg, "last")) {
-            ui.showThoughts();
-        } else if (std.meta.stringToEnum(ui.ThinkView, arg)) |v| {
-            ui.setThink(v);
-            ui.think_chosen = true;
-            ui.note("thinking {s}", .{@tagName(v)});
-        } else ui.note("thinking {s} · /think off, peek or full · Ctrl-O cycles the view, thinking with it · /think last shows the last turn's thoughts", .{@tagName(ui.think_view)});
-    } else if (eq(u8, text, "/view") or std.mem.startsWith(u8, text, "/view ")) {
-        const arg = std.mem.trim(u8, text[5..], " ");
-        if (std.meta.stringToEnum(ui.View, arg)) |v| {
-            ui.setView(v);
-            ui.note("view {s}{s}", .{ ui.viewName(v), if (screen.on) "" else ", from here on" });
-        } else ui.note("view {s} · /view compact, normal, detailed or behind (the scenes) · Ctrl-O cycles them", .{ui.viewName(ui.view)});
-    } else if (eq(u8, text, "/theme")) {
-        ui.loadTheme();
-        ui.note("theme reloaded", .{});
-    } else if (eq(u8, text, "/help")) {
-        var pb: [4096]u8 = undefined;
-        const home = sys.getenv("HOME") orelse "";
-        const sp = session.path;
-        const spath = if (home.len > 1 and std.mem.startsWith(u8, sp, home)) std.fmt.bufPrint(&pb, "~{s}", .{sp[home.len..]}) catch sp else sp;
-        var pl = Buf.init(1 << 16);
-        defer pl.free();
-        prompts.list(agent.projectRoot(session.start_cwd), &pl);
-        var o = Buf.init(64 << 10);
-        defer o.free();
-        helpText(&o, sys.termCols(), pl.items(), spath);
-        ui.raw(o.items());
-    } else return null;
+    const c = commandOf(text) orelse return null;
+    return c.run(text, marked_text);
+}
+
+fn commandOf(text: []const u8) ?*const Cmd {
+    for (&commands) |*c| {
+        if (std.mem.eql(u8, text, c.name)) return c;
+        for (c.also) |other| if (std.mem.eql(u8, text, other)) return c;
+        if (c.takes == .nothing or text.len <= c.name.len or !std.mem.startsWith(u8, text, c.name)) continue;
+        if (text[c.name.len] == ' ' or (c.takes == .words_after_tab and text[c.name.len] == '\t')) return c;
+    }
+    return null;
+}
+
+fn cmdNew(_: []const u8, _: marked.Text) bool {
+    agent.clear();
+    tools.endPrefixes();
+    ui.clearPlan();
+    session.restart();
+    ui.note("new conversation", .{});
     return false;
+}
+
+fn cmdResume(text: []const u8, _: marked.Text) bool {
+    var ents: [40]session.Entry = undefined;
+    const l = session.list(session.start_cwd, &ents);
+    var arg = std.mem.trim(u8, text[7..], " ");
+    var nb: [8]u8 = undefined;
+    if (arg.len == 0 and editor != null) {
+        if (l.len == 0) {
+            ui.note("no saved sessions for this folder", .{});
+            return false;
+        }
+        const k = resumePicker(l) orelse return false;
+        arg = std.fmt.bufPrint(&nb, "{d}", .{k + 1}) catch return false;
+    }
+    if (arg.len == 0) {
+        if (l.len == 0) {
+            ui.note("no saved sessions for this folder", .{});
+            return false;
+        }
+        for (l, 1..) |*e, k| {
+            var ab: [32]u8 = undefined;
+            var named = Buf.init(4096);
+            defer named.free();
+            addNamed(&named, e, 400);
+            ui.note("{d:>2}  {s:<10}  {s}", .{ k, e.age(&ab), named.items() });
+        }
+        ui.note("/resume N to open one", .{});
+    } else {
+        const k = std.fmt.parseInt(usize, arg, 10) catch 0;
+        if (k == 0 or k > l.len) {
+            ui.note("no session {s}; /resume lists them", .{arg});
+            return false;
+        }
+        var pb: [512]u8 = undefined;
+        const p = session.pathOf(&l[k - 1], &pb) orelse return false;
+        openSession(p, .saved);
+    }
+    return false;
+}
+
+fn cmdFork(text: []const u8, marked_text: marked.Text) bool {
+    if (text.len > "/fork".len) {
+        ui.note("/fork takes no words: fork first, then send them", .{});
+        if (editor) |e| e.keep(marked_text.bytes);
+        return false;
+    }
+    var pb: [600]u8 = undefined;
+    const p = dash.fork(session.path, &pb) catch |e| {
+        ui.note("{s}", .{session.whyNoFork(e)});
+        return false;
+    };
+    openSession(p, .forked_here);
+    return false;
+}
+
+fn cmdCopy(text: []const u8, _: marked.Text) bool {
+    const all = ui.reply.items();
+    const t = if (text.len > 5) ui.lastCodeBlock(all) orelse "" else std.mem.trim(u8, all, "\n");
+    if (t.len == 0) {
+        ui.note("{s}", .{if (text.len > 5) "no code block in the last reply" else "nothing to copy yet"});
+    } else {
+        copy(t);
+    }
+    return false;
+}
+
+fn cmdUndo(_: []const u8, _: marked.Text) bool {
+    var o = Buf.init(4 << 20);
+    defer o.free();
+    const n = tools.undoLast(&o);
+    const list = std.mem.trimEnd(u8, o.items(), "\n");
+    if (n == 0) {
+        ui.note("nothing to undo{s}{s}{s}", .{ if (@import("undo.zig").elsewhere()) " in this conversation" else "", ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
+    } else {
+        ui.note("{s}", .{ui.eachLine(list)});
+        filesBack(n);
+        agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nA file it calls restored is as it was before that turn; you may not be able to open the copies it names.]", .{list});
+    }
+    return false;
+}
+
+fn cmdMode(text: []const u8, _: marked.Text) bool {
+    const arg = std.mem.trim(u8, text[5..], " ");
+    if (arg.len == 0) {
+        ui.note("mode: {s} · Shift-Tab cycles it", .{tools.modeName(tools.mode)});
+        modeList();
+    } else userMode(tools.parseMode(arg) orelse {
+        ui.note("unknown mode: {s}", .{arg});
+        modeList();
+        return false;
+    });
+    return false;
+}
+
+fn cmdApprove(text: []const u8, _: marked.Text) bool {
+    approveCommand(std.mem.trim(u8, text["/approve".len..], " "));
+    return false;
+}
+
+fn cmdNetwork(text: []const u8, _: marked.Text) bool {
+    const eq = std.mem.eql;
+    networkCommand(if (eq(u8, text, "/online")) "on" else if (eq(u8, text, "/offline")) "off" else std.mem.trim(u8, text[8..], " "));
+    return false;
+}
+
+fn cmdModel(text: []const u8, _: marked.Text) bool {
+    const arg = std.mem.trim(u8, text[6..], " ");
+    if (arg.len == 0 and editor != null) {
+        modelPicker();
+        return false;
+    }
+    if (arg.len > 0) switchModel(arg, 0, null) else ui.note("model: {s}  (/model NAME to switch)", .{agent.cfg.model});
+    return false;
+}
+
+fn cmdEffort(text: []const u8, marked_text: marked.Text) bool {
+    const arg = std.mem.trim(u8, text[7..], " ");
+    if (std.mem.indexOfAny(u8, arg, "\r\n") != null) {
+        const back = if (editor) |e| e.preset == 0 else false;
+        ui.note("/effort takes one level, on a line of its own · not sent, {s}", .{if (back) "your text is back in the prompt" else "↑ has your text"});
+        if (editor) |e| e.keep(marked_text.bytes);
+        return false;
+    }
+    effortCommand(arg);
+    return false;
+}
+
+fn cmdAdvisor(text: []const u8, _: marked.Text) bool {
+    var o = Buf.init(16 << 10);
+    defer o.free();
+    tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
+    ui.note("{s}", .{ui.eachLine(o.items())});
+    return false;
+}
+
+fn cmdCompact(_: []const u8, _: marked.Text) bool {
+    if (listing.cancelledInWait()) ui.note("interrupted; nothing was compacted", .{}) else if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
+    return false;
+}
+
+fn cmdUsage(_: []const u8, _: marked.Text) bool {
+    var o = Buf.init(256 << 10);
+    defer o.free();
+    agent.usagePanel(&o, sys.termCols());
+    bgUsage(&o);
+    ui.note("{s}", .{ui.eachLine(o.items())});
+    return false;
+}
+
+fn cmdContext(_: []const u8, _: marked.Text) bool {
+    var o = Buf.init(64 << 10);
+    defer o.free();
+    o.print("context: {d:.1}k", .{@as(f64, @floatFromInt(agent.ctxTokens())) / 1000});
+    if (agent.ctx_limit > 0) o.print(" of {d}k ({d}%)", .{ agent.ctx_limit / 1000, agent.ctxTokens() * 100 / agent.ctx_limit });
+    o.print(" · {d} messages · system prompt + tools {d:.1} KB · mode {s}", .{ agent.n_msgs, @as(f64, @floatFromInt(agent.systemBytes())) / 1024, tools.modeName(tools.mode) });
+    if (!std.mem.eql(u8, agent.profile, "none")) o.print(" · profile {s}", .{agent.profile});
+    agent.promptReport(&o);
+    agent.usageReport(&o);
+    if (tools.files_changed.n > 0) {
+        o.add("\nchanged: ");
+        for (0..tools.files_changed.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", fit.row(tools.files_changed.buf[i][0..tools.files_changed.len[i]], 512) });
+    }
+    if (tools.files_read.n > 0) {
+        o.add("\nread: ");
+        for (0..tools.files_read.n) |i| o.print("{s}{s}", .{ if (i > 0) ", " else "", fit.row(tools.files_read.buf[i][0..tools.files_read.len[i]], 512) });
+    }
+    ui.note("{s}", .{ui.eachLine(o.items())});
+    return false;
+}
+
+fn cmdDiff(_: []const u8, _: marked.Text) bool {
+    showDiff();
+    return false;
+}
+
+fn cmdRewind(_: []const u8, _: marked.Text) bool {
+    if (editor) |e| {
+        if (e.preset > 0) histPush(&e.hist, e.text[0..e.preset]);
+        e.len = e.preset;
+        e.rewind();
+        e.preset = e.len;
+    } else ui.note("/rewind needs a terminal", .{});
+    return false;
+}
+
+fn cmdAgy(text: []const u8, _: marked.Text) bool {
+    const eq = std.mem.eql;
+    const arg = std.mem.trim(u8, text[4..], " \t");
+    var o = Buf.init(64 << 10);
+    defer o.free();
+    if (arg.len == 0) {
+        tools.agyInfo(&o);
+    } else if (eq(u8, arg, "model") or std.mem.startsWith(u8, arg, "model ") or std.mem.startsWith(u8, arg, "model\t")) {
+        tools.agyModel(std.mem.trim(u8, arg[5..], " \t"), &o);
+    } else o.print("unknown: /agy {s} (/agy, or /agy model [NAME])", .{arg});
+    ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, o.items(), "\n"))});
+    return false;
+}
+
+fn cmdQuota(text: []const u8, _: marked.Text) bool {
+    const eq = std.mem.eql;
+    const quota = @import("quota.zig");
+    const arg = std.mem.trim(u8, text[6..], " \t");
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    if (eq(u8, arg, "doctor")) {
+        _ = quota.doctor(&o) catch o.add("[interrupted]");
+    } else if (std.meta.stringToEnum(quota.Window, if (arg.len == 0) "7d" else arg)) |w| {
+        _ = quota.panel(w, &o) catch o.add("[interrupted]");
+    } else o.print("unknown: /quota {s} (/quota [24h|7d|30d], or /quota doctor)", .{arg});
+    ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, o.items(), "\n"))});
+    return false;
+}
+
+fn cmdMcp(_: []const u8, _: marked.Text) bool {
+    const mcp = @import("mcp.zig");
+    mcp.ready();
+    var o = Buf.init(64 << 10);
+    defer o.free();
+    mcp.info(&o);
+    ui.note("{s}", .{ui.eachLine(o.items())});
+    return false;
+}
+
+fn cmdAgents(_: []const u8, _: marked.Text) bool {
+    if (editor) |e| e.dashboard() else ui.note("/agents needs a terminal", .{});
+    return false;
+}
+
+fn cmdBg(_: []const u8, marked_text: marked.Text) bool {
+    const task = marked.Text{ .bytes = std.mem.trim(u8, marked_text.bytes[3..], " ") };
+    if (task.bytes.len == 0) {
+        ui.note("/bg TASK starts a background agent on TASK in this folder; ← shows it", .{});
+        return false;
+    }
+    if (prompts.refuses(task)) {
+        noteRefused();
+        if (editor) |ed| ed.keep(marked_text.bytes);
+    } else if (agents.spawn(task, null, agent.cfg.model, @tagName(tools.mode))) {
+        ui.note("◆ background agent started · ← to watch it", .{});
+        agent.noteSkills();
+        watch_until = sys.nowNs() + 15 * std.time.ns_per_s;
+    } else ui.err("could not start a background agent", .{});
+    return false;
+}
+
+fn cmdFull(_: []const u8, _: marked.Text) bool {
+    if (screen.on) leaveFull() else {
+        enterFull();
+        ui.note("full screen · PgUp/PgDn or the wheel scroll · drag copies, Shift-drag selects · /full again to leave", .{});
+    }
+    return false;
+}
+
+fn cmdExpand(text: []const u8, _: marked.Text) bool {
+    ui.expand(std.fmt.parseInt(usize, std.mem.trim(u8, text[7..], " "), 10) catch 0);
+    return false;
+}
+
+fn cmdThink(text: []const u8, _: marked.Text) bool {
+    const eq = std.mem.eql;
+    const arg = std.mem.trim(u8, text[6..], " ");
+    if (eq(u8, arg, "last")) {
+        ui.showThoughts();
+    } else if (std.meta.stringToEnum(ui.ThinkView, arg)) |v| {
+        ui.setThink(v);
+        ui.think_chosen = true;
+        ui.note("thinking {s}", .{@tagName(v)});
+    } else ui.note("thinking {s} · /think off, peek or full · Ctrl-O cycles the view, thinking with it · /think last shows the last turn's thoughts", .{@tagName(ui.think_view)});
+    return false;
+}
+
+fn cmdView(text: []const u8, _: marked.Text) bool {
+    const arg = std.mem.trim(u8, text[5..], " ");
+    if (std.meta.stringToEnum(ui.View, arg)) |v| {
+        ui.setView(v);
+        ui.note("view {s}{s}", .{ ui.viewName(v), if (screen.on) "" else ", from here on" });
+    } else ui.note("view {s} · /view compact, normal, detailed or behind (the scenes) · Ctrl-O cycles them", .{ui.viewName(ui.view)});
+    return false;
+}
+
+fn cmdTheme(_: []const u8, _: marked.Text) bool {
+    ui.loadTheme();
+    ui.note("theme reloaded", .{});
+    return false;
+}
+
+fn cmdHelp(_: []const u8, _: marked.Text) bool {
+    var pb: [4096]u8 = undefined;
+    const home = sys.getenv("HOME") orelse "";
+    const sp = session.path;
+    const spath = if (home.len > 1 and std.mem.startsWith(u8, sp, home)) std.fmt.bufPrint(&pb, "~{s}", .{sp[home.len..]}) catch sp else sp;
+    var pl = Buf.init(1 << 16);
+    defer pl.free();
+    prompts.list(agent.projectRoot(session.start_cwd), &pl);
+    var o = Buf.init(64 << 10);
+    defer o.free();
+    helpText(&o, sys.termCols(), pl.items(), spath);
+    ui.raw(o.items());
+    return false;
+}
+
+fn cmdQuit(_: []const u8, _: marked.Text) bool {
+    return true;
 }
 
 fn recap() void {
@@ -2986,37 +3098,44 @@ test "picker ranking" {
 }
 
 /// The built-in commands, in the order /help and the Tab picker show them. `arg` in [] is optional.
-const Cmd = struct { name: []const u8, also: []const []const u8 = &.{}, arg: []const u8 = "", desc: []const u8 };
+const Cmd = struct {
+    name: []const u8,
+    also: []const []const u8 = &.{},
+    arg: []const u8 = "",
+    desc: []const u8,
+    takes: enum { nothing, words, words_after_tab } = .nothing,
+    run: *const fn (text: []const u8, marked_text: marked.Text) bool,
+};
 const commands = [_]Cmd{
-    .{ .name = "/help", .desc = "this list" },
-    .{ .name = "/new", .also = &.{"/clear"}, .desc = "new conversation (also /clear)" },
-    .{ .name = "/resume", .arg = "[N]", .desc = "open a saved conversation" },
-    .{ .name = "/rewind", .desc = "go back to an earlier prompt" },
-    .{ .name = "/fork", .desc = "go on in a copy, keep this one" },
-    .{ .name = "/diff", .desc = "show the uncommitted changes" },
-    .{ .name = "/agents", .desc = "agents & sessions (same as ←)" },
-    .{ .name = "/bg", .arg = "TASK", .desc = "background agent on TASK" },
-    .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
-    .{ .name = "/effort", .arg = "[LEVEL]", .desc = "reasoning effort, this session" },
-    .{ .name = "/advisor", .arg = "[NAME]", .desc = "model the advisor asks; on, off" },
-    .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting" },
-    .{ .name = "/approve", .arg = "[safe]", .desc = "run safe commands unasked; off" },
-    .{ .name = "/network", .also = &.{ "/online", "/offline" }, .desc = "on/off (also /online, /offline)" },
-    .{ .name = "/undo", .desc = "undo the last turn's file edits" },
-    .{ .name = "/copy", .desc = "copy the last reply" },
-    .{ .name = "/copy code", .desc = "copy its last code block" },
-    .{ .name = "/expand", .arg = "[N]", .desc = "last output or prompt in full" },
-    .{ .name = "/view", .arg = "[NAME]", .desc = "how much of the work shows" },
-    .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last" },
-    .{ .name = "/context", .desc = "context use and files touched" },
-    .{ .name = "/usage", .desc = "tokens by request and by turn" },
-    .{ .name = "/agy", .arg = "[model]", .desc = "agy: signed in, quota, model" },
-    .{ .name = "/quota", .arg = "[doctor]", .desc = "accounts: used and left" },
-    .{ .name = "/mcp", .desc = "MCP servers and their tools" },
-    .{ .name = "/compact", .desc = "summarize to free up context" },
-    .{ .name = "/full", .desc = "full-screen mode on or off" },
-    .{ .name = "/theme", .desc = "reload the theme colors" },
-    .{ .name = "/quit", .also = &.{"/exit"}, .desc = "leave awl (also /exit, Ctrl-D)" },
+    .{ .name = "/help", .desc = "this list", .run = cmdHelp },
+    .{ .name = "/new", .also = &.{"/clear"}, .desc = "new conversation (also /clear)", .run = cmdNew },
+    .{ .name = "/resume", .arg = "[N]", .desc = "open a saved conversation", .takes = .words, .run = cmdResume },
+    .{ .name = "/rewind", .desc = "go back to an earlier prompt", .run = cmdRewind },
+    .{ .name = "/fork", .desc = "go on in a copy, keep this one", .takes = .words, .run = cmdFork },
+    .{ .name = "/diff", .desc = "show the uncommitted changes", .run = cmdDiff },
+    .{ .name = "/agents", .desc = "agents & sessions (same as ←)", .run = cmdAgents },
+    .{ .name = "/bg", .arg = "TASK", .desc = "background agent on TASK", .takes = .words, .run = cmdBg },
+    .{ .name = "/model", .arg = "[NAME]", .desc = "switch model", .takes = .words, .run = cmdModel },
+    .{ .name = "/effort", .arg = "[LEVEL]", .desc = "reasoning effort, this session", .takes = .words, .run = cmdEffort },
+    .{ .name = "/advisor", .arg = "[NAME]", .desc = "model the advisor asks; on, off", .takes = .words, .run = cmdAdvisor },
+    .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting", .takes = .words, .run = cmdMode },
+    .{ .name = "/approve", .arg = "[safe]", .desc = "run safe commands unasked; off", .takes = .words, .run = cmdApprove },
+    .{ .name = "/network", .also = &.{ "/online", "/offline" }, .desc = "on/off (also /online, /offline)", .takes = .words, .run = cmdNetwork },
+    .{ .name = "/undo", .desc = "undo the last turn's file edits", .run = cmdUndo },
+    .{ .name = "/copy", .desc = "copy the last reply", .run = cmdCopy },
+    .{ .name = "/copy code", .desc = "copy its last code block", .run = cmdCopy },
+    .{ .name = "/expand", .arg = "[N]", .desc = "last output or prompt in full", .takes = .words, .run = cmdExpand },
+    .{ .name = "/view", .arg = "[NAME]", .desc = "how much of the work shows", .takes = .words, .run = cmdView },
+    .{ .name = "/think", .arg = "[VIEW]", .desc = "thinking: off, peek, full, last", .takes = .words, .run = cmdThink },
+    .{ .name = "/context", .desc = "context use and files touched", .run = cmdContext },
+    .{ .name = "/usage", .desc = "tokens by request and by turn", .run = cmdUsage },
+    .{ .name = "/agy", .arg = "[model]", .desc = "agy: signed in, quota, model", .takes = .words_after_tab, .run = cmdAgy },
+    .{ .name = "/quota", .arg = "[doctor]", .desc = "accounts: used and left", .takes = .words, .run = cmdQuota },
+    .{ .name = "/mcp", .desc = "MCP servers and their tools", .run = cmdMcp },
+    .{ .name = "/compact", .desc = "summarize to free up context", .run = cmdCompact },
+    .{ .name = "/full", .desc = "full-screen mode on or off", .run = cmdFull },
+    .{ .name = "/theme", .desc = "reload the theme colors", .run = cmdTheme },
+    .{ .name = "/quit", .also = &.{"/exit"}, .desc = "leave awl (also /exit, Ctrl-D)", .run = cmdQuit },
 };
 
 /// The built-in command a mistyped `word` most likely meant: one it begins, or one a letter or
@@ -3132,12 +3251,12 @@ fn commandOffers(builtins: []const Cmd, prompt_list: []const u8, skill_list: []c
 
 test "commandOffers: built-ins, prompt commands and skills, by prefix, a whole name first" {
     const builtins = [_]Cmd{
-        .{ .name = "/help", .desc = "this list" },
-        .{ .name = "/new", .also = &.{"/clear"}, .desc = "new conversation (also /clear)" },
-        .{ .name = "/model", .arg = "[NAME]", .desc = "switch model" },
-        .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks" },
-        .{ .name = "/compact", .desc = "summarize to free up context" },
-        .{ .name = "/copy", .desc = "copy the last reply" },
+        .{ .name = "/help", .desc = "this list", .run = cmdHelp },
+        .{ .name = "/new", .also = &.{"/clear"}, .desc = "new conversation (also /clear)", .run = cmdNew },
+        .{ .name = "/model", .arg = "[NAME]", .desc = "switch model", .run = cmdModel },
+        .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks", .run = cmdMode },
+        .{ .name = "/compact", .desc = "summarize to free up context", .run = cmdCompact },
+        .{ .name = "/copy", .desc = "copy the last reply", .run = cmdCopy },
     };
     const prompts_list = "/review\treview the uncommitted changes\n/clear\tprompt named clear\n/tdd-all\tall of it\n/tidy\ta prompt\n/skill:tdd\tdescription of tdd\n";
     const skill_list = [_]skills.Skill{

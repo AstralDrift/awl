@@ -485,7 +485,7 @@ pub fn did(name: []const u8, args: []const u8) bool {
         const raw = args[a + 1 .. @min(i, args.len)];
         i += 1;
         if (i < args.len and std.mem.startsWith(u8, std.mem.trimStart(u8, args[i..], " \t\r\n"), ":")) {
-            skip = changes and !isOne(raw, &.{ "path", "file_path", "filePath", "absolute_path", "file", "filename" });
+            skip = changes and !eq(u8, @import("tools.zig").awlName(raw) orelse raw, "path");
             reads = eq(u8, name, "bash") and (reads or eq(u8, raw, "command"));
             continue;
         }
