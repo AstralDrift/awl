@@ -4444,15 +4444,23 @@ const Editor = struct {
         return .{ .text = folded.items(), .cur = cur };
     }
 
-    fn wholeWords(text: []const u8, room: usize) usize {
-        var end: usize = 0;
-        for (text[0..@min(text.len, room)], 0..) |c, i| switch (c) {
-            '\n' => return i,
-            ' ' => end = i + 1,
-            '!'...'~' => {},
-            else => if (marked.sourceOf(c) == .typed) return end,
-        };
-        return if (text.len <= room) text.len else end;
+    const Words = struct { len: usize = 0, cols: usize = 0 };
+
+    fn wholeWords(text: []const u8, room: usize) Words {
+        var end = Words{};
+        var i: usize = 0;
+        var n: usize = 0;
+        while (i < text.len and n < room) : (n += 1) {
+            const c = text[i];
+            i += switch (c) {
+                '\n' => return .{ .len = i, .cols = n },
+                ' ', '!'...'~' => 1,
+                0xC3...0xCB, 0xCE...0xD3 => if (i + 1 < text.len and text[i + 1] & 0xC0 == 0x80) 2 else return end,
+                else => if (marked.sourceOf(c) == .typed) return end else 1,
+            };
+            if (c == ' ') end = .{ .len = i, .cols = n + 1 };
+        }
+        return if (i == text.len) .{ .len = i, .cols = n } else end;
     }
 
     fn layoutOf(text: []const u8, cur: usize, w: usize, lo: usize, hi: usize, b: ?*Buf) Layout {
@@ -4491,9 +4499,9 @@ const Editor = struct {
             }
             if ((b == null or !show(row, lo, hi)) and (i == 0 or text[i - 1] == ' ' or text[i - 1] == '\n')) {
                 const n = wholeWords(text[i..], w -| (col + 1));
-                if (n > 0 and (cur <= i or cur >= i + n)) {
-                    i += n;
-                    col += n;
+                if (n.len > 0 and (cur <= i or cur >= i + n.len)) {
+                    i += n.len;
+                    col += n.cols;
                     continue;
                 }
             }
@@ -4524,10 +4532,20 @@ const Editor = struct {
     }
 };
 
+test "layout: a word of Greek or Cyrillic letters is counted whole, as an ASCII word is" {
+    const Words = Editor.Words;
+    try std.testing.expectEqual(Words{ .len = 11, .cols = 11 }, Editor.wholeWords("the server ", 40));
+    try std.testing.expectEqual(Words{ .len = 25, .cols = 13 }, Editor.wholeWords("сервер падает", 40));
+    try std.testing.expectEqual(Words{ .len = 13, .cols = 7 }, Editor.wholeWords("сервер падает", 12));
+    try std.testing.expectEqual(Words{ .len = 11, .cols = 6 }, Editor.wholeWords("λόγος \u{301}", 40));
+    try std.testing.expectEqual(Words{ .len = 3, .cols = 2 }, Editor.wholeWords("é \xd0", 40));
+    try std.testing.expectEqual(Words{ .len = 3, .cols = 2 }, Editor.wholeWords("é 漢字", 40));
+}
+
 test "layout: rows that are only counted come out as rows that are drawn" {
     var random = std.Random.DefaultPrng.init(239);
     const r = random.random();
-    const parts = [_][]const u8{ "a", "word", "/path/to", " ", " ", "  ", "\n", "\t", "é", "漢字", "\xff\xfe\xfd", "\x1b", "=" ** 30 };
+    const parts = [_][]const u8{ "a", "word", "/path/to", " ", " ", "  ", "\n", "\t", "é", "漢字", "\xff\xfe\xfd", "\x1b", "=" ** 30, "слово", "λόγος", "и\u{301}", "\xd0", "ж" ** 30 };
     var text = Buf.init(4096);
     defer text.free();
     var drawn = Buf.init(1 << 16);
