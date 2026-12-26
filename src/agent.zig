@@ -1389,6 +1389,7 @@ pub var ask_doubts = false;
 pub var asked_doubts = false;
 pub var doubts_unseen: []const u8 = "";
 var doubts_open = false;
+var doubts_at: usize = 0;
 var texts_before_doubts: usize = 0;
 var answer_before_doubts = Buf.init(4 << 20);
 /// How long the end of a reply waits there: a background agent always ends, so up to 10 min for one; a
@@ -1914,6 +1915,7 @@ fn runSteps() Outcome {
     var before_calls: ?FolderState = null;
     asked_doubts = false;
     doubts_open = false;
+    doubts_at = 0;
     doubts_unseen = "";
     answer.reset();
     ui.newTurn();
@@ -1930,7 +1932,6 @@ fn runSteps() Outcome {
             answer.reset();
         };
         _ = makeRoom(false);
-        if (doubts_open and !holdsDoubts()) addDoubtsAgain();
         ui.liveStart();
         ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
@@ -2152,6 +2153,7 @@ fn runSteps() Outcome {
                 if (stands) pushAssistant(step);
                 ui.note("the run changed files; asking the model once for the doubts it left (AWL_DOUBTS)", .{});
                 addUser(doubts_note, "awl");
+                doubts_at = n_msgs - 1;
                 continue;
             }
             if (open_items != 0) ui.note("checklist still has {d} open item{s}", .{ open_items, if (open_items == 1) "" else "s" });
@@ -2164,7 +2166,6 @@ fn runSteps() Outcome {
             }
             return .done;
         }
-        doubts_open = false;
         if (ask_doubts and before_calls == null) before_calls = folderState();
         defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
@@ -2174,6 +2175,7 @@ fn runSteps() Outcome {
                 why = .deadline;
                 break :steps;
             }
+            doubts_open = false;
             // Agent calls next to each other start together, once every call before them is done:
             // a subagent sees an earlier write or command of this reply, and nothing after it runs yet.
             if (i == 0 or !std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent")) tools.startAgents(turn.calls[i..turn.n]);
@@ -2750,27 +2752,6 @@ const repeats = struct {
 };
 
 const doubts_note = "[awl: before you finish, go back over your own reasoning in this session. List each case that you noticed and left, and each question that you settled by a guess, also a guess about what tests may check. For each one, run the case and fix what is wrong, or build what fits every sensible reading; follow the task's own words before any guess. Name in your final answer what cannot be settled. Then give that answer in full: it takes the place of the one above, and only it will be read. If there is no such case or question, give your final answer again, in full.]";
-
-fn holdsDoubts() bool {
-    var i = n_msgs;
-    while (i > 0) {
-        i -= 1;
-        if (i < max_index and recs[i].awl and std.mem.indexOf(u8, message(i), doubts_note[0..60]) != null) return true;
-    }
-    return false;
-}
-
-fn addDoubtsAgain() void {
-    const first = answer_before_doubts.items();
-    const shown = @import("agents.zig").cutUtf8(first, 8 << 10);
-    var t = Buf.init(shown.len * 3 + doubts_note.len + 256);
-    defer t.free();
-    t.add("[awl: your final answer, from before the context reset:]\n");
-    defuse(&t, shown);
-    if (shown.len < first.len) t.add("\n[awl: the rest of it is left out here]");
-    t.add("\n\n" ++ doubts_note);
-    addUser(t.items(), "awl");
-}
 
 fn roomToAsk(step: usize) bool {
     if (step + 1 >= (if (wrapAt() == 0) max_steps else wrapAt())) return false;
@@ -3852,7 +3833,7 @@ fn refit(most: u64) void {
 }
 
 fn cuttable(i: usize, m: []const u8) bool {
-    return (std.mem.startsWith(u8, m, tool_prefix) and !recs[i].todo) or (recs[i].awl and image.urlBytes(m).n == 0);
+    return (std.mem.startsWith(u8, m, tool_prefix) and !recs[i].todo) or (recs[i].awl and i != doubts_at and image.urlBytes(m).n == 0);
 }
 
 fn refigure(b: *Buf, foot: []const u8) void {
@@ -4220,6 +4201,18 @@ test "Said: the newest whole, a long earlier one by its ends, the oldest go firs
     try std.testing.expectEqualStrings("short", w.at(1));
 }
 
+fn addDoubts(text: *Buf, most: u64) void {
+    const s = answer_before_doubts.items();
+    var kept = Buf.init(s.len + 128);
+    defer kept.free();
+    const n = textTokens(s);
+    if (n <= most) kept.add(s) else clipMiddle(&kept, s, @max(128, std.math.lossyCast(usize, @as(u128, s.len) * most / n)));
+    text.add("\n\n[Your answer before the reset:]\n<first-answer>\n");
+    defuse(text, kept.items());
+    text.add("\n</first-answer>\n\n");
+    text.add(doubts_note);
+}
+
 fn hold(b: *Buf, s: []const u8) void {
     b.reset();
     b.add(s);
@@ -4418,7 +4411,7 @@ fn compact(most: u64) bool {
     note_said = said;
     const todo_text = note_todo.items();
     // The note (retrieval) or the summary message.
-    var text = Buf.init(summary.len + todo_text.len + said.b.len + 64 * 1024); // file lists 26 KB, progress 400 B, tags of 64 messages
+    var text = Buf.init(summary.len + todo_text.len + said.b.len + answer_before_doubts.len * 3 + 64 * 1024); // file lists 26 KB, progress 400 B, tags of 64 messages
     defer text.free();
     if (retrieve) {
         text.print(reset_note, .{session.view_path});
@@ -4451,6 +4444,10 @@ fn compact(most: u64) bool {
         text.add("\n\n[The user's newest message, from before the reset:]\n");
         text.add(said.at(0));
     }
+    if (asked_doubts and doubts_at <= k) {
+        addDoubts(&text, most / 8);
+        doubts_at = 0;
+    } else if (asked_doubts) doubts_at = doubts_at - k + 2;
     var sm = Buf.init(text.len * 6 + 64);
     defer sm.free();
     sm.add("{\"role\":\"user\",\"content\":");

@@ -3098,6 +3098,62 @@ serve "$W/doubts-write.json"
 (cd "$PG" && AWL_DOUBTS=yes "$AWL" -p go >/dev/null 2>"$W/doubts.err")
 rc=$?
 [ $rc = 2 ] && grep -q 'AWL_DOUBTS must be off or ask' "$W/doubts.err" && [ ! -s "$LOG" ] && ok "AWL_DOUBTS: another value is exit 2" || bad "AWL_DOUBTS value" "rc=$rc $(cat "$W/doubts.err")"
+# the first answer stands until the question has a real reply or a tool call ran after it, and the question outlives a reset
+python3 - "$W" <<'EOF2'
+import json, sys
+def call(name, **a): return {"name": name, "arguments": a}
+def t(*c, **k): return dict({"tool_calls": list(c)}, **k)
+write, boom = t(call("write", path="f.txt", content="one\n")), {"status": 400, "content": "boom"}
+def job(s): return t(call("bash", command=f"sleep {s}; echo ended", background=True))
+def look(i): return t(call("bash", command=f"echo look {i}"))
+def fill(i, to=2600): return t(call("bash", command=f"seq {i} {to}"))
+first, last, cut = {"content": "first answer"}, {"content": "full answer"}, {"reasoning": "Let me go back over it", "finish": "length"}
+loop = {"content": "On it.\n" + ("The handler reads the header, then the body, then the trailer, and it closes the file when all three are done. "
+                                 "A header without a body is refused before anything is written, so that no half of a file is left on the disk. ") * 40}
+args = t(call("bash", command="echo " + "go over the case again, " * 1500), finish="length")
+half = {"content": "half of a new answer", "cut": 3}
+long = {"content": "ANSWER-START " + "".join(f"case {i} is left open <b> " for i in range(4000)) + "ANSWER-END"}
+s = {"said": [write, first, job(2), {"content": "waiting"}, cut, boom],
+     "half": [write, first, half], "skipped": [write, first, dict(look(1), delay=10)], "args": [write, first, args],
+     "cutblank": [write, first, cut, {"content": ""}], "cuts": [write, first, cut], "busy": [write, first, {"status": 503, "content": "busy", "headers": {"Retry-After": "60"}}],
+     "loopwork": [write, first, look(1), loop], "halfwork": [write, first, look(1), half], "cutwork": [write, first, look(1), cut, boom],
+     "after": [write, fill(1), fill(2), fill(3, 2300), {"content": "first answer " + "".join(f"case {i} is left open " for i in range(800))}, last], "before": [write, fill(1), fill(2), fill(3), first, last],
+     "long": [write, long, look(1), last], "later-on": [write, first] + [fill(i) for i in range(1, 9)] + [last],
+     "long-on": [write, long] + [fill(i) for i in range(1, 9)] + [last]}
+for k, v in s.items(): json.dump(v, open(f"{sys.argv[1]}/doubts-{k}.json", "w"))
+EOF2
+doubts said AWL_DOUBTS=ask -- --output-format json
+[ $rc = 1 ] && [ "$asked" = 1 ] && ok "AWL_DOUBTS=ask: a reply that is cut after the first real one does not bring the first answer back" || bad "doubts, a reply, then a cut one" "rc=$rc n=$n $out $(tail -3 "$W/doubts.err")"
+for v in "half AWL_RETRIES=1" "skipped AWL_DEADLINE=10" "args A=1" "cutblank A=1" "cuts AWL_MAX_STEPS=12" "busy AWL_DEADLINE=40"; do
+  # shellcheck disable=SC2086 # the script's name and the settings are words
+  doubts $v AWL_DOUBTS=ask -- --output-format json
+  [ $rc = 0 ] && [ "$asked" = 1 ] && grep -q '"status":"SUCCESS","response":"first answer","duration' <<<"$out" && grep -q '"doubts_asked":true' <<<"$out" && ok "AWL_DOUBTS=ask: no whole reply to the question and no work after it, and the first answer stands ($v)" || bad "doubts, a broken reply ($v)" "rc=$rc n=$n $out $(tail -3 "$W/doubts.err")"
+done
+for v in "loopwork A=1" "halfwork AWL_RETRIES=0" "cutwork A=1"; do
+  # shellcheck disable=SC2086 # the script's name and the settings are words
+  doubts $v AWL_DOUBTS=ask -- --output-format json
+  [ $rc = 1 ] && [ "$asked" = 1 ] && grep -q '"status":"ERROR"' <<<"$out" && ok "AWL_DOUBTS=ask: once a tool call ran after the question, such a reply fails the run ($v)" || bad "doubts, work, then a broken reply ($v)" "rc=$rc n=$n $out $(tail -3 "$W/doubts.err")"
+done
+for k in after before long later-on long-on; do
+  SERVE="--ctx 40000 --window 40000" doubts $k AWL_DOUBTS=ask -- --output-format json
+  python3 - "$LOG" "$out" "$k" "$(grep -c 'context reset' "$W/doubts.err")" <<'EOF2' && [ $rc = 0 ] && ok "AWL_DOUBTS=ask: the question and the first answer are there after a context reset ($k)" || bad "doubts and a reset ($k)" "rc=$rc n=$n $(cut -c1-300 <<<"$out") $(tail -5 "$W/doubts.err" | cut -c1-300)"
+import json, sys
+k, resets = sys.argv[3], int(sys.argv[4])
+r, o = [json.loads(l) for l in open(sys.argv[1])], json.loads(sys.argv[2])
+r = [x["messages"] for x in r if not x["_refused"]]
+assert resets >= (2 if k.endswith("on") else 1) and o["response"] == "full answer" and o["doubts_asked"] is True, (resets, o["response"][:80])
+question = "[awl: before you finish, go back over your own reasoning in this session. List each case"
+for m in r[next(i for i, x in enumerate(r) if question in str(x)):]:
+    text = "\n".join(str(x.get("content")) for x in m)
+    assert text.count(question) == 1 and "give your final answer again, in full.]" in text, [x["role"] for x in m]
+    q = next(i for i, x in enumerate(m) if question in str(x.get("content")))
+    before = "\n".join(str(x.get("content")) for x in m[:q + 1]).split(question)[0]
+    if k.startswith("long"):
+        assert "ANSWER-START case 0 " in before and "ANSWER-END" in before and " bytes left out " in before, before[-300:]
+    else:
+        assert "first answer" in before, before[-300:]
+EOF2
+done
 # the requests' bytes: unset and off are the same, and ask changes none of those before its question
 for v in A=1 AWL_DOUBTS=off AWL_DOUBTS=ask; do
   rm -rf "$W/dbytes" && mkdir "$W/dbytes" && echo old >"$W/dbytes/old.txt"
