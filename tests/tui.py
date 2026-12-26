@@ -5757,7 +5757,7 @@ def shell_undo():
         os.chmod(os.path.join(d, name), mode)
     git("init", "-q")
     git("add", "-A")
-    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first")
+    git("-c", "maintenance.auto=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first")  # else git's own upkeep goes on in .git after the commit
     status = git("status", "--porcelain")  # git status refreshes the index: before the snapshot of .git
     before = dotgit()
     cmd = "printf 'two\\n' >edit.txt; rm -r both.txt priv ignored/deep; printf 'by a command\\n' >both.txt; rm del.txt; mkdir -p n/m; echo new >n/m/new.txt; echo new >ignored/cache"
