@@ -1119,9 +1119,9 @@ fn askUser() tools.Answer {
                 return .no;
             },
             'p', 'P' => if (pre.len > 0) {
-                tools.allowPrefix(pre);
+                const kept = tools.allowPrefix(pre);
                 ui.answered();
-                ui.note("`{s}` runs without asking from now on", .{pre});
+                if (kept) ui.note("`{s}` runs without asking from now on", .{pre}) else ui.note("allowed this once: no room to keep `{s}`, so it asks again next time", .{pre});
                 return .yes;
             },
             'a', 'A' => if (offers_all) {

@@ -4772,6 +4772,16 @@ want='   1  DATE TIME  DUR proj              fake-model              1     6    
 [ "$out" = "$want" ] && ok "awl log today --here -g TEXT: the session and the line that matched" || bad "awl log filters" "$out"
 out=$(cd "$W" && XDG_STATE_HOME=$W/lg/state "$AWL" log --here; XDG_STATE_HOME=$W/lg/state "$AWL" log yesterday; XDG_STATE_HOME=$W/lg/state "$AWL" log -g nosuchtext; XDG_STATE_HOME=$W/lg/state "$AWL" log 2020-01-01)
 [ "$(grep -c '^no sessions match in ' <<<"$out")" = 4 ] && ok "awl log: another folder, another day, other text: no sessions match" || bad "awl log filters (none)" "$out"
+# a session whose first line is over 8 KB, as after hundreds of rewinds, is in its folder's list all the same
+mkdir -p "$W/lg/long/awl/sessions" "$W/lg/other"
+python3 - "$W/lg/long/awl/sessions/20261212-055535-64096.jsonl" "$W/lg/proj" <<'EOF'
+import json, sys
+with open(sys.argv[1], "w") as f:
+    for x in ({"awl": "0.8.0", "model": "m", "more": "x" * 20000, "cwd": sys.argv[2]}, {"role": "user", "content": "a long first line"}):
+        f.write(json.dumps(x, separators=(",", ":")) + "\n")
+EOF
+out=$(for d in proj other; do for how in "" --approvals; do (cd "$W/lg/$d" && XDG_STATE_HOME=$W/lg/long NO_COLOR=1 "$AWL" log --here $how); done; done)
+[ "$(grep -c 'a long first line' <<<"$out") $(grep -c '^0 approvals in 1 session ' <<<"$out") $(grep -c '^no sessions' <<<"$out")" = "1 1 2" ] && ok "awl log --here: a session with a first line of 20 KB is there, in its folder only" || bad "awl log --here, a long first line" "$out"
 XDG_STATE_HOME=$W/lg/state "$AWL" log nosuch >/dev/null 2>"$W/lg/err"
 [ $? = 2 ] && grep -q '^awl log: no session named nosuch in ' "$W/lg/err" && ok "awl log NOSUCH: exit 2 and a reason" || bad "awl log nosuch" "$(cat "$W/lg/err")"
 # wrong usage: one line saying what is wrong, exit 2, nothing on stdout
@@ -6941,11 +6951,13 @@ L=$D/ml10
 mkdir -p "$L/p/.git"
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo x >/dev/null && touch w && echo WROTE"}}]},{"content":"done"}]' >"$W/mcp11.json"
 r=""
-for v in /dev/null "$L/p/" // /usr /proc/self/environ; do
+for v in /dev/null "$L/p/" // /usr /proc/self/environ "$L/typo.json"; do
+  said="is not a file"
+  [ "$v" != "$L/typo.json" ] || said="is not there"
   serve "$W/mcp11.json"
   (cd "$L/p" && AWL_MCP="$v" AWL_MODE=full "$AWL" -p go </dev/null >/dev/null 2>"$W/mcp.err")
   res=$(mcp_res | tail -1)
-  [ "$res" = WROTE ] && grep -qF "mcp: AWL_MCP=$v is not a file: no server starts" "$W/mcp.err" || r="$r [$v: $res $(head -c 200 "$W/mcp.err")]"
+  [ "$res" = WROTE ] && grep -qF "mcp: AWL_MCP=$v $said: no server starts" "$W/mcp.err" || r="$r [$v: $res $(head -c 200 "$W/mcp.err")]"
 done
 [ -z "$r" ] && ok "mcp: AWL_MCP that is not a file (/dev/null, a folder, /proc) is refused with a note, and commands run as without it" || bad "mcp odd AWL_MCP" "$r"
 # AWL_MCP in /tmp or a cache: refused, and the folder stays writable for commands
