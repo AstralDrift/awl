@@ -153,6 +153,7 @@
   - awl runs only programs and git settings for this that commands cannot write: not a `gh` in the project, nor a
     credential helper there, also when a file that your git config includes names it. awl reads git's login settings once, checks where each comes from,
     and hands git exactly those; when it cannot read them all, it looks for no login.
+    No git that awl runs outside the sandbox writes a log (`trace2`), wherever a config file says to.
   - With no login found awl changes nothing: a push that works with credentials of the project's own works as before.
   - **Full access lends the login without asking, for less.** So does `awl -p` with Full access, where nobody is watching. It is lent for a push to a branch of this project's own repository, and
     `gh pr create` and `gh pr view` there. The project's own repository is its `origin` (or its only remote) as it was when awl started.
@@ -268,8 +269,9 @@
   | **Full access** (`full`): commands, edits and the network run without asking, including fetch and localhost; the sandbox still confines files, and guarded files still ask | runs | runs | runs | refused |
 
   "Outside the project" means outside what commands may write (the project, `/tmp`, build caches,
-  `AWL_SANDBOX_WRITE`): no mode asks about it, every mode refuses it. In every mode a write or edit to a
-  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/` and the others listed at the top) asks, and `AWL_NETWORK=off` refuses the
+  `AWL_SANDBOX_WRITE`): no mode asks about it, every mode refuses it. In each of the four modes a write or edit to a
+  guarded file (`.git`, `AGENTS.md`, `GEMINI.md`, `.agents/` and the others listed at the top) asks; Plan (below) refuses it without
+  asking. `AWL_NETWORK=off` refuses the
   network. **Full access gives the network away without a question.** `fetch` runs in awl itself, outside
   the sandbox, so it reaches anything the host can: services on the host's localhost, the LAN, the cloud
   metadata address 169.254.169.254. A command with `network: true` runs with the host network, the host's
@@ -292,8 +294,8 @@
   Supervised and Auto-accept edits `a` allows the rest: the mode becomes Auto. With no terminal
   (`awl -p`) nobody can approve, so what a mode would ask about is refused: Supervised refuses every
   command and file change, Auto-accept edits every command, Supervised, Auto-accept edits and Auto
-  every command with `network: true` and every `fetch`, and every mode a guarded file.
-- **Plan** (`plan`) stands outside the ladder: files are read-only, commands ask and run with the project
+  every command with `network: true` and every `fetch`, and each of the four, like Plan, a guarded file.
+- **Plan** (`plan`) stands outside the ladder: files are read-only, guarded ones too, with no question; commands ask and run with the project
   mounted read-only, so the model investigates and proposes. With no terminal its commands run (read-only)
   without asking. Shift-Tab goes Supervised → Auto-accept edits → Auto → Plan → Supervised.
 - **A key too early for you to have read the question does not answer it.** Until half a second after a question is

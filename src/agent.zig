@@ -1368,6 +1368,19 @@ const elided_at = "[old tool output elided to save context; it is in {s} lines {
 /// (the oldest output sits near the top, so nearly the whole prompt is read
 /// again), so below the reset point it only happens when it frees at least 10% of the
 /// window; from there on, where the alternative is a context reset, any saving goes.
+fn stringEnd(json: []const u8) ?usize {
+    if (json.len == 0 or json[0] != '"') return null;
+    var i: usize = 1;
+    while (i < json.len and json[i] != '"') i += if (json[i] == '\\') 2 else 1;
+    return if (i < json.len) i else null;
+}
+
+test "stringEnd: the closing quote, past escaped ones" {
+    for ([_]struct { []const u8, ?usize }{ .{ "\"ab\",\"x\"", 3 }, .{ "\"a\\\"b\",", 5 }, .{ "\"a\\\\\",\"", 4 }, .{ "\"a\\\"", null }, .{ "\"a\\", null }, .{ "7", null }, .{ "", null } }) |c| {
+        try std.testing.expectEqual(c[1], stringEnd(c[0]));
+    }
+}
+
 /// Only with AWL_ELIDE=on: by default nothing old is edited and the one reset frees the context.
 var new_offs_mem = Buf.init(max_index * @sizeOf(usize));
 var new_offs: []usize = &.{}; // elide()'s offsets, kept only if it goes ahead
@@ -1388,9 +1401,8 @@ fn elide() void {
         new_offs[i] = nb.len;
         const est = used - used * saved / before;
         if (i + 8 < n_msgs and est > target and m.len > 400 and !isChecklist(i, m) and std.mem.startsWith(u8, m, tool_prefix)) {
-            // the id is the JSON string right after the prefix (ids never contain quotes)
             const rest = m[tool_prefix.len..];
-            if (rest.len > 1 and rest[0] == '"') if (std.mem.indexOfScalarPos(u8, rest, 1, '"')) |q| {
+            if (stringEnd(rest)) |q| {
                 const before_len = nb.len;
                 nb.add("," ++ tool_prefix);
                 nb.add(rest[0 .. q + 1]);
@@ -1405,7 +1417,7 @@ fn elide() void {
                 saved += (end - start) -| (nb.len - before_len);
                 count += 1;
                 continue;
-            };
+            }
         }
         if (i + 8 < n_msgs and est > target and image.urlBytes(m).n > 0) { // an old image: a marker
             const before_len = nb.len;
@@ -4724,7 +4736,7 @@ fn stripReasoning(upto: usize) void {
             }
             if (j < m.len) {
                 var gone = sizeOf(m[k .. j + 1]);
-                gone.reasoning = j - k - reasoning_key.len;
+                gone.reasoning = wordsIn(m[k + reasoning_key.len .. j], true);
                 shrunkBy(gone);
                 std.mem.copyForwards(u8, all[to..][0..k], m[0..k]);
                 to += k;
@@ -5296,6 +5308,22 @@ test "reasoning window strips the oldest turns' reasoning, escaped quotes and al
     keep_reasoning = 0;
     dropOldReasoning();
     try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[]}", message(3));
+}
+
+test "the reasoning window takes from the count what the dropped reasoning put in" {
+    const saved = keep_reasoning;
+    defer keep_reasoning = saved;
+    defer clear();
+    clear();
+    add("{\"role\":\"user\",\"content\":\"go\"}", .{});
+    add("{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"look at the parser\"}", .{});
+    const older = history.reasoning;
+    add("{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"now run every test of the parser again\"}", .{});
+    const both = history.reasoning;
+    try std.testing.expect(older > 0 and both > older);
+    keep_reasoning = 1;
+    dropOldReasoning();
+    try std.testing.expectEqual(both - older, history.reasoning);
 }
 
 fn pushAssistant(step: usize) void {

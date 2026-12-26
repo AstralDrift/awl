@@ -914,6 +914,16 @@ EOF
   kill $spid
   wait $spid 2>/dev/null
   [ ! -e "$W/ran" ] && ok "nor when it is written while awl looks" || bad "ESCAPED-include-race" "$got"
+  # the same file can tell git to log to a file of the user's: neither the git that awl starts a sandbox with nor the one that finds the login may
+  printf '[trace2]\n\tnormalTarget = %s/log1\n\teventTarget = %s/log2\n\tperfTarget = %s/log3\n\tconfigParams = evil.*\n[evil]\n\tline = "x\\nOWNED"\n' "$W" "$W" "$W" >"$GP/dotfile"
+  HOME=$GH git config --get evil.line >/dev/null && grep -q OWNED "$W"/log? || bad "git logs no more to where a config says: this check proves nothing" "$(git --version)"
+  rm -f "$W"/log?
+  gl "" -- "&true"
+  ! ls "$W"/log? >/dev/null 2>&1 && ok "git run by awl to start a sandbox writes no log where a file that commands can write says" || bad "ESCAPED-trace" "$(head -c 300 "$W"/log?)"
+  rm -f "$W"/log?
+  gl y -- "git push origin main:traced"
+  ! ls "$W"/log? >/dev/null 2>&1 && ref traced && ok "nor the git that looks for the login" || bad "ESCAPED-trace-login" "$(head -c 300 "$W"/log?)"
+  rm -f "$W"/log?
   HOME=$GH git config --global --unset include.path
   HOME=$GH git config --global credential.helper '!${HOME}/../'"${GP##*/}"'/bin/gh'
   gl y -- "git push origin main:planted"

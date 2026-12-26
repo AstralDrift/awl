@@ -12,6 +12,7 @@ tests/sandbox.sh | network: true refused without a terminal | network: true need
 tests/sandbox.sh | fetch refused without a terminal | fetch needs the same yes as network: true; with no terminal the answer is no
 tests/e2e.sh | fetch stops at a redirect to another site and names it | a yes to fetch covers that site only: a redirect to another scheme, host or port is not followed unless the network runs without asking
 tests/tui.py | def lockdown | network: true asks y/n in every mode but Full access; a guarded write asks every time
+src/tools.zig | test "plan mode refuses a guarded file before it asks" | Plan refuses a write or edit to a guarded file without asking
 tests/tui.py | def permission_modes | the four modes: which of an edit, a command, a network: true command and a write outside the project ask, run or are refused (the table in docs/safety.md); outside the project is refused in every mode, Full access too
 tests/e2e.sh | under -p: edit, bash, network, outside, fetch | with no terminal, what a mode would ask about is refused (Supervised: commands and edits; Auto-accept edits: commands; all but Full access: the network); Full access fetches a page on the host's localhost and a network: true command reaches it, unasked
 tests/tui.py | Shift-Tab in Full access goes to Supervised | Shift-Tab never enters Full access (only /mode full or AWL_MODE=full); from Full access it goes to Supervised
@@ -57,6 +58,8 @@ tests/sandbox.sh | full record | the session record says whether Full access or 
 tests/sandbox.sh | ESCAPED-include | nor one that a file commands can write names, included by the user's git config
 tests/sandbox.sh | ESCAPED-include-long | nor when that file is too long for awl to read
 tests/sandbox.sh | ESCAPED-include-race | nor when it is written while awl looks: git gets the settings awl checked and reads none itself
+tests/sandbox.sh | ESCAPED-trace | git that awl runs outside the sandbox writes no log (trace2) where a config file that commands can write says
+tests/sandbox.sh | ESCAPED-trace-login | nor the git that looks for the login
 tests/sandbox.sh | ESCAPED-helper-variable | nor one whose path hides behind a variable
 tests/sandbox.sh | own credentials | with no login found, a push goes on with the project's own credentials as before, in Full access too
 tests/sandbox.sh | a longer address | a repository whose address only begins like the one in the question is still reached over https, without the login

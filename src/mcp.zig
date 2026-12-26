@@ -189,6 +189,8 @@ pub noinline fn load(root: []const u8) void {
             note("AWL_MCP must be an absolute path or off, not \"{s}\"", .{v});
         } else if (!sandbox.plainFile(v)) {
             note("AWL_MCP={s} is not a file: no server starts", .{v});
+        } else if (!sys.exists(v)) {
+            note("AWL_MCP={s} is not there: no server starts", .{v});
         } else readFile(v);
         return;
     };
