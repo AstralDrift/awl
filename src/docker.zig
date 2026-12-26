@@ -6,7 +6,6 @@
 //! bubblewrap's list into Docker's. The project is at its own path inside, so paths mean the same
 //! to the model, its commands and read/write/edit.
 //!   --network=none (bridge with AWL_SANDBOX_NET=on or /network on) --read-only --cap-drop=ALL
-//!   --security-opt=no-new-privileges --init --pull=never, the image pinned to its ID at start,
 //!   --memory = --memory-swap, --cpus, --pids-limit, --ulimit fsize, /tmp the host's (as the
 //!   bubblewrap sandbox; AWL_SANDBOX_TMP: a private tmpfs of that size, as Berry's), --user uid:gid,
 //!   binds rprivate and not recursive (Docker 25+), no daemon socket and no home folder but what
@@ -674,7 +673,7 @@ pub fn runArgv(a: *sandbox.Args, mounts: *const Mounts, name: []const u8, with_n
         return "the sandbox did not start: a path it would show or hide has a line break in its name (Docker cannot mount it); rename it";
     if (self_copy.len == 0 or !sys.exists(self_copy)) return "the sandbox did not start: awl's copy of itself for Docker (in .awl-docker in its state folder) is gone; restart awl";
     var nb: [64]u8 = undefined;
-    a.addAll(&.{ cli, "run", "-i", "--rm", "--pull=never", "--init", "--log-driver=none", "--name", a.zs.z(name) });
+    a.addAll(&.{ cli, "run", "-i", "--rm", "--pull=never", "--log-driver=none", "--name", a.zs.z(name) });
     a.add(if (with_net) "--network=bridge" else "--network=none");
     a.addAll(&.{ "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--ipc=private", "--shm-size=64m" });
     const mem = std.fmt.bufPrint(&nb, "{d}m", .{config.memory_mb}) catch unreachable;
@@ -837,10 +836,14 @@ fn fail(msg: []const u8) noreturn {
 
 // ---- inside the container: awl as the entrypoint and as each command's runner ----
 
-/// `awl sandbox-hold`: the container's first process (after Docker's init). Says it is ready
-/// once every mount is in place, then waits for its stdin to close (awl gone, or stop()).
+fn letKernelReapOrphans() bool {
+    const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+    return linux.errno(linux.sigaction(.CHLD, &ignore, null)) == .SUCCESS;
+}
+
 pub fn holdMain() u8 {
     _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
+    if (!letKernelReapOrphans()) return 126;
     if (!sandbox.restrict()) return 126;
     sys.writeAll(1, "ready\n") catch return 1;
     var b: [256]u8 = undefined;
