@@ -141,15 +141,19 @@
   the sandbox, and the question names the repository and the account. After a yes the command's git talks to a relay
   that awl runs on the host's loopback for this one command; the relay adds the login and speaks https to the host itself. So the token is in no file,
   variable or process that the command, a hook of the project or anything else in the sandbox can see.
-  - The relay takes git's own requests for that one repository and nothing else: not another repository, the host's API or
-    Git LFS. After a yes to a command that only reads, it refuses a push. It wants a password made for the command,
-    and ends with it, so another command of the session cannot use it. A remote changed after the question gets no login.
+  - The relay adds the login to git's own requests for that one repository and to nothing else. Requests for other repositories of the same host that
+    reach it (git rewrites addresses that begin alike) go on over https without it; the host's API and Git LFS are refused. After a yes to a command that only reads, it refuses a push. It wants a password made for the command,
+    and ends with it, so another command of the session cannot use it: it has no network, or, after `/network on`, not the password. (Only there, in plan mode, could a
+    background job read the repository with it, if a program of the approved command hands it over while that runs.) A remote changed after the question gets no login.
   - **While the command runs, everything it starts can do what the question says.** A `pre-push` hook of the project, or a script chained to the
     push, can push something else to the same repository. It cannot keep the login for later.
+  - The login goes to the host in the question, and which login that is, is up to your helpers: one that answers for every host gives it to any host you say yes to. Read the host.
   - An SSH remote (`git@github.com:you/repo.git`) goes the same way, over https with `gh`'s login. Your SSH keys and
     agent are not used. A host alias from `~/.ssh/config` is not followed: the result says which address to give the remote.
   - awl runs only programs and git settings for this that commands cannot write: not a `gh` in the project, nor a
-    credential helper there.
+    credential helper there, also when a file that your git config includes names it. awl reads git's login settings once, checks where each comes from,
+    and hands git exactly those; when it cannot read them all, it looks for no login.
+  - With no login found awl changes nothing: a push that works with credentials of the project's own works as before.
   - No question, no login. Full access, `awl -p` with it, and `/network on` ask nothing, so awl lends none there. In plan mode a yes lets git read,
     never push. `AWL_NETWORK=off` refuses the command. With `AWL_SANDBOX=docker` the container has no way to the relay. With
     `AWL_SANDBOX=off` commands run as you and git finds your login itself. Each time a login is missing, the result and the
