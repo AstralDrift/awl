@@ -6,6 +6,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+- `/diff` with many new files no longer starts one git for each: 500 new files show in 0.12 s instead of 0.8 s, 2000 in 0.5 s
+  instead of 3.1 s. A new link to a folder shows as the link it is, where git had an error. With more than ten new files, one that git
+  cannot show, such as a repository inside the project, comes after the others.
 - In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
   install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
   Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
