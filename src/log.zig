@@ -1837,14 +1837,7 @@ fn showApprovals(o: *Buf, folder: []const u8, f: Filter, opts: Opts, needle: []c
         var pb: [600]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ folder, nm }) catch continue;
         if (f.here) |here| {
-            var hb: [8192]u8 = undefined;
-            const head = sys.readFile(p, &hb) catch continue;
-            var cw = Buf.init(here.len * 6 + 64);
-            defer cw.free();
-            cw.add(",\"cwd\":");
-            bufm.str(&cw, here);
-            cw.byte('}');
-            if (!std.mem.endsWith(u8, head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len], cw.items())) continue;
+            if (!startedIn(p, here)) continue;
         }
         if (f.limit) |lim| if (lim > 0 and rep.sessions == lim) break;
         if (!file.read(p, needle)) continue;
@@ -1855,6 +1848,26 @@ fn showApprovals(o: *Buf, folder: []const u8, f: Filter, opts: Opts, needle: []c
     if (f.json) jsonApprovals(o, &rep) else if (rep.sessions == 0) o.print("no sessions{s} in {s}\n", .{ if (needle.len > 0) " match" else "", folder }) else printApprovals(o, &rep);
     flush(o, true);
     return 0;
+}
+
+fn startedIn(p: []const u8, folder: []const u8) bool {
+    const fd = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
+    defer sys.close(fd);
+    var head = Buf.init(16 << 20);
+    defer head.free();
+    const end = while (true) {
+        const dst = head.extend(8192);
+        const n = sys.read(fd, dst) catch return false;
+        head.truncate(head.len - (dst.len - n));
+        if (std.mem.indexOfScalarPos(u8, head.items(), head.len - n, '\n')) |i| break i;
+        if (n == 0) break head.len;
+    };
+    var cw = Buf.init(folder.len * 6 + 64);
+    defer cw.free();
+    cw.add(",\"cwd\":");
+    bufm.str(&cw, folder);
+    cw.byte('}');
+    return std.mem.endsWith(u8, head.items()[0..end], cw.items());
 }
 
 fn screenWidth() usize {
@@ -1994,14 +2007,7 @@ pub fn main(argv: []const [*:0]const u8) u8 {
         var pb: [600]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.jsonl", .{ d, nm }) catch continue;
         if (f.here) |here| { // the meta line names the folder: read only that much first
-            var hb: [8192]u8 = undefined;
-            const head = sys.readFile(p, &hb) catch continue;
-            var cw = Buf.init(here.len * 6 + 64);
-            defer cw.free();
-            cw.add(",\"cwd\":");
-            bufm.str(&cw, here);
-            cw.byte('}');
-            if (!std.mem.endsWith(u8, head[0 .. std.mem.indexOfScalar(u8, head, '\n') orelse head.len], cw.items())) continue;
+            if (!startedIn(p, here)) continue;
         }
         if (limit > 0 and shown == limit) {
             passed += 1;

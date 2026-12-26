@@ -265,7 +265,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     if ((tools.subagent or typed) and prompt == null) { // the agent tool sends the prompt on stdin: no argv limit, not in /proc/PID/cmdline
         while (true) {
             const dst = stdin_b.extend(1 << 16);
-            const n = sys.read(0, dst) catch 0;
+            const n = sys.read(0, dst) catch |e| die("the prompt on stdin broke off ({s}): not started", .{@errorName(e)});
             stdin_b.truncate(stdin_b.len - (dst.len - n));
             if (n == 0) break;
         }
@@ -748,6 +748,8 @@ test {
     _ = @import("tls.zig");
     _ = @import("summary.zig");
     _ = @import("auth.zig");
+    _ = @import("gitlogin.zig");
+    _ = @import("ghlogin.zig");
     _ = @import("agy.zig");
     _ = @import("mcp.zig");
     _ = @import("log.zig");

@@ -168,7 +168,7 @@ fn write() void {
 /// the current model and `mode`, the advisor's server and key when `srv` names them, and
 /// --effort, since the child starts as plain `awl`, and AWL_AGY_MODEL when /agy model set one;
 /// a subagent (`sub`) also gets AWL_NETWORK=off. The strings live in `c`.
-pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [272]u8 = undefined, db: [40]u8 = undefined, tb: [48]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined, gb: [230]u8 = undefined };
+pub const ChildEnv = struct { own: [1024]?[*:0]const u8 = undefined, env: []?[*:0]const u8 = &.{}, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [272]u8 = undefined, db: [40]u8 = undefined, tb: [48]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined, gb: [230]u8 = undefined };
 /// The advisor's server and key (AWL_ADVISOR_URL, AWL_ADVISOR_KEY, AWL_ADVISOR_KEY_CMD), for childEnv.
 /// With a url of its own, none of this awl's server settings or keys reach the child: a key goes
 /// only to the server it was given for. --effort was for this awl's model, so the child gets none.
@@ -177,6 +177,7 @@ pub fn childEnv(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool) ?[
     return childEnvAt(c, model, mode, sub, null);
 }
 pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, srv: ?Server) ?[*:null]const ?[*:0]const u8 {
+    c.env = sys.envRoom(&c.own, sys.envp.len + 32) orelse return null;
     const model_e = std.fmt.bufPrintZ(&c.mb, "AWL_MODEL={s}", .{model}) catch return null;
     const mode_e = std.fmt.bufPrintZ(&c.ob, "AWL_MODE={s}", .{mode}) catch return null;
     const own_url = if (srv) |x| x.url != null else false;
@@ -215,7 +216,7 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
         n += 1;
     };
     c.env[n] = null;
-    return @ptrCast(&c.env);
+    return @ptrCast(c.env.ptr);
 }
 
 /// Start a detached background agent in this folder on `prompt`; it continues the session
@@ -1382,6 +1383,20 @@ test "childEnv: a background agent runs agy on the /agy model one, over AWL_AGY_
         }
         try std.testing.expectEqualStrings(want, got.items());
     }
+}
+
+test "childEnv: AWL_URL reaches a subagent behind any number of variables" {
+    const was = sys.envp;
+    defer sys.envp = was;
+    var src: [1200][*:0]const u8 = @splat("X=1");
+    src[src.len - 1] = "AWL_URL=http://h:1";
+    sys.envp = &src;
+    var c: ChildEnv = .{};
+    const got = std.mem.span(childEnv(&c, "m", "plan", true).?);
+    for (got) |e| {
+        if (std.mem.eql(u8, std.mem.span(e.?), "AWL_URL=http://h:1")) break;
+    } else return error.NoUrl;
+    try std.testing.expect(got.len > src.len);
 }
 
 test "childEnvAt: an advisor on another server gets its own key, never this awl's" {

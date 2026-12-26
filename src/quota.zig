@@ -217,6 +217,7 @@ fn api(c: Gcp, svc: Svc, method: []const u8, target: []const u8, req: []const u8
     };
     const was = http.Limits.forCall(@import("agent.zig").timeLeftMs());
     defer was.restore();
+    if (svc == .bigquery) http.idle_ms = query_ms + 15_000;
     var hb: [300]u8 = undefined;
     http.api_head = std.fmt.bufPrint(&hb, "X-Goog-User-Project: {s}\r\n", .{c.project}) catch "";
     defer http.api_head = "";
@@ -349,9 +350,11 @@ pub fn read(c: Gcp, w: Window, user: []const u8, quotas_only: bool, r: *Report) 
     try readThrottles(c, r);
 }
 
+const query_ms = 30_000;
+
 fn usageSql(c: Gcp, out: *Buf, hours: u32, dry: bool) void {
     const dot = std.mem.indexOfScalar(u8, c.usage_table, '.').?;
-    out.add("{\"useLegacySql\":false,\"timeoutMs\":30000,\"parameterMode\":\"NAMED\"");
+    out.print("{{\"useLegacySql\":false,\"timeoutMs\":{d},\"parameterMode\":\"NAMED\"", .{query_ms});
     if (dry) out.add(",\"dryRun\":true");
     out.add(",\"query\":");
     var q = Buf.init(8 << 10);

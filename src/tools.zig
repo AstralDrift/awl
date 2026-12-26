@@ -17,6 +17,7 @@ const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
 const doubts = @import("doubts.zig");
 const fit = @import("fit.zig");
+const gitlogin = @import("gitlogin.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
@@ -227,11 +228,12 @@ pub fn sessionPrefix(cmd: []const u8) []const u8 {
     return "";
 }
 
-pub fn allowPrefix(p: []const u8) void {
-    if (n_prefixes == prefixes.len or p.len == 0 or p.len > 64) return;
+pub fn allowPrefix(p: []const u8) bool {
+    if (n_prefixes == prefixes.len or p.len == 0 or p.len > 64) return false;
     @memcpy(prefixes[n_prefixes][0..p.len], p);
     prefix_len[n_prefixes] = p.len;
     n_prefixes += 1;
+    return true;
 }
 
 /// Another conversation (/new, /resume): what was allowed for the last one asks again.
@@ -243,6 +245,14 @@ fn prefixAllowed(cmd: []const u8) bool {
     const p = sessionPrefix(cmd);
     if (p.len > 0) for (0..n_prefixes) |i| if (std.mem.eql(u8, prefixes[i][0..prefix_len[i]], p)) return true;
     return false;
+}
+
+test "a prefix there is no room for is not said to be allowed, and its command still asks" {
+    defer endPrefixes();
+    endPrefixes();
+    for (0..prefixes.len) |_| try std.testing.expect(allowPrefix("make"));
+    try std.testing.expect(!allowPrefix("jq"));
+    try std.testing.expect(!prefixAllowed("jq .a x.json") and prefixAllowed("make -j8"));
 }
 
 test "command prefixes" {
@@ -264,7 +274,7 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
     }) |c| {
         try std.testing.expectEqualStrings(c[1], sessionPrefix(c[0]));
         defer endPrefixes();
-        allowPrefix(c[1]);
+        try std.testing.expect(allowPrefix(c[1]));
         try std.testing.expect(prefixAllowed(c[0]));
     }
     // a prefix allowed by name still covers none of these: their arguments are commands or are evaluated,
@@ -286,7 +296,7 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
         .{ "zig build", "zig fmt ." },         .{ "", "" },
     }) |c| {
         defer endPrefixes();
-        allowPrefix(c[0]);
+        _ = allowPrefix(c[0]);
         if (sessionPrefix(c[1]).len > 0 and !std.mem.eql(u8, sessionPrefix(c[1]), "zig fmt") or prefixAllowed(c[1])) {
             std.debug.print("p for {s} covers {s}\n", .{ c[0], c[1] });
             return error.Covered;
@@ -310,8 +320,8 @@ fn approved(name: []const u8, text: []const u8, network: bool) ?approve.Decision
 
 fn askWhy(d: ?approve.Decision, what: []const u8, reason: []const u8) void {
     const S = struct {
-        var why: [200]u8 = undefined;
-        var row: [120]u8 = undefined;
+        var why: [2048]u8 = undefined;
+        var row: [400]u8 = undefined;
     };
     ask_why = what;
     ask_reason = reason;
@@ -402,10 +412,12 @@ pub fn ownGit(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
     return spawn(&argv, 600_000, out, .bash, sandbox.on, null);
 }
 
+pub const max_files = 20000;
+
 /// The project's files for the @file picker (fd: respects .gitignore), one per line.
 pub fn listFiles(out: *Buf) bool {
     if (!have_fd) return false;
-    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", "20000", "--print0" };
+    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", std.fmt.comptimePrint("{d}", .{max_files}), "--print0" };
     return spawn(&argv, 5_000, out, .find, false, null) catch false;
 }
 
@@ -778,6 +790,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         r.open_items = n.of - n.done;
     } else if (tool == .bash) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
+        defer gitlogin.drop();
         ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
         if (p.network and sandbox.no_net) {
@@ -792,6 +805,10 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
                 refuse(.awl);
                 return r;
             }
+            gitlogin.prepare(p.command.v, workdir(), mode == .plan, if (sandbox.backend == .docker) .docker else if (mode == .full or ask == null) .nobody_asked else null) catch |e| {
+                out.add("[interrupted by user]");
+                return e;
+            };
             if (!try networkApproved(name, p.command.v, out)) return r;
         } else {
             ask_command = p.command.v;
@@ -833,6 +850,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         };
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
+        if (online) gitlogin.start(verdict.by == .user);
         verdict.network = online; // the host network, for this command, by the user's yes
         ro_once = ro;
         defer net_once = false;
@@ -846,9 +864,20 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (t_ms < asked and (summary.ran == .background or summary.ran == .timed_out)) tell(out, "\n[awl: that timeout was the time this run has left (AWL_DEADLINE), less a reserve for its final report]", .{});
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
-        if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
+        const upstream = gitlogin.upstreamUnsaved(out.items()[base..]);
+        if ((sweepGuarded(out, git) or (!upstream and blockedGuarded(out.items()[base..]))) and git) guardedHint(out, p.command.v);
         if (!r.ok and failedOnHiddenDockerSocket(out.items()[base..])) dockerHint(out);
-        if (online) out.add(if (verdict.by == .safe) "\n[ran with network, allowed by the user's setting for commands that destroy nothing]" else if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
+        if (upstream) out.add("\n[the push went through. Only its upstream was not saved, as .git/config is read-only here: nothing to do again; name the remote and branch in the next push or pull]");
+        const advice = gitlogin.advice(out.items()[base..], online);
+        if (advice.len > 0) {
+            ui.note("no login for this command: {s}", .{advice});
+            out.print("\n[no login for this command: {s}. Tell the user, and do not look for another way to log in]", .{advice});
+        }
+        if (online) {
+            out.add(if (verdict.by == .safe) "\n[ran with network, allowed by the user's setting for commands that destroy nothing" else if (mode == .full) "\n[ran with network, allowed by full access mode" else "\n[ran with network, approved by the user for this command only");
+            gitlogin.lent(out);
+            out.add("]");
+        }
         if (track) {
             undo.shellAfter();
             tracked_after = true;
@@ -914,9 +943,11 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         }
         var q = Buf.init(1 << 20);
         defer q.free();
+        const before_files = verdict;
         try advisorPrompt(p.question.v, p.files orelse &.{}, &q);
-        advisor.used += 1;
+        verdict = before_files;
         var s = startSub(args, q.items(), sp, out, true, 1) orelse return r;
+        advisor.used += 1;
         defer if (s.err >= 0) sys.close(s.err);
         r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
             endSub(&s, null);
@@ -1756,7 +1787,10 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         verdict.by = .mode;
         return true;
     }
-    const judged = approved(name, cmd, true);
+    var judged = approved(name, cmd, true);
+    if (judged) |d| if (d.run and try gitlogin.needsLogin()) {
+        judged = .{ .run = false, .why = "it needs your login" };
+    };
     if (judged) |d| if (d.run) {
         verdict.by = .safe;
         return true;
@@ -1772,7 +1806,7 @@ fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out:
         refuse(.no_terminal);
         return false;
     };
-    askWhy(judged, "It gets the network, for this call only.", "use the network");
+    askWhy(judged, if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.", if (gitlogin.asks.len > 0) gitlogin.asks else "use the network");
     asking_once = true;
     defer {
         asking_once = false;
@@ -1837,6 +1871,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     defer was.restore();
     const t0 = sys.nowNs();
     var late = false;
+    var cut = false;
     var ub: [2][2048]u8 = undefined;
     var url = url0;
     var raw = Buf.init(64 << 20);
@@ -1846,10 +1881,12 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     var html = false;
     while (true) : (hops += 1) {
         const u_s = url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
-        const host_at = if (std.mem.indexOf(u8, u_s, "://")) |i| i + 3 else return fetchErr(out, url, "not an http:// or https:// URL");
-        const slash = std.mem.indexOfScalarPos(u8, u_s, host_at, '/') orelse u_s.len;
-        var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
-        u.base = if (slash < u_s.len) u_s[slash..] else "/";
+        const site = origin(u_s);
+        if (site.len == 0) return fetchErr(out, url, "not an http:// or https:// URL");
+        var u = http.parseUrl(site) catch return fetchErr(out, url, "not an http:// or https:// URL");
+        const rest = u_s[site.len..];
+        const rooted = std.mem.startsWith(u8, rest, "/");
+        u.base = if (rooted) rest else "/";
         http.resolve(&u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
         if (verdict.by == .safe and !approve.publicIp(u.ip)) {
             var why: [80]u8 = undefined;
@@ -1859,7 +1896,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
-        http.send(fd, u, "GET", "", null, &.{}, false) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the request failed");
+        http.send(fd, u, "GET", if (rooted) "" else rest, null, &.{}, false) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the request failed");
         resp.readHead() catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "no HTTP reply");
         status = resp.status;
         const loc = resp.location_b[0..resp.location_n];
@@ -1871,16 +1908,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
                 out.print("not fetched: {s} redirects (HTTP {d}) to {s}, which is not an http:// or https:// URL", .{ url, status, loc });
                 return false;
             }
-            // absolute only by its scheme (a query such as /login?next=https://x stays relative);
-            // "//host/path" keeps the scheme and goes to that host
-            const dest = if (web)
-                std.fmt.bufPrint(nb, "{s}", .{loc}) catch return fetchErr(out, url, "redirect URL too long")
-            else if (std.mem.startsWith(u8, loc, "//"))
-                std.fmt.bufPrint(nb, "{s}:{s}", .{ u_s[0 .. host_at - 3], loc }) catch return fetchErr(out, url, "redirect URL too long")
-            else if (std.mem.startsWith(u8, loc, "/"))
-                std.fmt.bufPrint(nb, "{s}{s}", .{ u_s[0..slash], loc }) catch return fetchErr(out, url, "redirect URL too long")
-            else
-                std.fmt.bufPrint(nb, "{s}/{s}", .{ u_s[0..if (slash < u_s.len) std.mem.lastIndexOfScalar(u8, u_s, '/').? else slash], loc }) catch return fetchErr(out, url, "redirect URL too long");
+            const dest = redirectUrl(nb, u_s, loc) catch return fetchErr(out, url, "redirect URL too long");
             if (!redirectOk(url0, dest, any_site)) {
                 out.print("not fetched: {s} redirects (HTTP {d}) to another site: {s}. The user allowed only the URL asked about; fetch the new URL to ask for it.", .{ url, status, dest });
                 return false;
@@ -1894,7 +1922,8 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
             if (late) break :blk null;
             return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the reply broke off");
         }) |b| {
-            if (raw.len + b.len > 8 << 20) break; // 8 MB is plenty of page
+            cut = raw.len + b.len > 8 << 20;
+            if (cut) break; // 8 MB is plenty of page
             raw.add(b);
             late = http.tooLate() and !resp.done;
             if (late) break;
@@ -1910,14 +1939,19 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     var tries: usize = 0;
     while (fd < 0 and tries < 8) : (tries += 1) { // a planted name is skipped, never followed
         log_seq += 1;
-        path = std.fmt.bufPrint(&pb, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch "";
+        path = std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch "";
         fd = sys.open(path, log_flags, 0o600) catch -1;
     }
     if (fd < 0) return fetchErr(out, url, "cannot save it under /tmp");
-    sys.writeAll(fd, text.items()) catch {};
+    const wrote = sys.writeAll(fd, text.items());
     sys.close(fd);
+    wrote catch {
+        _ = linux.unlink(pb[0..path.len :0]);
+        return fetchErr(out, url, "the page came, but it could not be saved: a write under /tmp failed (is it full?)");
+    };
     out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}", .{ status, url, text.len, if (html) " as text" else "", path });
     if (late) out.print("; more was still coming after {d} s, so this is only the start of it", .{(sys.nowNs() - t0) / std.time.ns_per_s});
+    if (cut) out.add("; the page is longer than 8 MB, so this is only the start of it");
     out.add("]\n");
     _ = try read(path, 1, null, out, true); // an image or a PDF fetched is shown as read shows the file
     return status < 400;
@@ -1933,6 +1967,19 @@ fn hasScheme(s: []const u8) bool {
 fn origin(url: []const u8) []const u8 {
     const hb = (std.mem.indexOf(u8, url, "://") orelse return "") + 3;
     return url[0 .. std.mem.indexOfAnyPos(u8, url, hb, "/?#") orelse url.len];
+}
+
+fn redirectUrl(buf: []u8, from: []const u8, loc: []const u8) error{NoSpaceLeft}![]const u8 {
+    // absolute only by its scheme (a query such as /login?next=https://x stays relative);
+    // "//host/path" keeps the scheme and goes to that host
+    if (std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://")) return std.fmt.bufPrint(buf, "{s}", .{loc});
+    const site = origin(from);
+    if (std.mem.startsWith(u8, loc, "//")) return std.fmt.bufPrint(buf, "{s}{s}", .{ site[0 .. std.mem.indexOfScalar(u8, site, ':').? + 1], loc });
+    if (std.mem.startsWith(u8, loc, "/")) return std.fmt.bufPrint(buf, "{s}{s}", .{ site, loc });
+    const page = from[0 .. std.mem.indexOfScalar(u8, from, '?') orelse from.len];
+    if (page.len == site.len) return std.fmt.bufPrint(buf, "{s}/{s}", .{ site, loc });
+    if (std.mem.startsWith(u8, loc, "?")) return std.fmt.bufPrint(buf, "{s}{s}", .{ page, loc });
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ page[0 .. std.mem.lastIndexOfScalar(u8, page, '/').? + 1], loc });
 }
 
 /// May fetch follow a redirect from what was asked for (`first`) to `next`? Within the same site
@@ -1961,7 +2008,7 @@ fn htmlText(s: []const u8, out: *Buf) void {
     var space = false;
     while (i < s.len) {
         const c = s[i];
-        if (c == '<') {
+        if (c == '<' and i + 1 < s.len and (std.ascii.isAlphabetic(s[i + 1]) or std.mem.indexOfScalar(u8, "/!?", s[i + 1]) != null)) {
             if (std.mem.startsWith(u8, s[i..], "<!--")) {
                 i = if (std.mem.indexOfPos(u8, s, i + 4, "-->")) |e| e + 3 else s.len;
                 continue;
@@ -2026,6 +2073,19 @@ test "htmlText keeps the words, drops the markup" {
         "<p>A &lt;b&gt; &amp; c&#39;s\n   <a href=x>page</a>.</p><!-- no <p> --><pre>  x = 1\n  y</pre><ul><li>one</li><li>t&#x20AC;o &bogus; &</li></ul>" ++
         "<table><tr><td>k</td><td>v</td></tr></table></body></html>", &b);
     try std.testing.expectEqualStrings("T\nFormat\nA <b> & c's page.\n  x = 1\n  y\none\nt€o &bogus; &\nk v\n", b.items());
+}
+
+test "htmlText keeps a '<' that opens no tag" {
+    for ([_][2][]const u8{
+        .{ "<p>if a < b then stop</p><p>next</p>", "if a < b then stop\nnext\n" },
+        .{ "<pre>i <= 3 << 1</pre>x <3 <b>y</b> <", "i <= 3 << 1\nx <3 y <\n" },
+        .{ "<!DOCTYPE html><?xml?><P>a</P\n>b</>c", "a\nbc\n" },
+    }) |c| {
+        var b = Buf.init(4096);
+        defer b.free();
+        htmlText(c[0], &b);
+        try std.testing.expectEqualStrings(c[1], b.items());
+    }
 }
 
 /// A command or job killed: say so when it was the sandbox's watcher (a hidden path or a guarded file
@@ -4508,7 +4568,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             sys.unblockAll();
             var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
             if (c.model) {
-                const e = sandbox.envp(sys.envp, &env);
+                const e = gitlogin.env(sandbox.envp(sys.envp, &env), &env);
                 if (c.own_sandbox) sandbox.execOnce(c.argv, e, @ptrCast(workdir().ptr), c.host_net, ro_once);
                 if (jobs_outlive) dropInherited();
                 if (sandbox.on) sandbox.execIn(c.argv, e, @ptrCast(workdir().ptr), c.inner_pid, false);
@@ -4536,7 +4596,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (pp[1] >= 0) sys.close(pp[1]);
     defer if (pp[0] >= 0) sys.close(pp[0]);
 
-    const head_cap: usize = if (kind == .bash) 8 * 1024 else if (kind == .agy) out.cap - out.len else out_cap / 2;
+    const head_cap: usize = if (kind == .bash) 8 * 1024 else if (kind == .agy or kind == .find) out.cap - out.len else out_cap / 2;
     const tail_cap: usize = if (kind == .bash) 12 * 1024 else tail_ring.len;
     const base = out.len;
     // bash: tee everything into a log file; kept only if the output gets cut.
@@ -6668,6 +6728,30 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
         const bad = sandbox.findHidden(&hwb) orelse return error.TestExpectedRefusal;
         try t.expect(std.mem.indexOf(u8, bad, "/dl, which leads on through another link or a \"..\"") != null);
     }
+}
+
+test "fetch: where a redirect leads, from a page with a query too" {
+    for ([_][3][]const u8{
+        .{ "http://h:1/login?next=/a/b", "home", "http://h:1/home" },
+        .{ "http://h/dir/list", "?page=2", "http://h/dir/list?page=2" },
+        .{ "http://h/dir/list?page=1/2", "?page=2", "http://h/dir/list?page=2" },
+        .{ "http://h/dir/list?x=/y", "next/z", "http://h/dir/next/z" },
+        .{ "http://h", "a", "http://h/a" },
+        .{ "http://h", "?q", "http://h/?q" },
+        .{ "http://h?x=/1", "a", "http://h/a" },
+        .{ "http://h?x=/1", "/a?b", "http://h/a?b" },
+        .{ "https://h/a?b", "//other/c", "https://other/c" },
+        .{ "https://h/a", "HTTP://other/c", "HTTP://other/c" },
+        .{ "http://h/a", "/login?next=https://x", "http://h/login?next=https://x" },
+    }) |c| {
+        var b: [64]u8 = undefined;
+        try t.expectEqualStrings(c[2], try redirectUrl(&b, c[0], c[1]));
+    }
+}
+
+test "fetch: a redirect whose URL does not fit is an error, not a cut URL" {
+    var small: [8]u8 = undefined;
+    try t.expectError(error.NoSpaceLeft, redirectUrl(&small, "http://h/", "a"));
 }
 
 test "fetch: a redirect to another site is not followed unless the network runs without asking" {

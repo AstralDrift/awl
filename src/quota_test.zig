@@ -74,6 +74,7 @@ const Google = struct {
     signed_in: bool = true,
 
     ran: usize = 0,
+    waits: [2]i32 = .{ 0, 0 },
     asked: Buf = Buf.init(1 << 20),
     sql: Buf = Buf.init(1 << 20),
     out: Buf = Buf.init(1 << 20),
@@ -111,6 +112,7 @@ const Google = struct {
                 return std.mem.indexOf(u8, s, part) != null;
             }
         }.f;
+        g.waits[@intFromBool(has(target, "/queries"))] = http.idle_ms;
         if (has(target, "/queries")) {
             g.sql.reset();
             g.sql.add(r.body);
@@ -221,6 +223,15 @@ test "each API is asked at its own host over TLS, with the token and the project
         monitoring ++ day_filter ++ a_week ++ "&aggregation.alignmentPeriod=604800" ++ sum ++ as,
         "",
     }, 0..) |want, i| try expectAsked(&g, i, want);
+}
+
+test "awl waits longer for BigQuery's reply than the 30 seconds it gives the query" {
+    var g = Google{};
+    g.start(account);
+    defer g.end();
+    _ = g.says(.{});
+    try t.expect(std.mem.indexOf(u8, g.sql.items(), "\"timeoutMs\":30000") != null);
+    try t.expectEqual([2]i32{ 30_000, 45_000 }, g.waits);
 }
 
 test "a day and a week back from a moment: over a leap day, the new year and a month's end" {
