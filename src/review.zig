@@ -6,13 +6,14 @@ const fit = @import("fit.zig");
 const jint = @import("jint.zig");
 const redact = @import("redact.zig");
 const tools = @import("tools.zig");
+const doubts = @import("doubts.zig");
 const fmtTokens = @import("agent.zig").fmtTokens;
 const eq = std.mem.eql;
 const Str = jint.Str;
 const Int = jint.Int(u64);
 const whole = std.math.maxInt(u32);
 
-pub const View = enum { calls, thoughts, files, instructions, review };
+pub const View = enum { calls, thoughts, files, instructions, doubts, review };
 
 const not_in_the_record = [_][]const u8{
     "which part of a command failed, in a pipe or a list of commands: there is one exit code",
@@ -51,6 +52,9 @@ pub fn render(o: *Buf, text: []const u8, view: View, opts: log.Opts, json: bool)
     var p = Page{ .a = rd.fba.allocator(), .s = scratch.allocator(), .view = view, .opts = opts, .json = json };
     defer p.list.free();
     defer p.given.free();
+    const was = doubts.on;
+    defer doubts.on = was;
+    if (view == .doubts) doubts.on = true;
     while (rd.next()) |e| {
         scratch.reset();
         if (rd.torn > p.torn) p.folder = "";
@@ -59,6 +63,7 @@ pub fn render(o: *Buf, text: []const u8, view: View, opts: log.Opts, json: bool)
     }
     p.torn = rd.torn;
     scratch.reset();
+    if (view == .doubts) try p.held("");
     try p.print(o, &rd);
 }
 
@@ -82,6 +87,8 @@ const Page = struct {
     torn: usize = 0,
     calls: usize = 0,
     thoughts: usize = 0,
+    answer: ?[]const u8 = null,
+    runs: usize = 0,
     prompts: usize = 0,
     requests: usize = 0,
     answers: usize = 0,
@@ -95,6 +102,7 @@ const Page = struct {
     answer_ms: u64 = 0,
 
     fn add(p: *Page, e: *const log.Event) !void {
+        if (p.view == .doubts) return p.doubt(e);
         const r = e.rec;
         const ms = r.num("ms");
         switch (e.kind) {
@@ -294,6 +302,54 @@ const Page = struct {
         while (it.next()) |l| put(o, &.{ "    ", l, "\n" });
     }
 
+    fn doubt(p: *Page, e: *const log.Event) !void {
+        switch (e.kind) {
+            .prompt => if (!log.byAwl(e) and !eq(u8, e.rec.str("by"), "steer")) {
+                try p.held("");
+                p.runs += 1;
+            },
+            .reply => {
+                p.runs = @max(p.runs, 1);
+                doubts.at = e.t;
+                doubts.scan(e.reasoning);
+                if (e.calls.len > 0) doubts.scan(e.text) else if (e.text.len > 0) p.answer = e.text;
+            },
+            .end => try p.held(e.rec.str("added")),
+            else => {},
+        }
+    }
+
+    fn held(p: *Page, added: []const u8) !void {
+        const answer = if (p.answer) |a| try p.join(&.{ a, "\n", added }) else null;
+        const more = try doubts.told(answer orelse "", p, heldRow);
+        p.answer = null;
+        if (more == 0) return;
+        if (!p.json) return p.wrap(&p.list, 0, 4, try p.number("    more of that run, not shown: ", more));
+        begin(&p.list, "doubts_not_shown", null);
+        num(&p.list, "run", p.runs);
+        num(&p.list, "n", more);
+        p.list.add("}\n");
+    }
+
+    fn heldRow(p: *Page, d: *const doubts.Doubt) error{OutOfMemory}!void {
+        const o = &p.list;
+        const how = if (p.answer == null) "no answer" else if (d.named) "named" else "left out";
+        if (p.json) {
+            var b: [24]u8 = undefined;
+            begin(o, "doubt", if (d.t) |ms| @import("session.zig").stamp(ms, &b) else null);
+            num(o, "run", p.runs);
+            str(o, "answer", how);
+            str(o, "text", d.text());
+            return o.add("}\n");
+        }
+        log.clock(o, p.opts, d.t, &p.day);
+        pad(o, how, 9);
+        o.add("  ");
+        if (p.opts.full) return p.wrap(o, 21, 21, d.text());
+        _ = fit.addRow(o, d.text(), p.opts.width -| 21);
+        o.byte('\n');
+    }
+
     fn instructions(p: *Page, e: *const log.Event) !void {
         const o = &p.given;
         const raw = e.rec.val("instructions");
@@ -355,6 +411,11 @@ const Page = struct {
                 if (!p.json and p.list.len > 0) p.title(o, "time          #  tokens  thought");
                 o.add(p.list.items());
                 if (!p.json and p.list.len == 0) o.add("no thought recorded\n");
+            },
+            .doubts => {
+                if (!p.json and p.list.len > 0) p.title(o, "time      answer     the model's words");
+                o.add(p.list.items());
+                if (!p.json) p.wrap(o, 0, 0, if (p.list.len > 0) "left out: the run's last answer does not say it. Whether a check settled it is for you to see (awl log SESSION, or --calls). awl looks for English phrases: a doubt in other words is not here." else "no doubt found: awl looks for English phrases in what the model wrote");
             },
             else => {},
         }
@@ -646,6 +707,39 @@ test "review: the records in their order, with their own words" {
         \\  lines of the file that cannot be read: 1
         \\
     );
+}
+
+test "doubts: a row each, by run, with whether the run's last answer or what awl added to it names it" {
+    const s =
+        \\{"awl":"0.6.1","model":"m0","cwd":"/p"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:00.000Z","by":"user"}
+        \\{"role":"user","content":"go"}
+        \\{"awl":"request","t":"2026-12-12T10:00:01.000Z","ms":1000,"model":"m1"}
+        \\{"role":"assistant","content":"I'll assume UTF-8 input files.","reasoning_content":"A tab in a name is unlikely. Now write.","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make\"}"}}]}
+        \\{"role":"tool","tool_call_id":"a","content":"ok"}
+        \\{"awl":"request","t":"2026-12-12T10:00:02.000Z","ms":1000,"model":"m1"}
+        \\{"role":"assistant","content":"Done. I assumed the input files are UTF-8."}
+        \\{"awl":"end","t":"2026-12-12T10:00:03.000Z","outcome":"done","ms":3000}
+        \\{"awl":"prompt","t":"2026-12-12T10:01:00.000Z","by":"user"}
+        \\{"role":"user","content":"more"}
+        \\{"awl":"request","t":"2026-12-12T10:01:01.000Z","ms":1000,"model":"m1"}
+        \\{"role":"assistant","content":"","reasoning_content":"Negative widths should be fine.","tool_calls":[{"id":"b","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make\"}"}}]}
+    ;
+    try expectView(s, .doubts, 100, false,
+        \\time      answer     the model's words
+        \\10:00:01  left out   A tab in a name is unlikely.
+        \\10:00:01  named      I'll assume UTF-8 input files.
+        \\10:01:01  no answer  Negative widths should be fine.
+        \\left out: the run's last answer does not say it. Whether a check settled it is for you to see (awl
+        \\log SESSION, or --calls). awl looks for English phrases: a doubt in other words is not here.
+        \\
+    );
+    try expectView(s[0 .. std.mem.indexOf(u8, s, "{\"awl\":\"end\"").? - 1], .doubts, 100, true,
+        \\{"type":"doubt","t":"2026-12-12T10:00:01.000Z","run":1,"answer":"left out","text":"A tab in a name is unlikely."}
+        \\{"type":"doubt","t":"2026-12-12T10:00:01.000Z","run":1,"answer":"named","text":"I'll assume UTF-8 input files."}
+        \\
+    );
+    try expectView("{\"awl\":\"0.6.1\",\"model\":\"m0\",\"cwd\":\"/p\"}", .doubts, 100, false, "no doubt found: awl looks for English phrases in what the model wrote\n");
 }
 
 test "the page's parts: calls in two lines when narrow, thoughts, JSON" {

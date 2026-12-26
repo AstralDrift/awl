@@ -16,7 +16,8 @@ the program is 1.4 MB for x86_64).
 When a normal reply ends the run, awl reports how many items remain open on the
 last checklist the model set during that run. A headless run also warns if it
 finished waiting with background work still running. These notices use no extra
-model calls and leave the answer and exit status unchanged.
+model calls and leave the answer and exit status unchanged. An open [doubt](#doubts) is
+more than a notice: the run does not end on it.
 
 ## Keys
 
@@ -170,7 +171,7 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   reports (tmux without `focus-events on`) never counts as away; there an approval left 30 s
   unanswered is notified. `AWL_NOTIFY` sets the length or turns them off.
 - When the model keeps a checklist, it stays pinned over the state line while the model works:
-  finished items fold into a count, the one in progress is highlighted. Ctrl-T hides it (a `☰ 2/5`
+  finished items fold into a count, the one in progress is highlighted, a [doubt](#doubts) has a `?`. Ctrl-T hides it (a `☰ 2/5`
   count stays on the state line) and shows it again.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
@@ -560,9 +561,12 @@ awl's built-in prompt is one paragraph and a short list of rules: copy what cann
 check the result the way the task says it will be used, clean up only what the model made, check again after the last
 change, and say in the answer what was guessed or not verified. It depends on who runs:
 
-- In the TUI those five rules are all of it: you are there to be asked.
+- In the TUI four more rules say how to work with you: finish the job, fetch before saying what the project has, answer
+  first and briefly, claim only what the sources say.
 - With `-p` and in a background agent a sixth rule says that nobody will answer questions: go on until the task is
   done or cannot be done, take the most sensible reading of what is unclear, and say so.
+- Both end with a rule on [doubts](#doubts): a question that decides whether the work is right is settled before the
+  model builds on an answer to it. `AWL_DOUBTS=off` leaves it out, and so does a window known to be under 64K tokens.
 - A subagent reads and answers, so it gets the rules on checking and on saying what was guessed, and that nobody will
   answer it.
 
@@ -599,6 +603,54 @@ other effort names.
 Together with `AWL_REASONING`, which changes the effort alone, that is enough to compare the two. A file in
 `AWL_PROFILE` takes the profile's place, so the effort is `medium` again, and one you name goes out as written.
 
+## Doubts
+
+A model often writes down the very question that decides whether its work is right ("a line with only spaces is
+unlikely"), picks an answer, tests only that one and says it is done. awl holds the model to those words: a doubt is
+settled by a check, or it is named in the answer. It is on by default and not measured on a live model yet.
+`AWL_DOUBTS=off` turns all of this off, and `AWL_DOUBTS=ask` puts one general question before the end of a `-p` run in
+its place ([settings.md](settings.md)).
+
+- **Which.** awl reads the model's reasoning and its text as they come, for sentences in which it guesses ("I'll
+  assume", "unlikely", "should be fine") or leaves a question and leans to an answer ("the spec doesn't say …,
+  probably …"). One followed by "let me check", or about why something fails, is not taken. The model can also put a
+  doubt on its checklist itself: `todo` has a status `doubt` for it.
+- **The run does not end on one.** When the model gives its final answer with doubts open that the answer does not
+  name, awl gives them back in the model's own words, numbered (`D1`, `D2`, …), and asks it to settle each: with a
+  check that comes out differently if it is wrong, with the words of the task that answer it, or by building what fits
+  both readings. Work that turns out to be right is to be left as it is. At most twice in a run, five at a time: one said
+  twice is there once, the model's own checklist items come first, then those about what the task or the program's
+  behavior is about, and ones about comments or speed last. A note says so.
+- **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
+  progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
+  tool call goes to stdout as always.
+- **Settled takes evidence.** `done` counts only when its text quotes a command that ran, or a file that was opened or
+  changed, since the doubt was given its number, or words of yours. So the test that passed earlier, with the guess in
+  it, does not count. A quote is whole words, in `backticks` or in quotes; of yours it takes eight letters, a
+  single word twelve. Words of yours count when they share a word with the doubt, or when the text beside them says what
+  they answer. A guess about what tests check ("the tests probably don't cover this") closes nothing, neither as `done`
+  nor as `skip`. awl can tell that a check ran and what a quote is about, not that it was the right check or that the
+  quote is a good answer.
+- **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
+  settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
+  a count). An answer that names the guess itself gets nothing added.
+- **Nothing is lost on the way.** awl keeps the doubts itself: they are in the note after a context reset or a
+  summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again.
+- **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:
+  ran a command that does more than read). A question you ask is answered as before. When the run is near its step
+  limit, its deadline or its token budget (a fifth left), awl does not ask, it only names. Its question ends when it is
+  time for the final report (`AWL_DEADLINE`). When no whole reply comes to it, or none after the model closed the doubts,
+  the answer from before stands, with the doubts named. Once the model has gone back to work, the run ends as any other,
+  and when it brings no answer after that, `awl -p` prints the one from before. Esc at awl's question, or a message of
+  yours, ends it; doubts of a run you stopped come back only in a run that does work (after `awl -c`: in the first run). Subagents and plan mode's
+  reasoning are left out.
+
+What it costs: about 200 tokens in every request (a rule in the prompt and `todo`'s `doubt`), and in a run with open
+doubts the requests that settle them. In a window known to be under 64K tokens awl sends neither text, so that it takes
+no room there, and does the rest as above. What it cannot do: the phrases are English, reasoning that the server does not
+send cannot be read, and a doubt the model never writes down is not seen. `awl log SESSION --doubts` lists what awl would hold in a session that is
+already saved, from any version, and whether its answer named it ([log.md](log.md#what-the-model-doubted)).
+
 ## Long sessions
 
 - Old tool outputs stay as they are, so the server's cached prompt prefix holds until the context reset,
@@ -610,7 +662,7 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
   limit=…)`), every tool result ends with the run's time and the context used (the server's last count and an estimate of what came since, this result included; before any count, bytes / 4), and at 85% (`AWL_RESET_AT`; or when
   the server says the request is too long: a 413, or a 400, a 422 or an error event in the stream that says so;
-  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task (whole, or its start and end when it is long, as below), one note naming the view, the checklist, the files
+  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task (whole, or its start and end when it is long, as below), one note naming the view, the checklist, the open [doubts](#doubts), the files
   read and changed, the user's messages since the task that would be dropped (the newest of them whole, or when awl estimates it at over a third of the window by its start and end, with the lines of the view that hold all of it: the estimate is by words, so by the server's count the limit falls between a quarter and a half of the window; the earlier ones in 16 KB together, less
   in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session starts from the server's last
   count in its file (with none, from bytes / 4); one that is already over the reset point does this before its first request.
@@ -637,7 +689,7 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
   one a command wrote with its old time stamp kept (`cp -p`, `tar x`, `rsync -a`). The model's newest words
   among the dropped messages (its text, or its reasoning when it wrote none) come last in `<last-progress>`,
   introduced as quoted words, not instructions, up to 400 bytes, cut at the front, with the note's own markers in them defused. The lists hold up to 64 files each.
-- In a session that is not saved there is no view: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist, the user's messages since the task and the newest
+- In a session that is not saved there is no view: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist, the open doubts, the user's messages since the task and the newest
   messages.
 - Transient model errors (connection loss, a reply that ends without a `finish_reason`, `[DONE]` or its token usage after the last piece, or whose `finish_reason` is `error`, `abort` or `insufficient_system_resource`, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). A reply cut off mid-stream (the connection lost, an error event) is retried too, whole: nothing of it is kept or run, and the note says the text shown so far is dropped. `awl -p` that has printed some of its text (not with `--output-format json`) fails instead, as stdout cannot take it back. No tool call of a reply that failed runs, even one that came whole: the server says the reply is broken, so more calls may be missing. A `finish_reason` of `content_filter` is not retried: the run fails and says so; any other value ends the reply. After a failed connect the server's name is looked up again. Ctrl-C stops a wait, that lookup's too.
 - A reply with no text and no tool call (an empty one, or one whose answer stayed in its reasoning; a tool call

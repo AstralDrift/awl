@@ -2758,6 +2758,81 @@ def todo_panel():
     srv6.kill()
 
 
+def rows_when(x, ok, t=6.0):
+    """The rows of x's screen, once ok(rows) holds or t seconds are over."""
+    end = time.time() + t
+    while True:
+        s = Screen(x.rows, x.cols)
+        s.feed(x.out)
+        if ok(s.lines) or time.time() > end:
+            return s.lines
+        time.sleep(0.05)
+
+
+def prompts(x, n, t=6.0):
+    """Until x is back at the prompt for the n-th time."""
+    end = time.time() + t
+    while x.out.count(title(x.d).encode()) < n and time.time() < end:
+        time.sleep(0.03)
+
+
+def doubt_panel():
+    """A doubt is pinned with a ?, the answer waits until it is settled or skipped, and a skipped one is the answer's last part (/copy too)."""
+    guess = "Blanks were left in; if they do not count, f.py is wrong."
+    x = Tui([
+        {"reasoning": "Are blanks kept? They are unlikely to come up.", "tool_calls": [{"name": "write", "arguments": {"path": "f.py", "content": "1"}}]},
+        {"content": "first answer"},
+        {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "D1", "status": "doubt"}, {"text": "look", "status": "doing"}]}}]},
+        {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e seen ]; do sleep 0.1; done"}}]},
+        {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "D1: " + guess, "status": "skip"}, {"text": "look", "status": "done"}]}}]},
+        {"content": "last answer"},
+        {"reasoning": "That is unlikely to matter, I guess.", "content": "plain answer"},
+    ], rows=24, cols=100)
+    x.send("go\r")
+    x.until("until [ -e seen ]")
+    pinned = lambda lines: any(l.strip().startswith("? D1 Are blanks kept?") for l in lines)
+    lines = rows_when(x, pinned)
+    check("a doubt is pinned with a ?, and awl says that it asked", pinned(lines) and "1 doubt the model wrote down is not settled" in x.plain(), lines)
+    open(os.path.join(x.d, "seen"), "w").close()
+    ends = lambda lines: [next((i for i, l in enumerate(lines) if t in l), -1) for t in ("last answer", "Not settled:", guess)]
+    lines = rows_when(x, lambda lines: -1 not in ends(lines))
+    at = ends(lines)
+    check("a guess is shown as the end of the answer", -1 not in at and at == sorted(at), lines)
+    prompts(x, 2)
+    x.send("why\r")
+    x.until("plain answer")
+    prompts(x, 3)
+    sent = x.reqs()
+    check("a turn that changed nothing is not held up, and the model hears what was added to its last answer",
+          len(sent) == 7 and "Not settled:\n- " + guess in sent[-1]["messages"][-1]["content"], (len(sent), sent[-1]["messages"][-1]))
+    x.close()
+
+
+def doubt_dismissed():
+    """Esc at awl's question, or a message in its place, ends it: the next question is answered as any other, and its failure is one."""
+    work = {"reasoning": "Are blanks kept? They are unlikely to come up.", "tool_calls": [{"name": "write", "arguments": {"path": "f.py", "content": "1"}}]}
+    x = Tui([work, {"content": "first answer"}, {"content": "x", "delay": 30}, {"content": "It is 4."}, {"content": "never asked for"}], rows=24, cols=100)
+    x.send("go\r")
+    end = time.time() + 6
+    while len(x.reqs()) < 3 and time.time() < end:
+        time.sleep(0.03)
+    x.send("\x1b")
+    prompts(x, 2)
+    x.send("what is 2+2?\r")
+    x.until("It is 4.")
+    prompts(x, 3)
+    check("Esc at awl's question ends it: the next question is not held up", len(x.reqs()) == 4 and "Not settled" not in x.plain(), (len(x.reqs()), x.plain()[-600:]))
+    x.close()
+    x = Tui([work, {"content": "first answer is here for you", "pace": 0.4}, {"status": 400, "content": "boom"}], rows=24, cols=100, AWL_RETRIES="0")
+    x.send("go\r")
+    x.until("first")
+    x.send("also do Z\r")
+    x.until("boom")
+    prompts(x, 2)
+    check("a message typed meanwhile that fails is not called done", "the answer before it stands" not in x.plain(), x.plain()[-600:])
+    x.close()
+
+
 def todo_hidden():
     """Ctrl-T while it works folds the pinned checklist into a count on the timer line; at the prompt it shows the list."""
     d = tempfile.mkdtemp()
@@ -3819,6 +3894,8 @@ def narrow_picker():
 
 
 todo_panel()
+doubt_panel()
+doubt_dismissed()
 narrow_picker()
 
 
@@ -5680,7 +5757,7 @@ def shell_undo():
         os.chmod(os.path.join(d, name), mode)
     git("init", "-q")
     git("add", "-A")
-    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first")
+    git("-c", "maintenance.auto=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "first")  # else git's own upkeep goes on in .git after the commit
     status = git("status", "--porcelain")  # git status refreshes the index: before the snapshot of .git
     before = dotgit()
     cmd = "printf 'two\\n' >edit.txt; rm -r both.txt priv ignored/deep; printf 'by a command\\n' >both.txt; rm del.txt; mkdir -p n/m; echo new >n/m/new.txt; echo new >ignored/cache"

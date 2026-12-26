@@ -362,6 +362,7 @@ fn sendHead(cfg: Cfg, r: *http.Response, method: []const u8, path: []const u8, b
 }
 
 pub var late_by: u64 = 0;
+pub var no_later: u64 = 0;
 
 pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     last_status = 0;
@@ -373,7 +374,9 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     key = cfg.key orelse "";
     const was = http.Limits.now();
     defer was.restore();
-    http.until = late_by;
+    http.at_most = no_later;
+    defer http.at_most = 0;
+    http.until = if (no_later != 0) no_later else late_by;
     var r = try request(cfg, "POST", "/chat/completions", body);
     defer release(&r);
     if (r.status != 200) {
@@ -424,6 +427,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         const heard = t.last_ns;
         try event(data, t);
         if (t.last_ns != heard) http.giveUpAfter(sys.nowNs());
+        if (http.at_most != 0 and !t.whole and !t.finished and http.tooLate()) return error.Timeout;
         if (t.overflow or t.think_cut or t.repeat != .none) return; // closing the connection makes the server stop generating
     }
     if (events == 0) { // a 200 that is not an event stream (stream: true ignored, a proxy's page): not an empty reply
