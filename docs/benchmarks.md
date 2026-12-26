@@ -207,6 +207,11 @@ state's lessons never mix objectives; a state from before has the wall-time obje
 `python3 arena/fleet/run.py --kit before,base --repeat 3` replays situations in which agents failed their person in real sessions, with a prompt,
 tool descriptions, skills and rules you can edit in one folder ([arena/fleet/README.md](../arena/fleet/README.md)).
 
+## Gaps passed over in silence (`arena/gaps`)
+
+`python3 arena/gaps/run.py --upstream URL --arm AWL_DOUBTS=off --arm base --repeat 3` gives `awl -p` small tasks with a trap. A script
+says whether the gap was handled; a reader who does not see the arm says whether the answer names it ([arena/gaps/README.md](../arena/gaps/README.md)).
+
 ## The plan A/B (`AWL_PLAN`)
 
     arena/run.py t3 --h "awl awl-plan" --repeat 4       # same binary, AWL_PLAN off and on
