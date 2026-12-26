@@ -1385,6 +1385,8 @@ pub var mode_note: []const u8 = ""; // the latest /mode change, said once
 
 /// Wait for background jobs and agents when the model's reply ends (no user will come back: -p, --bg, --sub).
 pub var wait_jobs = false;
+pub var ask_doubts = false;
+pub var asked_doubts = false;
 /// How long the end of a reply waits there: a background agent always ends, so up to 10 min for one; a
 /// bash job may be a server that never exits (an embedder's or a test's), so 30 s for those alone.
 const agent_wait_ms = 10 * std.time.ms_per_min;
@@ -1895,12 +1897,14 @@ fn runSteps() Outcome {
     var empty: u8 = 0; // replies in a row with no text and no call, each asked for again
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     var looped: u8 = 0; // replies in a row stopped for repeating themselves (AWL_REPEAT)
+    var before_calls: ?FolderState = null;
+    asked_doubts = false;
     answer.reset();
     ui.newTurn();
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
         if (pastStop()) {
-            if (empty > 0 and answer.len > 0) return answerStands("AWL_DEADLINE");
+            if ((empty > 0 or asked_doubts) and answer.len > 0) return answerStands("AWL_DEADLINE");
             why = .deadline;
             break;
         }
@@ -1918,7 +1922,7 @@ fn runSteps() Outcome {
         streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
             const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out; // -p text already on stdout: no second reply after it
             ui.endMessage();
-            const stood = empty > 0 and answer.len > 0;
+            const stood = (empty > 0 or asked_doubts) and answer.len > 0;
             if (stood and e == error.Budget) return answerStands("AWL_BUDGET_TOKENS");
             if (e == error.Budget) { // AWL_BUDGET_TOKENS: no room for another step, only for the report
                 why = .budget;
@@ -2119,6 +2123,13 @@ fn runSteps() Outcome {
                 addUser(note, "awl");
                 continue;
             }
+            if (ask_doubts and !asked_doubts and roomToAsk(step) and changedFiles(before_calls)) {
+                asked_doubts = true;
+                if (stands) pushAssistant(step);
+                ui.note("the run changed files; asking the model once for the doubts it left (AWL_DOUBTS)", .{});
+                addUser(doubts_note, "awl");
+                continue;
+            }
             if (open_items != 0) ui.note("checklist still has {d} open item{s}", .{ open_items, if (open_items == 1) "" else "s" });
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
@@ -2129,6 +2140,7 @@ fn runSteps() Outcome {
             }
             return .done;
         }
+        if (ask_doubts and before_calls == null) before_calls = folderState();
         defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
             const together = i > 0 and std.mem.eql(u8, c.name.get(), "agent") and std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent");
@@ -2710,6 +2722,33 @@ const repeats = struct {
         if (count[j] >= 3) o.print("\n[awl: you have made this exact call {d} times and got the same result each time. Use the result above, or try a different approach.]", .{count[j]});
     }
 };
+
+const doubts_note = "[awl: before you finish, go back over your own reasoning in this session. List each case that you noticed and left, and each question that you settled by a guess, also a guess about what tests may check. For each one, run the case and fix what is wrong, or build what fits every sensible reading; follow the task's own words before any guess. Name in your final answer what cannot be settled. Then give that answer in full: it takes the place of the one above, and only it will be read. If there is no such case or question, give your final answer again, in full.]";
+
+fn roomToAsk(step: usize) bool {
+    if (step + 1 >= (if (wrapAt() == 0) max_steps else wrapAt())) return false;
+    if (stop_at != 0 and sys.nowNs() >= (if (deadline_wrap != 0) wrap_at else stop_at)) return false;
+    return run_budget == 0 or (!budget_wrapped and budgetUsed() < run_budget / 100 * (if (deadline_wrap != 0) deadline_wrap else 80));
+}
+
+const FolderState = struct { tree: ?[40]u8 };
+
+fn folderState() FolderState {
+    undo.noteSnap();
+    var t: [40]u8 = undefined;
+    return .{ .tree = if (undo.copyLast(&t)) t else null };
+}
+
+fn changedFiles(before_calls: ?FolderState) bool {
+    if (tools.files_changed.n > 0) return true;
+    const before = before_calls orelse return false;
+    if (before.tree) |b| if (folderState().tree) |now| return !std.mem.eql(u8, &b, &now);
+    var why = Buf.init(1 << 16);
+    defer why.free();
+    undo.notTracked(&why);
+    ui.note("AWL_DOUBTS cannot tell whether a command changed a file: {s}", .{ui.eachLine(std.mem.trimEnd(u8, why.items(), "\n"))});
+    return false;
+}
 
 const overflow_note = "\n[awl stopped your reply here: at most 16 tool calls run per reply, so the calls after this one were not run. Make fewer calls, and check each result before repeating a similar command.]";
 
