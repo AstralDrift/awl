@@ -4385,7 +4385,7 @@ def views():
         json.dump(turns, open(sp, "w"))
         srv_v = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--raw", log_v, "--ctx", "32000"], stdout=subprocess.PIPE)
         url = "http://127.0.0.1:" + srv_v.stdout.readline().decode().strip()
-        e = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto", AWL_CTX_MODE="compact")  # compact: no clock in the results
+        e = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto")
         if view != "keys":
             e["AWL_VIEW"] = view
         pid, f = pty.fork()
@@ -4413,7 +4413,7 @@ def views():
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         srv_v.kill()
-        reqs[view] = open(log_v, "rb").read()
+        reqs[view] = budget.strip_raw(open(log_v, "rb").read())
     c, n, d_, b = (got[v] for v in ("compact", "normal", "detailed", "behind"))
     check("views: the requests are the same bytes in every view, and when Ctrl-O changes it mid-turn", reqs["normal"].count(b'"messages":') == 6 and all(r == reqs["normal"] for r in reqs.values()),
           {v: next(((i, r[i - 60:i + 60]) for i, (x, y) in enumerate(zip(r, reqs["normal"])) if x != y), len(r)) for v, r in reqs.items()})
@@ -5655,20 +5655,30 @@ class Forks(Tui):
         self.send("\x15", 0.2)
 
     def delete(self, title):
-        """Delete the session whose row in the agents view has `title` (a pattern); what it asked."""
-        self.send("\x1b[D", 0.4)
+        """Delete the session whose row in the agents view has `title` (a pattern); what it asked. Each key waits for
+        the one before to show, in a whole frame: in half of one no row is picked, and one j too many picks another.
+        Only the list is read: the folder beside it has a random name, which can end in the title."""
+        def at():
+            seen = self.out[self.out.rfind(b"\x1b[?1049h"):]
+            rows = grid(seen[:seen.rfind(b"\x1b[?2026l") + 1], self.rows, self.cols)
+            return next(((n, r.split("\u2502")[0]) for n, r in enumerate(rows) if "\u258c" in r), (-1, ""))
+        self.send("\x1b[D")
+        end = time.time() + 6
+        while at()[0] < 0 and time.time() < end:
+            time.sleep(0.02)
         for _ in range(8):
-            if any(re.search("\u258c.*" + title, r) for r in self.view()):
+            n, row = at()
+            if re.search("\u258c.*" + title, row):
                 break
-            was = [r for r in self.view() if "\u258c" in r]
-            self.send("j", 0.1)
-            for _ in range(40):  # until the picked row has changed: one j too many picks another session
-                if [r for r in self.view() if "\u258c" in r] != was:
-                    break
-                self.send("", 0.05)
-        self.send("\x7f", 0.3)
+            self.send("j")
+            end = time.time() + 2
+            while at()[0] == n and time.time() < end:
+                time.sleep(0.02)
+        self.send("\x7f")
+        self.seen("delete this session|in use: stop it first")
         asked = "\n".join(self.view())
-        self.send("y", 0.3)
+        self.send("y")
+        self.seen("deleted \u201c", 2)
         self.send("\x1b", 0.4)
         return asked
 
@@ -12083,7 +12093,7 @@ def herdr_state():
     check("herdr: SIGHUP gives the pane back", ran and h.until(want), h.states())
     x.close()
     h = Herdr()
-    x = Tui([{"content": "r1 " + "word " * 3000}, {"content": "r2"}, {"delay": 1, "content": "a summary"}], AWL_CTX_MODE="compact", **h.env())
+    x = Tui([{"content": "r1 " + "word " * 3000}, {"content": "r2"}, {"delay": 1, "content": "a summary"}], **{**h.env(), "XDG_STATE_HOME": "/dev/null"})
     want = ["idle"]
     for p in ("p1\r", "p2\r"):
         x.send(p)

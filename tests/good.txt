@@ -14,7 +14,6 @@ tests/e2e.sh | -c on a session locked by what a dead awl left | awl named a dead
 tests/lint.sh | has tests but main.zig's test block does not import it | a merge dropped a file's tests from the build, and nothing else said so
 tests/sandbox.sh | write over a FIFO | a rework of write refused to replace a pipe
 tests/sandbox.sh | a command cannot leave a new AGENTS.md | the panic above, in the sweep of guarded files
-tests/sandbox.sh | WSL: PATH folders on a drive | the sandbox did not start where a later mount covers a drive
 tests/tui.py | /diff in the sandbox shows the changes | the sandbox did not start (a fixed descriptor in use, #248), and a slow start on WSL
 tests/tui.py | /diff does not run what the repository's config names | the same two
 tests/tui.py | /help: each command on a row | a new command broke the two columns
@@ -23,4 +22,3 @@ tests/tui.py | a row when it starts and one when it ends | a job that ended as a
 tests/tui.py | owl: absent on resume | a resumed session of one message counted as a new one
 tests/tui.py | one state line, | old state lines stayed when the window shrank in the middle of a draw
 tests/tui.py | the prompts and the answer before it are there | tmux: a resize in the middle of a draw lost a printed line (#272)
-tests/wsl.sh | WSL1: the refusal names WSL1 | awl gave another reason than WSL1

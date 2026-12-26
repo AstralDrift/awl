@@ -12,7 +12,7 @@
 #   gateway's Docker network: it adds the gateway key (agents only see "local"), logs
 #   tokens per run to results/tb/proxy/RUN.jsonl, and sets the reasoning effort TB_REASONING
 #   (default medium) on every request so all agents run the model the same way.
-# - RUN, which also starts the job's name (RUN-MMDD-HHMMSS), is AGENT[-AWL_CTX_MODE][-TB_TAG]:
+# - RUN, which also starts the job's name (RUN-MMDD-HHMMSS), is AGENT[-TB_TAG]:
 #   sweep.sh sets TB_TAG to the recipe id. TB_CTX: the window every agent is told (default: the server's).
 # - Task containers join that network through a compose overlay (ufw blocks container ->
 #   host); terminus-2 runs on the host and uses the proxy's 127.0.0.1 port.
@@ -72,8 +72,8 @@ elif [ "${TB_UPSTREAM:-local}" = openrouter ]; then
   MODEL=${TB_MODEL:-deepseek/deepseek-v4.1-flash-1017} CTX=${TB_CTX:-262144}
   UPARGS=(--upstream https://openrouter.ai/api --budget "${TB_BUDGET:-2}" ${TB_PROVIDER:+--provider "$TB_PROVIDER"})
 else
-  # awl-fresh, awl-async: the context A/B. TB_TAG (sweep.sh sets the recipe) keeps each model's job and proxy log apart.
-  PORT=18080 PROXY=awl-tbproxy RUN=$AGENT${AWL_CTX_MODE:+-$AWL_CTX_MODE}${TB_TAG:+-$TB_TAG}
+  # TB_TAG (sweep.sh sets the recipe) keeps each model's job and proxy log apart.
+  PORT=18080 PROXY=awl-tbproxy RUN=$AGENT${TB_TAG:+-$TB_TAG}
   GW=$(docker ps --format '{{.Names}}' | grep -- '-gateway$' | head -1)
   [ -n "$GW" ] || { echo "tb: no Local AI gateway container is running"; exit 2; }
   NET=$(docker inspect "$GW" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}')

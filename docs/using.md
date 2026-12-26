@@ -243,8 +243,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   model list says the model takes no images, or that refuses the first one as a model without
   vision, turns them off until the next `/model`; one that does not say gets a hedge in read's
   result, since a server without vision may drop images without an error.
-- `/compact` starts a fresh context now that points at the session view (a summary with
-  `AWL_CTX_MODE=compact`).
+- `/compact` starts a fresh context now that points at the session view (a summary in
+  a session that is not saved).
 - `/model` and `/resume` without an argument open a picker (the server's models, or this
   folder's conversations): filter by typing, choose with ↑↓ and Enter, Esc cancels. Ctrl-P switches to the next model in `AWL_MODELS`, or opens the model picker.
 - `/context` shows the window use, the system prompt in use (built-in, or your files), the tokens used so far (with the share the server served from
@@ -587,7 +587,7 @@ other effort names.
   `/effort default`, which is sent again.
 - **Effort `low` where awl asks for no thinking**, since Glimmer's thinking cannot be switched off: `AWL_THINKING=off`,
   the request after `AWL_THINK_MAX` or a reply cut off mid-thought, the report at a deadline or a spent token budget,
-  and the summary of `AWL_CTX_MODE=compact`. This holds for an effort you set too; with the effort `off` they send none.
+  and the summary in a session that is not saved. This holds for an effort you set too; with the effort `off` they send none.
 - **Text that overrides the effort.** Glimmer's chat template takes `Reasoning strength:` or `Reasoning effort:`
   anywhere in the system message over the effort in the request. When a prompt file, an `AGENTS.md` or a skill's
   description has those words, awl names the file once and leaves the text as it is.
@@ -603,7 +603,7 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
 - Old tool outputs stay as they are, so the server's cached prompt prefix holds until the context reset,
   the only thing that frees room. `AWL_ELIDE=on` trims them once the prompt passes 60% of the window
   (never the checklist); each trim edits an old message, so the server rereads the prompt from there.
-- By default (`AWL_CTX_MODE=fresh`), while awl runs, the session is
+- While awl runs, the session is
   also kept as plain text, `view-<pid>.txt` next to the session files (each message starts with a line
   `{"n":<line in the session file>,"role":…}`; the model's commands can read this one file, read-only;
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
@@ -619,7 +619,7 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
   all its results in it. Results that do not fit even there are cut in the middle, in the order of the calls (a
   small one stays whole): the result says how much is left out and the lines of the view that hold it
   (`[awl: 41200 bytes of this result are left out here: … read on there (offset=…, limit=…).]`). With no view
-  (`AWL_CTX_MODE=compact`, or a session that is not saved) it says to run the call again for a smaller part. The session file always has the whole
+  (a session that is not saved) it says to run the call again for a smaller part. The session file always has the whole
   result. Images are not cut: when the server refuses a request as too long and nothing else can go, they are
   left out with a note. A line of over 2000 bytes in the view needs a command to read whole (`cut`, `python3`).
 - From 10 points below the reset point (75%) one tool result tells the model, once per context, that room is
@@ -636,7 +636,7 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
   one a command wrote with its old time stamp kept (`cp -p`, `tar x`, `rsync -a`). The model's newest words
   among the dropped messages (its text, or its reasoning when it wrote none) come last in `<last-progress>`,
   introduced as quoted words, not instructions, up to 400 bytes, cut at the front, with the note's own markers in them defused. The lists hold up to 64 files each.
-- `AWL_CTX_MODE=compact`: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist, the user's messages since the task and the newest
+- In a session that is not saved there is no view: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist, the user's messages since the task and the newest
   messages.
 - Transient model errors (connection loss, a reply that ends without a `finish_reason`, `[DONE]` or its token usage after the last piece, or whose `finish_reason` is `error`, `abort` or `insufficient_system_resource`, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). A reply cut off mid-stream (the connection lost, an error event) is retried too, whole: nothing of it is kept or run, and the note says the text shown so far is dropped. `awl -p` that has printed some of its text (not with `--output-format json`) fails instead, as stdout cannot take it back. No tool call of a reply that failed runs, even one that came whole: the server says the reply is broken, so more calls may be missing. A `finish_reason` of `content_filter` is not retried: the run fails and says so; any other value ends the reply. After a failed connect the server's name is looked up again. Ctrl-C stops a wait, that lookup's too.
 - A reply with no text and no tool call (an empty one, or one whose answer stayed in its reasoning; a tool call

@@ -88,18 +88,6 @@ tests/sandbox.sh | job pid is the group the model can kill | the model can stop 
 tests/sandbox.sh | taking the refused names first | a command cannot keep a new guarded file by occupying the names awl moves it to
 tests/sandbox.sh | no repository at the start: git init | in a folder with no repository the model can create one
 tests/sandbox.sh | plan mode with AWL_SANDBOX_NET=on | AWL_SANDBOX_NET=on gives every command the network, in plan mode too
-tests/wsl.sh | interop-sock | WSL: commands cannot start Windows programs through the interop sockets in /run/WSL (WSL is not maintained; CI does not run this check)
-tests/wsl.sh | interop-connect | WSL: /run/WSL is empty in the sandbox
-tests/wsl.sh | drvfs-ssh | WSL: commands cannot read the Windows drives (.ssh, .aws, AppData of the Windows profile)
-tests/wsl.sh | tool-read-drvfs | WSL: read refuses the Windows drives
-tests/wsl.sh | wslg-distro | WSL: ~/.ssh cannot be read through /mnt/wslg/distro; /mnt/wslg is empty
-tests/wsl.sh | wslg-sock | WSL: commands cannot reach WSLg's X11, Wayland and PulseAudio sockets
-tests/wsl.sh | winpath-exec | WSL: Windows folders are gone from PATH
-tests/wsl.sh | a project on the Windows drive: commands write in it | WSL: a project on a Windows drive still works
-tests/wsl.sh | a project on the Windows drive: no write outside it | WSL: a project on a Windows drive cannot write next to itself
-tests/wsl.sh | WSL1: the refusal names WSL1 | WSL1 is not supported: commands are refused and the reason names WSL1
-tests/wsl.sh | WSL1: not supported even with AWL_SANDBOX=off | WSL1 is not supported: the read tool does not work there, so AWL_SANDBOX=off is no way around it
-src/sandbox.zig | test "sandbox: WSL masks hide Windows from read and from PATH" | WSL: the project, caches and AWL_SANDBOX_WRITE stay visible under a mask
 tests/sandbox.sh | ESCAPED-metaconnect | commands cannot connect to the cloud metadata address
 tests/sandbox.sh | ESCAPED-ipv6 | commands have no network over IPv6 either
 tests/sandbox.sh | ESCAPED-hostsock | the docker socket, the system bus, libvirt, snapd and podman sockets are hidden
@@ -199,7 +187,7 @@ tests/sandbox.sh | pip installs offline | pip and the user's own python packages
 src/sandbox.zig | test "sandbox: the home folder is an allowlist" | which paths of the home are shown, hidden and writable
 tests/sandbox.sh | is no folder: the sandbox starts | commands run when HOME names no folder
 tests/sandbox.sh | secrets that are links stay hidden | a known secret that is a link is hidden where it really is
-tests/sandbox.sh | does not look up PATH folders on a Windows drive | WSL: PATH folders on a Windows drive are not looked up
+tests/sandbox.sh | WSL: commands are refused | WSL is not supported: commands are refused and the reason names WSL
 tests/sandbox.sh | an ignore file that ~/.gitconfig names is no way to ~/.ssh | the ignore and attributes files git is told of follow the same rules
 tests/sandbox.sh | a project's skill that is a link into the home shows nothing | only the user's own skills are put back
 tests/tui.py | a long command is shown to its end | an approval question shows the whole command, network commands and paths included

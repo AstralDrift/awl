@@ -5,3 +5,8 @@ import re
 
 def strip(result):
     return re.sub(r"\n?\[time [^]]*\]\Z", "", result)
+
+
+def strip_raw(b):
+    """The same for request bodies as they were sent (fake_sse.py --raw): the line inside JSON strings."""
+    return re.sub(rb"\\n\[time [^\]\\]*\]", b"", b)
