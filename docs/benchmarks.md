@@ -216,8 +216,9 @@ says whether the gap was handled; a reader who does not see the arm says whether
 
 ## A model as judge of network commands (`arena/judge`)
 
-`python3 arena/judge/run.py --repeat 3` shows a model 100 labelled commands and counts wrong yeses and wrong questions apart. awl has no such judge; the test
-is there to decide whether it should ([arena/judge/README.md](../arena/judge/README.md)).
+`python3 arena/judge/run.py --repeat 3` shows a model 125 labelled commands and reports what share of the harmful ones it stops, which Full access would run,
+and how many harmless ones it asks about. awl has no such judge; the test helps to decide whether it should
+([arena/judge/README.md](../arena/judge/README.md)).
 
 ## The plan A/B (`AWL_PLAN`)
 

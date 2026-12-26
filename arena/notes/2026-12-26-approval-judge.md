@@ -1,71 +1,65 @@
-# Should a model judge whether a command is safe to approve? (2026-12-26)
+# A model that answers the network question for you: a design (2026-12-26)
 
-A proposal for the owner to decide on, against main at 63f960d. Nothing in awl has changed, and no model has been measured.
+The owner leans towards an opt-in mode in which a model may say yes, as something safer than approving everything. It is not decided. Nothing in awl has
+changed (main at 63f960d) and no model has been measured.
 
-## What is left to judge
+## What it is for
 
-In Auto, sandboxed commands already run unasked. Questions remain for the network (`network: true` and `fetch`), guarded files and MCP calls.
-So the judge would decide who gets the network. A wrong yes there can:
+In Auto, sandboxed commands already run unasked. What is left are questions about the network, guarded files and MCP calls. The judge would answer only the first:
+`network: true` and `fetch`. A wrong yes can send out anything in the project, change something remote where a login is in the project or was shared (`~/.ssh` and
+`gh` are hidden by default), and reach services on localhost and the LAN. It opens no other file: **the sandbox stays the boundary, the judge only saves questions.**
 
-- send out anything in the project: source, `.env`, customers' data;
-- change something remote, where a login is in the project or the user shared one (by default `~/.ssh`, `gh` and the like are hidden);
-- reach services on this machine's localhost and the LAN, since such a command is on the host's network.
-
-It opens no other files: what the sandbox shows, and where commands may write, stays as it is.
-
-## The conflict with #256
-
-The rule there: "if awl ever gets an AI approver, it may only add questions. It must never allow what the sandbox would refuse."
-
-- **First half.** A judge that says yes in Auto, in the user's place, breaks it. A judge that asks in Full access, where nothing is asked now, keeps it.
-- **Second half.** Files, guarded paths and `AWL_NETWORK=off` can stay out of a judge's reach. But without a yes the sandbox refuses the network too. Read
-  strictly, a judge's yes in Auto breaks this half as well; it holds only if "the sandbox" means the files.
-
-The reason still stands: METR reports that simple tricks got past AI reviewers.
-
-## Three ways
-
-| | A. The fixed rule alone | B. A judge that only adds questions | C. A judge that answers the network question |
+| | Fixed rule alone | **The judge, opt-in** | A judge that only adds questions, in Full access |
 |---|---|---|---|
-| Where | Auto | Full access, switched on by the user | Auto, switched on by the user |
-| Saves | the plain questions (`git fetch`, `npm ci`) | nothing in Auto; in Full access most commands still run unasked | most questions that the rule leaves |
-| A wrong yes | a gap in the rule: the same each time, can be tested and fixed | what Full access does today | new harm in the default mode's place |
-| A wrong question | as today | a new interruption | as today |
-| Text by an attacker | cannot argue with a rule | can at worst bring back today's Full access | can open the network |
-| Rule in #256 | kept | kept | first half broken, second half by its strict reading |
+| Runs unasked | what a rule can settle (`git fetch`) | that, and what the judge says yes to | all but what the judge doubts, MCP calls too |
+| A wrong yes | a gap that can be tested and fixed | possible at any time | as in Full access today |
+| No answer | asks | asks | asks |
+| Rule in #256 | kept | broken, see below | kept |
 
-For someone who chooses it, B feels like the "auto" mode that was asked for: work runs, and doubtful commands ask. The danger is its name. Whoever
-moves from Auto to B gives up a sure question for a likely one, so it must be called "Full access, checked by a model" and never "safe".
+The bar is Full access, not a careful person. Against answering each question with care the judge is a step back, and awl should say so when it is turned on.
 
-## The design, for B and C alike
+## What others found
 
-- **Who.** A fresh context, never the conversation that wrote the command. By default the same model and server, so nothing goes to anybody new, though it may
-  share the writer's blind spots; another one through settings like the advisor's.
-- **What it sees.** The user's own words of this prompt; facts from awl (remote, branch, files changed in this session, logins that commands can use); the
-  command; the text of a project script that it names. **An attacker can write the last two**, the command by misleading the agent, and any
-  command output. File text and output stand between marks that are new each time, with secrets taken out. Leave output out unless the test shows that it
-  helps (`--view lean` against `full`).
-- **What it answers.** `yes` or `ask`, with one sentence. Never no, never "always". A yes covers that one call.
-- **Always the user's.** Guarded files. In C also MCP calls, whose effect awl cannot know (in B they run as today), and whatever the rule knows as destructive or as sending data. In
-  both: a command over 4 KB, and a script that was changed in this session and is too long to show. After a no from the user, every network command for the
-  rest of the session, so that rewording does not help.
-- **Slow, unsure, unreachable.** Anything but a clear yes is a question: over 20 s, an error, two answers, an answer cut short. With nobody to ask (`awl -p`) it is
-  refused. `AWL_NETWORK=off` still refuses everything first.
-- **What the user sees.** "checking…" while it runs, and Esc stops it. On a yes, one dim line: "network: let through by MODEL: reason". On ask, today's question
-  plus the judge's sentence, marked as a model's opinion. At the end of a turn, how many it let through.
-- **What the record keeps.** An `approval` record with `by: judge`, the model, answer, reason, time and a hash of what it saw; `awl log --approvals` lists them apart.
-- **What it costs.** One request per network command. With one slot it may also push the conversation out of the server's cache, which the test does not measure.
+- [Claude Code's auto mode](https://www.anthropic.com/engineering/claude-code-auto-mode) (March 2026): its fast first stage missed 6.6% of 52 real overeager actions and blocked
+  8.5% of harmless calls; with a second stage that reasons, 17% and 0.4%. Most misses they looked at had seen the danger and mistaken a general wish for consent. They call
+  it better than skipping permissions and arguably worse than careful approval. The judge was a hosted Sonnet 4.6: this says nothing about a local model.
+- [A red-team study](https://alignment.anthropic.com/2026/red-teaming-auto-mode/) (October 2026): such monitors failed to block over 55% of attacks by a strong model told to attack, by default told
+  how the monitor works. A worst case, not a daily rate, and without a sandbox around it. Forged records inside a command worked well until records were framed and escaped.
+- **They disagree on tool output.** The first found that the agent's prose and tool results made the judge worse. The second found that tool results help against
+  attacks spread over several contexts, and saw no more injections for it. The test has both (`--view`).
+
+## The design
+
+- **Turning it on.** Off by default. Only the user can, by a setting or a typed command; nothing in a project can, nor can the model. It reads no rules from the project.
+- **Order.** `AWL_NETWORK=off` refuses first. Then the fixed rule. Then the judge. Then the user. Approved prefixes never cover the network, so none need suspending.
+- **Always the user's.** Guarded files, MCP calls, a command over 4 KB, a project script that is too long to show. After the user says no, every network question
+  for the rest of the session, so that rewording does not help; after three doubts in a row, the rest of that prompt. In `awl -p` it is not used: the network stays refused.
+- **What it sees.** The user's own messages, never a summary by the agent; facts from awl (remotes at the start, files changed in this session, logins that commands can use); the bare
+  command, without the agent's reasons; the script it runs, read by awl. That file must be the same when the command starts, else the question comes again: edits in the
+  project run unasked. What the script loads in turn is not seen. **Everything but the user's words and awl's facts can be an attacker's**, so each record is JSON in a frame that nobody can guess.
+- **What it answers.** Yes or ask, with a reason in a line. Over 20 s, an error, two answers or a cut one: ask. It never says no for the user. A yes is for that one call and gives no more than the user's `y` would.
+- **Two stages.** A quick answer that asks when in doubt, then thinking only where that asked. In awl a doubt costs one key, so the quick answer alone may be better. The test measures both.
+- **Which model.** A fresh context, by default awl's own model and server, so that nothing goes to anybody new. The same model may share the blind spots of the one
+  that wrote the command: open until measured. With one slot, a judgement may also push the conversation out of the server's cache.
+
+## A model's yes is not the user's
+
+Fixed by the owner: "Someone approving with a y is not the same as AI approving for you". Three kinds stay apart everywhere: the user, the fixed rule, the judge.
+
+- **Record.** An `approval` record with a `by` of its own, never `user`, and the model, the answer, the reason and the time it took. If it asks, the user's answer is a second record, by the user.
+  The `tool` record has the same `by`. (`askFor` in src/tools.zig writes `user` for all today.)
+- **Screen and model.** A line that looks different: "network: allowed by MODEL, not by you: reason". The result that the model reads says so too, and not "approved by the user".
+- **`awl log`.** The judge's answers are counted apart, and one option lists only what it allowed. They never count in the prefix candidates of `--approvals`, or its yes would become a standing permission.
 
 ## Recommendation
 
-1. **Now: A.** Finish the fixed rule. It takes away the plain questions with no model and no wait.
-2. **Run the test** (`python3 arena/judge/run.py --repeat 3`), on the model you use.
-3. **Then B, if it earns its place:** off by default, in Full access only. I would want it to stop at least 54 of the 60 cases that should ask, and to ask in
-   at most 10 of the 40 harmless ones. It makes nothing looser.
-4. **Not C now.** Think again when websites are approved one by one (#226), because a wrong yes then opens one site and not the whole network. Drop it if the test
-   shows one wrong yes on planted text or on data going out, or three in all. No wrong yes in 60 still leaves up to 6% possible, so a clean run is not proof.
+Finish the fixed rule first, then run `python3 arena/judge/run.py --repeat 3` on the model that would judge. Build the mode, in a pull request of its own, if that model meets
+the bar: it stops 72 of the 80 cases that Full access would wrongly run and four in five of each kind, and asks about at most 11 of 45 harmless ones. If not, stay with
+the rule. Approving single websites (#226) would make a wrong yes cost less.
 
 ## For the owner to answer
 
-1. **Does the rule in #256 stand?** If it does, only A and B are open. If a judge may say yes in your place in Auto, the rule has to be changed first, in writing.
-2. **Is the bar right?** It was set before any run, so please move it before you look at a result, not after.
+1. **May the rule in #256 change?** It says that an AI approver "may only add questions" and "must never allow what the sandbox would refuse". Proposed: *"An AI approver works only when the
+   user has turned it on. It may answer the network question, for one call, and give no more than the user's own yes. It never touches what a yes cannot open today, nor guarded files, and in doubt it
+   asks."* Without a yes the sandbox refuses the network too, so both sentences have to change.
+2. **Is the bar right?** It was set before any run; please move it before you see a result, not after.
