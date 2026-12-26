@@ -35,8 +35,6 @@ STAMP='[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' # tb.sh names a job 
 
 preflight() {
   local bad=0 r n
-  # tb.sh would name the jobs awl-MODE-RECIPE, and the watchdog and the dead-arm test would look elsewhere
-  [ -z "${AWL_CTX_MODE:-}" ] || { echo "preflight: AWL_CTX_MODE is set ($AWL_CTX_MODE); unset it"; bad=1; }
   for r in "${MODELS[@]}"; do
     jq -e --arg r "$r" '.hardware[]?.recipes[]? | select(.id == $r)' "$RECIPES" >/dev/null ||
       { echo "preflight: recipe not in recipes.json: $r"; bad=1; }

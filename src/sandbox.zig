@@ -570,8 +570,6 @@ fn keepPath(p: []const u8) ?[]const u8 {
 fn mount(path: []const u8, how: enum { ro, rw, named }) void {
     const p = std.mem.trimEnd(u8, path, "/");
     if (p.len == 0 or p[0] != '/' or n_mounts == mounts.len) return;
-    // WSL: ~70 Windows folders on PATH, each a slow lookup on the drive, and hidden anyway
-    if (how == .ro and wslMasked(p)) return;
     var rb: [4096]u8 = undefined;
     const real = resolve(p, &rb);
     const in_home = under(p, home);
@@ -1182,69 +1180,6 @@ var links_b: [2048]u8 = undefined;
 var gitdir_b: [4096]u8 = undefined;
 var gitdir: []const u8 = "";
 
-/// WSL only: the places that lead out to Windows. Each is an empty tmpfs in the sandbox and
-/// refused by read: /run/WSL (the interop sockets: a command that points WSL_INTEROP at one
-/// runs cmd.exe, outside the sandbox and with the network), /mnt/wslg (WSLg's X11, Wayland and
-/// PulseAudio sockets, and a second view of the whole distro that the masks over $HOME do not
-/// reach) and every Windows drive (drvfs: C:\Users\<you>\.ssh, browser profiles). The project,
-/// the caches and AWL_SANDBOX_WRITE are bound after them, so one that lives on a drive stays.
-var wsl: [16][]const u8 = undefined;
-var wsl_n: usize = 0;
-var wsl_b: [1024]u8 = undefined;
-
-/// One mask per tree: bwrap fails on the same path twice, and on a mask inside a later one (its
-/// --remount-ro finds no folder in the new tmpfs). A mount point covered by a later mount is
-/// listed in /proc/mounts but is not there, and bwrap cannot make it on the read-only root.
-fn wslAdd(used: *usize, p: []const u8) void {
-    for (wsl[0..wsl_n]) |m| if (under(p, m)) return;
-    if (!sys.exists(p)) return;
-    var i: usize = 0;
-    while (i < wsl_n) if (under(wsl[i], p)) {
-        wsl_n -= 1;
-        wsl[i] = wsl[wsl_n];
-    } else {
-        i += 1;
-    };
-    if (wsl_n == wsl.len or used.* + p.len > wsl_b.len) return;
-    @memcpy(wsl_b[used.*..][0..p.len], p);
-    wsl[wsl_n] = wsl_b[used.*..][0..p.len];
-    wsl_n += 1;
-    used.* += p.len;
-}
-
-fn findWsl() void {
-    wsl_n = 0;
-    var used: usize = 0;
-    var ob: [128]u8 = undefined;
-    const rel = sys.readFile("/proc/sys/kernel/osrelease", &ob) catch "";
-    if (!sys.exists("/run/WSL") and !sys.exists("/mnt/wslg") and std.mem.indexOf(u8, rel, "icrosoft") == null) return;
-    for ([_][]const u8{ "/run/WSL", "/mnt/wslg" }) |p| if (sys.exists(p)) wslAdd(&used, p);
-    wslDrives(&used);
-}
-
-/// On WSL only: the Windows drives in /proc/mounts. Out of line, its buffer on the stack: as a
-/// static it would count against the 4 MB panic check (tests/check.sh) everywhere.
-noinline fn wslDrives(used: *usize) void {
-    var mb: [32768]u8 = undefined;
-    var lines = std.mem.splitScalar(u8, sys.readFile("/proc/mounts", &mb) catch "", '\n');
-    while (lines.next()) |l| {
-        var f = std.mem.splitScalar(u8, l, ' ');
-        const dev = f.next() orelse continue;
-        const mp = f.next() orelse continue;
-        const fstype = f.next() orelse continue;
-        const opts = f.next() orelse continue;
-        // WSL1: type drvfs. WSL2: 9p (or virtiofs) with aname=drvfs; other 9p mounts are WSL's own
-        // (/usr/lib/wsl/drivers) and stay. A mount point with an escaped character is skipped.
-        const drive = std.mem.eql(u8, fstype, "drvfs") or std.mem.eql(u8, dev, "drvfs") or std.mem.indexOf(u8, opts, "aname=drvfs") != null;
-        if (drive and mp.len > 1 and std.mem.indexOfScalar(u8, mp, '\\') == null) wslAdd(used, mp);
-    }
-}
-
-fn wslMasked(p: []const u8) bool {
-    for (wsl[0..wsl_n]) |m| if (under(p, m)) return !shown(p); // what is shown is bound after the masks
-    return false;
-}
-
 /// AWL_SANDBOX_HIDE read (an entry that cannot be used: awl exits 2). Out of line, as hideNotes: setup
 /// is inlined into main, whose whole frame awl needs before it can panic in 4 MB (tests/check.sh).
 noinline fn hideStart() void {
@@ -1290,7 +1225,6 @@ pub fn setup(project_root: []const u8) void {
     hideStart();
     if (hide_n > 0 and !enforce) sys.writeAll(sys.stderr, "awl: AWL_SANDBOX_HIDE: with AWL_SANDBOX=off read, write and edit refuse the hidden paths, but the model's commands can still read them\n") catch {};
     gitdir = "";
-    if (enforce) findWsl();
     if (enforce) findMounts();
     var pb: [4200]u8 = undefined;
     const dotgit = std.fmt.bufPrint(&pb, "{s}/.git", .{root}) catch "";
@@ -1757,7 +1691,7 @@ pub fn describe(buf: []u8) []const u8 {
 pub fn unusable() ?[]const u8 {
     if (chosen or !enforce or backend != .bwrap) return null;
     if (missing) return "the model's commands run in a bubblewrap sandbox and /usr/bin/bwrap is missing (install bubblewrap)";
-    const why = wsl1() orelse probe() orelse return null;
+    const why = onWsl() orelse probe() orelse return null;
     const S = struct {
         var b: [600]u8 = undefined;
     };
@@ -1928,7 +1862,6 @@ fn options(a: *Args, with_net: bool) void {
     var rb: [64]u8 = undefined;
     const run_user = std.fmt.bufPrint(&rb, "/run/user/{d}", .{linux.getuid()}) catch "/run/user";
     if (sys.exists(run_user)) a.addAll(&.{ "--tmpfs", a.zs.z(run_user) });
-    for (wsl[0..wsl_n]) |m| a.addAll(&.{ "--tmpfs", a.zs.z(m) }); // before the binds below
     if (closed) a.addAll(&.{ "--tmpfs", a.zs.z(home) });
     if (closed) gitIdentity(a); // (adds its ignore files to `mounts`)
     for (mounts[0..n_mounts]) |m| if (!m.rw) a.bindAt("--ro-bind", m.real, m.at);
@@ -1999,10 +1932,6 @@ fn options(a: *Args, with_net: bool) void {
     maskTerms(a);
     maskListed(a);
     maskHidden(a); // last: no bind after them covers them
-    // The WSL masks read-only, now that the binds have made their folders in them: a project on
-    // /mnt/c could otherwise write "../x" into the tmpfs and believe it reached the drive. Not
-    // one that is itself the project (the remount would hit the bind on top of it).
-    for (wsl[0..wsl_n]) |m| if (!shown(m)) a.addAll(&.{ "--remount-ro", a.zs.z(m) });
     // The home too: a file written there would be gone with the sandbox, not in the user's home.
     if (closed) a.addAll(&.{ "--remount-ro", a.zs.z(home) });
     if (ro_root) a.addAll(&.{ "--remount-ro", root_z() });
@@ -2248,10 +2177,6 @@ fn maskTmpSockets(a: *Args) void {
     if (!under(var_run, "/run")) scanSockets(a, var_run, 3, true, false);
 }
 
-/// `mine`: only sockets this user may connect to (write permission), and not this user's
-/// folder in /run/user or a WSL mask (/run/WSL), which are hidden whole. A link to a socket
-/// kept elsewhere (/run/docker.sock -> a daemon's own folder) hides that socket, and a folder
-/// this user may enter but not list is hidden whole: a socket in it cannot be seen from here.
 /// `whole`: a folder of nothing but sockets (tmux's, an ssh agent's) is hidden whole, one mount
 /// however many sockets it holds (not /tmp or /run themselves).
 fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) void {
@@ -2315,7 +2240,7 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) vo
                 var nb: [256]u8 = undefined;
                 if (if (mine) linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS else unixsock.dead(dfd, sys.z(&nb, name), 10)) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
-            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and (std.mem.eql(u8, p, run_user) or wslMasked(p)))) scanSockets(a, p, depth - 1, mine, true);
+            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and std.mem.eql(u8, p, run_user))) scanSockets(a, p, depth - 1, mine, true);
         }
     }
 }
@@ -2618,6 +2543,7 @@ fn build() ?[]const u8 {
         if (linux.errno(rc) == .SUCCESS and rc == 0 and hide_sum == hideSum() and lock_sum == lockSum() and hideProblem() == null) return null;
         stop();
     }
+    if (onWsl()) |why| return why;
     if (hideProblem()) |why| return why; // (stop() above ended one that ran)
     if (lockSettings()) |why| return why;
     const locks_are = lockSum();
@@ -2635,7 +2561,7 @@ fn build() ?[]const u8 {
     if (backend == .docker) return dockerStart(a, sum, files);
     // The holder gets the keyring filter too: where ptrace is open to the same user
     // (yama ptrace_scope 0), a command could otherwise make it call keyctl.
-    const sfd = aboveStdio(linux.memfd_create("seccomp", linux.MFD.CLOEXEC)) orelse return wsl1() orelse "the sandbox did not start: memfd_create failed";
+    const sfd = aboveStdio(linux.memfd_create("seccomp", linux.MFD.CLOEXEC)) orelse return "the sandbox did not start: memfd_create failed";
     defer sys.close(sfd);
     sys.writeAll(sfd, std.mem.sliceAsBytes(key_filter)) catch return "the sandbox did not start: memfd write failed";
     _ = linux.lseek(sfd, 0, linux.SEEK.SET);
@@ -2719,7 +2645,6 @@ fn build() ?[]const u8 {
     }
     if (std.mem.indexOf(u8, b[0..n], "ready\n") == null) {
         stop();
-        if (wsl1()) |m| return m;
         unstarted = waited_ms < 20_000;
         const msg = std.mem.trim(u8, b[0..n], " \r\n");
         return std.fmt.bufPrint(&S.err, "the sandbox did not start: {s}{s}", .{ if (msg.len > 0) msg[0..@min(msg.len, 300)] else "bwrap exited", ubuntu(msg) }) catch "the sandbox did not start";
@@ -3312,13 +3237,11 @@ pub fn stop() void {
     cname.n = 0;
 }
 
-/// On WSL1 the sandbox cannot start (its kernel fails memfd_create before bwrap runs, and bwrap
-/// after): the refusal names WSL1 and how to leave it, whichever step failed first.
-fn wsl1() ?[]const u8 {
+fn onWsl() ?[]const u8 {
     var ob: [128]u8 = undefined;
     const rel = std.mem.trim(u8, sys.readFile("/proc/sys/kernel/osrelease", &ob) catch "", " \n");
-    if (!std.mem.endsWith(u8, rel, "-Microsoft")) return null;
-    return "the sandbox did not start: this is WSL1, which awl does not support (no user namespaces, and its kernel lacks system calls awl needs). Convert the distro in Windows: wsl.exe --set-version <distro> 2";
+    if (!sys.exists("/run/WSL") and !sys.exists("/mnt/wslg") and !std.mem.endsWith(u8, rel, "-Microsoft")) return null;
+    return "the sandbox did not start: awl does not support WSL, where a command could start Windows programs outside the sandbox. Use native Linux";
 }
 
 /// The kernel keyring is not namespaced: without this filter a command reads and adds keys in the
@@ -3783,33 +3706,11 @@ pub fn envp(src: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*
         const s = std.mem.span(e);
         const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
         if (!envOk(s[0..eq])) continue;
-        buf[n] = if (wsl_n > 0 and eq == 4 and std.mem.startsWith(u8, s, "PATH=")) linuxPath(s[5..]) else e;
+        buf[n] = e;
         n += 1;
     }
     buf[n] = null;
     return @ptrCast(buf.ptr);
-}
-
-/// WSL appends the Windows PATH (70 folders on a stock machine); in the sandbox they are empty.
-/// "PATH=" without the entries under a mask. An entry that does not fit is dropped.
-fn linuxPath(path: []const u8) [*:0]const u8 {
-    const S = struct {
-        var b: [8192]u8 = undefined;
-    };
-    @memcpy(S.b[0..5], "PATH=");
-    var n: usize = 5;
-    var it = std.mem.splitScalar(u8, path, ':');
-    while (it.next()) |e| {
-        if (wslMasked(e) or n + e.len + 2 > S.b.len) continue;
-        if (n > 5) {
-            S.b[n] = ':';
-            n += 1;
-        }
-        @memcpy(S.b[n..][0..e.len], e);
-        n += e.len;
-    }
-    S.b[n] = 0;
-    return @ptrCast(&S.b);
 }
 
 /// Small arena for NUL-terminated strings.
@@ -3971,7 +3872,7 @@ fn ruleHidden(p: []const u8) bool {
 }
 
 fn ownRule(p: []const u8) bool {
-    return under(p, "/proc") or under(p, "/run/user") or wslMasked(p) or ownFile(p);
+    return under(p, "/proc") or under(p, "/run/user") or ownFile(p);
 }
 
 fn ownFile(p: []const u8) bool {
@@ -4244,43 +4145,6 @@ test "sandbox: a git setting is written so that git reads the same value" {
     var b: [200]u8 = undefined;
     try t.expectEqualStrings("[filter \"a.b\"]\n\tclean = \"x \\\"y\\\" \\\\ #z\"\n", gitSetting("filter.a.b.clean", "x \"y\" \\ #z", &b).?);
     try t.expectEqualStrings("[user]\n\tname = \"A\\nB\"\n", gitSetting("user.name", "A\nB", &b).?);
-}
-
-test "sandbox: WSL masks hide Windows from read and from PATH" {
-    enforce = true;
-    defer enforce = false;
-    defer testHome("", "", &.{});
-    testHome("/home/u", "/mnt/c/src/proj", &.{"AWL_SANDBOX_WRITE=/mnt/d/out"});
-    wsl = undefined;
-    wsl[0] = "/run/WSL";
-    wsl[1] = "/mnt/wslg";
-    wsl[2] = "/mnt/c";
-    wsl[3] = "/mnt/d";
-    wsl_n = 4;
-    defer wsl_n = 0;
-    try t.expect(hidden("/mnt/c/Users/u/.ssh/id_ed25519"));
-    try t.expect(hidden("/mnt/wslg/distro/home/u/.ssh/id_ed25519"));
-    try t.expect(hidden("/run/WSL/1_interop"));
-    try t.expect(hidden("/mnt/d/secret"));
-    try t.expect(!hidden("/mnt/c/src/proj/a.zig")); // the project is bound over the mask
-    try t.expect(!hidden("/mnt/d/out/x"));
-    try t.expect(!hidden("/mnt/cache/x"));
-    try t.expect(!hidden("/usr/lib/wsl/lib/x"));
-    const src = [_][*:0]const u8{ "PATH=/usr/bin:/mnt/c/Windows/system32:/mnt/c/src/proj/bin:/mnt/c/Program Files/Git/cmd:/bin:/mnt/c/Windows/System32/OpenSSH/", "WSL_INTEROP=/run/WSL/8_interop" };
-    var buf: [8]?[*:0]const u8 = undefined;
-    const e = envp(&src, &buf);
-    try t.expectEqualStrings("PATH=/usr/bin:/mnt/c/src/proj/bin:/bin", std.mem.span(e[0].?));
-    try t.expect(e[1] == null);
-}
-
-test "sandbox: one WSL mask per tree, none for a mount point that is not there" {
-    defer wsl_n = 0;
-    wsl_n = 0;
-    var used: usize = 0;
-    for ([_][]const u8{ "/usr/bin", "/usr/bin", "/nonexistent-drive", "/usr", "/usr/lib", "/proc" }) |p| wslAdd(&used, p);
-    try t.expectEqual(@as(usize, 2), wsl_n);
-    try t.expectEqualStrings("/usr", wsl[0]);
-    try t.expectEqualStrings("/proc", wsl[1]);
 }
 
 test "sandbox: the filter denies the key, io_uring and vsock calls of every ABI on both architectures, and nothing else" {

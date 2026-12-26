@@ -106,7 +106,6 @@ const usage =
     \\     AWL_VIEW (compact, normal, detailed or behind: how much of the work shows; Ctrl-O cycles)
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default: the view's)
     \\     AWL_THINK_ROWS (reasoning rows at most in peek, 0: off; default: from the window's height)
-    \\     AWL_CTX_MODE (fresh: fresh context + session view when the window fills; compact: a summary)
     \\     AWL_ELIDE (on: trim old tool outputs from 60%; default off, so the cache prefix lasts to the reset)
     \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 85)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)

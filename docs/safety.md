@@ -733,15 +733,13 @@ mirror or registry outage does not block a merge.
 | A container without privileges, a host without bubblewrap | `awl -p` stops before its first request (exit 2) with the reason; with `AWL_SANDBOX=on` commands are refused with the reason and read/write keep their rules |
 | `AWL_SANDBOX=off` | commands run; the environment allowlist still applies |
 | `AWL_SANDBOX=docker` (Ubuntu 24.04, Docker's `ubuntu:24.04`) | `tests/docker.sh`: the mounts, limits, settings, network, the container ending with awl, refusals |
-| WSL2 | not maintained: CI does not run it. The masks in the code remain; see [docs/wsl.md](wsl.md) |
-| WSL1 | not supported: commands are refused, and the reason names WSL1 and how to convert the distro to WSL2. Not maintained with WSL2. |
+| WSL | not supported: commands are refused before the sandbox starts, and the reason names WSL |
 
 Ubuntu 24.04 blocks bubblewrap through AppArmor until its own profile for it is loaded, once, with sudo;
 Ubuntu 26.04 comes with that profile loaded. [ubuntu.md](ubuntu.md) has the commands and the choices
 without sudo. Until then awl refuses the model's commands rather than run them unsandboxed (and `awl -p`
 stops before it starts, as above), and the message names that page.
 
-WSL is not
-maintained. The code still masks the Windows drives (`/mnt/c`), `/run/WSL` and `/mnt/wslg` on
-WSL, and CI does not check that. WSL1 is not supported (convert the distro:
-`wsl.exe --set-version <distro> 2`). awl is maintained on native Linux only.
+WSL is not supported, WSL1 or WSL2. A command there could start Windows programs through `/run/WSL`,
+outside the sandbox, so awl refuses the model's commands and `awl -p` stops before it starts. The read tool
+does not hide the Windows drives (`/mnt/c`). awl is maintained on native Linux only.

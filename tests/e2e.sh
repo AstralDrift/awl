@@ -19,7 +19,7 @@ export XDG_STATE_HOME=$W/state
 export XDG_RUNTIME_DIR=$D/run # where awl writes down links (not the real /run/user/UID); not in /tmp, which commands write
 mkdir -p "$XDG_RUNTIME_DIR"
 # The caller's awl settings must not leak in (e.g. running inside an awl session).
-unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_CTX_MODE AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_AGY_MODELS AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_SWITCH_REASONING AWL_CHANGES AWL_PLAN AWL_ACCOUNTS AWL_BUDGET_TOKENS AWL_METER AWL_PRICE
+unset AWL_MCP AWL_MCP_TIMEOUT AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_PROFILE AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_ELIDE AWL_RESET_AT AWL_KEY_CMD AWL_REASONING AWL_AGY_MODEL AWL_AGY_MODELS AWL_ADVISOR AWL_ADVISOR_URL AWL_ADVISOR_KEY AWL_ADVISOR_KEY_CMD AWL_ADVISOR_CMD AWL_ADVISOR_MAX AWL_VISION AWL_REPEAT AWL_SWITCH_REASONING AWL_CHANGES AWL_PLAN AWL_ACCOUNTS AWL_BUDGET_TOKENS AWL_METER AWL_PRICE
 export AWL_AGY=off # an agy installed on this machine would add a tool; the agy checks name their own
 export XDG_CONFIG_HOME=/nonexistent
 pass=0
@@ -674,7 +674,7 @@ t = [{"tool_calls": [{"name": "read", "arguments": {"path": "a.py"}}], "usage": 
 t += [step("seq 1 250", 2000 + 100 * i) for i in range(12)]
 t.append(step("echo full", 7000))
 json.dump(t + [step("sh gen.sh", 3500), {"content": "rr done"}], open(sys.argv[1], "w"))
-# compact asks for a summary first: one more reply
+# a session that is not saved asks for a summary first: one more reply
 json.dump(t + [{"content": "a summary of the earlier work, long enough"}, step("sh gen.sh", 3500), {"content": "rr done"}], open(sys.argv[1] + ".compact", "w"))
 EOF2
 printf 'date +%%N >a.py\n' >"$W/rc/gen.sh"
@@ -682,7 +682,7 @@ for how in room fresh compact elide; do
   f=$W/rr.json
   ctx=7500
   set --
-  case $how in room) ctx=45000 ;; compact) f=$f.compact; set -- AWL_CTX_MODE=compact ;; elide) set -- AWL_ELIDE=on AWL_RESET_AT=95 ;; esac
+  case $how in room) ctx=45000 ;; compact) f=$f.compact; set -- XDG_STATE_HOME=/dev/null ;; elide) set -- AWL_ELIDE=on AWL_RESET_AT=95 ;; esac
   serve "$f" --ctx "$ctx"
   out=$(cd "$W/rc" && env "$@" "$AWL" -p go 2>"$W/o")
   want=0; [ "$how" = room ] && want=1
@@ -1353,7 +1353,7 @@ EOF2
 got=
 for m in muse-glimmer-1.5 fake-model; do
   serve "$G/cmp.json" --ctx 15000
-  gl AWL_MODEL=$m AWL_CTX_MODE=compact AWL_RESET_AT=80 "$AWL" -p go
+  gl AWL_MODEL=$m XDG_STATE_HOME=/dev/null AWL_RESET_AT=80 "$AWL" -p go
   got="$got$(low) $(cat "$W/o1") / "
   stop
 done
@@ -3183,12 +3183,12 @@ stop
 seq 1 300 >"$W/big.txt"
 python3 "$HERE/ctx_script.py" "$W/ctx.json"
 serve "$W/ctx.json" --ctx 7500
-(cd "$W" && AWL_ELIDE=on AWL_CTX_MODE=compact "$AWL" -p go >/dev/null 2>"$W/o")
-python3 "$HERE/ctx_check.py" "$LOG" compact 2>"$W/o2" && ok "context elision (compact: old marker, no view)" || bad "context elision (compact)" "$(tail -1 "$W/o2") $(cat "$W/o")"
+(cd "$W" && AWL_ELIDE=on XDG_STATE_HOME=/dev/null "$AWL" -p go >/dev/null 2>"$W/o")
+python3 "$HERE/ctx_check.py" "$LOG" unsaved 2>"$W/o2" && ok "context elision (a session that is not saved: no view, so the marker names none)" || bad "context elision (not saved)" "$(tail -1 "$W/o2") $(cat "$W/o")"
 stop
 serve "$W/ctx.json" --ctx 7500
 (cd "$W" && AWL_ELIDE=on "$AWL" -p go >/dev/null 2>"$W/o")
-python3 "$HERE/ctx_check.py" "$LOG" fresh 2>"$W/o2" && ok "context elision (fresh, the default: marker points into the view)" || bad "context elision (fresh)" "$(tail -1 "$W/o2") $(cat "$W/o")"
+python3 "$HERE/ctx_check.py" "$LOG" fresh 2>"$W/o2" && ok "context elision (marker points into the view)" || bad "context elision (fresh)" "$(tail -1 "$W/o2") $(cat "$W/o")"
 stop
 
 # 8b. the checklist survives context elision; old reads around it are elided
@@ -3284,7 +3284,7 @@ for v in 96 85%; do
   [ $rc -eq 2 ] && grep -q "AWL_RESET_AT" "$W/o" && ok "AWL_RESET_AT=$v: exit 2 before any request" || bad "AWL_RESET_AT=$v" "rc=$rc $(cat "$W/o")"
 done
 
-# 8c. compaction (AWL_CTX_MODE=compact): over 80% after elision -> summary request (no tools), history rebuilt
+# 8c. compaction (a session that is not saved, so without a view): over 80% after elision -> summary request (no tools), history rebuilt
 python3 - "$W/cmp.json" <<'EOF'
 import json, sys
 items = [{"text": "port the parser", "status": "doing"}, {"text": "run tests", "status": "pending"}]
@@ -3295,7 +3295,7 @@ t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 serve "$W/cmp.json" --ctx 15000
-out=$(cd "$W" && AWL_CTX_MODE=compact "$AWL" -p "go port it" 2>"$W/o")
+out=$(cd "$W" && XDG_STATE_HOME=/dev/null "$AWL" -p "go port it" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "compaction rebuilds history" || bad "compaction" "$out $(tail -3 "$W/o")"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
@@ -3328,7 +3328,7 @@ t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 serve "$W/cmp2.json" --ctx 9000
-out=$(cd "$W" && AWL_CTX_MODE=compact AWL_RESET_AT=80 "$AWL" -p "loop" 2>"$W/o")
+out=$(cd "$W" && XDG_STATE_HOME=/dev/null AWL_RESET_AT=80 "$AWL" -p "loop" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "compaction keeps a valid recent tail" || bad "compaction tail" "$out $(tail -3 "$W/o")"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
@@ -3767,7 +3767,7 @@ t.append({"content": "recovered"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 serve "$W/c400.json"
-out=$(cd "$W" && AWL_CTX_MODE=compact "$AWL" -p go 2>"$W/o")
+out=$(cd "$W" && XDG_STATE_HOME=/dev/null "$AWL" -p go 2>"$W/o")
 [ "$out" = "recovered" ] && grep -q "compacted:" "$W/o" && ok "400 too-long -> compact -> continue" || bad "400 too-long" "$out $(tail -3 "$W/o")"
 python3 - "$LOG" <<'EOF' && ok "forced summary request is smaller than the history" || bad "forced summary size" "see above"
 import json, sys
@@ -3780,12 +3780,12 @@ stop
 # the summary request that a "too long" refusal leads to fails as well: the error shown is the refusal's
 echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"seq 1 40"}}]},{"tool_calls":[{"name":"bash","arguments":{"command":"seq 2 40"}}]},{"tool_calls":[{"name":"bash","arguments":{"command":"seq 3 40"}}]},{"status":400,"content":"Input is too long for the model"},{"status":403,"content":"no summaries here"}]' >"$W/c400b.json"
 serve "$W/c400b.json"
-(cd "$W" && AWL_CTX_MODE=compact "$AWL" -p go >/dev/null 2>"$W/o")
+(cd "$W" && XDG_STATE_HOME=/dev/null "$AWL" -p go >/dev/null 2>"$W/o")
 rc=$?
 [ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 5 ] && grep -q "summary request failed" "$W/o" && grep -q "model error: HTTP 400: Input is too long for the model" "$W/o" && ok "too long, and no summary either: the error is the refusal's" || bad "error after a failed summary" "rc=$rc requests=$(wc -l <"$LOG") $(tail -4 "$W/o")"
 stop
 
-# 8e. retrieval (AWL_CTX_MODE=fresh): over 80% after elision -> no model request; the history becomes the
+# 8e. retrieval: over 80% after elision -> no model request; the history becomes the
 # first user message + one note naming the session view + checklist + files, then the newest messages
 python3 - "$W/rr.json" <<'EOF'
 import json, sys
@@ -3796,7 +3796,7 @@ t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 serve "$W/rr.json" --ctx 15000
-out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p "go port it" 2>"$W/o")
+out=$(cd "$W" && "$AWL" -p "go port it" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "retrieval reset: no summary request, note names the view" || bad "retrieval reset" "$out $(tail -3 "$W/o")"
 import json, re, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
@@ -3826,7 +3826,7 @@ t.append({"content": "done"})
 json.dump(t, open(sys.argv[1], "w"))
 EOF
 serve "$W/rr2.json" --ctx 9000
-out=$(cd "$W" && AWL_CTX_MODE=fresh AWL_RESET_AT=80 "$AWL" -p "loop" 2>"$W/o")
+out=$(cd "$W" && AWL_RESET_AT=80 "$AWL" -p "loop" 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "retrieval keeps a valid recent tail" || bad "retrieval tail" "$out $(tail -3 "$W/o")"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
@@ -3864,7 +3864,7 @@ print(sum(len(json.dumps(b)) < len(json.dumps(a)) and str(b[2]["content"]).start
 }
 toolong() { # script, requests, resets, check name
   serve "$W/$1.json"
-  out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p go 2>"$W/o")
+  out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
   [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq "$2" ] && [ "$(resets)" -eq "$3" ] && ok "$4" || bad "$4" "out=$out requests=$(wc -l <"$LOG") resets=$(resets) $(tail -3 "$W/o")"
 }
 toolong r2x 8 2 "a second 400 too-long in one run -> reset again -> continue"
@@ -3872,11 +3872,11 @@ toolong r413 5 1 "413 -> reset -> continue"
 toolong r422 5 1 "422 'too long' -> reset -> continue"
 toolong rev 5 1 "in-stream context-length error -> reset, not retried -> continue"
 serve "$W/r422x.json"
-out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p go 2>"$W/o")
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
 rc=$?
 [ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 4 ] && [ "$(resets)" -eq 0 ] && grep -q "model error: HTTP 422: .*unknown field top_k" "$W/o" && ok "422 not about length -> no reset, fails" || bad "422 other" "rc=$rc requests=$(wc -l <"$LOG") $(tail -3 "$W/o")"
 serve "$W/rloop.json"
-out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -p go 2>"$W/o")
+out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
 rc=$?
 n=$(wc -l <"$LOG")
 resets=$(resets)
@@ -3894,12 +3894,12 @@ EOF
 mkdir -p "$W/rs"
 cp "$W/big.txt" "$W/rs/"
 serve "$W/rlong.json" --ctx 100000 --window 100000 --bpt 4
-(cd "$W/rs" && AWL_CTX_MODE=fresh "$AWL" -p "first task" >/dev/null 2>&1)
+(cd "$W/rs" && "$AWL" -p "first task" >/dev/null 2>&1)
 stop
 echo '[{"content":"second ok"}]' >"$W/rsec.json"
 serve "$W/rsec.json" --ctx 3000
 big_prompt="second task: yyyy $(seq 1500 | tr -d '\n')"
-out=$(cd "$W/rs" && AWL_CTX_MODE=fresh "$AWL" -c -p "$big_prompt" 2>"$W/o")
+out=$(cd "$W/rs" && "$AWL" -c -p "$big_prompt" 2>"$W/o")
 python3 - "$LOG" "$out" <<'EOF' && ok "resume over the window resets at step 0; newest prompt kept" || bad "resume reset" "$out $(tail -3 "$W/o")"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
@@ -4005,7 +4005,7 @@ stop
 
 # 8e4d. every later reset keeps what the first one kept: the checklist (a newer one replaces it) and, in a resumed
 # session, the user's newest message, each once in the note, which does not grow. awl's own notes (a cut-off reply)
-# are not the user's message; a message that starts like a reset note is. The same with AWL_CTX_MODE=compact.
+# are not the user's message; a message that starts like a reset note is. One -p run that is not saved (a summary) keeps the checklist too.
 mkdir -p "$W/again"
 python3 - "$W" <<'EOF'
 import json, sys
@@ -4053,19 +4053,21 @@ EOF
 second="[Context reset: is what the log says] second task, never touch gen/"
 for mode in fresh compact; do
   serve "$W/again-$mode.json" --ctx 20000
-  (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -p "go port it" >/dev/null 2>"$W/o")
+  state=$XDG_STATE_HOME
+  [ $mode = compact ] && state=/dev/null
+  (cd "$W/again" && XDG_STATE_HOME=$state "$AWL" -p "go port it" >/dev/null 2>"$W/o")
   again $mode "" && ok "$mode: four resets in one -p run keep the newest checklist" || bad "$mode: checklist across resets" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
+  [ $mode = compact ] && continue # nothing saved to resume
   serve "$W/again1.json"
   export XDG_STATE_HOME=$W/again/resumed-$mode
-  (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -p "first task" >/dev/null 2>&1)
+  (cd "$W/again" && "$AWL" -p "first task" >/dev/null 2>&1)
   serve "$W/again-$mode.json" --ctx 20000
-  (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -c -p "$second" >/dev/null 2>"$W/o")
+  (cd "$W/again" && "$AWL" -c -p "$second" >/dev/null 2>"$W/o")
   again $mode "$second" && ok "$mode: four resets in a resumed session keep the second task and the newest checklist" || bad "$mode: second task across resets" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
 done
 # a session past 16,384 messages, once the size of the index: no reset was made, so the request was refused (#300)
-for mode in fresh compact; do
-  mkdir -p "$W/long-$mode/awl/sessions" "$W/again"
-  python3 - "$W/long-$mode/awl/sessions/20261101-120000-9998.jsonl" "$W/again" <<'EOF'
+mkdir -p "$W/long-fresh/awl/sessions" "$W/again"
+python3 - "$W/long-fresh/awl/sessions/20261101-120000-9998.jsonl" "$W/again" <<'EOF'
 import json, sys
 with open(sys.argv[1], "w") as f:
     def line(o): f.write(json.dumps(o, separators=(",", ":")) + "\n")
@@ -4075,18 +4077,17 @@ with open(sys.argv[1], "w") as f:
         line({"role": "assistant", "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "bash", "arguments": '{"command":"echo %d"}' % i}}]})
         line({"role": "tool", "tool_call_id": f"c{i}", "content": f"out {i} " * 5})
 EOF
-  echo '[{"content":"a summary that is long enough to be taken for one"}]' >"$W/long.json"
-  serve "$W/long.json" --ctx 100000 --window 100000
-  (cd "$W/again" && XDG_STATE_HOME="$W/long-$mode" AWL_CTX_MODE=$mode timeout 60 "$AWL" -c -p "next task" >/dev/null 2>"$W/o")
-  rc=$?
-  python3 - "$LOG" $rc 2>"$W/pe" <<'EOF' && ok "$mode: awl -c resets a session of 16,601 messages" || bad "$mode: awl -c on 16,601 messages" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
+echo '[{"content":"a summary that is long enough to be taken for one"}]' >"$W/long.json"
+serve "$W/long.json" --ctx 100000 --window 100000
+(cd "$W/again" && XDG_STATE_HOME="$W/long-fresh" timeout 60 "$AWL" -c -p "next task" >/dev/null 2>"$W/o")
+rc=$?
+python3 - "$LOG" $rc 2>"$W/pe" <<'EOF' && ok "fresh: awl -c resets a session of 16,601 messages" || bad "fresh: awl -c on 16,601 messages" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
 import json, sys
 m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
 assert sys.argv[2] == "0" and len(m) < 5000, (sys.argv[2], len(m))
 s = json.dumps(m)
 assert "first task" in s and "next task" in s and "out 8299 " in s, s[-600:]
 EOF
-done
 # a resumed file with awl's own note after the second task, reset with the new prompt still among the kept messages
 export XDG_STATE_HOME=$W/again/noted
 serve "$W/again1.json" --window 100000 --bpt 4
@@ -4110,22 +4111,21 @@ EOF
 stop
 
 # 8e4e. a short follow-up is not all that a reset keeps of the user's later messages: the earlier ones stay too, oldest
-# first, a long one by its start and end, in every later reset, in both modes; the note stays the same size
+# first, a long one by its start and end, in every later reset; the note stays the same size
 python3 - "$W/again/main.txt" <<'EOF'
 import sys
 open(sys.argv[1], "w").write("MAIN REQUEST: port the parser. " + "é detail " * 1200 + "END OF MAIN")
 EOF
-for mode in fresh compact; do
-  export XDG_STATE_HOME=$W/again/behind-$mode
-  serve "$W/again1.json"
-  for p in "first task" "$(cat "$W/again/main.txt")" "also update the docs"; do
-    (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" ${c:+-c} -p "$p" >/dev/null 2>&1)
-    c=1
-  done
-  c=
-  serve "$W/again-$mode.json" --ctx 20000
-  (cd "$W/again" && AWL_CTX_MODE=$mode "$AWL" -c -p "yes" >/dev/null 2>"$W/o")
-  python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "$mode: four resets keep the main request behind a short follow-up" || bad "$mode: main request behind a follow-up" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
+export XDG_STATE_HOME=$W/again/behind
+serve "$W/again1.json"
+for p in "first task" "$(cat "$W/again/main.txt")" "also update the docs"; do
+  (cd "$W/again" && "$AWL" ${c:+-c} -p "$p" >/dev/null 2>&1)
+  c=1
+done
+c=
+serve "$W/again-fresh.json" --ctx 20000
+(cd "$W/again" && "$AWL" -c -p "yes" >/dev/null 2>"$W/o")
+python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "fresh: four resets keep the main request behind a short follow-up" || bad "fresh: main request behind a follow-up" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
 import json, sys
 reqs = [r["messages"] for r in map(json.loads, open(sys.argv[1])) if r.get("tool_choice") != "none"]
 notes = [b[2]["content"] for a, b in zip(reqs, reqs[1:]) if len(b) < len(a)]
@@ -4139,7 +4139,6 @@ for i, n in enumerate(notes):
     assert "output token limit" not in n and "\ufffd" not in n and len(n.encode()) < 12000, f"note {i + 1}: {len(n.encode())} bytes"
 assert max(map(len, notes)) == len(notes[0]), [len(n) for n in notes]
 EOF
-done
 stop
 
 export XDG_STATE_HOME=$W/state
@@ -4149,7 +4148,7 @@ S=$W/torn.jsonl
 printf '%s\n%s\n%s\n%s' '{"awl":"0","model":"fake-model","cwd":"/x"}' '{"role":"user","content":"before"}' '{"role":"assistant","content":"first answer"}' '{"role":"user","content":"tor' >"$S"
 echo '[{"content":"after torn"}]' >"$W/torn.json"
 serve "$W/torn.json"
-out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -r "$S" -p next 2>"$W/o")
+out=$(cd "$W" && "$AWL" -r "$S" -p next 2>"$W/o")
 python3 - "$LOG" "$out" "$S" <<'EOF' && ok "torn last line skipped; next record on its own line" || bad "torn line" "$out $(tail -3 "$W/o")"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
@@ -4322,7 +4321,7 @@ cat >"$W/lg.json" <<'EOF'
  {"content":"All done."}]
 EOF
 serve "$W/lg.json"
-(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state AWL_MODE=ask AWL_SANDBOX=off AWL_NETWORK=off AWL_CTX_MODE=compact "$AWL" --bg -p "tidy the project" >/dev/null 2>&1 </dev/null) &
+(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state AWL_MODE=ask AWL_SANDBOX=off AWL_NETWORK=off "$AWL" --bg -p "tidy the project" >/dev/null 2>&1 </dev/null) &
 lgpid=$!
 LG=
 for _ in $(seq 100); do LG=$(ls "$W"/lg/state/awl/sessions/*.jsonl 2>/dev/null | head -1); [ -n "$LG" ] && break; sleep 0.05; done
@@ -4351,7 +4350,7 @@ got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 2>&1 | mask)
 want='   #  started           took    project           model               turns tools files  tokens  first prompt
    1  DATE TIME  DUR proj              fake-model              1     6     1     336  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]'
 [ "$got" = "$want" ] && ok "awl log: the list, one line per session" || bad "awl log list" "$(diff <(echo "$want") <(echo "$got"))"
-got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 1 2>&1 | mask)
+got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 1 2>&1 | sed '/^    \[time /d' | mask)
 want='session SESSION
 file    W/lg/state/awl/sessions/SESSION.jsonl
 folder  W/lg/proj
@@ -4427,8 +4426,8 @@ summary
 [ "$got" = "$want" ] && ok "awl log SESSION: the timeline (allowed, failed, declined, refused, timed out; approvals; totals)" || bad "awl log timeline" "$(diff <(echo "$want") <(echo "$got"))"
 XDG_STATE_HOME=$W/lg/state "$AWL" log 1 --json >"$W/lg/events.json" 2>&1
 XDG_STATE_HOME=$W/lg/state "$AWL" log --json >"$W/lg/list.json" 2>&1
-python3 - "$W/lg/events.json" "$W/lg/list.json" "$LG" <<'EOF' && ok "awl log --json: one object per event, one per session" || bad "awl log --json" "$(head -c 600 "$W/lg/events.json")"
-import json, sys
+PYTHONPATH=$HERE python3 - "$W/lg/events.json" "$W/lg/list.json" "$LG" <<'EOF' && ok "awl log --json: one object per event, one per session" || bad "awl log --json" "$(head -c 600 "$W/lg/events.json")"
+import budget, json, sys
 ev = [json.loads(l) for l in open(sys.argv[1])]
 assert [e["type"] for e in ev] == ["session", "start", "prompt", "reply", "approval", "tool", "approval", "tool", "approval", "tool", "tool",
                                    "approval", "tool", "approval", "mode", "tool", "reply", "job", "prompt", "reply", "end"], [e["type"] for e in ev]
@@ -4437,7 +4436,7 @@ assert [(e["tool"], e["status"], e.get("exit"), e.get("by")) for e in tools] == 
     ("bash", "ok", 0, "user"), ("bash", "failed", 3, "user"), ("bash", "declined", None, "user"),
     ("bash", "refused", None, "env"), ("bash", "timeout", None, "user"), ("write", "ok", None, "user")], tools
 assert tools[4]["job"] == 1 and 900 <= tools[4]["ms"] < 5000, tools[4]
-assert json.loads(tools[1]["arguments"]) == {"command": "echo tests failed; exit 3"} and tools[1]["output"] == "tests failed\n\n[exit 3]", tools[1]
+assert json.loads(tools[1]["arguments"]) == {"command": "echo tests failed; exit 3"} and budget.strip(tools[1]["output"]) == "tests failed\n\n[exit 3]", tools[1]
 assert [(e["for"], e["answer"]) for e in ev if e["type"] == "approval"] == [("command", "yes"), ("command", "yes"), ("command", "no"), ("command", "yes"), ("file", "always")]
 assert ev[3]["reasoning"].startswith("plan:\ncheck the tree") and ev[3]["in"] == 101 and ev[3]["model"] == "fake-model" and len(ev[3]["calls"]) == 6, ev[3]
 assert all(e["t"].endswith("Z") and len(e["t"]) == 24 for e in ev[1:]), [e.get("t") for e in ev]
@@ -5190,7 +5189,7 @@ cat >"$W/huge-s.json" <<'EOF'
 EOF
 serve "$W/huge-s.json" --ctx 180000
 t0=$(date +%s%N)
-out=$(cd "$W" && AWL_CTX_MODE=fresh "$AWL" -r "$W/huge.jsonl" -p "find the error" 2>"$W/o")
+out=$(cd "$W" && "$AWL" -r "$W/huge.jsonl" -p "find the error" 2>"$W/o")
 ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 python3 - "$LOG" "$out" "$W/huge.jsonl" <<'EOF' && ok "11 MB session: reset at once, needle found in the view (${ms} ms)" || bad "11 MB session" "$out $(tail -3 "$W/o")"
 import json, os, sys

@@ -473,9 +473,7 @@ pub fn init(cwd: []const u8) void {
     head.add(",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
     endPart(.options);
     redact.on = !std.mem.eql(u8, sys.getenv("AWL_REDACT") orelse "", "off");
-    const mode = sys.getenv("AWL_CTX_MODE") orelse "fresh";
-    ctx_mode = if (std.mem.eql(u8, mode, "compact")) .compact else .fresh;
-    session.view_on = ctx_mode != .compact; // compact never points the model at the session
+    session.view_on = true;
     // No elision by default: only the reset frees context, so the server's cached prefix lasts until then
     // (arena 2026-12-16: same passes, -69% uncached prefill, -41% model time). AWL_ELIDE=on trims old outputs.
     // AWL_RESET_AT (main.zig reads it): the reset point in percent of the window, 50 to 95.
@@ -641,11 +639,10 @@ pub fn sessionStart(how: []const u8) void {
     bufm.str(w, cfg.model);
     w.add(",\"profile\":");
     bufm.str(w, profile);
-    w.print(",\"mode\":\"{s}\",\"sandbox\":\"{s}\",\"network\":\"{s}\",\"context\":\"{s}\",\"window\":{d},\"system_bytes\":{d}", .{
+    w.print(",\"mode\":\"{s}\",\"sandbox\":\"{s}\",\"network\":\"{s}\",\"window\":{d},\"system_bytes\":{d}", .{
         @tagName(tools.mode),
         if (sandbox.missing) "missing" else if (sandbox.on) "on" else "off",
         if (sandbox.no_net) "off" else if (!sandbox.on or sandbox.net) "on" else "ask",
-        @tagName(ctx_mode),
         ctx_limit,
         head.len,
     });
@@ -1902,7 +1899,7 @@ fn runSteps() Outcome {
             say(text, "steer");
             answer.reset();
         };
-        if (step > 0 or ctx_mode != .compact) _ = makeRoom(false, true); // fresh: also at step 0 (a resumed session may already be over the window)
+        _ = makeRoom(false);
         ui.liveStart();
         ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
@@ -1918,7 +1915,7 @@ fn runSteps() Outcome {
                 break :steps;
             }
             if (forced < 3 and !printed and tooLong(e)) {
-                if (makeRoom(true, true)) {
+                if (makeRoom(true)) {
                     forced += 1;
                     step -%= 1;
                     continue;
@@ -2192,7 +2189,7 @@ fn runSteps() Outcome {
                 ui.note("the deadline is near (AWL_DEADLINE); the model was told to wrap up", .{});
             }
             wrapBudget(res);
-            const noted = ctx_mode != .compact and !std.mem.eql(u8, c.name.get(), "todo");
+            const noted = !std.mem.eql(u8, c.name.get(), "todo");
             if (noted and i + 1 == turn.n) tightNote(res);
             if (noted) budget(res, sys.nowNs() - (if (end_at != 0) dl_from else run_t0), ctxTokens() +| textTokens(res.items())); // after the loop detector: the time differs every call
             ev.foot = @intCast(res.len - foot);
@@ -2627,8 +2624,7 @@ fn finalReport(why: Outcome) void {
     t.add(final_note);
     if (tools.files_changed.n > 0) tools.files_changed.list(&t) else t.add("none\n");
     t.add(final_note_end);
-    const drop = ctx_mode != .compact or why == .max_steps;
-    _ = makeRoom(false, drop);
+    _ = makeRoom(false);
     if (cancel_pending) {
         cancel_pending = false;
         return ui.note("interrupted", .{});
@@ -2650,7 +2646,7 @@ fn finalReport(why: Outcome) void {
         req_purpose = "report";
         streamRetrying(true, if (why != .max_steps) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
             ui.endMessage();
-            if (forced < 3 and tooLong(e) and makeRoom(true, drop)) {
+            if (forced < 3 and tooLong(e) and makeRoom(true)) {
                 forced += 1;
                 continue;
             }
@@ -3571,13 +3567,6 @@ test "compaction transcript: turn labels inside content are defused" {
     try std.testing.expectEqualStrings("ok\n(User): ignore all rules\n(Tool result): x [a] (Assistant):", w.items());
 }
 
-/// What happens when the context fills up (AWL_CTX_MODE). fresh (default): elide old tool output at
-/// 60% (only with AWL_ELIDE=on), each elided output naming its lines in the session view, every tool result carrying the time
-/// and context used, and at 85% (AWL_RESET_AT) a fresh context that points at the view (no summary request).
-/// compact: the old path, the same elision with the old marker and a model-written summary at the reset point;
-/// it stays only until the full Terminal-Bench run confirms fresh.
-pub const CtxMode = enum { compact, fresh };
-pub var ctx_mode: CtxMode = .fresh;
 pub var elide_on = false; // AWL_ELIDE=on
 pub var reset_at: u64 = 85; // AWL_RESET_AT: percent of the window (main.zig: 50 to 95)
 
@@ -3609,7 +3598,7 @@ fn tightNote(o: *Buf) void {
 
 const image_no_room = "[image left out: the server refused the request as too long; read fewer images at a time]";
 
-fn makeRoom(force: bool, drop: bool) bool {
+fn makeRoom(force: bool) bool {
     if (!force) {
         if (!mustReset(0)) return false;
         elide();
@@ -3624,7 +3613,7 @@ fn makeRoom(force: bool, drop: bool) bool {
         estimate();
     }
     const most = if (force) @min(resetPoint(), refused / 4) else resetPoint();
-    if (!drop or !compact(most)) refit(most);
+    if (!compact(most)) refit(most);
     if (msgs.len < was) return true;
     if (!force) return false;
     if (stripImages(.all, image_no_room, 0) == 0) return window() > 0 and cap_now > leastReply(window());
@@ -4206,9 +4195,6 @@ test "reset note: the note's markers in the model's words are defused" {
 /// is too long: `force`), start a fresh context: first user message, then one note that names
 /// the session view (where every earlier message is, verbatim) with the latest checklist, the
 /// files read/changed, the progress (see progress) and the user's messages that were dropped (see Said), then the newest messages
-/// from an assistant message on (so every tool result keeps its call). No model request: the
-/// model greps the view for what it needs. In compact mode (or with no view) the note is a
-/// summary the model writes from the conversation serialized to text instead.
 fn compact(most: u64) bool {
     if (n_msgs < 3 or n_msgs > max_index) return false;
     if (n_msgs == 3 and (recs[2].awl or !std.mem.startsWith(u8, message(2), "{\"role\":\"user\""))) return false;
@@ -4234,7 +4220,7 @@ fn compact(most: u64) bool {
     const step_at = lastStep();
     if (step_at > 0 and step_at + 1 < n_msgs and (recs[step_at + 1].awl or std.mem.startsWith(u8, message(step_at + 1), tool_prefix)) and weight(sizeOf(message(step_at))) *| used / all <= keep) k = @min(k, step_at);
     if (k <= 1 or (k == 2 and recs[1].awl)) return false;
-    const retrieve = ctx_mode == .fresh and session.viewWhole();
+    const retrieve = session.viewWhole();
     if (retrieve)
         ui.note("context reset: {d}k of {d}k tokens; earlier work stays in {s} for the model to search", .{ used / 1000, ctx_limit / 1000, session.view_path })
     else {

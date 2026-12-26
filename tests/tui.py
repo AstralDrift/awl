@@ -4529,7 +4529,7 @@ def views():
         json.dump(turns, open(sp, "w"))
         srv_v = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--raw", log_v, "--ctx", "32000"], stdout=subprocess.PIPE)
         url = "http://127.0.0.1:" + srv_v.stdout.readline().decode().strip()
-        e = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto", AWL_CTX_MODE="compact")  # compact: no clock in the results
+        e = dict(env, XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, AWL_MODE="auto")
         if view != "keys":
             e["AWL_VIEW"] = view
         pid, f = pty.fork()
@@ -4557,7 +4557,7 @@ def views():
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         srv_v.kill()
-        reqs[view] = open(log_v, "rb").read()
+        reqs[view] = budget.strip_raw(open(log_v, "rb").read())
     c, n, d_, b = (got[v] for v in ("compact", "normal", "detailed", "behind"))
     check("views: the requests are the same bytes in every view, and when Ctrl-O changes it mid-turn", reqs["normal"].count(b'"messages":') == 6 and all(r == reqs["normal"] for r in reqs.values()),
           {v: next(((i, r[i - 60:i + 60]) for i, (x, y) in enumerate(zip(r, reqs["normal"])) if x != y), len(r)) for v, r in reqs.items()})
@@ -4570,7 +4570,7 @@ def views():
     check("view normal: a command's result on its row, a read as a count, the change with line numbers", has(n, row("·", "plan", "raise the limit", "0 of 1 done"), want[0], want[1], "      8 - row 7", "      8 + ROW 7") and "Look at the file" not in n, n[-1500:])
     check("view detailed: the thought, the whole command and all of its output", "Look at the file first." in d_ and has(d_, "     101", "     130", "     second line", "     echo second line") and "row 29" in d_ and "first 0." not in d_, d_[-2500:])
     check("view behind: detailed, with each request's tokens, cached share and times, and each call's",
-          has(b, "     101", re.compile(r" · model +4\.2k in, 92% cached  60 out  context 13%  first \d\.\d\ds( +\d\.\ds)?")) and len(re.findall("^ · model ", b, re.M)) == 6 and len(re.findall(r"^ [·✓±✗] (?!model|thought).*, ~\d+ tokens", b, re.M)) == 4, b[-2500:])
+          has(b, "     101", re.compile(r" · model +4\.2k in, 92% cached  60 out  context 13%  first \d\.\d\ds(  \d+ tok/s)?( +\d\.\ds)?")) and len(re.findall("^ · model ", b, re.M)) == 6 and len(re.findall(r"^ [·✓±✗] (?!model|thought).*, ~\d+ tokens", b, re.M)) == 4, b[-2500:])
     r = subprocess.run([AWL, "-p", "x"], env=dict(env, AWL_VIEW="tiny"), capture_output=True, text=True)
     check("AWL_VIEW: a name that is no view stops awl", r.returncode == 2 and "AWL_VIEW must be compact, normal, detailed or behind" in r.stderr, r)
 
@@ -5888,21 +5888,30 @@ class Forks(Tui):
         self.send("\x15", 0.2)
 
     def delete(self, title):
-        """Delete the session whose row in the agents view has `title` (a pattern); what it asked."""
-        def picked():
-            return [r for r in self.view() if re.search("\u258c", r)]
-        self.send("\x1b[D", 0.4)
+        """Delete the session whose row in the agents view has `title` (a pattern); what it asked. Each key waits for
+        the one before to show, in a whole frame: in half of one no row is picked, and one j too many picks another.
+        Only the list is read: the folder beside it has a random name, which can end in the title."""
+        def at():
+            seen = self.out[self.out.rfind(b"\x1b[?1049h"):]
+            rows = grid(seen[:seen.rfind(b"\x1b[?2026l") + 1], self.rows, self.cols)
+            return next(((n, r.split("\u2502")[0]) for n, r in enumerate(rows) if "\u258c" in r), (-1, ""))
+        self.send("\x1b[D")
+        end = time.time() + 6
+        while at()[0] < 0 and time.time() < end:
+            time.sleep(0.02)
         for _ in range(8):
-            was = picked()
-            if any(re.search(title, r) for r in was):
+            n, row = at()
+            if re.search("\u258c.*" + title, row):
                 break
             self.send("j")
-            end = time.time() + 5
-            while picked() in ([], was) and time.time() < end:
-                time.sleep(0.03)
-        self.send("\x7f", 0.3)
+            end = time.time() + 2
+            while at()[0] == n and time.time() < end:
+                time.sleep(0.02)
+        self.send("\x7f")
+        self.seen("delete this session|in use: stop it first")
         asked = "\n".join(self.view())
-        self.send("y", 0.3)
+        self.send("y")
+        self.seen("deleted \u201c", 2)
         self.send("\x1b", 0.4)
         return asked
 
@@ -12241,7 +12250,7 @@ class Herdr:
     full. down: none there until up()."""
     def __init__(self, hung=False, down=False):
         import socket
-        self.path = os.path.join(tempfile.mkdtemp(), "h.sock")
+        self.path = os.path.join(tempfile.mkdtemp(dir=W), "h.sock")  # (W goes at the end: old sockets add up in /tmp, and a sandbox must hide each)
         self.raw = b""
         self.s = socket.socket(socket.AF_UNIX)
         self.full = []
@@ -12401,7 +12410,7 @@ def herdr_state():
     check("herdr: SIGHUP gives the pane back", ran and h.until(want), h.states())
     x.close()
     h = Herdr()
-    x = Tui([{"content": "r1 " + "word " * 3000}, {"content": "r2"}, {"delay": 1, "content": "a summary"}], AWL_CTX_MODE="compact", **h.env())
+    x = Tui([{"content": "r1 " + "word " * 3000}, {"content": "r2"}, {"delay": 1, "content": "a summary"}], **{**h.env(), "XDG_STATE_HOME": "/dev/null"})
     want = ["idle"]
     for p in ("p1\r", "p2\r"):
         x.send(p)
