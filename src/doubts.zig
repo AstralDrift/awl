@@ -920,7 +920,7 @@ pub fn askToSortRest(out: *Buf) bool {
 
 fn questionOf(number_: u32, text: []const u8) u32 {
     const said = std.mem.trim(u8, text, " \t()[].,:-");
-    const again = said.len == 0 or for ([_][]const u8{ "above", "as above", "see above", "same as above", "from above", "as before", "same", "same question", "existing", "again", "unchanged" }) |x| {
+    const again = said.len == 0 or for ([_][]const u8{ "above", "as above", "see above", "same as above", "from above", "as before", "same", "same question", "existing", "again", "unchanged", "continued" }) |x| {
         if (std.ascii.eqlIgnoreCase(said, x)) break true;
     } else false;
     var x = Doubt{ .q = @max(number_, 1), .listed_by_model = true, .t = at };
@@ -936,7 +936,7 @@ fn questionOf(number_: u32, text: []const u8) u32 {
 
 fn isReason(s: []const u8) bool {
     return hasWords(s) and (std.mem.count(u8, s, " ") > 4 or !has(s, &.{ "placed", "accounted", "covered", "done", "open", "unclear", "missing" })) and
-        !has(s, &.{ "unplaced", "unsorted", "still open", "not placed", "not sorted", "could not place", "cannot place" });
+        !has(s, &.{ "unplaced", "unsorted", "still open", "not placed", "not sorted", "could not place", "cannot place", "not sure" });
 }
 
 fn hasWords(s: []const u8) bool {

@@ -63,8 +63,11 @@ pub const Reader = struct {
     fn line(r: *Reader, s: []const u8) void {
         if (linesOf(s)) |x| {
             r.part = .lines;
-            r.sure = true;
-            r.ids = if (onlyIds(x)) .{ .s = x, .digits = true } else .{ .s = x[0..leading(x, true)] };
+            const n = leading(x, true);
+            r.sure = r.sure or n > 0;
+            const rest = std.mem.trimStart(u8, x[n..], " \t*_`");
+            const goes_on = rest.len > 0 and std.ascii.isAlphabetic(rest[0]) and namesQuestion(rest);
+            r.ids = if (onlyIds(x)) .{ .s = x, .digits = true } else .{ .s = if (goes_on) "" else x[0..n] };
         } else if (r.part == .lines) {
             const n = leading(s, false);
             if (n == 0 or (reason(s[n..]) == null and gap(s, n) != s.len) or namesQuestion(s[n..])) {
@@ -105,6 +108,7 @@ pub const Reader = struct {
         b.writeAll(x.rest[0..@min(x.rest.len, 900)]) catch return null;
         var one = b.end;
         var after_one = r.lines;
+        var joins: usize = 0;
         var ahead = r.lines;
         while (std.mem.indexOfScalar(u8, b.buffered(), '?') == null) {
             const whole = ahead.next() orelse break;
@@ -115,7 +119,8 @@ pub const Reader = struct {
             if (b.end + l.len + 1 > r.title_b.len) break;
             if (b.end > 0) b.writeByte(' ') catch break;
             b.writeAll(l) catch break;
-            if (one > 0 and std.mem.indexOfScalar(u8, l, '?') == null) continue;
+            joins += 1;
+            if (joins > 1 and std.mem.indexOfScalar(u8, l, '?') == null) continue;
             one = b.end;
             after_one = ahead;
         }
@@ -158,7 +163,7 @@ fn after(l: []const u8, word: []const u8) ?[]const u8 {
 }
 
 fn droppedList(l: []const u8) ?[]const u8 {
-    var s = after(l, "dropped") orelse return null;
+    var s = after(l, "dropped lines") orelse after(l, "dropped") orelse return null;
     if (s.len > 0 and s[0] == '(') s = std.mem.trimStart(u8, s[(std.mem.indexOfScalar(u8, s, ')') orelse return null) + 1 ..], " \t*_");
     return if (s.len == 0 or s[0] == ':' or leading(s, false) > 0) std.mem.trimStart(u8, s, ": \t*_") else null;
 }
@@ -178,7 +183,7 @@ fn isPart(l: []const u8) bool {
 }
 
 fn reason(s: []const u8) ?[]const u8 {
-    const x = std.mem.trimStart(u8, s, " \t*_]");
+    const x = std.mem.trimStart(u8, s, " \t*_]`");
     for ([_][]const u8{ ":", "(", "- ", "– ", "—", "→", "->", "|", "=" }) |mark| if (std.mem.startsWith(u8, x, mark)) {
         const why = if (mark[0] == '(') x else std.mem.trimStart(u8, x[mark.len..], " \t*_");
         return if (why.len > 0) why else null;
@@ -187,6 +192,10 @@ fn reason(s: []const u8) ?[]const u8 {
 }
 
 fn namesQuestion(s: []const u8) bool {
+    if (std.ascii.indexOfIgnoreCase(s, "question ")) |i| if (i + 9 < s.len and std.ascii.isDigit(s[i + 9])) return true;
+    for ([_][]const u8{ "first", "second", "third", "last" }) |x| if (std.ascii.indexOfIgnoreCase(s, x)) |i| {
+        if (std.ascii.startsWithIgnoreCase(s[i + x.len ..], " question")) return true;
+    };
     for (s, 0..) |c, i| {
         if ((c != 'Q' and c != 'q') or (i > 0 and wordly(s[i - 1]))) continue;
         if (i + 1 < s.len and std.ascii.isDigit(s[i + 1])) return true;
@@ -281,9 +290,9 @@ pub const Ids = struct {
             it.to = id;
             const end = it.i;
             var k = end;
-            while (k < s.len and s[k] == ' ') k += 1;
+            while (k < s.len and std.mem.indexOfScalar(u8, " *_`", s[k]) != null) k += 1;
             k += for ([_][]const u8{ "-", "–", "to ", "through " }) |x| (if (std.mem.startsWith(u8, s[k..], x)) break x.len) else return id;
-            while (k < s.len and s[k] == ' ') k += 1;
+            while (k < s.len and std.mem.indexOfScalar(u8, " *_`", s[k]) != null) k += 1;
             const digits = it.digits;
             it.digits = digits or joined(s, end, k);
             defer it.digits = digits;
@@ -301,12 +310,18 @@ pub const Ids = struct {
         k += @intFromBool(d);
         const from = k;
         while (k < s.len and std.ascii.isDigit(s[k])) k += 1;
-        if (k == from or !(d or it.digits) or (k < s.len and wordly(s[k]))) return null;
+        if (k == from or !(d or it.digits) or (k < s.len and wordly(s[k]) and !dash(s[k..]))) return null;
         const id = std.fmt.parseInt(u32, s[from..k], 10) catch return null;
         it.i = k;
         return id;
     }
 };
+
+fn dash(s: []const u8) bool {
+    return for ([_][]const u8{ "–", "—", "→" }) |x| {
+        if (std.mem.startsWith(u8, s, x)) break true;
+    } else false;
+}
 
 fn wordly(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
