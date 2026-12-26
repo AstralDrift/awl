@@ -236,10 +236,7 @@ def load(files, read=False):
     for path in files:
         with open(path) as f:
             rows = [json.loads(x) for x in f]
-        if not os.path.exists(reading_file(path)):
-            write_reading(reading_file(path), rows)
-        if read:
-            read_back(reading_file(path), rows)
+        (read_back if read else write_reading)(reading_file(path), rows)
         start = dict(seen)
         for r in rows:
             k = r["case"], r["arm"]
