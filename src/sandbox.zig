@@ -1747,7 +1747,7 @@ pub fn describe(buf: []u8) []const u8 {
     const wide = std.mem.eql(u8, root, home) or std.mem.eql(u8, root, "/");
     var hb: [300]u8 = undefined;
     const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) cannot be read or changed (a hidden file is a device, a hidden folder empty): git commands that touch one fail; add files to git by name, and never remove a hidden path from git or the index;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
-    return std.fmt.bufPrint(buf, "sandbox:{s} writes only to the project{s}, {s} and caches;{s}{s} network {s}", .{ in_docker, if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (backend == .docker and docker.config.tmp_mb > 0) "a /tmp of its own" else "/tmp", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", hid, if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off (bash network: true asks the user for one command)" }) catch "sandbox: on";
+    return std.fmt.bufPrint(buf, "sandbox:{s} writes only to the project{s}, {s} and caches;{s}{s} network {s}", .{ in_docker, if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (backend == .docker and docker.config.tmp_mb > 0) "a /tmp of its own" else "/tmp", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", hid, if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off, except for a bash call with network: true" }) catch "sandbox: on";
 }
 
 /// awl -p with AWL_SANDBOX unset: why bubblewrap cannot run the model's commands here (missing, or it
@@ -4757,6 +4757,16 @@ test "sandbox: a guarded file replaced while it starts: started again with one w
         if (twice) return;
     }
     return error.NeverReplacedInTime;
+}
+
+test "sandbox: the line about the network names network: true in every mode, and says when it is refused" {
+    const was = .{ on, net, no_net, missing };
+    defer on, net, no_net, missing = was;
+    on, net, no_net, missing = .{ true, false, false, false };
+    var b: [1024]u8 = undefined;
+    try t.expect(std.mem.endsWith(u8, describe(&b), " network off, except for a bash call with network: true"));
+    no_net = true;
+    try t.expect(std.mem.endsWith(u8, describe(&b), " network off (AWL_NETWORK=off: a command with network: true is refused)"));
 }
 
 test "sandbox: a table of mounts larger than awl reads counts as unknown" {

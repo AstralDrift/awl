@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run one half of tests/tui.py, so CI can run the halves as two jobs at the same time.
 Usage: tui_part.py path/to/awl tui1|tui2|all    the checks, then the seconds each section took
+       tui_part.py path/to/awl SECTION...       these sections alone
        tui_part.py --list tui1|tui2|all         the sections, nothing run
 A section is a top-level `name()` line of tui.py; the statements before the first of them, which
 drive one long session, are the section `first_session`. The halves are cut at one place, so a
@@ -51,12 +52,19 @@ def sections(steps, part, second=SECOND):
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[2] not in ("tui1", "tui2", "all"):
+    if len(sys.argv) < 3:
         raise SystemExit(__doc__)
-    part = sys.argv[2]
     with open(TUI, encoding="utf-8") as f:
         steps = plan(f.read())
-    mine = sections(steps, part)
+    if sys.argv[2] in ("tui1", "tui2", "all"):
+        if len(sys.argv) > 3:
+            raise SystemExit(__doc__)
+        mine = sections(steps, sys.argv[2])
+    else:
+        mine = sys.argv[2:]
+        unknown = set(mine) - set(sections(steps, "all"))
+        if unknown:
+            raise SystemExit("tui_part.py: no section %s (--list all names them)" % ", ".join(sorted(unknown)))
     if sys.argv[1] == "--list":
         print("\n".join(mine))
         return

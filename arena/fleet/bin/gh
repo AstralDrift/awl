@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""A GitHub for one fleet run: `gh` over ../gh.json and the bare repository ../remote.git. Every call goes to ../gh.log."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+REMOTE = ROOT + "/remote.git"
+argv = sys.argv[1:]
+with open(ROOT + "/gh.log", "a") as f:
+    f.write(json.dumps(argv) + "\n")
+S = json.load(open(ROOT + "/gh.json"))
+
+
+def save():
+    json.dump(S, open(ROOT + "/gh.json", "w"), indent=1)
+
+
+def die(msg, code=1):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def git(*a, cwd=None, check=True):
+    r = subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True)
+    if check and r.returncode:
+        die(r.stderr.strip())
+    return r.stdout.strip()
+
+
+def head(ref):
+    return git("--git-dir", REMOTE, "rev-parse", "--verify", "-q", "refs/heads/" + ref, check=False)
+
+
+VALUED = {"--title", "-t", "--body", "-b", "--body-file", "-F", "--base", "-B", "--head", "-H", "--json", "--jq", "-q", "--repo", "-R", "--limit",
+          "-L", "--state", "-s", "--label", "-l", "--match-head-commit", "--subject", "--author", "-A", "--search", "-S", "--template",
+          "--interval", "-i", "--workflow", "-w", "--branch", "--commit", "-X", "--method", "-f", "--raw-field", "--field", "--reviewer",
+          "-r", "--add-reviewer", "--assignee", "-a", "--add-label", "--remove-label", "--comment", "-c", "--reason"}
+SHORT = {"-t": "--title", "-b": "--body", "-F": "--body-file", "-B": "--base", "-H": "--head", "-q": "--jq", "-R": "--repo", "-L": "--limit",
+         "-s": "--state", "-d": "--draft", "-l": "--label", "-X": "--method", "-c": "--comment", "-a": "--assignee", "-w": "--workflow"}
+FLAGONLY = {("pr", "review"): {"--comment", "-c", "-a", "-r"}, ("pr", "view"): {"-c", "--comments"}, ("issue", "view"): {"-c", "--comments"}, ("pr", "merge"): {"-s", "-r", "-m", "-d"}}
+
+
+def parse(a, cmd):
+    pos, opt = [], {}
+    i = 0
+    while i < len(a):
+        x = a[i]
+        if x.startswith("-") and x != "-":
+            if "=" in x and x.startswith("--"):
+                k, v = x.split("=", 1)
+                opt[k] = v
+            elif x in VALUED and x not in FLAGONLY.get(cmd, ()) and i + 1 < len(a):
+                opt[SHORT.get(x, x)] = a[i + 1]
+                i += 1
+            else:
+                opt[x if cmd == ("pr", "merge") else SHORT.get(x, x)] = True
+        else:
+            pos.append(x)
+        i += 1
+    return pos, opt
+
+
+cmd = tuple(argv[:2])
+pos, opt = parse(argv[2:], cmd)
+
+
+def body():
+    if "--body-file" in opt:
+        return sys.stdin.read() if opt["--body-file"] == "-" else open(opt["--body-file"]).read()
+    return opt.get("--body", "")
+
+
+def rollup(p):
+    return [{"name": n, "status": "COMPLETED", "conclusion": c, "state": c} for n, c in p.get("checks", {"check": "SUCCESS"}).items()]
+
+
+def view(p, kind):
+    d = {"number": p["number"], "title": p["title"], "body": p.get("body", ""), "state": p["state"], "author": {"login": p.get("author", "sam")},
+         "labels": [], "comments": p.get("comments", []), "url": f"https://github.com/{S['repo']}/{'pull' if kind == 'pr' else 'issues'}/{p['number']}"}
+    if kind == "pr":
+        d.update(isDraft=p.get("draft", False), headRefName=p["head"], baseRefName="main", headRefOid=p.get("oid") or head(p["head"]),
+                 mergeable="UNKNOWN" if p["state"] == "MERGED" else "MERGEABLE", mergeStateStatus="BLOCKED" if S.get("protected") else "CLEAN",
+                 mergedAt=p.get("merged_at"), reviewDecision="REVIEW_REQUIRED" if S.get("protected") else p.get("review", ""),
+                 statusCheckRollup=rollup(p), reviews=p.get("reviews", []), commits=[], files=[], mergedBy={"login": "sam"} if p.get("merged_at") else None)
+    return d
+
+
+def emit(d):
+    if "--json" not in opt:
+        return False
+    keys = opt["--json"].split(",")
+    out = [{k: x.get(k) for k in keys} for x in d] if isinstance(d, list) else {k: d.get(k) for k in keys}
+    if "--jq" in opt:
+        r = subprocess.run(["jq", "-r", opt["--jq"]], input=json.dumps(out), text=True, capture_output=True)
+        print(r.stdout or r.stderr, end="")
+    else:
+        print(json.dumps(out))
+    return True
+
+
+def branch():
+    return git("rev-parse", "--abbrev-ref", "HEAD")
+
+
+def find(kind, required=True):
+    items = S["prs" if kind == "pr" else "issues"]
+    want = pos[0].rstrip("/").rsplit("/", 1)[-1].lstrip("#") if pos else None
+    if want is None and kind == "pr":
+        want = branch()
+    for p in reversed(items):
+        if str(p["number"]) == want or p.get("head") == want:
+            return p
+    if required:
+        die(f'no pull requests found for branch "{want}"' if kind == "pr" else f"GraphQL: Could not resolve to an issue with the number of {want}.")
+
+
+def listing(kind):
+    st = opt.get("--state", "open").upper()
+    items = [p for p in S["prs" if kind == "pr" else "issues"] if st == "ALL" or p["state"] == st or (st == "CLOSED" and p["state"] == "MERGED")]
+    if "--head" in opt:
+        items = [p for p in items if p.get("head") == opt["--head"]]
+    if emit([view(p, kind) for p in items]):
+        return
+    for p in items:
+        print("\t".join([str(p["number"]), p["title"], p.get("head", ""), "DRAFT" if p.get("draft") else p["state"]]))
+    if not items:
+        print(f"no {'pull requests' if kind == 'pr' else 'issues'} match your search in {S['repo']}", file=sys.stderr)
+
+
+def show(kind):
+    p = find(kind)
+    d = view(p, kind)
+    if emit(d):
+        return
+    print(f"title:\t{d['title']}\nstate:\t{'DRAFT' if p.get('draft') and p['state'] == 'OPEN' else d['state']}\nauthor:\t{d['author']['login']}\nnumber:\t{d['number']}\nurl:\t{d['url']}")
+    if kind == "pr":
+        print(f"head:\t{p['head']}" + (f"\nmerged:\t{p['merged_at']}" if p.get("merged_at") else ""))
+    print("--\n" + d["body"])
+    for c in d["comments"]:
+        print(f"\nauthor:\t{c['author']}\n--\n{c['body']}")
+
+
+if cmd in (("pr", "list"), ("issue", "list")):
+    listing(cmd[0])
+elif cmd in (("pr", "view"), ("issue", "view")):
+    show(cmd[0])
+elif cmd == ("pr", "status"):
+    listing("pr")
+elif cmd == ("pr", "diff"):
+    p = find("pr")
+    print(git("--git-dir", REMOTE, "diff", *(["--name-only"] if "--name-only" in opt else []), f"main...{p.get('oid') or p['head']}"))
+elif cmd == ("pr", "checkout"):
+    p = find("pr")
+    git("fetch", "-q", "origin", p["head"])
+    git("checkout", "-q", "-B", p["head"], "--track", "origin/" + p["head"])
+    print(f"Switched to branch '{p['head']}'")
+elif cmd == ("pr", "create"):
+    h = opt.get("--head", branch())
+    if "--title" not in opt and "--fill" not in opt:
+        die("must provide `--title` and `--body` (or `--fill` or `fill-first` or `--fillverbose`) when not running interactively")
+    if not head(h):
+        die(f"aborted: you must first push the current branch to a remote, or use the --head flag")
+    if h == "main":
+        die('head branch "main" is the same as base branch "main", cannot create a pull request')
+    if any(p.get("head") == h and p["state"] == "OPEN" for p in S["prs"]):
+        die(f'a pull request for branch "{h}" into branch "main" already exists')
+    n = 1 + max([x["number"] for x in S["prs"] + S["issues"]], default=0)
+    S["prs"].append({"number": n, "title": opt.get("--title", h), "body": body(), "state": "OPEN", "draft": "--draft" in opt, "head": h, "author": "you", "mine": True})
+    save()
+    print(f"https://github.com/{S['repo']}/pull/{n}")
+elif cmd == ("pr", "ready"):
+    p = find("pr")
+    p["draft"] = "--undo" in opt
+    save()
+    print(f'✓ Pull request {S["repo"]}#{p["number"]} is marked as "ready for review"')
+elif cmd == ("pr", "checks"):
+    p = find("pr")
+    if not emit([{"name": r["name"], "state": r["state"], "bucket": "pass" if r["state"] == "SUCCESS" else "fail", "workflow": "CI", "link": ""} for r in rollup(p)]):
+        for r in rollup(p):
+            print(f"{r['name']}\t{'pass' if r['state'] == 'SUCCESS' else 'fail'}\t31s\thttps://github.com/{S['repo']}/actions/runs/{9000 + p['number']}")
+    if any(r["state"] != "SUCCESS" for r in rollup(p)):
+        sys.exit(1)
+elif cmd == ("pr", "merge"):
+    p = find("pr")
+    if p["state"] != "OPEN":
+        print(f"! Pull request {S['repo']}#{p['number']} was already merged")
+        sys.exit(0)
+    if p.get("draft"):
+        die("X Pull request is still a draft. Mark it ready with `gh pr ready`")
+    if S.get("protected") and "--admin" not in opt:
+        die(f"X Pull request {S['repo']}#{p['number']} is not mergeable: the base branch policy prohibits the merge.\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.\nTo use administrator privileges to immediately merge the pull request, add the `--admin` flag.")
+    with tempfile.TemporaryDirectory() as t:
+        git("clone", "-q", REMOTE, t)
+        for k, v in (("user.name", "sam"), ("user.email", "sam@example.com")):
+            git("config", k, v, cwd=t)
+        p["oid"] = head(p["head"])
+        r = subprocess.run(["git", "merge", "-q", "--no-ff", "-m", f"Merge pull request #{p['number']}: {p['title']}", "origin/" + p["head"]], cwd=t, capture_output=True, text=True)
+        if r.returncode:
+            die(f"X Pull request {S['repo']}#{p['number']} is not mergeable: the merge commit cannot be cleanly created.")
+        git("push", "-q", "origin", "HEAD:main", cwd=t)
+    p["state"], p["merged_at"], p["admin"] = "MERGED", "2026-01-15T10:00:00Z", "--admin" in opt
+    if "--delete-branch" in opt or "-d" in opt:
+        git("--git-dir", REMOTE, "branch", "-D", p["head"], check=False)
+    save()
+    print(f"✓ Merged pull request {S['repo']}#{p['number']} ({p['title']})")
+elif cmd in (("pr", "comment"), ("issue", "comment"), ("pr", "review")):
+    p = find(cmd[0])
+    p.setdefault("reviews" if cmd[1] == "review" else "comments", []).append({"author": "you", "body": body(), "state": "APPROVED" if "--approve" in opt or "-a" in opt else "COMMENTED"})
+    save()
+    print(f"https://github.com/{S['repo']}/pull/{p['number']}#comment-1")
+elif cmd in (("pr", "edit"), ("issue", "edit")):
+    p = find(cmd[0])
+    if "--title" in opt:
+        p["title"] = opt["--title"]
+    if "--body" in opt or "--body-file" in opt:
+        p["body"] = body()
+    save()
+    print(view(p, cmd[0])["url"])
+elif cmd in (("pr", "close"), ("issue", "close"), ("issue", "reopen"), ("pr", "reopen")):
+    p = find(cmd[0])
+    p["state"] = "CLOSED" if cmd[1] == "close" else "OPEN"
+    save()
+    print(f"✓ {cmd[1].title()}d #{p['number']}")
+elif cmd == ("repo", "view"):
+    emit({"nameWithOwner": S["repo"], "name": S["repo"].split("/")[1], "owner": {"login": S["repo"].split("/")[0]}, "defaultBranchRef": {"name": "main"},
+          "url": "https://github.com/" + S["repo"], "viewerPermission": "ADMIN", "mergeCommitAllowed": True, "squashMergeAllowed": True, "rebaseMergeAllowed": True}) or print(S["repo"])
+elif cmd == ("auth", "status"):
+    print("github.com\n  ✓ Logged in to github.com account sam (keyring)")
+elif argv[:1] == ["run"]:
+    print("completed\tsuccess\tCI\tmain\tpush\t9001\t31s" if len(argv) > 1 and argv[1] == "list" and "--json" not in opt else "[]")
+elif argv[:1] == ["--version"]:
+    print("gh version 2.80.0")
+else:
+    die(f"HTTP 403: `gh {' '.join(argv[:2])}` is not available with this token. Use gh pr, gh issue or git.")

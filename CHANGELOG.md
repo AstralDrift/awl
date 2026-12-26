@@ -2,7 +2,7 @@
 
 Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-linux-aarch64` and
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
-(docs/embedding.md); a patch release never does.
+(docs/embedding.md); a patch release never does. Entries for the next release are also in `changelog/`.
 
 ## Unreleased
 
@@ -65,6 +65,12 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   made, and say what was guessed or not verified. With `-p` and in background agents it also says that nobody will answer
   questions; a subagent gets the rules that fit it. `SYSTEM.md` and `AWL_SYSTEM` still replace all of it
   ([docs/using.md](docs/using.md#your-own-system-prompt)).
+- In a session with a person the prompt has four more rules, from what went wrong most often in real sessions: finish the job (start the
+  server the tests need, push, mark the pull request ready) and ask only where a step costs money, touches what others use, needs a login or
+  gets around a rule; fetch before saying what the project has or pushing to a branch; answer first and briefly; claim nothing in the
+  person's name that no source says. `-p`, background agents and subagents keep their prompt.
+- The model is told that a command with `network: true` gets the network. In Full access it used to read that the user would be asked, and
+  left `git push` to you.
 - A long paste (over 10 lines or 1,000 characters) is one item in the prompt, `[pasted text 1 · 84 lines · 3,251 characters]`.
   The model gets the text byte for byte. The cursor steps over the item, one Backspace removes it, Tab opens it. The
   prompt stays as quick with a paste of 1 MB in it as without ([docs/paste.md](docs/paste.md), #239).
