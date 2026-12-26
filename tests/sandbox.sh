@@ -13,7 +13,7 @@ case $HERE/ in /tmp/*) echo "sandbox: this checkout is in /tmp, which the model'
 mkdir -p "$HERE/../.zig-cache"
 W=$(mktemp -d -p "$(realpath "$HERE/../.zig-cache")")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_MODE AWL_SANDBOX AWL_SANDBOX_NET AWL_SANDBOX_WRITE AWL_SANDBOX_HOME
+unset ${!AWL_@}
 unset HERDR_SOCKET_PATH HERDR_CLIENT_SOCKET_PATH TMUX TMUX_TMPDIR # the terminal this runs in
 export XDG_STATE_HOME=$W/state XDG_CONFIG_HOME=/nonexistent
 export XDG_RUNTIME_DIR=$W/run # awl writes nothing to the real /run/user/UID
