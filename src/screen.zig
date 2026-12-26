@@ -253,6 +253,11 @@ pub fn cells(c: []const u8) usize {
     if (c.len != std.unicode.utf8ByteSequenceLength(c[0]) catch 1) return 1;
     const cp = std.unicode.utf8Decode(c) catch return 1;
     if (cp < 0x300) return 1;
+    const greek_to_georgian = cp >= 0x370 and cp < 0x1100;
+    const kana_or_cjk = cp >= 0x3041 and cp <= 0xA4CF;
+    const hangul = cp >= 0xAC00 and cp <= 0xD7A3;
+    if (greek_to_georgian) return 1;
+    if (kana_or_cjk or hangul) return 2;
     const joins = [_][2]u21{
         .{ 0x300, 0x36F },   .{ 0x1AB0, 0x1AFF }, .{ 0x200B, 0x200F },   .{ 0x2060, 0x2060 }, .{ 0x20D0, 0x20FF },
         .{ 0xFE00, 0xFE0E }, .{ 0xFE20, 0xFE2F }, .{ 0x1F3FB, 0x1F3FF },
@@ -285,6 +290,8 @@ test "cells: the signs models put in tables, as tmux, kitty, foot and Ghostty dr
     for ([_][]const u8{ "a", "é", "ж", "✓", "•", "─", "…", "⚠", "→", "█" }) |c| try std.testing.expectEqual(@as(usize, 1), cells(c));
     for ([_][]const u8{ "\xe6\xbc", "\xf0", "\xf0\x9f\x98", "\xc3", "\xff", "\x80" }) |c| try std.testing.expectEqual(@as(usize, 1), cells(c));
     for ([_][]const u8{ "\u{301}", "\u{200d}", "\u{1f3fd}" }) |c| try std.testing.expectEqual(@as(usize, 0), cells(c));
+    for ([_][]const u8{ "\u{370}", "\u{4ff}", "\u{10ff}", "\u{3040}", "\u{a4d0}", "\u{abff}", "\u{d7a4}" }) |c| try std.testing.expectEqual(@as(usize, 1), cells(c));
+    for ([_][]const u8{ "\u{1100}", "\u{303e}", "\u{3041}", "\u{a4cf}", "\u{ac00}", "\u{d7a3}" }) |c| try std.testing.expectEqual(@as(usize, 2), cells(c));
     try std.testing.expectEqual(@as(usize, 2), cells("⚠") + cells("\u{fe0f}"));
 }
 

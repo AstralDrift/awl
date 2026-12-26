@@ -4,6 +4,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 `SHA256SUMS` (docs/releasing.md). Before 1.0 a minor bump may break the embedding contract
 (docs/embedding.md); a patch release never does.
 
+## Unreleased
+
+- A key in a long draft in Cyrillic, Greek or accented Latin letters costs far less: every letter was looked up in the
+  table of wide characters, some twice, at each key. Chinese, Japanese and Korean drafts gain too, but less.
+
 ## v0.8.0
 
 - Muse Glimmer 1.5 gets effort `xhigh` by default, the model's own default, where it got `high`; an effort it does not know becomes
