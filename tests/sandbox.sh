@@ -459,6 +459,8 @@ if [ -S /run/docker.sock ] && [ -w /run/docker.sock ] && [ "$(realpath /var/run)
     dock=$(tool_run "$P6" "$(bash_call "$c")" HOME="$H2" XDG_STATE_HOME="$W/state2")
     [ "$(grep -c 'Docker is out of reach here: the sandbox hides its socket' <<<"$dock")" = 1 ] && grep -qF "at awl's prompt with a leading !, or in their own terminal without it" <<<"$dock" && ! grep -q 'AWL_SANDBOX' <<<"$dock" && grep -q 'a command needs Docker' "$W/terr" && ok "docker on its hidden socket: the result says so, and that the user can run it with ! or in a terminal" || bad "hidden Docker socket hint" "$dock"
   done
+  dock=$(tool_run "$P6" "$(bash_call "${dock_old%; false}")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+  grep -q 'Cannot connect to the Docker daemon' <<<"$dock" && ! grep -q 'Docker is out of reach' <<<"$dock" && ok "a command that succeeds and prints Docker's message (a log, say) gets no such hint" || bad "hint for a command that succeeded" "$dock"
   dock=$(tool_run "$P6" "$(bash_call "echo 'Cannot connect to the Docker daemon at unix:///run/no-such-docker.sock. Is the docker daemon running?'; false")" HOME="$H2" XDG_STATE_HOME="$W/state2")
   grep -q 'no-such-docker' <<<"$dock" && ! grep -q 'Docker is out of reach' <<<"$dock" && ok "a Docker socket the host does not have gets no such hint" || bad "hint for a socket that is not there" "$dock"
 else

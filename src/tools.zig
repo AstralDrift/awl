@@ -810,7 +810,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
-        if (failedOnHiddenDockerSocket(out.items()[base..])) dockerHint(out);
+        if (!r.ok and failedOnHiddenDockerSocket(out.items()[base..])) dockerHint(out);
         if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
         if (track) {
             undo.shellAfter();
