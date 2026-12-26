@@ -230,37 +230,57 @@ fn colsOf(s: []const u8) usize {
     return col;
 }
 
-pub fn code(b: *Buf, s: []const u8, w: usize, lang: lex.Lang, st: *lex.State, base: look.Role, tint: look.Tint, mark: ?*const Mask, cut: bool, color: bool) [2]usize {
-    var i: usize = 0;
+pub const Paint = struct { st: lex.State = .{}, kind: lex.Kind = .plain, end: usize = 0 };
+
+pub fn rowEnd(s: []const u8, from: usize, w: usize) usize {
+    var b: [16]u8 = undefined;
+    var i = from;
     var col: usize = 0;
-    var tok_end: usize = 0;
-    var kind: lex.Kind = .plain;
+    var text = false;
+    var space: ?usize = null;
+    var sign: ?usize = null;
+    while (i < s.len) {
+        const c = s[i];
+        const p = piece(s, i, col, &b);
+        if (col + p.cols > w and col > 0) return if (text and c == ' ') i else space orelse sign orelse i;
+        col += p.cols;
+        i += p.len;
+        if (c == ' ' or c == '\t') {
+            if (text and !(space != null and opensComment(s[space.?..i]))) space = i;
+        } else {
+            text = true;
+            if (col * 2 > w and std.mem.indexOfScalar(u8, "/,;=&|?", c) != null) sign = i;
+        }
+    }
+    return s.len;
+}
+
+fn opensComment(s: []const u8) bool {
+    const t = std.mem.trim(u8, s, " \t");
+    return std.mem.eql(u8, t, "#") or std.mem.eql(u8, t, "//") or std.mem.eql(u8, t, "--");
+}
+
+pub fn code(b: *Buf, s: []const u8, from: usize, to: usize, w: usize, lang: lex.Lang, paint: *Paint, base: look.Role, tint: look.Tint, mark: ?*const Mask, cut: bool, color: bool) [2]usize {
+    var i = from;
+    var col: usize = 0;
     var role = base;
     var t = tint;
     if (color) b.add(look.on(role, t, .{}));
     var keep: [2]usize = .{ b.len, 0 };
-    var full: ?usize = null;
     var pb: [16]u8 = undefined;
-    while (i < s.len) {
-        if (i == tok_end) {
-            tok_end = i + lex.next(s[i..], lang, st, &kind);
-            if (full != null) {
-                i = tok_end;
-                continue;
-            }
-        }
+    while (i < to) {
+        while (paint.end <= i) paint.end += lex.next(s[paint.end..], lang, &paint.st, &paint.kind);
         const p = piece(s, i, col, &pb);
         if (col + p.cols > w and col > 0) {
             if (cut) {
                 b.truncate(keep[0]);
                 b.add("…");
                 col = keep[1] + 1;
+                while (paint.end < s.len) paint.end += lex.next(s[paint.end..], lang, &paint.st, &paint.kind);
             }
-            full = i;
-            i = tok_end;
-            continue;
+            break;
         }
-        const r2: look.Role = switch (kind) {
+        const r2: look.Role = switch (paint.kind) {
             .plain => base,
             inline else => |k| @field(look.Role, @tagName(k)),
         };
@@ -273,7 +293,7 @@ pub fn code(b: *Buf, s: []const u8, w: usize, lang: lex.Lang, st: *lex.State, ba
         i += p.len;
         if (col < w) keep = .{ b.len, col };
     }
-    return .{ full orelse s.len, col };
+    return .{ i, col };
 }
 
 fn number(b: *Buf, n: ?usize, w: usize) void {
@@ -524,15 +544,16 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
             .del => .del,
             .add => .add,
         };
-        var rest = unended(text, if (op.kind == .del) x.whole(op.a) else y.whole(op.b), drop);
+        const shown = unended(text, if (op.kind == .del) x.whole(op.a) else y.whole(op.b), drop);
         var first = true;
-        var st = if (op.kind == .del) sx else sy;
-        while (first or rest.len > 0) {
+        var done: usize = 0;
+        var paint = Paint{ .st = if (op.kind == .del) sx else sy };
+        while (first or done < shown.len) {
             for (0..margin) |_| b.byte(' ');
             if (o.color) b.add(look.on(if (op.kind == .del) .bad else if (op.kind == .add and !fresh) .ok else .quiet, tint, .{}));
             number(b, if (!first) null else o.first + @as(usize, if (op.kind == .del) op.a else op.b), nw);
             b.add(if (!first or op.kind == .same or fresh) "   " else if (op.kind == .del) " - " else " + ");
-            const got = code(b, rest, room, lang, &st, .text, tint, if (first) mark else null, !o.whole, o.color);
+            const got = code(b, shown, done, shown.len, room, lang, &paint, .text, tint, mark, !o.whole, o.color);
             if (look.tinted(tint) and o.color) {
                 const left = widest -| (at + got[1]);
                 if (left > 0) {
@@ -544,17 +565,17 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
             }
             b.add(if (o.color) "\x1b[0m\n" else "\n");
             first = false;
-            f.cut += @intFromBool(!o.whole and got[0] < rest.len);
-            rest = if (o.whole) rest[got[0]..] else "";
+            f.cut += @intFromBool(!o.whole and got[0] < shown.len);
+            done = if (o.whole) got[0] else shown.len;
         }
         if (last_end and op.kind != .same and !std.mem.endsWith(u8, if (op.kind == .del) x.whole(op.a) else y.whole(op.b), "\n")) {
             for (0..at) |_| b.byte(' ');
             b.print("{s}\\ no newline at the end{s}\n", if (o.color) .{ look.on(.quiet, .none, .{}), "\x1b[0m" } else .{ "", "" });
         }
         if (op.kind != .add) if (op.kind == .del) {
-            sx = st;
+            sx = paint.st;
         } else lex.skip(x.get(op.a), lang, &sx);
-        if (op.kind != .del) sy = st;
+        if (op.kind != .del) sy = paint.st;
     }
     say(b, run.q, run.n, at, room, o.color);
     return f;
@@ -649,4 +670,27 @@ test "tints: each row of a block as wide as its widest, none wider than the wind
     }
     const strong = look.on(.string, .add_word, .{});
     try tt.expect(std.mem.indexOf(u8, b.items(), strong) != null);
+}
+
+test "rowEnd: after a space, else after a sign in the second half, else at the width; never in the indentation" {
+    for ([_]struct { []const u8, usize }{
+        .{ "gh auth status", 8 },
+        .{ "gh auth log in", 8 },
+        .{ "  abcdefghijkl", 10 },
+        .{ "abcdef/ghijklm", 7 },
+        .{ "a/bcdefghijklm", 10 },
+        .{ "short", 5 },
+        .{ "abc de  # comment", 8 },
+        .{ "漢字漢字漢字", 15 },
+    }) |c| try tt.expectEqual(c[1], rowEnd(c[0], 0, 10));
+    try tt.expectEqual(@as(usize, 12), rowEnd("one two word", 8, 10));
+}
+
+test "a string that goes on in the next row of a whole diff keeps its color" {
+    var b = Buf.init(1 << 16);
+    defer b.free();
+    _ = try bare(&b, "", "x = \"" ++ "y" ** 30 ++ "\"\n", .{ .path = "a.py", .cols = 30, .whole = true });
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, b.items(), "\n"), '\n');
+    _ = it.next();
+    try tt.expect(std.mem.indexOf(u8, it.next().?, look.on(.string, .none, .{})) != null);
 }

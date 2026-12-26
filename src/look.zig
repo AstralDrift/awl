@@ -146,9 +146,9 @@ fn write(w: *std.Io.Writer, r: Role, t: Tint, st: Style) !void {
             else => {},
         },
         .sixteen => try w.writeAll(switch (r) {
-            .text, .strong, .call, .type => "",
+            .text, .strong, .type => "",
             .quiet, .comment, .faint => if (dark()) ";2" else "",
-            .live => ";34",
+            .live, .call => ";34",
             .ok => ";32",
             .bad => ";31",
             .you => ";33",

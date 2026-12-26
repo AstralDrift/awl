@@ -2285,21 +2285,32 @@ fn flushCode() void {
     bol = true;
     lead = true;
     const line = cbuf.items();
-    const room = if (screen.on) line.len * 8 + 1 else @max(@as(usize, sys.termCols()) -| 6, 8);
+    const one_row = screen.on;
+    const room = @max(@as(usize, sys.termCols()) -| 6, 8);
+    const hang = codeHang(line, room);
+    var colors = difft.Paint{ .st = code_state };
     var at: usize = 0;
     while (true) {
-        var end = @min(line.len, at + room * 8);
-        while (end < line.len and end > at and line[end] & 0xC0 == 0x80) end -= 1;
+        const in = if (at > 0) hang else 0;
+        const end = if (one_row) line.len else difft.rowEnd(line, at, room - in);
         row_buf.truncate(0);
-        row_buf.add("     ");
-        var st = code_state;
-        at += @import("diff.zig").code(&row_buf, line[at..end], room, code_lang, &st, .text, .none, null, false, color)[0];
+        for (0..5 + in) |_| row_buf.byte(' ');
+        _ = difft.code(&row_buf, line, at, end, std.math.maxInt(usize), code_lang, &colors, .text, .none, null, false, color);
         put(row_buf.items());
         put(reset());
         put("\n");
-        if (at >= line.len) break;
+        at = std.mem.indexOfNonePos(u8, line, end, " ") orelse break;
     }
     lex.skip(line, code_lang, &code_state);
+}
+
+fn codeHang(line: []const u8, room: usize) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < line.len and (line[i] == ' ' or line[i] == '\t')) : (i += 1) n += if (line[i] == ' ') 1 else 8 - n % 8;
+    const w = line[i .. std.mem.indexOfScalarPos(u8, line, i, ' ') orelse line.len];
+    const further = if (code_lang.known) 2 else if (@import("wrap.zig").marker(w) == .item) cellsOf(w) + 1 else 0;
+    return if ((n + further) * 2 < room) n + further else @min(further, 2);
 }
 
 fn flushPend() void {
@@ -2316,6 +2327,50 @@ fn flushPend() void {
 var link: [400]u8 = undefined;
 var link_n: usize = 0;
 var link_mid: usize = 0; // index of "](" in link, 0 while still in the text part
+
+var em: [160]u8 = undefined;
+var em_n: usize = 0;
+var em_ends = false;
+var last_c: u8 = ' ';
+var star_in_word = false;
+
+fn wordByte(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
+}
+
+fn emChar(c: u8) bool {
+    if (em_ends) {
+        if (c != '*' and !wordByte(c)) {
+            flushEm();
+            return false;
+        }
+        em_ends = false;
+        em_n -= 1;
+        flushEm();
+        star = true;
+        star_in_word = true;
+        return false;
+    }
+    if (em_n == em.len or c == '`' or c == '[' or c == '\n' or (c == '*' and last_c == ' ')) {
+        flushEm();
+        return false;
+    }
+    em[em_n] = c;
+    em_n += 1;
+    em_ends = c == '*';
+    last_c = c;
+    return true;
+}
+
+fn flushEm() void {
+    const n = em_n;
+    em_n = 0;
+    if (!em_ends) return put(em[0..n]);
+    em_ends = false;
+    put(if (color) look.on(if (heading) .live else if (remark) .text else .strong, .none, .{ .bold = heading or bold, .italic = true }) else "\x1b[3m");
+    put(em[1 .. n - 1]);
+    put(if (color) restyled() else "\x1b[23m");
+}
 
 fn linkChar(c: u8) bool {
     if (link_n == link.len or c == '\n') return false;
@@ -2362,6 +2417,8 @@ fn flushLink() void {
 }
 
 fn inline_(c: u8) void {
+    if (em_n > 0 and emChar(c)) return;
+    defer last_c = c;
     if (link_n > 0) {
         if (linkChar(c)) return;
         flushLink();
@@ -2390,11 +2447,19 @@ fn inline_(c: u8) void {
             star = false;
             bold = !bold;
             put(if (color) restyled() else if (bold) "\x1b[1m" else "\x1b[22m");
-        } else star = true;
+        } else {
+            star = true;
+            star_in_word = wordByte(last_c);
+        }
         return;
     }
     if (star) {
         star = false;
+        if (wordByte(c) and !star_in_word) {
+            em[0..2].* = .{ '*', c };
+            em_n = 2;
+            return;
+        }
         put("*");
     }
     put(&[_]u8{c});
@@ -2402,6 +2467,8 @@ fn inline_(c: u8) void {
 
 fn endLine() void {
     if (link_n > 0) flushLink();
+    if (em_n > 0) flushEm();
+    last_c = ' ';
     if (star) put("*");
     star = false;
     if (!lead and !fence) put(reset());
@@ -3663,6 +3730,30 @@ test "a table's columns line up under wide characters and signs; ---: aligns rig
 
 test "a reply's rows end between words, a list item's later rows under its text; a long line of code never starts at the edge" {
     try expectMd(" ● • " ++ "alpha beta " ** 6 ++ "alpha\n     beta " ++ "alpha beta " ** 3 ++ "end\n     " ++ "x = 1; " ** 10 ++ "x = \n     1; " ++ "x = 1; " ** 3 ++ "\n", "- " ++ "alpha beta " ** 10 ++ "end\n```\n" ++ "x = 1; " ** 14 ++ "\n```\n");
+}
+
+test "a long line of code: its rows end between words, further in than its first, and a string or comment keeps its color" {
+    try expectMd("     - " ++ "word " ** 14 ++ "\n       more\n", "```\n- " ++ "word " ** 14 ++ "more\n```\n");
+    try expectMd("       gh " ++ "word " ** 13 ++ "\n         moreover\n", "```sh\n  gh " ++ "word " ** 13 ++ "moreover\n```\n");
+    color = true;
+    defer color = false;
+    const got = try render(mdAll, .{"```sh\ngh x # " ++ "word " ** 14 ++ "more\n```\n"});
+    const row = got[std.mem.indexOfScalar(u8, got, '\n').? + 1 ..];
+    try tt.expect(std.mem.indexOf(u8, row, look.on(.comment, .none, .{})) != null);
+}
+
+test "*text* is in italics; a star in a word, beside a space or with no end stays" {
+    try expectMd(" ● everything except the list, very. and (so) end\n", "everything *except* the list, *very*. and (*so*) *end*\n");
+    for ([_][]const u8{ "2 * 3 * 4", "a*b*c", "*.zig and *.c", "*args, **kwargs", "*a*b", "*open", "*a `b", "f(*p, *q)" }) |s| {
+        const want = if (std.mem.eql(u8, s, "*args, **kwargs")) "*args, kwargs" else if (std.mem.eql(u8, s, "*a `b")) "*a b" else s;
+        var a: [64]u8 = undefined;
+        var b: [64]u8 = undefined;
+        try expectMd(try std.fmt.bufPrint(&a, " ● x {s}\n", .{want}), try std.fmt.bufPrint(&b, "x {s}\n", .{s}));
+    }
+    color = true;
+    defer color = false;
+    const got = try render(mdAll, .{"**a *b* c**\n"});
+    try tt.expect(std.mem.indexOf(u8, got, look.on(.strong, .none, .{ .bold = true, .italic = true })) != null);
 }
 
 test "markdown-lite: links, rules, task items; brackets that are not links print as typed" {

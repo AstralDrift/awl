@@ -116,7 +116,17 @@ fn before(s: Slot) Hang {
 }
 
 fn indentOf(i: usize, w: usize) usize {
-    return if (w < 20) 0 else @min(5, std.mem.indexOfNone(u8, line(i), " ") orelse 0);
+    if (w < 20) return 0;
+    const l = line(i);
+    var n: usize = 0;
+    var k: usize = 0;
+    while (k < l.len) if (l[k] == 27) {
+        k = escEnd(l, k);
+    } else if (l[k] == ' ') {
+        n += 1;
+        k += 1;
+    } else break;
+    return if (n < 5) n else @max(5, hangOf(l, w).cols);
 }
 
 /// Empty the current line (a "\r\x1b[K" rewrite).
@@ -309,6 +319,8 @@ fn wrap(l: []const u8, w: usize, hang: usize, out: []Row) []Row {
     var sp: usize = 0; // just after the last space seen, its column, and the color there
     var sp_cols: usize = 0;
     var sp_sgr: []const u8 = "";
+    var words = false;
+    var word: usize = 0;
     var i: usize = 0;
     while (i < l.len) {
         if (l[i] == 27) { // CSI ... m
@@ -323,6 +335,16 @@ fn wrap(l: []const u8, w: usize, hang: usize, out: []Row) []Row {
         const cw = cells(l[i .. i + k]);
         if (cols + cw > (if (a > 0) w - hang else w) and cols > 0) {
             if (n == out.len) return out[0..n];
+            if (l[i] == ' ' and words) {
+                out[n] = .{ .a = a, .b = i, .sgr = row_sgr };
+                n += 1;
+                while (i < l.len and l[i] == ' ') i += 1;
+                a = i;
+                row_sgr = sgr;
+                cols = 0;
+                words = false;
+                continue;
+            }
             if (sp > a) { // break after the row's last space, so words stay whole
                 out[n] = .{ .a = a, .b = sp, .sgr = row_sgr };
                 a = sp;
@@ -338,7 +360,14 @@ fn wrap(l: []const u8, w: usize, hang: usize, out: []Row) []Row {
         }
         i += k;
         cols += cw;
-        if (l[i - k] == ' ') { // a row may break after this
+        if (l[i - k] != ' ') {
+            words = true;
+            word += 1;
+            continue;
+        }
+        const comment_sign = word == 1 and sp > a and l[i - k - 1] == '#';
+        word = 0;
+        if (words and !comment_sign) { // a row may break after this
             sp = i;
             sp_cols = cols;
             sp_sgr = sgr;
@@ -746,6 +775,23 @@ test "new lines while scrolled up keep the view; OSC ended by ESC backslash" {
     feed("x\x1b]0;title\x1b\\y\n");
     try tt.expectEqualStrings("xy", line(lineCount() - 2));
     reset();
+}
+
+test "wrap: a row filled to its edge keeps its last word, and indentation alone is no row" {
+    var wr: [8]Row = undefined;
+    for ([_][3][]const u8{ .{ "ab cdefg hi", "ab cdefg", "hi" }, .{ "  abcdef hi", "  abcdef", "hi" }, .{ "  abcdefghi", "  abcdef", "ghi" }, .{ "abc d # note", "abc d ", "# note" } }) |c| {
+        const rs = wrap(c[0], 8, 2, &wr);
+        try tt.expectEqual(@as(usize, 2), rs.len);
+        for (rs, c[1..]) |x, want| try tt.expectEqualStrings(want, c[0][x.a..x.b]);
+    }
+}
+
+test "a block of code: a long line's later rows start under its own text" {
+    reset();
+    defer reset();
+    feed("\x1b[0m     \x1b[0m    deep in\n     \x1b[0m- item\n     plain\n   three\n     \n");
+    for ([_]usize{ 9, 7, 5, 3 }, 0..) |want, i| try tt.expectEqual(want, indentOf(i, 40));
+    try tt.expectEqual(@as(usize, 0), indentOf(0, 19));
 }
 
 test "selection: forward, backward, across lines, colors dropped; a click selects nothing" {

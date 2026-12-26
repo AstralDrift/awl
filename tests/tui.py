@@ -3594,6 +3594,24 @@ def cuts():
 cuts()
 
 
+def narrow_code():
+    """43 columns, a phone: rows of code end between words, further in than their first, none wider than the window."""
+    code = 'gh auth login --insecure-storage   # HTTPS, skip the SSH-key prompt\n  AWL_SANDBOX_HOME="$HOME/.config/gh" awl'
+    for args in ((), ("--full",)):
+        x = Tui([{"content": f"```bash\n{code}\n```\n```\n- a previous session stopped here, and this one goes on\n```\nthe end"}], cols=43, rows=30, args=args)
+        x.send("go\r")
+        x.until("the end")
+        time.sleep(0.4)
+        rows = [r.rstrip() for r in (x.view() if args else x.plain().replace("\r", "").split("\n"))]
+        at = next((i for i, r in enumerate(rows) if r.startswith("     gh auth login")), 0)
+        got = "\n".join(rows[at:at + 7])
+        check("43 columns%s: code breaks between words" % " ".join(("",) + args), "     gh auth login --insecure-storage\n" in got and re.search(r"^ {5,7}# HTTPS, skip the SSH-key prompt$", got, re.M) and re.search(r"^     - a previous session stopped here,( and)?\n       (and )?this one goes on$", "\n".join(rows), re.M) and all(len(r) <= 43 for r in rows[at:at + 7]), rows)
+        x.close()
+
+
+narrow_code()
+
+
 def job_wake():
     """A background job that finishes while the prompt sits empty wakes the model at once; with a draft
     being typed it waits for that prompt instead. A key in its notice is withheld either way."""
