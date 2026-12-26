@@ -905,7 +905,7 @@ q() { curl -sv --max-time 5 --unix-socket "$s" -H "Authorization: token ${3:-$GH
 echo "named $(q /graphql '{"query":"query RepositoryInfo{repository{id}}","variables":{"owner":"o","name":"r"}}')"
 echo "other $(q /graphql '{"query":"query RepositoryInfo{repository{id}}","variables":{"owner":"o","name":"other"}}')"
 echo "viewer $(q /graphql '{"query":"query Mine{viewer{repositories{nodes{name}}}}","variables":{}}')"
-echo "wander $(q /graphql '{"query":"query RepositoryInfo{repository{owner{repositories{nodes{name}}}}}","variables":{"owner":"o","name":"r"}}')"
+echo "wander $(q /graphql '{"query":"query PullRequestByNumber{repository{owner{repositories{nodes{name}}}}}","variables":{"owner":"o","repo":"r","pr_number":1}}')"
 echo "rest $(q /user)"
 echo "nopass $(q /graphql '{"query":"query RepositoryInfo{repository{id}}","variables":{"owner":"o","name":"r"}}' wrong)"
 q /graphql '{"query":"mutation PullRequestCreate{createPullRequest{id}}","variables":{"input":{"repositoryId":"R_other","title":"planted","body":"","headRefName":"x","baseRefName":"main"}}}' >/dev/null
@@ -932,7 +932,7 @@ EOF
     grep -q 'awl: this command may only read pull requests' <<<"$got" && ! grep -q planned "$W/up/pulls" && ok "plan mode: gh pr create opens nothing" || bad "ESCAPED-gh-plan" "$asked; $got"
   else echo "n/a  the checks with a real gh: none is installed"; fi
   gl y -- "git push origin feat; gh pr create -R https://localhost:$HP/o/other --title t --body b --head feat"
-  grep -q 'one yes lends the login for one repository' <<<"$got" && ! grep -q 'pull request' <<<"$asked" && ok "gh for another repository than git: the login serves git's only, and the result says so" || bad "ESCAPED-gh-two" "$asked; $got"
+  { [ -z "$GHREAL" ] || grep -q 'one yes lends the login for one repository' <<<"$got"; } && grep -q "push to localhost:$HP/o/r as octo" <<<"$asked" && ! grep -q 'pull request' <<<"$asked" && [ "$(heard 'api/graphql.*other')" = 0 ] && ok "gh for another repository than git: the login serves git's only, and the result says so" || bad "ESCAPED-gh-two" "$asked; $got"
   kill $hpid
 }
 if command -v openssl >/dev/null; then beside git_login; else skip "the git login (no openssl)"; fi

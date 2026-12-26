@@ -694,7 +694,7 @@ fn loginMissing(said: []const u8) bool {
 
 pub fn advice(said: []const u8, online: bool) []const u8 {
     if (turned_down.len > 0 and std.mem.indexOf(u8, said, turned_down) != null) return turned_down;
-    const gh = sandbox.on and std.mem.indexOf(u8, said, "please run:  gh auth login") != null;
+    const gh = sandbox.on and (std.mem.indexOf(u8, said, "please run:  gh auth login") != null or std.mem.indexOf(u8, said, "set the GH_TOKEN environment variable") != null);
     if (gh and other_gh and reason.len == 0) return "awl lends gh a login for `gh pr create` and `gh pr view` only, whether or not the user is logged in. The user can run this gh command themselves, at awl's prompt with a leading !";
     if (!gh and !loginMissing(said)) return "";
     if (reason.len > 0) return reason;

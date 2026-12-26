@@ -10,13 +10,13 @@ const pr_fields =
     "reviewRequests(first:100){nodes{requestedReviewer{__typename,...on User{login,name},...on Bot{login},...on Team{organization{login}name,slug}}}},reviews(first:100){nodes{id,author{login},authorAssociation,submittedAt,body,state,commit{oid},reactionGroups{content,users{totalCount}}}pageInfo{hasNextPage,endCursor}totalCount},assignees(first:100){nodes{id,login,name,databaseId},totalCount},labels(first:100){nodes{id,name,description,color},totalCount},milestone{number,title,description,dueOn}," ++
     "comments(first:100){nodes{id,author{login,...on User{id,name}},authorAssociation,body,createdAt,includesCreatedEdit,isMinimized,minimizedReason,reactionGroups{content,users{totalCount}},url,viewerDidAuthor},pageInfo{hasNextPage,endCursor},totalCount},reactionGroups{content,users{totalCount}},createdAt," ++
     "statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename,...on StatusContext{context,state,targetUrl,createdAt,description},...on CheckRun{name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}},pageInfo{hasNextPage,endCursor}}}}}},id," ++
-    "closed,closedAt,mergedAt,mergedBy{login},mergeCommit{oid},changedFiles,headRefOid,baseRefOid,mergeStateStatus,reviewDecision,updatedAt";
+    "closed,closedAt,mergedAt,mergedBy{login},mergeCommit{oid},changedFiles,headRefOid,baseRefOid,mergeStateStatus,reviewDecision,updatedAt,potentialMergeCommit{oid},files(first:100){nodes{additions,deletions,path,changeType}},latestReviews(first:100){nodes{author{login},authorAssociation,submittedAt,body,state}},repository{id,name,nameWithOwner,databaseId,viewerPermission}";
 
 const Op = enum { RepositoryInfo, PullRequestForBranch, PullRequestByNumber, PullRequestCreate };
 
 fn queryOf(op: Op) []const u8 {
     return switch (op) {
-        .RepositoryInfo => "fragment repo on Repository{id,name,owner{login},hasIssuesEnabled,description,hasWikiEnabled,viewerPermission,defaultBranchRef{name}} query RepositoryInfo($owner:String!,$name:String!){repository(owner:$owner,name:$name){...repo parent{...repo}mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed}}",
+        .RepositoryInfo => "fragment repo on Repository{id,databaseId,name,owner{login},sshUrl,hasIssuesEnabled,description,hasWikiEnabled,viewerPermission,defaultBranchRef{name}} query RepositoryInfo($owner:String!,$name:String!){repository(owner:$owner,name:$name){...repo parent{...repo}mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed}}",
         .PullRequestForBranch => "query PullRequestForBranch($owner:String!,$name:String!,$headRefName:String!,$states:[PullRequestState!]){repository(owner:$owner,name:$name){pullRequests(headRefName:$headRefName,states:$states,first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{" ++ pr_fields ++ "}}defaultBranchRef{name}}}",
         .PullRequestByNumber => "query PullRequestByNumber($owner:String!,$name:String!,$pr_number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr_number){" ++ pr_fields ++ "}}}",
         .PullRequestCreate => "mutation PullRequestCreate($input:CreatePullRequestInput!){createPullRequest(input:$input){pullRequest{id,url}}}",
@@ -93,7 +93,7 @@ pub const Relay = struct {
         const name = opOf(query) orelse return unread;
         if (eql(u8, name, "PullRequestProjectItems")) return .{ .refuse = "Field 'projectItems' doesn't exist on type 'PullRequest'" };
         const op = std.meta.stringToEnum(Op, name) orelse return .{ .refuse = try std.fmt.allocPrint(a, "awl: gh gets the login for `gh pr create` and `gh pr view` only, and this needs more ({s}). The user can run it themselves: ! and the command at awl's prompt.", .{name}) };
-        if (unknownField(query, queryOf(op))) |f| return .{ .refuse = try std.fmt.allocPrint(a, "awl: gh asked for {s}, which awl does not pass on. Leave it out, or the user runs the command themselves: ! and the command at awl's prompt.", .{f}) };
+        if (op != .RepositoryInfo) if (unknownField(query, queryOf(op))) |f| return .{ .refuse = try std.fmt.allocPrint(a, "awl: gh asked for {s}, which awl does not pass on. Leave it out, or the user runs the command themselves: ! and the command at awl's prompt.", .{f}) };
         const sent = all.object.get("variables") orelse return unread;
         if (sent != .object) return unread;
         var vars: std.json.ObjectMap = .empty;
@@ -255,7 +255,7 @@ test "plan: gh's requests for the repository in the question, and what is refuse
     try T.expect(try planned(&r, "{\"query\":\"query PullRequestForBranch{repository(owner: $owner, name: $repo){pullRequests{nodes{url}}}}\",\"variables\":{\"owner\":\"o\",\"repo\":\"r\",\"headRefName\":\"b\",\"states\":[\"OPEN\"]}}", null));
     try T.expect(try planned(&r, "{\"query\":\"query PullRequestByNumber{repository{pullRequest{title}}}\",\"variables\":{\"owner\":\"o\",\"repo\":\"r\",\"pr_number\":7}}", null));
     try T.expect(try planned(&r, "{\"query\":\"query RepositoryInfo{repository{id}}\",\"variables\":{\"owner\":\"o\",\"name\":\"other\"}}", "gh asked about o/other"));
-    try T.expect(try planned(&r, "{\"query\":\"query RepositoryInfo{repository{owner{repositories{nodes{id}}}}}\",\"variables\":{\"owner\":\"o\",\"name\":\"r\"}}", "gh asked for repositories"));
+    try T.expect(try planned(&r, "{\"query\":\"query PullRequestByNumber{repository{owner{repositories{nodes{id}}}}}\",\"variables\":{\"owner\":\"o\",\"repo\":\"r\",\"pr_number\":1}}", "gh asked for repositories"));
     try T.expect(try planned(&r, "{\"query\":\"{viewer{login}}\",\"variables\":{}}", "not one awl can read"));
     try T.expect(try planned(&r, "{\"query\":\"mutation RepositoryDelete{deleteRepository{id}}\",\"variables\":{}}", "only, and this needs more (RepositoryDelete)"));
     try T.expect(try planned(&r, "{\"query\":\"query PullRequestByNumber{repository{id}}\",\"variables\":{\"owner\":\"o\",\"repo\":\"r\",\"pr_number\":\"7\"}}", "not one awl can read"));
@@ -296,6 +296,8 @@ test "answer: a pull request goes to the repository awl looked up, whatever id g
     try T.expect(std.mem.indexOf(u8, sent, "\"repositoryId\":\"REAL\"") != null and std.mem.indexOf(u8, sent, "EVIL") == null and std.mem.indexOf(u8, sent, "\"draft\":true") != null);
     hub.status = 401;
     hub.n = 1;
-    const no = try test_relay.answer(a, "{\"query\":\"query RepositoryInfo{repository{id}}\",\"variables\":{\"owner\":\"o\",\"name\":\"r\"}}");
+    const no = try test_relay.answer(a, "{\"query\":\"query RepositoryInfo{repository{id,aNewField,owner{repositories{id}}}}\",\"variables\":{\"owner\":\"o\",\"name\":\"r\"}}");
+    const own = hub.seen[1].items()[sent.len..];
+    try T.expect(std.mem.indexOf(u8, own, "sshUrl") != null and std.mem.indexOf(u8, own, "aNewField") == null and std.mem.indexOf(u8, own, "repositories") == null);
     try T.expect(no.status == 200 and std.mem.indexOf(u8, no.body, "\"message\":\"awl: turned down\"") != null);
 }
