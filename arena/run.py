@@ -282,6 +282,8 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
     # a run that timed out inside one endless reply is the model running away, not the harness being slow
     if timed_out and not stalled and reqs and reqs[-1].get("cut") and reqs[-1].get("completion_tokens", 0) >= 8000:
         why = f"runaway: {reqs[-1]['completion_tokens']} tokens in one reply"
+    if not ok and not timed_out and p.returncode and not reqs:  # it never started: a refused flag, a missing program
+        why = f"exit {p.returncode} without a model request: see logs/{rid}.log"
     return {
         "harness": h, "task": task, "rep": rep, "success": ok, "probe": probe, "why": why, "timed_out": timed_out, "exit": p.returncode,
         "wall_s": round(wall, 2), "model_s": round(model_s, 2), "harness_s": round(wall - model_s, 2),
