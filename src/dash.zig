@@ -34,6 +34,8 @@ var n_lines: usize = 0;
 var sel: usize = 0; // index into lines; always a session line when there is one
 var sel_name_b: [72]u8 = undefined;
 var sel_name_n: usize = 0;
+var asked_delete_b: [72]u8 = undefined;
+var asked_delete_n: usize = 0;
 var top: usize = 0; // first list line shown
 var all_folders = false;
 var filter_b: [128]u8 = undefined;
@@ -476,7 +478,7 @@ fn key(k: Key) ?Action {
         .back, .del => if (r) |x| {
             if (isThis(x) or (x.has_live and x.live.alive)) {
                 flash(true, "in use: stop it first", .{});
-            } else startInput(.confirm_delete, "");
+            } else askDelete(x);
         },
         .char => |c| switch (c) {
             'q' => return .close,
@@ -558,6 +560,26 @@ fn startInput(m: Mode, text: []const u8) void {
     line_n = @min(text.len, line_b.len);
     @memcpy(line_b[0..line_n], text[0..line_n]);
     _ = marked.enter(line_b[0..line_n], .typed);
+}
+
+fn askDelete(r: *const Row) void {
+    const name = r.name();
+    asked_delete_n = if (name.len <= asked_delete_b.len) name.len else 0;
+    @memcpy(asked_delete_b[0..asked_delete_n], name[0..asked_delete_n]);
+    startInput(.confirm_delete, "");
+}
+
+fn deleteAsked() void {
+    rescan();
+    const x = for (rows) |*r| {
+        if (std.mem.eql(u8, r.name(), asked_delete_b[0..asked_delete_n])) break r;
+    } else return flash(true, "that session is no longer in the list: nothing deleted", .{});
+    if (isThis(x) or (x.has_live and x.live.alive)) return flash(true, "in use: stop it first", .{});
+    flash(false, "deleted “{s}”", .{short(x.title(), 40)});
+    var pb: [600]u8 = undefined;
+    agents.remove(x.path(&pb));
+    if (selected() == x) move(1);
+    rescan();
 }
 
 fn inputKey(k: Key) ?Action {
@@ -666,12 +688,7 @@ fn submit() ?Action {
             _ = agents.putSidecar(x.path(&pb), ".title", sent);
             rescan();
         },
-        .confirm_delete => if (r) |x| {
-            flash(false, "deleted “{s}”", .{short(x.title(), 40)});
-            agents.remove(x.path(&pb));
-            move(1);
-            rescan();
-        },
+        .confirm_delete => deleteAsked(),
     }
     return null;
 }
@@ -1976,10 +1993,50 @@ test "a deleted session's title is said whole when its tabs and accents show as 
     defer rows_mem.free();
     try t.expectEqual(@as(usize, 1), rows.len);
     try t.expectEqualStrings(title, selected().?.title());
-    startInput(.confirm_delete, "");
+    askDelete(selected().?);
     _ = inputKey(.{ .char = 'y' });
     try t.expect(!sys.exists(p));
     try t.expectEqualStrings("deleted “a       b       c       d       e" ++ "\u{301}" ** 70 ++ "”", flash_b[0..flash_n]);
+}
+
+test "y deletes the session the question was about, or nothing" {
+    const t = std.testing;
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var rb: [64]u8 = undefined;
+    const root = try std.fmt.bufPrint(&rb, "/tmp/awl-test-ask-{d}", .{linux.getpid()});
+    var eb: [96]u8 = undefined;
+    const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "XDG_STATE_HOME={s}", .{root})};
+    sys.envp = &e;
+    session.setMeta("m", session.start_cwd);
+    session.create(session.start_meta);
+    var pb: [600]u8 = undefined;
+    const kept = try std.fmt.bufPrint(&pb, "{s}", .{session.path});
+    session.close();
+    defer {
+        agents.remove(kept);
+        var zb: [600]u8 = undefined;
+        for ([_][]const u8{ "/awl/sessions", "/awl", "" }) |sub| _ = linux.rmdir(sys.z(&zb, std.fmt.bufPrint(&eb, "{s}{s}", .{ root, sub }) catch ""));
+    }
+    _ = agents.putSidecar(kept, ".title", "kept");
+    selectName(std.fs.path.basename(kept));
+    sel_job = 0;
+    rescan();
+    defer rows_mem.free();
+    try t.expectEqual(@as(usize, 1), rows.len);
+    askDelete(selected().?);
+    const gone_from_the_list = &asked_delete_b[0];
+    gone_from_the_list.* ^= 1;
+    _ = inputKey(.{ .char = 'y' });
+    try t.expect(sys.exists(kept));
+    try t.expectEqualStrings("that session is no longer in the list: nothing deleted", flash_b[0..flash_n]);
+    askDelete(selected().?);
+    const was = this_name;
+    defer this_name = was;
+    this_name = std.fs.path.basename(kept);
+    _ = inputKey(.{ .char = 'y' });
+    try t.expect(sys.exists(kept));
+    try t.expectEqualStrings("in use: stop it first", flash_b[0..flash_n]);
 }
 
 test "wrap breaks at spaces and keeps prefixes" {

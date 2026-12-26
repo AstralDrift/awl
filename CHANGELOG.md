@@ -13,6 +13,11 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   `off` sends none, `default` returns to `--effort`, `AWL_REASONING` and the profile, and no argument shows the
   current one. A background agent or subagent started afterwards inherits it. After a server refused an effort,
   `/effort` says so, and the next `/effort LEVEL` or `/effort default` is sent again.
+- The agents view deletes the session its question was about. When the list changed while it waited, `y` deleted the one selected
+  then, also the conversation at the prompt; and a session that another awl had started on meanwhile is now kept.
+- `AWL_TIMEOUT` over 2097 seconds is kept; 2098 gave up after less than a second, 3600 after 25 minutes.
+- awl no longer hangs at the first command when `~/.gitconfig` has very many `safe.directory` or `filter` lines, and settings
+  after the first 16 KB of them, such as your name, reach the sandbox.
 - Typing `/` at the start of a prompt opens the commands under it, as `/` after a space opens the skills: the
   built-ins, the prompt commands and the skills, filtered as you type. ↑↓ choose, Tab fills the highlighted
   one in, Esc closes. Enter runs a name typed in full, as before; on `/` alone, on part of a name, or after ↑↓
