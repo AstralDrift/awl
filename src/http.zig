@@ -179,7 +179,7 @@ fn ready(fd: sys.fd_t, events: i16) Error!void {
     var second: sys.fd_t = -1;
     defer if (second >= 0) sys.close(second);
     var tries: u32 = 0;
-    var first_may_answer_a_probe = true;
+    var worked = false;
     while (true) {
         const gone = (sys.nowNs() - from) / std.time.ns_per_ms;
         const left: u64 = if (total < 0) look_ms else @as(u64, @intCast(total)) -| gone;
@@ -190,15 +190,16 @@ fn ready(fd: sys.fd_t, events: i16) Error!void {
         if (!may_replace_dead or !info.mute()) {
             if (second >= 0) sys.close(second);
             second = -1;
+            worked = false;
             continue;
         }
         if (second >= 0) {
             const state = if (tcpInfo(second)) |i| i.state else 0;
-            if (state == tcp_established) {
-                if (first_may_answer_a_probe) {
-                    first_may_answer_a_probe = false;
-                    continue;
-                }
+            const worked_at_the_last_look = worked;
+            worked = worked or state == tcp_established or state == tcp_closed_by_peer;
+            if (worked) {
+                const first_may_answer_a_probe = !worked_at_the_last_look;
+                if (first_may_answer_a_probe) continue;
                 may_replace_dead = false;
                 resetUnsent(fd);
                 return error.Lost;
@@ -209,12 +210,12 @@ fn ready(fd: sys.fd_t, events: i16) Error!void {
         }
         second = dialPeer(fd);
         tries = 0;
-        first_may_answer_a_probe = true;
     }
 }
 
 const tcp_established = 1;
 const tcp_syn_sent = 2;
+const tcp_closed_by_peer = 8;
 
 const TcpInfo = extern struct {
     state: u8,
@@ -626,10 +627,24 @@ fn becomeAdminOfOwnNetwork() !void {
 }
 
 test "a connection that died without a word is given up only when the server takes a new one" {
+    const server = struct {
+        fn startClosingIdle(l: sys.fd_t, first_after_ms: i32) sys.Error!linux.pid_t {
+            const pid = try sys.check(linux.fork());
+            if (pid > 0) return @intCast(pid);
+            var after_ms = first_after_ms;
+            while (true) {
+                const new: sys.fd_t = @intCast(sys.check(linux.accept4(l, null, null, linux.SOCK.CLOEXEC)) catch linux.exit_group(1));
+                var none: [0]linux.pollfd = .{};
+                _ = sys.poll(&none, 0, after_ms);
+                after_ms = 0;
+                sys.close(new);
+            }
+        }
+    };
     const pid = try sys.check(linux.fork());
     if (pid == 0) {
         becomeAdminOfOwnNetwork() catch linux.exit_group(no_namespace);
-        deadConnections() catch |e| {
+        deadConnections(server.startClosingIdle) catch |e| {
             std.debug.print("{s}\n", .{@errorName(e)});
             linux.exit_group(1);
         };
@@ -641,7 +656,7 @@ test "a connection that died without a word is given up only when the server tak
     try std.testing.expectEqual(0, st);
 }
 
-fn deadConnections() !void {
+fn deadConnections(startClosingIdle: *const fn (sys.fd_t, i32) sys.Error!linux.pid_t) !void {
     const was = .{ Limits.now(), mute_is_dead_ms, look_ms, may_replace_dead };
     defer {
         was[0].restore();
@@ -652,10 +667,12 @@ fn deadConnections() !void {
     until = 0;
     idle_ms = 1500;
     mute_is_dead_ms = 200;
-    look_ms = 100;
-    const Case = struct { say: []const u8, dead: bool = true, network_down: bool = false, may_replace_dead: bool = true, want: Error };
+    const look_ms_in_tests = 100;
+    look_ms = look_ms_in_tests;
+    const Case = struct { say: []const u8, dead: bool = true, network_down: bool = false, may_replace_dead: bool = true, closes_idle: bool = false, want: Error };
     for ([_]Case{
         .{ .say = "dead, and the server takes a new one", .want = error.Lost },
+        .{ .say = "dead, and the server closes a new one that sends nothing", .closes_idle = true, .want = error.Lost },
         .{ .say = "dead, but this request replaced one before", .may_replace_dead = false, .want = error.Timeout },
         .{ .say = "no new connection opens either", .network_down = true, .want = error.Timeout },
         .{ .say = "the server has the request and thinks", .dead = false, .want = error.Timeout },
@@ -677,6 +694,12 @@ fn deadConnections() !void {
         try sendAll(fd, "request");
         var b: [8]u8 = undefined;
         errdefer std.debug.print("{s}\n", .{c.say});
+        const closer = if (c.closes_idle) try startClosingIdle(l, look_ms_in_tests * 3 / 2) else 0;
+        defer if (closer > 0) {
+            _ = linux.kill(closer, .KILL);
+            var st: u32 = 0;
+            _ = linux.wait4(closer, &st, 0, null);
+        };
         try std.testing.expectError(c.want, recv(fd, &b));
         try std.testing.expectEqual(c.may_replace_dead and c.want != error.Lost, may_replace_dead);
         const still_sends_the_request = tcpInfo(fd).?.state == tcp_established;

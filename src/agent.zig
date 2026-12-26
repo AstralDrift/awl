@@ -1811,10 +1811,12 @@ pub var run_secs: f64 = 0;
 /// One run: from a prompt until the model stops, is stopped or fails. Its `end` record says how.
 pub fn run() Outcome {
     const t0 = sys.nowNs();
-    addMcpTools();
+    const stopped = cancelled_before_start;
+    cancelled_before_start = false;
+    if (!stopped) addMcpTools();
     const files0 = tools.files_changed.n;
     const used0 = token_use;
-    const o = runSteps();
+    const o = if (stopped) notStarted() else runSteps();
     var ub: [48]u8 = undefined;
     var lb: [128]u8 = undefined;
     var cb: [32]u8 = undefined;
@@ -1834,6 +1836,14 @@ pub fn run() Outcome {
         session.eventEnd();
     }
     return o;
+}
+
+pub var cancelled_before_start = false;
+
+fn notStarted() Outcome {
+    run_secs = 0;
+    ui.interrupted();
+    return .cancelled;
 }
 
 /// The MCP servers' tools join the request before its first send: the servers started with awl

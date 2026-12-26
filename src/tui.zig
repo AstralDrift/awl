@@ -376,7 +376,7 @@ pub fn repl() u8 {
             setMode(true);
             ed.putBack();
             ui.userEcho(t);
-            listing.waitForAnswer();
+            agent.cancelled_before_start = listing.cancelledInWait();
             agent.say(t, "user");
             runAgent(&ed);
             if (screen.on) ui.raw("") else ui.write("\n");
@@ -390,7 +390,7 @@ pub fn repl() u8 {
             agent.withhold(&wake_note);
             const note = std.mem.trimEnd(u8, wake_note.items(), "\n");
             ui.background(note);
-            listing.waitForAnswer();
+            agent.cancelled_before_start = listing.cancelledInWait();
             agent.wake(note);
             wake_note.reset();
             runAgent(&ed);
@@ -446,7 +446,7 @@ pub fn repl() u8 {
         defer msg.free();
         msg.add(sent);
         if (!from_file) attach(.{ .bytes = text }, &msg);
-        listing.waitForAnswer();
+        agent.cancelled_before_start = listing.cancelledInWait();
         agent.user(msg.items(), given);
         agent.noteSkills();
         runAgent(&ed);
@@ -2188,8 +2188,7 @@ fn command(text: []const u8, marked_text: marked.Text) ?bool {
         tools.advisorCommand(std.mem.trim(u8, text[8..], " "), &o);
         ui.note("{s}", .{ui.eachLine(o.items())});
     } else if (eq(u8, text, "/compact")) {
-        listing.waitForAnswer();
-        if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
+        if (listing.cancelledInWait()) ui.interrupted() else if (!agent.compactNow()) ui.note("nothing to compact yet", .{});
     } else if (eq(u8, text, "/usage")) {
         var o = Buf.init(256 << 10);
         defer o.free();
@@ -2884,7 +2883,7 @@ fn modelPicker() void {
 /// Switch model. `ctx` 0: ask the server for this model's window (kept as is when it
 /// does not say) and whether it takes images, so trimming, compaction and read follow the new model.
 fn switchModel(id: []const u8, ctx: u64, vision: ?bool) void {
-    listing.waitForAnswer();
+    _ = listing.cancelledInWait();
     agent.setModel(id);
     if (ctx > 0) {
         agent.setWindow(ctx);

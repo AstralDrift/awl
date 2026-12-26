@@ -73,12 +73,9 @@ fn askAndHandOver(cfg: llm.Cfg, want: []const u8, parent: linux.pid_t, to: sys.f
     linux.exit_group(0);
 }
 
-pub fn waitForAnswer() void {
-    waitOrCancel() catch |e| if (e == error.Cancel) leaveTheCancelToTheTurn();
-}
-
-fn leaveTheCancelToTheTurn() void {
-    _ = linux.kill(linux.getpid(), .INT);
+pub fn cancelledInWait() bool {
+    waitOrCancel() catch |e| return e == error.Cancel;
+    return false;
 }
 
 pub fn waitOrCancel() http.Error!void {

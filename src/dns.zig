@@ -395,7 +395,7 @@ test "dns: strangers' replies, a silent server, a slow one that no other answers
             fn slow(on: *const TestServers) bool {
                 const a = on.next(0);
                 var other = [1]linux.pollfd{.{ .fd = on.fds[1], .events = linux.POLL.IN, .revents = 0 }};
-                const other_asked = (sys.check(sys.poll(&other, 1, 1200)) catch return false) > 0;
+                const other_asked = (sys.check(sys.poll(&other, 1, 800)) catch return false) > 0;
                 if (other_asked) TestServers.say(on.fds[1], &on.next(1), .{ 10, 0, 0, 2 });
                 TestServers.say(on.fds[0], &a, .{ 10, 0, 0, 1 });
                 return !other_asked;
