@@ -154,7 +154,7 @@ fn leaveFull() void {
     screen.on = false;
     ui.redraw = null;
     out(vector.hide());
-    out(mouse_off ++ "\x1b[?25h\x1b[?1049l");
+    out(mouse_off ++ "\x1b[r\x1b[?25h\x1b[?1049l");
     const t = screen.all();
     out(t);
     if (t.len > 0 and t[t.len - 1] != '\n') out("\r\n");
@@ -660,7 +660,11 @@ fn stepAside() void {
     if (editor) |e| if (e.up and !modal) e.aside();
 }
 
+var resizes: usize = 0;
+
 fn resized() void {
+    sys.screen_lost.store(true, .monotonic);
+    resizes +%= 1;
     ui.redrawAll();
     if (screen.on or ui.busy or modal or dash.on) return;
     ui.sceneEnd();
@@ -3375,12 +3379,17 @@ const Editor = struct {
         while (self.in_i == self.in_n) {
             // A Ctrl-C pressed just as a turn ended arrives as SIGINT: treat it as the key.
             if (screen.on) { // full screen: redraw when the window changes size
+                var lost = resizes;
                 while (!(http.wait(terminal.fd, 250) catch return 3)) {
                     if (self.woken()) return null;
                     if (tellRest()) break;
                     selcopy.expire();
                     sys.event_fd = selcopy.pollFd();
                     var redraw = sys.termRows() != full_size[0] or sys.termCols() != full_size[1];
+                    if (!modal and lost != resizes) {
+                        lost = resizes;
+                        redraw = true;
+                    }
                     if (!modal and watching() and sys.nowNs() -| last_poll > std.time.ns_per_s) redraw = pollAgents() or redraw;
                     if (redraw) fullDraw();
                 }

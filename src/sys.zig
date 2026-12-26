@@ -38,7 +38,14 @@ pub fn writeAll(fd: fd_t, bytes: []const u8) Error!void {
     if (written(fd, bytes) < bytes.len) return if (last_errno == .ACCES or last_errno == .PERM) error.Access else error.Sys;
 }
 
+pub var screen_lost: std.atomic.Value(bool) = .init(true);
+
 pub fn written(fd: fd_t, bytes: []const u8) usize {
+    if (fd == stdout or fd == stderr) screen_lost.store(true, .monotonic);
+    return putFrame(fd, bytes);
+}
+
+pub fn putFrame(fd: fd_t, bytes: []const u8) usize {
     var n: usize = 0;
     while (n < bytes.len) n += check(linux.write(fd, bytes[n..].ptr, bytes.len - n)) catch |e| {
         if (e == error.Interrupted) continue;

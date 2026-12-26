@@ -81,6 +81,7 @@ fn wentOn(_: linux.SIG) callconv(.c) void {
     const errno = sys.last_errno;
     defer sys.last_errno = errno;
     stops +%= 1;
+    sys.screen_lost.store(true, .monotonic);
     continued = true;
     wake();
 }
@@ -154,6 +155,7 @@ fn dropTyped() void {
 fn dropOutput() void {
     const TCOFLUSH = 1;
     _ = linux.ioctl(tty, linux.T.CFLSH, TCOFLUSH);
+    sys.screen_lost.store(true, .monotonic);
 }
 
 fn empty() void {

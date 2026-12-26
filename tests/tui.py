@@ -52,10 +52,12 @@ READ = 0.6  # a key sooner than half a second after a question is drawn does not
 ASKS = " Esc \x1b"  # the key of a question, as it is sent: no other row has it
 
 
-def screen(data, rows, cols):
-    """What a terminal shows after `data`: its rows, scrolled-off ones first, and the cursor (row, column)."""
-    g = [[" "] * cols for _ in range(rows)]
+def screen(data, rows, cols, blank=" "):
+    """What a terminal shows after `data`: its rows, scrolled-off ones first, and the cursor (row, column).
+    `blank`: what stands where nothing was written, taken off a row's end."""
+    g = [[blank] * cols for _ in range(rows)]
     top = y = x = 0  # g[top:] is the window
+    end = 0  # rows of the scroll region from the top, 0: the whole window, whose rows are kept when they scroll off
     saved = (0, 0)
     s = data.decode("utf-8", "replace")
     i = 0
@@ -63,10 +65,14 @@ def screen(data, rows, cols):
     def down():
         nonlocal y, top
         y += 1
-        if y == rows:
+        if y == end:
+            y -= 1
+            g.pop(top)
+            g.insert(top + y, [blank] * cols)
+        elif y == rows:
             y -= 1
             top += 1
-            g.append([" "] * cols)
+            g.append([blank] * cols)
 
     while i < len(s):
         c = s[i]
@@ -78,6 +84,11 @@ def screen(data, rows, cols):
                     saved = (y, x)
                 elif s[i - 1] == "8":
                     y, x = saved
+                elif s[i - 1] == "M" and y:
+                    y -= 1
+                elif s[i - 1] == "M":
+                    g.pop(top + (end or rows) - 1)
+                    g.insert(top, [blank] * cols)
                 continue
             if m.group(0)[1] in "]_" or m.group(1)[:1] in ("?", ">"):
                 continue
@@ -95,15 +106,17 @@ def screen(data, rows, cols):
             elif op == "H":
                 p = [int(v or 1) for v in m.group(1).split(";")]
                 y, x = min(p[0], rows) - 1, (p[1] if len(p) > 1 else 1) - 1
+            elif op == "r":
+                end, y, x = int(m.group(1).partition(";")[2] or 0), 0, 0
             elif op == "L":
                 for _ in range(n):
-                    g.insert(top + y, [" "] * cols)
+                    g.insert(top + y, [blank] * cols)
                     g.pop()
             elif op in "JK":
                 row = g[top + y]
-                row[x:] = [" "] * (cols - min(x, cols))
+                row[x:] = [blank] * (cols - min(x, cols))
                 if op == "J":
-                    g[top + y + 1:] = [[" "] * cols for _ in range(rows - y - 1)]
+                    g[top + y + 1:] = [[blank] * cols for _ in range(rows - y - 1)]
             continue
         i += 1
         if c == "\r":
@@ -119,7 +132,7 @@ def screen(data, rows, cols):
             if wide:
                 g[top + y][x + 1] = ""
             x += 1 + wide
-    return ["".join(r).rstrip() for r in g], (y, x)
+    return ["".join(r).rstrip(blank).replace(blank, " ") for r in g], (y, x)
 
 
 STATE = re.compile(r"   (WORKING|NEEDS YOU|RETRYING)\b")  # the state line of a turn that runs
@@ -2865,12 +2878,18 @@ def grid(data, rows, cols):
     """The screen a full-screen view leaves after `data`: cursor moves (H), erases (K, J), text; colors ignored."""
     g = [[" "] * cols for _ in range(rows)]
     y = x = 0
+    end = rows  # of the scroll region
     s = data.decode("utf-8", "replace")
     i = 0
     while i < len(s):
         c = s[i]
         if c == "\x1b":
             m = re.match(r"\x1b\[([?0-9;]*)([A-Za-z])", s[i:])
+            if s[i:i + 2] == "\x1bM":
+                if y == 0:
+                    g.pop(end - 1)
+                    g.insert(0, [" "] * cols)
+                y = max(y - 1, 0)
             if not m:
                 o = re.match(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)?", s[i:])
                 i += len(o.group(0)) if o else 2
@@ -2879,6 +2898,8 @@ def grid(data, rows, cols):
             if op == "H":
                 p = [int(v) if v else 1 for v in arg.split(";")] if arg else [1, 1]
                 y, x = min(p[0], rows) - 1, (p[1] if len(p) > 1 else 1) - 1
+            elif op == "r":
+                end, y, x = int(arg.partition(";")[2] or rows), 0, 0
             elif op == "K" or (op == "J" and arg in ("", "0")):
                 g[y][x:] = [" "] * (cols - x)
                 if op == "J":
@@ -2889,6 +2910,9 @@ def grid(data, rows, cols):
             continue
         if c == "\r":
             x = 0
+        elif c == "\n" and y == end - 1 < rows - 1:
+            g.pop(0)
+            g.insert(y, [" "] * cols)
         elif c == "\n":
             y = min(y + 1, rows - 1)
         elif c >= " ":
@@ -4712,8 +4736,7 @@ def wide_window():
         pump(b"wide done", 10)
         pump(b"", 0.5)
         if full:
-            last = raw[raw.rindex(b"\x1b[?2026h"):].decode("utf-8", "replace")  # the last frame: each row is put at its place
-            rows = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", x).rstrip() for x in re.split(r"\x1b\[\d+;1H", last)[1:]]
+            rows = rows_of(raw, 60, 200)[-60:]
             said = [r for r in rows if "word" in r]
             check("--full, 200 columns: prose wraps at 100", len(said) >= 8 and 90 < max(map(len, said)) <= 103, [len(r) for r in said])
             check("--full, 200 columns: code and tables use the window", any(code in r for r in rows) and any(cell in r for r in rows), rows)
@@ -4844,15 +4867,24 @@ def full_screen():
         os.execve(AWL, [AWL, "--full"], dict(env, AWL_URL=f"http://127.0.0.1:{port7}", XDG_STATE_HOME=os.path.join(d, "state"), EDITOR="true", VISUAL=""))
     fcntl.ioctl(f7, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     out = [b""]
+    seen = []  # every read so far: a frame has only the rows that changed
+
+    def take():
+        try:
+            seen.append(os.read(f7, 65536))
+        except OSError:
+            return False
+        out[0] += seen[-1]
+        return True
+
+    def rows():
+        return rows_of(b"".join(seen), 24, 80)[-24:]
 
     def until(pat, t=3.0):
         end = time.time() + t
         while pat.encode() not in out[0] and time.time() < end:
-            if select.select([f7], [], [], 0.05)[0]:
-                try:
-                    out[0] += os.read(f7, 65536)
-                except OSError:
-                    break
+            if select.select([f7], [], [], 0.05)[0] and not take():
+                break
         return pat.encode() in out[0]
 
     def after_leave(pat, t=3.0):  # `pat` printed after the switch back to the normal screen
@@ -4861,11 +4893,8 @@ def full_screen():
             parts = out[0].split(b"\x1b[?1049l", 1)
             if len(parts) == 2 and pat.encode() in parts[1]:
                 return True
-            if select.select([f7], [], [], 0.05)[0]:
-                try:
-                    out[0] += os.read(f7, 65536)
-                except OSError:
-                    break
+            if select.select([f7], [], [], 0.05)[0] and not take():
+                break
         return False
 
     check("--full enters the alternate screen with wheel reports", until("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h"), out[0][:120])
@@ -4887,19 +4916,17 @@ def full_screen():
     out[0] = b""
     os.write(f7, b"\x1b[5~" * 12)  # far past the top
     until("no such text", 0.6)  # read the frames
-    frame = out[0].split(b"\x1b[?2026h")[-1]
-    check("PgUp past the top shows the first page, not a blank view", VERSION in frame and b"row 1\x1b" in frame, frame[-300:])
+    check("PgUp past the top shows the first page, not a blank view", any(VERSION.decode() in t for t in rows()) and any(t.endswith("row 1") for t in rows()), rows())
     out[0] = b""
     os.write(f7, b"\x1b[<65;10;5M" * 30)  # wheel down to the bottom
     until("row 60")
     until("no such text", 0.6)  # every frame: the first read can end inside one drawn on the way down
-    check("wheel down returns to the bottom", b"row 60" in out[0] and b"PgDn" not in out[0].split(b"row 60")[-1], out[0][-200:])
+    check("wheel down returns to the bottom", any(t.endswith("row 60") for t in rows()) and not any("PgDn" in t for t in rows()), rows())
     # copy on select: a drag in the view highlights the text and copies it on release (OSC 52)
     until("no such text", 0.6)  # read the whole last frame
-    frame = out[0].split(b"\x1b[?2026h")[-1]
-    shown = {int(r): re.sub(rb"\x1b\[[0-9;]*m", b"", t) for r, t in re.findall(rb"\x1b\[(\d+);1H\x1b\[0m(.*?)\x1b\[0m\x1b\[K", frame)}
+    shown = {r: t.encode() for r, t in enumerate(rows(), 1)}
     r50 = next((r for r, t in shown.items() if t.endswith(b"row 50")), None)
-    check("copy on select: row 50 found in the frame", r50 is not None and shown.get(r50 + 1, b"").endswith(b"row 51"), frame[-300:])
+    check("copy on select: row 50 found in the frame", r50 is not None and shown.get(r50 + 1, b"").endswith(b"row 51"), rows())
     r50 = r50 or 1
     want = shown.get(r50, b"")[1:] + b"\n" + shown.get(r50 + 1, b"")[:3]
 
@@ -4944,6 +4971,92 @@ def full_screen():
 
 
 full_screen()
+
+
+def full_screen_rows():
+    """--full sends only the rows that changed: the screen is the one whole frames make, a key and a line of a reply cost
+    a row or two, and all rows are sent again once the terminal may have lost some."""
+    line = "The loader opens the file again for each request \u00b7 \u65e5\u672c\u8a9e\u306e\u6587\u7ae0 \u2705 so the cache never warms up. "
+    text = "\n\n".join("## Step %d\n\n- point %d\n- another\n\n%s\n\n```\nconst a%d = %d;\n\n\treturn a;\n```" % (i, i, line * 2, i, i) for i in range(12))
+    d = tempfile.mkdtemp()
+    sp = os.path.join(d, "s.json")
+    json.dump([{"content": text}, {"content": text + "\n\nAll steps told.", "pace": 0.01}, {"content": text, "pace": 0.01}], open(sp, "w"))
+
+    def drawn(b):
+        """The rows in `b`, in the order they were sent."""
+        return [int(r) for r in re.findall(rb"\x1b\[(\d+);1H\x1b\[0m", b)]
+
+    for name, size, pictures in (("80 columns", (24, 80), False), ("with a picture", (40, 160), True)):
+        srv_r = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+        g = Glass(d, "http://127.0.0.1:" + srv_r.stdout.readline().decode().strip(), *size, args=("--full",), pictures=pictures, AWL_TITLE="off")  # a title would make the next frame whole
+        every = list(range(1, size[0] + 1))
+        window = lambda: g.rows()[0][-size[0]:]
+        g.until("\u203a ".encode())
+        g.wait(0.5)
+
+        def sent(f, t=1.0):
+            """What awl sends after `f`."""
+            n = len(g.out)
+            f()
+            g.wait(t)
+            return g.out[n:]
+
+        def same(what):
+            """The screen all bytes so far made is the one a whole frame draws on an empty one."""
+            was = window()
+            whole = sent(lambda: os.kill(g.pid, signal.SIGWINCH))
+            now = rows_of(whole, *size)
+            check("--full, %s: the screen %s is the one a whole frame draws" % (name, what), drawn(whole)[:size[0]] == every and now == was,
+                  (drawn(whole), [x for x in zip(was, now) if x[0] != x[1]][:3]))
+
+        g.keys(b"go\r")
+        g.until(b"a11 = 11")
+        g.wait(0.5)
+        same("after a reply")
+        one = sent(lambda: g.keys(b"k"))
+        check("--full, %s: a typed key sends its row and no other" % name, drawn(one) == [size[0] - 1] and len(one) < 200, one)
+        for keys, what in ((b"\x1b[5~", "a page up"), (b"\x1b[<64;5;5M" * 5, "scrolled up"), (b"\x1b[<65;5;5M" * 3, "scrolled down"),
+                           (b"\x1b[<0;9;6M\x1b[<32;30;9M", "with a selection"), (b"\x1b[<0;30;9m\x1b[F", "back at the end")):
+            g.keys(keys)
+            g.wait(0.4)
+            same(what)
+        n = len(g.out)
+        g.keys(b"\x7fmore\r")
+        g.until(b"All steps told.", 20)
+        g.wait(0.7)
+        run = g.out[n:]
+        frames = run.count(b"\x1b[?2026h")
+        check("--full, %s: a frame of a running reply sends a few rows" % name, frames > 20 and len(drawn(run)) < frames * size[0] / 4, (frames, len(drawn(run)), len(run)))
+        same("after a reply that came in pieces")
+        if pictures:
+            regions = [int(x) for x in re.findall(rb"\x1b\[1;(\d+)r", g.out)]
+            check("--full: rows with the picture stay out of the scroll", g.pics() > 0 and len(regions) > 0 and max(regions) <= size[0] - 4, (g.pics(), regions[:9]))
+
+        def paused():
+            os.kill(g.pid, signal.SIGSTOP)
+            time.sleep(0.1)
+            os.kill(g.pid, signal.SIGCONT)
+
+        def there_and_back():
+            for r in (size[0] - 4, size[0]):
+                fcntl.ioctl(g.f, termios.TIOCSWINSZ, struct.pack("HHHH", r, size[1], size[1] * 10, r * 20))
+
+        for f, what in ((lambda: os.kill(g.pid, signal.SIGWINCH), "after a signal of a new size at the same size (dtach, screen)"), (paused, "after a stop and continue"),
+                        (there_and_back, "after a window made smaller and larger again before awl looked")):
+            got = drawn(sent(f))
+            check("--full, %s: %s every row is drawn at once, with no key" % (name, what), got[:size[0]] == every, got)
+        g.keys(b"more\r")
+        g.wait(1)
+        time.sleep(0.4)  # the frames of this time are not read: Ctrl-C drops them
+        g.keys(b"\x03")
+        g.wait(1.2)
+        same("after Ctrl-C dropped frames on their way")
+        g.close()
+        srv_r.kill()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+full_screen_rows()
 
 
 def agents_view():
@@ -10608,7 +10721,7 @@ def approvals():
                 os.chdir(s.d)
                 os.execve(AWL, [AWL, *args], s.env)
             fcntl.ioctl(s.f, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
-            s.full, s.size, s.out = "--full" in args, size, b""
+            s.full, s.size, s.out, s.all = "--full" in args, size, b"", b""
             s.until("\u203a ")
             time.sleep(0.15)
 
@@ -10617,9 +10730,11 @@ def approvals():
             while pat.encode() not in s.out and time.time() < end:
                 if select.select([s.f], [], [], 0.02)[0]:
                     try:
-                        s.out += os.read(s.f, 1 << 20)
+                        got = os.read(s.f, 1 << 20)
                     except OSError:
                         break
+                    s.out += got
+                    s.all += got
             return pat.encode() in s.out
 
         def send(s, b, t=0.3):
@@ -10635,9 +10750,11 @@ def approvals():
             return asked
 
         def screen(s):
-            """What is on the screen, as rows: each positioned row's newest text (--full, the agents view), or the stream's lines."""
+            """What is on the screen, as rows: all of them (--full), each positioned row's newest text (the agents view), or the stream's lines."""
+            if s.full:
+                return screen(s.all, *s.size, blank="\0")[0][-s.size[0]:]  # with the spaces a row was cut after
             t = s.out.decode("utf-8", "replace")
-            if not (s.full or "\x1b[?1049h" in t or "\x1b[1;1H" in t):
+            if not ("\x1b[?1049h" in t or "\x1b[1;1H" in t):
                 return [l.rstrip("\r") for l in sgr_re.sub("", t.replace("\x1b[B", "\n")).split("\n")]
             at = {}
             for r, c, x in re.findall(r"\x1b\[(\d+);(\d+)H(.*?)(?=\x1b\[\d+;\d+H|\Z)", t, re.S):
@@ -10771,9 +10888,10 @@ def approvals():
     t.send(b"hi\r", 0.8)
     t.send(b"go\r", 0.2)
     t.send(b"\x1b[5~\x1b[5~", 0.2)
-    top = t.screen()[0]
+    first_row = lambda: re.split(" +[\u2191\u2193] ", t.screen()[0])[0]
+    top = first_row()
     t.until("no such text", 2.5)
-    check("--full: what you read stays in place while wrapped lines arrive", "text " in top and t.screen()[0] == top and any(" new · PgDn" in l for l in t.screen()), (top, t.screen()[:3]))
+    check("--full: what you read stays in place while wrapped lines arrive", "text " in top and first_row() == top and any(" new · PgDn" in l for l in t.screen()), (top, t.screen()[:3]))
     t.send(b"\x1b[F", 0.4)
     check("--full: End returns to the newest output", any("the last line" in l for l in t.screen()), t.screen()[-8:])
     t.close()
@@ -10785,7 +10903,7 @@ def approvals():
 
     t = Term([bash(long)], ("--full",), (24, 100))
     t.ask()
-    t.out = b""
+    t.out, t.all, t.size = b"", b"", (24, 50)
     fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 50, 0, 0))
     check("approve --full: the question is asked again at the window's new size", t.until(ASKS, 2) and t.shown().endswith(long), t.shown()[-200:])
     t.close()
@@ -10830,6 +10948,7 @@ def approvals():
         t, p, live, asks = agent(hostile + long, (40, 120), args)
         asks("run a command")
         check(tag + "its status file holds the whole command", live().get("ask") == "run a command: bash " + hostile + long, live().get("ask", "")[-200:])
+        t.full = False  # the agents view sends all of its rows each time
         t.send(b"\x1b[D", 1.0)
         got = t.shown()
         check(tag + "the agents view shows the whole command", got.startswith("run a command: bash echo a\\u{1b}[2K") and got.endswith("echo last" + long), got[-300:])
@@ -11945,8 +12064,7 @@ def true_rows():
             t.until("over")
             time.sleep(0.4)
             if full:
-                last = t.out.rfind(b"\x1b[1;1H")
-                rows = grid(t.out[last:], 40, cols)
+                rows = grid(t.out, 40, cols)
             else:
                 rows = rows_of(t.out, 100, cols)
             said = [l for l in rows if re.search(r"a{5}|check run|all good|far far", l)]
