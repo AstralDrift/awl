@@ -1747,7 +1747,7 @@ pub fn content(s0: []const u8) void {
     if (first) {
         texts += 1;
         reply.reset();
-        if (hold_text) held_text.reset() else textStarts();
+        if (hold_text) held_text.reset() else if (!adding) textStarts();
     }
     reply.add(s);
     started = true;
@@ -1785,7 +1785,9 @@ pub fn addToReply(text: []const u8) void {
     whole.add(reply.items());
     if (whole.len > 0) whole.add("\n\n");
     whole.add(text);
-    if (oneshot and reply.len > 0 and !quiet and !json_out) answerPart("\n");
+    adding = reply.len > 0;
+    defer adding = false;
+    if (oneshot and adding and !quiet and !json_out) answerPart("\n");
     content(text);
     endMessage();
     reply.reset();
@@ -1795,6 +1797,7 @@ pub fn addToReply(text: []const u8) void {
 var unsent_text = Buf.init(32 << 20);
 var stdout_mid_line = false;
 pub var hold_text = false;
+var adding = false;
 var held_text = Buf.init(32 << 20);
 
 fn textStarts() void {
@@ -1807,9 +1810,13 @@ fn textOut(s: []const u8) void {
     if (stdoutTty()) writeSafe(sys.stdout, s) else answerPart(s);
 }
 
-pub fn freeText(to: enum { stdout, stderr }) void {
+pub fn dropHeld() void {
+    held_text.reset();
+}
+
+pub fn freeText(to: enum { stdout, stderr }) bool {
     hold_text = false;
-    if (held_text.len == 0) return;
+    if (held_text.len == 0) return false;
     reply_text = .{};
     if (to == .stdout) {
         textStarts();
@@ -1818,6 +1825,7 @@ pub fn freeText(to: enum { stdout, stderr }) void {
     } else writeSafe(sys.stderr, held_text.items());
     reply_text = .{};
     held_text.reset();
+    return true;
 }
 
 fn answerPart(s: []const u8) void {

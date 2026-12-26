@@ -626,7 +626,8 @@ its place ([settings.md](settings.md)).
   tool call goes to stdout as always.
 - **Settled takes evidence.** `done` counts only when its text quotes a command that ran, or a file that was opened or
   changed, since the doubt was given its number, or words of yours. So the test that passed earlier, with the guess in
-  it, does not count. Words of yours count when they share a word with the doubt, or when the text beside them says what
+  it, does not count. A quote is whole words, in `backticks` or in quotes; of yours it takes eight letters at least.
+  Words of yours count when they share a word with the doubt, or when the text beside them says what
   they answer. A guess about what tests check ("the tests probably don't cover this") closes nothing, neither as `done`
   nor as `skip`. awl can tell that a check ran and what a quote is about, not that it was the right check or that the
   quote is a good answer.
@@ -637,9 +638,12 @@ its place ([settings.md](settings.md)).
   summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again.
 - **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:
   ran a command that does more than read). A question you ask is answered as before. When the run is near its step
-  limit, its deadline or its token budget (a fifth left), awl does not ask, it only names. When no whole reply comes to
-  its question, the answer from before stands, with the doubts named; once the model has gone back to work, the run ends
-  as any other. Subagents and plan mode's reasoning are left out.
+  limit, its deadline or its token budget (a fifth left), awl does not ask, it only names. Its question ends when it is
+  time for the final report (`AWL_DEADLINE`). When no whole reply comes to it, or none after the model closed the doubts,
+  the answer from before stands, with the doubts named. Once the model has gone back to work, the run ends as any other,
+  and when it brings no answer after that, `awl -p` prints the one from before. Esc at awl's question, or a message of
+  yours, ends it; doubts of a run you stopped earlier come back only in a run that does work. Subagents and plan mode's
+  reasoning are left out.
 
 What it costs: about 200 tokens in every request (a rule in the prompt and `todo`'s `doubt`), and in a run with open
 doubts the requests that settle them. In a window known to be under 64K tokens awl sends neither text, so that it takes

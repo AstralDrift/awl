@@ -557,7 +557,7 @@ fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
     return null;
 }
 
-fn byAwl(e: *const Event) bool {
+pub fn byAwl(e: *const Event) bool {
     return if (e.rec.opt("by")) |by| std.mem.eql(u8, by, "awl") else awlNote(e.text);
 }
 

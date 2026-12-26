@@ -133,7 +133,12 @@ time      answer     the model's words
 ```
 
 `left out` does not say that the work is wrong, nor that nobody checked: look at the calls after that time. `no answer`: the run
-ended without one. A run holds 32 at most; `more of that run, not shown` counts the others. `--full` shows each sentence whole.
+ended without one. A run holds 1024 at most; `more of that run, not shown` counts the others. What is said again in the same words is
+one row, at its first time. `--full` shows a row whole: 320 bytes at most, cut around the words that guess.
+
+With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","text":…}`, `run` counting the runs of the session from
+1, and `{"type":"doubts_not_shown","run":1,"n":…}` where there were more. A doubt that the model put on its checklist itself is in the
+run's `end` record, not here.
 
 ### Across sessions
 

@@ -88,6 +88,7 @@ const Page = struct {
     calls: usize = 0,
     thoughts: usize = 0,
     answer: ?[]const u8 = null,
+    runs: usize = 0,
     prompts: usize = 0,
     requests: usize = 0,
     answers: usize = 0,
@@ -303,7 +304,10 @@ const Page = struct {
 
     fn doubt(p: *Page, e: *const log.Event) !void {
         switch (e.kind) {
-            .prompt => if (eq(u8, e.rec.str("by"), "user") or eq(u8, e.rec.str("by"), "parent") or !e.rec.has("by")) try p.held(""),
+            .prompt => if (!log.byAwl(e) and !eq(u8, e.rec.str("by"), "steer")) {
+                try p.held("");
+                p.runs += 1;
+            },
             .reply => {
                 doubts.at = e.t;
                 doubts.scan(e.reasoning);
@@ -321,6 +325,7 @@ const Page = struct {
         if (more == 0) return;
         if (!p.json) return p.wrap(&p.list, 0, 4, try p.number("    more of that run, not shown: ", more));
         begin(&p.list, "doubts_not_shown", null);
+        num(&p.list, "run", p.runs);
         num(&p.list, "n", more);
         p.list.add("}\n");
     }
@@ -331,6 +336,7 @@ const Page = struct {
         if (p.json) {
             var b: [24]u8 = undefined;
             begin(o, "doubt", if (d.t) |ms| @import("session.zig").stamp(ms, &b) else null);
+            num(o, "run", p.runs);
             str(o, "answer", how);
             str(o, "text", d.text());
             return o.add("}\n");
@@ -728,8 +734,8 @@ test "doubts: a row each, by run, with whether the run's last answer or what awl
         \\
     );
     try expectView(s[0 .. std.mem.indexOf(u8, s, "{\"awl\":\"end\"").? - 1], .doubts, 100, true,
-        \\{"type":"doubt","t":"2026-12-12T10:00:01.000Z","answer":"left out","text":"A tab in a name is unlikely."}
-        \\{"type":"doubt","t":"2026-12-12T10:00:01.000Z","answer":"named","text":"I'll assume UTF-8 input files."}
+        \\{"type":"doubt","t":"2026-12-12T10:00:01.000Z","run":1,"answer":"left out","text":"A tab in a name is unlikely."}
+        \\{"type":"doubt","t":"2026-12-12T10:00:01.000Z","run":1,"answer":"named","text":"I'll assume UTF-8 input files."}
         \\
     );
     try expectView("{\"awl\":\"0.6.1\",\"model\":\"m0\",\"cwd\":\"/p\"}", .doubts, 100, false, "no doubt found: awl looks for English phrases in what the model wrote\n");

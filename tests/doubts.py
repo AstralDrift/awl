@@ -269,6 +269,45 @@ def broken_off():
         same((r.rc, said), (0, f'First answer.\n\nNot settled:\n- "Blank lines are left out. {SPACES}" {WORDS}'))
 
 
+def closed_and_silent():
+    """A todo call is an answer to awl, not work: when nothing comes after it, the answer from before stands, in both formats."""
+    skip = todo(("D1: left as they are", "skip"))
+    want = "First answer.\n\nNot settled:\n- left as they are"
+    for name, *then in ("empty", {"content": ""}, {"content": ""}, {"content": ""}), ("refused", {"status": 400, "content": "no"}):
+        turns = (WRITE, {"content": "First answer."}, skip, *then)
+        r = Run(*turns)
+        same((name, r.rc, r.out, r.end()["outcome"]), (name, 0, want + "\n", "done"))
+        j = json.loads(Run(*turns, args=("--output-format", "json", "-p", TASK)).out)
+        same((name, j["status"], j["response"]), (name, "SUCCESS", want))
+
+
+def never_lost():
+    """A run that fails, or brings no report, after more work still prints the last whole answer it had, once, and has failed."""
+    r = Run(WRITE, {"content": "First answer."}, CHECK, {"status": 400, "content": "no"})
+    assert r.rc == 1 and r.out.startswith("First answer.\n\nNot settled:\n- ") and r.end()["outcome"] == "failed", (r.rc, r.out)
+    r = Run(WRITE, {"content": "First answer."}, CHECK, CHECK, CHECK, {"content": ""}, env={"AWL_MAX_STEPS": "5"})
+    assert r.rc == 1 and r.out.startswith("First answer.\n\nNot settled:\n- "), (r.rc, r.out)
+    r = Run(WRITE, {"content": "First answer."}, CHECK, CHECK, CHECK, {"content": "Report."}, env={"AWL_MAX_STEPS": "5"})
+    assert r.rc == 1 and r.out.startswith("Report.\n\nNot settled:\n- "), (r.rc, r.out)
+
+
+def dropped():
+    """What a connection cut in the middle of a reply left behind is not on stdout: that reply is asked for again."""
+    cut = {"content": "The work is done and everything ", "cut": 6}
+    r = Run(WRITE, cut, CHECK, {"content": "f.py is written. I assumed that a line with only spaces in it does not come up."})
+    same((r.rc, r.out), (0, "f.py is written. I assumed that a line with only spaces in it does not come up.\n"))
+
+
+def in_time():
+    """awl's question does not outlast AWL_DEADLINE: at the stop point the answer from before stands."""
+    t = time.time()
+    r = Run(WRITE, {"content": "First answer."}, {"content": "Late.", "delay": 30}, env={"AWL_DEADLINE": "5"})
+    took = time.time() - t
+    assert r.rc == 0 and r.out.startswith("First answer.\n\nNot settled:\n- ") and took < 9, (r.rc, r.out, took)
+    c = Run({"content": "Yes."}, args=("-c", "-p", "is it done?"), d=r.d)
+    same((len(c.sent), c.out), (1, "Yes.\n"))
+
+
 def works_on():
     """Once the model has gone back to work, a failure is one, and a deadline brings the report: the first answer is from before that work."""
     r = Run(WRITE, {"content": "First answer."}, CHECK, {"status": 400, "content": "no"})
@@ -338,6 +377,26 @@ def list_killed():
     a = Run(todo(("are blanks kept?", "doubt")), {**CHECK, "delay": 30}, during=stop)
     b = Run(todo(("is the order kept?", "doubt")), {"content": "Done."}, args=("-c", "-p", "go on"), d=a.d)
     same(b.results()[-1], "Checklist (current):\n[?] D2 is the order kept?\n[?] D1 are blanks kept?\n(0/2 done)")
+    a = Run(todo(("are blanks kept?", "doubt")), {**CHECK, "delay": 30}, during=stop)
+    b = Run({"content": "D1: I typed this."}, {"content": "Done."}, {"content": "Done."}, args=("-c", "-p", "D7: a line of mine"), d=a.d)
+    assert "are blanks kept?" in b.out and "D7" not in b.out and "a line of mine" not in b.out, b.out
+
+
+def killed_later():
+    """Killed after its doubts were given back and one was closed: each is held once, as it was, with its number."""
+    def stop(r, p):
+        while not os.path.exists(r.log) or sum(1 for _ in open(r.log)) < 6:
+            time.sleep(0.02)
+        time.sleep(0.2)
+        p.send_signal(signal.SIGKILL)
+    port = {**WRITE, "reasoning": SPACES + " I'll assume the port is 8080."}
+    done = todo(("D1 `python3 f.py` drops it", "done"), ("look", "doing"))
+    a = Run(port, {"content": "Done."}, CHECK, done, done, {**CHECK, "delay": 30}, during=stop)
+    b = Run({"content": "Done."}, {"content": "Done."}, {"content": "Done."}, args=("-c", "-p", "go on"), d=a.d)
+    asked = b.sent[1][-1]["content"]
+    assert "\nD2: I'll assume the port is 8080." in asked and "\nD1: " not in asked and asked.count("8080") == 1, asked
+    same((b.out.count("8080"), SPACES in b.out), (1, False))
+    same([b.end()[k] for k in ("doubts_settled", "doubts_open")], [1, 1])
 
 
 def subagent():
@@ -358,7 +417,7 @@ def log_view():
     assert "left out   Blank lines are left out." in text and "named      I'll assume UTF-8" in text, text
 
 
-CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, few, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view]
+CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, few, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view]
 
 
 def run(f):

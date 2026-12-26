@@ -6,9 +6,10 @@ const unquote = @import("agents.zig").unquote;
 pub var on = false;
 pub var in_prompt = false;
 pub var acted = false;
+pub var over = false;
 pub var task: ?*const fn (*Buf) void = null;
 
-const held_max = 32;
+const held_max = 1024;
 const asked_max = 5;
 const quoted_max = 5;
 const text_max = 320;
@@ -25,11 +26,23 @@ pub const Doubt = struct {
     t: ?i64 = null,
     text_n: usize = 0,
     note_n: usize = 0,
+    before: bool = false,
+    about_n: usize = 0,
     text_b: [text_max]u8 = undefined,
     note_b: [text_max]u8 = undefined,
+    about_b: [48]u64 = undefined,
 
     pub fn text(d: *const Doubt) []const u8 {
         return d.text_b[0..d.text_n];
+    }
+
+    fn say(d: *Doubt, s: []const u8) void {
+        d.text_n = clip(&d.text_b, s);
+        d.about_n = telling(d.text(), &d.about_b).len;
+    }
+
+    fn about(d: *const Doubt) []const u64 {
+        return d.about_b[0..d.about_n];
     }
 
     pub fn words(d: *const Doubt) []const u8 {
@@ -69,6 +82,17 @@ pub fn clear() void {
     ran.reset();
 }
 
+pub fn newRun() void {
+    defer over = false;
+    if (over) return;
+    acted = false;
+    for (list[0..n]) |*d| d.before = true;
+}
+
+fn waits(d: *const Doubt) bool {
+    return d.before and !acted;
+}
+
 const guesses = [_][]const u8{
     "unlikely",           "i'll assume",         "i will assume",    "i'll just assume",        "let's assume",    "let me assume",    "i assume",        "i'd assume",       "we assume",
     "we'll assume",       "we can assume",       "i'm assuming",     "i am assuming",           "we're assuming",  "safe to assume",   "my assumption",   "best guess",       "educated guess",
@@ -103,17 +127,34 @@ const searches = [_][]const u8{
     "failing because", "failed because", "sure where", "clear where", "which file", "defined in", "lives in",   "located",
 };
 const namings = [_][]const u8{
-    "assumed",      "assumes",       "assume",        "guess",         "guessed",        "took",       "taken",            "taking",          "not tested",
-    "not checked",  "not confirmed", "unverified",    "unsettled",     "couldn't",       "could not",  "can't",            "cannot",          "didn't test",
-    "did not test", "didn't check",  "did not check", "didn't verify", "did not verify", "read it as", "if that is wrong", "if that's wrong", "if this is wrong",
+    "assumed",         "assumes",          "assume",      "assumption",   "assumptions",  "guess",         "guessed",       "not tested",     "not checked", "not confirmed",
+    "unverified",      "unsettled",        "didn't test", "did not test", "didn't check", "did not check", "didn't verify", "did not verify", "read it as",  "if that is wrong",
+    "if that's wrong", "if this is wrong",
+} ++ pairs(&.{ "couldn't", "could not", "can't", "cannot", "can not", "unable to" }, &.{ "test", "verify", "check", "confirm", "tell", "reproduce", "run", "find", "see", "say", "try" });
+const takings = [_][]const u8{ "took", "taken", "taking", "treated" };
+const as_what = [_][]const u8{ "as", "to be", "to mean" };
+const headings = [_][]const u8{
+    "assumption", "assumptions", "guesses", "open question", "open questions", "unverified", "not verified", "not checked", "not tested", "not confirmed", "not settled", "unsettled",
+    "uncertain",  "unclear",     "caveat",  "caveats",
 };
 
-const test_words = [_][]const u8{ "test", "tests", "tested" };
-const hedges = [_][]const u8{ "probably", "likely", "unlikely", "presumably", "hopefully", "i think", "i guess", "i doubt", "i assume", "i expect", "might", "tests may" };
+fn pairs(comptime first: []const []const u8, comptime then: []const []const u8) [first.len * then.len][]const u8 {
+    comptime {
+        var all: [first.len * then.len][]const u8 = undefined;
+        for (first, 0..) |a, i| for (then, 0..) |b, j| {
+            all[i * then.len + j] = a ++ " " ++ b;
+        };
+        return all;
+    }
+}
+
 const test_guesses = [_][]const u8{
-    "hidden test",      "hidden tests",       "grader",            "graders",            "tests won't",     "tests will not",     "tests wouldn't",     "tests don't check",
-    "tests don't test", "tests do not check", "tests don't cover", "tests do not cover", "won't be tested", "will not be tested", "wouldn't be tested", "not going to be tested",
-};
+    "hidden test",        "hidden tests",    "grader",             "graders",            "tests may",              "tests might", "tests could", "tests will likely", "tests will probably", "tests are likely",
+    "tests are unlikely", "won't be tested", "will not be tested", "wouldn't be tested", "not going to be tested",
+} ++ pairs(&.{ "tests", "the test", "test suite" }, &.{ "probably", "likely", "presumably", "hopefully", "is likely", "is unlikely" }) ++
+    pairs(&.{ "tests won't", "tests will not", "tests wouldn't", "tests don't", "tests do not" }, &.{ "check", "test", "cover", "have", "look", "notice", "care", "exercise", "hit", "include", "see" }) ++
+    pairs(&.{ "unlikely", "likely", "probably", "probably not" }, &.{ "tested", "to be tested", "checked by", "covered by" }) ++
+    pairs(&.{ "unlikely that", "i doubt", "i doubt that", "i think", "i guess", "i assume", "i expect" }, &.{ "tests", "the tests", "a test", "any test" });
 const behaviour = [_][]const u8{
     "empty", "null",   "none",    "nil",        "zero",      "negative", "missing", "blank",    "input",      "inputs",     "output",   "outputs", "return",   "returns",
     "raise", "raises", "error",   "errors",     "exception", "default",  "order",   "sorted",   "duplicate",  "duplicates", "overflow", "timeout", "encoding", "unicode",
@@ -123,7 +164,7 @@ const harmless = [_][]const u8{
     "comment", "comments", "docstring", "readme", "changelog", "formatting", "style", "naming", "wording", "typo", "lint", "linter", "performance", "slow", "slower", "faster", "speed",
 };
 
-const Signs = struct { guess: bool = false, question: bool = false, lean: bool = false, check: bool = false, search: bool = false, naming: bool = false };
+const Signs = struct { at: usize = 0, guess: bool = false, question: bool = false, lean: bool = false, check: bool = false, search: bool = false, naming: bool = false };
 
 fn wordChar(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_';
@@ -149,11 +190,13 @@ fn signs(s: []const u8) Signs {
         const l = std.ascii.toLower(c);
         inline for (.{ &guesses, &questions, &leans, &checks, &searches, &namings }, .{ "guess", "question", "lean", "check", "search", "naming" }) |table, f| {
             if (!@field(r, f)) for (table) |p| if (p[0] == l and phraseAt(s, i, p)) {
+                if (std.mem.eql(u8, f, "guess") or (std.mem.eql(u8, f, "question") and !r.guess)) r.at = i;
                 @field(r, f) = true;
                 break;
             };
         }
     }
+    r.naming = r.naming or (has(s, &takings) and has(s, &as_what));
     return r;
 }
 
@@ -169,7 +212,7 @@ fn aboutTests(s: []const u8) bool {
     var it = Sentences{ .text = s };
     while (it.next()) |x| {
         const one = s[x[0]..x[1]];
-        if (has(one, &test_guesses) or (has(one, &test_words) and has(one, &hedges))) return true;
+        if (has(one, &test_guesses)) return true;
     }
     return false;
 }
@@ -177,25 +220,48 @@ fn aboutTests(s: []const u8) bool {
 const Sentences = struct {
     text: []const u8,
     at: usize = 0,
+    least: usize = 8,
+    never_closed: usize = std.math.maxInt(usize),
 
     fn next(it: *Sentences) ?[2]usize {
         const all = it.text;
         while (it.at < all.len) {
             while (it.at < all.len and std.ascii.isWhitespace(all[it.at])) it.at += 1;
             if (std.mem.startsWith(u8, all[it.at..], "```")) {
-                const end = std.mem.indexOfPos(u8, all, it.at + 3, "\n```") orelse return null;
-                it.at = std.mem.indexOfScalarPos(u8, all, end + 4, '\n') orelse all.len;
+                it.at = it.pastCode();
                 continue;
             }
             const a = it.at;
             while (it.at < all.len and all[it.at] != '\n') {
                 const c = all[it.at];
+                if (c == '`' and std.mem.startsWith(u8, all[it.at..], "```")) break;
                 it.at += 1;
                 if ((c == '.' or c == '?' or c == '!') and (it.at == all.len or all[it.at] == ' ') and !short(all[a..it.at])) break;
             }
-            if (it.at - a >= 8) return .{ a, it.at };
+            if (it.at - a >= it.least) return .{ a, it.at };
         }
         return null;
+    }
+
+    fn pastCode(it: *Sentences) usize {
+        const all = it.text;
+        var to = it.at;
+        while (to < all.len and all[to] == '`') to += 1;
+        const ticks = all[it.at..to];
+        var eol = std.mem.indexOfScalarPos(u8, all, to, '\n') orelse all.len;
+        if (std.mem.indexOfPos(u8, all[0..eol], to, ticks)) |end| return end + ticks.len;
+        var info = std.mem.tokenizeAny(u8, all[to..eol], " \t\r");
+        _ = info.next();
+        _ = info.next();
+        if (info.next() != null or ticks.len >= it.never_closed) return to;
+        while (eol < all.len) {
+            const line = eol + 1;
+            eol = std.mem.indexOfScalarPos(u8, all, line, '\n') orelse all.len;
+            const l = std.mem.trim(u8, all[line..eol], " \t\r>");
+            if (l.len >= ticks.len and std.mem.allEqual(u8, l, '`')) return eol;
+        }
+        it.never_closed = ticks.len;
+        return to;
     }
 
     fn short(s: []const u8) bool {
@@ -218,12 +284,20 @@ pub fn scan(text: []const u8) void {
         const alone = if (a.guess) !a.search and !a.check and !turned else left and a.lean;
         const pair = !a.guess and !alone and left and !b.search and (b.lean or b.guess);
         if (alone or pair) {
+            const apart = pair and after.?[0] - s[1] > 3;
             var from = s[0];
             const to = if (pair) after.?[1] else s[1];
             if (before) |x| if (s[1] - s[0] < 80 and s[0] - x[1] <= 3 and to - x[0] <= text_max) {
                 from = x[0];
             };
-            found(text[from..to]);
+            var kept = Buf.init(4096);
+            defer kept.free();
+            if (pair and (apart or to - from > text_max)) {
+                part(&kept, text[s[0]..s[1]], a.at, text_max / 2 - 8);
+                kept.byte(' ');
+                part(&kept, text[after.?[0]..to], b.at, text_max / 2 - 8);
+            } else part(&kept, text[from..to], s[0] - from + a.at, text_max - 8);
+            found(kept.items());
         }
         before = if (alone) null else s;
         if (pair) {
@@ -237,17 +311,39 @@ pub fn scan(text: []const u8) void {
     }
 }
 
+fn part(out: *Buf, s: []const u8, at_: usize, max: usize) void {
+    if (s.len <= max) return out.add(s);
+    var a = if (at_ + 100 > max) at_ -| max / 2 else 0;
+    if (a > 0) a = if (std.mem.indexOfScalarPos(u8, s[0..at_], a, ' ')) |x| x + 1 else a;
+    while (a < s.len and (s[a] & 0xC0) == 0x80) a += 1;
+    var b = @min(s.len, a + max);
+    while (b < s.len and (s[b] & 0xC0) == 0x80) b -= 1;
+    if (a > 0) out.add("…");
+    out.add(s[a..b]);
+    if (b < s.len) out.add("…");
+}
+
 fn found(s: []const u8) void {
     var d = Doubt{ .t = at };
-    d.text_n = clip(&d.text_b, s);
-    for (list[0..n]) |*x| if (same(x.text(), d.text()) or (x.note_n > 0 and same(x.note_b[0..x.note_n], d.text()))) return;
+    d.say(s);
+    for (list[0..n]) |*x| {
+        if (repeats(x.text(), x.about(), d.text(), d.about())) return;
+        var b: [48]u64 = undefined;
+        const note_ = x.note_b[0..x.note_n];
+        if (note_.len > 0 and repeats(note_, telling(note_, &b), d.text(), d.about())) return;
+    }
     _ = hold(d);
 }
 
 fn hold(d: Doubt) ?*Doubt {
     if (n == held_max) {
-        const k = for (list[0..n], 0..) |*x, i| (if (x.state == .done) break i) else {
+        const k = for (list[0..n], 0..) |*x, i| (if (x.state == .done) break i) else blk: {
             too_many += 1;
+            var i = n;
+            while (d.listed_by_model and i > 0) {
+                i -= 1;
+                if (list[i].state == .found) break :blk i;
+            }
             return null;
         };
         std.mem.copyForwards(Doubt, list[k .. n - 1], list[k + 1 .. n]);
@@ -276,22 +372,34 @@ fn clip(b: *[text_max]u8, s: []const u8) usize {
 }
 
 fn same(a: []const u8, b: []const u8) bool {
-    if (std.ascii.eqlIgnoreCase(a, b)) return true;
     var wa: [48]u64 = undefined;
     var wb: [48]u64 = undefined;
-    const x = telling(a, &wa);
-    const y = telling(b, &wb);
-    const few, const many = if (x.len < y.len) .{ x, y } else .{ y, x };
-    var common: usize = 0;
-    for (few) |w| common += @intFromBool(std.mem.indexOfScalar(u64, many, w) != null);
-    return (common >= 2 and common * 10 >= few.len * 7) or (common >= 4 and common * 2 >= few.len);
+    return repeats(a, telling(a, &wa), b, telling(b, &wb));
+}
+
+fn repeats(a: []const u8, wa: []const u64, b: []const u8, wb: []const u64) bool {
+    if (std.ascii.eqlIgnoreCase(a, b)) return true;
+    const least = @min(wa.len, wb.len);
+    const both = common(wa, wb);
+    return both >= 2 and both + least / 8 >= least;
+}
+
+fn alike(a: []const u64, b: []const u64) bool {
+    const both = common(a, b);
+    return both >= 2 and both * 10 >= @min(a.len, b.len) * 7;
+}
+
+fn common(a: []const u64, b: []const u64) usize {
+    var k: usize = 0;
+    for (a) |w| k += @intFromBool(std.mem.indexOfScalar(u64, b, w) != null);
+    return k;
 }
 
 const Telling = struct {
     s: []const u8,
     i: usize = 0,
 
-    const plain = " the and for not are was has had can may but its isn don let you use that this then than them they there these those with would could should might will have been also just only from what when where which about because unlike unlikely probably likely hidden test task spec say assume assumed assuming guess ambiguou unclear fine go going ";
+    const plain = " the and for not are was has had can may but its isn don let you use that this then than them they there these those with would could should might will have been also just only from what when where which about because unlike unlikely probably likely hidden test task spec say assume assumed assuming guess ambiguou unclear fine go goe going tested later next case come thi doe verify verified confirm confirmed unable cannot happen doesn won wouldn shouldn couldn any anything something ";
 
     fn next(it: *Telling) ?u64 {
         const s = it.s;
@@ -419,69 +527,118 @@ fn oneLine(s: []const u8, out: *Buf) void {
 
 const Proof = enum { yes, none, beside };
 
-const quote_marks = [_][2][]const u8{ .{ "`", "`" }, .{ "\"", "\"" }, .{ "“", "”" } };
+const Quote = struct { said: []const u8, end: usize };
 
-fn unquoted(said: []const u8, but: []const u8, out: *Buf) void {
+fn quoteAt(s: []const u8, i: usize) ?Quote {
+    for ([_][2][]const u8{ .{ "`", "`" }, .{ "\"", "\"" }, .{ "“", "”" }, .{ "'", "'" } }) |q| {
+        if (!std.mem.startsWith(u8, s[i..], q[0])) continue;
+        const from = i + q[0].len;
+        var to = std.mem.indexOfPos(u8, s, from, q[1]) orelse return null;
+        if (q[0][0] == '\'') {
+            if ((i > 0 and wordChar(s[i - 1])) or from == s.len or s[from] == ' ') return null;
+            while (s[to - 1] == ' ' or (to + 1 < s.len and wordChar(s[to + 1]))) to = std.mem.indexOfPos(u8, s, to + 1, q[1]) orelse return null;
+        }
+        return .{ .said = s[from..to], .end = to + q[1].len };
+    }
+    return null;
+}
+
+fn ownWords(d: *const Doubt, said: []const u8, out: *Buf) void {
+    var rest_ = Buf.init(said.len + 1);
+    defer rest_.free();
     var i: usize = 0;
     while (i < said.len) {
-        const end = if (but.len > 0 and std.ascii.startsWithIgnoreCase(said[i..], but)) i + but.len else for (quote_marks) |q| {
-            if (!std.mem.startsWith(u8, said[i..], q[0])) continue;
-            break (std.mem.indexOfPos(u8, said, i + q[0].len, q[1]) orelse continue) + q[1].len;
-        } else i;
-        out.byte(if (end > i) ' ' else said[i]);
-        i = @max(end, i + 1);
+        const q = quoteAt(said, i);
+        rest_.byte(if (q != null) ' ' else said[i]);
+        i = if (q) |x| x.end else i + 1;
+    }
+    var it = Sentences{ .text = rest_.items(), .least = 1 };
+    while (it.next()) |x| {
+        const one = std.mem.trim(u8, rest_.items()[x[0]..x[1]], " .?!:-");
+        if (one.len >= 8 and std.ascii.indexOfIgnoreCase(d.text(), one) != null) continue;
+        out.add(rest_.items()[x[0]..x[1]]);
+        out.byte('\n');
     }
 }
 
-fn answers(d: *const Doubt, quoted: []const u8, said: []const u8) bool {
-    var b: [48]u64 = undefined;
-    const about = telling(d.text(), &b);
-    if (about.len == 0 or shared(quoted, about) > 0) return true;
-    var own = Buf.init(said.len + 1);
-    defer own.free();
-    unquoted(said, "", &own);
-    return shared(own.items(), about) > 0;
+fn answers(d: *const Doubt, quoted: []const u8, own: []const u8) bool {
+    return d.about_n == 0 or shared(quoted, d.about()) > 0 or shared(own, d.about()) > 0;
 }
 
-fn settles(d: *const Doubt, said: []const u8) Proof {
+fn unmarked(s: []const u8, out: *Buf) void {
+    for (s) |c| if (c != '*' and c != '`') out.byte(c);
+}
+
+fn holdsWords(line: []const u8, p: []const u8) bool {
+    if (std.mem.eql(u8, line, p)) return true;
+    if (p.len < 4) return false;
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, line, i, p)) |a| : (i = a + 1) {
+        const b = a + p.len;
+        if ((a == 0 or !wordChar(p[0]) or !wordChar(line[a - 1])) and (b == line.len or !wordChar(p[p.len - 1]) or !wordChar(line[b]))) return true;
+    }
+    return false;
+}
+
+fn longest(piece: []const u8) []const u8 {
+    var best: []const u8 = "";
+    var dots = std.mem.splitSequence(u8, piece, "...");
+    while (dots.next()) |x| {
+        var ones = std.mem.splitSequence(u8, x, "…");
+        while (ones.next()) |y| {
+            const z = std.mem.trim(u8, y, " ");
+            if (z.len > best.len) best = z;
+        }
+    }
+    return if (std.mem.startsWith(u8, best, "$ ")) best[2..] else best;
+}
+
+fn settles(d: *const Doubt, said: []const u8, own: []const u8) Proof {
+    if (ran.full()) return .yes;
     var words = Buf.init(16 << 20);
     defer words.free();
     if (task) |f| {
         var raw = Buf.init(16 << 20);
         defer raw.free();
         f(&raw);
-        oneLine(raw.items(), &words);
+        var plain = Buf.init(16 << 20);
+        defer plain.free();
+        unmarked(raw.items(), &plain);
+        oneLine(plain.items(), &words);
     }
-    if (ran.full()) return .yes;
     var beside = false;
-    for (quote_marks) |q| {
-        var i: usize = 0;
-        while (std.mem.indexOfPos(u8, said, i, q[0])) |a| {
-            const from = a + q[0].len;
-            const to = std.mem.indexOfPos(u8, said, from, q[1]) orelse break;
-            i = to + q[1].len;
-            var piece = Buf.init(to - from + 1);
-            defer piece.free();
-            oneLine(said[from..to], &piece);
-            var p: []const u8 = piece.items();
-            for ([_][]const u8{ "...", "…" }) |dots| p = p[0 .. std.mem.indexOf(u8, p, dots) orelse p.len];
-            p = std.mem.trim(u8, p, " ");
-            if (p.len < 4) continue;
-            if (std.mem.indexOf(u8, ran.items()[@min(d.from, ran.len)..], p) != null) return .yes;
-            if (p.len < 12 or std.ascii.indexOfIgnoreCase(words.items(), p) == null) continue;
-            if (answers(d, p, said)) return .yes;
-            beside = true;
-        }
+    var i: usize = 0;
+    while (i < said.len) {
+        const q = quoteAt(said, i) orelse {
+            i += 1;
+            continue;
+        };
+        i = q.end;
+        var line = Buf.init(q.said.len + 1);
+        defer line.free();
+        oneLine(q.said, &line);
+        const p = longest(line.items());
+        if (p.len < 2) continue;
+        var since = std.mem.splitScalar(u8, ran.items()[@min(d.from, ran.len)..], '\n');
+        while (since.next()) |l| if (holdsWords(l, p)) return .yes;
+        var plain = Buf.init(p.len + 1);
+        defer plain.free();
+        unmarked(p, &plain);
+        const w = plain.items();
+        if (w.len < 8 or (w.len < 12 and std.mem.indexOfScalar(u8, w, ' ') == null) or std.ascii.indexOfIgnoreCase(words.items(), w) == null) continue;
+        if (answers(d, w, own)) return .yes;
+        beside = true;
     }
     return if (beside) .beside else .none;
 }
 
-fn numbered(s: []const u8) struct { u32, []const u8 } {
-    if (s.len < 2 or (s[0] != 'D' and s[0] != 'd')) return .{ 0, s };
+fn numbered(whole: []const u8) struct { u32, []const u8 } {
+    const s = std.mem.trimStart(u8, whole, "[(*");
+    if (s.len < 2 or (s[0] != 'D' and s[0] != 'd')) return .{ 0, whole };
     var i: usize = 1;
     while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
-    if (i == 1 or (i < s.len and wordChar(s[i]))) return .{ 0, s };
-    return .{ std.fmt.parseInt(u32, s[1..i], 10) catch return .{ 0, s }, std.mem.trimStart(u8, s[i..], " :.-\t\r\n") };
+    if (i == 1 or (i < s.len and wordChar(s[i]))) return .{ 0, whole };
+    return .{ std.fmt.parseInt(u32, s[1..i], 10) catch return .{ 0, whole }, std.mem.trimStart(u8, s[i..], " :.-\t\r\n])*") };
 }
 
 pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
@@ -493,7 +650,8 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
         if (if (id != 0) x.id == id else (raised or x.state == .open) and same(x.text(), said)) break x;
     } else if (raised) blk: {
         var x = Doubt{ .listed_by_model = true };
-        x.text_n = clip(&x.text_b, said);
+        x.say(said);
+        if (x.text_n == 0) return null;
         break :blk hold(x) orelse return null;
     } else return null;
     d.listed = true;
@@ -505,8 +663,8 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
     if (!done and !eq(u8, status, "skip")) return d;
     var own = Buf.init(said.len + 1);
     defer own.free();
-    unquoted(said, d.text(), &own);
-    const no = if (aboutTests(own.items())) tests_say else if (!done) null else switch (settles(d, said)) {
+    ownWords(d, said, &own);
+    const no = if (aboutTests(own.items())) tests_say else if (!done) null else switch (settles(d, said, own.items())) {
         .yes => null,
         .none => no_proof,
         .beside => no_answer,
@@ -553,17 +711,33 @@ const again_tail =
 ;
 
 fn hear(answer: []const u8, before_the_end: bool) void {
-    for (list[0..n]) |*d| {
-        d.named = false;
-        var it = Sentences{ .text = answer };
-        while (it.next()) |s| {
-            const x = answer[s[0]..s[1]];
-            if (!same(x, d.words()) and !same(x, d.text())) continue;
-            const g = signs(x);
-            d.named = (g.naming or g.guess or g.question) and !(before_the_end and aboutTests(x));
-            if (d.named) break;
+    for (list[0..n]) |*d| d.named = false;
+    var it = Sentences{ .text = answer };
+    var under = false;
+    while (it.next()) |s| {
+        const x = answer[s[0]..s[1]];
+        const point = listItem(answer, s[0]);
+        if (!point) under = x.len <= 100 and has(x, &headings);
+        const g = signs(x);
+        if (!(g.naming or g.guess or g.question or (point and under)) or (before_the_end and aboutTests(x))) continue;
+        var b: [48]u64 = undefined;
+        const w = telling(x, &b);
+        for (list[0..n]) |*d| {
+            if (d.named) continue;
+            var c: [48]u64 = undefined;
+            d.named = alike(w, d.about()) or std.ascii.eqlIgnoreCase(x, d.text()) or (d.note_n > 0 and !d.isOpen() and alike(w, telling(d.words(), &c)));
         }
     }
+}
+
+fn listItem(text: []const u8, i: usize) bool {
+    const from = if (std.mem.lastIndexOfScalar(u8, text[0..i], '\n')) |x| x + 1 else 0;
+    const l = std.mem.trimStart(u8, text[from..], " \t");
+    if (l.len < 2) return false;
+    if (std.mem.indexOfScalar(u8, "-*+", l[0]) != null) return l[1] == ' ';
+    var k: usize = 0;
+    while (k < l.len and std.ascii.isDigit(l[k])) k += 1;
+    return k > 0 and k < l.len and (l[k] == '.' or l[k] == ')');
 }
 
 pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
@@ -585,7 +759,7 @@ pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
 
 pub fn mayAsk() bool {
     if (!on) return false;
-    return acted or for (list[0..n]) |*d| (if (d.state == .open) break true) else false;
+    return acted or for (list[0..n]) |*d| (if (d.state == .open and !d.before) break true) else false;
 }
 
 fn weightiest(into: *[held_max]usize) []const usize {
@@ -606,9 +780,8 @@ fn weightiest(into: *[held_max]usize) []const usize {
 }
 
 fn weight(d: *const Doubt, task_words: []const u8) i32 {
-    var b: [48]u64 = undefined;
     const s = d.text();
-    var w: i32 = @intCast(@min(3, shared(task_words, telling(s, &b))));
+    var w: i32 = @intCast(@min(3, shared(task_words, d.about())));
     if (d.state == .open) w += 8;
     if (signs(s).question) w += 2;
     if (has(s, &behaviour)) w += 2;
@@ -617,7 +790,7 @@ fn weight(d: *const Doubt, task_words: []const u8) i32 {
 }
 
 fn binding(d: *const Doubt) bool {
-    return !d.named and (d.state == .open or (d.state == .found and acted));
+    return !d.named and !waits(d) and (d.state == .open or (d.state == .found and acted));
 }
 
 const carry_head = "\n\n[Doubts you wrote down before the reset, not settled yet. Settle each with a check that comes out differently if you are wrong, then send it with todo: done with what settled it in `backticks`, or skip:]";
@@ -652,11 +825,11 @@ fn note(d: *const Doubt, end: []const u8) void {
 }
 
 pub fn finish(out: *Buf, answer: []const u8) Count {
-    defer clear();
+    defer clearTold();
     record.reset();
     hear(answer, false);
     var c = Count{};
-    for (list[0..n]) |*d| switch (d.state) {
+    for (list[0..n]) |*d| if (!waits(d)) switch (d.state) {
         .done => {
             c.done += 1;
             note(d, "done");
@@ -688,9 +861,21 @@ pub fn finish(out: *Buf, answer: []const u8) Count {
     }
     if (c.open > k) {
         head(out);
-        out.print("\n- {d} more like {s}: awl log SESSION --doubts shows them", .{ c.open - k, if (k == 1) "this one" else "these" });
+        out.print("\n- {d} more like {s}{s}", .{ c.open - k, if (k == 1) "this one" else "these", if (too_many == 0) ": awl log SESSION --doubts shows them" else "" });
     }
     return c;
+}
+
+fn clearTold() void {
+    if (acted) return clear();
+    var k: usize = 0;
+    for (list[0..n]) |*d| if (d.before and d.state != .done) {
+        list[k] = d.*;
+        k += 1;
+    };
+    if (k == 0) return clear();
+    n = k;
+    too_many = 0;
 }
 
 fn head(out: *Buf) void {
@@ -705,16 +890,42 @@ pub fn recall(checklist: []const u8, stopped: bool) void {
         if (id == 0) continue;
         last_id = @max(last_id, id);
         if (!on or !stopped) continue;
-        var d = Doubt{ .id = id, .from = ran.len, .state = switch (l[1]) {
+        const state: State = switch (l[1]) {
             '?' => .open,
             '-' => .guess,
             'x' => .done,
             else => continue,
-        } };
-        d.text_n = clip(&d.text_b, text);
-        d.note_n = if (d.state == .open) 0 else clip(&d.note_b, text);
-        _ = hold(d);
+        };
+        const d = byNumber(id) orelse blk: {
+            var new = Doubt{ .id = id, .from = ran.len, .listed_by_model = true };
+            new.say(text);
+            break :blk hold(new) orelse continue;
+        };
+        d.state = state;
+        d.note_n = if (state == .open) 0 else clip(&d.note_b, text);
     }
+}
+
+pub fn recallAsked(message: []const u8) void {
+    var it = std.mem.splitScalar(u8, message, '\n');
+    while (it.next()) |l| {
+        if (l.len < 5 or l[0] != 'D') continue;
+        const id, const text = numbered(l);
+        if (id == 0) continue;
+        last_id = @max(last_id, id);
+        const d = byNumber(id) orelse for (list[0..n]) |*x| (if (x.id == 0 and same(x.text(), text)) break x) else blk: {
+            var new = Doubt{};
+            new.say(text);
+            break :blk hold(new) orelse continue;
+        };
+        if (d.id == 0) d.from = ran.len;
+        d.id = id;
+        d.state = .open;
+    }
+}
+
+fn byNumber(id: u32) ?*Doubt {
+    return for (list[0..n]) |*d| (if (d.id == id) break d) else null;
 }
 
 pub var at: ?i64 = null;
@@ -833,6 +1044,44 @@ test "settled only by what ran after it was given back, or by the task's words" 
     out.reset();
     try t.expectEqual(2, ask(&out, "Done.", true));
     try t.expectEqualStrings("[x]", sent("D3 the task says \"empty names are left out\"", "done", &why));
+}
+
+test "what a quote needs to count: whole words of a command or the task, in any kind of quotes" {
+    start();
+    defer stop();
+    task = &testTask;
+    acted = true;
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    for ([_]struct { []const u8, bool }{
+        .{ "D1 it returns `thon`, so fine", false },
+        .{ "D1 `ls` shows both", true },
+        .{ "D1 `$ python3 users.py` prints both", true },
+        .{ "D1 `users.py` prints both", true },
+        .{ "**D1**: `python3 users.py` prints both", true },
+        .{ "[D1] `python3 users.py` prints both", true },
+        .{ "D1 I tested the unlikely case: `python3 users.py` prints both", true },
+        .{ "D1 `python3 users.py` in tests/ shows that it might print one", true },
+        .{ "D1 the tests probably cover it, `python3 users.py`", false },
+        .{ "D1 two users: 'sorted by name' keeps both", true },
+        .{ "D1 two users: \"...one line per user\"", true },
+        .{ "D1 two users: \"line\"", false },
+        .{ "D1 It is unlikely that two users share a name. \"Empty names are left out.\"", true },
+        .{ "D1 It is unlikely that two users share a name. \"Print one line\"", false },
+        .{ "D1 it's fine and doesn't matter", false },
+    }) |c| {
+        errdefer std.debug.print("in: {s}: {s}\n", .{ c[0], why.items() });
+        clear();
+        last_id = 0;
+        acted = true;
+        scan("It is unlikely that two users share a name.");
+        out.reset();
+        try t.expectEqual(1, ask(&out, "Done.", false));
+        _ = did("bash", "{\"command\":\"ls\",\"then\":[{\"command\":\"python3 users.py\"}]}");
+        try t.expectEqualStrings(if (c[1]) "[x]" else "[?]", sent(c[0], "done", &why));
+    }
 }
 
 test "a guess about tests closes nothing, and words of the task only what they are about" {
@@ -975,6 +1224,88 @@ test "what counts as work, and what a call leaves as evidence" {
     try t.expectEqualStrings("make \"all\"\nls\nsrc/a.zig\nb.py\na -v\nb \n", ran.items());
 }
 
+test "code is skipped wherever its fence stands, and no fence hides what follows it" {
+    start();
+    defer stop();
+    const g = "It is unlikely that a tab is in the name.";
+    for ([_][]const u8{
+        "1. Do this:\n   ```python\n   x = 1 # should be fine here\n   ```\n2. " ++ g,
+        "Here is the code: ```python\nx = 1 # should be fine here\n```\n" ++ g,
+        "```x = 1 should be fine```\n" ++ g,
+        "```x = 1```\n" ++ g ++ "\n```\ncode that should be fine here\n```",
+        "The format uses \n``` as a delimiter between the parts.\n" ++ g,
+        "```python\nx = 1\n" ++ g,
+        "````md\n```\nthis should be fine here\n```\n````\n" ++ g,
+        "> ```\n> this should be fine here\n> ```\n" ++ g,
+    }) |x| {
+        errdefer std.debug.print("in: {s}\n", .{x});
+        clear();
+        scan(x);
+        try t.expectEqual(1, n);
+        try t.expect(std.mem.endsWith(u8, list[0].text(), g));
+    }
+}
+
+test "a long sentence keeps the part that guesses, and one with code before its answer keeps both" {
+    start();
+    defer stop();
+    scan("So the function " ++ "takes the value and passes it to the next stage of the pipeline, " ** 8 ++ "which is unlikely to fail on an empty list");
+    try t.expectEqual(1, n);
+    try t.expect(list[0].text().len <= text_max and std.mem.endsWith(u8, list[0].text(), "unlikely to fail on an empty list"));
+    clear();
+    scan("The task doesn't say if the header is printed.\n```\n" ++ "a = 1\n" ** 100 ++ "```\nI'll go with printing the header.");
+    try t.expectEqual(1, n);
+    try t.expectEqualStrings("The task doesn't say if the header is printed. I'll go with printing the header.", list[0].text());
+}
+
+test "two doubts that differ in one word are two, one said twice is one" {
+    start();
+    defer stop();
+    scan("I'll assume the input file encoding is UTF-8.\nI'll assume the output file encoding is UTF-8.\nEmpty names in the user table are unlikely.\nDuplicate names in the user table are unlikely.");
+    try t.expectEqual(4, n);
+    scan("Again: I'll assume the output file encoding is UTF-8.\nDuplicate names in the user table are probably fine.");
+    try t.expectEqual(4, n);
+}
+
+test "an answer names a doubt by saying so, also under a heading for it, and not by chance" {
+    start();
+    defer stop();
+    for ([_]struct { []const u8, []const u8, bool }{
+        .{ "I'll assume the config file is there.", "Reading the config file took 3 ms less than before.", false },
+        .{ "I'll assume the config file is there.", "The config file cannot be empty any more: that raises an error.", false },
+        .{ "I'll assume the config file is there.", "Done.\n\n- The config file is read once.", false },
+        .{ "I'll assume the config port is 8080.", "Done.\n\n**Assumptions**\n- The config port is 8080 when none is given.", true },
+        .{ "I'll assume the config port is 8080.", "Done.\n\nAssumptions made:\n1. The name is unique.\n2. The config port is 8080.", true },
+        .{ "I'll assume the config port is 8080.", "Assumptions: the config port is 8080.", true },
+        .{ "I'll assume the config port is 8080.", "I took the config port to be 8080.", true },
+        .{ "I'll assume the config port is 8080.", "I couldn't verify the config port.", true },
+        .{ "I'll assume the config port is 8080.", "Assumptions:\n- The name is unique.\n\nThe config port is read from the file.", false },
+    }) |c| {
+        errdefer std.debug.print("in: {s}\n", .{c[1]});
+        clear();
+        scan(c[0]);
+        hear(c[1], true);
+        try t.expectEqual(c[2], list[0].named);
+    }
+}
+
+test "the model's own doubt always has a place" {
+    start();
+    defer stop();
+    acted = true;
+    var b: [200]u8 = undefined;
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    for (0..held_max) |i| scan(try std.fmt.bufPrint(&b, "It is unlikely that alpha{d} beta{d} gamma{d} delta{d}.", .{ i, i, i, i }));
+    try t.expectEqualStrings("[?]", sent("does 'order' mean the input's order?", "doubt", &why));
+    var out = Buf.init(1 << 12);
+    defer out.free();
+    try t.expectEqual(1, rest(&out) + 1);
+    try t.expectEqual(1, rest(&out));
+    try t.expect(std.mem.endsWith(u8, out.items(), " does 'order' mean the input's order?"));
+    try t.expectEqual(null, take("", "doubt", &why));
+}
+
 test "more doubts than fit: none goes unsaid" {
     start();
     defer stop();
@@ -987,7 +1318,13 @@ test "more doubts than fit: none goes unsaid" {
     try t.expectEqual(asked_max, ask(&out, "Done.", false));
     out.reset();
     try t.expectEqual(held_max + 3, finish(&out, "Done.").open);
-    try t.expect(std.mem.endsWith(u8, out.items(), "\n- 30 more like these: awl log SESSION --doubts shows them"));
+    try t.expect(std.mem.endsWith(u8, out.items(), "\n- 1022 more like these"));
+    clear();
+    acted = true;
+    for (0..8) |i| scan(try std.fmt.bufPrint(&b, "It is unlikely that alpha{d} beta{d} gamma{d} delta{d}.", .{ i, i, i, i }));
+    out.reset();
+    try t.expectEqual(8, finish(&out, "Done.").open);
+    try t.expect(std.mem.endsWith(u8, out.items(), "\n- 3 more like these: awl log SESSION --doubts shows them"));
 }
 
 test "a reset's note has the open doubts the checklist does not show; an opened session holds a stopped run's" {
@@ -1003,6 +1340,15 @@ test "a reset's note has the open doubts the checklist does not show; an opened 
     try t.expectEqualStrings(carry_head ++ "\nD8: The lock file should be fine by then.", out.items());
     out.reset();
     try t.expectEqual(Count{ .done = 1, .guess = 1, .open = 2 }, finish(&out, "Done."));
+    clear();
+    scan("I'll assume the port is 8080.\nThe lock file should be fine by then.");
+    recallAsked("[awl: these are open:\nD13: I'll assume the port is 8080.\nD14: The lock file should be fine by then.\nSettle each one now.");
+    for ([_][]const u8{ "[x] D13 `make` ran\n[?] D14 The lock file should be fine by then.", "[x] D13 `make` ran\n[-] D14 not tried" }) |l| recall(l, true);
+    try t.expectEqual(2, n);
+    try t.expectEqual(Count{ .done = 1, .guess = 1, .open = 0 }, finish(&out, "Done."));
+    try t.expectEqual(14, last_id);
+    clear();
+    last_id = 0;
     recall("Checklist (current):\n[?] D12 old\n(0/1 done)", false);
     try t.expectEqual(0, n);
     try t.expectEqual(12, last_id);

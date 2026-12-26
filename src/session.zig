@@ -913,6 +913,7 @@ pub fn busyNote(p: []const u8, buf: []u8) []const u8 {
 pub var filled: usize = 0;
 /// The last load stopped at its buffer's 1 GiB: the rest of the file was not read.
 pub var cut = false;
+pub var told = false;
 
 /// Read all of `f` into `mb`; false when `mb` filled up first (the rest is not read).
 fn slurp(f: sys.fd_t, mb: *Buf) !bool {
@@ -1057,6 +1058,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
     var it = std.mem.splitScalar(u8, text, '\n');
     var rewritten = false;
     var request: []const u8 = "";
+    told = false;
     var by_awl = false; // the line before is the `prompt` record of a message awl wrote
     while (it.next()) |line| {
         if (text.len == 0) break;
@@ -1065,7 +1067,10 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         if (std.mem.startsWith(u8, line, "{\"awl\":\"context\",")) rewritten = true;
         if (std.mem.startsWith(u8, line, "{\"awl\":\"request\",")) request = if (rewritten) "" else line;
         by_awl = std.mem.startsWith(u8, line, "{\"awl\":\"prompt\",") and std.mem.endsWith(u8, line, ",\"by\":\"awl\"}");
+        if (std.mem.startsWith(u8, line, "{\"awl\":\"end\","))
+            told = std.mem.indexOf(u8, line, ",\"outcome\":\"cancelled\"") == null and std.mem.indexOf(u8, line, ",\"outcome\":\"failed\"") == null;
         const m = parser.msg(line) orelse continue;
+        told = false;
         var due = std.mem.splitScalar(u8, parser.due.items(), '\n'); // results the calls before this message never got
         while (due.next()) |d| if (d.len > 0) {
             onMsg(d, .{});
