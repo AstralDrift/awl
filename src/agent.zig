@@ -929,7 +929,7 @@ fn failure(e: anyerror) []const u8 {
         error.Connect => std.fmt.bufPrint(&S.b, "cannot connect to {s}", .{cfg.url.host}) catch "cannot connect",
         error.Closed => "the server closed the connection",
         error.Lost => "the connection died, and the server takes new ones",
-        error.Timeout => "no data from the server",
+        error.Timeout => if (llm.no_later != 0) "no whole reply in time" else "no data from the server",
         error.Tls => @import("tls.zig").detail,
         else => @errorName(e),
     };

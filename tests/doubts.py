@@ -70,6 +70,16 @@ class Run:
         return [r for r in map(json.loads, open(self.session())) if r.get("awl") == "end"][-1]
 
 
+def at_request(n, sig):
+    """Send awl the signal once the model has its n-th request, whose reply is still to come."""
+    def during(r, p):
+        end = time.time() + 20
+        while (not os.path.exists(r.log) or sum(1 for _ in open(r.log)) < n) and time.time() < end:
+            time.sleep(0.02)
+        p.send_signal(sig)
+    return during
+
+
 def same(a, b):
     assert a == b, f"{a!r}\n  is not {b!r}"
 
@@ -359,11 +369,7 @@ def deadline():
 
 def killed():
     """awl -c after a run that was killed: its doubt is held again. After one that ended it is not."""
-    def stop(r, p):
-        while not os.path.exists(r.log) or sum(1 for _ in open(r.log)) < 2:
-            time.sleep(0.02)
-        time.sleep(0.2)
-        p.send_signal(signal.SIGKILL)
+    stop = at_request(2, signal.SIGKILL)
     a = Run(WRITE, {**CHECK, "delay": 30}, during=stop)
     b = Run({"content": "Done."}, {"content": "Done."}, {"content": "Done."}, args=("-c", "-p", "go on"), d=a.d)
     assert SPACES in b.out and b.sent[1][-1]["content"].startswith(GIVEN_BACK), (b.out, b.err)
@@ -373,11 +379,7 @@ def killed():
 
 def list_killed():
     """The same for one on the checklist, whose number is not given again."""
-    def stop(r, p):
-        while not os.path.exists(r.log) or sum(1 for _ in open(r.log)) < 2:
-            time.sleep(0.02)
-        time.sleep(0.2)
-        p.send_signal(signal.SIGKILL)
+    stop = at_request(2, signal.SIGKILL)
     a = Run(todo(("are blanks kept?", "doubt")), {**CHECK, "delay": 30}, during=stop)
     b = Run(todo(("is the order kept?", "doubt")), {"content": "Done."}, args=("-c", "-p", "go on"), d=a.d)
     same(b.results()[-1], "Checklist (current):\n[?] D2 is the order kept?\n[?] D1 are blanks kept?\n(0/2 done)")
@@ -388,11 +390,7 @@ def list_killed():
 
 def killed_later():
     """Killed after its doubts were given back and one was closed: each is held once, as it was, with its number."""
-    def stop(r, p):
-        while not os.path.exists(r.log) or sum(1 for _ in open(r.log)) < 6:
-            time.sleep(0.02)
-        time.sleep(0.2)
-        p.send_signal(signal.SIGKILL)
+    stop = at_request(6, signal.SIGKILL)
     port = {**WRITE, "reasoning": SPACES + " I'll assume the port is 8080."}
     done = todo(("D1 `python3 f.py` drops it", "done"), ("look", "doing"))
     a = Run(port, {"content": "Done."}, CHECK, done, done, {**CHECK, "delay": 30}, during=stop)
@@ -405,16 +403,12 @@ def killed_later():
 
 def interrupted():
     """Ctrl-C at awl's question: the answer is printed with its doubts, and a question after -c is not held up by them, only a run that does work."""
-    def stop(r, p):
-        while not os.path.exists(r.log) or sum(1 for _ in open(r.log)) < 3:
-            time.sleep(0.02)
-        time.sleep(0.3)
-        p.send_signal(signal.SIGINT)
+    stop = at_request(3, signal.SIGINT)
     a = Run(WRITE, {"content": "First answer."}, {"content": "x", "delay": 30}, during=stop)
     assert a.rc == 130 and a.out.startswith("First answer.\n\nNot settled:\n- "), (a.rc, a.out)
     b = Run({"content": "It is 4."}, {"content": "never asked for"}, args=("-c", "-p", "what is 2+2?"), d=a.d)
     same((len(b.sent), b.out), (1, "It is 4.\n"))
-    a = Run(WRITE, {"content": "x", "delay": 30}, during=lambda r, p: (time.sleep(1.5), p.send_signal(signal.SIGINT)))
+    a = Run(WRITE, {"content": "x", "delay": 30}, during=at_request(2, signal.SIGINT))
     b = Run({"content": "It is 4."}, {"content": "never asked for"}, args=("-c", "-p", "what is 2+2?"), d=a.d)
     same((a.rc, len(b.sent), b.out), (130, 1, "It is 4.\n"))
 

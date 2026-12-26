@@ -642,7 +642,7 @@ its place ([settings.md](settings.md)).
   time for the final report (`AWL_DEADLINE`). When no whole reply comes to it, or none after the model closed the doubts,
   the answer from before stands, with the doubts named. Once the model has gone back to work, the run ends as any other,
   and when it brings no answer after that, `awl -p` prints the one from before. Esc at awl's question, or a message of
-  yours, ends it; doubts of a run you stopped come back only in a run that does work, also after `awl -c`. Subagents and plan mode's
+  yours, ends it; doubts of a run you stopped come back only in a run that does work (after `awl -c`: in the first run). Subagents and plan mode's
   reasoning are left out.
 
 What it costs: about 200 tokens in every request (a rule in the prompt and `todo`'s `doubt`), and in a run with open
