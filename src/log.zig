@@ -550,14 +550,8 @@ fn bySignal(exit: u64) bool {
 /// String argument `key` of a tool call's arguments (the model's JSON text); null if it has none.
 fn arg(args: []const u8, key: []const u8, a: std.mem.Allocator) ?[]const u8 {
     const buf = a.alloc(u8, args.len) catch return null;
-    const field = @import("agents.zig").field;
-    const v = field(args, key, buf);
-    if (v.len > 0) return v;
-    for (@import("tools.zig").arg_aliases) |al| if (std.mem.eql(u8, al[1], key)) { // other harnesses' names, which awl takes
-        const w = field(args, al[0], buf);
-        if (w.len > 0) return w;
-    };
-    return null;
+    const v = @import("tools.zig").argOf(args, key, buf);
+    return if (v.len > 0) v else null;
 }
 
 pub fn byAwl(e: *const Event) bool {
