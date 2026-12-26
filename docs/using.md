@@ -77,6 +77,22 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/theme` | reload the theme colors |
 | `/quit` | leave awl (also `/exit`, Ctrl-D) |
 
+### Pushing to GitHub
+
+Log in once with `gh auth login`, over HTTPS or SSH, and start plain `awl` in the project. When the model runs `git push`, the
+question says where it goes and as whom:
+
+    It gets the network and can push to github.com/you/repo as you, for this call only.
+
+Press `y`, and it is pushed. The same goes for a private `git fetch`, `pull` or `clone`, and for any host that your git has a saved
+login for. The command never sees the login ([Safety](safety.md)). When a login is missing, the question says what to run.
+
+- A push that changes files under `.github/workflows` needs one more permission, which `gh` asks for only when you
+  chose HTTPS: `gh auth refresh -s workflow`.
+- Full access and `/network on` ask nothing, so they lend no login: leave them, or push yourself with `!git push`.
+- `gh pr create` and `gh pr view` work the same way, and `git push && gh pr create` is one question. Reviewers, labels, assignees
+  and other `gh` commands do not get the login: run them with `!`. So do Git LFS uploads.
+
 ## Views
 
 One setting says how much of the work shows. Ctrl-O goes to the next view, `/view NAME` to one of them,

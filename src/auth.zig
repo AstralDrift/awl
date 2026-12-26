@@ -113,11 +113,14 @@ fn fromCmd(cmd: []const u8) bool {
 
 // ---- a command's output ----
 
+pub var stopped = false;
+
 /// Run `cmd` with /bin/sh as the user (not the model: no sandbox, awl's own environment), stdin
 /// from /dev/null; stdout into `out` (its length is returned), stderr's start into `err`. Null when
 /// it could not run, exited non-zero, took over a minute, or Ctrl-C stopped it.
 pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
     err_n.* = 0;
+    stopped = false;
     if (fake.on) if (fake.shell) |s| {
         const r = s.run(s.ctx, cmd);
         err_n.* = @min(r.err.len, err.len);
@@ -185,6 +188,7 @@ pub fn run(cmd: []const u8, out: []u8, err: []u8, err_n: *usize) ?usize {
         if (rc == 0) continue;
         if (p[3].revents != 0) {
             sys.drainSignals();
+            stopped = true;
             ok = false;
             break;
         }
@@ -316,6 +320,7 @@ test "run: Ctrl-C ends a command that closed its output and goes on" {
     var en: usize = 0;
     const t0 = sys.nowNs();
     try std.testing.expectEqual(null, run(cmd, &o, &e, &en));
+    try std.testing.expect(stopped);
     try std.testing.expect(sys.nowNs() - t0 < 2 * std.time.ns_per_s);
     const saved_detail = detail;
     defer detail = saved_detail;
