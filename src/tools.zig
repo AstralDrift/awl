@@ -422,80 +422,129 @@ pub fn changedHere(path: []const u8) bool {
     return @as(i128, st.mtime.sec) * std.time.ns_per_s + st.mtime.nsec >= t0_ns;
 }
 
-const schema_core =
-    \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
-    \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the network (install, git fetch or push, gh, a page); awl asks the user if it has to"}},"required":["command"]}}},
-    \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
-++ (if (with_todo) schema_todo else "");
+pub const Tool = enum {
+    read,
+    write,
+    edit,
+    bash,
+    fetch,
+    todo,
+    agent,
+    agy,
+    quota,
+    advisor,
+
+    fn on(tool: Tool) bool {
+        return switch (tool) {
+            .read, .write, .edit, .bash, .fetch => true,
+            .todo => with_todo,
+            .agent => !subagent,
+            .agy => !subagent and agy.path.len > 0,
+            .quota => !subagent and !sandbox.no_net and quota.gcp != null,
+            .advisor => advisorOn(),
+        };
+    }
+    fn text(tool: Tool) []const u8 {
+        return switch (tool) {
+            .read => schema_read,
+            .write => schema_write,
+            .edit => schema_edit,
+            .bash => schema_bash,
+            .fetch => schema_fetch,
+            .todo => schema_todo,
+            .agent => schema_agent,
+            .agy => schema_agy,
+            .quota => schema_quota,
+            .advisor => schema_advisor_a ++ schema_advisor_b,
+        };
+    }
+    fn required(tool: Tool) []const u8 {
+        const key = "\"required\":[";
+        const s = tool.text();
+        const at = (std.mem.lastIndexOf(u8, s, key) orelse return "") + key.len;
+        return s[at..][0..std.mem.indexOfScalar(u8, s[at..], ']').?];
+    }
+    fn named(name: []const u8) ?Tool {
+        const tool = std.meta.stringToEnum(Tool, name) orelse return null;
+        return if (tool.on()) tool else null;
+    }
+};
 pub const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
+const schema_read =
+    \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}}
+;
+const schema_write =
+    \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}}
+;
+const schema_edit =
+    \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}}
+;
+const schema_bash =
+    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the network (install, git fetch or push, gh, a page); awl asks the user if it has to"}},"required":["command"]}}}
+;
+const schema_fetch =
+    \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
+;
 const schema_todo =
-    \\,{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
+    \\{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
 ;
 const schema_agent =
-    \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
+    \\{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
 ;
 const schema_agy =
-    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
+    \\{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
 ;
 const schema_quota =
-    \\,{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
+    \\{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
 ;
 // The advisor tool's text is the only place the model learns when to ask: the system prompt is
 // unchanged, so with no advisor set the request is byte for byte what it was.
 const schema_advisor_a =
-    \\,{"type":"function","function":{"name":"advisor","description":"Ask a stronger model for a second opinion. It sees none of this conversation: put in question the goal, what you did, what you are unsure of, and the relevant code or diff; list the key files in files (their text is attached). Ask before you call a non-trivial change done; when the work touches security (auth, crypto, permissions, sandboxing, secrets, parsing untrusted input) or code many callers depend on; when two attempts at the same problem have failed; or before a design choice that is hard to undo. Not for lookups you can do yourself. At most
+    \\{"type":"function","function":{"name":"advisor","description":"Ask a stronger model for a second opinion. It sees none of this conversation: put in question the goal, what you did, what you are unsure of, and the relevant code or diff; list the key files in files (their text is attached). Ask before you call a non-trivial change done; when the work touches security (auth, crypto, permissions, sandboxing, secrets, parsing untrusted input) or code many callers depend on; when two attempts at the same problem have failed; or before a design choice that is hard to undo. Not for lookups you can do yourself. At most
 ;
 const schema_advisor_b =
     \\ calls per prompt you get. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"question":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"session":{"type":"string"}},"required":["question"]}}}
 ;
-/// The quota tool: an account is set up, this is not a subagent, and the network is allowed.
-fn quotaOn() bool {
-    return !subagent and !sandbox.no_net and quota.gcp != null;
-}
 /// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep), nor agy.
 pub var subagent = false;
 const doubt_status = ",\"doubt\"";
 const doubt_says = "A question that decides whether the work is right and is not settled yet, such as words of the task that can be read two ways, goes on it as a doubt the moment you see it, on a quick fix too: it ends as done, its text naming in `backticks` the command, file or words of the task that settled it and what came out, or as skip, a guess your answer names. ";
-const doubt_at = blk: {
+fn placeOf(comptime s: []const u8, comptime mark: []const u8) usize {
     @setEvalBranchQuota(100_000);
-    if (!with_todo) break :blk [2]usize{ schema_core.len, schema_core.len };
-    const says = std.mem.indexOf(u8, schema_core, "Keep exactly one item doing.").?;
-    const last = "\"done\",\"skip\"";
-    break :blk [2]usize{ says, std.mem.indexOf(u8, schema_core, last).? + last.len };
-};
-/// Where AWL_PLAN's `then` goes in the bash entry: after its last property.
-const then_at = blk: {
-    @setEvalBranchQuota(100_000);
-    const bash = std.mem.indexOf(u8, schema_core, "{\"name\":\"bash\"").?;
-    break :blk bash + std.mem.indexOf(u8, schema_core[bash..], "},\"required\":[\"command\"]").?;
-};
+    return comptime std.mem.indexOf(u8, s, mark).?;
+}
 const jobs_end = "awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it";
 const jobs_go_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs";
-const jobs_end_at = blk: {
-    @setEvalBranchQuota(100_000);
-    break :blk std.mem.indexOf(u8, schema_core, jobs_end).?;
-};
-pub fn schema(out: *Buf) void {
-    out.add(schema_core[0..jobs_end_at]);
-    out.add(if (jobs_outlive) jobs_go_on else jobs_end);
-    var from: usize = jobs_end_at + jobs_end.len;
-    if (@import("plan.zig").on) {
-        out.add(schema_core[from..then_at]);
-        out.add(@import("plan.zig").schema_then);
-        from = then_at;
+fn addSchema(tool: Tool, out: *Buf) void {
+    switch (tool) {
+        .bash => {
+            const jobs_at = comptime placeOf(schema_bash, jobs_end);
+            const after_last_property = comptime schema_bash.len - "},\"required\":[\"command\"]}}}".len;
+            out.add(schema_bash[0..jobs_at]);
+            out.add(if (jobs_outlive) jobs_go_on else jobs_end);
+            out.add(schema_bash[jobs_at + jobs_end.len .. after_last_property]);
+            if (@import("plan.zig").on) out.add(@import("plan.zig").schema_then);
+            out.add(schema_bash[after_last_property..]);
+        },
+        .todo => if (doubts.in_prompt) {
+            const says_at = comptime placeOf(schema_todo, "Keep exactly one item doing.");
+            const last = "\"done\",\"skip\"";
+            const status_at = comptime placeOf(schema_todo, last) + last.len;
+            out.add(schema_todo[0..says_at]);
+            out.add(doubt_says);
+            out.add(schema_todo[says_at..status_at]);
+            out.add(doubt_status);
+            out.add(schema_todo[status_at..]);
+        } else out.add(schema_todo),
+        .advisor => out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b }),
+        else => out.add(tool.text()),
     }
-    if (doubts.in_prompt) for (doubt_at, [_][]const u8{ doubt_says, doubt_status }) |to, more| {
-        out.add(schema_core[from..to]);
-        out.add(more);
-        from = to;
+}
+pub fn schema(out: *Buf) void {
+    for (std.enums.values(Tool), 0..) |tool, i| if (tool.on()) {
+        if (i > 0) out.add(if (i <= @intFromEnum(Tool.fetch)) ",\n" else ",");
+        addSchema(tool, out);
     };
-    out.add(schema_core[from..]);
-    if (!subagent) out.add(schema_agent);
-    if (!subagent and agy.path.len > 0) out.add(schema_agy);
-    if (quotaOn()) out.add(schema_quota);
-    if (advisorOn()) out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b });
 }
 
 /// AWL_ADVISOR*: a second model the model may ask (the advisor tool). main.zig fills it.
@@ -612,18 +661,19 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     said_to = null;
     const a = argAlloc();
     const eq = std.mem.eql;
-    const awl_tool = eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "bash");
+    const tool = Tool.named(name);
+    const awl_tool = tool == .read or tool == .write or tool == .edit or tool == .bash;
     const args = if (awl_tool) aliased(args_in, a) else args_in; // an MCP tool's file_path is its own name
     var r = Result{ .ok = false };
     const opts: std.json.ParseOptions = .{ .ignore_unknown_fields = true, .allocate = .alloc_if_needed };
-    if (eq(u8, name, "read")) {
+    if (tool == .read) {
         const p = std.json.parseFromSliceLeaky(struct { path: Str, offset: ?Int(usize) = null, limit: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         sum(&r, name, "{s}", .{path});
         if (cannotBePath(path, out)) return r;
         r.ok = try read(path, if (p.offset) |o| o.v else 1, if (p.limit) |l| l.v else null, out, true);
         if (r.ok) files_read.note(path);
-    } else if (eq(u8, name, "write")) {
+    } else if (tool == .write) {
         const p = std.json.parseFromSliceLeaky(struct { path: Str, content: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         const content = p.content.v;
@@ -639,7 +689,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (r.ok) files_changed.note(path);
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
-    } else if (eq(u8, name, "edit")) {
+    } else if (tool == .edit) {
         const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
@@ -680,7 +730,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const saved = save(path);
         r.ok = saved.done(path, editFile(path, pairs[0..n], out));
         if (r.ok) files_changed.note(path);
-    } else if (eq(u8, name, "todo")) {
+    } else if (tool == .todo) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);
         const n = todo(p.items, out) orelse {
             sum(&r, name, "not taken", .{});
@@ -689,7 +739,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         sum(&r, name, "{d}/{d} done", .{ n.done, n.of });
         r.ok = true;
         r.open_items = n.of - n.done;
-    } else if (eq(u8, name, "bash")) {
+    } else if (tool == .bash) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
         ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
@@ -771,7 +821,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             changes_at = out.len;
             if (undo.copyLast(&after)) undo.appendChanges(out, &before, &after, &hadRead);
         }
-    } else if (eq(u8, name, "agent") and !subagent) {
+    } else if (tool == .agent) {
         const turn_t0 = sys.nowNs();
         const p = std.json.parseFromSliceLeaky(struct { prompt: ?Str = null, session: ?Str = null, background: bool = false, stop: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         if (p.stop) |id| {
@@ -801,7 +851,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return e;
         };
         endSub(&s, out);
-    } else if (eq(u8, name, "advisor") and advisorOn()) {
+    } else if (tool == .advisor) {
         const p = std.json.parseFromSliceLeaky(struct { question: Str, files: ?[]const Str = null, session: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.question.v});
         if (std.mem.trim(u8, p.question.v, " \t\r\n").len == 0) {
@@ -845,7 +895,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         }
         while (out.len > 0 and out.items()[out.len - 1] == '\n') out.truncate(out.len - 1); // a command's last newline
         out.print("\n[advisor: {d} of {d} calls left for this prompt]", .{ advisor.max - advisor.used, advisor.max });
-    } else if (eq(u8, name, "agy") and !subagent and agy.path.len > 0) {
+    } else if (tool == .agy) {
         const p = std.json.parseFromSliceLeaky(struct { prompt: Str, conversation: ?Str = null, model: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         // The call's own model, else the session's (/agy model, AWL_AGY_MODEL); "" is agy's default.
         const own_t = if (p.model) |x| std.mem.trim(u8, x.v, " \t\r\n") else "";
@@ -881,7 +931,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (!try gate(name, false, shown, out)) return r;
         const av = agy.argv(a, p.prompt.v, conv, own, mode == .plan) catch return badArgs(out, name, args, &r);
         r.ok = try runAgy(a, av, model, out);
-    } else if (eq(u8, name, "quota") and quotaOn()) {
+    } else if (tool == .quota) {
         // Reads the user's own accounts with their own login and changes nothing: no approval. Its result
         // (the project's name and usage) goes to the model's server like any tool result.
         const p = std.json.parseFromSliceLeaky(struct { window: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -896,7 +946,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             out.add("[interrupted by user]");
             return e;
         };
-    } else if (eq(u8, name, "fetch")) {
+    } else if (tool == .fetch) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
         if (sandbox.no_net) {
@@ -1097,22 +1147,15 @@ pub fn children(out: []Child) []Child {
 /// Whether `name` is a tool this awl offers (as run() takes it) or a connected MCP server's: for a call
 /// written as text.
 pub fn isTool(name: []const u8) bool {
-    const eq = std.mem.eql;
-    for ([_][]const u8{ "read", "write", "edit", "bash", "fetch" }) |o| if (eq(u8, o, name)) return true;
-    if (eq(u8, name, "todo")) return with_todo;
-    if (eq(u8, name, "agent")) return !subagent;
-    if (eq(u8, name, "advisor")) return advisorOn();
-    if (eq(u8, name, "agy")) return !subagent and agy.path.len > 0;
-    if (eq(u8, name, "quota")) return quotaOn();
-    return mcp.tool(name) != null;
+    return Tool.named(name) != null or mcp.tool(name) != null;
 }
 
 /// The tools this awl offers, as an unknown tool's result names them: a subagent has no agent tool.
 fn toolList(out: *Buf) void {
-    var on: [10][]const u8 = undefined;
+    var on: [std.enums.values(Tool).len][]const u8 = undefined;
     var n: usize = 0;
-    for ([_][]const u8{ "read", "write", "edit", "bash", "fetch", "todo", "agent", "agy", "quota", "advisor" }) |name| if (isTool(name)) {
-        on[n] = name;
+    for (std.enums.values(Tool)) |tool| if (tool.on()) {
+        on[n] = @tagName(tool);
         n += 1;
     };
     out.add(". The tools are ");
@@ -1979,10 +2022,12 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
         out.print("invalid arguments for {s}: not valid JSON (was the call cut off?)", .{name});
         return r.*;
     }
-    const need: []const []const u8 = if (eql(u8, name, "write")) &.{ "path", "content" } else if (eql(u8, name, "edit") or eql(u8, name, "read")) &.{"path"} else if (eql(u8, name, "bash")) &.{"command"} else if (eql(u8, name, "todo")) &.{"items"} else if (eql(u8, name, "fetch")) &.{"url"} else if (eql(u8, name, "advisor")) &.{"question"} else if (eql(u8, name, "agy")) &.{"prompt"} else &.{};
+    const tool = std.meta.stringToEnum(Tool, name) orelse return r.*;
+    const req = tool.required();
     var mb: [96]u8 = undefined;
     var m = std.ArrayListUnmanaged(u8).initBuffer(&mb);
-    for (need) |k| {
+    var need = std.mem.tokenizeAny(u8, req, "\",");
+    while (need.next()) |k| {
         var kb: [32]u8 = undefined;
         const q = std.fmt.bufPrint(&kb, "\"{s}\"", .{k}) catch continue;
         if (std.mem.indexOf(u8, args, q) != null) continue;
@@ -2002,30 +2047,17 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     // what the tool takes, from its schema, and what the call sent that it does not
     var names: [16][]const u8 = undefined;
     var n: usize = 0;
-    var nb: [48]u8 = undefined;
-    const q = std.fmt.bufPrint(&nb, "\"name\":\"{s}\"", .{name}) catch return r.*;
-    var found = false;
-    for ([_][]const u8{ schema_core, schema_todo, schema_agent, schema_agy, schema_quota, schema_advisor_a }) |sc0| {
-        const i = std.mem.indexOf(u8, sc0, q) orelse continue;
-        const sc = if (sc0.ptr == schema_advisor_a.ptr) schema_advisor_b else sc0[i..]; // advisor's is in two parts
-        const p = std.mem.indexOf(u8, sc, "\"properties\":") orelse break;
-        found = true;
-        var k = Keys{ .s = sc[p + 13 ..] };
-        while (k.next()) |key| : (n += 1) {
-            if (n == names.len) break;
-            names[n] = key;
-        }
-        const rq = sc[p + 13 + k.i ..];
-        const req = rq[0 .. std.mem.indexOfScalar(u8, rq, ']') orelse 0];
-        out.print(". {s} takes ", .{name});
-        for (names[0..n], 0..) |key, j| {
-            var kb: [40]u8 = undefined;
-            const kq = std.fmt.bufPrint(&kb, "\"{s}\"", .{key}) catch key;
-            out.print("{s}{s}{s}", .{ if (j > 0) ", " else "", key, if (std.mem.indexOf(u8, req, kq) != null) " (required)" else "" });
-        }
-        break;
+    var props = Keys{ .s = tool.text()[std.mem.indexOf(u8, tool.text(), "\"properties\":").? + 13 ..] };
+    while (props.next()) |key| : (n += 1) {
+        if (n == names.len) break;
+        names[n] = key;
     }
-    if (!found) return r.*;
+    out.print(". {s} takes ", .{name});
+    for (names[0..n], 0..) |key, j| {
+        var kb: [40]u8 = undefined;
+        const kq = std.fmt.bufPrint(&kb, "\"{s}\"", .{key}) catch key;
+        out.print("{s}{s}{s}", .{ if (j > 0) ", " else "", key, if (std.mem.indexOf(u8, req, kq) != null) " (required)" else "" });
+    }
     var k = Keys{ .s = args[std.mem.indexOfScalar(u8, args, '{') orelse return r.* ..] };
     var other: usize = 0;
     while (k.next()) |key| {
@@ -5647,8 +5679,7 @@ test "every tool on offer is one isTool knows, the unknown tool's text lists and
             } else return error.NotListed;
             var bad = Buf.init(1 << 12);
             defer bad.free();
-            var r = Result{ .ok = false };
-            _ = badArgs(&bad, name, "{}", &r);
+            _ = try run(name, "[]", &bad);
             var tb: [32]u8 = undefined;
             try t.expect(std.mem.indexOf(u8, bad.items(), try std.fmt.bufPrint(&tb, ". {s} takes ", .{name})) != null);
         }
@@ -5724,6 +5755,7 @@ test "an edit's result shows the changed lines as the file now reads" {
 }
 
 test "todo renders the checklist and rejects unknown statuses" {
+    if (!with_todo) return;
     ui.quiet = true;
     var out = Buf.init(1 << 20);
     const r = try run("todo", "{\"items\":[{\"text\":\"read code\",\"status\":\"done\"},{\"text\":\"fix bug\",\"status\":\"doing\"},{\"text\":\"add test\",\"status\":\"pending\"},{\"text\":\"docs (skip: no public API change)\",\"status\":\"skip\"}]}", &out);
