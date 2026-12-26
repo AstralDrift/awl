@@ -812,14 +812,14 @@ const sort_tail =
     \\Now: what the work does now
     \\Other: what else would be a sensible reading
     \\Settled by: what could settle it, which is a sentence of the task, similar code or its tests in the project, a library's source, a published standard, or a run that comes out differently for the two readings
-    \\At the end write "Dropped:" and below it each line that is not about behavior, with its number and the reason. You are done when every number stands under a question or under Dropped. awl checks that and then gives you the questions to settle.]
+    \\At the end write "Dropped:" and below it each line that is not about behavior, one to a line, like "- D4: the reason". You are done when every number stands under a question or under Dropped. awl checks that and then gives you the questions to settle.]
 ;
 const sort_again =
     \\[awl: these lines stand under no question and not under Dropped with a reason:
 ;
 const sort_again_tail =
     \\
-    \\Place them in the same form, and only them: under a new question, under one from above (write its Q number and its text again), or under Dropped with a reason, which a guess about what tests check is not. Make no tool call in this reply.]
+    \\Place them in the same form, and only them: under a new question, under one from above (write its Q number and its text again), or under "Dropped:" like "- D4: the reason", which a guess about what tests check is not. Make no tool call in this reply.]
 ;
 const ask_sorted =
     \\[awl: the work is not done yet: settle your questions now, in your order, at most five at a time. They are on your checklist, as doubts:
@@ -919,7 +919,10 @@ pub fn askToSortRest(out: *Buf) bool {
 }
 
 fn questionOf(number_: u32, text: []const u8) u32 {
-    const again = text.len == 0 or (text.len <= 40 and std.mem.indexOfScalar(u8, text, '?') == null and has(text, &.{ "above", "as before", "same question" }));
+    const said = std.mem.trim(u8, text, " \t()[].,:-");
+    const again = said.len == 0 or for ([_][]const u8{ "above", "as above", "see above", "same as above", "from above", "as before", "same", "same question", "existing", "again", "unchanged" }) |x| {
+        if (std.ascii.eqlIgnoreCase(said, x)) break true;
+    } else false;
     var x = Doubt{ .q = @max(number_, 1), .listed_by_model = true, .t = at };
     x.say(text);
     for (list[0..n]) |*d| {
@@ -932,7 +935,8 @@ fn questionOf(number_: u32, text: []const u8) u32 {
 }
 
 fn isReason(s: []const u8) bool {
-    return hasWords(s) and (std.mem.count(u8, s, " ") > 4 or !has(s, &.{ "placed", "accounted", "covered", "done" }));
+    return hasWords(s) and (std.mem.count(u8, s, " ") > 4 or !has(s, &.{ "placed", "accounted", "covered", "done", "open", "unclear", "missing" })) and
+        !has(s, &.{ "unplaced", "unsorted", "still open", "not placed", "not sorted", "could not place", "cannot place" });
 }
 
 fn hasWords(s: []const u8) bool {
@@ -1583,8 +1587,8 @@ test "a second reply that counts from Q1 again makes a new question, and one tha
     _ = askToSort(&out, "Done.");
     try t.expectEqual(2, sort("Q1: Blank lines\nLines: D1\nQ2: Blank lines at the end of the file\nLines: D2").questions);
     _ = askToSortRest(&out);
-    const c = sort("Q1: Blank lines when the file has nothing else\nLines: D3\nQ1: Keep the cache in the same folder or make a new one\nLines: D4\nQ2 (see above)\nLines: D5, D6, D7");
-    try t.expectEqual(Sorted{ .questions = 4, .under = 7, .dropped = 0, .left = 0 }, c);
+    const c = sort("Q1: Blank lines when the file has nothing else\nLines: D3\nQ1: Keep the cache in the same folder or make a new one\nLines: D4\nQ1: Text above the header\nLines: D5\nQ2 (see above)\nLines: D6, D7");
+    try t.expectEqual(Sorted{ .questions = 5, .under = 7, .dropped = 0, .left = 0 }, c);
     try t.expectEqualStrings("Blank lines at the end of the file", byNumber(7).?.note_b[0..byNumber(7).?.note_n]);
 }
 

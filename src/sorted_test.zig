@@ -26,8 +26,15 @@ test "the form that was asked for, and with headings, bold, bullets and ranges" 
 
 test "a line that only talks about numbers places none" {
     try expectRead("Q1: Should it?\nLines: D1\nDropped:\n- D4: a comment\nEvery number from D1 to D7 now stands under a question.", "Q1 Should it?\nD1\n-D4 a comment\n");
-    try expectRead("Dropped:\n- D7: same as D3\n- D2\nD5 and D6 are placed", "-D7 same as D3\n-D2 \n-D5 are placed\n-D6 are placed\n");
-    try expectRead("Q1: Should it?\nLines: D1 (2 spaces, Python 3, like D4)\nSo D5 is done.", "Q1 Should it?\nD1\n");
+    for ([_][]const u8{ "- D2: under Q1\n- D3: under Q2", "D3 belongs to Q2.", "Unplaced: D2, D3", "D2 and D3 are still open.", "D2 and D3 I could not place.", "Still open:\n- D2: blank lines", "## Not placed\n- D3: the port", "- D2\n- D3" }) |x| {
+        var b: [256]u8 = undefined;
+        try expectRead(try std.fmt.bufPrint(&b, "Dropped:\n- D7: same as D4\n{s}", .{x}), "-D7 same as D4\n");
+    }
+    for ([_][]const u8{ "Lines: D1 (2 spaces, Python 3, like D4)\nSo D5 is done.", "Related: D5\nLines: D1", "Not the same as: D5\nLines: D1", "Lines: D1. D5 is separate, see Q2.", "Lines: D1 — not D5, which is Q2", "Lines: D1 - not D5", "- D1\n- D5: see Q2", "- D1\nRelated:\n- D5" }) |x| {
+        var b: [256]u8 = undefined;
+        try expectRead(try std.fmt.bufPrint(&b, "Q1: Should it?\n{s}", .{x}), "Q1 Should it?\nD1\n");
+    }
+    try expectRead("Q1: Should it stop, unlike the case in D5?\nLines: D1\nQ2: Or this?\nLines: D5", "Q1 Should it stop, unlike the case in D5?\nD1\nQ2 Or this?\nD5\n");
     try expectRead("I looked at D1 and D2, all is fine.", "");
 }
 
@@ -39,18 +46,19 @@ test "a question over two lines, in a table, under a heading, or after thinking"
     try expectRead("<think>Q1: spaces?\nLines: D1, D2</think>\nQ1: Should it?\nLines: D1", "Q1 Should it?\nD1\n");
     try expectRead("### Q1\nLines: D1", "Q1 \nD1\n");
     try expectRead("Q1 (as above)\nLines: D2", "Q1 (as above)\nD2\n");
+    try expectRead("Q1: D2, D3", "Q1 \nD2\nD3\n");
+    try expectRead("Q1: Blank lines\nThe program prints them.\nLines: D1", "Q1 Blank lines\nD1\n");
 }
 
-test "several entries on a line, no mark after the number, and the reason first" {
-    for ([_][]const u8{ "Dropped: D4 (a name), D6 (a comment)", "Dropped: D4: a name; D6: a comment", "Dropped:\nD4 a name\n- **D6** a comment", "Dropped:\n- [D4] a name\n- D6 → a comment", "## Dropped\nD4, a name.\na comment: D6", "Dropped (a name): D4\nLines D6: a comment" }) |x|
+test "several entries on a line, and one without a clear reason is left for the next request" {
+    for ([_][]const u8{ "Dropped: D4 (a name), D6 (a comment)", "Dropped: D4: a name; D6: a comment", "Dropped:\nD4 - a name\n- **D6**: a comment", "Dropped:\n- [D4] (a name)\n- D6 → a comment", "## Dropped\nD4 = a name.\n1. D6: a comment", "| Dropped |\n| D4 | a name |\n| D6 | a comment |", "Dropped (2 lines): D4: a name\nD6 — a comment" }) |x|
         try expectRead(x, "-D4 a name\n-D6 a comment\n");
-    try expectRead("Dropped (not about behavior):\n- D4\n- D6", "-D4 not about behavior\n-D6 not about behavior\n");
-    try expectRead("Dropped: D1, D2-4", "-D1 \n-D2 \n-D3 \n-D4 \n");
+    for ([_][]const u8{ "Dropped (with reasons):\n- D4\n- D6", "Dropped: D1, D2-4", "Dropped:\n- names: D4, D6", "Dropped:\nD4 a name", "Dropped connections are not in the task.\nD4: the port" }) |x| try expectRead(x, "");
     try expectRead("Q1: Should it?\nLines: D1 - 2 spaces\nDropped: D4 - 5 spaces", "Q1 Should it?\nD1\n-D4 5 spaces\n");
 }
 
 test "the numbers of a question's lines, however they are written" {
-    for ([_][]const u8{ "Lines: D1-3", "Lines: D1, 2, 3", "**Lines** 1, 2 and 3.", "- D1\n- the cache line (D2)\n- D3: the port", "Covers: D1, D2, D3", "Relevant lines: D1 to D3", "Lines (D1, D2, D3)", "Lines: D1 (2 spaces), D2, D3" }) |x| {
+    for ([_][]const u8{ "Lines: D1-3", "Lines: D1, 2, 3", "**Lines** 1, 2 and 3.", "- D1\n- D2 (the cache)\n- D3: the port", "Covers: D1, D2, D3", "Relevant lines: D1 to D3", "Lines: D1 (2 spaces), D2, D3", "Lines: D1, D2, D3: all about spaces", "Lines:\n- D1\n- D2\n- D3" }) |x| {
         var b: [256]u8 = undefined;
         try expectRead(try std.fmt.bufPrint(&b, "Q1: Should it?\n{s}\nNow: D9", .{x}), "Q1 Should it?\nD1\nD2\nD3\n");
     }
@@ -63,7 +71,7 @@ test "a question keeps its own words: a pipe, a colon, the word Dropped" {
     try expectRead("| # | Lines | Question |\n|---|---|---|\n| 1 | D1, D2 | Should it wait? |\n| 2 | D3 | Should it stop? |", "Q1 Should it wait?\nD1\nD2\nQ2 Should it stop?\nD3\n");
 }
 
-test "text beside a tool call is a sorting when it places a line" {
-    for ([_][]const u8{ "Dropped:\n- D3: a comment", "### 1. Should it wait?\nLines: D1", "Q1: Should it?" }) |x| try t.expect(sorted.isSorted(x));
-    for ([_][]const u8{ "I look at D1 again.", "1. Should I run it? Yes.\n2. Then D2.", "" }) |x| try t.expect(!sorted.isSorted(x));
+test "text beside a tool call is a sorting only when it places a line in the form asked for" {
+    for ([_][]const u8{ "Dropped:\n- D3: a comment", "### 1. Should it wait?\nLines: D1", "Q1: Should it?\nLines: D1", "| Q1 | Should it? | D1 |" }) |x| try t.expect(sorted.isSorted(x));
+    for ([_][]const u8{ "I look at D1 again.", "1. Should I run it? Yes.\n2. Then D2.", "Q1 first, I run it.", "1. Blank lines: is D1 right? I run it.", "1. Should I look at these?\n- D1: the port", "" }) |x| try t.expect(!sorted.isSorted(x));
 }

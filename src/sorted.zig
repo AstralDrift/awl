@@ -8,26 +8,25 @@ pub const Item = union(enum) {
 
 pub fn isSorted(reply: []const u8) bool {
     var r = Reader.init(reply);
-    if (r.named) return true;
-    return while (r.next()) |x| (if (x != .question) break true) else false;
-}
-
-fn afterThinking(reply: []const u8) []const u8 {
-    const end = "</think>";
-    return if (std.mem.lastIndexOf(u8, reply, end)) |i| reply[i + end.len ..] else reply;
+    return while (r.next()) |x| switch (x) {
+        .question => {},
+        .under => if (r.sure) break true,
+        .dropped => break true,
+    } else false;
 }
 
 pub const Reader = struct {
     lines: std.mem.SplitIterator(u8, .scalar),
     named: bool,
     part: enum { none, lines, other, dropped } = .none,
+    sure: bool = false,
     ids: Ids = .{ .s = "" },
     entries: []const u8 = "",
-    group_why: []const u8 = "",
     title_b: [1024]u8 = undefined,
 
     pub fn init(reply: []const u8) Reader {
-        const s = afterThinking(reply);
+        const end = "</think>";
+        const s = if (std.mem.lastIndexOf(u8, reply, end)) |i| reply[i + end.len ..] else reply;
         var it = std.mem.splitScalar(u8, s, '\n');
         const named = while (it.next()) |l| {
             if (label(l)) |x| if (x.named) break true;
@@ -43,100 +42,109 @@ pub const Reader = struct {
             const l = bare(whole);
             if (l.len == 0) continue;
             const heading = std.mem.startsWith(u8, std.mem.trimStart(u8, whole, " \t"), "#");
-            if (label(whole)) |x| if (x.named or heading or (!r.named and r.part != .dropped)) {
-                if (!x.named and starts(x.rest, "dropped")) {
-                    r.drop(x.rest);
-                    continue;
-                }
-                if (r.title(x)) |text| {
-                    r.part = .lines;
-                    return .{ .question = .{ .number = x.number, .text = text } };
-                }
+            const x = label(whole);
+            if (droppedList(if (x) |y| (if (y.named) l else y.rest) else l)) |rest| {
+                r.part = .dropped;
+                r.entries = rest;
+                continue;
+            }
+            if (x) |y| if (y.named or heading or (!r.named and r.part != .dropped)) if (r.title(y)) |text| {
+                r.part = .lines;
+                r.sure = y.row;
+                return .{ .question = .{ .number = y.number, .text = text } };
             };
-            if (r.part == .dropped or starts(l, "dropped")) r.drop(l) else if (r.part != .none) r.line(l);
+            const s = if (x) |y| (if (y.named) l else y.rest) else l;
+            if (heading or (leading(s, false) == 0 and std.mem.endsWith(u8, std.mem.trimEnd(u8, s, " *_"), ":") and linesOf(s) == null)) {
+                r.part = .other;
+            } else if (r.part == .dropped) r.entries = s else if (r.part != .none) r.line(s);
         }
     }
 
-    fn line(r: *Reader, l: []const u8) void {
-        const s = unlisted(l);
-        if (after(l, &.{ "lines", "line" })) |x| {
+    fn line(r: *Reader, s: []const u8) void {
+        if (linesOf(s)) |x| {
             r.part = .lines;
-            r.ids = .{ .s = x, .digits = onlyIds(x) };
-            if (!r.ids.any()) r.ids = .{ .s = x, .digits = r.ids.digits, .within = true };
-        } else if (isPart(l)) {
-            r.part = .other;
+            r.sure = true;
+            r.ids = if (onlyIds(x)) .{ .s = x, .digits = true } else .{ .s = x[0..leading(x, true)] };
         } else if (r.part == .lines) {
-            const n = leading(s);
-            r.ids = .{ .s = if (n > 0) s[0..n] else if (tail(s)) |x| x.ids else "" };
+            const n = leading(s, false);
+            if (n == 0 or (reason(s[n..]) == null and gap(s, n) != s.len) or namesQuestion(s[n..])) {
+                r.part = .other;
+            } else r.ids = .{ .s = s[0..n] };
         }
-    }
-
-    fn drop(r: *Reader, l: []const u8) void {
-        r.part = .dropped;
-        var s = unlisted(l);
-        if (after(s, &.{"dropped"})) |x| {
-            s = x;
-            r.group_why = if (tail(s) == null and leading(trimmed(s)) == 0 and std.mem.startsWith(u8, s, "(")) trimmed(s) else "";
-        }
-        if (after(s, &.{ "lines", "line" })) |x| s = x;
-        r.entries = s;
     }
 
     fn entry(r: *Reader) ?Item {
         const s = std.mem.trimStart(u8, r.entries, " \t:;,.*_-|[]");
         r.entries = "";
-        const n = leading(s);
-        if (n == 0) return if (tail(s)) |x| .{ .dropped = .{ .ids = .{ .s = x.ids }, .why = trimmed(x.before) } } else null;
-        var end = s.len;
-        const why = std.mem.trimStart(u8, s[n..], " \t*_]:");
+        const n = leading(s, false);
+        if (n == 0) return null;
+        const why = reason(s[n..]) orelse return null;
         const from = s.len - why.len;
-        if (std.mem.startsWith(u8, why, "(")) {
-            if (std.mem.indexOfScalarPos(u8, s, from, ')')) |i| if (leading(std.mem.trimStart(u8, s[i + 1 ..], " \t,;.*_[")) > 0) {
+        var end = s.len;
+        if (why[0] == '(') {
+            if (std.mem.indexOfScalarPos(u8, s, from, ')')) |i| if (leading(std.mem.trimStart(u8, s[i + 1 ..], " \t,;.*_["), false) > 0) {
                 end = i + 1;
             };
         } else {
             var i = from;
             while (std.mem.indexOfScalarPos(u8, s, i, ';')) |k| : (i = k + 1) {
-                if (leading(std.mem.trimStart(u8, s[k + 1 ..], " \t*_[")) == 0) continue;
+                if (leading(std.mem.trimStart(u8, s[k + 1 ..], " \t*_["), false) == 0) continue;
                 end = k;
                 break;
             }
         }
         r.entries = s[end..];
-        const said = trimmed(s[from..end]);
-        return .{ .dropped = .{ .ids = .{ .s = s[0..n] }, .why = if (said.len > 0) said else r.group_why } };
+        const said = std.mem.trim(u8, s[from..end], " \t:*_|()-=.,;");
+        if (namesQuestion(said)) return if (r.entries.len > 0) r.entry() else null;
+        return .{ .dropped = .{ .ids = .{ .s = s[0..n] }, .why = said } };
     }
 
     fn title(r: *Reader, x: Label) ?[]const u8 {
+        if (x.row) return r.row(x);
         var b = std.Io.Writer.fixed(&r.title_b);
-        const first = x.rest[0..@min(x.rest.len, 900)];
-        b.writeAll(first) catch return null;
-        var rest = r.lines;
-        while (!x.row and std.mem.indexOfScalar(u8, b.buffered(), '?') == null) {
-            var ahead = rest;
+        b.writeAll(x.rest[0..@min(x.rest.len, 900)]) catch return null;
+        var one = b.end;
+        var after_one = r.lines;
+        var ahead = r.lines;
+        while (std.mem.indexOfScalar(u8, b.buffered(), '?') == null) {
             const whole = ahead.next() orelse break;
             var l = bare(whole);
-            if (after(l, &.{"question"})) |y| l = std.mem.trimStart(u8, y, " *_");
-            if (l.len > 0) {
-                if (label(whole) != null or isPart(l) or after(l, &.{ "lines", "line", "dropped" }) != null or leading(l) > 0 or (tail(l) != null and std.mem.indexOfScalar(u8, l, '?') == null)) break;
-                if (b.buffered().len + l.len + 1 > r.title_b.len) break;
-                if (b.buffered().len > 0) b.writeByte(' ') catch break;
-                b.writeAll(l) catch break;
-            }
-            rest = ahead;
+            if (after(l, "question")) |y| l = std.mem.trimStart(u8, y, " *_:");
+            if (l.len == 0) continue;
+            if (label(whole) != null or isPart(l) or linesOf(l) != null or droppedList(l) != null or leading(l, false) > 0) break;
+            if (b.end + l.len + 1 > r.title_b.len) break;
+            if (b.end > 0) b.writeByte(' ') catch break;
+            b.writeAll(l) catch break;
+            if (one > 0 and std.mem.indexOfScalar(u8, l, '?') == null) continue;
+            one = b.end;
+            after_one = ahead;
         }
-        const whole: []const u8 = b.buffered();
-        if (!x.named and (std.mem.indexOfScalar(u8, whole, '?') == null or leading(whole) > 0 and !x.row)) return null;
-        r.lines = rest;
-        r.ids = .{ .s = whole, .within = true };
-        var text = whole;
-        if (x.row) {
-            var cells = std.mem.splitScalar(u8, whole, '|');
-            text = while (cells.next()) |c| {
-                if (std.mem.indexOfScalar(u8, c, '?') != null) break c;
-            } else whole;
+        const text = r.title_b[0..one];
+        if (!x.named and (std.mem.indexOfScalar(u8, text, '?') == null or leading(text, false) > 0)) return null;
+        r.lines = after_one;
+        const n = leading(text, false);
+        if (n > 0 and gap(text, n) == text.len) {
+            r.ids = .{ .s = text };
+            return "";
+        }
+        if (std.mem.lastIndexOfScalar(u8, text, '(')) |i| {
+            const last = std.mem.trimEnd(u8, text[i + 1 ..], " *_.");
+            const k = leading(last, false);
+            if (k > 0 and std.mem.eql(u8, last[gap(last, k)..], ")")) r.ids = .{ .s = last[0..k] };
         }
         return std.mem.trim(u8, text, " \t*_:");
+    }
+
+    fn row(r: *Reader, x: Label) ?[]const u8 {
+        r.ids = .{ .s = "" };
+        var text: []const u8 = "";
+        var cells = std.mem.splitScalar(u8, x.rest, '|');
+        while (cells.next()) |c| {
+            const n = leading(c, false);
+            if (n > 0 and gap(c, n) == c.len and r.ids.s.len == 0) r.ids = .{ .s = c };
+            if (text.len == 0 and std.mem.indexOfScalar(u8, c, '?') != null) text = std.mem.trim(u8, c, " \t*_:");
+        }
+        return if (text.len > 0) text else null;
     }
 };
 
@@ -144,28 +152,46 @@ fn bare(l: []const u8) []const u8 {
     return std.mem.trim(u8, l, " \t\r#*_>-+`|");
 }
 
-fn trimmed(s: []const u8) []const u8 {
-    var x = std.mem.trim(u8, s, " \t:*_|()-=.,;");
-    while (true) {
-        const n = for ([_][]const u8{ "–", "—", "→" }) |y| (if (std.mem.startsWith(u8, x, y)) break y.len) else return x;
-        x = std.mem.trimStart(u8, x[n..], " \t:*_|()-=.,;");
-    }
+fn after(l: []const u8, word: []const u8) ?[]const u8 {
+    if (!std.ascii.startsWithIgnoreCase(l, word) or (l.len > word.len and std.ascii.isAlphanumeric(l[word.len]))) return null;
+    return std.mem.trimStart(u8, l[word.len..], " \t*_");
 }
 
-fn starts(l: []const u8, word: []const u8) bool {
-    return std.ascii.startsWithIgnoreCase(l, word) and (l.len == word.len or !std.ascii.isAlphanumeric(l[word.len]));
+fn droppedList(l: []const u8) ?[]const u8 {
+    var s = after(l, "dropped") orelse return null;
+    if (s.len > 0 and s[0] == '(') s = std.mem.trimStart(u8, s[(std.mem.indexOfScalar(u8, s, ')') orelse return null) + 1 ..], " \t*_");
+    return if (s.len == 0 or s[0] == ':' or leading(s, false) > 0) std.mem.trimStart(u8, s, ": \t*_") else null;
 }
 
-fn after(l: []const u8, words: []const []const u8) ?[]const u8 {
-    return for (words) |x| {
-        if (starts(l, x)) break std.mem.trimStart(u8, l[x.len..], " \t:*_");
+fn linesOf(l: []const u8) ?[]const u8 {
+    return for ([_][]const u8{ "lines", "line", "covers", "relevant lines" }) |x| {
+        const s = after(l, x) orelse continue;
+        if (s.len > 0 and s[0] == ':') break std.mem.trimStart(u8, s, ": \t*_");
+        if (s.len > 0 and onlyIds(s)) break s;
     } else null;
 }
 
 fn isPart(l: []const u8) bool {
     return for ([_][]const u8{ "now", "other", "other reading", "settled by", "settled" }) |x| {
-        if (starts(l, x) and std.mem.startsWith(u8, std.mem.trimStart(u8, l[x.len..], " \t*_"), ":")) break true;
+        if (after(l, x)) |s| if (std.mem.startsWith(u8, s, ":")) break true;
     } else false;
+}
+
+fn reason(s: []const u8) ?[]const u8 {
+    const x = std.mem.trimStart(u8, s, " \t*_]");
+    for ([_][]const u8{ ":", "(", "- ", "– ", "—", "→", "->", "|", "=" }) |mark| if (std.mem.startsWith(u8, x, mark)) {
+        const why = if (mark[0] == '(') x else std.mem.trimStart(u8, x[mark.len..], " \t*_");
+        return if (why.len > 0) why else null;
+    };
+    return null;
+}
+
+fn namesQuestion(s: []const u8) bool {
+    for (s, 0..) |c, i| {
+        if ((c != 'Q' and c != 'q') or (i > 0 and wordly(s[i - 1]))) continue;
+        if (i + 1 < s.len and std.ascii.isDigit(s[i + 1])) return true;
+    }
+    return false;
 }
 
 const Label = struct { number: u32, named: bool, row: bool, rest: []const u8 };
@@ -185,10 +211,6 @@ fn label(whole: []const u8) ?Label {
     return .{ .number = std.fmt.parseInt(u32, l[from..i], 10) catch return null, .named = from > 0, .row = row, .rest = rest };
 }
 
-fn unlisted(l: []const u8) []const u8 {
-    return if (label(l)) |x| (if (x.named) l else x.rest) else l;
-}
-
 fn gap(l: []const u8, from: usize) usize {
     var i = from;
     while (true) {
@@ -197,14 +219,15 @@ fn gap(l: []const u8, from: usize) usize {
     }
 }
 
-fn leading(l: []const u8) usize {
+fn leading(l: []const u8, remarks: bool) usize {
     var ids = Ids{ .s = l };
     var end: usize = 0;
-    var i: usize = 0;
+    var i = gap(l, 0);
     while (ids.number(i) != null) {
         end = ids.i;
         i = gap(l, end);
         ids.digits = joined(l, end, i);
+        if (remarks and i < l.len and l[i] == '(') i = gap(l, (std.mem.indexOfScalarPos(u8, l, i, ')') orelse return end) + 1);
     }
     return end;
 }
@@ -230,27 +253,14 @@ fn onlyIds(l: []const u8) bool {
     return true;
 }
 
-fn tail(l: []const u8) ?struct { before: []const u8, ids: []const u8 } {
-    const i = std.mem.lastIndexOfAny(u8, l, ":(") orelse return null;
-    const s = std.mem.trim(u8, l[i + 1 ..], " \t*_`.)");
-    if (leading(s) == 0 or gap(s, leading(s)) != s.len) return null;
-    return .{ .before = l[0..i], .ids = s };
-}
-
 pub const Ids = struct {
     s: []const u8,
     digits: bool = false,
-    within: bool = false,
     i: usize = 0,
     last: u32 = 0,
     to: u32 = 0,
 
     const most = 1024;
-
-    fn any(it: Ids) bool {
-        var x = it;
-        return x.next() != null;
-    }
 
     pub fn next(it: *Ids) ?u32 {
         if (it.last < it.to) {
@@ -261,7 +271,7 @@ pub const Ids = struct {
         while (it.i < s.len) {
             const from = it.i;
             it.i += 1;
-            if (s[from] == '(' and !it.within) {
+            if (s[from] == '(') {
                 it.i = if (std.mem.indexOfScalarPos(u8, s, from, ')')) |x| x + 1 else s.len;
                 continue;
             }
