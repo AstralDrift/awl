@@ -81,8 +81,16 @@ pub fn build(b: *std.Build) void {
     // test stops the build: the runner would run none and pass.
     const filters = b.option([]const []const u8, "test-filter", "Run only the unit tests whose file.test.name has this text") orelse &.{};
     for (filters) |f| if (!namesTest(b, f)) std.process.fatal("-Dtest-filter={s}: no unit test in src has that in its file.test.name", .{f});
-    const tests = b.addTest(.{ .root_module = test_mod, .filters = filters });
-    b.step("test", "Unit tests (Debug: runtime safety checks on)").dependOn(&b.addRunArtifact(tests).step);
+    const test_step = b.step("test", "Unit tests (Debug: runtime safety checks on)");
+    // Without a filter, for the time: undo's tests, those of tools and every other file's are programs that run side by
+    // side. Those of sandbox run before them: one looks through all of /tmp, where the others make and remove folders.
+    const parts: []const []const []const u8 = if (filters.len > 0) &.{filters} else &.{ &.{"sandbox.test."}, &.{"undo.test."}, &.{"tools.test."}, otherTests(b, &.{ "sandbox.zig", "undo.zig", "tools.zig" }) };
+    var first: ?*std.Build.Step = null;
+    for (parts) |part| {
+        const tests = b.addRunArtifact(b.addTest(.{ .root_module = test_mod, .filters = part }));
+        if (first) |f| tests.step.dependOn(f) else first = &tests.step;
+        test_step.dependOn(&tests.step);
+    }
 
     // zig build types: awl compiled in Debug with no code written out, for the compile errors alone
     const types_exe = b.addExecutable(.{ .name = "awl-types", .root_module = test_mod });
@@ -109,6 +117,27 @@ pub fn build(b: *std.Build) void {
     nosbx.addArtifactArg(exe);
     nosbx.step.dependOn(&sbx.step);
     b.step("sandbox", "Sandbox escape checks against tests/fake_sse.py").dependOn(&nosbx.step);
+}
+
+/// A filter for the tests of each file of src/ but those in `without`
+fn otherTests(b: *std.Build, without: []const []const u8) []const []const u8 {
+    const io = b.graph.io;
+    var list: std.ArrayList([]const u8) = .empty;
+    var dir = b.build_root.handle.openDir(io, "src", .{ .iterate = true }) catch |e| std.process.fatal("src: {t}", .{e});
+    defer dir.close(io);
+    var it = dir.iterate();
+    next: while (it.next(io) catch |e| std.process.fatal("src: {t}", .{e})) |e| {
+        if (e.kind == .directory) std.process.fatal("src/{s}: `zig build test` looks for tests in src alone, so those in a folder would not run", .{e.name});
+        if (!std.mem.endsWith(u8, e.name, ".zig")) continue;
+        for (without) |w| if (std.mem.eql(u8, e.name, w)) continue :next;
+        list.append(b.allocator, b.fmt("{s}.test.", .{e.name[0 .. e.name.len - 4]})) catch @panic("OOM");
+    }
+    std.mem.sort([]const u8, list.items, {}, struct {
+        fn less(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.less); // a folder's order differs between machines, and the filters are part of the cache's key
+    return list.items;
 }
 
 /// Whether a test in src/*.zig has `text` in the name the runner gives it: file.test.name
