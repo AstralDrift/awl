@@ -111,12 +111,6 @@ const questions = [_][]const u8{
     "grader",          "edge case",         "corner case",  "what if",      "assuming",         "assumption",       "presumably",      "debatable",         "open question",
     "the question is", "strictly speaking", "technically",  "not verified", "haven't verified", "haven't tested",   "haven't checked", "untested",
 };
-const wanted = [_][]const u8{
-    "ambiguous",       "ambiguity",        "ambiguities",      "unclear",         "not clear",        "isn't clear",      "unspecified",   "not specified",     "isn't specified",
-    "doesn't specify", "does not specify", "doesn't say",      "does not say",    "doesn't mention",  "does not mention", "not mentioned", "isn't mentioned",   "could mean",
-    "might mean",      "may mean",         "could be read",    "can be read",     "interpretation",   "interpretations",  "open question", "strictly speaking", "the task",
-    "the spec",        "the description",  "the instructions", "the requirement", "the requirements", "the user wants",   "intended",      "supposed to",
-};
 const leans = [_][]const u8{
     "probably",    "likely",      "hopefully",       "i think",     "i'd say",       "go with",    "going with",  "stick with",  "sticking with", "i'll pick",
     "i'll choose", "i'll keep",   "keep it",         "keep the",    "leave it",      "leave that", "leave as is", "ignore",      "skip",          "prefer",
@@ -870,8 +864,7 @@ fn byWeight(task_words: []const u8, into: *[held_max]usize) []const usize {
 fn weight(d: *const Doubt, task_words: []const u8) i32 {
     const s = d.text();
     var w: i32 = @intCast(@min(3, shared(task_words, d.about())));
-    if (d.state == .open) w += 64;
-    if (has(s, &wanted)) w += 16 else if (aboutTests(s, false)) w -= 16;
+    if (d.state == .open) w += 8;
     if (signs(s).question) w += 2;
     if (has(s, &behaviour)) w += 2;
     if (has(s, &harmless)) w -= 3;
@@ -1268,30 +1261,6 @@ test "at most five go back: the model's own first, then what the task and the pr
     for ([_][]const u8{ "D1: is a user", "D2: The spec doesn't say", "D3: I'll assume the names", "D4: An exception", "D5: The cache" }) |x|
         at_ = std.mem.indexOfPos(u8, out.items(), at_, x) orelse return error.TestUnexpectedResult;
     try t.expect(std.mem.indexOf(u8, out.items(), "comment on top") == null);
-}
-
-test "what is wanted goes back first, a guess about tests last, also when it has more of the task's words" {
-    start();
-    defer stop();
-    task = &testTask;
-    acted = true;
-    var out = Buf.init(1 << 16);
-    defer out.free();
-    scan(
-        \\Hidden tests probably print each user name sorted in an empty input.
-        \\The tests are unlikely to check an error for a missing user name.
-        \\The cache directory should be fine.
-        \\Hidden tests might want names in lower case, but the task doesn't say, probably not.
-        \\An exception from the socket is unlikely.
-        \\It is ambiguous if blanks count, I'll go with yes.
-        \\I'll assume the port is 8080.
-    );
-    try t.expectEqual(5, ask(&out, "Done.", false));
-    var at_: usize = 0;
-    for ([_][]const u8{ "D1: Hidden tests might want", "D2: It is ambiguous", "D3: An exception", "D4: The cache", "D5: I'll assume the port" }) |x|
-        at_ = std.mem.indexOfPos(u8, out.items(), at_, x) orelse return error.TestUnexpectedResult;
-    var b: [held_max]usize = undefined;
-    for (weightiest(&b)[5..]) |i| try t.expect(aboutTests(list[i].text(), false));
 }
 
 test "a todo call that leaves an open doubt out does not close it" {

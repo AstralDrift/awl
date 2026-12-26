@@ -619,9 +619,8 @@ its place ([settings.md](settings.md)).
   name, awl gives them back in the model's own words, numbered (`D1`, `D2`, …), and asks it to settle each: with a
   check that comes out differently if it is wrong, with the words of the task that answer it, or by building what fits
   both readings. Work that turns out to be right is to be left as it is. At most twice in a run, five at a time: one said
-  twice is there once, the model's own checklist items come first, then questions about what is wanted ("the task doesn't
-  say", "ambiguous"), then the others, and guesses about what tests check last; among equals those about the task's words or the
-  program's behavior lead. `awl log SESSION --doubts` shows the place of each. A note says so.
+  twice is there once, the model's own checklist items come first, then those about what the task or the program's
+  behavior is about, and ones about comments or speed last. A note says so.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.
