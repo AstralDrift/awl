@@ -20,6 +20,10 @@ for t in "$@"; do
   if (cd "$w" && sh "$TASK/check.sh" >/dev/null 2>&1); then echo "FAIL $t: passes unsolved"; rc=1; fi
   (cd "$w" && sh "$TASK/solve.sh" >/dev/null 2>&1)
   if out=$(cd "$w" && sh "$TASK/check.sh" 2>&1); then echo "ok   $t"; else echo "FAIL $t: solve does not pass: $(echo "$out" | tail -1)"; rc=1; fi
+  # A hidden_test.py that starts no test exits 0 whatever the solution does.
+  if [ -f "$t/hidden_test.py" ] && ! (cd "$w" && python3 "$TASK/hidden_test.py" 2>&1) | grep -qE '^(Ran [1-9]|hidden ok)'; then
+    echo "FAIL $t: hidden_test.py runs no tests"; rc=1
+  fi
   rm -rf "$w"
 done
 exit $rc
