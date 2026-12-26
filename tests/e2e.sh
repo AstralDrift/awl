@@ -2942,7 +2942,8 @@ s = {"write": [t(write), first, last, never], "edit": [t(edit), first, last, nev
      "slow": [t(write, sh("sleep 3")), first, never], "stopped": [t(write), {"content": "too late", "delay": 30}],
      "budget": [t(write, usage={"prompt_tokens": 5000, "completion_tokens": 130000}), first, never],
      "steps": [t(write)] + [t(sh(f"echo {i}")) for i in range(8)] + [first, never],
-     "sub": [t(call("agent", prompt="look")), t(sh("echo x >/tmp/awl-doubts-sub; rm /tmp/awl-doubts-sub")), {"content": "child done"}, first, never],
+     "sub": [t(sh("until [ -e go ]; do sleep 0.05; done; echo x >during.txt", background=True), call("agent", prompt="look")),
+             t(sh("sleep 0.5; echo child")), t(sh("for i in $(seq 100); do [ -e during.txt ] && break; sleep 0.05; done; ls")), {"content": "child done"}, {"content": "waiting"}, first, last, never],
      "reset": [t(write), first] + [t(sh(f"seq {i} 2600")) for i in range(1, 8)] + [last, never]}
 for k, v in s.items(): json.dump(v, open(f"{sys.argv[1]}/doubts-{k}.json", "w"))
 EOF2
@@ -3007,8 +3008,46 @@ for v in "write AWL_MAX_STEPS=2" "steps AWL_MAX_STEPS=10" "slow AWL_DEADLINE=30 
   doubts $v AWL_DOUBTS=ask
   [ $rc = 0 ] && [ "$asked" = 0 ] && [ "$out" = "first answer" ] && { [ "${v#* }" = AWL_MAX_STEPS=2 ] || grep -qE '\[awl: .* left (in|before) this run' "$LOG"; } && ok "AWL_DOUBTS=ask: not once the run was told to wrap up ($v)" || bad "doubts at the end of a run ($v)" "rc=$rc n=$n asked=$asked $out $(tail -3 "$W/doubts.err")"
 done
-doubts sub AWL_DOUBTS=ask
-[ $rc = 0 ] && [ "$n" = 4 ] && ! grep -q 'go back over your own reasoning' "$LOG" && [ "$out" = "first answer" ] && ok "AWL_DOUBTS=ask: a subagent is not asked" || bad "doubts in a subagent" "rc=$rc n=$n $out"
+# the project changes while the subagent works, by a job of its parent's: the parent is asked, the subagent is not
+PG=$(mktemp -d -p "$W" doubts.XXXXXX)
+serve "$W/doubts-sub.json"
+(asked 3; touch "$PG/go") &
+out=$(cd "$PG" && AWL_DOUBTS=ask timeout 60 "$AWL" -p go 2>"$W/doubts.err")
+python3 - "$LOG" <<'EOF2' && [ "${out##*$'\n'}" = "full answer" ] && ok "AWL_DOUBTS=ask: a subagent is not asked, its parent is" || bad "doubts in a subagent" "$out $(tail -3 "$W/doubts.err")"
+import json, sys
+r = [json.loads(l)["messages"] for l in open(sys.argv[1])]
+child = [m for m in r if any(x["role"] == "user" and x["content"].endswith("look") for x in m)]
+assert len(child) == 3 and "during.txt" in child[-1][-1]["content"], [m[-1] for m in child]
+assert "go back over your own reasoning" not in json.dumps(child) and "go back over your own reasoning" in json.dumps(r[-1]), len(r)
+EOF2
+PG=$(mktemp -d -p "$W" doubts.XXXXXX)
+serve "$W/doubts-write.json"
+(cd "$PG" && AWL_DOUBTS=ask timeout 60 "$AWL" --bg -p go >/dev/null 2>&1 </dev/null)
+[ "$(wc -l <"$LOG")" = 2 ] && [ -e "$PG/f.txt" ] && ok "AWL_DOUBTS=ask: a background agent, which a person can answer, is not asked" || bad "doubts with --bg" "$(wc -l <"$LOG") requests"
+PG=$(mktemp -d -p "$W" doubts.XXXXXX)
+serve "$W/doubts-write.json"
+AWL_DOUBTS=ask python3 - "$AWL" "$PG" "$LOG" <<'EOF2' && ok "AWL_DOUBTS=ask: a session with a person is not asked" || bad "doubts in the TUI" "$(wc -l <"$LOG") requests"
+import os, pty, select, signal, sys, time
+awl, folder, log = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(folder)
+    os.environ["TERM"] = "xterm-256color"
+    os.execv(awl, [awl])
+seen, typed, end, quiet = b"", False, time.time() + 20, 0
+while time.time() < end and not (quiet and time.time() > quiet):
+    if select.select([fd], [], [], 0.1)[0]:
+        seen += os.read(fd, 65536)
+    if not typed and len(seen) > 200:
+        time.sleep(0.5)
+        os.write(fd, b"go\r")
+        typed = True
+    if b"first answer" in seen and not quiet:
+        quiet = time.time() + 1.5
+os.kill(pid, signal.SIGKILL)
+os.waitpid(pid, 0)
+assert quiet and os.path.exists(folder + "/f.txt") and len(open(log).readlines()) == 2, seen[-600:]
+EOF2
 SERVE="--ctx 40000 --window 40000" doubts reset AWL_DOUBTS=ask
 [ $rc = 0 ] && grep -q 'context reset' "$W/doubts.err" && [ "$(grep -c 'asking the model once' "$W/doubts.err")" = 1 ] && [ "$n" = 10 ] && [ "${out##*$'\n'}" = "full answer" ] && ok "AWL_DOUBTS=ask: once, also with a context reset after the question" || bad "doubts and a context reset" "rc=$rc n=$n $out $(tail -5 "$W/doubts.err")"
 # a session goes on with -c: what an earlier run changed is not this run's; a change of its own is
