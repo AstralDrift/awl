@@ -54,11 +54,10 @@ let q 5
 let q = 
 X
 min(1,)
-let 7
+let 5 = 3
 let
-let let = 3
-let = 2
-1 + let
+let = 3
+let + 1
 # after errors the session goes on, and failed lets change nothing
 let w = 1 / 0
 w

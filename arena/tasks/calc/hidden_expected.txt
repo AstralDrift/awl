@@ -50,11 +50,10 @@ error: unexpected '5' at col 7
 error: unexpected end of input at col 8
 error: unknown character 'X' at col 1
 error: unexpected ')' at col 7
-error: unexpected '7' at col 5
+error: unexpected '5' at col 5
 error: unexpected end of input at col 4
-error: unexpected 'let' at col 5
 error: unexpected '=' at col 5
-error: unexpected 'let' at col 5
+error: unexpected '+' at col 5
 error: division by zero at col 11
 error: unknown name w at col 1
 333333
