@@ -54,11 +54,12 @@ first bytes and that its build-id is that hash.
 | `zig build test` | unit tests in Debug (overflow, bounds and `unreachable` checks on) | CI on x86_64; on aarch64 nightly and by hand |
 | `zig build check` | static binary, startup under 3 ms, peak RSS under 8 MB; a release binary with no unwind tables, and with its `.debug` file from the same link and a build-id from its bytes; reports size and idle RSS (size is not a gate) | CI, numbers in each run's summary; the Release workflow, on the binaries it publishes |
 | `zig build e2e`, `zig build sandbox` | end-to-end, TUI, embedder contract, sandbox escapes, sandbox off or unable to start, against `tests/fake_sse.py`. A check that cannot run fails under `CI=true` instead of skipping. | CI on Ubuntu 24.04 (x86_64; aarch64 nightly and by hand) for the host build; the same suites on the release binary on `main`, nightly, and by hand. Nightly also 26.04. Needs Linux and bubblewrap. WSL and macOS are not in CI. |
-| CI `platforms` job | the sandbox suite as root; commands refused on a stock Ubuntu 24.04, in an unprivileged container, and without bubblewrap | CI, nightly and by hand; `arch` runs the sandbox suite on Arch Linux |
+| CI `platforms` job | the sandbox suite as root; commands refused on a stock Ubuntu 24.04, in an unprivileged container, and without bubblewrap | CI, nightly and by hand |
+| `tests/arch.sh core`, `tui`, `sandbox` | every suite in an Arch Linux container (needs Docker) | CI `arch` jobs, on every change; not required for a merge or a release |
 
 Every push to `main` also uploads `awl-<commit>` (both binaries, their `.debug` files and `SHA256SUMS`) as a
 workflow artifact, kept 14 days. A nightly scheduled run adds aarch64 and the slow and network-heavy jobs
-(Ubuntu 26.04, every release build, containers, Arch) and catches runner image changes.
+(Ubuntu 26.04, every release build, containers) and catches runner image changes.
 
 ## Cutting a release
 

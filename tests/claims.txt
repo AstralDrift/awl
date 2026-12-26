@@ -1,6 +1,7 @@
 # Every promise the docs make about the sandbox, and the check that proves it.
 # file | text that must appear in that file (the check) | the promise (docs/safety.md, docs/embedding.md)
 # tests/lint.sh fails when a check named here is gone. Add a line with every new promise.
+tests/arch.sh | tests/sandbox.sh zig-out/bin/awl | every suite passes on Arch Linux, the sandbox suite among them (CI arch jobs, on every change)
 tests/parts_test.sh | a release that does not wait for a part | aarch64 is tested before a release: the Release workflow stops when an aarch64 suite or sandbox job has not passed on the commit
 .github/workflows/ci.yml | with no set-up and the protection on | Ubuntu 26.04: the sandbox starts with no set-up and the protection on, and its suite passes there
 tests/sandbox.sh | ESCAPED-net | commands have no network
@@ -68,6 +69,10 @@ tests/sandbox.sh | ESCAPED-githooks | .git/hooks is read-only to commands
 tests/sandbox.sh | ESCAPED-agentsmd | AGENTS.md is read-only to commands
 tests/sandbox.sh | ESCAPED-skills | .agents/ is read-only to commands
 tests/sandbox.sh | a command cannot leave a new AGENTS.md | a guarded path a command creates is moved to <name>.awl-refused
+tests/sandbox.sh | that link is moved aside, and the model is told | a link a command puts in the place of a guarded file's folder is moved aside, not the file it leads to
+tests/sandbox.sh | kill -9 -1 ends the processes in the sandbox, not the sandbox | a signal from inside ends the processes in the sandbox, not the sandbox
+tests/docker.sh | a command cannot hold the first process's stdin | the container ends when awl does, whatever a command left running
+tests/docker.sh | signals to its first process do not end the container | the same in a Docker sandbox
 tests/sandbox.sh | a git update the guard stops says the user can run it | a git command that stops on a guarded path tells the model the user can run it with !command at awl's prompt or without the ! in a terminal, and to check git status
 tests/sandbox.sh | a compound command with git-like output is not quoted back | the guarded-git hint quotes the command only when it is one plain git invocation
 tests/sandbox.sh | options before the subcommand (-c core.fsmonitor) is not quoted back | the guarded-git hint does not quote a git command with options before its subcommand, which can run programs

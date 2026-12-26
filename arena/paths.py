@@ -42,7 +42,7 @@ EDIT_PY = re.compile(
 )
 FETCH = re.compile(r"(?:^|[;&|\n]|&&|\|\||\$\()\s*(?:sudo\s+)?(?:curl|wget)\b")
 BG_WORD = re.compile(r"(?:^|[;&|\n]|&&|\|\|)\s*(?:sudo\s+)?(?:nohup|setsid)\b")
-BG_AMP = re.compile(r"(?<![&>])&(?![&>])")
+BG_AMP = re.compile(r"(?<![&<>\\])&(?![&>])")
 GREP_R = re.compile(r"(?:^|[;&|\n]|&&|\|\|)\s*(?:sudo\s+)?(?:grep|egrep|fgrep)\s+(?:-[^\s]*[rR]|--recursive)")
 FIND_CMD = re.compile(r"(?:^|[;&|\n]|&&|\|\|)\s*(?:sudo\s+)?find\b")
 GREP_ANY = re.compile(r"(?:^|[;&|\n]|&&|\|\|)\s*(?:sudo\s+)?(?:grep|egrep|fgrep|rg)\b")
@@ -74,7 +74,9 @@ RECORD_KINDS = {
     "repeat",
 }
 PORT = re.compile(r"(?::|port\s+)(\d{2,5})\b", re.I)
-HARNESS = ("awl-fresh", "awl-async", "awl", "pi", "omp", "grok", "opencode", "hermes")
+# One per adapter, and three from older sessions. The longest first: awl-plan-X is a run of awl-plan, not of awl.
+HARNESS = sorted({os.path.basename(f)[:-3] for f in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "adapters", "*.sh"))}
+                 - {"common"} | {"awl-fresh", "awl-async", "hermes"}, key=len, reverse=True)
 REFUSE_BY = {"sandbox", "mode", "no_terminal"}
 NETWORKISH = re.compile(r"\b(?:curl|wget|fetch|urllib|http\.client|requests)\b")
 WRITEISH = re.compile(r"(?:sed\s+-i|perl\s+-p?i|python3?\s+-c|.>>?\s*\S+|tee\s+)")
@@ -127,15 +129,20 @@ def parse_args_json(raw):
         return {}
 
 
+def split_run(cwd):
+    """(harness, task, rep) of an arena workdir .../HARNESS-TASK[-REP]; ("", "", None) for another folder."""
+    m = re.fullmatch(r"(.+?)(?:-(\d+))?", os.path.basename(cwd.rstrip("/\\")))
+    for h in HARNESS if m else ():
+        if m[1].startswith(h + "-"):
+            return h, m[1][len(h) + 1 :], int(m[2]) if m[2] else None
+    return "", "", None
+
+
 def task_of(cwd, path):
     if cwd:
-        base = os.path.basename(cwd.rstrip("/\\"))
-        stem = re.sub(r"-\d+$", "", base)
-        for h in HARNESS:
-            if stem.startswith(h + "-"):
-                return stem[len(h) + 1 :]
+        stem = re.sub(r"-\d+$", "", os.path.basename(cwd.rstrip("/\\")))
         if stem:
-            return stem
+            return split_run(cwd)[1] or stem
     return os.path.splitext(os.path.basename(path))[0]
 
 
@@ -235,8 +242,7 @@ def load_session(path):
     meta_model, model, cwd = None, None, None
     calls = []
     pending = []
-    tool_recs = []
-    n_tool_msg = 0
+    rec = {}  # the newest tool record: a call's own comes right before its result
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
@@ -254,7 +260,8 @@ def load_session(path):
                     model = obj.get("model") or model
                     cwd = obj.get("cwd") or cwd
                 elif kind == "tool":
-                    tool_recs.append(obj)
+                    if "then" not in obj:  # an AWL_PLAN step's: it follows its call's result and has none of its own
+                        rec = obj
                 continue
             if "role" not in obj:
                 meta_model = obj.get("model") or meta_model
@@ -280,8 +287,7 @@ def load_session(path):
                         }
                     )
             elif obj.get("role") == "tool":
-                rec = tool_recs[n_tool_msg] if n_tool_msg < len(tool_recs) else {}
-                n_tool_msg += 1
+                own, rec = rec, {}
                 call = None
                 cid = obj.get("tool_call_id")
                 for p in pending:
@@ -296,8 +302,8 @@ def load_session(path):
                 if call is None:
                     continue
                 call["output"] = obj.get("content")
-                call["status"] = rec.get("status")
-                call["by"] = rec.get("by")
+                call["status"] = own.get("status")
+                call["by"] = own.get("by")
                 if call["status"] is None:
                     call["status"] = status_from_output(call["output"], call["tool"] == "bash")
                 if call["by"] is None and call["status"] == "refused":

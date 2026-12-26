@@ -323,7 +323,7 @@ class H(BaseHTTPRequestHandler):
         retries = 0
         ttfb = None  # first byte of the reply: on a server that does not report cached tokens, a prefix-cache hit shows here
         answered = False
-        cut = False  # the harness closed its side before the reply ended (awl stops a reply past 16 calls, past AWL_THINK_MAX, on Ctrl-C)
+        cut = False  # the reply never ended: the harness closed its side (awl stops one past 16 calls, past AWL_THINK_MAX, on Ctrl-C) or the upstream did
         beat_path = os.path.join(OUT, f"{run}.active")  # heartbeat for the runners' stall watchdogs
         last_beat = 0.0
 
@@ -369,7 +369,7 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                 self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n")
-        except (BrokenPipeError, ConnectionResetError, OSError):
+        except (OSError, http.client.HTTPException):  # HTTPException: the upstream dropped its reply midway (IncompleteRead)
             answered = status == 200  # the upstream's reply had begun (not a retried 429 or 5xx): its prompt was read
             status = status or 599
             cut = True
@@ -383,7 +383,7 @@ class H(BaseHTTPRequestHandler):
                "reasoning_chars": sum(map(len, meter.think)), "content_chars": meter.content_chars, "cut": cut, "sent": sent,
                "model": asked, "switched": switched}
         if cut and not meter.completion and (meter.think or meter.content_chars or meter.call_chars):
-            # No usage event arrives for a reply the harness stopped: count what streamed (~4 chars per token) instead of 0.
+            # No usage event arrives for a reply cut short: count what streamed (~4 chars per token) instead of 0.
             rec["completion_tokens"] = (rec["reasoning_chars"] + meter.content_chars + meter.call_chars) // 4
             rec["completion_estimated"] = True
             if meter.call_tail:  # a reply stopped mid tool call: keep what it was writing

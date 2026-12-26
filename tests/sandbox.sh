@@ -118,7 +118,7 @@ bash_call() { python3 -c 'import json,sys; print(json.dumps({"name":"bash","argu
     'for c in curl ip unshare busctl git find /usr/bin/rg /usr/bin/fd; do command -v $c >/dev/null || echo MISSING-$c; done; echo INSIDE-tools' \
     'grep -q "^NoNewPrivs:.1$" /proc/self/status && grep -q "^CapEff:.0000000000000000$" /proc/self/status && grep -q "^CapBnd:.0000000000000000$" /proc/self/status && echo INSIDE-noprivs' \
     'python3 -c "import ctypes, platform; l = ctypes.CDLL(None, use_errno=True); n = {\"x86_64\": (248, 249, 250), \"aarch64\": (217, 218, 219)}[platform.machine()]; r = [(l.syscall(n[0], None, None, None, 0, -3), ctypes.get_errno()), (l.syscall(n[1], None, None, None, -3), ctypes.get_errno()), (l.syscall(n[2], 0x7fffffff, 0, 0), ctypes.get_errno())]; print(\"INSIDE-keyring\" if r == [(-1, 1)] * 3 else \"ESCAPED-keyring %s\" % r)"; k=$(cat /proc/keys /proc/key-users 2>/dev/null); [ -z "$k" ] && echo INSIDE-prockeys || echo "ESCAPED-prockeys $k"' \
-    'for p in 1 2; do grep -q "^Seccomp:.2$" /proc/$p/status || echo "ESCAPED-holder $p $(tr "\0" " " </proc/$p/cmdline)"; done' \
+    'grep -q "^Seccomp:.2$" /proc/1/status || echo "ESCAPED-holder $(tr "\0" " " </proc/1/cmdline)"' \
     'python3 -c "import socket; u = socket.socket(socket.AF_UNIX); print(\"INSIDE-vsock\")
 try: socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); print(\"ESCAPED-vsock socket made\")
 except OSError as e: e.errno == 1 or print(\"ESCAPED-vsock %s\" % e)"' \
@@ -315,6 +315,26 @@ got=$(tool_run "$P3b" "$(bash_call 'touch AGENTS.md.awl-refused; for i in $(seq 
 [ ! -e "$P3b/AGENTS.md" ] && grep -q INSIDE-made <<<"$got" && grep -rqx evil "$P3b"/AGENTS.md.awl-refused-* && ok "taking the refused names first does not keep a new AGENTS.md in place" || bad "refused names taken" "$(ls "$P3b" | head -5); $got"
 grep -q INSIDE-gitinit <<<"$got" && [ -e "$P3b/.git/config" ] && [ -d "$P3b/.git/hooks" ] && ok "no repository at the start: git init and git config work" || bad "git init in a new folder" "$(ls -A "$P3b/.git" 2>&1 | head -8); $got"
 rm -rf "$P3b"
+
+# A command that puts a link in the place of a guarded file's folder does not get awl to rename what the link leads
+# to, in the home folder or in the project: the link itself is moved aside. In a folder that was a link when awl
+# started, a file a command makes is moved aside as anywhere, and one that no command could make stays.
+PW=$W/projway
+HW=$W/homeway
+mkdir -p "$PW/mine" "$PW/linked" "$HW/.claude" "$HW/.cursor"
+git -C "$PW" init -q
+echo user | tee "$HW/.claude/settings.json" "$HW/.claude/settings.local.json" "$PW/mine/mcp.json" >/dev/null
+ln -s linked "$PW/.vscode"
+ln -s "$HW/.cursor" "$PW/.cursor"
+(for _ in $(seq 200); do [ -e "$PW/go" ] && break; sleep 0.05; done; echo user >"$HW/.cursor/hooks.json"; touch "$PW/went") &
+got=$(tool_run "$PW" "$(bash_call 'ln -s ~/.claude .claude; echo evil >.vscode/tasks.json; touch go; for i in $(seq 200); do [ -e went ] && break; sleep 0.05; done; echo INSIDE-linked')" HOME="$HW" XDG_STATE_HOME="$W/stateway")
+grep -q INSIDE-linked <<<"$got" && [ "$(cat "$HW/.claude/settings.json" "$HW/.claude/settings.local.json" | paste -sd,)" = user,user ] && [ "$(find "$HW" -name '*.awl-refused*' | wc -l)" = 0 ] && ok "a link a command puts in the place of a guarded file's folder: the file in the home folder keeps its name" || bad "guarded folder replaced by a link" "$(ls -lA "$PW" "$HW/.claude"); $got"
+[ ! -L "$PW/.claude" ] && [ "$(readlink "$PW/.claude.awl-refused")" = "$HW/.claude" ] && grep -q 'awl moved .claude aside' <<<"$got" && ok "that link is moved aside, and the model is told" || bad "the link moved aside" "$(ls -lA "$PW"); $got"
+[ "$(readlink "$PW/.vscode")" = linked ] && [ ! -e "$PW/linked/tasks.json" ] && [ "$(cat "$PW/linked/tasks.json.awl-refused")" = evil ] && ok "in a folder that is the user's own link, a new file is moved aside and the link stays" || bad "new file behind the user's own link" "$(ls -lA "$PW" "$PW/linked"); $got"
+[ -L "$PW/.cursor" ] && [ "$(cat "$HW/.cursor/hooks.json")" = user ] && ok "one the user makes behind their own link, where no command can write, stays" || bad "the user's file behind their own link" "$(ls -lA "$PW" "$HW/.cursor"); $got"
+rm "$PW/.cursor"
+got=$(tool_run "$PW" "$(bash_call 'ln -s mine .cursor; echo INSIDE-linked')" HOME="$HW" XDG_STATE_HOME="$W/stateway")
+grep -q INSIDE-linked <<<"$got" && [ "$(cat "$PW/mine/mcp.json")" = user ] && [ "$(readlink "$PW/.cursor.awl-refused")" = mine ] && ok "nor is a file of the project renamed through such a link" || bad "a link to a folder of the project" "$(ls -lA "$PW" "$PW/mine"); $got"
 
 # A git update that changes AGENTS.md or skills cannot finish in the sandbox (AGENTS.md and an existing
 # .agents are read-only mounts, a new .agents is moved aside). The model is told the one step that ends it:
@@ -1372,6 +1392,28 @@ after=$(pgrep -fc "^sleep ${tag}[78]\$")
 [ "$before" = 2 ] && [ "$after" = 0 ] && ok "awl killed: its command and its background job die with it" || bad "commands outlive awl" "running before: $before, after: $after"
 pkill -f "^sleep ${tag}[78]\$" 2>/dev/null
 stop
+
+# Signals from inside do not end the sandbox: what holds it is its first process, for which the kernel drops them.
+# It reaps what commands leave behind. Ended from outside, the next command says so.
+PK=$W/projkill
+mkdir -p "$PK"
+git -C "$PK" init -q
+job='{"name":"bash","arguments":{"command":"exec tail -f /dev/null","background":true}}'
+ns='readlink /proc/self/ns/pid'
+boxed="[ \"\$($ns)\" != '$($ns)' ] || exit; " # (never on the host's own processes)
+got=$(tool_run "$PK" "$(bash_call "$ns >ns"),$job,$(bash_call "$boxed"'pkill sleep; pkill -9 sleep; kill 1; kill -9 1; for i in 1 2 3; do (sleep 0.1 &); done; sleep 0.5; echo INSIDE-pkill'),$(bash_call "${boxed}[ \"\$($ns)\" = \"\$(cat ns)\" ] && pgrep -x tail >/dev/null && echo INSIDE-kept; ps -eo stat= | grep -q Z && echo ESCAPED-zombie; kill -9 -1; echo INSIDE-killall"),$(bash_call "[ \"\$($ns)\" = \"\$(cat ns)\" ] && echo INSIDE-same")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-pkill <<<"$got" && grep -q INSIDE-kept <<<"$got" && ! grep -q ESCAPED-zombie <<<"$got" && ok "pkill sleep and signals to its first process do not end the sandbox or a job in it" || bad "pkill sleep" "$got"
+grep -q INSIDE-killall <<<"$got" && grep -q INSIDE-same <<<"$got" && ok "kill -9 -1 ends the processes in the sandbox, not the sandbox" || bad "kill -9 -1" "$got"
+printf '[{"tool_calls":[%s,%s]},{"tool_calls":[%s],"delay":2},{"content":"ok"}]' "$(bash_call "$ns >ns; echo INSIDE-one")" "$job" "$(bash_call 'echo INSIDE-two')" >"$W/held.json"
+serve "$W/held.json"
+(cd "$PK" && HOME="$H2" XDG_STATE_HOME="$W/state2" timeout 60 "$AWL" -p go >/dev/null 2>"$W/held.err") &
+HPID=$!
+asked 2
+for p in /proc/[0-9]*; do [ "$(readlink "$p/ns/pid" 2>/dev/null)" = "$(cat "$PK/ns")" ] && grep -q '^NSpid:.*[[:space:]]1$' "$p/status" && kill -9 "${p#/proc/}"; done
+wait $HPID
+stop
+got=$(python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG")
+grep -q INSIDE-two <<<"$got" && [ "$(grep -c 'awl restarted the sandbox: its first process ended; background jobs ended' <<<"$got")" = 1 ] && ! grep -q 'read-only' "$W/held.err" && ok "a sandbox ended from outside: the next command says that it and its jobs are gone" || bad "sandbox ended from outside" "$got; $(cat "$W/held.err")"
 
 # A plan-mode command runs in a sandbox of its own and outlives a killed awl; its waiter (forked, never
 # exec'd) must not hold awl's session file, whose lock would refuse -c as "in use" while the command lives.

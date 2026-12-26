@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIX = os.path.join(HERE, "fixtures", "paths")
@@ -59,6 +60,30 @@ check(
 )
 check("arena cwd yields the task name", paths.task_of("/tmp/awl-arena/t/awl-refactor-0", "x.jsonl") == "refactor")
 check("hyphenated task names survive", paths.task_of("/tmp/awl-arena/t/awl-feature-cli-1", "x.jsonl") == "feature-cli")
+
+check("an awl-plan run of a task is that task, not plan-TASK", paths.split_run("/tmp/awl-arena/t/awl-plan-flaky-2") == ("awl-plan", "flaky", 2))
+check("a folder that is no arena workdir has no harness", paths.split_run("/home/me/my-project-2") == ("", "", None)
+      and paths.task_of("/home/me/my-project-2", "x.jsonl") == "my-project")
+adapters = {f[:-3] for f in os.listdir(os.path.join(HERE, "adapters")) if f.endswith(".sh")} - {"common"}
+check("every adapter's runs are read", all(paths.split_run(f"/t/{h}-feature-cli-0") == (h, "feature-cli", 0) for h in adapters))
+
+# --- an AWL_PLAN step's record belongs to the call before it and moves no later one ---
+with tempfile.TemporaryDirectory() as d:
+    def tool(status, **more):
+        return {"awl": "tool", "tool": "bash", "status": status, **more}
+
+    def call(i, cmd):
+        return {"role": "assistant", "tool_calls": [{"id": i, "function": {"name": "bash", "arguments": json.dumps({"command": cmd})}}]}
+
+    lines = [{"awl": "0.4", "model": "m", "cwd": "/tmp/awl-arena/t/awl-plan-flaky-0"},
+             call("a", "make"), tool("ok", id="a"), {"role": "tool", "tool_call_id": "a", "content": "built"}, tool("failed", then=1), tool("ok", then=2),
+             call("b", "curl x"), tool("refused", id="b", by="sandbox"), {"role": "tool", "tool_call_id": "b", "content": "no network"},
+             call("c", "ls"), tool("ok", id="c"), {"role": "tool", "tool_call_id": "c", "content": "a"}]
+    f = os.path.join(d, "plan.jsonl")
+    open(f, "w").write("".join(json.dumps(ln) + "\n" for ln in lines))
+    got = [(c["command"], c["status"], c["by"]) for c in paths.load_session(f)["calls"]]
+    check("planned steps do not shift the status of later calls",
+          got == [("make", "ok", None), ("curl x", "refused", "sandbox"), ("ls", "ok", None)])
 
 # --- fixtures load ---
 cata = paths.load_session(os.path.join(FIX, "known-cata-loops.jsonl"))

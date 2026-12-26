@@ -1954,7 +1954,8 @@ fn sandboxReady(out: *Buf) bool {
         var n: usize = 0;
         for (jobs) |j| n += @intFromBool(j.pid != 0);
         const term = sandbox.ended == .terminal;
-        if (n > 0) tell(out, "[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{if (term) "Herdr or tmux made a new control socket outside it" else "a file that is read-only to commands changed outside it"});
+        const its_jobs_are_reaped_already = sandbox.ended == .died;
+        if (n > 0 or its_jobs_are_reaped_already) tell(out, "[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{if (term) "Herdr or tmux made a new control socket outside it" else if (sandbox.ended == .died) "its first process ended" else "a file that is read-only to commands changed outside it"});
         if (term) terminalNote();
         if (sandbox.ended == .replaced) replacedNote();
         sandbox.ended = .no;

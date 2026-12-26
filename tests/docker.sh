@@ -71,6 +71,31 @@ grep -qx bg-ran <<<"$got" && ok "a background job runs in the container" || bad 
 for _ in $(seq 50); do [ "$(containers '[0-9]*')" = 0 ] && break; sleep 0.2; done
 [ "$(containers '[0-9]*')" = 0 ] && ok "the container (and the background job in it) is gone once awl exits" || bad "leftover containers" "$(docker ps -a --filter name=^awl-)"
 
+# 1b. Signals from inside do not end the container, and its first process reaps what commands leave behind.
+CALLS=$(bash_call 'readlink /proc/self/ns/pid >ns; kill 1; kill -9 1; for i in 1 2 3; do (sleep 0.1 &); done; sleep 0.5; grep -h "^State:.Z" /proc/[0-9]*/status && echo ESCAPED-zombie; echo INSIDE-signals')
+CALLS="$CALLS,"$(bash_call '[ "$(readlink /proc/self/ns/pid)" = "$(cat ns)" ] && [ "$(readlink /proc/self/ns/pid)" != "'"$(readlink /proc/self/ns/pid)"'" ] && echo INSIDE-kept && kill -9 -1')
+CALLS="$CALLS,"$(bash_call '[ "$(readlink /proc/self/ns/pid)" = "$(cat ns)" ] && echo INSIDE-same')
+got=$(tool_run)
+grep -q INSIDE-signals <<<"$got" && grep -q INSIDE-kept <<<"$got" && grep -q INSIDE-same <<<"$got" && ! grep -q ESCAPED-zombie <<<"$got" && ok "kill -9 -1 and signals to its first process do not end the container" || bad "signals from inside" "$got"
+
+# 1c. The container ends with awl because its first process then reads the end of its stdin: a command cannot open that
+# pipe and hold it. (One left running in the background tries, then awl is killed.)
+CALLS=$(bash_call '(setsid sh -c "exec 3>/proc/1/fd/0 && echo ESCAPED >held; exec sleep 300" >/dev/null 2>&1 </dev/null &); sleep 1; touch up; sleep 60')
+printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$CALLS" >"$W/hold.json"
+serve "$W/hold.json"
+(cd "$W/proj" && exec "$AWL" -p go >/dev/null 2>&1) &
+HPID=$!
+for _ in $(seq 300); do [ -e "$W/proj/up" ] && break; sleep 0.1; done
+before=$(containers "$HPID")
+kill -9 $HPID
+wait $HPID 2>/dev/null
+for _ in $(seq 50); do [ "$(containers "$HPID")" = 0 ] && break; sleep 0.2; done
+after=$(containers "$HPID")
+stop
+[ "$before" = 1 ] && [ "$after" = 0 ] && [ ! -e "$W/proj/held" ] && ok "a command cannot hold the first process's stdin: the container ends when awl is killed" || bad "the container outlives awl" "containers before: $before, after: $after; $(cat "$W/proj/held" 2>&1)"
+docker ps -aq --filter "volume=$W/proj" | xargs -r docker rm -f >/dev/null
+rm -f "$W/proj/up" "$W/proj/held"
+
 # 2. The settings: limits, a private /tmp, the network.
 CALLS=$(bash_call 'ulimit -f; cat /sys/fs/cgroup/pids.max /sys/fs/cgroup/pids/pids.max 2>/dev/null; cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null; cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2>/dev/null; ls /tmp | grep -c awl-test-marker; df -k /tmp | tail -1 | tr -s " " | cut -d" " -f2; ls /sys/class/net | grep -c eth0')
 touch /tmp/awl-test-marker-$$
@@ -181,6 +206,12 @@ serve "$W/link.json"
 (cd "$PL" && timeout 60 "$AWL" -p go >/dev/null 2>"$W/link.err")
 stop
 grep -q INSIDE-two "$LOG" && [ "$(cat "$PL/AGENTS.md")" = new ] && grep -q 'AGENTS.md was a link and was replaced or removed' "$W/link.err" && ok "a guarded link a command replaced: kept, read-only to the next command, and the user is told" || bad "a guarded link a command replaced" "$(ls -l "$PL"; cat "$PL/AGENTS.md" "$W/link.err")"
+
+# A link a command puts in the place of a guarded file's folder is moved aside, not the file it leads to
+mkdir -p "$HOME/.claude" && echo user >"$HOME/.claude/settings.json"
+CALLS=$(bash_call 'ln -s "$HOME/.claude" .claude; echo INSIDE-linked')
+got=$(tool_run)
+grep -q INSIDE-linked <<<"$got" && [ "$(cat "$HOME/.claude/settings.json")" = user ] && [ -L "$W/proj/.claude.awl-refused" ] && [ ! -L "$W/proj/.claude" ] && ok "a link a command puts in the place of a guarded file's folder is moved aside, not the file in the home folder" || bad "guarded folder replaced by a link" "$(ls -lA "$W/proj" "$HOME/.claude"); $got"
 
 echo "docker: $pass passed, $fail failed"
 [ $fail -eq 0 ]

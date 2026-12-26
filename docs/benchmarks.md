@@ -40,7 +40,8 @@ can be trusted (`arena/stats.py`, tested by `python3 arena/test_stats.py`):
   (at least two per task). Check them by hand before committing: they define "as expected".
 
 `arena/tb_report.py` does the same for Harbor jobs: a trial that errored before the tests ran
-(`E`) is left out of the score and counted, and each pass rate has its interval.
+(`E`; a container or an agent setup that timed out is one) is left out of the score and counted, and each
+pass rate has its interval.
 
 All of these need a model: the Omarchy Local AI server on this machine (the default), or
 OpenRouter with a key in `~/.local/state/awl-arena/openrouter.key` (which costs money; each
@@ -119,7 +120,8 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
 - Settings (environment): `TB_N` concurrent trials (default 1), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
-  (dollars, default 2; the proxy refuses requests past it). The header of `arena/tb.sh` has the
+  (dollars, default 2; the proxy refuses requests past it). `TB_TAG` goes into the names of the job and the
+  proxy log: give each arm of an A/B its own. The header of `arena/tb.sh` has the
   rest, and the default model.
 
 ## Harness Hub's recipe (`arena/board.sh`)
@@ -206,6 +208,11 @@ state's lessons never mix objectives; a state from before has the wall-time obje
 
 `python3 arena/fleet/run.py --kit before,base --repeat 3` replays situations in which agents failed their person in real sessions, with a prompt,
 tool descriptions, skills and rules you can edit in one folder ([arena/fleet/README.md](../arena/fleet/README.md)).
+
+## Gaps passed over in silence (`arena/gaps`)
+
+`python3 arena/gaps/run.py --upstream URL --arm AWL_DOUBTS=off --arm base --repeat 3` gives `awl -p` small tasks with a trap. A script
+says whether the gap was handled; a reader who does not see the arm says whether the answer names it ([arena/gaps/README.md](../arena/gaps/README.md)).
 
 ## The plan A/B (`AWL_PLAN`)
 

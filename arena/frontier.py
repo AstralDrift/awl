@@ -101,14 +101,9 @@ def cost_of(r: dict, by: str) -> float:
     raise ValueError(f"--by takes tokens or wall, not {by!r}")
 
 
-def scored(rs: list[dict]) -> list[dict]:
-    """Runs that say something about the harness: infra failures left out, as report.py."""
-    return [r for r in rs if stats.failure_class(r) != "infra"] or rs
-
-
 def harness_point(rs: list[dict], by: str) -> tuple[float, float]:
     """(pass rate, median cost). Pass rate leaves infra out. Cost uses every remaining run."""
-    sc = scored(rs)
+    sc = stats.scored(rs)
     n = len(sc)
     q = (sum(1 for r in sc if r.get("success")) / n) if n else 0.0
     costs = [cost_of(r, by) for r in sc]
@@ -138,9 +133,10 @@ def credits(points: dict[str, tuple[float, float]], names: list[str],
 
 def score_rows(rows: list[dict], meta: dict, baselines: list[str] | None = None,
                by: str | None = None, cfg: dict | None = None) -> dict:
-    """Score every non-baseline harness.
+    """Score every non-baseline harness that has a scored run (arena/stats.py); the others are in left_out.
 
-    Returns {tier, model, by, edge, remaining_area, scores, points, baselines, refused}.
+    Returns {tier, model, by, edge, remaining_area, scores, points, baselines, left_out, refused}. edge and
+    remaining_area are per scored harness, since each has baselines of its own.
     """
     cfg = cfg or load_config()
     tier = meta.get("tier", "t2")
@@ -148,16 +144,18 @@ def score_rows(rows: list[dict], meta: dict, baselines: list[str] | None = None,
     by = by or cfg.get("default_by", "tokens")
     decades = float(tcfg["decades"])
     min_rem = float(tcfg["min_remaining_area"])
+    ran = list(dict.fromkeys(r["harness"] for r in rows))
+    rows = stats.scored(rows)
     harnesses = list(dict.fromkeys(r["harness"] for r in rows))
     if baselines:
         missing = [h for h in baselines if h not in harnesses]
         if missing:
-            raise ValueError("baseline not in the file: " + ", ".join(missing))
+            raise ValueError("no scored run in the file of baseline " + ", ".join(missing))
         base_names = list(baselines)
         scored_names = [h for h in harnesses if h not in base_names]
     else:
         if len(harnesses) < 2:
-            raise ValueError("need two or more harnesses, or --baseline")
+            raise ValueError("need two or more harnesses with a scored run, or --baseline")
         base_names = None
         scored_names = list(harnesses)
 
@@ -167,11 +165,12 @@ def score_rows(rows: list[dict], meta: dict, baselines: list[str] | None = None,
         "tier": tier,
         "model": meta.get("model", "?"),
         "by": by,
-        "edge": None,
-        "remaining_area": None,
+        "edge": {},
+        "remaining_area": {},
         "scores": {},
         "points": points,
         "baselines": {},
+        "left_out": [h for h in ran if h not in harnesses],
         "refused": None,
     }
 
@@ -180,8 +179,8 @@ def score_rows(rows: list[dict], meta: dict, baselines: list[str] | None = None,
         edge = float(pinned) if pinned is not None else (max(costs) if costs else 0.0)
         rects = credits(points, bases, edge, decades)
         area = remaining_area(rects)
-        out["edge"] = edge
-        out["remaining_area"] = area
+        out["edge"][name] = edge
+        out["remaining_area"][name] = area
         out["baselines"][name] = bases
         if area < min_rem:
             raise ValueError(
@@ -211,21 +210,22 @@ def format_report(result: dict) -> str:
     by = result["by"]
     if result["refused"]:
         return f"frontier: {result['refused']}"
-    lines = [f"frontier score by {by} (0-100: lift past the baselines; remaining area "
-             f"{result['remaining_area']:.3f})"]
+    lines = [f"frontier score by {by} (0-100: lift past the baselines, over the area they leave)"]
     width = max([8] + [len(h) for h in result["scores"]])
     for h, s in result["scores"].items():
         q, c = result["points"][h]
         bases = ", ".join(result["baselines"][h])
         cost = f"{c:.0f} tok" if by == "tokens" else f"{c:.1f} s"
-        lines.append(f"  {h:<{width}} {s:6.1f}   pass {q:.0%}  {cost}  vs {bases}")
+        lines.append(f"  {h:<{width}} {s:6.1f}   pass {q:.0%}  {cost}  vs {bases}"
+                     f" (remaining area {result['remaining_area'][h]:.3f})")
+    if result["left_out"]:
+        lines.append(f"  no scored run, left out: {', '.join(result['left_out'])}")
     return "\n".join(lines)
 
 
 def print_scores(rows: list[dict], meta: dict, by: str = "tokens") -> None:
-    """Print the score under report.py's table. One harness: nothing to print."""
-    harnesses = list(dict.fromkeys(r["harness"] for r in rows))
-    if len(harnesses) < 2:
+    """Print the score under report.py's table. One harness with a scored run: nothing to print."""
+    if len({r["harness"] for r in stats.scored(rows)}) < 2:
         return
     print()
     print(format_report(score_rows(rows, meta, by=by)))

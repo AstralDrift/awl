@@ -8,10 +8,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import evolve  # noqa: E402
+import run  # noqa: E402
 
 fails = 0
 
@@ -136,6 +138,90 @@ a_sees_b = os.path.exists(os.path.join(a_home, ".local/state/awl-arena/awl/sessi
 b_has_own = os.path.exists(os.path.join(b_home, ".local/state/awl-arena/awl/session"))
 check("run B's session is not in run A's home", b_has_own and not a_sees_b,
       f"b_has_own={b_has_own} a_sees_b={a_sees_b}")
+
+# --- run.py on made-up runs: a copy of its layout with small adapters and tasks, no model and no proxy ---
+tree = os.path.join(w, "arena")
+FILES = {
+    # for an ordinary user the real helper goes through sudo, which stays as the parent of the harness
+    "harbor/host-egress.sh": '#!/bin/bash\nexec "$(dirname "$0")/sudo" "$@"\n',
+    "harbor/sudo": '#!/bin/bash\n"$@"\nexit $?\n',
+    "adapters/big.sh": f"""#!/bin/bash
+exec {sys.executable} -c 'import subprocess, time; b = bytearray(60 << 20); subprocess.run(["sleep", "0.6"])'
+""",
+    # what a harness's command leaves behind: in the harness's process group, in a session of its own, or stopped
+    "adapters/group.sh": '#!/bin/bash\ncd "$1"\nsleep 300 &\necho $! >server.pid\n',
+    "adapters/session.sh": "#!/bin/bash\ncd \"$1\"\nsetsid sh -c 'echo $$ >server.pid; exec sleep 300' &\nuntil [ -s server.pid ]; do sleep 0.01; done\n",
+    "adapters/stopped.sh": '#!/bin/bash\ncd "$1"\nsleep 300 &\necho $! >server.pid\nkill $!\nwait\n',
+    "adapters/late.sh": "#!/bin/bash\ncd \"$1\"\nsetsid sh -c 'echo $$ >server.pid; exec sleep 300' &\nexec sleep 300\n",
+    "tasks/t/setup/a": "",
+    "tasks/t/prompt.txt": "x\n",
+    "tasks/t/check.sh": "[ -f server.pid ] || exit 0\n"
+                        "case $(cut -d' ' -f3 /proc/$(cat server.pid)/stat 2>/dev/null) in '' | Z) ;; *) echo left running; exit 1 ;; esac\n",
+}
+for f, text in FILES.items():
+    os.makedirs(os.path.dirname(os.path.join(tree, f)), exist_ok=True)
+    open(os.path.join(tree, f), "w").write(text)
+    os.chmod(os.path.join(tree, f), 0o755)
+os.makedirs(os.path.join(tree, "logs"))
+
+
+def go(harness, timeout=30):
+    return run.run_one(harness, "t", 0, "http://127.0.0.1:9", "m", timeout, tree, os.path.join(tree, "wd"), dict(os.environ))
+
+
+def alive(harness):
+    """Whether the process the harness left still runs, after a moment for the kill to land."""
+    for _ in range(40):
+        try:
+            if open(f"/proc/{open(os.path.join(tree, 'wd', harness + '-t-0', 'server.pid')).read().strip()}/stat").read().rsplit(")", 1)[1].split()[0] == "Z":
+                return False
+        except OSError:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+was, run.ROOT = run.ROOT, tree
+try:
+    r = go("big")
+    check("peak memory is the harness's when sudo stays as its parent", r["success"] and r["peak_main_kb"] > 60 << 10
+          and r["peak_tree_kb"] > r["peak_main_kb"], r)
+    r = {h: go(h) for h in ("group", "session", "stopped")}
+    check("a process left running fails the check whichever process group the harness gave it",
+          [(r[h]["success"], r[h]["why"]) for h in r] == [(False, "left running"), (False, "left running"), (True, "")], r)
+    check("and is gone after the check", not alive("group") and not alive("session"))
+    r = go("late", timeout=1)
+    check("a run stopped at its time limit leaves nothing for the next one", r["timed_out"] and not alive("late"), r)
+finally:
+    run.ROOT = was
+
+# a switch run's refusals are read from the session in the run's own home, not from another's
+home = os.path.join(w, "sw.home")
+for h, statuses in ((home, ["refused", "ok", "refused", "refused"]), (real, ["ok"] * 4)):
+    os.makedirs(os.path.join(h, run.SESSIONS))
+    with open(os.path.join(h, run.SESSIONS, "s.jsonl"), "w") as f:
+        f.write("".join('{"awl":"request"}\n{"awl":"tool","tool":"bash","status":"%s"}\n' % s for s in statuses))
+reqs = [{"switched": i >= 2, "tool_calls": 1, "prompt_tokens": 1} for i in range(4)]
+was = os.environ.get("HOME")
+os.environ["HOME"] = real
+try:
+    cols = run.switch_cols(reqs, home, "awl")
+finally:
+    os.environ["HOME"] = was or "/"
+check("switch run: refusals before and after come from the run's own home", (cols["refused_before"], cols["refused_after"]) == (1, 2), cols)
+
+# the results file names the binary the adapters run
+other = os.path.join(w, "other-awl")
+open(other, "w").write("#!/bin/sh\necho awl 9.9.9-other\n")
+os.chmod(other, 0o755)
+was = os.environ.get("AWL_BIN")
+os.environ["AWL_BIN"] = other
+try:
+    check("the recorded version is AWL_BIN's", run.version("awl") == run.version("awl-plan") == "awl 9.9.9-other", run.version("awl"))
+finally:
+    del os.environ["AWL_BIN"]
+    if was is not None:
+        os.environ["AWL_BIN"] = was
 
 # TB trial overlay blocks the hosts the egress check found reachable
 overlay = open(os.path.join(HERE, "harbor", "gateway-net.yaml.in")).read()

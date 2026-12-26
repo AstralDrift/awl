@@ -40,7 +40,8 @@
   A guarded path that does not exist yet cannot be made read-only, so if one that was not there appears while a command
   or background job runs, awl moves it to `<name>.awl-refused` after that tool call and says so; if you made it just then, move it
   back. One you make while nothing of the model's runs is yours, and stays (`.git/commondir`, which normally does not exist;
-  and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own). No command can replace or
+  and `HEAD` at the top of a project that has a `.git`, when the files beside it make the folder a repository of its own).
+  Where a command puts a link in the place of the folder (`ln -s ~/.claude .claude`), awl moves the link, not the file it leads to. No command can replace or
   remove a guarded symbolic link. With `AWL_SANDBOX=docker`, or a kernel that cannot mount on a link, one can: awl cannot tell then
   whether you or a command did, keeps what is there, says so, and the next command has it read-only. A git command that stops on one of these (a reset, checkout or
   pull that changes `AGENTS.md` or adds a skill) tells the model to ask you to run it yourself, as
@@ -638,7 +639,9 @@ Unlike bubblewrap's sandbox, `/proc/key-users` (how many kernel keys each user i
 Docker lets no mount be put there.
 
 One container serves the session, as one bubblewrap sandbox does: each command joins it (`docker exec`),
-so a server a background job starts is reachable from the next command. awl itself, read-only at
+so a server a background job starts is reachable from the next command. As there, a signal from inside
+(`kill -9 -1`) ends the processes in it, not the sandbox (bubblewrap's needs `/usr/bin/setpriv`, of util-linux, for that; without
+it such a signal ends the sandbox, and the next command says so). awl itself, read-only at
 `/.awl/awl`, is its first process and runs each command, with the same seccomp filter and its own
 process group; when awl's side of a command is killed (a timeout, Ctrl-C, awl exiting) that group gets
 TERM, then KILL half a second later. What runs there is a copy of awl made when it starts, in
@@ -649,7 +652,7 @@ same pipe, kept in the container until they read it, so they too end when awl's 
 hidden path changes, awl kills the container's first process, so the container ends at once, as the
 bubblewrap sandbox does (where the daemon's process IDs are not the host's, as with Docker Desktop,
 awl kills its `docker run` instead and the daemon ends the container). The container ends when awl does: its first process waits on a pipe
-only awl holds. A command the user lets use the network, and a plan-mode command, get a container of
+only awl holds, which no command can open. A command the user lets use the network, and a plan-mode command, get a container of
 their own, as with bubblewrap, and so does `/undo`'s git.
 
 Berry's settings and awl's:
@@ -658,7 +661,8 @@ Berry's settings and awl's:
 |---|---|
 | `--pull=never`, image by immutable ID or digest | `--pull=never`; `AWL_SANDBOX_IMAGE` by name or digest, resolved to its ID at start and run by that ID |
 | `--network=none` | `--network=none`; `bridge` when the network is allowed (Berry has no network option) |
-| `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--init` | the same |
+| `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges` | the same |
+| `--init` | none: awl is the first process and reaps what commands leave behind; Docker's init ends when a command kills its child |
 | `--memory` = `--memory-swap` (512 MiB) | the same, 4096 MiB (`AWL_SANDBOX_MEMORY`) |
 | `--cpus` (1) | `AWL_SANDBOX_CPUS`, no limit by default |
 | `--pids-limit` (64) | 1024 (`AWL_SANDBOX_PIDS`) |
@@ -719,7 +723,7 @@ missing, and says it once when the sandbox does not start at the first command.
 ## Where the sandbox is tested
 
 Each row is a CI job or step (`.github/workflows/ci.yml`), with no check allowed to skip. Ubuntu 24.04
-on x86_64 runs on every change; aarch64 and the other rows run nightly and by hand (Actions > CI > Run workflow), so a
+on x86_64 and Arch Linux run on every change; aarch64 and the other rows run nightly and by hand (Actions > CI > Run workflow), so a
 mirror or registry outage does not block a merge.
 
 | Where | What is checked |
@@ -727,7 +731,7 @@ mirror or registry outage does not block a merge.
 | Ubuntu 24.04, x86_64 (every change) and aarch64 (nightly, and before a release) | every suite, for the host build; on `main` (x86_64) and nightly (both), the end-to-end, embedding and sandbox suites on the release binary |
 | Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with Ubuntu's own bubblewrap profile, but for the checks that put awl inside a second bubblewrap, which that profile forbids |
 | Ubuntu 26.04, x86_64 | every suite; and the sandbox suite with its protection on and no set-up |
-| Arch Linux | the sandbox suite |
+| Arch Linux, x86_64 | every suite, for the host build |
 | root in a container | the sandbox suite: no capability survives into a command |
 | Stock Ubuntu 24.04 | commands are refused with the reason and the page that says what to do; see below |
 | A container without privileges, a host without bubblewrap | `awl -p` stops before its first request (exit 2) with the reason; with `AWL_SANDBOX=on` commands are refused with the reason and read/write keep their rules |
