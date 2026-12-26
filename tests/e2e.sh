@@ -2978,7 +2978,10 @@ signal.alarm(120)  # ends by itself when this test is killed
 s = socket.create_server(("127.0.0.1", 0))
 with open(sys.argv[1] + ".tmp", "w") as f: f.write(str(s.getsockname()[1]))
 os.rename(sys.argv[1] + ".tmp", sys.argv[1])
-while True: s.accept()[0].close()
+while True:
+    c = s.accept()[0]
+    c.sendall(sys.argv[1].encode())
+    c.close()
 EOF2
 cat >"$W/life/try.py" <<'EOF2'
 import os, socket, sys, time
@@ -2986,8 +2989,10 @@ for name in ("job", "detached"):
     end = time.time() + 3 * (len(sys.argv) > 2)  # during the run: until it has started
     while True:
         try:
-            socket.create_connection(("127.0.0.1", int(open(f"{name}-{sys.argv[1]}").read())), 1).close()
-            r = "reachable"
+            with socket.create_connection(("127.0.0.1", int(open(f"{name}-{sys.argv[1]}").read())), 1) as c:
+                # the sandbox has ports of its own: outside it another program may have this one
+                r = "reachable" if c.recv(99).decode() == f"{name}-{sys.argv[1]}" else "ConnectionRefusedError"
+        except TimeoutError: r = "ConnectionRefusedError"  # that program, waiting for a word from us
         except (OSError, ValueError) as e: r = type(e).__name__
         if r == "reachable" or time.time() > end: break
         time.sleep(0.05)

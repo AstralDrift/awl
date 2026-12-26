@@ -24,6 +24,9 @@ stop() {
 # keep: the server just started stays up beside later ones (the script's EXIT trap ends it).
 keep() { SPID=; }
 
+# asked N: waits until awl has sent its Nth request, so that the command before it has returned (the answer has a delay)
+asked() { for _ in $(seq 400); do [ "$(wc -l <"$LOG")" -ge "$1" ] && break; sleep 0.05; done; }
+
 # beside FUNCTION: checks that mostly wait, run at the same time as the rest, with a server and a $W of their own.
 # besides: waits for them all and counts what they said; one that ended early is a failure
 BESIDE=()
@@ -33,15 +36,17 @@ beside() {
   BESIDE+=("$1 $!")
 }
 besides() {
-  local b l
+  local b l failed
   for b in "${BESIDE[@]}"; do
     wait "${b#* }"
-    b=${b% *}
+    b=${b% *} failed=
     while IFS= read -r l; do
       case $l in
-        "ok   "*) ok "${l#ok   }" ;;
-        "FAIL "*) echo "$l"; fail=$((fail + 1)) ;;
-        "skip "*) skip "${l#skip }" ;;
+        "ok   "*) ok "${l#ok   }"; failed= ;;
+        "FAIL "*) echo "$l"; fail=$((fail + 1)) failed=1 ;;
+        "skip "*) skip "${l#skip }"; failed= ;;
+        "beside: "*) ;;
+        *) [ -z "$failed" ] || echo "$l" ;; # the rest of what a failure says
       esac
     done <"$W/beside.$b"
     tail -n 1 "$W/beside.$b" | grep -qx "beside: $b ended" || bad "$b ended before its last line" "$(tail -n 5 "$W/beside.$b")"
@@ -79,8 +84,7 @@ saved() {
   serve "$W/saved.json"
   (cd "$PG" && HOME="${H2:-$HOME}" XDG_STATE_HOME="$W/state-saved" timeout 60 "$AWL" -p go >/dev/null 2>"$W/saved.err") &
   local apid=$!
-  # the command returned: the next request is in the log, its answer 2 s away
-  for _ in $(seq 200); do [ "$(wc -l <"$LOG")" -ge 2 ] && break; sleep 0.05; done
+  asked 2
   before=$(cat "$PG/$f")
   (cd "$PG" && eval "$action") >/dev/null 2>&1
   now=$(cat "$PG/$f" 2>/dev/null)
@@ -112,8 +116,7 @@ relinked() {
   serve "$W/relinked.json"
   (cd "$PG" && HOME="${H2:-$HOME}" XDG_STATE_HOME="$W/state-saved" timeout 60 "$AWL" -p go >/dev/null 2>"$W/relinked.err") &
   local apid=$!
-  for _ in $(seq 400); do [ -e "$PG/go1" ] && break; sleep 0.05; done
-  sleep 0.7
+  asked 2
   (cd "$PG" && eval "$action") >/dev/null 2>&1
   now=$(state)
   wait $apid
@@ -142,11 +145,9 @@ kept() {
   serve "$W/kept.json"
   (cd "$PG" && HOME="${H2:-$HOME}" XDG_STATE_HOME="$W/state-saved" timeout 60 "$AWL" -p go >/dev/null 2>"$W/kept.err") &
   local apid=$!
-  for _ in $(seq 200); do [ -e "$PG/go1" ] && break; sleep 0.05; done
-  sleep 0.5 # (the command returned)
+  asked 2
   (cd "$PG" && eval "$away") >/dev/null 2>&1
-  for _ in $(seq 200); do [ -e "$PG/go2" ] || { [ -n "$during" ] && [ -e "$PG/in2" ]; } && break; sleep 0.05; done
-  [ -n "$during" ] || sleep 0.5
+  if [ -n "$during" ]; then for _ in $(seq 200); do [ -e "$PG/in2" ] && break; sleep 0.05; done; else asked 3; fi
   (cd "$PG" && eval "$back") >/dev/null 2>&1
   now=$(cat "$PG/$f" 2>/dev/null)
   touch "$PG/u2"
