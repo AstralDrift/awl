@@ -6,8 +6,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-- A key in a long draft in Cyrillic, Greek or accented Latin letters costs far less: every letter was looked up in the
-  table of wide characters, some twice, at each key. Chinese, Japanese and Korean drafts gain too, but less.
 - In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
   install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
   Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
