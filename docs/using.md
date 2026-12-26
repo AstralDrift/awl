@@ -607,9 +607,9 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
 
 A model often writes down the very question that decides whether its work is right ("a line with only spaces is
 unlikely"), picks an answer, tests only that one and says it is done. awl holds the model to those words: a doubt is
-settled by a check, or it is named in the answer. On by default, and not measured on a live
-model yet: `AWL_DOUBTS=off` turns all of this off, and
-`AWL_DOUBTS=ask` puts one general question before the end of a `-p` run in its place ([settings.md](settings.md)).
+settled by a check, or it is named in the answer. It is on by default and not measured on a live model yet.
+`AWL_DOUBTS=off` turns all of this off, and `AWL_DOUBTS=ask` puts one general question before the end of a `-p` run in
+its place ([settings.md](settings.md)).
 
 - **Which.** awl reads the model's reasoning and its text as they come, for sentences in which it guesses ("I'll
   assume", "unlikely", "should be fine") or leaves a question and leans to an answer ("the spec doesn't say …,
@@ -617,11 +617,19 @@ model yet: `AWL_DOUBTS=off` turns all of this off, and
   doubt on its checklist itself: `todo` has a status `doubt` for it.
 - **The run does not end on one.** When the model gives its final answer with doubts open that the answer does not
   name, awl gives them back in the model's own words, numbered (`D1`, `D2`, …), and asks it to settle each: with a
-  check that comes out differently if it is wrong, with the words of the task, or by making the work right either way.
-  At most twice in a run, 10 at a time; a note says so.
-- **Settled takes evidence.** `done` counts only when its text quotes a command that ran, or a file that was opened, since the doubt was given
-  its number, or words of yours. So the test that passed earlier, with the guess in it, does not count. awl can tell that the
-  check ran, not that it was the right one.
+  check that comes out differently if it is wrong, with the words of the task that answer it, or by building what fits
+  both readings. Work that turns out to be right is to be left as it is. At most twice in a run, five at a time: one said
+  twice is there once, the model's own checklist items come first, then those about what the task or the program's
+  behavior is about, and ones about comments or speed last. A note says so.
+- **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
+  progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
+  tool call goes to stdout as always.
+- **Settled takes evidence.** `done` counts only when its text quotes a command that ran, or a file that was opened or
+  changed, since the doubt was given its number, or words of yours. So the test that passed earlier, with the guess in
+  it, does not count. Words of yours count when they share a word with the doubt, or when the text beside them says what
+  they answer. A guess about what tests check ("the tests probably don't cover this") closes nothing, neither as `done`
+  nor as `skip`. awl can tell that a check ran and what a quote is about, not that it was the right check or that the
+  quote is a good answer.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
   a count). An answer that names the guess itself gets nothing added.
@@ -630,12 +638,13 @@ model yet: `AWL_DOUBTS=off` turns all of this off, and
 - **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:
   ran a command that does more than read). A question you ask is answered as before. When the run is near its step
   limit, its deadline or its token budget (a fifth left), awl does not ask, it only names. When no whole reply comes to
-  its question, the answer from before stands, with the doubts named; once the model has gone back to work, the run ends as any other. Subagents and plan mode's reasoning are left out.
+  its question, the answer from before stands, with the doubts named; once the model has gone back to work, the run ends
+  as any other. Subagents and plan mode's reasoning are left out.
 
-What it costs: about 185 tokens in every request (a rule in the prompt and `todo`'s `doubt`), and in a run with open
-doubts the requests that settle them. In a window known to be under 64K tokens awl sends neither text, so that it takes no
-room there, and does the rest as above. What it cannot do: the phrases are English, reasoning that the server does not send cannot be read, and a doubt
-the model never writes down is not seen. `awl log SESSION --doubts` lists what awl would hold in a session that is
+What it costs: about 200 tokens in every request (a rule in the prompt and `todo`'s `doubt`), and in a run with open
+doubts the requests that settle them. In a window known to be under 64K tokens awl sends neither text, so that it takes
+no room there, and does the rest as above. What it cannot do: the phrases are English, reasoning that the server does not
+send cannot be read, and a doubt the model never writes down is not seen. `awl log SESSION --doubts` lists what awl would hold in a session that is
 already saved, from any version, and whether its answer named it ([log.md](log.md#what-the-model-doubted)).
 
 ## Long sessions

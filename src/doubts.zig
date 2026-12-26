@@ -9,7 +9,7 @@ pub var acted = false;
 pub var task: ?*const fn (*Buf) void = null;
 
 const held_max = 32;
-const asked_max = 10;
+const asked_max = 5;
 const quoted_max = 5;
 const text_max = 320;
 
@@ -108,6 +108,21 @@ const namings = [_][]const u8{
     "did not test", "didn't check",  "did not check", "didn't verify", "did not verify", "read it as", "if that is wrong", "if that's wrong", "if this is wrong",
 };
 
+const test_words = [_][]const u8{ "test", "tests", "tested" };
+const hedges = [_][]const u8{ "probably", "likely", "unlikely", "presumably", "hopefully", "i think", "i guess", "i doubt", "i assume", "i expect", "might", "tests may" };
+const test_guesses = [_][]const u8{
+    "hidden test",      "hidden tests",       "grader",            "graders",            "tests won't",     "tests will not",     "tests wouldn't",     "tests don't check",
+    "tests don't test", "tests do not check", "tests don't cover", "tests do not cover", "won't be tested", "will not be tested", "wouldn't be tested", "not going to be tested",
+};
+const behaviour = [_][]const u8{
+    "empty", "null",   "none",    "nil",        "zero",      "negative", "missing", "blank",    "input",      "inputs",     "output",   "outputs", "return",   "returns",
+    "raise", "raises", "error",   "errors",     "exception", "default",  "order",   "sorted",   "duplicate",  "duplicates", "overflow", "timeout", "encoding", "unicode",
+    "exit",  "caller", "callers", "concurrent", "race",      "option",   "header",  "existing", "compatible", "wrong",      "delete",   "deletes", "deleted",
+};
+const harmless = [_][]const u8{
+    "comment", "comments", "docstring", "readme", "changelog", "formatting", "style", "naming", "wording", "typo", "lint", "linter", "performance", "slow", "slower", "faster", "speed",
+};
+
 const Signs = struct { guess: bool = false, question: bool = false, lean: bool = false, check: bool = false, search: bool = false, naming: bool = false };
 
 fn wordChar(c: u8) bool {
@@ -140,6 +155,23 @@ fn signs(s: []const u8) Signs {
         }
     }
     return r;
+}
+
+fn has(s: []const u8, table: []const []const u8) bool {
+    for (s, 0..) |c, i| {
+        if (!wordChar(c) or (i > 0 and wordChar(s[i - 1]))) continue;
+        for (table) |p| if (p[0] == std.ascii.toLower(c) and phraseAt(s, i, p)) return true;
+    }
+    return false;
+}
+
+fn aboutTests(s: []const u8) bool {
+    var it = Sentences{ .text = s };
+    while (it.next()) |x| {
+        const one = s[x[0]..x[1]];
+        if (has(one, &test_guesses) or (has(one, &test_words) and has(one, &hedges))) return true;
+    }
+    return false;
 }
 
 const Sentences = struct {
@@ -252,31 +284,54 @@ fn same(a: []const u8, b: []const u8) bool {
     const few, const many = if (x.len < y.len) .{ x, y } else .{ y, x };
     var common: usize = 0;
     for (few) |w| common += @intFromBool(std.mem.indexOfScalar(u64, many, w) != null);
-    return common >= 2 and common * 10 >= few.len * 7;
+    return (common >= 2 and common * 10 >= few.len * 7) or (common >= 4 and common * 2 >= few.len);
 }
 
-fn telling(s: []const u8, into: *[48]u64) []const u64 {
+const Telling = struct {
+    s: []const u8,
+    i: usize = 0,
+
     const plain = " the and for not are was has had can may but its isn don let you use that this then than them they there these those with would could should might will have been also just only from what when where which about because unlike unlikely probably likely hidden test task spec say assume assumed assuming guess ambiguou unclear fine go going ";
+
+    fn next(it: *Telling) ?u64 {
+        const s = it.s;
+        while (it.i < s.len) {
+            const from = it.i;
+            while (it.i < s.len and wordChar(s[it.i])) it.i += 1;
+            var w = s[from..it.i];
+            it.i += @intFromBool(it.i == from);
+            if (w.len > 3 and std.ascii.toLower(w[w.len - 1]) == 's') w.len -= 1;
+            if (w.len < 3 or w.len > 30) continue;
+            var b: [32]u8 = undefined;
+            b[0] = ' ';
+            const low = std.ascii.lowerString(b[1..], w);
+            b[low.len + 1] = ' ';
+            if (std.mem.indexOf(u8, plain, b[0 .. low.len + 2]) == null) return std.hash.Wyhash.hash(0, low);
+        }
+        return null;
+    }
+};
+
+fn telling(s: []const u8, into: *[48]u64) []const u64 {
     var k: usize = 0;
-    var i: usize = 0;
-    while (i < s.len and k < into.len) {
-        const from = i;
-        while (i < s.len and wordChar(s[i])) i += 1;
-        var w = s[from..i];
-        i += @intFromBool(i == from);
-        if (w.len > 3 and std.ascii.toLower(w[w.len - 1]) == 's') w.len -= 1;
-        if (w.len < 3 or w.len > 30) continue;
-        var b: [32]u8 = undefined;
-        b[0] = ' ';
-        const low = std.ascii.lowerString(b[1..], w);
-        b[low.len + 1] = ' ';
-        if (std.mem.indexOf(u8, plain, b[0 .. low.len + 2]) != null) continue;
-        const h = std.hash.Wyhash.hash(0, low);
+    var it = Telling{ .s = s };
+    while (k < into.len) {
+        const h = it.next() orelse break;
         if (std.mem.indexOfScalar(u64, into[0..k], h) != null) continue;
         into[k] = h;
         k += 1;
     }
     return into[0..k];
+}
+
+fn shared(s: []const u8, of: []const u64) usize {
+    var seen: u64 = 0;
+    var it = Telling{ .s = s };
+    while (it.next()) |h| {
+        const i = std.mem.indexOfScalar(u64, of, h) orelse continue;
+        seen |= @as(u64, 1) << @intCast(i);
+    }
+    return @popCount(seen);
 }
 
 pub fn did(name: []const u8, args: []const u8) bool {
@@ -362,7 +417,33 @@ fn oneLine(s: []const u8, out: *Buf) void {
     }
 }
 
-fn settles(d: *const Doubt, said: []const u8) bool {
+const Proof = enum { yes, none, beside };
+
+const quote_marks = [_][2][]const u8{ .{ "`", "`" }, .{ "\"", "\"" }, .{ "“", "”" } };
+
+fn unquoted(said: []const u8, but: []const u8, out: *Buf) void {
+    var i: usize = 0;
+    while (i < said.len) {
+        const end = if (but.len > 0 and std.ascii.startsWithIgnoreCase(said[i..], but)) i + but.len else for (quote_marks) |q| {
+            if (!std.mem.startsWith(u8, said[i..], q[0])) continue;
+            break (std.mem.indexOfPos(u8, said, i + q[0].len, q[1]) orelse continue) + q[1].len;
+        } else i;
+        out.byte(if (end > i) ' ' else said[i]);
+        i = @max(end, i + 1);
+    }
+}
+
+fn answers(d: *const Doubt, quoted: []const u8, said: []const u8) bool {
+    var b: [48]u64 = undefined;
+    const about = telling(d.text(), &b);
+    if (about.len == 0 or shared(quoted, about) > 0) return true;
+    var own = Buf.init(said.len + 1);
+    defer own.free();
+    unquoted(said, "", &own);
+    return shared(own.items(), about) > 0;
+}
+
+fn settles(d: *const Doubt, said: []const u8) Proof {
     var words = Buf.init(16 << 20);
     defer words.free();
     if (task) |f| {
@@ -371,8 +452,9 @@ fn settles(d: *const Doubt, said: []const u8) bool {
         f(&raw);
         oneLine(raw.items(), &words);
     }
-    if (ran.full()) return true;
-    for ([_][2][]const u8{ .{ "`", "`" }, .{ "\"", "\"" }, .{ "“", "”" } }) |q| {
+    if (ran.full()) return .yes;
+    var beside = false;
+    for (quote_marks) |q| {
         var i: usize = 0;
         while (std.mem.indexOfPos(u8, said, i, q[0])) |a| {
             const from = a + q[0].len;
@@ -385,11 +467,13 @@ fn settles(d: *const Doubt, said: []const u8) bool {
             for ([_][]const u8{ "...", "…" }) |dots| p = p[0 .. std.mem.indexOf(u8, p, dots) orelse p.len];
             p = std.mem.trim(u8, p, " ");
             if (p.len < 4) continue;
-            if (std.mem.indexOf(u8, ran.items()[@min(d.from, ran.len)..], p) != null) return true;
-            if (p.len >= 12 and std.ascii.indexOfIgnoreCase(words.items(), p) != null) return true;
+            if (std.mem.indexOf(u8, ran.items()[@min(d.from, ran.len)..], p) != null) return .yes;
+            if (p.len < 12 or std.ascii.indexOfIgnoreCase(words.items(), p) == null) continue;
+            if (answers(d, p, said)) return .yes;
+            beside = true;
         }
     }
-    return false;
+    return if (beside) .beside else .none;
 }
 
 fn numbered(s: []const u8) struct { u32, []const u8 } {
@@ -418,16 +502,27 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
     d.number();
     if (d.isOpen() or again) d.state = .open else return d;
     const done = eq(u8, status, "done");
-    if (done and !settles(d, said)) {
-        why.print("\nD{d} stays open: " ++ no_proof, .{d.id});
-    } else if (done or eq(u8, status, "skip")) {
+    if (!done and !eq(u8, status, "skip")) return d;
+    var own = Buf.init(said.len + 1);
+    defer own.free();
+    unquoted(said, d.text(), &own);
+    const no = if (aboutTests(own.items())) tests_say else if (!done) null else switch (settles(d, said)) {
+        .yes => null,
+        .none => no_proof,
+        .beside => no_answer,
+    };
+    if (no) |x| {
+        why.print("\nD{d} stays open: {s}", .{ d.id, x });
+    } else {
         d.state = if (done) .done else .guess;
         d.note_n = clip(&d.note_b, said);
     }
     return d;
 }
 
-const no_proof = "its text has to quote, in `backticks`, the command you ran or the file you read for it since it was listed, or the task's own words. Run the check now (again, if you ran it before), or skip it: then the answer names it as a guess.";
+const tests_say = "a guess about what tests check settles nothing. Say what the task's words, the code or a check of the case itself show, or skip it and say what goes wrong if you took it wrong.";
+const no_answer = "the words you quoted are in the task, but nothing says how they answer this. Quote the ones that do and say what they answer, or run the check.";
+const no_proof = "its text has to quote, in `backticks`, the command you ran, the file you read or the file you built for both readings since it was listed, or the task's own words. Run the check now (again, if you ran it before), or skip it: then the answer names it as a guess.";
 
 pub fn rest(out: *Buf) usize {
     var k: usize = 0;
@@ -445,8 +540,8 @@ const ask_head =
 ;
 const ask_tail =
     \\
-    \\Settle each one now: run a check that comes out differently if you are wrong (a test of only the version you picked shows nothing), find the words of the task or the code that decide it, or make the work right either way. Fix what was wrong. That something is unlikely settles nothing, nor does a guess about what tests check: the words of the task come first.
-    \\Then send them with todo, each text starting with its number. done: name in `backticks` the command you ran or the file you read for it just now, or the words of the task, and say what you tried and what came out. skip: only for one that cannot be settled here; say what you took and what goes wrong if that is not right. awl puts the skipped ones into your answer as you wrote them, so write them for the person who reads it.
+    \\Settle each one now, in one of three ways: run a check that comes out differently if you are wrong (a test of only the version you picked shows nothing); find the words of the task or the code that answer it; or, where two readings make sense, build what fits both. If the work turns out to be right, close the doubt and leave the code as it is: change only what is shown to be wrong or fits one reading alone. That something is unlikely settles nothing, nor does a guess about what tests check.
+    \\Then send them with todo, each text starting with its number. done: name in `backticks` the command you ran, the file you read or the file you built for both readings just now, or quote the words of the task that answer it, and say what you tried and what came out. skip: only for one that cannot be settled here; say what you took and what goes wrong if that is not right. awl puts the skipped ones into your answer as you wrote them, so write them for the person who reads it.
     \\After that give your final answer again, all of it.]
 ;
 const ask_again =
@@ -457,7 +552,7 @@ const again_tail =
     \\Settle them and send them with todo as before: done with what settled it in `backticks`, or skip. What is still open after this goes into your answer as it stands. Then give your final answer again, all of it.]
 ;
 
-fn hear(answer: []const u8) void {
+fn hear(answer: []const u8, before_the_end: bool) void {
     for (list[0..n]) |*d| {
         d.named = false;
         var it = Sentences{ .text = answer };
@@ -465,17 +560,18 @@ fn hear(answer: []const u8) void {
             const x = answer[s[0]..s[1]];
             if (!same(x, d.words()) and !same(x, d.text())) continue;
             const g = signs(x);
-            d.named = g.naming or g.guess or g.question;
+            d.named = (g.naming or g.guess or g.question) and !(before_the_end and aboutTests(x));
             if (d.named) break;
         }
     }
 }
 
 pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
-    hear(answer);
+    hear(answer, true);
     var k: usize = 0;
-    for (list[0..n]) |*d| {
-        if (!binding(d)) continue;
+    var b: [held_max]usize = undefined;
+    for (weightiest(&b)) |i| {
+        const d = &list[i];
         if (k == 0) out.add(if (again) ask_again else ask_head);
         d.number();
         d.state = .open;
@@ -485,6 +581,39 @@ pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
     }
     if (k > 0) out.add(if (again) again_tail else ask_tail);
     return k;
+}
+
+pub fn mayAsk() bool {
+    if (!on) return false;
+    return acted or for (list[0..n]) |*d| (if (d.state == .open) break true) else false;
+}
+
+fn weightiest(into: *[held_max]usize) []const usize {
+    var words = Buf.init(16 << 20);
+    defer words.free();
+    if (task) |f| f(&words);
+    var w: [held_max]i32 = undefined;
+    var k: usize = 0;
+    for (list[0..n], 0..) |*d, i| {
+        if (!binding(d)) continue;
+        w[i] = weight(d, words.items());
+        var j = k;
+        while (j > 0 and w[into[j - 1]] < w[i]) : (j -= 1) into[j] = into[j - 1];
+        into[j] = i;
+        k += 1;
+    }
+    return into[0..k];
+}
+
+fn weight(d: *const Doubt, task_words: []const u8) i32 {
+    var b: [48]u64 = undefined;
+    const s = d.text();
+    var w: i32 = @intCast(@min(3, shared(task_words, telling(s, &b))));
+    if (d.state == .open) w += 8;
+    if (signs(s).question) w += 2;
+    if (has(s, &behaviour)) w += 2;
+    if (has(s, &harmless)) w -= 3;
+    return w;
 }
 
 fn binding(d: *const Doubt) bool {
@@ -525,7 +654,7 @@ fn note(d: *const Doubt, end: []const u8) void {
 pub fn finish(out: *Buf, answer: []const u8) Count {
     defer clear();
     record.reset();
-    hear(answer);
+    hear(answer, false);
     var c = Count{};
     for (list[0..n]) |*d| switch (d.state) {
         .done => {
@@ -549,8 +678,10 @@ pub fn finish(out: *Buf, answer: []const u8) Count {
     };
     if (acted) c.open += too_many;
     var k: usize = 0;
-    for (list[0..n]) |*d| {
-        if (!binding(d) or k == quoted_max) continue;
+    var b: [held_max]usize = undefined;
+    for (weightiest(&b)) |i| {
+        const d = &list[i];
+        if (k == quoted_max) break;
         head(out);
         out.print("\n- \"{s}\" (the model's own words while it worked; nothing shows that it was settled)", .{d.text()});
         k += 1;
@@ -589,7 +720,7 @@ pub fn recall(checklist: []const u8, stopped: bool) void {
 pub var at: ?i64 = null;
 pub fn told(answer: []const u8, context: anytype, comptime f: fn (@TypeOf(context), *const Doubt) error{OutOfMemory}!void) !usize {
     defer clear();
-    hear(answer);
+    hear(answer, false);
     for (list[0..n]) |*d| try f(context, d);
     return too_many;
 }
@@ -702,6 +833,62 @@ test "settled only by what ran after it was given back, or by the task's words" 
     out.reset();
     try t.expectEqual(2, ask(&out, "Done.", true));
     try t.expectEqualStrings("[x]", sent("D3 the task says \"empty names are left out\"", "done", &why));
+}
+
+test "a guess about tests closes nothing, and words of the task only what they are about" {
+    start();
+    defer stop();
+    task = &testTask;
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    acted = true;
+    scan("It is unlikely that two users share a name.\nA name with a tab in it should be fine.");
+    try t.expectEqual(2, ask(&out, "Done.", false));
+    _ = did("bash", "{\"command\":\"python3 users.py\"}");
+    for ([_][2][]const u8{
+        .{ "D1 `python3 users.py`: the tests probably don't check this", "done" },
+        .{ "D1 hidden tests won't have one", "skip" },
+        .{ "D1 it won't be tested, see `python3 users.py`", "done" },
+    }) |c| {
+        try t.expectEqualStrings("[?]", sent(c[0], c[1], &why));
+        try t.expectEqualStrings("\nD1 stays open: " ++ tests_say, why.items());
+    }
+    try t.expectEqualStrings("[?]", sent("D2 the task says \"Print one line per user\"", "done", &why));
+    try t.expectEqualStrings("\nD2 stays open: " ++ no_answer, why.items());
+    try t.expectEqualStrings("[x]", sent("D2 a tab stays in the line: \"Print one line per user\"", "done", &why));
+    try t.expectEqualStrings("[x]", sent("D1 `python3 users.py` prints both, and test_users.py has the case", "done", &why));
+    scan("Names in capitals are unlikely.");
+    out.reset();
+    const answer = "All done. Names in capitals are not handled, as the hidden tests are unlikely to have them.";
+    try t.expectEqual(1, ask(&out, answer, true));
+    try t.expectEqual(Count{ .done = 2, .guess = 1 }, finish(&out, answer));
+}
+
+test "at most five go back: the model's own first, then what the task and the program's behaviour are about, then the rest" {
+    start();
+    defer stop();
+    task = &testTask;
+    acted = true;
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    scan(
+        \\The comment on top is unlikely to be read.
+        \\The cache directory should be fine.
+        \\An exception from the socket is unlikely.
+        \\The spec doesn't say if empty names are printed, probably not.
+        \\Speed won't matter for a file of that size.
+        \\I'll assume the names are sorted by bytes.
+    );
+    _ = sent("is a user without a mail address printed?", "doubt", &why);
+    try t.expectEqual(5, ask(&out, "Done.", false));
+    var at_: usize = 0;
+    for ([_][]const u8{ "D1: is a user", "D2: The spec doesn't say", "D3: I'll assume the names", "D4: An exception", "D5: The cache" }) |x|
+        at_ = std.mem.indexOfPos(u8, out.items(), at_, x) orelse return error.TestUnexpectedResult;
+    try t.expect(std.mem.indexOf(u8, out.items(), "comment on top") == null);
 }
 
 test "a todo call that leaves an open doubt out does not close it" {

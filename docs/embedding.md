@@ -26,7 +26,7 @@ or not, and it does not read stdin. A step that would need a person is refused, 
 the model gets says why (see [Tool results](#tool-results)).
 
 - **stdout**: the model's text. Each reply that has text goes on its own line, and the final reply
-  comes last. awl may add a part that starts with `Not settled:` to the final reply, after an empty line: guesses and
+  comes last. An answer that awl asked the model to go over again ([using.md](using.md#doubts)) is not there but on stderr. awl may add a part that starts with `Not settled:` to the final reply, after an empty line: guesses and
   open questions the model did not settle ([using.md](using.md#doubts)). `AWL_DOUBTS=off` leaves it out, for a caller
   that reads the reply as data.
 - **stderr**: progress for people (tool lines, notes, errors). Not a stable format.

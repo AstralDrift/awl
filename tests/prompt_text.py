@@ -11,7 +11,7 @@ BASE = (
     "5. In the final answer, say plainly what you guessed and what you did not verify. Never call something verified that was not."
 )
 DOUBTS = (  # the last rule of both, after its number; AWL_DOUBTS=off leaves it out
-    ". A question that decides whether the work is right is settled before you build on an answer to it: run a check that would fail if you had it wrong, find the words of the task or the code that answer it, or make the work right either way. That something is unlikely settles nothing, nor does a test of only the version you picked. Put one you cannot settle at once on the checklist, as a doubt."
+    ". A question that decides whether the work is right is settled before you build on an answer to it: run a check that would fail if you had it wrong, find the words of the task or the code that answer it, or make the work right either way. That something is unlikely settles nothing, nor does a guess about what tests check or a test of only the version you picked. Put one you cannot settle at once on the checklist, as a doubt."
 )
 TUI = BASE + (
     "\n6. Finish the job, checks included: what you can check yourself, check instead of writing that you did not. Install a tool the project names, start the installed server or daemon its tests need, push the pull request's branch, mark it ready once nothing is left to do. A permission holds for later steps of the same kind. Ask first where a step costs money, changes what others use, needs a login you were not given, or gets around a rule or somebody's no.\n"

@@ -90,11 +90,12 @@ def settled():
 
 
 def task_words():
-    """The task's own words settle one; words it does not have do not."""
+    """The task's own words settle one when it is said what they answer; words it does not have do not."""
     r = Run(call("write", path="f.py", content="x", _reasoning="Hidden tests probably want them sorted, edge case."), {"content": "Done."},
-            todo(('D1 the task says "keep them sorted always"', "done")), todo(('D1 the task says "Keep the order."', "done")), {"content": "Done."})
-    a, b = r.results()
-    assert "[?] D1 " in a and "[x] D1 " in b, (a, b)
+            todo(('D1 the task says "keep them sorted always"', "done")), todo(('D1 the task says "Keep the order."', "done")),
+            todo(('D1 not sorted: the task says "Keep the order."', "done")), {"content": "Done."})
+    a, b, c = r.results()
+    assert "[?] D1 " in a and "[?] D1 " in b and "nothing says how they answer this" in b and "[x] D1 " in c, (a, b, c)
 
 
 def guessed():
@@ -115,8 +116,53 @@ def ignored():
     r = Run(WRITE, {"content": "Done."}, {"content": "All done."}, {"content": "It is all done."}, {"content": "never asked for"})
     same(len(r.sent), 4)
     same(len(r.given_back()), 2)
-    assert r.out.endswith(f'It is all done.\n\nNot settled:\n- "Blank lines are left out. {SPACES}" {WORDS}\n'), r.out
+    same(r.out, f'It is all done.\n\nNot settled:\n- "Blank lines are left out. {SPACES}" {WORDS}\n')
     same(r.rc, 0)
+
+
+def fits_both():
+    """What was built to fit both readings settles one, with the file it is in; the message offers that, and says to leave code alone that turns out to be right."""
+    q = "The task doesn't say what a line with only spaces is, I'll go with keeping it."
+    r = Run(call("write", path="f.py", content="x", _reasoning=q), {"content": "Done."}, todo(("D1 fits both readings, there is a flag for it: `f.py`", "done")), call("write", path="f.py", content="y"),
+            todo(("D1 fits both readings, there is a flag for it: `f.py`", "done")), {"content": "Both ways work."})
+    a, b = r.results()
+    assert "\nD1 stays open: " in a and "[x] D1 fits both readings" in b, (a, b)
+    for x in "build what fits both", "leave the code as it is":
+        assert x in r.given_back()[0], x
+    same((r.out, r.end()["doubts_settled"]), ("Both ways work.\n", 1))
+
+
+def tests_guess():
+    """A guess about what tests check closes none: not as done, not skipped, not in the answer."""
+    r = Run(WRITE, {"content": "Done."}, CHECK, todo(("D1 `python3 f.py` runs, and tests probably don't check this", "done")), todo(("D1 hidden tests won't have it", "skip")),
+            {"content": "Lines with only spaces in them are left as they are, tests are unlikely to have them."}, {"content": "Done."})
+    a, b = r.results()
+    assert all("\nD1 stays open: a guess about what tests check settles nothing." in x for x in (a, b)), (a, b)
+    same((len(r.sent), len(r.given_back())), (7, 2))
+    same(r.out, f'Done.\n\nNot settled:\n- "Blank lines are left out. {SPACES}" {WORDS}\n')
+
+
+def last_only():
+    """stdout has the answer that stands and none that was put off, which stderr shows; text beside a tool call is there as before."""
+    r = Run({"content": "I start with the file.", **WRITE}, {"content": "First answer."}, {"content": "I look again.", **CHECK}, {"content": "Second answer."}, {"content": "Third answer."})
+    head, tail = r.out.split("\n\nNot settled:\n")
+    same(head, "I start with the file.\nI look again.\nThird answer.")
+    assert "First answer.\n" in r.err and "Second answer.\n" in r.err and "Third" not in r.err, r.err
+    r = Run(WRITE, {"content": "First answer."}, {"content": "I looked at " * 40, "cut": 6}, env={"AWL_RETRIES": "0"})
+    assert r.out.startswith("First answer.\n\nNot settled:\n- ") and "I looked at" in r.err, (r.out, r.err)
+    r = Run(WRITE, {"content": "First answer."}, {"content": ""}, {"content": ""}, {"content": ""})
+    assert r.rc == 0 and r.out.startswith("First answer.\n\nNot settled:\n- "), (r.out, r.err)
+    r = Run(WRITE, {"content": "First answer."}, {"content": "The full", "cut": 1}, todo(("D1 left in", "skip")), {"content": "Last answer."})
+    same((r.rc, r.out), (0, "Last answer.\n\nNot settled:\n- left in\n"))
+
+
+def few():
+    """Five at most at a time, the ones about what the task is about first; one said twice is there once."""
+    think = "\n".join(["The comment is unlikely to be read.", "Speed won't matter here.", "The cache folder should be fine.", "I'll assume Python 3.8 is there.", "The name f is probably fine.", "A symlink is unlikely.",
+                       "The task doesn't say what a line with only spaces is, probably not blank.", "Lines with only spaces are unlikely to be blank lines for the task."])
+    r = Run(call("write", path="f.py", content="x", _reasoning=think), {"content": "Done."}, {"content": "Done."}, {"content": "Done."})
+    back = r.sent[2][-1]["content"]
+    assert "\nD1: The task doesn't say what a line with only spaces is" in back and "\nD5: " in back and "\nD6: " not in back and "comment" not in back and back.count("with only spaces") == 1, back
 
 
 def named():
@@ -240,7 +286,7 @@ def reset_after():
     back = [m["content"] for m in r.sent[5] if GIVEN_BACK in str(m["content"])]
     assert len(back) == 1 and back[0] == r.sent[5][-1]["content"] and "First answer." in back[0] and "\nD1: " in back[0], r.sent[5][-1]
     assert json.dumps(r.sent[5]).count(SPACES) - json.dumps(r.sent[5][:1]).count(SPACES) <= 2, "the doubt is there over and over"
-    same((r.out.split("\n", 1)[1], r.end()["doubts_guessed"]), ("Done.\n\nNot settled:\n- taken as they are\n", 1))
+    same((r.out, r.end()["doubts_guessed"]), ("Done.\n\nNot settled:\n- taken as they are\n", 1))
 
 
 def on_record():
@@ -312,7 +358,7 @@ def log_view():
     assert "left out   Blank lines are left out." in text and "named      I'll assume UTF-8" in text, text
 
 
-CHECKS = [settled, task_words, guessed, ignored, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view]
+CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, few, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view]
 
 
 def run(f):

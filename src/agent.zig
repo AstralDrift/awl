@@ -161,7 +161,7 @@ const unattended_rule =
     \\6. Nobody will answer questions in this run. Go on until the task is done or cannot be done. Where something is unclear, take the most sensible reading and say so in the final answer.
 ;
 
-const doubt_rule = ". A question that decides whether the work is right is settled before you build on an answer to it: run a check that would fail if you had it wrong, find the words of the task or the code that answer it, or make the work right either way. That something is unlikely settles nothing, nor does a test of only the version you picked. Put one you cannot settle at once on the checklist, as a doubt.";
+const doubt_rule = ". A question that decides whether the work is right is settled before you build on an answer to it: run a check that would fail if you had it wrong, find the words of the task or the code that answer it, or make the work right either way. That something is unlikely settles nothing, nor does a guess about what tests check or a test of only the version you picked. Put one you cannot settle at once on the checklist, as a doubt.";
 
 const subagent_prompt =
     \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
@@ -1963,12 +1963,13 @@ fn addMcpTools() void {
 }
 
 fn answerStands(why: []const u8) Outcome {
+    ui.freeText(.stderr);
     ui.note("no other reply came ({s}); the answer before it stands", .{why});
     if (doubts_open) {
         doubts_open = false;
         answer.reset();
         answer.add(answer_before_doubts.items());
-        if (ui.texts != texts_before_doubts) {
+        if (ui.oneshot or ui.texts != texts_before_doubts) {
             ui.content(answer.items());
             ui.endMessage();
         }
@@ -2012,7 +2013,9 @@ fn runSteps() Outcome {
     answer.reset();
     ui.newTurn();
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
+    defer ui.freeText(if (doubts_open) .stderr else .stdout);
     steps: while (step < max_steps) : (step +%= 1) { // wrapping: a retry at step 0 steps back to maxInt and comes round to 0
+        ui.freeText(if (doubts_open) .stderr else .stdout);
         if (pastStop()) {
             if ((empty > 0 or doubts_open) and answer.len > 0) return answerStands("AWL_DEADLINE");
             why = .deadline;
@@ -2025,13 +2028,14 @@ fn runSteps() Outcome {
         };
         _ = makeRoom(false);
         if (doubts_open and !holdsDoubts()) addDoubtsAgain();
+        ui.hold_text = ui.oneshot and (doubts_open or (asked < 2 and doubts.mayAsk() and roomToSettle(step)) or (before_calls != null and !asked_doubts and roomToAsk(step)));
         ui.liveStart();
         ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
         const t0 = sys.nowNs();
         // chat templates (Nanbeige4.3, Qwen3.x) read enable_thinking; other servers ignore unknown kwargs
         streamRetrying(true, if (no_think or !thinking) "],\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "]}") catch |e| {
-            const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out; // -p text already on stdout: no second reply after it
+            const printed = ui.started and ui.oneshot and !ui.quiet and !ui.json_out and !ui.hold_text; // -p text already on stdout: no second reply after it
             ui.endMessage();
             const stood = (empty > 0 or doubts_open) and answer.len > 0;
             if (stood and e == error.Budget) return answerStands("AWL_BUDGET_TOKENS");
@@ -2264,11 +2268,17 @@ fn runSteps() Outcome {
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
             if (stands) {
+                if (doubts_open) {
+                    ui.content(answer.items());
+                    ui.endMessage();
+                    doubts_open = false;
+                }
                 ui.reply.reset();
                 ui.reply.add(answer.items());
             }
             return .done;
         }
+        ui.freeText(.stdout);
         doubts_open = false;
         if (ask_doubts and before_calls == null) before_calls = folderState();
         defer tools.stopAgents(); // any not reached (an interrupt)
@@ -2354,6 +2364,7 @@ fn runSteps() Outcome {
         if (turn.overflow) ui.note("reply stopped after {d} tool calls; the model was told", .{llm.max_calls});
     }
     if (image.seenCount() > 0) pushSeen(); // calls skipped at the deadline: an image read before them
+    ui.freeText(if (doubts_open) .stderr else .stdout);
     if (doubts_open) return answerStands(if (why == .deadline) "AWL_DEADLINE" else if (why == .budget) "AWL_BUDGET_TOKENS" else "AWL_MAX_STEPS");
     switch (why) {
         .deadline => ui.err("the run's deadline is near (AWL_DEADLINE); asking the model for a final report", .{}),
@@ -2859,6 +2870,7 @@ const repeats = struct {
 const doubts_note = "[awl: before you finish, go back over your own reasoning in this session. List each case that you noticed and left, and each question that you settled by a guess, also a guess about what tests may check. For each one, run the case and fix what is wrong, or build what fits every sensible reading; follow the task's own words before any guess. Name in your final answer what cannot be settled. Then give that answer in full: it takes the place of the one above, and only it will be read. If there is no such case or question, give your final answer again, in full.]";
 
 fn putOffAnswer(note: []const u8) void {
+    ui.freeText(.stderr);
     doubts_open = true;
     put_off_by.reset();
     put_off_by.add(note);
@@ -3299,7 +3311,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             }
             if (!transient or attempt >= max_retries) return e;
             // awl -p wrote the text so far to stdout, which a retry cannot take back: the run fails, as before
-            if (ui.started and ui.oneshot and !ui.quiet and !ui.json_out) return e;
+            if (ui.started and ui.oneshot and !ui.quiet and !ui.json_out and !ui.hold_text) return e;
             if (llm.spent) {
                 ui.endMessage();
                 ui.warn("the account's quota or credit is used up, which retrying does not change", .{});
