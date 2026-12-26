@@ -11923,7 +11923,7 @@ class Herdr:
     full. down: none there until up()."""
     def __init__(self, hung=False, down=False):
         import socket
-        self.path = os.path.join(tempfile.mkdtemp(), "h.sock")
+        self.path = os.path.join(tempfile.mkdtemp(dir=W), "h.sock")  # (W goes at the end: old sockets add up in /tmp, and a sandbox must hide each)
         self.raw = b""
         self.s = socket.socket(socket.AF_UNIX)
         self.full = []
