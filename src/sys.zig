@@ -1,6 +1,7 @@
 //! Thin layer over raw Linux syscalls. No libc, no std.Io.
 const std = @import("std");
 const linux = std.os.linux;
+const fake = @import("fake.zig");
 
 // Every call below is a Linux syscall number. For another OS the build went through and
 // produced a binary that could not run (aarch64-macos: 755,680 B, no error).
@@ -181,12 +182,14 @@ pub fn nap(time: *const linux.timespec) void {
 }
 
 pub fn nowNs() u64 {
+    if (fake.on) if (fake.nowNs()) |t| return t;
     var ts: linux.timespec = undefined;
     _ = linux.clock_gettime(.MONOTONIC, &ts);
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
 pub fn wallSec() i64 {
+    if (fake.on) if (fake.nowNs()) |t| return @intCast(t / std.time.ns_per_s);
     var ts: linux.timespec = undefined;
     _ = linux.clock_gettime(.REALTIME, &ts);
     return ts.sec;
@@ -194,6 +197,7 @@ pub fn wallSec() i64 {
 
 /// Wall-clock time in milliseconds since 1970 (UTC): the session's record times.
 pub fn wallMs() i64 {
+    if (fake.on) if (fake.nowNs()) |t| return @intCast(t / std.time.ns_per_ms);
     var ts: linux.timespec = undefined;
     _ = linux.clock_gettime(.REALTIME, &ts);
     return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);

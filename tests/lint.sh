@@ -28,7 +28,7 @@ have() {
   return 1
 }
 
-if "$ZIG" fmt --check src build.zig build.zig.zon; then ok "zig fmt"; else fail "zig fmt: run \`zig fmt src build.zig\`"; fi
+if "$ZIG" fmt --check src tests/runner.zig build.zig build.zig.zon; then ok "zig fmt"; else fail "zig fmt: run \`zig fmt src tests/runner.zig build.zig\`"; fi
 
 # `return f() == {}` reads as "return after f" but returns true; in tui.command true
 # means quit (it made /resume quit awl). Write the call, then `return false`.
@@ -219,6 +219,15 @@ if [ -z "$cbase" ] && [ "${CI:-}" = true ]; then fail "no commit shared with mai
 elif [ -z "$cbase" ]; then echo "skip new comments (no commit shared with main)"
 elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new comment, no new ignored error: $out"
 else echo "$out"; fail "new comments or ignored errors in src (tests/newcode.py)"; fi
+
+# No new sleep, real clock or test with the system, and no end-to-end checks where unit tests would do (tests/testlint.py).
+if [ -z "$cbase" ]; then echo "skip what the tests may not grow by (no main ref)"
+elif out=$(python3 tests/testlint.py "$cbase" 2>&1); then ok "the tests grow no bad habit: $out"
+else
+  while IFS= read -r line; do fail "tests: ${line#testlint: }"; done <<EOF
+$out
+EOF
+fi
 
 if [ ! -s docs/safety.md ]; then
   fail "no docs/safety.md (tests/lint.sh compares it with tests/claims.txt)"

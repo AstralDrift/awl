@@ -166,6 +166,54 @@ fires_effect "a mode from a function" 'sys.open("x", @bitCast(p.*), mode(p)) cat
 fires_effect "a system call by its full name" 'linux.syscall3(linux.SYS.connect, 0, 0, 0)' "opens a network connection"
 fires_effect "a call by its number" 'linux.syscall1(.creat, 0)' "writes, creates, renames or deletes a file"
 
+# What tests/testlint.py says, in one lint: each line is a mistake and what the lint says of it
+cat >>src/jint.zig <<'ZIG'
+fn planted() void {
+    _ = fake.shell;
+}
+fn took(f: *const fn () void) u64 {
+    const t0 = sys.nowNs();
+    f();
+    return sys.nowNs() - t0;
+}
+test "planted waits" {
+    sys.nap(&ts);
+    try expect(sys.wallSec() > 0);
+}
+test "planted takes the time" {
+    const t0 = sys.nowNs();
+    try expect(sys.nowNs() - t0 < 5);
+}
+test "planted takes the time in a function" {
+    try expect(took(planted) < 5);
+}
+ZIG
+for i in 1 2 3 4 5; do echo "ok \"planted $i\""; done >>tests/e2e.sh
+echo 'sleep 2' >>tests/embed.sh
+echo 'time.sleep(2)' >>tests/tui.py
+{ echo "jint.test.gone"; echo "agent.test.gone"; } >>tests/system_tests.txt
+out=$(lint)
+echo "$out" | grep 'LINT FAIL' >>"$F"
+while IFS='|' read -r name says; do
+  if echo "$out" | grep '^LINT FAIL: tests: ' | grep -qF -- "$says"; then echo "ok  $name"; else
+    echo "FAIL $name: lint did not say '$says'"
+    rc=1
+  fi
+done <<'CASES'
+a unit test that waits|a unit test that waits: 
+a unit test that reads the real clock|a unit test that reads the real clock: 
+a fixed sleep in a shell check|a line in $LOG
+a fixed sleep in a TUI check|read_until, back_at_prompt
+a fake in the released program|a fake in the released program
+a time taken with the clock that stands still|test "planted takes the time" takes the time
+the same in a function of the tests|test "planted takes the time in a function" takes the time
+one more test with the system|A new test runs without the system
+a list of them that is not in order|is not sorted
+a name in it that no test has|names a test that is not there: jint.test.gone
+more end-to-end checks than unit tests|new end-to-end checks and
+CASES
+git reset -q --hard "$base" && git clean -fdq
+
 sed -i 's/^    "run": "/&jint /' tests/lint.sh
 fires "a list entry that matches nothing" "effects: src/jint.zig no longer starts a program"
 

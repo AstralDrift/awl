@@ -77,6 +77,10 @@ fn readFile() void {
         note("{s}: cannot read it (or it is over 16 KB)", .{path});
         return;
     };
+    take(text);
+}
+
+pub fn take(text: []const u8) void {
     parse(text) catch |e| note("{s}: {s}", .{ path, switch (e) {
         error.NoProject => "\"gcp\" needs \"project\"",
         error.BadName => "a project, region, location or usage_table with characters other than letters, digits, - _ . (usage_table: DATASET.TABLE)",
@@ -875,28 +879,13 @@ const usage_text =
 /// `awl quota …`: 0, 1 when a part could not be read, 2 for bad arguments or no account.
 pub fn main(args: []const [*:0]const u8) u8 {
     sys.setupSignals();
-    var w: Window = .@"7d";
-    var user: []const u8 = "";
-    var as_json = false;
-    var doc = false;
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const a = std.mem.span(args[i]);
-        const more = i + 1 < args.len;
-        if (std.mem.eql(u8, a, "doctor") and i == 0) {
-            doc = true;
-        } else if (std.mem.eql(u8, a, "--json")) {
-            as_json = true;
-        } else if (std.mem.eql(u8, a, "--window") and more) {
-            i += 1;
-            w = std.meta.stringToEnum(Window, std.mem.span(args[i])) orelse return bad();
-        } else if (std.mem.eql(u8, a, "--user") and more) {
-            i += 1;
-            user = std.mem.span(args[i]);
-        } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
-            sys.writeAll(sys.stdout, usage_text) catch {};
-            return 0;
-        } else return bad();
+    const ask = asked(args) orelse {
+        sys.writeAll(sys.stderr, usage_text) catch {};
+        return 2;
+    };
+    if (ask.help) {
+        sys.writeAll(sys.stdout, usage_text) catch {};
+        return 0;
     }
     // the same answer as a session here gives to whether commands could write the accounts file
     var cb: [4096]u8 = undefined;
@@ -907,134 +896,66 @@ pub fn main(args: []const [*:0]const u8) u8 {
     load();
     var out = Buf.init(64 << 20);
     defer out.free();
+    const code = answer(ask, &out);
+    sys.writeAll(if (code == 2) sys.stderr else sys.stdout, out.items()) catch {};
+    return code;
+}
+
+pub const Ask = struct { window: Window = .@"7d", user: []const u8 = "", json: bool = false, doctor: bool = false, help: bool = false };
+
+pub fn asked(args: []const [*:0]const u8) ?Ask {
+    var ask = Ask{};
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = std.mem.span(args[i]);
+        const more = i + 1 < args.len;
+        if (std.mem.eql(u8, a, "doctor") and i == 0) {
+            ask.doctor = true;
+        } else if (std.mem.eql(u8, a, "--json")) {
+            ask.json = true;
+        } else if (std.mem.eql(u8, a, "--window") and more) {
+            i += 1;
+            ask.window = std.meta.stringToEnum(Window, std.mem.span(args[i])) orelse return null;
+        } else if (std.mem.eql(u8, a, "--user") and more) {
+            i += 1;
+            ask.user = std.mem.span(args[i]);
+        } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
+            return .{ .help = true };
+        } else return null;
+    }
+    return ask;
+}
+
+pub fn answer(ask: Ask, out: *Buf) u8 {
     const c = gcp orelse {
-        setupHint(&out);
+        setupHint(out);
         out.byte('\n');
-        sys.writeAll(sys.stderr, out.items()) catch {};
         return 2;
     };
-    if (doc) {
-        const good = doctor(&out) catch return 130;
-        sys.writeAll(sys.stdout, out.items()) catch {};
-        return if (good) 0 else 1;
-    }
+    const good = (if (ask.doctor) doctor(out) else show(c, ask, out)) catch {
+        out.reset();
+        return 130;
+    };
+    return if (good) 0 else 1;
+}
+
+fn show(c: Gcp, ask: Ask, out: *Buf) error{Cancel}!bool {
     var r = Report{};
     defer r.deinit();
-    read(c, w, user, false, &r) catch return 130;
-    if (as_json) {
+    try read(c, ask.window, ask.user, false, &r);
+    if (ask.json) {
         var plain = Buf.init(64 << 20);
         defer plain.free();
         json(c, &r, &plain);
-        fit.addJson(&out, plain.items());
-    } else render(c, &r, &out);
-    sys.writeAll(sys.stdout, out.items()) catch {};
-    return if (r.errs.len == 0) 0 else 1;
+        fit.addJson(out, plain.items());
+    } else render(c, &r, out);
+    return r.errs.len == 0;
 }
 
-fn bad() u8 {
-    sys.writeAll(sys.stderr, usage_text) catch {};
-    return 2;
-}
-
-test "accounts file: defaults, names checked, usage_table is DATASET.TABLE" {
+pub fn forget() void {
+    loaded = false;
     gcp = null;
-    try parse("{\"gcp\":{\"project\":\"p-1\"}}");
-    try std.testing.expectEqualStrings("us-east4", gcp.?.region);
-    try std.testing.expectEqualStrings("gcloud auth print-access-token", gcp.?.token_cmd);
-    try parse("{\"gcp\":{\"project\":\"p\",\"usage_table\":\"ds.t_*\",\"endpoint\":\"http://h:1/\"}}");
-    try std.testing.expectEqualStrings("http://h:1", gcp.?.endpoint);
-    try std.testing.expectError(error.NoProject, parse("{\"gcp\":{\"region\":\"x\"}}"));
-    try std.testing.expectError(error.BadName, parse("{\"gcp\":{\"project\":\"p/../x\"}}"));
-    try std.testing.expectError(error.BadName, parse("{\"gcp\":{\"project\":\"p\",\"usage_table\":\"t` OR 1\"}}"));
-    try std.testing.expectError(error.BadName, parse("{\"gcp\":{\"project\":\"p\",\"usage_table\":\"a.b.c\"}}"));
-    gcp = null;
-}
-
-test "the usage query: the table quoted once, parameters named, a dry run asks for nothing" {
-    var b = Buf.init(64 << 10);
-    defer b.free();
-    usageSql(.{ .project = "p", .usage_table = "ds.v", .user = "a\"b" }, &b, 1, true);
-    var fb: [64 << 10]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&fb);
-    const al = fba.allocator();
-    try std.testing.expectEqualStrings("true", jget(al, b.items(), "dryRun").?);
-    try std.testing.expect(std.mem.indexOf(u8, jstr(al, jget(al, b.items(), "query")).?, "FROM `p.ds.v`") != null);
-    var ps = J.open(al, jget(al, b.items(), "queryParameters").?, true).?;
-    _ = ps.item();
-    _ = ps.item();
-    try std.testing.expectEqualStrings("a\"b", jstr(al, jget(al, jget(al, ps.item(), "parameterValue"), "value")).?);
-}
-
-test "a Google error: VPC Service Controls named, the message otherwise" {
-    var b = Buf.init(4096);
-    defer b.free();
-    failure("BigQuery", 403, "{\"error\":{\"code\":403,\"message\":\"Request is prohibited\",\"details\":[{\"violations\":[{\"type\":\"VPC_SERVICE_CONTROLS\"}]}]}}", &b);
-    try std.testing.expect(std.mem.indexOf(u8, b.items(), "VPC Service Controls") != null);
-    b.reset();
-    failure("BigQuery", 404, "{\"error\":{\"code\":404,\"message\":\"Not found: Table p:ds.v\"}}", &b);
-    try std.testing.expectEqualStrings("BigQuery: HTTP 404: Not found: Table p:ds.v", b.items());
-}
-
-test "a Google error: no part of the access token or of a key, also where the message is cut" {
-    const t = std.testing;
-    const was = redact.on;
-    defer redact.on = was;
-    defer tok_n = 0;
-    redact.on = true;
-    const tok = "plain/token-of-no-shape";
-    @memcpy(tok_b[0..tok.len], tok);
-    tok_n = tok.len;
-    var b = Buf.init(4096);
-    defer b.free();
-    failure("BigQuery", 400, "{\"error\":{\"message\":\"bad token plain/token-of-no-shape, ghp" ++ "_abcdefghijklmnopqrstuvwxyz0123456789 too\"}}", &b);
-    try t.expectEqualStrings("BigQuery: HTTP 400: bad token [REDACTED], [REDACTED] too", b.items());
-    b.reset();
-    failure("BigQuery", 400, "{\"error\":{\"message\":\"" ++ "x " ** 195 ++ "plain/token-of-no-shape\"}}", &b);
-    try t.expectEqualStrings("BigQuery: HTTP 400: " ++ "x " ** 195 ++ "[REDACTED]", b.items());
-    b.reset();
-    failure("BigQuery", 400, "{\"error\":{\"message\":\"" ++ "x " ** 195 ++ "sk" ++ "-proj-Q7d9KfL2mN4p\"}}", &b);
-    try t.expectEqualStrings("BigQuery: HTTP 400: " ++ "x " ** 195, b.items());
-    b.reset();
-    failure("BigQuery", 400, "{\"error\":{\"message\":\"{\\\"detail\\\":\\\"bad token plain\\\\/token\\\\u002Dof-no-shape\\\"}\"}}", &b);
-    try t.expectEqualStrings("BigQuery: HTTP 400: {\"detail\":\"bad token [REDACTED]\"}", b.items());
-    b.reset();
-    failure("BigQuery", 0, "cannot connect: plain/token-of-no-shape", &b);
-    try t.expectEqualStrings("BigQuery: cannot connect: [REDACTED]", b.items());
-}
-
-test "a name over 120 bytes is one row, one limit, and finds its peak" {
-    const t = std.testing;
-    var r = Report{};
-    defer r.deinit();
-    const long = "m" ** 200;
-    for (0..2) |_| into(&r, &r.models, &r.n_models, long, .{ .requests = 1, .total = 5 });
-    try t.expectEqual(@as(usize, 1), r.n_models);
-    try t.expectEqual(@as(u64, 10), r.models[0].total);
-    addQuota(&r, "tokens", long, 9);
-    addQuota(&r, "tokens", long, 7);
-    try t.expectEqual(@as(usize, 1), r.n_quotas);
-    try t.expectEqual(@as(u64, 7), r.quotas[0].limit);
-    var ctx = Peaks{ .r = &r, .kind = "tokens" };
-    ctx.add(long, 3, 0);
-    try t.expectEqual(@as(?u64, 3), r.quotas[0].peak);
-}
-
-test "no use in the period: zeros, whatever shape BigQuery's empty reply has; else the biggest model first" {
-    const t = std.testing;
-    const nulls = "{\"f\":[" ++ "{\"v\":null}," ** 5 ++ "{\"v\":null}]}";
-    for ([_][]const u8{ "", ",\"rows\":null", ",\"rows\":[]", ",\"rows\":[" ++ nulls ++ "]" }) |rows| {
-        var r = Report{};
-        defer r.deinit();
-        r.reply.print("{{\"jobComplete\":true{s}}}", .{rows});
-        addUsage(&r);
-        try t.expect(r.usage and r.errs.len == 0);
-        try t.expectEqual(Row{}, r.sum);
-    }
-    var r = Report{};
-    defer r.deinit();
-    r.reply.add("{\"jobComplete\":true,\"rows\":[");
-    for ([_][]const u8{ "1", "3", "2" }, 0..) |n, i| r.reply.print("{s}{{\"f\":[{{\"v\":\"d\"}},{{\"v\":\"m{s}\"}},{{\"v\":\"1\"}},{{\"v\":\"0\"}},{{\"v\":\"0\"}},{{\"v\":\"{s}\"}}]}}", .{ if (i > 0) "," else "", n, n });
-    r.reply.add("]}");
-    addUsage(&r);
-    for ([_][]const u8{ "m3", "m2", "m1" }, r.models[0..r.n_models]) |want, m| try t.expectEqualStrings(want, m.key);
+    path = "";
+    why = "";
+    tok_n = 0;
 }
