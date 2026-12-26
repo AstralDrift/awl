@@ -2787,8 +2787,7 @@ const Fix = struct {
         first_snap = true;
         last_tree_ok = false;
         shell = .unknown;
-        if (lock_fd >= 0) sys.close(lock_fd);
-        lock_fd = -1;
+        unlock();
         var sb: [128]u8 = undefined;
         setup(try std.fmt.bufPrint(&sb, "{s}.state", .{f.d}));
         try t.expectEqual(.on, shell);
@@ -2815,7 +2814,12 @@ const Fix = struct {
         try t.expectEqual(.SUCCESS, linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, f.path(name, &pb)), 0, .{ .MODE = true }, &st)));
         try t.expectEqual(mode, st.mode & 0o7777);
     }
+    fn unlock() void {
+        if (lock_fd >= 0) sys.close(lock_fd);
+        lock_fd = -1;
+    }
     fn deinit(f: *Fix) void {
+        unlock();
         shell = .unknown;
         race_hook = null;
         var cb: [400]u8 = undefined;
@@ -3695,6 +3699,7 @@ test "a snapshot over its time limit stops tracking for this session only" {
     try t.expect(std.mem.indexOf(u8, shell_why, "too long") != null);
     git = saved;
     var sb: [128]u8 = undefined;
+    Fix.unlock();
     setup(try std.fmt.bufPrint(&sb, "{s}.state", .{f.d})); // the next session
     try t.expectEqual(.on, shell);
 }
@@ -3715,6 +3720,7 @@ test "X1: a file in a folder made unreadable between turns is left out, not writ
 }
 
 test "X4: a file that cannot be read is left alone, and what it was is kept" {
+    if (linux.geteuid() == 0) return error.SkipZigTest;
     var f = Fix{};
     try f.init("x4");
     defer f.deinit();
@@ -3790,10 +3796,12 @@ test "a first snapshot over its time limit, before any command ran, skips the fo
     try t.expect(!tree(&tb) and shell == .off);
     git = saved[0];
     var sb: [128]u8 = undefined;
+    Fix.unlock();
     setup(try std.fmt.bufPrint(&sb, "{s}.state", .{f.d})); // the next session
     try t.expectEqual(.off, shell);
     var qb: [700]u8 = undefined;
     shTest(try std.fmt.bufPrintZ(&cb, "touch -d '2 days ago' {s}", .{inShadow(&qb, "too-big")}));
+    Fix.unlock();
     setup(try std.fmt.bufPrint(&sb, "{s}.state", .{f.d})); // a day later
     try t.expectEqual(.on, shell);
 }

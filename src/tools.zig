@@ -5062,15 +5062,20 @@ test "undo gives back owner, group and setuid of a written file, and without the
     defer out.free();
     var pb: [200]u8 = undefined;
     const f = try std.fmt.bufPrintZ(&pb, "{s}/theirs", .{d});
+    try t.expect(write(f, &.{"one"}, &out));
+    const may_give = linux.errno(linux.chown(f, 1234, 1235)) == .SUCCESS;
+    _ = linux.unlink(f);
+    const said = if (may_give) "" else "its owner and group are 0:0 now, not 1234:1235; its permissions are 755 now, not 6755";
+    const left = if (may_give) [3]u32{ 0o6755, 1234, 1235 } else [3]u32{ 0o755, 0, 0 };
     for ([_]bool{ true, false }) |there| {
         try t.expect(write(f, &.{"one"}, &out));
         if (!there) _ = linux.unlink(f);
         out.reset();
         try t.expect(writeAs(f, &.{"x"}, .{ .file = 0o6755, .folders = 0o755, .uid = 1234, .gid = 1235 }, &out));
-        try t.expectEqualStrings("", out.items());
+        try t.expectEqualStrings(said, out.items());
         var st: linux.Statx = undefined;
         _ = linux.statx(linux.AT.FDCWD, f, 0, .{ .MODE = true, .UID = true, .GID = true }, &st);
-        try t.expectEqual([3]u32{ 0o6755, 1234, 1235 }, [3]u32{ st.mode & 0o7777, st.uid, st.gid });
+        try t.expectEqual(left, [3]u32{ st.mode & 0o7777, st.uid, st.gid });
     }
 }
 
@@ -6317,6 +6322,8 @@ test "number arguments: plain, quoted and 1.0" {
     try t.expect(std.mem.indexOf(u8, out.items(), "[still running after 1 s: it continues as background job ") != null);
     for (jobs) |*j| if (j.pid != 0) {
         _ = linux.kill(-j.pid, .KILL);
+        var status: u32 = 0;
+        _ = linux.wait4(j.pid, &status, 0, null);
         j.pid = 0;
     };
     out.reset();
