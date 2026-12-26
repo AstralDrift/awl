@@ -38,6 +38,8 @@ check("class no request", stats.failure_class({**row, "turns": 0}) == "infra")
 check("class runaway", stats.failure_class({**row, "why": "runaway: 9000 tokens in one reply", "timed_out": True}) == "runaway")
 check("class timeout", stats.failure_class({**row, "why": "timeout", "timed_out": True}) == "timeout")
 check("class check", stats.failure_class({**row, "why": "AssertionError"}) == "check")
+check("scored leaves out infra failures alone, and is empty when all are",
+      stats.scored([{**row, "turns": 0}, row, {"success": True}]) == [row, {"success": True}] and stats.scored([{**row, "turns": 0}]) == [])
 check("verdict noise", "within noise" in stats.verdict(1, 3, "awl", "pi") and stats.verdict(1, 3, "awl", "pi").startswith("pi 3"))
 check("verdict ahead", "ahead" in stats.verdict(9, 1, "awl", "pi"))
 check("verdict even", stats.verdict(2, 2).startswith("even"))

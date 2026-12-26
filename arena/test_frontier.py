@@ -187,4 +187,48 @@ try:
 finally:
     os.remove(path)
 
+# The remaining area belongs to a harness, not to the file: each has baselines of its own.
+areas = res["remaining_area"]
+check("each harness has its own remaining area", len({round(a, 6) for a in areas.values()}) > 1, str(areas))
+back = frontier.score_rows(rows[::-1], meta)["remaining_area"]
+check("the areas do not depend on the order of rows", set(back) == set(areas) and all(near(back[h], areas[h]) for h in areas), f"{back} {areas}")
+text = frontier.format_report(res).splitlines()
+check("the report prints each harness's area on its own line, none in the header",
+      "0." not in text[0] and all(f"{areas[ln.split()[0]]:.3f}" in ln for ln in text[1:]), "\n".join(text))
+
+
+# A stalled run is no loss. "a" stalled as awl's only run of it; "dead" never got a reply.
+def stalled(h, task):
+    return dict(row(h, task, False, 0, 0, wall=300.0, why="stalled (no model request)"), turns=0, timed_out=True)
+
+
+stall_rows = ([row("pi", t, True, 2500, 500) for t in "abc"] + [row("awl", t, t == "b", 1200, 300) for t in "bc"]
+              + [stalled("awl", "a")] + [stalled("dead", t) for t in "abc"])
+res_s = frontier.score_rows(stall_rows, meta)
+check("a harness whose every run stalled is left out, not scored 0 nor used as a baseline",
+      res_s["left_out"] == ["dead"] and set(res_s["scores"]) == {"pi", "awl"} and res_s["baselines"]["awl"] == ["pi"], str(res_s))
+check("and the report names it", "left out: dead" in frontier.format_report(res_s))
+
+
+def report(rs, *args):
+    fd, path = tempfile.mkstemp(suffix=".jsonl")
+    with os.fdopen(fd, "w") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in [meta, *rs]))
+    try:
+        p = subprocess.run([sys.executable, os.path.join(HERE, "report.py"), path, *args], capture_output=True, text=True)
+        return p.stdout + p.stderr
+    finally:
+        os.remove(path)
+
+
+out = report(stall_rows)
+check("report: a stall is not a loss in the paired table", "pi 1 vs awl 0" in out, out)
+split = out.split("tasks that split the harnesses")[-1].split("(leaving out")[0]
+check("report: nor in the split table", "on the 1 of 3 tasks" in out and "awl      0/1" in split and "dead     0/0" in split, out)
+check("report: no pass rate for a harness whose every run stalled", "dead     no scored run  infra 3" in out and "0/3" not in out.split("per task")[0], out)
+table = next((ln for ln in out.splitlines() if ln.startswith("dead ")), "")
+check("report: nor a figure in its row of the table", table.split()[1:] == ["-"] * 10, table)
+out = report([stalled("awl", "a")])
+check("report: a file of one stalled run prints no rate and no traceback", "awl      no scored run  infra 1" in out and "Traceback" not in out, out)
+
 sys.exit(1 if fails else 0)

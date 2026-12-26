@@ -4,6 +4,7 @@
   mde(n)              the smallest pass-rate gap two arms of n runs each can tell apart
   sign_test(a, b)     exact two-sided p-value for a tasks only A passed vs b only B passed
   failure_class(row)  infra / runaway / timeout / check for a failed run.py row
+  scored(rows)        the rows without the infra failures
   macro(bench)        Harness Hub's headline: per benchmark the mean over tasks of the share of
                       attempts passed, then the mean over benchmarks
   macro_ci(bench)     its 95% bootstrap interval (tasks resampled within each benchmark)
@@ -78,6 +79,11 @@ def failure_class(row):
     if row.get("timed_out"):
         return "timeout"
     return "check"  # the run ended and the task's check said no
+
+
+def scored(rows):
+    """The runs that say something about the harness: all but infra failures. Empty when every run was one."""
+    return [r for r in rows if failure_class(r) != "infra"]
 
 
 def verdict(a_only, b_only, a="A", b="B"):
