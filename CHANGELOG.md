@@ -6,9 +6,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-- The agents view reads only the session that was written to. While agents ran, every write of theirs made it read the start of
-  every session file again, so with thousands of sessions it kept a processor busy and keys could wait. The text beside the list is
-  laid out again when it changes, not at every step of the spinner.
 - In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
   install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
   Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
