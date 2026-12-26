@@ -305,7 +305,7 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
 }
 
 pub var approve_safe = false;
-pub const approve_hint = "A command that awl knows to destroy nothing (git fetch, an ordinary git push, an install, a read with curl) runs without asking the user, with network: true too. Write such commands plainly, with no $ and no script around them. Others ask.";
+pub const approve_hint = "A command that awl knows to destroy nothing (git fetch, an install, a read with curl, an ordinary git push that needs no login) runs without asking the user, with network: true too. Write such commands plainly, with no $ and no script around them. Others ask.";
 
 pub fn parseApprove(s: []const u8) ?bool {
     if (std.ascii.eqlIgnoreCase(s, "safe")) return true;

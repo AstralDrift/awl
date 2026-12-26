@@ -521,17 +521,18 @@
 without asking, with the network too. Only you can turn it on: nothing the model writes and no file of the project does.
 
 - *Runs:* git's reads, `git fetch`, `pull` and `clone`, `git add` and `commit`; **an ordinary `git push`**, of branches to a remote
-  that the project's git config names; installs with npm, pnpm, yarn, bun, pip, uv, poetry, cargo, go, bundler, gem and composer;
+  that the project's git config names; installs with npm, pnpm, yarn, bun, pip, uv, poetry, go, gem and composer;
   reads with `gh` (`gh pr view`, `gh api` with GET); `curl` that only reads a public web address, and `fetch` of one; `ls`, `cat`,
   `rg` and other reads; build and test tools, for targets and scripts with names like `build`, `test` and `lint`, as long as they do not ask for the network.
-- *Asks:* **what runs the project's own code with the network** (`make`, `npm test`, `cargo build`, `pip install .`, `bundle install`, `mix deps.get`: its files can hold anything), also while `/network on` gives it to every command;
-  git with the network where commands can write its config: another folder than the one awl started in, or a repository made since; a push in a line that clones first; a forced push, one that deletes a branch, pushes a tag or goes to an address; `git reset`, `clean`, `checkout`, `rebase`; `npm publish`
+- *Asks:* **what runs the project's own code with the network** (`make`, `npm test`, every `cargo` command but `search`, `pip install .`, `bundle install`, `mix deps.get`: its files can hold anything), also while `/network on` gives it to every command;
+  git with the network where commands can write its config: another folder than the one awl started in, or a repository made since; a push in a line that clones or pushes first,
+  or, below the project's top folder, in one that can change files first; a forced push, one that deletes a branch, pushes a tag or goes to an address; `git reset`, `clean`, `checkout`, `rebase`; `npm publish`
   and its like; `gh` commands that change something; requests that send data or another method than GET; `rm`, `mv`, `cp`, and output sent to a file with `>`. So does
   **everything awl does not know or cannot read with certainty**: another program or option, `$`, backquotes, `sh -c`, a
   script, a variable set before the command, `&`, an address on this machine or a private network. In a chain (`&&`, `|`, `;`) every part has to
   pass. The question, or the refusal, says why.
 - *Your git login is lent only after a yes*, so what needs it asks, whatever else awl knows of it: a push over https or to `git@…`,
-  a fetch, pull or clone of a private repository, `gh pr create` and `gh pr view`, and every other `gh` command while the sandbox hides gh's login. Before a
+  a fetch, pull or clone of a private repository, `gh pr create` and `gh pr view`. awl has no login to lend for the other `gh` reads: they run unasked, and fail where gh wants one. Before a
   fetch, pull or clone over https that awl has a login for, awl asks the host without it whether anyone may read the repository; if so, no login is needed and it runs.
 - *Unchanged:* what the sandbox refuses, guarded files, MCP calls, agents and agy, `AWL_NETWORK=off`, Plan mode. Without
   the sandbox (`AWL_SANDBOX=off`) it does nothing.

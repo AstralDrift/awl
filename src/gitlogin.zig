@@ -483,6 +483,7 @@ var login: ?[2][]const u8 = null;
 var reason: []const u8 = "";
 var turned_down: []const u8 = "";
 var wants = false;
+var pushes = false;
 var account: []const u8 = "";
 pub var why: []const u8 = "";
 pub var asks: []const u8 = "";
@@ -513,7 +514,7 @@ pub fn drop() void {
     if (mem.end_index == 0) return;
     settings_n = 0;
     target, login, reason, turned_down, wants, account, why, asks = .{ null, null, "", "", false, "", "", "" };
-    gh_repo, gh_create, other_gh, can = .{ null, false, false, "" };
+    gh_repo, gh_create, other_gh, pushes, can = .{ null, false, false, false, "" };
     const used = @min(mem_b.len, mem.end_index + (16 << 10));
     std.crypto.secureZero(u8, mem_b[0..used]);
     mem.reset();
@@ -544,6 +545,7 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
         return;
     }
     wants = uses.git != null;
+    pushes = if (uses.git) |u| u.push else false;
     if (refused == .docker) {
         reason = "with AWL_SANDBOX=docker a command has no way to awl's login relay. Run the command yourself";
     } else {
@@ -593,7 +595,7 @@ fn without(a: Allocator) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(a, "It gets the network, for this call only, and no login: {s}{s}", .{ reason, ending });
 }
 
-const nobody = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. In awl's prompt, Shift-Tab leaves Full access; or run the command yourself";
+const nobody = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. Run the command yourself, or in awl's prompt, in a mode that asks (/mode auto)";
 
 pub fn start(yes: bool) void {
     if (!yes) {
@@ -736,9 +738,10 @@ pub fn advice(said: []const u8, online: bool) []const u8 {
 }
 
 pub fn needsLogin() error{Cancel}!bool {
-    if (why.len == 0) return false;
+    if (pushes) return why.len > 0 or reason.len > 0;
+    if (login == null) return false;
     const read = target orelse return true;
-    if (read.push or read.repo.ssh or gh_repo != null) return true;
+    if (read.repo.ssh or gh_repo != null) return true;
     return !try anyoneMayRead(read.repo);
 }
 
@@ -1157,7 +1160,18 @@ test "needsLogin: a push, ssh and gh do; a read over https only where the host d
     h.url = "git@github.com:o/r.git";
     try prepare("git fetch", "/p", false, null);
     try T.expect(try needsLogin() and h.asked == 6);
-    try prepare("npm ci", "/p", false, null);
+    h.url = "git@work:o/r.git";
+    try prepare("git push", "/p", false, null);
+    try T.expect(try needsLogin());
+    h.url = "http://github.com/o/r.git";
+    try prepare("git push", "/p", false, null);
+    try T.expect(try needsLogin());
+    for ([_][]const u8{ "git fetch", "npm ci", "gh pr list" }) |c| {
+        try prepare(c, "/p", false, null);
+        try T.expect(!try needsLogin());
+    }
+    h.url = "/srv/r.git";
+    try prepare("git push", "/p", false, null);
     try T.expect(!try needsLogin());
 }
 

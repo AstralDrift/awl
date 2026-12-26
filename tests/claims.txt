@@ -30,6 +30,7 @@ tests/sandbox.sh | /approve safe: a push that needs the login asks, and works af
 tests/sandbox.sh | /approve safe: a private fetch and gh pr create ask | AWL_APPROVE=safe: a fetch of a private repository and gh pr create ask
 tests/sandbox.sh | /approve safe: a fetch that needs no login runs unasked, without the login that is there | AWL_APPROVE=safe: a repository anyone may read is fetched without a question and without the login
 tests/sandbox.sh | /approve safe under -p: a push that needs a login is refused, with the reason | AWL_APPROVE=safe with no terminal: a push that needs a login is refused, with the reason
+src/approve_test.zig | test "started below the project's top folder: after a part that can change files, that folder can be a repository" | AWL_APPROVE=safe: below the project's top folder a push, or git with the network, asks after a part of the line that can change files
 src/approve_test.zig | test "in a chain every part has to pass, wherever it stands" | AWL_APPROVE=safe: in a chain every part has to pass
 src/approve_test.zig | test "the project's git config decides whether a push is an ordinary one" | AWL_APPROVE=safe: an ordinary push goes to a remote the project's git config names, and that config makes it nothing more
 tests/tui.py | /approve safe: an ordinary push runs without a question | AWL_APPROVE=safe, /approve safe: a command awl knows to destroy nothing runs without asking, with the network

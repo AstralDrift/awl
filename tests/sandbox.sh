@@ -872,8 +872,8 @@ EOF
   gproj 7
   git -C "$GP" remote add open "https://localhost:$HP/o/open.git"
   n=$(heard '"login": true')
-  gl ny AWL_APPROVE=safe -- "git fetch open && echo INSIDE-open" "git push origin main:safe-no" "git push origin main:safe-yes"
-  [ "$(wc -l <<<"$asked")" = 2 ] && grep -q "use the network and push to localhost:$HP/o/r as octo (it needs your login)" <<<"$asked" && ! ref safe-no && ref safe-yes && ok "/approve safe: a push that needs the login asks, and works after a yes" || bad "/approve safe: a push with a login" "$asked; $got"
+  gl nyn AWL_APPROVE=safe -- "git fetch open && echo INSIDE-open" "git push origin main:safe-no" "git push origin main:safe-yes" "git push --force origin main:safe-force"
+  [ "$(wc -l <<<"$asked")" = 3 ] && grep -q "use the network and push to localhost:$HP/o/r as octo (it needs your login)" <<<"$asked" && grep -q "as octo (a force push)" <<<"$asked" && ! ref safe-no && ref safe-yes && ok "/approve safe: a push that needs the login asks, and works after a yes" || bad "/approve safe: a push with a login" "$asked; $got"
   grep -q INSIDE-open <<<"$got" && grep -q 'allowed by the user.s setting' <<<"$got" && ok "/approve safe: a fetch that needs no login runs unasked, without the login that is there" || bad "/approve safe: a public fetch" "$asked; $got"
   n=$(heard '"login": true')
   gl nn AWL_APPROVE=safe -- "git fetch origin" "gh pr create --title t --body b"

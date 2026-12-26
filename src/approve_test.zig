@@ -57,7 +57,7 @@ fn branch(name: []const u8) bool {
     return std.mem.eql(u8, name, "main");
 }
 
-const repo: approve.Repo = .{ .cwd = "/home/me/it", .public = public, .guarded = guarded, .branch = branch, .remote = remote, .tag = tag };
+const repo: approve.Repo = .{ .cwd = "/home/me/it", .public = public, .guarded = guarded, .top = true, .branch = branch, .remote = remote, .tag = tag };
 
 fn expectRuns(commands: []const []const u8) !void {
     var wrong: usize = 0;
@@ -499,7 +499,8 @@ test "with the network: what runs the project's own code asks, offline it runs" 
     for ([_][]const u8{
         "make",           "make test",                "npm test",       "npm run build",   "pnpm test",         "pnpm run lint",
         "yarn test",      "yarn run lint",            "bun test",       "bun run build",   "pytest -q",         "cargo build",
-        "cargo check",    "cargo clippy",             "cargo doc",      "cargo test",      "go test ./...",     "zig build test",
+        "cargo check",    "cargo clippy",             "cargo doc",      "cargo test",      "cargo fetch",       "cargo update",
+        "cargo tree",     "cargo metadata",           "cargo add x",    "cargo install x", "go test ./...",     "zig build test",
         "dotnet build",   "dotnet test",              "dotnet restore", "npm install ./a", "pip install .",     "pip install -e .",
         "pip install a/", "pip install --editable=a", "npm i a.tgz",    "npm i file:a",    "uv pip install /a", "pip install file:///a",
         "npm ci && make", "python3 -m pip install x", "bundle install", "mix deps.get",
@@ -507,7 +508,7 @@ test "with the network: what runs the project's own code asks, offline it runs" 
         try t.expect(decide(.command, c, repo).run);
         try t.expectEqualStrings(code, decide(.network, c, repo).why);
     }
-    try expectRunsWithNetwork(&.{ "npm install", "npm i @types/node x@1", "pip install -r requirements.txt", "uv sync", "cargo fetch", "go build ./...", "npm i https://a.com/a.tgz" });
+    try expectRunsWithNetwork(&.{ "npm install", "npm i @types/node x@1", "pip install -r requirements.txt", "uv sync", "go build ./...", "npm i https://a.com/a.tgz" });
 }
 
 test "with the network: a name that leads inside asks, a redirect cannot be followed there" {
@@ -553,14 +554,39 @@ test "with the network: a git config that commands can write asks, git clone rea
     try t.expect(decide(.network, "git clone https://a.com/b && cd b && npm ci", own).run);
 }
 
+test "started below the project's top folder: after a part that can change files, that folder can be a repository" {
+    const why = "an earlier part can put another repository here";
+    var below = repo;
+    below.top = false;
+    for ([_][]const u8{ "git switch x", "git pull", "git checkout -b y x", "npm ci", "touch HEAD", "mkdir refs", "git clone https://a.com/b" }) |first| {
+        var b: [200]u8 = undefined;
+        for ([_]approve.Kind{ .command, .network }) |k| try t.expect(!decide(k, try std.fmt.bufPrint(&b, "{s} && git push origin main", .{first}), below).run);
+        try t.expect(!decide(.network, try std.fmt.bufPrint(&b, "{s}; git fetch", .{first}), below).run);
+    }
+    try t.expectEqualStrings(why, decide(.command, "git switch x && git push origin main", below).why);
+    try t.expectEqualStrings(why, decide(.network, "git switch x && git fetch", below).why);
+    for ([_][]const u8{ "git fetch && git push origin main", "git add -A && git commit -qm x && git push", "git status; ls; git fetch" }) |c| try t.expect(decide(.network, c, below).run);
+    try expectRunsWithNetwork(&.{ "git switch main && git push origin main", "git pull && git push" });
+}
+
+test "a push of anything but a branch, or a second push in the line, asks" {
+    try expectAsks(&.{
+        .{ "git push origin notes/commits", "a ref awl does not know" },
+        .{ "git push origin stash:refs/heads/x", "a ref awl does not know" },
+        .{ "git push origin remotes/fork/x:refs/heads/x", "a ref awl does not know" },
+        .{ "git push origin ORIG_HEAD:refs/heads/x", "a ref awl does not know" },
+        .{ "git push origin main && git push fork main", "a login is lent for one push in a line" },
+    });
+}
+
 test "with the network: every address in a command is looked at, wherever it stands" {
-    for ([_][]const u8{ "npm i http://10.0.0.1/x.tgz", "pip install http://127.0.0.1:8080/a", "pip install x@http://10.0.0.1/a", "npm i git@nas:a", "npm i git+http://localhost/a", "gh repo clone https://nas/a/b", "gh repo clone 127.0.0.1/a/b", "gh repo view 127.0.0.1/a/b", "gh pr view 1 -R 127.0.0.1/a/b", "gh pr view 1 --repo=inside.example.com/a/b", "gh pr view https://127.0.0.1/a/b/pull/1", "gh auth status --hostname a.com" }) |c| {
+    for ([_][]const u8{ "npm i http://10.0.0.1/x.tgz", "pip install http://127.0.0.1:8080/a", "pip install x@http://10.0.0.1/a", "npm i git@nas:a", "npm i git+http://localhost/a", "pip install -r http://127.0.0.1:1/x", "pip install -chttp://10.0.0.1/x", "pip install --constraint=http://nas/x", "uv pip install -r http://127.0.0.1/x", "uv add -r http://127.0.0.1/x", "go get 10.0.0.1/x", "go install nas.local/x@latest", "go get inside.example.com/x", "gh repo clone https://nas/a/b", "gh repo clone 127.0.0.1/a/b", "gh repo view 127.0.0.1/a/b", "gh pr view 1 -R 127.0.0.1/a/b", "gh pr view 1 --repo=inside.example.com/a/b", "gh pr view https://127.0.0.1/a/b/pull/1", "gh auth status --hostname a.com" }) |c| {
         const d = decide(.network, c, repo);
         if (d.run) std.debug.print("runs: {s}\n", .{c});
         try t.expect(!d.run);
     }
     try t.expectEqualStrings("its address is not known to be a public one", decide(.network, "npm i https://inside.example.com/x.tgz", repo).why);
-    try expectRunsWithNetwork(&.{ "npm i git+https://a.com/b.git", "npm i x@npm:y@1", "pip install git+https://a.com/b", "gh pr view 1 -R a/b", "gh pr view https://github.com/a/b/pull/1", "gh repo view https://github.com/a/b", "gh repo clone https://github.com/a/b" });
+    try expectRunsWithNetwork(&.{ "npm i git+https://a.com/b.git", "npm i x@npm:y@1", "pip install -r https://a.com/r.txt", "go get github.com/a/b@v1", "go get ./...", "pip install git+https://a.com/b", "gh pr view 1 -R a/b", "gh pr view https://github.com/a/b/pull/1", "gh repo view https://github.com/a/b", "gh repo clone https://github.com/a/b" });
 }
 
 test "a fetch that would cut the history short asks" {
@@ -644,6 +670,10 @@ test "the project's git config decides whether a push is an ordinary one" {
     for ([_][]const u8{ "[include]\n\tpath = x\n", "[includeIf \"a\"]\n", "[extensions]\n\tworktreeConfig = true\n", "\trefstorage = reftable\n" }) |x|
         try t.expectEqualStrings(no_repo, pushIn(x, "origin").?);
     try t.expectEqualStrings(pushes_tag, pushIn(config ++ "\tfollowTags = true\n", null).?);
+}
+
+test "zig build: what stands behind -Dtest-filter is a step, not its value" {
+    try expectAsks(&.{.{ "zig build -Dtest-filter publish", "a script or target awl does not know" }});
 }
 
 test "a tag is known by its whole name in packed-refs" {

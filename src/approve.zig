@@ -8,6 +8,7 @@ pub const Repo = struct {
     cwd: []const u8 = "",
     public: *const fn ([]const u8) bool,
     network: bool = false,
+    top: bool,
     guarded: *const fn () bool,
     branch: *const fn ([]const u8) bool,
     remote: *const fn (?[]const u8) ?[]const u8,
@@ -41,9 +42,10 @@ const force = "a force push";
 const deletes = "it can delete branches or tags on the remote";
 const pushes_tag = "it publishes a tag";
 const other_host = "a host other than github.com";
+const other_here = "an earlier part can put another repository here";
 const foreign_config = "commands can write the git config it reads";
 
-const Before = struct { other_folder: bool = false, makes_repository: bool = false, fetches: bool = false };
+const Before = struct { other_folder: bool = false, makes_repository: bool = false, fetches: bool = false, pushes: bool = false, changes_files: bool = false };
 
 const Word = struct { text: []const u8, glob: bool = false };
 
@@ -325,17 +327,17 @@ const specs = [_]Spec{
     .{ .name = "uv pip list", .args = .none },
     .{ .name = "poetry install", .args = .none, .opts = "--no-root -n --no-interaction --with: --without: --only: --all-extras -E: --extras: -q" },
     .{ .name = "pytest", .project_code = true, .args = .files, .opts = "-q -v -x -s -l -k: -m: -n: -r: --tb? --lf --ff --maxfail? --durations? --collect-only --co --no-header" },
-    .{ .name = "cargo fetch", .args = .none, .opts = "--locked --target: -q -v" },
+    .{ .name = "cargo fetch", .project_code = true, .args = .none, .opts = "--locked --target: -q -v" },
     .{ .name = "cargo build", .project_code = true, .args = .none, .opts = cargo_run },
     .{ .name = "cargo check", .project_code = true, .args = .none, .opts = cargo_run },
     .{ .name = "cargo clippy", .project_code = true, .args = .none, .opts = cargo_run },
     .{ .name = "cargo doc", .project_code = true, .args = .none, .opts = cargo_run },
     .{ .name = "cargo test", .project_code = true, .args = .names, .opts = cargo_run },
-    .{ .name = "cargo add", .args = .names, .opts = "--dev --build --features: -F: --optional --no-default-features -p: --package: --rename: -q --dry-run" },
-    .{ .name = "cargo update", .args = .none, .opts = "-p: --package: -w --workspace -q --dry-run" },
-    .{ .name = "cargo install", .args = .names, .opts = "--locked --version: --features: --bin: -q" },
-    .{ .name = "cargo tree", .args = .none, .opts = "-p: --package: -i: --invert: -e: --edges: -d --duplicates --depth:" },
-    .{ .name = "cargo metadata", .args = .none, .opts = "--no-deps --format-version:" },
+    .{ .name = "cargo add", .project_code = true, .args = .names, .opts = "--dev --build --features: -F: --optional --no-default-features -p: --package: --rename: -q --dry-run" },
+    .{ .name = "cargo update", .project_code = true, .args = .none, .opts = "-p: --package: -w --workspace -q --dry-run" },
+    .{ .name = "cargo install", .project_code = true, .args = .names, .opts = "--locked --version: --features: --bin: -q" },
+    .{ .name = "cargo tree", .project_code = true, .args = .none, .opts = "-p: --package: -i: --invert: -e: --edges: -d --duplicates --depth:" },
+    .{ .name = "cargo metadata", .project_code = true, .args = .none, .opts = "--no-deps --format-version:" },
     .{ .name = "cargo search", .args = .names, .opts = "--limit:" },
     .{ .name = "go mod download", .args = .names, .one_dash_long = true, .opts = "-x -json" },
     .{ .name = "go mod tidy", .args = .none, .one_dash_long = true, .opts = "-v -x" },
@@ -346,7 +348,7 @@ const specs = [_]Spec{
     .{ .name = "go test", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-v -race -short -cover -failfast -json -run: -skip: -count: -timeout: -bench: -tags: -p: -parallel:" },
     .{ .name = "go list", .args = .names, .one_dash_long = true, .opts = "-m -u -json -deps -e -f: -versions" },
     .{ .name = "go version", .args = .none },
-    .{ .name = "zig build", .project_code = true, .args = .scripts, .one_dash_long = true, .opts = "-Doptimize: -Dtest-filter: --summary:" },
+    .{ .name = "zig build", .project_code = true, .args = .scripts, .one_dash_long = true, .opts = "-Doptimize? -Dtest-filter? --summary:" },
     .{ .name = "zig fetch", .args = .urls, .opts = "" },
     .{ .name = "zig version", .args = .none },
     .{ .name = "make", .project_code = true, .args = .scripts, .opts = "-j? -k -s -n -C: --silent --keep-going --dry-run" },
@@ -427,7 +429,9 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
         if (begins(w, "git push") > 0) {
             if (before.makes_repository) return "the line makes a repository first";
             if (away) return "a push from another folder";
+            if (before.pushes) return "a login is lent for one push in a line";
         }
+        if (!repo.top and before.changes_files and begins(w, "git clone") == 0 and (repo.network or begins(w, "git push") > 0)) return other_here;
         if (repo.network and begins(w, "git clone") == 0 and begins(w, "git push") == 0 and (away or before.makes_repository or !repo.guarded())) return foreign_config;
     }
     if (w.len > 2 and (eq(u8, c, "python") or eq(u8, c, "python3")) and eq(u8, w[1].text, "-m") and eq(u8, w[2].text, "pip")) {
@@ -448,6 +452,8 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
     if (arguments(s, w[n..], w, repo, before.*)) |why| return why;
     if (s.args == .clone or s.args == .gh_repo) before.makes_repository = true;
     if (eq(u8, s.name, "git fetch") or eq(u8, s.name, "git pull")) before.fetches = true;
+    if (eq(u8, s.name, "git push")) before.pushes = true;
+    if (changesFiles(s)) before.changes_files = true;
     return null;
 }
 
@@ -457,6 +463,13 @@ fn printedLines(w: []const Word) ?[]const u8 {
     if (s.len < 2 or s[s.len - 1] != 'p' or std.mem.indexOfNone(u8, s, "0123456789,$p;") != null) return overwrites;
     for (w[3..]) |x| if (x.text.len > 0 and (x.text[0] == '-' or (x.glob and std.mem.indexOfScalar(u8, "*?[", x.text[0]) != null))) return no_option;
     return null;
+}
+
+fn changesFiles(s: *const Spec) bool {
+    if (s.args == .new_branch or s.args == .clone or s.args == .gh_repo) return true;
+    for ([_][]const u8{ "git pull", "git switch" }) |n| if (std.mem.eql(u8, s.name, n)) return true;
+    const program = s.name[0 .. std.mem.indexOfScalar(u8, s.name, ' ') orelse s.name.len];
+    return !has("git gh curl jq rg find diff date sort uniq file tree", program);
 }
 
 const Opt = enum { flag, value, joined };
@@ -529,6 +542,7 @@ fn arguments(s: *const Spec, rest: []const Word, all: []const Word, repo: Repo, 
             value = rest[i].text;
         }
         if (repo.network and s.args == .names and (std.mem.eql(u8, name, "-e") or std.mem.eql(u8, name, "--editable"))) return project_code;
+        if (repo.network and s.args == .names and std.mem.indexOf(u8, value orelse "", "://") != null) if (packageFrom(value.?, repo)) |why| return why;
         if (std.mem.startsWith(u8, s.name, "gh ") and (std.mem.eql(u8, name, "-R") or std.mem.eql(u8, name, "--repo")) and !onGitHub(value orelse "")) return other_host;
         if (seen.take(s.args, name, value orelse "")) |why| return why;
     }
@@ -579,6 +593,12 @@ fn packageFrom(x: []const u8, repo: Repo) ?[]const u8 {
     return if (colon > 4 and std.mem.eql(u8, u[colon - 4 .. colon], "@npm")) null else no_url;
 }
 
+fn goModule(x: []const u8, repo: Repo) bool {
+    const host = x[0 .. std.mem.indexOfAny(u8, x, "/@") orelse x.len];
+    if (host.len == 0 or host[0] == '.' or std.mem.indexOfAny(u8, host, ".:") == null) return true;
+    return publicHost(host) and repo.public(host);
+}
+
 fn onGitHub(x: []const u8) bool {
     if (std.mem.startsWith(u8, x, "https://github.com/")) return true;
     return std.mem.indexOfScalar(u8, x, ':') == null and std.mem.count(u8, x, "/") < 2;
@@ -614,7 +634,11 @@ fn plainWords(s: *const Spec, p: []const []const u8, seen: Seen, all: []const Wo
     };
     switch (s.args) {
         .files => {},
-        .names => if (repo.network and !s.one_dash_long) for (p) |x| {
+        .names => if (repo.network) for (p) |x| {
+            if (s.one_dash_long) {
+                if (!goModule(x, repo)) return no_public;
+                continue;
+            }
             if (localPackage(x)) return project_code;
             if (packageFrom(x, repo)) |why| return why;
         },
@@ -666,11 +690,17 @@ fn push(p: []const []const u8, repo: Repo, before: Before) ?[]const u8 {
             const b = if (std.mem.startsWith(u8, side, "refs/heads/")) side["refs/heads/".len..] else side;
             if (b.len == 0 or n == 2) return no_read;
             for (b) |c| if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "._/-", c) != null)) return "a ref awl does not know";
+            if (b.len == side.len and noBranch(b)) return "a ref awl does not know";
             if (std.mem.startsWith(u8, b, "refs/") or std.mem.startsWith(u8, b, "tags/") or std.mem.eql(u8, b, "tag") or repo.tag(b)) return pushes_tag;
             if (before.fetches and n == 0 and b.len == side.len and !std.mem.eql(u8, b, "HEAD") and !repo.branch(b)) return pushes_tag;
         }
     }
     return null;
+}
+
+fn noBranch(ref: []const u8) bool {
+    if (std.mem.endsWith(u8, ref, "_HEAD")) return true;
+    return has("notes stash remotes heads replace bisect original rewritten worktree", ref[0 .. std.mem.indexOfScalar(u8, ref, '/') orelse ref.len]);
 }
 
 fn remoteName(x: []const u8) bool {
@@ -816,5 +846,5 @@ fn refThere(comptime kind: []const u8, name: []const u8) bool {
 }
 
 pub fn here() Repo {
-    return .{ .cwd = @import("tools.zig").workdir(), .public = leadsToPublic, .guarded = isGuarded, .branch = isBranch, .remote = guardedRemote, .tag = isTag };
+    return .{ .cwd = @import("tools.zig").workdir(), .top = std.mem.eql(u8, @import("tools.zig").workdir(), sandbox.root), .public = leadsToPublic, .guarded = isGuarded, .branch = isBranch, .remote = guardedRemote, .tag = isTag };
 }
