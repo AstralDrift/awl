@@ -27,6 +27,7 @@ pub const Doubt = struct {
     text_n: usize = 0,
     note_n: usize = 0,
     before: bool = false,
+    place: usize = 0,
     about_n: usize = 0,
     text_b: [text_max]u8 = undefined,
     note_b: [text_max]u8 = undefined,
@@ -846,14 +847,45 @@ pub fn mayAsk() bool {
 }
 
 fn weightiest(into: *[held_max]usize) []const usize {
-    var words = Buf.init(16 << 20);
-    defer words.free();
-    if (task) |f| f(&words);
+    var text = Buf.init(16 << 20);
+    defer text.free();
+    if (task) |f| f(&text);
+    const a = std.heap.page_allocator;
+    var words = Words{};
+    defer words.set.deinit(a);
+    words.add(a, text.items()) catch words.set.clearRetainingCapacity();
+    return byWeight(&words, into);
+}
+
+pub const Words = struct {
+    set: std.AutoHashMapUnmanaged(u64, void) = .empty,
+
+    pub fn add(w: *Words, a: std.mem.Allocator, s: []const u8) error{OutOfMemory}!void {
+        var it = Telling{ .s = s };
+        while (it.next()) |h| try w.set.put(a, h, {});
+    }
+
+    fn shared(w: *const Words, of: []const u64) usize {
+        var k: usize = 0;
+        for (of) |h| k += @intFromBool(w.set.contains(h));
+        return k;
+    }
+};
+
+pub fn rank(answer: []const u8, task_words: *const Words) void {
+    hear(answer, true);
+    acted = true;
+    for (list[0..n]) |*d| d.place = 0;
+    var b: [held_max]usize = undefined;
+    for (byWeight(task_words, &b), 1..) |i, place| list[i].place = place;
+}
+
+fn byWeight(task_words: *const Words, into: *[held_max]usize) []const usize {
     var w: [held_max]i32 = undefined;
     var k: usize = 0;
     for (list[0..n], 0..) |*d, i| {
         if (!binding(d)) continue;
-        w[i] = weight(d, words.items());
+        w[i] = weight(d, task_words);
         var j = k;
         while (j > 0 and w[into[j - 1]] < w[i]) : (j -= 1) into[j] = into[j - 1];
         into[j] = i;
@@ -862,14 +894,18 @@ fn weightiest(into: *[held_max]usize) []const usize {
     return into[0..k];
 }
 
-fn weight(d: *const Doubt, task_words: []const u8) i32 {
+fn weight(d: *const Doubt, task_words: *const Words) i32 {
     const s = d.text();
-    var w: i32 = @intCast(@min(3, shared(task_words, d.about())));
+    var w: i32 = @intCast(@min(3, task_words.shared(d.about())));
     if (d.state == .open) w += 8;
     if (signs(s).question) w += 2;
     if (has(s, &behaviour)) w += 2;
     if (has(s, &harmless)) w -= 3;
     return w;
+}
+
+pub fn isQuestion(s: []const u8) bool {
+    return std.mem.startsWith(u8, s, ask_head[0..40]);
 }
 
 fn binding(d: *const Doubt) bool {
