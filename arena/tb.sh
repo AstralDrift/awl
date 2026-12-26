@@ -12,7 +12,7 @@
 #   gateway's Docker network: it adds the gateway key (agents only see "local"), logs
 #   tokens per run to results/tb/proxy/RUN.jsonl, and sets the reasoning effort TB_REASONING
 #   (default medium) on every request so all agents run the model the same way.
-# - RUN, which also starts the job's name (RUN-MMDD-HHMMSS), is AGENT[-TB_TAG]:
+# - RUN, which also starts the job's name (RUN-MMDD-HHMMSS), is AGENT[-TB_TAG] (each arm of an A/B needs a tag):
 #   sweep.sh sets TB_TAG to the recipe id. TB_CTX: the window every agent is told (default: the server's).
 # - Task containers join that network through a compose overlay (ufw blocks container ->
 #   host); terminus-2 runs on the host and uses the proxy's 127.0.0.1 port.
@@ -31,7 +31,7 @@
 # - TB_UPSTREAM=openrouter: same, on OpenRouter instead of the local GPU (key in
 #   ~/.local/state/awl-arena/openrouter.key). TB_MODEL (default deepseek/deepseek-v4.1-flash-1017),
 #   TB_PROVIDER (pin one provider), TB_BUDGET (USD, default 2: the proxy refuses requests past it).
-#   Jobs and proxy logs are named AGENT-or so they never mix with local runs.
+#   Jobs and proxy logs are named AGENT-or[-TB_TAG] so they never mix with local runs.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(dirname "$HERE")
@@ -65,7 +65,7 @@ if [ "${TB_UPSTREAM:-local}" = test ]; then
   [ -n "$MODEL" ] || { echo "tb: no test engine on 127.0.0.1:30011"; exit 2; }
   UPARGS=(--upstream http://kl-test-engine:30000)
 elif [ "${TB_UPSTREAM:-local}" = openrouter ]; then
-  PORT=18081 PROXY=awl-tbproxy-or RUN=$AGENT-or NET=awl-tb # own network: no local model needed
+  PORT=18081 PROXY=awl-tbproxy-or RUN=$AGENT-or${TB_TAG:+-$TB_TAG} NET=awl-tb # own network: no local model needed
   docker network inspect $NET >/dev/null 2>&1 || docker network create $NET >/dev/null
   KEYF=$HOME/.local/state/awl-arena/openrouter.key
   [ -s "$KEYF" ] || { echo "tb: no OpenRouter key at $KEYF"; exit 2; }

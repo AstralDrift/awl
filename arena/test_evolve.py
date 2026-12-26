@@ -338,6 +338,37 @@ try:
     asks, probes, out = run_step(reply_old, base_rows, ["--simple"])
     check("without --k, one proposal and one probe, no compose", len(asks) == 1 and probes == [OLD])
 
+    def stall(r):
+        return dict(r, success=False, turns=0, wall_s=300.0, why="stalled (no model request)", timed_out=True)
+
+    # the server stalls the best prompt's run of b, never the candidate's: b says nothing, and a came out the same
+    d = make_state()
+    json.dump([[row("a", True, 100, 100, 10), stall(row("b", True, 50, 0, 0))], rundir], open(os.path.join(d, "best_rows.json"), "w"))
+
+    def scores_stall(prompt):
+        return [row("a", True, 100, 100, 10), row("b", True, 50, 100, 10) if prompt == OLD else stall(row("b", True, 50, 0, 0))]
+
+    asks, probes, out = run_step(reply_old, scores_stall, ["--simple"])
+    check("a stall of the best prompt does not make a candidate better", open(os.path.join(d, "best.txt")).read() == start and probes[-1] == OLD, probes)
+    check("a stored result with a stalled run is measured again", probes[0] == start, probes)
+    check("a stalled run is not shown to the proposer as a failure", "FAIL" not in asks[0], asks[0][-600:])
+
+    d = make_state()  # the candidate wins the probe, and the rerun that has to confirm it stalls on the task it won
+    ran = []
+
+    def scores_stall_rerun(prompt):
+        ran.append(prompt)
+        rs = win_rows(prompt) if prompt == OLD else base_rows(prompt)
+        return [rs[0], stall(rs[1])] if ran.count(OLD) == 2 else rs
+
+    asks, probes, out = run_step(reply_old, scores_stall_rerun, ["--simple"])
+    check("a rerun that stalled on a task does not confirm a candidate", probes == [OLD, start, OLD] and open(os.path.join(d, "best.txt")).read() == start, probes)
+
+    d = make_state()  # every run of the candidate stalls: no result, so no lesson either
+    asks, probes, out = run_step(reply_old, lambda p: [stall(r) for r in base_rows(p)], ["--simple"])
+    check("a probe that stalled throughout is logged and teaches nothing", "every run stalled" in open(os.path.join(d, "log.jsonl")).read()
+          and "rejected" not in evolve.lessons_text(d), evolve.lessons_text(d))
+
     d = make_state()
 
     def reply_k1(msg):

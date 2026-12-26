@@ -282,6 +282,52 @@ with tempfile.TemporaryDirectory() as w:
         proxy.kill()
         fa.kill()
 
+# an upstream that drops its chunked reply midway: the request is still logged, its tokens estimated, and the next one served
+with tempfile.TemporaryDirectory() as w:
+    import socket
+    import threading
+    up = socket.create_server(("127.0.0.1", 0))
+
+    def drop():
+        while True:
+            try:
+                c, _ = up.accept()
+            except OSError:
+                return
+            got = b""
+            while b'"content": "hi"' not in got:
+                got += c.recv(65536)
+            ev = b'data: {"choices": [{"delta": {"content": "' + b"half a reply " * 10 + b'"}}]}\n\n'
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n40\r\nda" % (len(ev), ev))
+            c.close()
+    threading.Thread(target=drop, daemon=True).start()
+    out = os.path.join(w, "proxy")
+    err = open(os.path.join(w, "err"), "w")
+    proxy = subprocess.Popen([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", f"http://127.0.0.1:{up.getsockname()[1]}",
+                              "--out", out], stdout=subprocess.PIPE, stderr=err)
+    pport = int(proxy.stdout.readline())
+    try:
+        body = json.dumps({"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode()
+        ended = []
+        for _ in range(2):
+            try:
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{pport}/run/dropped/v1/chat/completions", body,
+                                                              {"Content-Type": "application/json"}), timeout=10).read()
+                ended.append("whole")
+            except Exception as e:  # noqa: BLE001 - http.client raises several kinds for a reply cut short
+                ended.append(type(e).__name__)
+        rec = record(out, "dropped")
+        n = len(open(os.path.join(out, "dropped.jsonl")).readlines()) if rec else 0
+        check("upstream drops its reply midway: a line for each request, cut, with estimated tokens",
+              n == 2 and rec["cut"] is True and rec["status"] == 200 and rec["completion_tokens"] == rec["content_chars"] // 4 > 0
+              and rec["prompt_tokens"] == rec["bytes_sent"] // 4 > 0, rec)
+        check("and the harness does not take the half for a whole reply", "whole" not in ended, ended)
+        check("and the proxy prints no traceback", "Traceback" not in open(os.path.join(w, "err")).read(), open(os.path.join(w, "err")).read()[-300:])
+    finally:
+        proxy.kill()
+        up.close()
+        err.close()
+
 # report.py: switch columns appear when a results row carries them
 with tempfile.TemporaryDirectory() as w:
     f = os.path.join(w, "sw.jsonl")

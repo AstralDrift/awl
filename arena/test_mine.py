@@ -159,6 +159,17 @@ try:
     )
     check("bg & then curl 000 hits", len(hits_of(bg, "bg-curl")) == 1)
 
+    for cmd, want in {"python3 -m http.server 8766 & sleep 1; echo up": True, "cd site && python3 -m http.server 8766 & sleep 1": True,
+                      "python3 -m http.server 8766 >/tmp/s.log 2>&1 & sleep 1": False, "make 2>&1 | tail -3; ls": False,
+                      "curl -s 'http://127.0.0.1:1/?a=1&b=2'; ls": False, "a && b": False, "make &>/tmp/log; ls": False}.items():
+        check(f"a background job without a redirect, {want}: {cmd}", mine.background_no_redirect(cmd) is want)
+
+    plan = session(os.path.join(d, "plan.jsonl"), "/tmp/awl-arena/ts/awl-plan-flaky-0", "m1", "print", [{"reply": "done"}])
+    plan = mine.load_session(plan)
+    other = {"harness": "awl", "task": "flaky", "rep": 0, "success": False}
+    mine.match_verdict(plan, [other, dict(other, harness="awl-plan", success=True)])
+    check("an awl-plan run finds its task and its verdict", (plan["harness"], plan["task"], plan["verdict"]) == ("awl-plan", "flaky", True), str(plan))
+
     bg_redir = session(
         os.path.join(d, "bg-redir.jsonl"), "/tmp/awl-arena/ts/awl-server-0", "m1", "print",
         [

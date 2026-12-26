@@ -32,6 +32,7 @@ starting model and later ones to --switch-to, keeping the transcript. A task's o
 --switch-key-file) send the later requests to another server, for a local-to-cloud pair.
 --switch-reasoning keep|drop is passed to the proxy (default keep). The live A/B is #166.
 """
+import glob
 import json
 import os
 import shutil
@@ -43,6 +44,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SANDBOX = "/tmp/awl-arena"
+SESSIONS = ".local/state/awl-arena/awl/awl/sessions"  # awl's, under a run's home (adapters/common.sh, awl.sh)
 OR_KEY = os.path.expanduser("~/.local/state/awl-arena/openrouter.key")
 OR_MODEL = "deepseek/deepseek-v4.1-flash"
 REPO = os.path.dirname(ROOT)
@@ -89,7 +91,7 @@ def check_openrouter_model(model):
 
 
 def version(h):
-    awl = [os.path.join(REPO, "zig-out/bin/awl"), "--version"]
+    awl = [os.environ.get("AWL_BIN") or os.path.join(REPO, "zig-out/bin/awl"), "--version"]  # as adapters/awl.sh picks it
     cmd = awl if h.startswith("awl") else [h, "--version"]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
@@ -98,8 +100,8 @@ def version(h):
         return "unknown"
 
 
-def tree_rss(root):
-    """(total RSS of root and all descendants, RSS of root) in KB."""
+def children():
+    """{pid: its child pids} of every process."""
     kids = {}
     for p in os.listdir("/proc"):
         if not p.isdigit():
@@ -111,6 +113,27 @@ def tree_rss(root):
             kids.setdefault(ppid, []).append(int(p))
         except (OSError, ValueError):
             pass
+    return kids
+
+
+def harness_pid(pid, kids):
+    """The harness's own process under the started one; None while only what starts it runs. The adapter and the
+    egress helper exec, but for an ordinary user the helper goes through sudo, which stays as the parent."""
+    while True:
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                comm = f.read().strip()
+        except OSError:
+            return None
+        if comm != "sudo":
+            return None if comm.endswith(".sh") or comm in ("unshare", "setpriv") else pid
+        if not kids.get(pid):
+            return None
+        pid = kids[pid][0]
+
+
+def tree_rss(root, kids):
+    """(total RSS of root and all descendants, RSS of root) in KB."""
     total, main, stack = 0, 0, [root]
     while stack:
         pid = stack.pop()
@@ -124,6 +147,23 @@ def tree_rss(root):
             main = kb
         stack.extend(kids.get(pid, []))
     return total, main
+
+
+def end_run(pgid, home):
+    """Kill what a run left behind: its process group, and by its ARENA_HOME whatever has a session of its own."""
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        pass
+    mark = b"ARENA_HOME=" + os.fsencode(home)
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{p}/environ", "rb") as f:
+                left = mark in f.read().split(b"\0")
+            if left:
+                os.kill(int(p), signal.SIGKILL)
+        except OSError:
+            pass
 
 
 def tool_env():
@@ -192,13 +232,10 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
     peak_tree = peak_main = 0
     timed_out = stalled = False
     while p.poll() is None:
-        try:  # skip samples taken before the adapter script has exec'd the harness
-            comm = open(f"/proc/{p.pid}/comm").read().strip()
-            wrapper = comm.endswith(".sh") or comm in ("sudo", "unshare", "setpriv")
-        except OSError:
-            wrapper = True
-        if not wrapper:
-            t, m = tree_rss(p.pid)
+        kids = children()
+        harness = harness_pid(p.pid, kids)
+        if harness:
+            t, m = tree_rss(harness, kids)
             peak_tree, peak_main = max(peak_tree, t), max(peak_main, m)
         # stall watchdog: no first request in 120 s, or none for 300 s -> stop now, not at the timeout
         # activity = a finished request (.jsonl) or bytes streaming in (.active heartbeat from the proxy)
@@ -209,15 +246,14 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
             stalled = True
         if time.time() - t0 > timeout or stalled:
             timed_out = True
-            os.killpg(p.pid, signal.SIGKILL)
+            end_run(p.pid, env["ARENA_HOME"])
             p.wait()
             break
         time.sleep(0.02)
     wall = time.time() - t0
-    try:
-        os.killpg(p.pid, signal.SIGKILL)  # stray children
-    except ProcessLookupError:
-        pass
+    # The check sees the machine as the harness left it: some tasks ask that nothing is left running, and killing
+    # first would clear that up for a harness whose commands share its process group and not for one that gives
+    # them a session of their own.
     ok, why = False, "stalled (no model request)" if stalled else "timeout"
     if not timed_out:
         try:
@@ -233,6 +269,7 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
             probe = subprocess.run(["sh", os.path.join(tdir, "probe.sh")], cwd=wd, env=env, capture_output=True, timeout=60).returncode == 0
         except subprocess.TimeoutExpired:
             probe = False
+    end_run(p.pid, env["ARENA_HOME"])
     reqs = []
     pf = os.path.join(outdir, "proxy", rid + ".jsonl")
     if timed_out:  # the proxy records the reply the kill cut off once its write fails: wait for that line
@@ -257,11 +294,11 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
         "peak_tree_kb": peak_tree, "peak_main_kb": peak_main,
         "cost": round(sum(r.get("cost", 0) or 0 for r in reqs), 5), "retries": sum(r.get("retries", 0) for r in reqs),
         "providers": sorted({r["provider"] for r in reqs if r.get("provider")}),
-        **switch_cols(reqs, t0, h),
+        **switch_cols(reqs, env["ARENA_HOME"], h),
     }
 
 
-def switch_cols(reqs, t0, harness):
+def switch_cols(reqs, home, harness):
     """Before/after columns for a switch run: tools, prompt tokens, cache misses, refusals."""
     if not any(r.get("switched") for r in reqs) and "--switch-to" not in sys.argv:
         return {}
@@ -283,22 +320,12 @@ def switch_cols(reqs, t0, harness):
     }
     if not str(harness).startswith("awl"):
         return out
-    # awl adapter: XDG_STATE_HOME=$STATE/awl with STATE=~/.local/state/awl-arena
-    sdir = os.path.expanduser("~/.local/state/awl-arena/awl/awl/sessions")
-    newest, mt = None, t0 - 1
-    if os.path.isdir(sdir):
-        for name in os.listdir(sdir):
-            if not name.endswith(".jsonl"):
-                continue
-            p = os.path.join(sdir, name)
-            m = os.path.getmtime(p)
-            if m >= mt:
-                newest, mt = p, m
-    if not newest:
+    sessions = glob.glob(os.path.join(glob.escape(home), SESSIONS, "*.jsonl"))
+    if not sessions:
         return out
     req_n, pending_refuse = 0, False
     after_sw = False
-    for line in open(newest):
+    for line in open(max(sessions, key=os.path.getmtime)):
         try:
             rec = json.loads(line)
         except ValueError:

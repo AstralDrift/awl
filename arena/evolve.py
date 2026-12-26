@@ -61,11 +61,13 @@ import time
 import urllib.request
 
 import mine
+import run as arena_run
+import stats
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(ROOT)
-ARENA_SESSIONS = os.path.expanduser("~/.local/state/awl-arena/awl/awl/sessions")
-RUN_HOMES = "/tmp/awl-arena"  # run.py's SANDBOX
+ARENA_SESSIONS = os.path.join(os.path.expanduser("~"), arena_run.SESSIONS)
+RUN_HOMES = arena_run.SANDBOX
 TUNE = "flaky feature-cli refactor multifile server wrongfix".split()   # from t3/t4
 HELD_OUT_TIER = "t5"
 MAX_PROMPT = 2000
@@ -162,6 +164,13 @@ def score(rows):
             "per_task": {r["task"]: [r["success"], round(r["wall_s"], 1), r["turns"], tokens(r)] for r in rows}}
 
 
+def comparable(best_rows, cand_rows):
+    """Both arms without the runs that an infra failure (stats.py: a stalled model server) ended in either arm:
+    those say nothing about a prompt, and score() would count them as failed tasks."""
+    out = {row_key(r) for r in best_rows + cand_rows if stats.failure_class(r) == "infra"}
+    return [r for r in best_rows if row_key(r) not in out], [r for r in cand_rows if row_key(r) not in out]
+
+
 def clip_log(text, cap=LOG_CAP):
     """Keep a run log whole, or its head and tail with a marker. cap is never under LOG_FLOOR."""
     if cap < LOG_FLOOR:
@@ -194,6 +203,7 @@ def write_ctx(d, step, best, rows, rundir, cap=LOG_CAP):
     """Write this step's evidence folder: prompt, lessons, result rows, and every run log (pass and fail)."""
     folder = os.path.join(d, "ctx", str(step))
     os.makedirs(folder, exist_ok=True)
+    rows = stats.scored(rows)
     open(os.path.join(folder, "prompt.txt"), "w").write(best)
     open(os.path.join(folder, "lessons.md"), "w").write(lessons_text(d))
     json.dump(rows, open(os.path.join(folder, "results.json"), "w"), indent=1)
@@ -282,7 +292,7 @@ def refuse_leaks(text, tasks=None):
 def evidence(rows, rundir):
     """--simple: one line per run, and a short tail of every log (pass and fail) for a small window."""
     out = []
-    for r in rows:
+    for r in stats.scored(rows):
         line = f"- {'PASS' if r['success'] else 'FAIL'} task {len(out) + 1}: {r['wall_s']:.0f} s, {r['turns']} turns, {r.get('prompt_tokens', 0)} prompt and {r.get('completion_tokens', 0)} output tokens"
         # `why` is the check's last line: checker text. Leave it out of the evidence the proposer sees.
         out.append(line)
@@ -578,8 +588,13 @@ def lesson(d, text):
 
 
 def try_adopt(d, model, best_p, last, cand, cp, h, why, rows, crows, crun, tasks, upstream, timeout, extra, by, rec):
-    """Existing adoption rule: if the probe looks better, rerun both and adopt only if the pooled scores still win."""
+    """Existing adoption rule: if the probe looks better, rerun both and adopt only if the pooled scores still win.
+    Only the tasks neither arm stalled on count, and the rerun has to cover all of the probe's."""
     best = open(best_p).read()
+    rows, crows = comparable(rows, crows)
+    if not rows or not crows:  # nothing measured, so nothing to learn from either
+        rec.update(cand=h, rationale=why, adopted=False, why="every run stalled in one arm or the other")
+        return rec
     runs = [paired_rows(rows, crows)]
     cs, bs = score(crows), score(rows)
     rec["pairs"] = pair_note(rows, crows)
@@ -590,11 +605,13 @@ def try_adopt(d, model, best_p, last, cand, cp, h, why, rows, crows, crun, tasks
     if (chk is None or chk[0]) and better(cs, bs, by):
         rows2, run2 = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
         crows2, crun2 = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
-        cs2, bs2 = score(crows2), score(rows2)
+        b2, c2 = comparable(rows2, crows2)
+        cs2, bs2 = score(c2), score(b2)
         pc, pb = pooled(cs, cs2), pooled(bs, bs2)
-        rec.update(confirm_cand=cs2, confirm_best=bs2, pooled_cand=pc, pooled_best=pb, adopted=better(pc, pb, by))
-        runs.append(paired_rows(rows2, crows2))
-        rec["pairs"] = pair_note(rows + rows2, crows + crows2)
+        rec.update(confirm_cand=cs2, confirm_best=bs2, pooled_cand=pc, pooled_best=pb,
+                   adopted=set(bs["per_task"]) <= set(bs2["per_task"]) and better(pc, pb, by))
+        runs.append(paired_rows(b2, c2))
+        rec["pairs"] = pair_note(rows + b2, crows + c2)
         rec["trigger"] = trigger_note(c_sess + sessions_for(crows2, crun2))
         chk2 = trigger_check(sessions_for(crows, crun) + sessions_for(crows2, crun2))
         if rec["adopted"] and chk2 is not None and not chk2[0]:
@@ -636,7 +653,8 @@ def step_k(d, best_p, last, k, model, best, start, rows, rundir, tasks, upstream
         cand, why = got
         cp, h = save_prompt(d, cand)
         crows, crun = arena(cp, tasks, "t3", upstream, timeout, extra=extra)
-        cs, bs = score(crows), score(rows)
+        both = comparable(rows, crows)
+        bs, cs = map(score, both)
         rec = {"event": "probe-cand", "k": k, "i": i, "role": role, "cand": h, "rationale": why, "cand_score": cs, "best_score": bs}
         log(d, rec)
         pool.append({"i": i, "role": role, "status": "probed", "rationale": why, "prompt": cand, "score": cs, "best": bs,
@@ -1059,7 +1077,7 @@ def sessions_for(rows, rundir):
         want[f"{r.get('harness', 'awl')}-{r['task']}-{int(r.get('rep', 0))}"] = r
     found = []
     # run.py gives each run a home of its own; a run without one (ARENA_HOME unset) writes to ARENA_SESSIONS
-    homes = sorted(glob.glob(os.path.join(RUN_HOMES, glob.escape(ts), "*.home", ".local/state/awl-arena/awl/awl/sessions")))
+    homes = sorted(glob.glob(os.path.join(RUN_HOMES, glob.escape(ts), "*.home", arena_run.SESSIONS)))
     folders = [ARENA_SESSIONS, os.path.join(rundir, "sessions"), *homes]
     seen = set()
     for folder in folders:
@@ -1164,12 +1182,12 @@ def main():
         for _ in range(steps):
             best = open(best_p).read()
             last = os.path.join(d, "best_rows.json")
-            if os.path.exists(last) and {r["task"] for r in json.load(open(last))[0]} == set(tasks):
+            if os.path.exists(last) and {r["task"] for r in stats.scored(json.load(open(last))[0])} == set(tasks):
                 rows, rundir = json.load(open(last))
             else:
                 rows, rundir = arena(best_p, tasks, "t3", upstream, timeout, extra=extra)
                 json.dump([rows, rundir], open(last, "w"))
-                log(d, {"event": "measure-best", "score": score(rows)})
+                log(d, {"event": "measure-best", "score": score(stats.scored(rows))})
             if k:
                 start = open(os.path.join(d, "start.txt")).read() if os.path.exists(os.path.join(d, "start.txt")) else best
                 step_k(d, best_p, last, k, model, best, start, rows, rundir, tasks, upstream, timeout, extra, by)
@@ -1189,11 +1207,12 @@ def main():
     elif cmd == "heldout":
         tiers = open(os.path.join(ROOT, "tiers.txt")).read()
         ho = [l.split(":", 1)[1].split() for l in tiers.splitlines() if l.startswith(HELD_OUT_TIER + ":")][0]
-        res, held_rows = {}, {}
+        held_rows = {}
         for label, p in (("start", os.path.join(d, "start.txt")), ("best", best_p)):
             rows, _ = arena(p, ho, HELD_OUT_TIER, upstream, int(arg("--timeout", "1500")), extra=extra)
             held_rows[label] = rows
-            res[label] = score(rows)
+        held_rows["start"], held_rows["best"] = comparable(held_rows["start"], held_rows["best"])
+        res = {label: score(rows) for label, rows in held_rows.items()}
         res["pairs"] = pair_note(held_rows["start"], held_rows["best"])
         log(d, {"event": "heldout", **res})
         print(json.dumps(res, indent=1))

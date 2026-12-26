@@ -23,6 +23,10 @@ Versions are recorded per run by `run.py` into the results file.
 - With a hosted upstream the proxy strips `reasoning_effort` / `reasoning` / `include_reasoning`, so every
   harness gets the model's default reasoning, and retries 429/502/503 itself, so rate limits never
   count against one harness.
+- A task's check runs with the machine as the harness left it, and only then is everything the run started
+  killed, in whatever process group or session. Some prompts ask that nothing is left running; before 2026-12-26
+  the harness's own process group was killed first, so a server left there passed and one in a session of its
+  own did not.
 
 ## Hosted model (OpenRouter)
 

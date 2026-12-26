@@ -31,6 +31,8 @@ import re
 import sys
 from collections import defaultdict
 
+import paths as desire  # `paths` is a local name in several functions here
+
 PATH_KEYS = ("path", "file_path", "filePath", "absolute_path", "filename", "file")
 CMD_KEYS = ("command", "cmd", "script")
 OLD_KEYS = ("old_string", "old_str", "oldText", "old_text", "old")
@@ -45,6 +47,7 @@ DETECTORS = (
     "max-steps",
     "question",
 )
+QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 CUT_RE = re.compile(
     r"omitted: the (?:full )?output .* is in (/tmp/awl-\S+?\.log)"
     r"|bytes omitted; full output .* in (/tmp/awl-\S+)",
@@ -222,15 +225,6 @@ def norm_path(p):
     return os.path.normpath(p) if p else ""
 
 
-def task_from_cwd(cwd):
-    """Arena workdir .../<harness>-<task>-<rep> -> (harness, task, rep)."""
-    base = os.path.basename(cwd.rstrip("/")) if cwd else ""
-    m = re.fullmatch(r"([^-]+)-(.+)-(\d+)", base)
-    if not m:
-        return "", "", None
-    return m.group(1), m.group(2), int(m.group(3))
-
-
 def load_results(paths):
     """Rows with a verdict, plus meta (tier, model) keyed by results file."""
     rows, metas = [], []
@@ -370,7 +364,7 @@ def load_session(path):
     for c in pending:
         if not c["used"]:
             sess["calls"].append({k: c[k] for k in c if k != "used"})
-    sess["harness"], sess["task"], sess["rep"] = task_from_cwd(sess["cwd"])
+    sess["harness"], sess["task"], sess["rep"] = desire.split_run(sess["cwd"])
     sess["print_mode"] = sess["ui"] == "print"
     sess["ended_on_calls"] = last_had_calls
     return sess
@@ -438,18 +432,12 @@ def detect_invalid(sess):
 
 
 def background_no_redirect(cmd):
-    """True when cmd starts a job with & and that job has no redirect."""
-    if not cmd or "&" not in cmd:
-        return False
-    parts = re.split(r"(?:&&|\|\||;|\n)", cmd)
-    for part in parts:
-        s = part.strip()
-        if not s.endswith("&") or s.endswith("&&"):
-            continue
-        body = s[:-1].strip()
-        if re.search(r"(?:^|[^\\])(?:>|>>|2>|&>)", body):
-            continue
-        return True
+    """True when cmd starts a job with &, at the end or with more commands after it, and that job has no redirect."""
+    bare = QUOTED_RE.sub("Q", cmd or "")  # an & or a > in quotes (a URL's) is text
+    for part in re.split(r"&&|\|\||;|\n", bare):
+        *jobs, _ = desire.BG_AMP.split(part)
+        if any(job.strip() and not re.search(r"(?:^|[^\\])>", job) for job in jobs):
+            return True
     return False
 
 

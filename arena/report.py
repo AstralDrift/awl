@@ -50,14 +50,11 @@ METRICS = [
 ]
 
 
-def scored(rs):
-    """The runs that say something about the harness: all but infra failures."""
-    return [r for r in rs if stats.failure_class(r) != "infra"] or rs
-
-
 def summarize(rs):
     out, spread = {}, {}
-    rs = scored(rs)
+    rs = stats.scored(rs)
+    if not rs:  # every run stalled: no figure, rather than 0% and the stall's own time
+        return {k: None for k, *_ in METRICS}, {}
     ok = [r for r in rs if r["success"]] or rs
     for k, *_ in METRICS:
         vals = [float(r.get(k, 0) or 0) for r in (rs if k == "success" else ok)]
@@ -86,6 +83,9 @@ for h in harnesses:
     line = f"{h:8}"
     for k, _, fmt, lower in METRICS:
         v = summary[h][k]
+        if v is None:
+            line += f"{'-':>12}"
+            continue
         shown = v / 1024 if k.endswith("_kb") else v
         cell = fmt.format(shown)
         b = base.get(h, {}).get(k)
@@ -108,19 +108,20 @@ if len(harnesses) > 1:
 print("\npass rate (95% Wilson interval; infra failures left out and counted apart)")
 for h in harnesses:
     rs = [r for r in rows if r["harness"] == h]
-    sc = scored(rs)
+    sc = stats.scored(rs)
     k, n = sum(r["success"] for r in sc), len(sc)
     lo, hi = stats.wilson(k, n)
-    infra = len(rs) - len(sc) if len(sc) < len(rs) else 0
-    print(f"  {h:8} {k}/{n} = {k / n if n else 0:.0%}  ({lo:.0%} to {hi:.0%})" + (f"  infra {infra}" if infra else ""))
-n_min = min((len(scored([r for r in rows if r["harness"] == h])) for h in harnesses), default=0)
+    infra = len(rs) - len(sc)
+    rate = f"{k}/{n} = {k / n:.0%}  ({lo:.0%} to {hi:.0%})" if n else "no scored run"
+    print(f"  {h:8} {rate}" + (f"  infra {infra}" if infra else ""))
+n_min = min((len(stats.scored([r for r in rows if r["harness"] == h])) for h in harnesses), default=0)
 print(f"  with {n_min} runs per harness, gaps under {stats.mde(n_min):.0%} in pass rate are noise (5% test, 80% power)")
 
 tasks = list(dict.fromkeys(r["task"] for r in rows))
 
 
 def task_rate(h, t):
-    rs = scored([r for r in rows if r["task"] == t and r["harness"] == h])
+    rs = stats.scored([r for r in rows if r["task"] == t and r["harness"] == h])
     return sum(r["success"] for r in rs) / len(rs) if rs else None
 
 
@@ -139,7 +140,7 @@ if len(harnesses) > 1:  # deepagents' harness comparison: tasks every harness pa
     if split and len(split) < len(tasks):
         print(f"\non the {len(split)} of {len(tasks)} tasks that split the harnesses")
         for h in harnesses:
-            sc = scored([r for r in rows if r["harness"] == h and r["task"] in split])
+            sc = stats.scored([r for r in rows if r["harness"] == h and r["task"] in split])
             k, n = sum(r["success"] for r in sc), len(sc)
             print(f"  {h:8} {k}/{n} = {k / n if n else 0:.0%}")
         print("  (leaving out tasks all passed or all failed overstates the gaps; the full set above is the headline)")
@@ -163,7 +164,7 @@ if expected:
                 cells.append(f"{label} {sum(r.get(key, 0) or 0 for r in ok) / exp:.2f}")
         print(f"  {h:8} " + ("  ".join(cells) if cells else "no passing runs"))
 
-print("\nper task (passes / runs)")
+print("\nper task (passes / runs, infra failures included)")
 w = max([8] + [len(h) + 2 for h in harnesses])
 print(f"{'task':12}" + "".join(f"{h:>{w}}" for h in harnesses))
 for t in tasks:
@@ -205,6 +206,7 @@ if any(r.get("switch_to") or r.get("tools_after") is not None for r in rows):
 print("\nmain MB = harness process only; tree MB = harness + its children (tools, workers). ! = >10% worse than baseline and past the run-to-run spread.")
 
 if "--accept" in sys.argv:
-    base.update(summary)  # medians and pass rate only; the spread is recomputed from each run
+    kept = {h: s for h, s in summary.items() if s["success"] is not None}
+    base.update(kept)  # medians and pass rate only; the spread is recomputed from each run
     json.dump(base, open(bpath, "w"), indent=1)
-    print(f"baseline updated: {', '.join(harnesses)}")
+    print(f"baseline updated: {', '.join(kept) or 'nothing, no scored run'}")

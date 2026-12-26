@@ -7,6 +7,7 @@ leaderboard-style table gives the macro average and the paired comparison.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,10 @@ def trial(jobdir, task, i, mark, org=None, ds=None, root="/home/me/awl/arena/res
     elif mark == "T":
         r["verifier_result"] = {"rewards": {"reward": 0}}
         r["exception_info"] = {"exception_type": "AgentTimeoutError"}
+    elif mark in ("EnvironmentStartTimeoutError", "AgentSetupTimeoutError", "AgentTimeoutError", "VerifierTimeoutError"):
+        r["exception_info"] = {"exception_type": mark}  # no verifier_result; the first two never started the agent
+        if mark in ("EnvironmentStartTimeoutError", "AgentSetupTimeoutError"):
+            del r["agent_execution"]
     elif mark == "next":  # a newer Terminal-Bench, named only by its dataset
         r["source"], r["task_id"] = "terminal-bench-2-2", {"path": f"/data/terminal-bench-2-2/{task}"}
         r["verifier_result"] = {"rewards": {"reward": 1}}
@@ -113,5 +118,47 @@ with tempfile.TemporaryDirectory() as tb:
     pi = next((ln for ln in p.stdout.split("leaderboard does")[-1].splitlines() if ln.startswith("pi ")), "")
     check("--board on it: TB 2.0 from the task path, the old result with the rest of its job",
           "TB 2.0 75.0% (4 tasks)" in pi and "TB 2.1" not in pi and "all 3" not in pi, pi)
+
+with tempfile.TemporaryDirectory() as tb:
+    for i, (t, m) in enumerate({"t1": "EnvironmentStartTimeoutError", "t2": "AgentSetupTimeoutError", "t3": "AgentTimeoutError",
+                                "t4": "VerifierTimeoutError", "t5": "pass"}.items()):
+        trial(os.path.join(tb, "jobs", "awl-1220-000000"), t, i, m)
+    out = subprocess.run([sys.executable, os.path.join(HERE, "tb_report.py"), "awl-1220-000000"], capture_output=True, text=True,
+                         env={**os.environ, "TB_RESULTS": tb}).stdout
+    cell = {ln.split()[0]: ln.split()[1] for ln in out.splitlines() if ln[:1] == "t" and ln[1:2].isdigit()}
+    check("a container or a setup that timed out is an error, not an attempt; the agent's own time limit is one",
+          cell == {"t1": "E", "t2": "E", "t3": "T", "t4": "T", "t5": "pass"} and "1/3 pass" in out and "2 errors left out" in out, out)
+
+# tb.sh against stubs: the run's name on each upstream, with a tag and without. No Docker, no Harbor, no model.
+with tempfile.TemporaryDirectory() as w:
+    os.makedirs(os.path.join(w, "arena", "harbor"))
+    shutil.copy(os.path.join(HERE, "tb.sh"), os.path.join(w, "arena"))
+    shutil.copy(os.path.join(HERE, "harbor", "gateway-net.yaml.in"), os.path.join(w, "arena", "harbor"))
+    for f in ("awl-arena/openrouter.key", "omarchy/local-ai/gateway.key"):
+        os.makedirs(os.path.dirname(os.path.join(w, "home/.local/state", f)))
+        open(os.path.join(w, "home/.local/state", f), "w").write("k\n")
+    stubs = {"docker": 'case "$1 $*" in ps*) echo x-gateway ;; "inspect "*IPAddress*) echo 10.0.0.2 ;; "inspect "*) echo net ;; esac',
+             "harbor": 'echo "url=$OPENAI_BASE_URL $*"', "mise": "echo /none", "sleep": ":", "pgrep": "exit 1",
+             "curl": """echo '{"data": [{"id": "m", "max_model_len": 1000}]}'"""}
+    os.makedirs(os.path.join(w, "bin"))
+    for name, body in stubs.items():
+        open(os.path.join(w, "bin", name), "w").write(f"#!/bin/bash\n{body}\n")
+        os.chmod(os.path.join(w, "bin", name), 0o755)
+
+    def names(upstream, tag):
+        """(job name without its time, run name in the proxy's URL) that tb.sh gives Harbor."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TB_")}
+        env.update(HOME=os.path.join(w, "home"), PATH=os.path.join(w, "bin") + os.pathsep + os.environ["PATH"], TB_UPSTREAM=upstream,
+                   **({"TB_TAG": tag} if tag else {}))
+        p = subprocess.run(["bash", os.path.join(w, "arena", "tb.sh"), "pi"], capture_output=True, text=True, env=env)
+        words = p.stdout.split()
+        if "--job-name" not in words:
+            return p.stdout + p.stderr
+        return words[words.index("--job-name") + 1].rsplit("-", 2)[0], words[0].split("/run/")[-1].split("/")[0]
+
+    for up, plain in (("local", "pi"), ("openrouter", "pi-or")):
+        got = names(up, ""), names(up, "a"), names(up, "b")
+        check(f"tb.sh on {up}: a tag is in the job's name and in the proxy log's",
+              got == ((plain, plain), (f"{plain}-a", f"{plain}-a"), (f"{plain}-b", f"{plain}-b")), got)
 
 sys.exit(1 if fails else 0)

@@ -71,8 +71,11 @@ def load(job):
         rew = ((r.get("verifier_result") or {}).get("rewards") or {}).get("reward") or 0
         exc = (r.get("exception_info") or {}).get("exception_type", "")
         verified = bool((r.get("verifier_result") or {}).get("rewards"))
-        mark = "pass" if rew >= 1 else ("T" if "Timeout" in exc else "E" if exc and not verified else "-")
         ae = r.get("agent_execution") or {}
+        # the agent's own time limit, or another one after the agent had started; a container or a setup that timed
+        # out (EnvironmentStartTimeoutError, AgentSetupTimeoutError) never got to the agent, so it is an error
+        timed_out = "Timeout" in exc and (exc == "AgentTimeoutError" or bool(ae.get("started_at")))
+        mark = "pass" if rew >= 1 else ("T" if timed_out else "E" if exc and not verified else "-")
         win = (ts(ae["started_at"]), ts(ae["finished_at"])) if ae.get("finished_at") else None
         trials.setdefault(task, []).append(mark)
         wins.setdefault(task, []).append(win)
