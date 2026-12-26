@@ -6,9 +6,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
-- awl starts faster when there are many saved sessions, and so do `awl -c` and `/resume`: they open the newest session files first
-  and stop when they have enough, where they read the start of every file. With 3000 sessions a start took 36 ms, now 6, or 13 in a
-  folder that has none of them.
 - In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
   install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
   Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
