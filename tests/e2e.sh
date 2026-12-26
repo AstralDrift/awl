@@ -61,6 +61,23 @@ bursts() {
 }
 beside bursts
 
+# 3b2's dead connection: one that died without a word is found long before AWL_TIMEOUT (600 s by default), and the
+# request goes again on a new one. It takes 40 s (in a network of its own, where the server may drop a connection's packets)
+dead_connection() {
+  local rc
+  unshare -Urn true 2>/dev/null || { skip "a dead connection (needs unprivileged user namespaces)"; return 0; }
+  (cd "$W" && HERE=$HERE AWL=$AWL AWL_SANDBOX=off XDG_STATE_HOME="$W/state" AWL_MODEL=m exec unshare -Urn bash -c '
+    python3 "$HERE/drip.py" dead >port &
+    for _ in $(seq 250); do [ -s port ] && break; sleep 0.02; done
+    AWL_URL="http://127.0.0.1:$(cat port)" timeout -k 1 300 "$AWL" -p hi >o 2>err
+    rc=$?
+    kill $!
+    exit $rc')
+  rc=$?
+  [ $rc -eq 0 ] && [ "$(cat "$W/o")" = hello ] && grep -q "connection died.*retry 1/5" "$W/err" && ok "a connection that died without a word is given up for a new one, long before AWL_TIMEOUT" || bad "dead connection" "rc=$rc $(tail -c 300 "$W/o" "$W/err")"
+}
+beside dead_connection
+
 # 1. streaming in every transfer mode and split size
 echo '[{"content":"héllo ✓ there"}]' >"$W/hi.json"
 for m in "chunked 0" "chunked 1" "chunked 7" "length 3" "close 2"; do

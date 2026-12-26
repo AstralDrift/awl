@@ -343,7 +343,7 @@ fn request(cfg: Cfg, method: []const u8, path: []const u8, body: []const []const
     var c = try open(cfg.url);
     var r = http.Response{ .fd = c.fd, .tls = cfg.url.tls };
     if (sendHead(cfg, &r, method, path, body)) |_| return r else |e| {
-        const stale = c.reused and r.status == 0 and e == error.Closed;
+        const stale = c.reused and r.status == 0 and (e == error.Closed or e == error.Lost);
         release(&r);
         if (!stale) return e;
     }
@@ -396,7 +396,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     var first: [200]u8 = undefined;
     var first_n: usize = 0;
     var first_cut = false;
-    while (r.nextLine() catch |e| if (t.whole and e == error.Closed or t.finished and e == error.Timeout) null else return e) |line| {
+    while (r.nextLine() catch |e| if (t.whole and e == error.Closed or t.finished and e == error.Timeout or (t.whole or t.finished) and e == error.Lost) null else return e) |line| {
         if (first_n == 0 and line.len > 0) {
             first_n = @min(line.len, first.len);
             @memcpy(first[0..first_n], line[0..first_n]);

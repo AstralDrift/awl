@@ -922,6 +922,7 @@ fn failure(e: anyerror) []const u8 {
         error.Status, error.Server => @import("fit.zig").row(llm.said(), 100),
         error.Connect => std.fmt.bufPrint(&S.b, "cannot connect to {s}", .{cfg.url.host}) catch "cannot connect",
         error.Closed => "the server closed the connection",
+        error.Lost => "the connection died, and the server takes new ones",
         error.Timeout => "no data from the server",
         error.Tls => @import("tls.zig").detail,
         else => @errorName(e),
@@ -1858,6 +1859,7 @@ fn runSteps() Outcome {
                 error.Timeout => ui.err("no data from the model at {s} for {d} s (AWL_TIMEOUT); giving up", .{ cfg.url.host, @divTrunc(http.idle_ms, 1000) }),
                 error.Tls => ui.err("TLS to {s} failed: {s}. AWL_CA_FILE=path points at another CA bundle.", .{ cfg.url.host, @import("tls.zig").detail }),
                 error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), ui.asIs(if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "") }),
+                error.Lost => ui.err("the connection to the model server at {s} died before its reply was complete", .{cfg.url.host}),
                 error.Closed => ui.err("the model server at {s} closed the connection before its reply was complete (no finish_reason, no [DONE])", .{cfg.url.host}),
                 else => ui.err("stream failed: {s}", .{@errorName(e)}),
             }
@@ -2940,6 +2942,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
     var looked = false;
     fitCap(sent, with_msgs, tail);
     retry_past_deadline = false;
+    http.may_replace_dead = true;
+    defer http.may_replace_dead = false;
     while (true) {
         if (run_budget != 0) { // each attempt: the failed one before it may have used tokens
             const room = budgetRoom(sent) orelse return error.Budget;
@@ -2982,7 +2986,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                     408, 425, 429, 502...504, 506...599 => true,
                     else => false,
                 },
-                error.Closed, error.Timeout, error.Connect => true,
+                error.Closed, error.Lost, error.Timeout, error.Connect => true,
                 error.Tls => elsewhere(first_ip) or !looked and try serverMoved(),
                 // a "too long" error event: compaction's, as a 400 that says so
                 error.Server => !llm.lasting and !tooLong(e),

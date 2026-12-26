@@ -380,7 +380,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     const later = prompt == null and want != null and sys.isatty(sys.stdin) and sys.isatty(sys.stdout) and @import("listing.zig").ask(agent.cfg, want.?, &listed);
     const info: ?llm.ModelInfo = if (later) null else llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
         error.Tls => noTls(@import("tls.zig").detail),
-        error.Connect, error.Closed, error.Timeout => blk: {
+        error.Connect, error.Closed, error.Lost, error.Timeout => blk: {
             no_server = true;
             break :blk null;
         },
