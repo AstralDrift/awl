@@ -27,6 +27,8 @@ tests/sandbox.sh | ESCAPED-repo | the lent login reaches the repository in the q
 tests/sandbox.sh | ESCAPED-spy | another command of the session cannot use the login while the push runs
 tests/sandbox.sh | ESCAPED-later | nor can a later command, with the network, once the push has ended
 tests/sandbox.sh | ESCAPED-sneaked | a yes to a command that only reads lets nothing push
+tests/sandbox.sh | ESCAPED-nested | nor can programs named by the settings of a repository the model made in the project (hooks, core.sshCommand, credential.helper, gpg.program), and none of them runs outside the sandbox
+tests/sandbox.sh | ESCAPED-swapped | a remote changed after the question gets no login: it serves the repository the question named
 tests/sandbox.sh | ESCAPED-declined | a no lends nothing
 tests/sandbox.sh | ESCAPED-gh | awl runs no gh that commands could have written
 tests/sandbox.sh | ESCAPED-helper | nor a credential helper that commands could have written

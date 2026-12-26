@@ -142,7 +142,7 @@
   variable or process that the command, a hook of the project or anything else in the sandbox can see.
   - The relay takes git's own requests for that one repository and nothing else: not another repository, the host's API or
     Git LFS. After a yes to a command that only reads, it refuses a push. It wants a password made for the command,
-    and ends with it, so another command of the session cannot use it.
+    and ends with it, so another command of the session cannot use it. A remote changed after the question gets no login.
   - **While the command runs, everything it starts can do what the question says.** A `pre-push` hook of the project, or a script chained to the
     push, can push something else to the same repository. It cannot keep the login for later.
   - An SSH remote (`git@github.com:you/repo.git`) goes the same way, over https with `gh`'s login. Your SSH keys and

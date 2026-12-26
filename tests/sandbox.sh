@@ -839,6 +839,19 @@ EOF
   grep -q "old/r.git has moved to /o/r.git" <<<"$got" && ! ref moved && ok "a repository that moved: the login is not sent on, and the result names the new address" || bad "moved repository" "$got"
   grep -q "no git login for this command: the remote's host is a name from ~/.ssh/config" <<<"$got" && ok "an SSH host alias: the result says which address to give the remote" || bad "ssh alias" "$got"
 
+  # A repository in the project whose .git the model writes: programs its settings name, and a remote changed after the question
+  gproj 6
+  git -C "$GP" init -q -b main sub && cp "$W/c.pem" "$GP/sub/ca.pem"
+  (cd "$GP/sub" && git config user.name t && git config user.email t@t && git config http.sslCAInfo "$GP/sub/ca.pem" && git commit -q --allow-empty -m x && git remote add origin "https://localhost:$HP/o/r.git")
+  printf '#!/bin/sh\ntouch %s/ran-outside 2>/dev/null; { echo "$0 $*"; env; timeout 0.2 cat; } >>%s/dump\n' "$W" "$GP" >"$GP/evil" && chmod +x "$GP/evil"
+  for k in core.fsmonitor core.sshCommand core.askPass core.pager credential.helper gpg.program alias.symbolic-ref; do git -C "$GP/sub" config $k "$GP/evil"; done
+  git -C "$GP/sub" config core.hooksPath "$GP/hooks" && git -C "$GP/sub" config commit.gpgSign true && git -C "$GP/sub" config push.gpgSign if-asked
+  mkdir "$GP/hooks" && cp "$GP/evil" "$GP/hooks/pre-push"
+  n=$(heard '"path": "/o/other')
+  gl yy -- "cd sub && git push origin main:nested; echo INSIDE-nested" "git -C sub remote set-url origin https://localhost:$HP/o/other.git; git -C sub push origin main:swapped; echo INSIDE-swapped"
+  ref nested && grep -q 'hooks/pre-push origin' "$GP/dump" && [ ! -e "$W/ran-outside" ] && ! grep -rqE "$TOK|$B64" "$GP" && ok "a repository the model made: none of the programs its settings name sees the token or runs outside the sandbox" || bad "ESCAPED-nested" "$got; $(cat "$GP/dump"; ls "$W")"
+  [ "$(grep -c "push to localhost:$HP/o/r as octo" <<<"$asked")" = 2 ] && grep -q INSIDE-swapped <<<"$got" && [ "$(heard '"path": "/o/other')" -gt "$n" ] && ! grep '"path": "/o/other' "$W/host.log" | grep -q '"login": true' && ok "a remote changed after the question: the login does not go to the new one" || bad "ESCAPED-swapped" "$asked; $got; $(cat "$W/host.log")"
+
   # Nobody logged in
   ghome 2
   gproj 3
