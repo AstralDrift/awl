@@ -3338,6 +3338,7 @@ const Job = struct {
     stopped: bool = false, // by the user, in the ← view
     end: u64 = 0, // when awl saw that it had ended (0: it runs); reapJobs tells the model later
     code: u32 = 0,
+    status: ?u32 = null,
     t0: u64 = 0,
     line: [300]u8 = undefined, // the command again, as much as a preview shows
     line_n: usize = 0,
@@ -3350,6 +3351,10 @@ const Job = struct {
     /// nor one the user stopped (that is told with the next tool result or prompt).
     fn awaited(j: *const Job) bool {
         return j.pid != 0 and j.grp == 0 and !j.stopped;
+    }
+    fn reap(j: *Job) ?u32 {
+        if (j.status == null) j.status = endedWith(j.pid);
+        return j.status;
     }
 };
 var job_mem = Buf.init(@sizeOf(Job) << 16);
@@ -3546,6 +3551,7 @@ fn holdRest(j: *Job) void {
     j.pid = j.drain;
     j.drain = 0;
     j.end = 0;
+    j.status = null;
 }
 
 fn settle(j: *Job) void {
@@ -3671,9 +3677,7 @@ pub fn reapJobs(out: *Buf, held: bool) void {
     seeEnds();
     for (jobs) |*j| {
         if (j.pid == 0 or j.end == 0 or (!j.awaited() and !held)) continue;
-        var status: u32 = 0;
-        const rc = linux.wait4(j.pid, &status, 1, null); // WNOHANG
-        if (linux.errno(rc) != .SUCCESS or rc == 0) continue;
+        var status = j.reap() orelse continue;
         if (j.grp != 0 and status == copy_lost << 8) {
             j.lost = true;
             status = 0;
@@ -3812,6 +3816,15 @@ fn seeEnds() void {
     };
 }
 
+fn reapEnded() bool {
+    seeEnds();
+    var left = false;
+    for (jobs) |*j| if (j.pid != 0 and (j.end == 0 or j.reap() == null)) {
+        left = true;
+    };
+    return left;
+}
+
 fn endOf(pid: linux.pid_t) ?u32 {
     var si: linux.siginfo_t = std.mem.zeroes(linux.siginfo_t);
     if (linux.errno(linux.waitid(.PID, pid, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null)) != .SUCCESS or si.fields.common.first.piduid.pid != pid) return null;
@@ -3931,7 +3944,7 @@ pub fn leaveJobs() void {
     defer groups.b.free();
     var stop = Buf.init(1 << 20);
     defer stop.free();
-    for (jobs) |*j| if (j.pid != 0 and hasEnded(j.pid)) settle(j);
+    for (jobs) |*j| if (j.pid != 0 and j.reap() != null) settle(j);
     const Seen = struct { p: Procs.Proc, pipes: [2]u64 };
     var mem = Buf.init(1 << 26);
     defer mem.free();
@@ -4058,7 +4071,7 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
 fn signalJobs(sig: linux.SIG, sent: *Groups) bool {
     var left = false;
     for (jobs) |*j| {
-        while (j.pid != 0 and hasEnded(j.pid)) holdRest(j);
+        while (j.pid != 0 and j.reap() != null) holdRest(j);
         if (j.pid == 0) continue;
         left = true;
         const g = if (j.grp != 0) j.grp else j.pid;
@@ -4378,6 +4391,9 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var ev_off = false; // copy on select waits for the keys (see http.waitFor)
     if (kind == .bash) running.start();
     defer running.on = false;
+    const job_ns = 200 * std.time.ns_per_ms;
+    var jobs_run = true;
+    var jobs_at: u64 = 0;
     while (!exited or !eof) {
         const now = sys.nowNs();
         if (now >= deadline) {
@@ -4386,6 +4402,11 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         }
         var wait_ms: i32 = @intCast(@min((deadline - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
+        if (jobs_run and now >= jobs_at) {
+            jobs_run = reapEnded();
+            jobs_at = now + job_ns;
+        }
+        if (jobs_run) wait_ms = @min(wait_ms, job_ns / std.time.ns_per_ms);
         if (exited) wait_ms = 100; // after exit, drain what is already buffered, then stop
         if (pfd < 0 and !exited) {
             wait_ms = @min(wait_ms, @as(i32, if (eof) 5 else 50));
