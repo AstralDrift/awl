@@ -974,7 +974,7 @@ pub fn clock(o: *Buf, opts: Opts, t: ?i64, day: *i64) void {
 
 fn byWord(by: []const u8) []const u8 {
     const eq = std.mem.eql;
-    return if (eq(u8, by, "user")) "the user" else if (eq(u8, by, "mode")) "the mode" else if (eq(u8, by, "env")) "a setting" else if (eq(u8, by, "sandbox")) "the sandbox" else if (eq(u8, by, "prefix")) "an allowed prefix" else by;
+    return if (eq(u8, by, "user")) "the user" else if (eq(u8, by, "mode")) "the mode" else if (eq(u8, by, "env")) "a setting" else if (eq(u8, by, "sandbox")) "the sandbox" else if (eq(u8, by, "prefix")) "an allowed prefix" else if (eq(u8, by, "safe")) "/approve safe" else by;
 }
 
 /// One event of a timeline as text. `day`: the local day of the event before (start with minInt).

@@ -2849,6 +2849,10 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
         res[0] = .{ .s = resultOf(name, body, total, &rb) };
         n = @intFromBool(res[0].s.len > 0);
     }
+    if (tools.verdict.by == .safe and !mine) {
+        res[n] = .{ .s = if (n > 0) ", ran as safe" else "ran as safe" };
+        n += 1;
+    }
     if (view == .behind) {
         const S = struct {
             var b: [48]u8 = undefined;

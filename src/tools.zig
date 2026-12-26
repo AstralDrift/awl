@@ -98,7 +98,7 @@ pub var ask: ?*const fn () Answer = null;
 /// earlier. env: a setting (AWL_NETWORK=off). no_terminal: nobody could be asked. sandbox: outside
 /// what the sandbox allows, or no sandbox to run in. awl: a limit of awl's own.
 pub const Status = enum { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut };
-pub const By = enum { none, user, mode, prefix, env, no_terminal, sandbox, awl };
+pub const By = enum { none, user, mode, prefix, safe, env, no_terminal, sandbox, awl };
 pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, early_ms: ?u64 = null, trees: [2]?[40]u8 = .{ null, null }, job: ?usize = null } = .{};
 
 fn treeSeen(i: usize) void {
@@ -293,6 +293,36 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
     }
 }
 
+pub var approve_safe = false;
+pub const approve_hint = "A command that awl knows to destroy nothing (git fetch, an ordinary git push, an install, a read with gh or curl) runs without asking the user, with network: true too. Write such commands plainly, with no $ and no script around them. Others ask.";
+
+pub fn parseApprove(s: []const u8) ?bool {
+    if (std.ascii.eqlIgnoreCase(s, "safe")) return true;
+    return if (std.ascii.eqlIgnoreCase(s, "off")) false else null;
+}
+
+fn approved(name: []const u8, text: []const u8) ?approve.Decision {
+    if (!approve_safe or mode == .plan or !sandbox.on) return null;
+    const kind: approve.Kind = if (std.mem.eql(u8, name, "bash")) .command else if (std.mem.eql(u8, name, "fetch")) .url else return null;
+    return approve.decide(kind, text, approve.here());
+}
+
+fn askWhy(d: ?approve.Decision, what: []const u8, reason: []const u8) void {
+    const S = struct {
+        var why: [200]u8 = undefined;
+        var row: [120]u8 = undefined;
+    };
+    ask_why = what;
+    ask_reason = reason;
+    const w = (d orelse return).why;
+    ask_why = std.fmt.bufPrint(&S.why, "{s}{s}/approve safe does not cover it: {s}.", .{ what, if (what.len > 0) " " else "", w }) catch what;
+    ask_reason = std.fmt.bufPrint(&S.row, "{s} ({s})", .{ reason, w }) catch reason;
+}
+
+fn refusedWhy(d: ?approve.Decision, out: *Buf) void {
+    if (d) |x| out.print(" AWL_APPROVE=safe, which runs what awl knows to destroy nothing, does not cover it: {s}.", .{x.why});
+}
+
 /// May this file change or command run? false: refused, and `out` says why.
 fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) error{Cancel}!bool {
     if (verdict.by == .none) verdict.by = .mode; // unless a guarded-file question was answered first
@@ -302,10 +332,16 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
         return false;
     }
     if (!modeAsks(changes_files) or (changes_files and guard_ok)) return true;
+    const judged = if (changes_files) null else approved(name, text);
+    if (judged) |d| if (d.run) {
+        verdict.by = .safe;
+        return true;
+    };
     const f = ask orelse {
         // nobody to ask (awl -p): a mode refuses what it would have asked about (plan's commands run read-only)
         if (mode == .plan) return true;
         out.print("not {s}: {s} mode needs the user's yes for this {s} call and there is no terminal to ask in (awl -p). The user can run with AWL_MODE=auto to allow it.", .{ if (changes_files) "written" else "run", @tagName(mode), name });
+        refusedWhy(judged, out);
         refuse(.no_terminal);
         return false;
     };
@@ -313,7 +349,8 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
         verdict.by = .prefix;
         return true;
     }
-    ask_reason = if (changes_files) "change a file" else "run a command";
+    askWhy(judged, "", if (changes_files) "change a file" else "run a command");
+    defer ask_why = "";
     switch (askFor(f, if (changes_files) "file" else "command", name, text)) {
         .yes => return true,
         .always => {
@@ -741,7 +778,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
-        if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
+        if (online) out.add(if (verdict.by == .safe) "\n[ran with network, allowed by the user's setting for commands that destroy nothing]" else if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
         if (track) {
             undo.shellAfter();
             tracked_after = true;
@@ -1414,6 +1451,7 @@ fn bgReady(b: *const Bg) bool {
     return (sys.check(sys.poll(&f, 1, 0)) catch 0) > 0;
 }
 
+const approve = @import("approve.zig");
 const sandbox = @import("sandbox.zig");
 const summary = @import("summary.zig");
 const session = @import("session.zig");
@@ -1605,13 +1643,19 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         verdict.by = .mode;
         return true;
     }
+    const judged = approved(name, cmd);
+    if (judged) |d| if (d.run) {
+        verdict.by = .safe;
+        return true;
+    };
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
+        if (judged != null) out.byte('.');
+        refusedWhy(judged, out);
         refuse(.no_terminal);
         return false;
     };
-    ask_why = "It gets the network, for this call only.";
-    ask_reason = "use the network";
+    askWhy(judged, "It gets the network, for this call only.", "use the network");
     asking_once = true;
     defer {
         asking_once = false;

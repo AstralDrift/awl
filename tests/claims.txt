@@ -19,6 +19,15 @@ tests/embed.sh | AWL_NETWORK=off: network commands refused | AWL_NETWORK=off ref
 tests/embed.sh | AWL_SANDBOX_NET=on alone shares the host network | AWL_SANDBOX_NET=on gives every command the network
 tests/tui.py | /network on: a bash call reaches the host without asking | /network on, typed by the user, gives every command the network until /network off
 tests/tui.py | /network on: plan-mode commands stay offline | after /network on, plan-mode commands stay offline
+src/approve.zig | test "approve: commands that ask, and why" | AWL_APPROVE=safe: what destroys, overwrites, publishes or writes to an API asks, however it is written, and so does what awl does not know
+src/approve.zig | test "approve: no command that asks passes behind, before or beside one that runs" | AWL_APPROVE=safe: in a chain every part has to pass
+src/approve.zig | test "approve: the project's git config decides whether a push is an ordinary one" | AWL_APPROVE=safe: an ordinary push goes to a remote the project's git config names, and that config makes it nothing more
+tests/tui.py | /approve safe: an ordinary push runs without a question | AWL_APPROVE=safe, /approve safe: a command awl knows to destroy nothing runs without asking, with the network
+tests/tui.py | /approve safe: a forced push asks, and the question says why | AWL_APPROVE=safe: the question says why this command still asks
+tests/tui.py | /approve safe: Plan mode still asks | AWL_APPROVE=safe changes nothing in Plan mode
+tests/tui.py | /approve safe: a guarded file still asks | AWL_APPROVE=safe does not cover guarded files
+tests/tui.py | /approve safe under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides AWL_APPROVE=safe
+tests/e2e.sh | AWL_APPROVE=$on under -p | AWL_APPROVE=safe with no terminal: what awl knows runs, the rest is refused with the reason
 tests/tui.py | /offline: the next command is offline again | /network off (and /offline) takes the network back: the sandbox restarts offline
 tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on
 tests/sandbox.sh | ESCAPED-userns | commands cannot create user namespaces

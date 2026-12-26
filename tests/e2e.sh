@@ -1664,6 +1664,41 @@ else
   skip "permission modes under -p (no bwrap)"
 fi
 
+# 2g3. AWL_APPROVE=safe under -p: what awl knows to destroy nothing runs, with the network too; the rest is refused
+# with the reason, since nobody can answer. Off (the default), Supervised refuses both commands.
+if [ -x /usr/bin/bwrap ]; then
+  cat >"$W/safe.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"readlink /proc/self/ns/net","network":true}},
+                {"name":"bash","arguments":{"command":"git push origin +main","network":true}},
+                {"name":"bash","arguments":{"command":"cat f.txt"}},
+                {"name":"bash","arguments":{"command":"cat f.txt; rm f.txt"}},
+                {"name":"fetch","arguments":{"url":"http://127.0.0.1:1/"}}]},
+ {"content":"end"}]
+EOF2
+  mkdir -p "$W/safe" && echo KEPT >"$W/safe/f.txt"
+  for on in safe off; do
+    serve "$W/safe.json"
+    (cd "$W/safe" && AWL_MODE=ask AWL_APPROVE=$on "$AWL" -p go >/dev/null 2>&1)
+    got=$(python3 -c '
+import json, os, sys
+m = json.loads(open(sys.argv[1]).readlines()[-1])["messages"]
+r = [x["content"] for x in m if x["role"] == "tool"]
+said = "does not cover it: "
+print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) else x.split(said)[1] if said in x else x.split("\n")[0][:7] for x in r))' "$LOG")
+    case $on in
+      safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address." ;;
+      off) want="not run | not run | not run | not run | not run" ;;
+    esac
+    [ "$got" = "$want" ] && [ -e "$W/safe/f.txt" ] && ok "AWL_APPROVE=$on under -p: $got" || bad "AWL_APPROVE=$on under -p" "got '$got' want '$want'"
+    stop
+  done
+else
+  skip "AWL_APPROVE under -p (no bwrap)"
+fi
+out=$(cd "$W/proj" && AWL_APPROVE=all "$AWL" -p go 2>&1)
+rc=$?
+[ $rc -eq 2 ] && [[ $out == *"AWL_APPROVE must be safe or off"* ]] && ok "AWL_APPROVE with another value: nothing runs" || bad "AWL_APPROVE=all" "rc=$rc $out"
+
 # 2h. one connection for the whole run when the server keeps it open (HTTP/1.1 keep-alive):
 # no TCP connect or TLS handshake per turn; the models lookup at start shares it too
 serve "$W/loop.json" --keepalive 1

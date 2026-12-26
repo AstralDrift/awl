@@ -182,7 +182,7 @@ in the background); `background` (started as a job); `interrupted`; `refused` (n
 whether the sandbox, the mode, a setting such as `AWL_NETWORK=off`, or having no terminal to ask in
 decided); `declined` (the user said no); `invalid` (bad arguments); `unknown` (no such tool);
 `skipped` (not run: you stopped the run at its question, or at an earlier call); `cut` (the reply ended inside the call). `by` on a call
-that ran says who let it: `user` (asked, yes), `mode` (auto), `prefix` (a prefix allowed earlier).
+that ran says who let it: `user` (asked, yes), `mode` (auto), `prefix` (a prefix allowed earlier), `safe` (`/approve safe` or `AWL_APPROVE=safe`: nobody was asked).
 
 **Stopped mid-run.** An `end` record is written when a run returns, Ctrl-C included. When awl
 itself is stopped during a run (killed, its terminal closed, the machine off) there is none, and

@@ -190,10 +190,11 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
     const dl_e: ?[:0]const u8 = if (!sub) null else if (@import("agent.zig").stopWall()) |t| std.fmt.bufPrintZ(&c.db, "AWL_DEADLINE=@{d}", .{t}) catch null else null;
     // AWL_BUDGET_TOKENS: a subagent has a share of this run's (tools.startSub), or none, never the whole of it
     const bt_e: ?[:0]const u8 = if (sub and @import("agent.zig").budget_tokens > 0) std.fmt.bufPrintZ(&c.tb, "AWL_BUDGET_TOKENS={d}", .{@import("agent.zig").budget_tokens}) catch null else null;
+    const safe_e: ?[:0]const u8 = if (tools.approve_safe) "AWL_APPROVE=safe" else null;
     var n: usize = 0;
     for (sys.envp) |e| {
         const s = std.mem.span(e);
-        if (std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
+        if (std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_APPROVE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
         if (url_e != null and std.mem.startsWith(u8, s, "AWL_URL=")) continue;
         if (effort_e != null and std.mem.startsWith(u8, s, "AWL_REASONING=")) continue;
         if (agy_e != null and std.mem.startsWith(u8, s, "AWL_AGY_MODEL=")) continue;
@@ -204,12 +205,12 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
         if (cmd_e != null and std.mem.startsWith(u8, s, "AWL_KEY_CMD=")) continue;
         if (dl_e != null and std.mem.startsWith(u8, s, "AWL_DEADLINE=")) continue;
         if (sub and std.mem.startsWith(u8, s, "AWL_BUDGET_TOKENS=")) continue;
-        if (n + 11 >= c.env.len) break;
+        if (n + 12 >= c.env.len) break;
         c.env[n] = e;
         n += 1;
     }
     const net_e: ?[:0]const u8 = if (sub) "AWL_NETWORK=off" else null;
-    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e, dl_e, bt_e }) |e| if (e) |v| {
+    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e, dl_e, bt_e, safe_e }) |e| if (e) |v| {
         c.env[n] = v.ptr;
         n += 1;
     };
@@ -1404,6 +1405,22 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.byte('\n');
     }
     try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
+}
+
+test "childEnv: /approve as it is now reaches the child, not as this awl was started" {
+    const saved = .{ sys.envp, tools.approve_safe };
+    defer sys.envp, tools.approve_safe = saved;
+    const e = [_][*:0]const u8{ "HOME=/h", "AWL_APPROVE=safe" };
+    var c: ChildEnv = .{};
+    for ([_]bool{ false, true }) |on| {
+        sys.envp = if (on) e[0..1] else &e;
+        tools.approve_safe = on;
+        const env = childEnvAt(&c, "m", "auto", false, null).?;
+        var n: usize = 0;
+        var i: usize = 0;
+        while (env[i]) |v| : (i += 1) n += @intFromBool(std.mem.eql(u8, std.mem.span(v), "AWL_APPROVE=safe"));
+        try std.testing.expectEqual(@as(usize, @intFromBool(on)), n);
+    }
 }
 
 test "childEnv: an effort named for this awl reaches the child as AWL_REASONING, over the inherited one" {
