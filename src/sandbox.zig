@@ -2317,6 +2317,16 @@ fn kept(p: []const u8) bool {
     return false;
 }
 
+pub fn hidesHostSocket(path: []const u8) bool {
+    if (!on or path.len == 0 or path[0] != '/' or path.len > 1024) return false;
+    var rb: [4096]u8 = undefined;
+    var zb: [4097]u8 = undefined;
+    const real = resolve(path, &rb);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, sys.z(&zb, real), 0, .{ .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISSOCK(st.mode)) return false;
+    return !kept(real) and linux.errno(linux.access(sys.z(&zb, real), linux.W_OK)) == .SUCCESS;
+}
+
 /// Every other socket of the host's with a path (the kernel's list, /proc/net/unix) that commands
 /// would see and this user may connect to, at any depth: lxd's and incus's under /var give root to
 /// their group. Not /tmp and /run (maskTmpSockets, by their own rules), /dev (the sandbox's own),

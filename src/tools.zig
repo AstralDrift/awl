@@ -741,6 +741,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
         if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
+        if (failedOnHiddenDockerSocket(out.items()[base..])) dockerHint(out);
         if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
         if (track) {
             undo.shellAfter();
@@ -1555,6 +1556,23 @@ fn guardedHint(out: *Buf, cmd: []const u8) void {
         ui.note("a git command stopped on a guarded path. To finish it, run the command shown above yourself outside the sandbox, after you read it", .{});
         out.print("{s}the same command themselves, outside the sandbox: at awl's prompt with a leading !, or in a terminal without it (bash would expand a leading ! from history).{s}", .{ head, tail });
     }
+}
+
+fn failedOnHiddenDockerSocket(text: []const u8) bool {
+    for ([_][]const u8{ "Cannot connect to the Docker daemon at unix://", "failed to connect to the docker API at unix://" }) |said| {
+        var rest = text;
+        while (std.mem.indexOf(u8, rest, said)) |i| {
+            rest = rest[i + said.len ..];
+            const end = std.mem.indexOfAny(u8, rest, " \t\r\n;,\"'") orelse rest.len;
+            if (sandbox.hidesHostSocket(std.mem.trimEnd(u8, rest[0..end], ".:"))) return true;
+        }
+    }
+    return false;
+}
+
+fn dockerHint(out: *Buf) void {
+    ui.note("a command needs Docker, which the sandbox keeps from commands. To run it, run it yourself outside the sandbox, after you read it: with a leading ! at this prompt, or in a terminal", .{});
+    out.add("\n[Docker is out of reach here: the sandbox hides its socket, since whoever can use it is root on the machine. This does not say whether the daemon runs. Do not try to start or install Docker, or to get around this. Ask the user to run the same command themselves, outside the sandbox: at awl's prompt with a leading !, or in their own terminal without it.]");
 }
 
 /// Set while the user is asked about a guarded path or the network: y/n only, never "all".
