@@ -100,7 +100,7 @@ The sandbox has limits:
 
 ## How it compares
 
-**Terminal-Bench 2.1, all 88 tasks, with Muse Glimmer 1.5 (4-bit) on one GPU:**
+**Terminal-Bench 2.1, all 88 tasks, with Muse Glimmer 1.5 (4-bit, reasoning effort xhigh) on one GPU:**
 
 | | awl | Pi 1.10.0 |
 |---|---:|---:|
@@ -130,6 +130,21 @@ equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB
 [docs/comparison.md](docs/comparison.md) has how each number was measured, what differed, and where Pi is
 equal or better. In two smaller, older tests others solved more tasks than awl: Oppi and goose 10 of 10, awl and Pi 8;
 OpenCode 29 of 40, Pi 27, awl 26.
+
+## Checked before release
+
+**A check, not a score.** Before its release, awl v0.8.0 ran once on each of 22 tasks, with Muse Glimmer 1.5 (4-bit,
+reasoning effort xhigh) on one RTX 4090. We look for crashes, hangs and lost work, and found none: every run ended by itself.
+
+| Tasks from | Run | Solved |
+|---|---:|---:|
+| SWE-bench Multilingual | 10 | 9 |
+| Terminal-Bench 4.1 | 4 | 2 |
+| DeepSWE v1.0 | 8 | 6 |
+
+The first two groups were drawn at random by a rule fixed beforehand; the third is the first eight tasks of a full run. So few
+tasks say little about how many awl would solve of all. Two of the Terminal-Bench tasks drawn were replaced
+before awl ran, because our setup could not grade them. awl had been run before, during development, on one DeepSWE task.
 
 ## More
 
