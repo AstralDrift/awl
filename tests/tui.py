@@ -2181,6 +2181,14 @@ open(sys.argv[1], "a").write(" edited" + repr(got))
         fcntl.ioctl(g.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 1200, 600))
         ok = ok and g.until(lambda: g.pics() > k, 3)
         check("corner: a window too narrow has none, a larger one has it at its own corner", ok and re.findall(rb"\x1b\[(\d+);(\d+)H\x1b_Ga=T", g.out)[-1] == (b"27", b"111"), (gone(), g.pics()))
+        wrong = 0
+        for i in range(24):  # a new size just as awl has drawn and turns to wait: about one in ten was never seen
+            n = g.out.count(b"\x1b[?2026l")
+            g.keys(b"\x0c")
+            g.until(lambda: g.out.count(b"\x1b[?2026l") > n, 3)
+            fcntl.ioctl(g.f, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120 if i % 2 else 50, 0, 0))
+            wrong += not g.until(lambda: (corner(g) is None) == (i % 2 == 0), 1)
+        check("corner: a window resized just after a key is drawn at its new size", wrong == 0, wrong)
         Glass.COLORS = dark
         theme = os.path.join(d, "home/.local/state/omarchy/current/theme")
         os.makedirs(theme)
@@ -9017,7 +9025,7 @@ def prompt_kit():
         def drawn(s):
             """Wait until awl has read every key, sleeps again and draws no more: a busy machine takes its time for that."""
             try:
-                tty = os.open(os.ptsname(s.f), os.O_RDWR | os.O_NOCTTY)
+                tty = os.open("/dev/pts/%d" % struct.unpack("i", fcntl.ioctl(s.f, 0x80045430, b"\0" * 4)), os.O_RDWR | os.O_NOCTTY)  # TIOCGPTN: os.ptsname needs Python 3.13
             except OSError:
                 return
             end, calm, had = time.time() + 5, 0, -1

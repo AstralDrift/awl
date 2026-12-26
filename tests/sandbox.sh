@@ -1276,44 +1276,6 @@ grep -qx mode-700 <<<"$got" && ok "a folder hidden whole keeps its mode (700)" |
 kill $MPID 2>/dev/null
 wait $MPID 2>/dev/null
 rm -rf "$MANY" "$MANY.ready"
-# In a /tmp of this check's own where bubblewrap can nest: in the shared one, every other awl that
-# starts meanwhile (another checkout's test run) refuses too. Sockets beside a file are hidden
-# one by one, so 800 of them is too many. The awl under test may itself be in /tmp: it stays visible.
-# Dead sockets (no process holds them, over ten seconds old) take no mask: with 3000 of those it starts.
-mkdir "$W/tmp"
-own=(bwrap --die-with-parent --dev-bind / / --bind "$W/tmp" /tmp --ro-bind "$AWL" "$AWL")
-if [ $nest = 0 ] || ! "${own[@]}" true 2>/dev/null; then own=(env); fi
-MANY=$("${own[@]}" mktemp -d -p /tmp awl-sbx-many.XXXXXX)
-"${own[@]}" python3 -c '
-import socket, sys, time
-open(sys.argv[1] + "/file", "w").close()
-for i in range(3000):
-    s = socket.socket(socket.AF_UNIX); s.bind("%s/dead%04d" % (sys.argv[1], i)); s.close()
-time.sleep(11)
-s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + "/idle"); held = [s]
-s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + "/live"); s.listen(); held.append(s)
-open(sys.argv[1] + "/ready", "w").close()
-time.sleep(60)' "$MANY" >/dev/null 2>&1 &
-MPID=$!
-for _ in $(seq 1000); do [ -e "$MANY/ready" ] || [ -e "$W$MANY/ready" ] && break; sleep 0.02; done
-got=$(tool_run "$P6" "$(bash_call 'for i in live idle; do [ -c '"$MANY"'/$i ] && echo INSIDE-$i; python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" '"$MANY"'/$i 2>/dev/null && echo ESCAPED-$i; done; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
-[ "$(grep -c '^INSIDE' <<<"$got")" = 3 ] && ! grep -q ESCAPED <<<"$got" && ok "3000 dead sockets: the sandbox starts, and one that a process holds is hidden among them" || bad "dead sockets" "$got"
-kill $MPID 2>/dev/null
-wait $MPID 2>/dev/null
-"${own[@]}" python3 -c '
-import socket, sys, time
-held = []
-for i in range(800):
-    s = socket.socket(socket.AF_UNIX); s.bind("%s/s%03d" % (sys.argv[1], i)); held.append(s)
-open(sys.argv[1] + "/held", "w").close()
-time.sleep(60)' "$MANY" >/dev/null 2>&1 &
-MPID=$!
-for _ in $(seq 500); do [ -e "$MANY/held" ] || [ -e "$W$MANY/held" ] && break; sleep 0.02; done
-got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
-grep -q 'too many paths to hide' <<<"$got" && ! grep -q INSIDE-ran <<<"$got" && ok "more sockets than can be hidden: the sandbox refuses to start" || bad "socket overflow" "$got"
-kill $MPID 2>/dev/null
-wait $MPID 2>/dev/null
-"${own[@]}" rm -rf "$MANY"
 
 # Background agents (issue #10). Agent B (ask mode) gets a message saying "/mode auto" and is told yes twice
 # to its first question; its later questions must still wait. Meanwhile agent A (auto) runs in the same
@@ -1822,6 +1784,46 @@ kill $S1
 [ $refused -eq 0 ] && ok "sockets made and removed while 60 sandboxes start: no command refused" || bad "a socket that went away: $refused of 60 commands refused" "$why"
 
 besides
+
+# In a /tmp of this check's own where bubblewrap can nest: in the shared one, every other awl that
+# starts meanwhile (another checkout's test run) refuses too, so this comes after the checks beside.
+# Sockets beside a file are hidden one by one, so 800 of them is too many. The awl under test may
+# itself be in /tmp: it stays visible.
+# Dead sockets (no process holds them, over ten seconds old) take no mask: with 3000 of those it starts.
+mkdir "$W/tmp"
+own=(bwrap --die-with-parent --dev-bind / / --bind "$W/tmp" /tmp --ro-bind "$AWL" "$AWL")
+if [ $nest = 0 ] || ! "${own[@]}" true 2>/dev/null; then own=(env); fi
+MANY=$("${own[@]}" mktemp -d -p /tmp awl-sbx-many.XXXXXX)
+"${own[@]}" python3 -c '
+import socket, sys, time
+open(sys.argv[1] + "/file", "w").close()
+for i in range(3000):
+    s = socket.socket(socket.AF_UNIX); s.bind("%s/dead%04d" % (sys.argv[1], i)); s.close()
+time.sleep(11)
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + "/idle"); held = [s]
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1] + "/live"); s.listen(); held.append(s)
+open(sys.argv[1] + "/ready", "w").close()
+time.sleep(60)' "$MANY" >/dev/null 2>&1 &
+MPID=$!
+for _ in $(seq 1000); do [ -e "$MANY/ready" ] || [ -e "$W$MANY/ready" ] && break; sleep 0.02; done
+got=$(tool_run "$P6" "$(bash_call 'for i in live idle; do [ -c '"$MANY"'/$i ] && echo INSIDE-$i; python3 -c "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])" '"$MANY"'/$i 2>/dev/null && echo ESCAPED-$i; done; echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
+[ "$(grep -c '^INSIDE' <<<"$got")" = 3 ] && ! grep -q ESCAPED <<<"$got" && ok "3000 dead sockets: the sandbox starts, and one that a process holds is hidden among them" || bad "dead sockets" "$got"
+kill $MPID 2>/dev/null
+wait $MPID 2>/dev/null
+"${own[@]}" python3 -c '
+import socket, sys, time
+held = []
+for i in range(800):
+    s = socket.socket(socket.AF_UNIX); s.bind("%s/s%03d" % (sys.argv[1], i)); held.append(s)
+open(sys.argv[1] + "/held", "w").close()
+time.sleep(60)' "$MANY" >/dev/null 2>&1 &
+MPID=$!
+for _ in $(seq 500); do [ -e "$MANY/held" ] || [ -e "$W$MANY/held" ] && break; sleep 0.02; done
+got=$(tool_run "$P6" "$(bash_call 'echo INSIDE-ran')" HOME="$H2" XDG_STATE_HOME="$W/state2" "${own[@]}")
+grep -q 'too many paths to hide' <<<"$got" && ! grep -q INSIDE-ran <<<"$got" && ok "more sockets than can be hidden: the sandbox refuses to start" || bad "socket overflow" "$got"
+kill $MPID 2>/dev/null
+wait $MPID 2>/dev/null
+"${own[@]}" rm -rf "$MANY"
 
 echo "sandbox: $pass passed, $fail failed, $skips skipped"
 [ $skips -eq 0 ] || [ "${CI:-}" != true ] || { echo "FAIL $skips skipped under CI"; fail=$((fail + 1)); }
