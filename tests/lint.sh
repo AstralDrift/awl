@@ -95,7 +95,7 @@ else ok "std lib only, no libc"; fi
 effects=$(python3 - <<'PY'
 import glob, re
 LISTS = {
-    "connect": "dns http llm quota tools unixsock",
+    "connect": "dns herdr http llm quota tools unixsock",
     "run": "agents auth docker image mcp sandbox selcopy tools tui undo",
     "write": "agents docker main mcp prompts reads sandbox session summary sys tools tui undo",
 }
