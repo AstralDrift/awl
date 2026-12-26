@@ -77,6 +77,7 @@ const Page = struct {
     given: Buf = Buf.init(1 << 28),
     task: doubts.Words = .{},
     asked: bool = false,
+    sorting: bool = false,
     day: i64 = std.math.minInt(i64),
     folder: []const u8 = "",
     meta: log.Rec = .{},
@@ -310,11 +311,14 @@ const Page = struct {
                 try p.held("");
                 p.runs += 1;
                 try p.task.add(p.a, e.text);
-            } else if (!log.byAwl(e)) try p.task.add(p.a, e.text) else if (doubts.isQuestion(e.text)) {
+            } else if (!log.byAwl(e)) try p.task.add(p.a, e.text) else if (doubts.isQuestion(e.text) or doubts.isToSort(e.text)) {
                 p.asked = true;
+                p.sorting = doubts.isToSort(e.text);
             },
             .reply => {
                 p.runs = @max(p.runs, 1);
+                defer p.sorting = false;
+                if (p.sorting and e.calls.len == 0) return;
                 doubts.at = e.t;
                 doubts.scan(e.reasoning);
                 if (e.calls.len > 0) doubts.scan(e.text) else if (e.text.len > 0) {

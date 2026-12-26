@@ -1013,6 +1013,11 @@ fn recallDoubts() void {
         }
         if (recs[i].awl) doubts.recallAsked(text);
         if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
+        if (doubts.sorting and j.tool_calls == null) {
+            _ = doubts.sort(text);
+            continue;
+        }
+        doubts.sorting = false;
         if (j.reasoning_content) |r| doubts.scan(r.v);
         doubts.scan(text);
         for (j.tool_calls orelse &.{}) |c| if (doubts.did(c.function.name.v, c.function.arguments.v)) {
@@ -1453,7 +1458,7 @@ var still_stands = false;
 var put_off = false;
 var shown_at: ?usize = null;
 var answer_before_doubts = Buf.init(4 << 20);
-var put_off_by = Buf.init(16 << 10);
+var put_off_by = Buf.init(64 << 10);
 /// How long the end of a reply waits there: a background agent always ends, so up to 10 min for one; a
 /// bash job may be a server that never exits (an embedder's or a test's), so 30 s for those alone.
 const agent_wait_ms = 10 * std.time.ms_per_min;
@@ -1997,6 +2002,7 @@ fn giveAnswerBefore() void {
 }
 
 fn noAnswerWaits() void {
+    doubts.sorting = false;
     doubts_open = false;
     still_stands = false;
     put_off = false;
@@ -2176,7 +2182,7 @@ fn runSteps() Outcome {
             continue;
         }
         if (!stands) pushAssistant(step);
-        doubts.scan(turn.reasoning.items());
+        if (turn.n > 0 or !doubts.sorting) doubts.scan(turn.reasoning.items());
         if (turn.n > 0) doubts.scan(turn.content.items());
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
@@ -2247,7 +2253,20 @@ fn runSteps() Outcome {
             continue;
         };
         if (turn.n == 0) {
-            if (!blank) {
+            const sorted = doubts.sorting and !blank;
+            if (sorted) {
+                answer.reset();
+                answer.add(answer_before_doubts.items());
+                const c = doubts.sort(turn.content.items());
+                ui.note("{d} doubt{s} sorted under {d} question{s}, {d} set aside as not about what the program does", .{ c.under, if (c.under == 1) "" else "s", c.questions, if (c.questions == 1) "" else "s", c.dropped });
+                if (c.left > 0 and roomToSettle(step) and doubts.askToSortRest(&out)) {
+                    ui.note("{d} left out; asked for {s} once more", .{ c.left, if (c.left == 1) "it" else "them" });
+                    put_off_by.reset();
+                    put_off_by.add(out.items());
+                    addUser(out.items(), "awl");
+                    continue;
+                }
+            } else if (!blank) {
                 answer.add(ui.reply.items());
                 noAnswerWaits();
             }
@@ -2284,6 +2303,14 @@ fn runSteps() Outcome {
             }
             if (asked < 2 and roomToSettle(step)) {
                 didWork(null);
+                const all = doubts.askToSort(&out, answer.items());
+                if (all > 0) {
+                    putOffAnswer(out.items());
+                    if (stands) pushAssistant(step);
+                    ui.note("{d} doubts the model wrote down are not settled; asked it to sort them into questions first", .{all});
+                    addUser(out.items(), "awl");
+                    continue;
+                }
                 const k = doubts.ask(&out, answer.items(), asked > 0);
                 if (k > 0) {
                     asked += 1;
@@ -2298,7 +2325,7 @@ fn runSteps() Outcome {
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
-            if (stands) {
+            if (stands or sorted) {
                 if (still_stands) giveAnswerBefore() else {
                     ui.reply.reset();
                     ui.reply.add(answer.items());
@@ -2308,6 +2335,7 @@ fn runSteps() Outcome {
         }
         _ = ui.freeText(.stdout);
         doubts_open = false;
+        doubts.sorting = false;
         still_stands = still_stands and onlyTodo();
         if (still_stands) answer.add(answer_before_doubts.items());
         if (ask_doubts and before_calls == null) before_calls = folderState();

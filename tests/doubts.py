@@ -167,13 +167,41 @@ def last_only():
     same((r.rc, r.out), (0, "Last answer.\n\nNot settled:\n- left in\n"))
 
 
-def few():
-    """Five at most at a time, the ones about what the task is about first; one said twice is there once."""
-    think = "\n".join(["The comment is unlikely to be read.", "Speed won't matter here.", "The cache folder should be fine.", "I'll assume Python 3.8 is there.", "The name f is probably fine.", "A symlink is unlikely.",
-                       "The task doesn't say what a line with only spaces is, probably not blank.", "Lines with only spaces are unlikely to be blank lines for the task."])
-    r = Run(call("write", path="f.py", content="x", _reasoning=think), {"content": "Done."}, {"content": "Done."}, {"content": "Done."})
-    back = r.sent[2][-1]["content"]
-    assert "\nD1: The task doesn't say what a line with only spaces is" in back and "\nD5: " in back and "\nD6: " not in back and "comment" not in back and back.count("with only spaces") == 1, back
+MANY = "\n".join(["The comment is unlikely to be read.", "Speed won't matter here.", "The cache folder should be fine.", "I'll assume Python 3.8 is there.", "The name f is probably fine.", "A symlink is unlikely.",
+                  "The task doesn't say what a line with only spaces is, probably not blank.", "Lines with only spaces are unlikely to be blank lines for the task."])
+SORT = "\n".join(["Q1: Should a line with only spaces be printed, or left out as blank?", "Lines: D1", "Now: printed", "Q2: Should it follow a symlink, or refuse it?", "Lines: D5, D2", "Dropped:", "- D4, D6: names and comments, not what it does", "- D7: speed is not asked for"])
+MANY_WRITE = call("write", path="f.py", content="x", _reasoning=MANY)
+
+
+def sorted_first():
+    """More than five are sorted into questions first, one said twice is there once; what the model left out is asked for once more, then the questions go back. stdout has only the last answer."""
+    r = Run(MANY_WRITE, {"content": "First answer."}, {"content": SORT, "reasoning": "I guess the port is 8080."}, {"content": "Dropped:\n- D3: which Python runs it is not what it does"}, CHECK,
+            todo(("D8 `python3 f.py` prints it", "done"), ("D9 it follows one", "skip")), {"content": "Last answer."})
+    lines, rest, questions = (r.sent[n][-1]["content"] for n in (2, 3, 4))
+    assert lines.startswith(GIVEN_BACK) and "\nD1: The task doesn't say what a line with only spaces is" in lines and "\nD7: " in lines and "\nD8: " not in lines, lines
+    same(re.findall(r"^D\d+: .*$", rest, re.M), ["D3: I'll assume Python 3.8 is there."])
+    same(re.findall(r"^D\d+: .*$", questions, re.M), ["D8: Should a line with only spaces be printed, or left out as blank?", "D9: Should it follow a symlink, or refuse it?"])
+    same((len(r.sent), r.rc, r.out), (7, 0, "Last answer.\n\nNot settled:\n- it follows one\n"))
+    assert "First answer." in r.err and "Q1: Should" in r.err, r.err
+    same(sorted((x["found"], x["end"]) for x in r.end()["doubts"]), [("question", "done"), ("question", "guess")] + [("read", "dropped")] * 4 + [("read", "sorted")] * 3)
+    out = subprocess.run([AWL, "log", r.session(), "--doubts", "--json"], env={**os.environ, "XDG_STATE_HOME": f"{r.d}/state"}, capture_output=True, text=True).stdout
+    assert len(out.splitlines()) == 7 and "8080" not in out, out
+
+
+def not_sorted():
+    """A model that works on instead, or a request that fails, loses none: the lines go back as they are, or the answer names them."""
+    r = Run(MANY_WRITE, {"content": "Done."}, CHECK, {"content": "Done."}, {"content": "Done."}, {"content": "Done."})
+    same([len(re.findall(r"^D\d+: ", r.sent[n][-1]["content"], re.M)) for n in (2, 4, 5)], [7, 5, 5])
+    r = Run(MANY_WRITE, {"content": "First answer."}, {"status": 400, "content": "no"})
+    assert r.rc == 0 and r.out.startswith("First answer.\n\nNot settled:\n- ") and r.out.endswith("- 2 more like these: awl log SESSION --doubts shows them\n"), (r.out, r.err)
+
+
+def killed_sorted():
+    """Killed after the sorting: the next run has the questions, with their numbers, and none of the lines under them."""
+    a = Run(MANY_WRITE, {"content": "Done."}, {"content": SORT + "\n- D3: not what it does"}, {**CHECK, "delay": 30}, during=at_request(4, signal.SIGKILL))
+    b = Run({"content": "Done."}, {"content": "Done."}, {"content": "Done."}, args=("-c", "-p", "go on"), d=a.d)
+    same(re.findall(r"^D\d+: .*$", b.sent[1][-1]["content"], re.M), re.findall(r"^D\d+: .*$", a.sent[3][-1]["content"], re.M))
+    same(b.end()["doubts_open"], 2)
 
 
 def named():
@@ -433,7 +461,7 @@ def subagent():
 
 
 def log_place():
-    """The place in awl log is the one in which awl gives the doubts back: the same five, in the same order, from a run saved with them off or on."""
+    """The place in awl log is the one in which awl gives the doubts back: in the same order, from a run saved with them off or on."""
     think = " ".join(["The comment is unlikely to be read.", "The cache directory should be fine.", "An exception from the socket is unlikely.", "The spec doesn't say if empty names count, probably not.",
                       "Speed won't matter here.", "I'll assume lines of spaces are blank lines.", "I'll assume the port is 8080."])
     r = Run({**WRITE, "reasoning": think}, {"content": "Done."}, {"content": "Done."}, {"content": "Done."})
@@ -443,7 +471,7 @@ def log_place():
         out = subprocess.run([AWL, "log", x.session(), "--doubts", "--json"], env={**os.environ, "XDG_STATE_HOME": f"{x.d}/state"}, capture_output=True, text=True).stdout
         rows = sorted(map(json.loads, out.splitlines()), key=lambda j: j["place"])
         same([j["place"] for j in rows], list(range(1, 8)))
-        same([j["text"] for j in rows[:5]], asked)
+        same([j["text"] for j in rows], asked)
 
 
 def log_view():
@@ -456,7 +484,7 @@ def log_view():
     assert "left out      1  Blank lines are left out." in text and "named            I'll assume UTF-8" in text, text
 
 
-CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, few, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view, log_place]
+CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, sorted_first, not_sorted, killed_sorted, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view, log_place]
 
 
 def run(f):
