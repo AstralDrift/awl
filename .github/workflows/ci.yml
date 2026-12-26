@@ -5,8 +5,8 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # nightly: aarch64 and the slow and network-heavy jobs (Ubuntu 26.04, every release build, containers,
-    # Arch) run here and by hand, not on each pull request, so mirror and registry outages do not block a merge
+    # nightly: aarch64 and the slow and network-heavy jobs (Ubuntu 26.04, every release build,
+    # containers) run here and by hand, not on each pull request, so mirror and registry outages do not block a merge
     - cron: "17 6 * * *"
   workflow_dispatch:
 
@@ -308,9 +308,13 @@ jobs:
           # uid 0 keeps its capabilities across exec: the bounding set must be empty in the sandbox
           docker run --rm --privileged -e CI=true -v "$PWD":/work "${zig[@]}" -w /work ubuntu:24.04 bash -ec "$deb; mkdir -p /run/user/0; PATH=/opt/zig:\$PATH bash tests/sandbox.sh zig-out/bin/awl"
 
-  # Arch (the developer's desktop is Arch-based). x86_64 only: there is no arm64 image.
+  # Arch, which Omarchy is made from: every suite, on every change. The ruleset for main does not require it, so a
+  # package mirror that is down blocks no merge. x86_64 only: there is no arm64 image.
   arch:
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, tui, sandbox]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -319,12 +323,10 @@ jobs:
         with:
           install_args: zig
       - run: zig build -Doptimize=ReleaseSmall
-      - name: The full sandbox suite on Arch Linux
+      - name: This part's suites on Arch Linux
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          mkdir -p .zig-cache
-          # with the toolchains the sandbox test builds with: cargo, npm, go, and this job's Zig at /opt/zig
-          docker run --rm --privileged -e CI=true -v "$PWD":/work -v "$(mise where zig)":/opt/zig:ro -w /work archlinux:latest bash -ec 'pacman -Sy --noconfirm bubblewrap python git ripgrep fd util-linux curl iproute2 procps-ng tmux diffutils rust go npm >/dev/null; useradd -m tester; u=$(id -u tester); mkdir -p /run/user/$u; chown tester /run/user/$u; chmod -R a+rwX .zig-cache; su tester -c "PATH=/opt/zig:$PATH bash tests/sandbox.sh zig-out/bin/awl && bash tests/nosandbox.sh zig-out/bin/awl"'
+          bash tests/arch.sh ${{ matrix.part }} "$(mise where zig)"
 
   # Every commit on main gets downloadable release binaries (zig build release; same
   # flags as a release, but the Zig comes from mise, not release.sh's checked download).
