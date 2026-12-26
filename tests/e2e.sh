@@ -1856,11 +1856,20 @@ EOF2
 [ $rc -eq 0 ] && [ "$out" = "small done" ] || bad "advisor tool run" "rc=$rc out=$out"
 stop
 kill "$APID" 2>/dev/null; wait "$APID" 2>/dev/null
-# a call that ran is recorded as run, with a hidden file named too; one that could not start (here a command that is too
-# long) takes none of the prompt's calls
+# a call that ran is recorded as run, with a hidden file named too; one that could not start (a command or a model's name
+# that is too long, a prompt that cannot be written whole) takes none of the prompt's calls, and no part of a prompt is sent
 mkdir -p "$W/advrec"
 echo private >"$W/advrec/secret.txt"
 echo '[{"tool_calls":[{"name":"advisor","arguments":{"question":"sound?","files":["secret.txt"]}}]},{"tool_calls":[{"name":"advisor","arguments":{"question":"again?"}}]},{"content":"done"}]' >"$W/advrec.json"
+echo '[{"tool_calls":[{"name":"advisor","arguments":{"question":"sound?","files":["b","b","b","b","b","b","b","b"]}}]},{"tool_calls":[{"name":"advisor","arguments":{"question":"again?"}}]},{"content":"done"}]' >"$W/advbig.json"
+seq 1 20000 >"$W/advrec/b"
+# RLIMIT_FSIZE stops the write to the prompt's memfd; nothing else awl writes here is that long
+serve "$W/advbig.json"
+(cd "$W/advrec" && trap '' XFSZ && ulimit -f 60 && XDG_STATE_HOME=$W/advrec.part AWL_ADVISOR_CMD="cat >>$W/advpart.in; echo ADVICE" AWL_ADVISOR_MAX=1 "$AWL" -p go >/dev/null 2>"$W/err")
+cp "$LOG" "$W/advrec.part.log"
+serve "$W/advrec.json"
+(cd "$W/advrec" && XDG_STATE_HOME=$W/advrec.model AWL_ADVISOR=$(printf 'm%.0s' $(seq 400)) AWL_ADVISOR_MAX=1 "$AWL" -p go >/dev/null 2>"$W/err")
+cp "$LOG" "$W/advrec.model.log"
 for how in runs long; do
   serve "$W/advrec.json"
   cmd="cat >$W/advrec.in; echo ADVICE"
@@ -1880,6 +1889,11 @@ given = open(sys.argv[1] + "/advrec.in").read()
 assert "secret.txt" in given and "private" not in given, given[-300:]
 assert got[0][0] == "ok" and got[0][1] != "sandbox" and ran[0].startswith("ADVICE") and "has answered 1 times" in ran[1], (got, ran)
 assert all("AWL_ADVISOR_CMD is too long" in x for x in long), [x[:200] for x in long]
+model, part = told("model"), told("part")
+assert all(x.startswith("not run: the subagent could not start (its environment or the model name is too large)") for x in model), [x[:200] for x in model]
+assert part[0].startswith("not run: the subagent's prompt could not be passed on whole") and part[1].startswith("ADVICE"), [x[:200] for x in part]
+given = open(sys.argv[1] + "/advpart.in").read()
+assert "again?" in given and "sound?" not in given, given[:300]
 EOF
 # AWL_ADVISOR_CMD: any headless command; the prompt on its stdin, its stdout the advice.
 cat >"$W/adv-cmd.json" <<'EOF2'

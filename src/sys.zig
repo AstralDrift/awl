@@ -286,14 +286,10 @@ test "configPath: a relative or empty XDG_CONFIG_HOME is ignored" {
     try std.testing.expectEqualStrings("", configPath(&b, "awl/a"));
 }
 
-/// Build a child environment in `buf` from `src`: every variable whose name
-/// starts with "AWL_" is dropped, the rest is passed through. Entries that do
-/// not fit `buf` are dropped. No allocation.
 pub fn childEnvp(src: []const [*:0]const u8, own: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
-    const buf = envRoom(own, src.len + 1) orelse own;
+    const buf = envInChild(own, src.len + 1);
     var n: usize = 0;
     for (src) |e| {
-        if (n + 1 >= buf.len) break;
         if (std.mem.startsWith(u8, std.mem.span(e), "AWL_")) continue;
         buf[n] = e;
         n += 1;
@@ -304,6 +300,13 @@ pub fn childEnvp(src: []const [*:0]const u8, own: []?[*:0]const u8) [*:null]cons
 
 pub fn envRoom(own: []?[*:0]const u8, n: usize) ?[]?[*:0]const u8 {
     return if (n <= own.len) own else std.heap.page_allocator.alloc(?[*:0]const u8, n) catch null;
+}
+
+pub fn envInChild(own: []?[*:0]const u8, n: usize) []?[*:0]const u8 {
+    return envRoom(own, n) orelse {
+        _ = written(stderr, "awl: no memory for the environment: not started\n");
+        linux.exit_group(127);
+    };
 }
 
 test "childEnvp: more variables than the caller has room for all go along" {

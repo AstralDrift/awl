@@ -1361,13 +1361,6 @@ const image_gone = "[image elided to save context; read its file again to see it
 const elided = "[old tool output elided to save context; rerun the tool if you need it]"; // no view (sessions off)
 const elided_at = "[old tool output elided to save context; it is in {s} lines {d}-{d}: read it there (offset={d}, limit={d}) instead of rerunning the tool]";
 
-/// When the prompt passes 60% of the window, replace the oldest large tool
-/// outputs with a placeholder until the estimate drops under 40%. The last
-/// 8 messages are never touched. The session log keeps the full text.
-/// Editing an old message makes the server's prefix cache miss from there on
-/// (the oldest output sits near the top, so nearly the whole prompt is read
-/// again), so below the reset point it only happens when it frees at least 10% of the
-/// window; from there on, where the alternative is a context reset, any saving goes.
 fn stringEnd(json: []const u8) ?usize {
     if (json.len == 0 or json[0] != '"') return null;
     var i: usize = 1;
@@ -1381,6 +1374,13 @@ test "stringEnd: the closing quote, past escaped ones" {
     }
 }
 
+/// When the prompt passes 60% of the window, replace the oldest large tool
+/// outputs with a placeholder until the estimate drops under 40%. The last
+/// 8 messages are never touched. The session log keeps the full text.
+/// Editing an old message makes the server's prefix cache miss from there on
+/// (the oldest output sits near the top, so nearly the whole prompt is read
+/// again), so below the reset point it only happens when it frees at least 10% of the
+/// window; from there on, where the alternative is a context reset, any saving goes.
 /// Only with AWL_ELIDE=on: by default nothing old is edited and the one reset frees the context.
 var new_offs_mem = Buf.init(max_index * @sizeOf(usize));
 var new_offs: []usize = &.{}; // elide()'s offsets, kept only if it goes ahead
@@ -5308,6 +5308,28 @@ test "reasoning window strips the oldest turns' reasoning, escaped quotes and al
     keep_reasoning = 0;
     dropOldReasoning();
     try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[]}", message(3));
+}
+
+test "elide: the trimmed message is JSON with the call's own id, a double quote in it too" {
+    const saved = .{ elide_on, ctx_limit };
+    defer elide_on, ctx_limit = saved;
+    defer clear();
+    clear();
+    add("{\"role\":\"user\",\"content\":\"go\"}", .{});
+    for (0..20) |_| add("{\"role\":\"tool\",\"tool_call_id\":\"a\\\"b\\\\\",\"content\":\"" ++ "some words " ** 90 ++ "\"}", .{});
+    elide_on = true;
+    guess(history, n_msgs);
+    ctx_limit = ctxTokens() * 10 / 7;
+    elide();
+    const M = struct { role: []const u8, tool_call_id: []const u8, content: []const u8 };
+    var cut: usize = 0;
+    for (1..n_msgs) |i| {
+        const m = try std.json.parseFromSlice(M, std.testing.allocator, message(i), .{});
+        defer m.deinit();
+        try std.testing.expectEqualStrings("a\"b\\", m.value.tool_call_id);
+        cut += @intFromBool(std.mem.startsWith(u8, m.value.content, "[old tool output elided"));
+    }
+    try std.testing.expect(cut > 0 and cut <= 12);
 }
 
 test "the reasoning window takes from the count what the dropped reasoning put in" {

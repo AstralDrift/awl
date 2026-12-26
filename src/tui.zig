@@ -4273,7 +4273,7 @@ const Editor = struct {
         const k = @min(n, al.len);
         for (list[0..k], 0..) |x, i| al[i] = x;
         self.aside();
-        const choice = pick(if (n < max_items) "attach a file" else std.fmt.comptimePrint("attach a file (only {d} are listed)", .{max_items}), al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
+        const choice = pick(if (n <= max_items) "attach a file" else std.fmt.comptimePrint("attach a file (only {d} are listed)", .{max_items}), al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
         const path = al[choice];
         self.cut(s, self.cur);
         self.insert("@");

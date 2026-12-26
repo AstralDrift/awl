@@ -3483,17 +3483,43 @@ killed_in_a_turn()
 
 
 def many_files():
-    """The @ picker has every file of a project whose names are over 64 KB together."""
-    t = Tui([], run=("/bin/sh", "-c", 'mkdir parts && (cd parts && seq -f "component-%05g-controller.tsx" 3001 | xargs touch) && exec "$0"', AWL), rows=30, cols=100)
-    t.send("@parts/component-0\t")
-    t.until("attach a file")
-    t.send("1500-")
-    got = t.until("component-01500-controller.tsx")
-    check("@: the picker has the files in the middle of a long list", got and re.search(rb" of 300\d ", t.out) is not None, t.plain()[-300:])
-    t.close()
+    """The @ picker has every file of a project whose names are over 64 KB together; it says so only when it left some out."""
+    def picker(n, query):
+        t = Tui([], run=("/bin/sh", "-c", 'mkdir -p proj/parts && cd proj && (cd parts && seq -f "component-%%05g-controller.tsx" %d | xargs touch) && exec "$0"' % n, AWL), rows=30, cols=100)
+        t.send("@parts/component-0\t")
+        t.until("attach a file")
+        t.send(query)
+        found = t.until("component-0%scontroller.tsx" % query)
+        said = t.plain()
+        t.close()
+        return found, " of %d " % min(n, 20000) in said, "only 20000 are listed" in said
+
+    got = [picker(n, q) for n, q in ((3001, "1500-"), (20000, "9999-"), (20001, "1500-"))]
+    check("@: the picker has the files in the middle of a long list, and says when it left some out", got == [(True, True, False), (True, True, False), (True, True, True)], got)
 
 
 many_files()
+
+
+def prefixes_used_up():
+    """p on a 17th prefix: there is room for 16, so awl says that it asks again, and does."""
+    cmds = ["cat /dev/null", "basename x", "cut -c1 /dev/null", "df .", "diff /dev/null /dev/null", "dirname x", "echo x", "file .", "grep x /dev/null",
+            "head /dev/null", "ls", "md5sum /dev/null", "nl /dev/null", "pwd", "stat .", "tail /dev/null", "wc /dev/null", "wc -l /dev/null", "ls -a"]
+    t = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": c}} for c in part]} for part in (cmds[:10], cmds[10:])] + [{"content": "all ran"}], AWL_MODE="ask", AWL_SANDBOX="off")
+    t.send("go\r")
+    for k in range(18):
+        t.until(ASKS)
+        time.sleep(READ)
+        t.out = t.out[t.out.rfind(ASKS.encode()) + len(ASKS):] if k < 17 else t.out
+        t.send("p" if k < 17 else "n")
+    done = t.until("all ran", 10)
+    said = t.plain()
+    ran = [x["content"] for x in t.reqs()[-1]["messages"] if x["role"] == "tool"]
+    check("p on a 17th prefix: allowed once, said to ask again, and asked again; the first 16 run", done and "allowed this once: no room to keep `wc`" in said and "declined" in ran[17] and "declined" not in ran[16] + ran[18], (said[-600:], [x[:40] for x in ran]))
+    t.close()
+
+
+prefixes_used_up()
 
 
 def blank_job_title():
