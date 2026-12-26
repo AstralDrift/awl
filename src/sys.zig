@@ -289,7 +289,8 @@ test "configPath: a relative or empty XDG_CONFIG_HOME is ignored" {
 /// Build a child environment in `buf` from `src`: every variable whose name
 /// starts with "AWL_" is dropped, the rest is passed through. Entries that do
 /// not fit `buf` are dropped. No allocation.
-pub fn childEnvp(src: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+pub fn childEnvp(src: []const [*:0]const u8, own: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+    const buf = envRoom(own, src.len + 1) orelse own;
     var n: usize = 0;
     for (src) |e| {
         if (n + 1 >= buf.len) break;
@@ -299,6 +300,20 @@ pub fn childEnvp(src: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]cons
     }
     buf[n] = null;
     return @ptrCast(buf.ptr);
+}
+
+pub fn envRoom(own: []?[*:0]const u8, n: usize) ?[]?[*:0]const u8 {
+    return if (n <= own.len) own else std.heap.page_allocator.alloc(?[*:0]const u8, n) catch null;
+}
+
+test "childEnvp: more variables than the caller has room for all go along" {
+    var src: [1200][*:0]const u8 = @splat("X=1");
+    src[7] = "AWL_KEY=k";
+    src[src.len - 1] = "LAST=1";
+    var buf: [1024]?[*:0]const u8 = undefined;
+    const got = std.mem.span(childEnvp(&src, &buf));
+    try std.testing.expectEqual(src.len - 1, got.len);
+    try std.testing.expectEqualStrings("LAST=1", std.mem.span(got[got.len - 1].?));
 }
 
 /// A desktop helper awl runs itself, outside the sandbox (notify-send, wl-paste, xclip): from

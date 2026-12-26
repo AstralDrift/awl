@@ -3471,6 +3471,20 @@ def killed_in_a_turn():
 killed_in_a_turn()
 
 
+def many_files():
+    """The @ picker has every file of a project whose names are over 64 KB together."""
+    t = Tui([], run=("/bin/sh", "-c", 'mkdir parts && (cd parts && seq -f "component-%05g-controller.tsx" 3001 | xargs touch) && exec "$0"', AWL), rows=30, cols=100)
+    t.send("@parts/component-0\t")
+    t.until("attach a file")
+    t.send("1500-")
+    got = t.until("component-01500-controller.tsx")
+    check("@: the picker has the files in the middle of a long list", got and re.search(rb" of 300\d ", t.out) is not None, t.plain()[-300:])
+    t.close()
+
+
+many_files()
+
+
 def blank_job_title():
     """A job whose command starts with more spaces than its title keeps."""
     x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": " " * 320 + "sleep 3", "background": True}}]}, {"content": "started it"}])

@@ -365,10 +365,12 @@ pub fn ownGit(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
     return spawn(&argv, 600_000, out, .bash, sandbox.on, null);
 }
 
+pub const max_files = 20000;
+
 /// The project's files for the @file picker (fd: respects .gitignore), one per line.
 pub fn listFiles(out: *Buf) bool {
     if (!have_fd) return false;
-    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", "20000", "--print0" };
+    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", std.fmt.comptimePrint("{d}", .{max_files}), "--print0" };
     return spawn(&argv, 5_000, out, .find, false, null) catch false;
 }
 
@@ -876,9 +878,11 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         }
         var q = Buf.init(1 << 20);
         defer q.free();
+        const before_files = verdict;
         try advisorPrompt(p.question.v, p.files orelse &.{}, &q);
-        advisor.used += 1;
+        verdict = before_files;
         var s = startSub(args, q.items(), sp, out, true, 1) orelse return r;
+        advisor.used += 1;
         defer if (s.err >= 0) sys.close(s.err);
         r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
             endSub(&s, null);
@@ -4465,7 +4469,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (pp[1] >= 0) sys.close(pp[1]);
     defer if (pp[0] >= 0) sys.close(pp[0]);
 
-    const head_cap: usize = if (kind == .bash) 8 * 1024 else if (kind == .agy) out.cap - out.len else out_cap / 2;
+    const head_cap: usize = if (kind == .bash) 8 * 1024 else if (kind == .agy or kind == .find) out.cap - out.len else out_cap / 2;
     const tail_cap: usize = if (kind == .bash) 12 * 1024 else tail_ring.len;
     const base = out.len;
     // bash: tee everything into a log file; kept only if the output gets cut.
@@ -6616,6 +6620,9 @@ test "fetch: where a redirect leads, from a page with a query too" {
         var b: [64]u8 = undefined;
         try t.expectEqualStrings(c[2], try redirectUrl(&b, c[0], c[1]));
     }
+}
+
+test "fetch: a redirect whose URL does not fit is an error, not a cut URL" {
     var small: [8]u8 = undefined;
     try t.expectError(error.NoSpaceLeft, redirectUrl(&small, "http://h/", "a"));
 }

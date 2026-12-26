@@ -2759,7 +2759,7 @@ fn pastedKey() dash.Key {
 
 var editor: ?*Editor = null; // set in the interactive prompt; pickers read keys through it
 
-const max_items = 4096;
+const max_items = tools.max_files;
 
 fn lower(c: u8) u8 {
     return std.ascii.toLower(c);
@@ -4221,10 +4221,10 @@ const Editor = struct {
     /// The project's files (fd), filtered by what follows the @; the choice replaces
     /// the word at `s`. False when fd is missing (the caller lists the folder instead).
     fn filePicker(self: *Editor, s: usize, typed: []const u8) bool {
-        var o = Buf.init(1 << 20);
+        var o = Buf.init(64 << 20);
         defer o.free();
         if (!tools.listFiles(&o)) return false;
-        var names = Buf.init(20001 * @sizeOf([]const u8));
+        var names = Buf.init((max_items + 1) * @sizeOf([]const u8));
         defer names.free();
         var it = std.mem.splitScalar(u8, o.items(), 0);
         var n: usize = 0;
@@ -4243,7 +4243,7 @@ const Editor = struct {
         const k = @min(n, al.len);
         for (list[0..k], 0..) |x, i| al[i] = x;
         self.aside();
-        const choice = pick("attach a file", al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
+        const choice = pick(if (n < max_items) "attach a file" else std.fmt.comptimePrint("attach a file (only {d} are listed)", .{max_items}), al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
         const path = al[choice];
         self.cut(s, self.cur);
         self.insert("@");

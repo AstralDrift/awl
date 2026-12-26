@@ -1856,6 +1856,31 @@ EOF2
 [ $rc -eq 0 ] && [ "$out" = "small done" ] || bad "advisor tool run" "rc=$rc out=$out"
 stop
 kill "$APID" 2>/dev/null; wait "$APID" 2>/dev/null
+# a call that ran is recorded as run, with a hidden file named too; one that could not start (here a command that is too
+# long) takes none of the prompt's calls
+mkdir -p "$W/advrec"
+echo private >"$W/advrec/secret.txt"
+echo '[{"tool_calls":[{"name":"advisor","arguments":{"question":"sound?","files":["secret.txt"]}}]},{"tool_calls":[{"name":"advisor","arguments":{"question":"again?"}}]},{"content":"done"}]' >"$W/advrec.json"
+for how in runs long; do
+  serve "$W/advrec.json"
+  cmd="cat >$W/advrec.in; echo ADVICE"
+  [ $how = runs ] || cmd="$cmd #$(printf 'x%.0s' $(seq 5000))"
+  (cd "$W/advrec" && XDG_STATE_HOME=$W/advrec.$how AWL_ADVISOR_CMD=$cmd AWL_ADVISOR_MAX=1 AWL_SANDBOX_HIDE=secret.txt "$AWL" -p go >/dev/null 2>"$W/err")
+  cp "$LOG" "$W/advrec.$how.log"
+done
+python3 - "$W" 2>"$W/pe" <<'EOF' && ok "advisor tool: a call that ran is recorded as run, and one that could not start is not counted" || bad "advisor records" "$(tail -2 "$W/pe") $(tail -3 "$W/err")"
+import glob, json, sys
+def told(how):
+    m = [json.loads(l) for l in open("%s/advrec.%s.log" % (sys.argv[1], how))][-1]["messages"]
+    return [x["content"] for x in m if x["role"] == "tool"]
+r = [json.loads(l) for l in open(glob.glob(sys.argv[1] + "/advrec.runs/awl/sessions/*.jsonl")[0])]
+got = [(x["status"], x.get("by")) for x in r if x.get("awl") == "tool"]
+ran, long = told("runs"), told("long")
+given = open(sys.argv[1] + "/advrec.in").read()
+assert "secret.txt" in given and "private" not in given, given[-300:]
+assert got[0][0] == "ok" and got[0][1] != "sandbox" and ran[0].startswith("ADVICE") and "has answered 1 times" in ran[1], (got, ran)
+assert all("AWL_ADVISOR_CMD is too long" in x for x in long), [x[:200] for x in long]
+EOF
 # AWL_ADVISOR_CMD: any headless command; the prompt on its stdin, its stdout the advice.
 cat >"$W/adv-cmd.json" <<'EOF2'
 [{"tool_calls":[{"name":"advisor","arguments":{"question":"review this","files":["auth.py"]}}]},
@@ -5703,6 +5728,21 @@ got = [x["content"] for x in m if x["role"] == "tool"][0]
 assert got.startswith("done\n") and "background" not in got, got
 EOF
 stop
+
+# 8z0a. a prompt on stdin that breaks off (a read error after its first part) is not sent as the whole
+echo '[{"content":"answered half a prompt"}]' >"$W/half.json"
+serve "$W/half.json"
+out=$(cd "$W" && python3 - "$AWL" 2>&1 <<'EOF'
+import os, pty, subprocess, sys, tty
+m, s = pty.openpty()  # its other end closed, a terminal's master gives what was written, then an error
+tty.setraw(s)
+os.write(s, b"delete everything but")
+os.close(s)
+r = subprocess.run([sys.argv[1], "--sub"], stdin=m, capture_output=True, text=True, timeout=30)
+print(r.returncode, r.stdout, r.stderr)
+EOF
+)
+[ ! -s "$LOG" ] && grep -q '^2 ' <<<"$out" && grep -q 'the prompt on stdin broke off' <<<"$out" && ok "a prompt on stdin that breaks off is not sent, and awl says so" || bad "half a prompt" "$out $(head -c 300 "$LOG")"
 
 # 8z. fetch: a redirect is followed, HTML comes back as text, the text is saved in the named file;
 # AWL_NETWORK=off refuses it before any connection
