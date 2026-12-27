@@ -3,6 +3,8 @@
 `arena/` holds the task runner, reports, and the scripts that measure a change to awl.
 How to run a tier: [docs/benchmarks.md](../docs/benchmarks.md).
 
+`python3 arena/measure_undo.py` measures what the snapshots for `/undo` add to a command in trees of 100, 10k and 100k files (no model; run it on a quiet machine).
+
 ## Mining sessions (`arena/mine.py`)
 
     python3 arena/mine.py SESSIONS... [--by model,tier,task] [--results FILE]
