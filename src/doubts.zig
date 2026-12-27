@@ -9,6 +9,7 @@ pub var in_prompt = false;
 pub var acted = false;
 pub var over = false;
 pub var task: ?*const fn (*Buf) void = null;
+pub var fileSum: ?*const fn ([]const u8) ?u64 = null;
 
 const held_max = 1024;
 const asked_max = 5;
@@ -176,6 +177,7 @@ pub fn clear() void {
     sorting = false;
     sorts = 0;
     settling = false;
+    forgetFinished();
     ran.reset();
 }
 
@@ -184,6 +186,7 @@ pub fn newRun() void {
     sorting = false;
     sorts = 0;
     settling = false;
+    forgetFinished();
     for (list[0..n]) |*d| d.earlier = isAside(d);
     if (over) return;
     acted = false;
@@ -848,6 +851,19 @@ fn cites(from: usize, said: []const u8) ?Cited {
 
 fn settles(d: *const Doubt, said: []const u8, own: []const u8) Proof {
     if (ran.full()) return .yes;
+    var i: usize = 0;
+    while (i < said.len) {
+        const q = quoteAt(said, i) orelse {
+            i += 1;
+            continue;
+        };
+        i = q.end;
+        if (cites(d.from, q.said) != null) return .yes;
+    }
+    return inTask(d, said, own);
+}
+
+fn inTask(d: *const Doubt, said: []const u8, own: []const u8) Proof {
     var words = Buf.init(16 << 20);
     defer words.free();
     if (task) |f| {
@@ -867,7 +883,6 @@ fn settles(d: *const Doubt, said: []const u8, own: []const u8) Proof {
             continue;
         };
         i = q.end;
-        if (cites(d.from, q.said) != null) return .yes;
         var line = Buf.init(q.said.len + 1);
         defer line.free();
         oneLine(q.said, &line);
@@ -885,6 +900,55 @@ fn settles(d: *const Doubt, said: []const u8, own: []const u8) Proof {
         beside = true;
     }
     return if (beside) .beside else .none;
+}
+
+const Finished = struct { at: usize, len: usize, sum: u64 };
+var finished: [64]Finished = undefined;
+var finished_n: usize = 0;
+var given = false;
+var late_said = false;
+
+fn keepFinished() void {
+    if (given) return;
+    given = true;
+    const sum = fileSum orelse return;
+    var from: usize = 0;
+    var it = std.mem.splitScalar(u8, ran.items(), '\n');
+    next: while (it.next()) |l| : (from += l.len + 1) {
+        if (l.len == 0 or !paths_at.isSet(from) or isTest(l)) continue;
+        for (finished[0..finished_n]) |f| if (std.mem.eql(u8, pathOf(f), l)) continue :next;
+        if (finished_n == finished.len) return;
+        finished[finished_n] = .{ .at = from, .len = l.len, .sum = sum(l) orelse continue };
+        finished_n += 1;
+    }
+}
+
+fn isTest(path: []const u8) bool {
+    const folder = std.fs.path.basename(std.fs.path.dirname(path) orelse "");
+    return for ([_][]const u8{ folder, std.fs.path.basename(path) }) |x| {
+        if (std.ascii.indexOfIgnoreCase(x, "test") != null) break true;
+    } else false;
+}
+
+fn forgetFinished() void {
+    finished_n = 0;
+    given = false;
+    late_said = false;
+}
+
+fn pathOf(f: Finished) []const u8 {
+    return ran.items()[f.at..][0..f.len];
+}
+
+fn changedLate(out: *Buf) usize {
+    const sum = fileSum orelse return 0;
+    var k: usize = 0;
+    for (finished[0..finished_n]) |f| {
+        if (sum(pathOf(f)) == f.sum) continue;
+        out.print("{s}`{s}`", .{ if (k == 0) "" else ", ", pathOf(f) });
+        k += 1;
+    }
+    return k;
 }
 
 fn numbered(whole: []const u8) struct { u32, []const u8 } {
@@ -917,8 +981,11 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
         d.cited = null;
     }
     d.number();
-    if (d.isOpen() or again) d.state = .open else return d;
     const done = eq(u8, status, "done");
+    if (d.isOpen() or again) d.state = .open else {
+        if (done and d.state == .done) quotedLater(d, said, why);
+        return d;
+    }
     if (!done and !eq(u8, status, "skip")) return d;
     var own = Buf.init(said.len + 1);
     defer own.free();
@@ -936,12 +1003,41 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
         d.state = if (done) .done else .guess;
         d.cited = if (done) citedAt(d.from, said) else null;
         d.note_n = clip(&d.note_b, said);
+        if (done) sayLate(why, said, inTask(d, said, own.items()) == .yes);
     }
     return d;
 }
 
+fn quotedLater(d: *Doubt, said: []const u8, why: *Buf) void {
+    var b: [text_max]u8 = undefined;
+    const now = b[0..clip(&b, said)];
+    if (std.mem.eql(u8, now, d.note_b[0..d.note_n])) return;
+    var own = Buf.init(said.len + 1);
+    defer own.free();
+    ownWords(d, said, &own);
+    if (inTask(d, said, own.items()) != .yes) return;
+    @memcpy(d.note_b[0..now.len], now);
+    d.note_n = now.len;
+    sayLate(why, said, true);
+}
+
+fn sayLate(why: *Buf, said: []const u8, by_the_task: bool) void {
+    const both = has(said, &.{"both"});
+    if (by_the_task or both) if (fileSum) |sum| for (finished[0..finished_n]) |*f| {
+        if (!by_the_task and std.mem.indexOf(u8, said, std.fs.path.basename(pathOf(f.*))) == null) continue;
+        f.sum = sum(pathOf(f.*)) orelse f.sum;
+    };
+    if (late_said) return;
+    var files = Buf.init(64 << 10);
+    defer files.free();
+    if (changedLate(&files) == 0) return;
+    late_said = true;
+    why.print("\nYou changed {s} after your answer, and no line quotes words of the task for it" ++ late_tail, .{files.items()});
+}
+
 const tests_say = "a guess about what tests check settles nothing. Say what the task's words, the code or a check of the case itself show, or skip it and say what goes wrong if you took it wrong.";
 const no_answer = "the words you quoted are in the task, but nothing says how they answer this. Quote the ones that do and say what they answer, or run the check.";
+const late_tail = ". If it was wrong by the task's words, quote them in a line of its own. If it crashed or failed a test that was there before, keep the change and say so in your answer. Else put back what was there, and say in your answer what the other reading would be.";
 const no_proof = "its text has to quote, in `backticks`, the command you ran, the file you read or the file you built for both readings since it was listed, or the task's own words. Run the check now (again, if you ran it before), or skip it: then the answer names it as a guess.";
 
 pub fn rest(out: *Buf) usize {
@@ -960,7 +1056,7 @@ const ask_head =
 ;
 const ask_tail =
     \\
-    \\Settle each one now, in one of three ways: run a check that comes out differently if you are wrong (a test of only the version you picked shows nothing); find the words of the task or the code that answer it; or, where two readings make sense, build what fits both. If the work turns out to be right, close the doubt and leave the code as it is: change only what is shown to be wrong or fits one reading alone. That something is unlikely settles nothing, nor does a guess about what tests check.
+    \\Settle each one now, in one of three ways: run a check that comes out differently if you are wrong (a test of only the version you picked shows nothing); find the words of the task or the code that answer it; or, where two readings make sense, build what fits both. If the work turns out to be right, close the doubt and leave the code as it is. What it does now stays, unless words of the task show that it is wrong, or it crashes or fails a test that was there before you began: name those words or that run in the todo line. Another reading, how another project does it or a test of your own is no reason to change it: add what fits both readings beside it, or skip the doubt and say what the other reading would be. That something is unlikely settles nothing, nor does a guess about what tests check.
     \\Then send them with todo, each text starting with its number. done: name in `backticks` the command you ran, the file you read or the file you built for both readings just now, or quote the words of the task that answer it, and say what you tried and what came out. skip: only for one that cannot be settled here; say what you took and what goes wrong if that is not right. awl puts the skipped ones into your answer as you wrote them, so write them for the person who reads it.
     \\After that give your final answer again, all of it.]
 ;
@@ -1187,6 +1283,7 @@ pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
         if (k == asked_max) break;
     }
     if (k == 0) return 0;
+    keepFinished();
     out.add(if (again) again_tail else ask_tail);
     showEarlier(out);
     return k;
@@ -1403,6 +1500,12 @@ pub fn finish(out: *Buf, answer: []const u8) Count {
         out.add(" (written while the model settled its questions; nothing shows that it was settled");
         out.add(if (asides > 1) ": awl log SESSION --doubts shows them)" else ")");
     }
+    var files = Buf.init(64 << 10);
+    defer files.free();
+    if (changedLate(&files) > 0) {
+        head(out);
+        out.print("\n- Changed after the first answer, while the model settled its doubts, with no words of yours quoted for it: {s}", .{files.items()});
+    }
     return c;
 }
 
@@ -1520,6 +1623,7 @@ fn start() void {
     last_id = 0;
     on = true;
     task = null;
+    fileSum = null;
 }
 
 fn stop() void {
@@ -1527,6 +1631,7 @@ fn stop() void {
     last_id = 0;
     on = false;
     task = null;
+    fileSum = null;
 }
 
 fn expectFound(text: []const u8, want: []const []const u8) !void {
@@ -1593,6 +1698,50 @@ fn sent(text: []const u8, s: []const u8, why: *Buf) []const u8 {
 
 fn testTask(out: *Buf) void {
     out.add("Print one line per user,\n  sorted by name. Empty names are left out.");
+}
+
+var test_files: [3]u64 = undefined;
+
+fn testSum(path: []const u8) ?u64 {
+    return for ([_][]const u8{ "src/a.py", "b.py", "a_test.py" }, test_files) |name, x| (if (std.mem.eql(u8, name, path)) break x) else null;
+}
+
+test "a finished file that is changed while doubts are settled is told, unless words of the task are quoted or it is put back" {
+    for ([_]enum { kept, changed, fits_both, by_the_task, quoted_later, again_after_the_quote, put_back, own_test }{ .kept, .changed, .fits_both, .by_the_task, .quoted_later, .again_after_the_quote, .put_back, .own_test }) |how| {
+        start();
+        defer stop();
+        task = &testTask;
+        fileSum = &testSum;
+        test_files = .{ 1, 2, 3 };
+        var out = Buf.init(1 << 16);
+        defer out.free();
+        var why = Buf.init(1 << 12);
+        defer why.free();
+        acted = true;
+        scan("It is unlikely that an empty name comes up.");
+        for ([_][]const u8{ "src/a.py", "b.py", "a_test.py", "gone.py" }) |p| {
+            var b: [64]u8 = undefined;
+            _ = did("write", try std.fmt.bufPrint(&b, "{{\"path\":\"{s}\",\"content\":\"x\"}}", .{p}));
+        }
+        try t.expectEqual(1, ask(&out, "Done.", false));
+        test_files[if (how == .own_test) 2 else 0] += @intFromBool(how != .kept);
+        _ = did("bash", "{\"command\":\"python3 src/a.py\"}");
+        const quoted = "D1 `python3 src/a.py` leaves it out, as \"Empty names are left out\" says";
+        const line = if (how == .by_the_task) quoted else if (how == .fits_both) "D1 fits both readings, there is a flag: `src/a.py`" else "D1 `python3 src/a.py` leaves an empty name out";
+        try t.expectEqual(State.done, take(line, "done", &why).?.state);
+        try t.expectEqual(how == .changed or how == .put_back or how == .quoted_later or how == .again_after_the_quote, std.mem.startsWith(u8, why.items(), "\nYou changed `src/a.py` after your answer"));
+        if (how == .put_back) test_files[0] = 1;
+        why.reset();
+        if (how == .quoted_later or how == .again_after_the_quote) _ = take(quoted, "done", &why);
+        if (how == .again_after_the_quote) {
+            test_files[0] += 1;
+            _ = take(quoted, "done", &why);
+        }
+        try t.expectEqual(0, why.len);
+        out.reset();
+        try t.expectEqual(0, finish(&out, "Done.").open);
+        try t.expectEqualStrings(if (how == .changed or how == .again_after_the_quote) "Not settled:\n- Changed after the first answer, while the model settled its doubts, with no words of yours quoted for it: `src/a.py`" else "", out.items());
+    }
 }
 
 test "settled only by what ran after it was given back, or by the task's words" {

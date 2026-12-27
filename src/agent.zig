@@ -543,6 +543,7 @@ pub fn init(cwd: []const u8) void {
     endPart(.rest);
     tellEffortFiles();
     doubts.task = &userWords;
+    doubts.fileSum = &fileSum;
 }
 
 fn gaveSkills(dir: []const u8, bytes: usize, found: []const skills.Skill, listed: usize) void {
@@ -970,6 +971,14 @@ pub fn resume_(path: []const u8) !usize {
     if (msgs.len != whole) n_load_sizes = 0;
     recall();
     return n;
+}
+
+fn fileSum(path: []const u8) ?u64 {
+    var b = Buf.init(16 << 20);
+    defer b.free();
+    const room = b.extend(16 << 20);
+    const text = readGit(path, room) catch return null;
+    return if (text.len == room.len) null else std.hash.Wyhash.hash(0, text);
 }
 
 fn userWords(o: *Buf) void {

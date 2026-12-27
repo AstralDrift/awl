@@ -416,6 +416,19 @@ def deadline():
     assert SPACES in r.out, r.out
 
 
+def finished_stays():
+    """Work that is changed while doubts are settled, with no words of the task for it, is told to the model and named in the answer; put back, it is not."""
+    q = "The task doesn't say what a line with only spaces is, I'll go with keeping it."
+    first, other = call("write", path="f.py", content="x", _reasoning=q), call("bash", command="echo y > f.py")
+    closed = todo(("D1 `cat f.py` shows it", "done"))
+    look, last = call("bash", command="cat f.py"), {"content": "All done."}
+    r = Run(first, {"content": "Done."}, other, look, closed, last)
+    assert "\nYou changed `f.py` after your answer" in r.results()[-1], r.results()
+    assert r.out.startswith("All done.\n\nNot settled:\n- Changed after the first answer") and r.out.endswith(": `f.py`\n"), r.out
+    r = Run(first, {"content": "Done."}, other, look, closed, call("write", path="f.py", content="x"), last)
+    same(r.out, "All done.\n")
+
+
 def killed():
     """awl -c after a run that was killed: its doubt is held again. After one that ended it is not."""
     stop = at_request(2, signal.SIGKILL)
@@ -508,7 +521,7 @@ def log_view():
     assert "left out      1  Blank lines are left out." in text and "named            I'll assume UTF-8" in text, text
 
 
-CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, sorted_first, not_sorted, killed_sorted, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, evidence, steps, deadline, killed, list_killed, subagent, log_view, log_place]
+CHECKS = [settled, task_words, guessed, ignored, fits_both, finished_stays, tests_guess, last_only, sorted_first, not_sorted, killed_sorted, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, evidence, steps, deadline, killed, list_killed, subagent, log_view, log_place]
 
 
 def run(f):
