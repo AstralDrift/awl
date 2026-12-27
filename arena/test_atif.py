@@ -298,6 +298,53 @@ def main():
           gstep.get("extra", {}).get("missing_results") == ["a"], gstep.get("extra"))
     validate(gt, "missing first result")
 
+    # --- records between two results of one reply; a third call, in the second session, has no result ---
+    def call(i):
+        return {"id": i, "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"echo\"}"}}
+
+    for ids, gone in (("ab", None), ("abc", ["c"])):
+        between = write_session(W, f"20261212-16152{len(ids)}-2c.jsonl", [
+            {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+            rec("prompt", t0, by="user"),
+            {"role": "user", "content": "calls"},
+            rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+            {"role": "assistant", "content": "", "tool_calls": [call(i) for i in ids]},
+            rec("tool", t0, ms=5, tool="bash", status="ok", exit=0),
+            {"role": "tool", "tool_call_id": "a", "content": "a"},
+            rec("job", t0, job=1, end="exited", exit=0),
+            rec("mode", t0, mode="auto", by="approval"),
+            rec("network", t0, network="on"),
+            rec("approval", t0, ms=3, answer="yes", by="user", **{"for": "command"}),
+            rec("tool", t0, ms=6, tool="bash", status="failed", exit=3),
+            {"role": "tool", "tool_call_id": "b", "content": "b"},
+            rec("job", t0, job=2, end="stopped"),
+            rec("prompt", t0, by="steer"),
+            {"role": "user", "content": "go on"},
+            rec("request", t0, ms=20, model="m1", **{"in": 30, "out": 5, "cached": 0}),
+            {"role": "assistant", "content": "", "tool_calls": [call("d")]},
+            rec("tool", t0, ms=7, tool="bash", status="ok", exit=0),
+            {"role": "tool", "tool_call_id": "d", "content": "d"},
+            rec("request", t0, ms=30, model="m1", **{"in": 40, "out": 6, "cached": 0}),
+            {"role": "assistant", "content": "Done."},
+            rec("end", t0, outcome="done", ms=50),
+        ])
+        it = atif.convert_session(between)
+        istep, label = it["steps"][1], f"records between results, {len(ids)} calls"
+        check(f"{label}: both results are kept, only a call without one is missing",
+              [(r["source_call_id"], r["content"]) for r in istep["observation"]["results"]] == [("a", "a"), ("b", "b")]
+              and istep.get("extra", {}).get("missing_results") == gone, istep)
+        b = istep["tool_calls"][1].get("extra", {})
+        check(f"{label}: the later result has its own tool record and approval",
+              b.get("exit") == 3 and [a["for"] for a in b.get("approvals", [])] == ["command"], b)
+        ex = it["extra"]
+        check(f"{label}: each record is in extra once",
+              [r.get("job") for r in ex.get("other_records", [])] == [1, 2]
+              and [len(ex.get(k, [])) for k in ("modes", "networks", "approvals")] == [1, 1, 1], ex)
+        check(f"{label}: a prompt or request record after the last result belongs to the next step",
+              it["steps"][2].get("extra") == {"by": "steer"}
+              and [s["metrics"]["prompt_tokens"] for s in it["steps"] if s["source"] == "agent"] == [10, 30, 40], it["steps"])
+        validate(it, label)
+
     # --- invalid argument JSON ---
     badargs = write_session(W, "20261212-161600-3.jsonl", [
         {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
@@ -474,6 +521,9 @@ def main():
     extra = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("AWL_ATIF_SESSION")
     if extra:
         et = atif.convert_session(extra)
+        check("e2e session: it has a user step, and an agent step with a message or a tool call",
+              any(s["source"] == "user" for s in et["steps"])
+              and any(s["source"] == "agent" and (s["message"] or s.get("tool_calls")) for s in et["steps"]), et["steps"])
         validate(et, "e2e session")
     else:
         skip("e2e session conversion: no session path given")

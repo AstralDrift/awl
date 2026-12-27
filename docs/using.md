@@ -64,6 +64,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/effort [LEVEL]` | reasoning effort for this session, from the next request on (`off` sends none; `default` returns to `--effort`, `AWL_REASONING` and the profile; no argument shows the current one, and says when the server refused it). A level typed while awl works counts after that turn, for what you typed behind it too. It lasts through `/new`, `/resume`, `/rewind` and `/fork` until awl exits; `awl -c` and `awl -r` start without it |
 | `/advisor [NAME]` | the advisor and the calls left for this prompt; NAME changes its model, `on` and `off` allow or refuse calls ([advisor.md](advisor.md)) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
+| `/approve [safe\|off]` | `safe`: commands that awl knows to destroy nothing run without asking, with the network too: fetches, installs, reads, an ordinary `git push` that needs no login. The others ask, and the question says why. Shows it with no argument. It lasts through `/new` and `/resume` until awl exits; `AWL_APPROVE=safe` has it on from the start ([Safety](safety.md#safe-commands-without-a-question)) |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits, in this conversation |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
@@ -89,7 +90,12 @@ login for. The command never sees the login ([Safety](safety.md)). When a login 
 
 - A push that changes files under `.github/workflows` needs one more permission, which `gh` asks for only when you
   chose HTTPS: `gh auth refresh -s workflow`.
-- Full access and `/network on` ask nothing, so they lend no login: leave them, or push yourself with `!git push`.
+- **In Full access nobody asks.** awl then pushes to branches of this project's `origin` other than the default one, and opens pull requests there. The
+  default branch, force pushes, tags, deleting a branch, changes of `.github/workflows` and other repositories are refused: do those yourself with `!`
+  ([Safety](safety.md)). Each push shows a line like `pushed fix-login to github.com/you/repo (Full access)`.
+  From a shallow clone nothing is pushed: run `git fetch --unshallow` first.
+- `/network on` asks nothing and lends no login: turn it off, or push yourself with `!git push`.
+- Under `/approve safe` what needs your login still asks, in Full access too.
 - `gh pr create` and `gh pr view` work the same way, and `git push && gh pr create` is one question. Reviewers, labels, assignees
   and other `gh` commands do not get the login: run them with `!`. So do Git LFS uploads.
 
@@ -179,7 +185,7 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   terminal that can show pictures an owl then draws itself above it in 0.9 s and stays still
   (`AWL_WELCOME`: see [settings](settings.md); `text` leaves it out, `ascii` is the owl made of characters).
 - A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
-  the context reset), the mode, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
+  the context reset), the mode, “approve safe” beside it after `/approve safe`, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one row: done, stopped or failed, the number of calls, the files and lines
   changed, and the time (in `behind` also the context and tokens). A turn of 15 s or more that ends after the terminal reported it lost the focus rings
   the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
@@ -638,6 +644,17 @@ its place ([settings.md](settings.md)).
   twice is there once, the model's own checklist items come first, then those about what the task or the program's
   behavior is about, and ones about comments or speed last. `awl log SESSION --doubts` shows their
   [places](log.md#what-the-model-doubted). A note says so.
+- **More than five are sorted first.** A long run has some thirty, most of them about a few questions, and which five
+  matter cannot be told from their words. So awl gives them all back at once (up to 16 KB of them) and asks the model to
+  sort them, without a tool call: each line goes under a question about what the program should do in a case, or is set
+  aside with a reason as not about behavior. awl checks that no number is missing and asks once more for those that are; a
+  guess about tests is no reason, nor is a remark that all are placed. Then the questions go back in the model's order, five at a time as above, and after them
+  the lines that it still did not place. When the model works on instead, the lines go back as they are.
+  What the model writes while questions are open is often about them, but may be a new guess, and awl cannot tell the two
+  apart. So these lines stay doubts, but awl does not give them back, as that made the model change work that was right.
+  They share one entry at the end of the answer: one in full and how many more. The model can put one on its checklist.
+  They are in the note after a context reset and, after a killed run, in the next message that gives doubts back, as
+  lines to do nothing about.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.
@@ -647,12 +664,23 @@ its place ([settings.md](settings.md)).
   single word twelve. Words of yours count when they share a word with the doubt, or when the text beside them says what
   they answer. A guess about what tests check ("the tests probably don't cover this") closes nothing, neither as `done`
   nor as `skip`. awl can tell that a check ran and what a quote is about, not that it was the right check or that the
-  quote is a good answer.
+  quote is a good answer. When the check failed or had not ended, awl says so in the session's `end` record, in
+  `awl log SESSION --doubts` and in a note, unless the line names another command that passed: whether that is the right
+  outcome is for you to see. A check with a pipe (`make test | tail`) is `unknown` in the first two, as its exit code is
+  that of the pipe's last command. The note leaves it out, also when the line names it after a command that failed.
+- **Finished work stays.** The model is told to change what works only when words of the task or the project's own code
+  show that it is wrong, or when it crashes or fails a test that was there before; another reading goes beside it or
+  into the answer. awl compares the files that the model had written or edited with its tools before the doubts were
+  given back (64 at most, up to 16 MB each, without those with `test` in their name or folder; what only a shell command
+  wrote is not among them). When one is different at a `todo` call that leaves no doubt open, awl tells the model so,
+  once, with the reasons to keep a change of its own or to undo it. awl does not judge which it is, nor who changed the
+  file: it may be you. What is different when the run gives its answer is in the session's `end` record
+  (`changed_late`), not in the answer. Once you write a message of your own meanwhile, awl no longer compares.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
-  a count). An answer that names the guess itself gets nothing added.
+  a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.
 - **Nothing is lost on the way.** awl keeps the doubts itself: they are in the note after a context reset or a
-  summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again.
+  summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again, also when several in a row were.
 - **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:
   ran a command that does more than read). A question you ask is answered as before. When the run is near its step
   limit, its deadline or its token budget (a fifth left), awl does not ask, it only names. Its question ends when it is
@@ -719,8 +747,11 @@ already saved, from any version, and whether its answer named it ([log.md](log.m
   during the wait, awl asks for the final report. When the model had already answered (text, no tool call) and only awl's
   notices about jobs or agents came after that, awl asks again twice all the same (that answer may have been waiting for them);
   after the third empty reply the answer stands and the run ends as done. So it does when the deadline's stop point, the token
-  budget or a server error comes before awl has asked twice more. awl first waits for the jobs that still run, as after any
-  answer. In the TUI an empty reply beside a running job gives the prompt back.
-- A reply with no tool calls whose text ends with one (the server's tool-call parser missed it: `<tool_call>{"name": …}</tool_call>`, GLM's `<tool_call>NAME<arg_key>…`, `<function=NAME>…</function>`, Mistral's `[TOOL_CALLS]NAME[ARGS]{…}`, or a JSON object or array alone on its lines or after `[TOOL_CALLS]` or `<|python_tag|>`, fenced or not, with `name` and `arguments` (or `parameters`), naming a tool awl offers or an MCP server's; or, with no text, its reasoning ends with one) is not taken as the answer: nothing in it runs, and awl asks the model to make the call through the tools interface or give its answer again. A third such reply in a row fails the run with a note about the server's tool-call parser. An example followed by prose, a `<tool_call>` example in a code fence, a tool's schema or a JSON answer without `arguments` or `parameters` is still an answer; an answer that must end with call-shaped JSON should end with a line of prose after it. The session file gets a `text_call` record each time.
+  budget or a server error comes before awl has asked twice more, or right after such a notice (the latter not once awl has given
+  [doubts](#doubts) back in that run). A reply of thinking alone that was cut
+  (at the token limit, by `AWL_THINK_MAX`, for a loop) takes nothing from that answer; one that brought text or a tool call does, cut
+  or not. The answer that stands is what `awl --sub` prints and what `--output-format json` gives as `response`. awl first waits for
+  the jobs that still run, as after any answer. In the TUI an empty reply beside a running job gives the prompt back.
+- A reply with no tool calls whose text ends with one (the server's tool-call parser missed it: `<tool_call>{"name": …}</tool_call>`, GLM's `<tool_call>NAME<arg_key>…`, `<function=NAME>…</function>`, Mistral's `[TOOL_CALLS]NAME[ARGS]{…}`, or a JSON object or array alone on its lines or after `[TOOL_CALLS]` or `<|python_tag|>`, fenced or not, with `name` and `arguments` (or `parameters`), naming a tool awl offers or an MCP server's; or, with no text, its reasoning ends with one, unless `AWL_KEEP_REASONING=0` keeps that from the model: such a reply is an empty one) is not taken as the answer: nothing in it runs, and awl asks the model to make the call through the tools interface or give its answer again. A third such reply in a row fails the run with a note about the server's tool-call parser. An example followed by prose, a `<tool_call>` example in a code fence, a tool's schema or a JSON answer without `arguments` or `parameters` is still an answer; an answer that must end with call-shaped JSON should end with a line of prose after it. The session file gets a `text_call` record each time.
 - A reply stuck repeating itself (local models loop most in their reasoning; a Qwen reply once ran 69K tokens) is stopped as it streams instead of running on to the token limit: when the reasoning or the text, before any tool call, ends with the same block of 200 bytes or more said at least 4 times back to back over 4 KB or more, awl closes the connection (the server stops generating), keeps that reply up to the block's first copy, and tells the model it was repeating itself and to go on. After a loop in the reasoning the next request asks for no thinking, as after `AWL_THINK_MAX`. A third such reply in a row fails the run (`-p` exits 1). Text that repeats lines but not a whole passage word for word (a table, similar lines of code, a log quoted once) is not a loop; text made of a unit under 200 bytes said over and over (one line or one byte, a JSON array of one object, a blank grid) passes for one only past 16 KB. A tool call written as text over and over is answered as a call written as text (it did not run), not as a loop. Under `awl -p` the looping text already printed stays on stdout (`--output-format json` gives only the final answer). A repeating bash command that has already reached the Linux limit for one argument (32 pages including the terminating zero) also stops the stream. This check recognizes the literal `command` key in any field order and counts escaped characters conservatively. So does a bash call once its arguments end with 16 KB or more of one block of at most 8 KB repeated exactly, or with 256 KB or more when the block has a line break in it (equal rows); a call to any other tool, where a wrong stop would cost a file or a prompt, needs 256 KB of either; shorter runs of zeros, spaces or equal lines, and rows that differ, are data and run as sent. A call that the token limit cut while it repeated itself is treated the same. No tool from that reply runs, nothing of it is sent back, and the model is told to make the call again without the repetition. The session file gets a `repeat` record each time. `AWL_REPEAT=off` turns this off.
 - Commands the model runs never see `AWL_*` variables (so not the API key).

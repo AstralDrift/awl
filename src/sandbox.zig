@@ -1183,7 +1183,7 @@ var folder_links = [_]u64{no_link} ** guarded.len;
 /// for a linked worktree the main repository's, which git needs to commit (linkedGit). "" for
 /// no repository, and for one that commands cannot write anyway.
 var gitdir_b: [4096]u8 = undefined;
-var gitdir: []const u8 = "";
+pub var gitdir: []const u8 = "";
 
 /// AWL_SANDBOX_HIDE read (an entry that cannot be used: awl exits 2). Out of line, as hideNotes: setup
 /// is inlined into main, whose whole frame awl needs before it can panic in 4 MB (tests/check.sh).
@@ -1731,6 +1731,10 @@ pub fn describe(buf: []u8) []const u8 {
     var hb: [300]u8 = undefined;
     const hid = if (hide_n == 0) "" else std.fmt.bufPrint(&hb, " {d} path{s} the user hid (AWL_SANDBOX_HIDE) cannot be read or changed (a hidden file is a device, a hidden folder empty): git commands that touch one fail; add files to git by name, and never remove a hidden path from git or the index;", .{ hide_n, if (hide_n == 1) "" else "s" }) catch "";
     return std.fmt.bufPrint(buf, "sandbox:{s} writes only to the project{s}, {s} and caches;{s}{s} network {s}", .{ in_docker, if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (backend == .docker and docker.config.tmp_mb > 0) "a /tmp of its own" else "/tmp", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", hid, if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off, except for a bash call with network: true" }) catch "sandbox: on";
+}
+
+pub fn gitFile(buf: []u8, name: []const u8) []const u8 {
+    return if (gitdir.len == 0) "" else std.fmt.bufPrint(buf, "{s}/{s}", .{ gitdir, name }) catch "";
 }
 
 /// awl -p with AWL_SANDBOX unset: why bubblewrap cannot run the model's commands here (missing, or it
@@ -3953,19 +3957,36 @@ pub fn envOk(name: []const u8) bool {
     return false;
 }
 
+fn entryOk(entry: []const u8) bool {
+    return envOk(entry[0 .. std.mem.indexOfScalar(u8, entry, '=') orelse return false]);
+}
+
 fn secretName(name: []const u8) bool {
     for (env_deny) |d| if (std.ascii.indexOfIgnoreCase(name, d) != null) return true;
     return false;
 }
 
+test "envp: every allowed variable goes along however many there are, and no other" {
+    var src: [3000][*:0]const u8 = undefined;
+    for (&src, 0..) |*e, i| e.* = if (i % 2 == 0) "LC_X=1" else "MY_TOKEN=x";
+    src[src.len - 2] = "LC_LAST=1";
+    var own: [1024]?[*:0]const u8 = undefined;
+    const got = std.mem.span(envp(&src, &own));
+    try std.testing.expectEqual(src.len / 2, got.len);
+    for (got) |e| try std.testing.expect(std.mem.startsWith(u8, std.mem.span(e.?), "LC_"));
+    try std.testing.expectEqualStrings("LC_LAST=1", std.mem.span(got[got.len - 1].?));
+    const few = envp(src[0..1500], &own);
+    try std.testing.expect(@intFromPtr(few) == @intFromPtr(&own));
+}
+
 /// The model's commands get only allowlisted variables (see envOk).
-pub fn envp(src: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+pub fn envp(src: []const [*:0]const u8, own: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+    var allowed: usize = 0;
+    for (src) |e| allowed += @intFromBool(entryOk(std.mem.span(e)));
+    const buf = sys.envInChild(own, allowed + 1);
     var n: usize = 0;
     for (src) |e| {
-        if (n + 1 >= buf.len) break;
-        const s = std.mem.span(e);
-        const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
-        if (!envOk(s[0..eq])) continue;
+        if (!entryOk(std.mem.span(e))) continue;
         buf[n] = e;
         n += 1;
     }

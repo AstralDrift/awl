@@ -259,6 +259,7 @@ test "dns: a reply to another question, for another name or with a name that loo
     try t.expect(parseAnswer(good, q) != null);
     r[2] = 0x01;
     try t.expect(parseAnswer(good, q) == null);
+    r[2] = 0x81;
     for (0..good.len) |n| try t.expect(parseAnswer(good[0..n], q) == null);
     var other: [512]u8 = undefined;
     const q2 = other[0..buildQuery(&other, .{ 7, 8 }, "api.example.net").?];
