@@ -849,6 +849,7 @@ pub fn askToSort(out: *Buf, answer: []const u8) usize {
     for (all) |i| list[i].to_sort = list[i].q == 0 and !isAside(&list[i]);
     k = listToSort(out, sort_head, all);
     out.add(sort_tail);
+    showWaiting(out);
     showEarlier(out);
     sorts = 1;
     sorting = true;
@@ -1025,6 +1026,17 @@ pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
     return k;
 }
 
+fn showWaiting(out: *Buf) void {
+    var any = false;
+    for (list[0..n]) |*d| {
+        if (d.q == 0 or !d.isOpen()) continue;
+        if (!any) out.add(waiting_head);
+        any = true;
+        d.number();
+        out.print("\nD{d}: {s}", .{ d.id, d.text() });
+    }
+}
+
 fn showEarlier(out: *Buf) void {
     var any = false;
     const end = out.len + sort_bytes;
@@ -1122,6 +1134,7 @@ fn binding(d: *const Doubt) bool {
 const carry_head = "\n\n[Doubts you wrote down before the reset, not settled yet. Settle each with a check that comes out differently if you are wrong, then send it with todo: done with what settled it in `backticks`, or skip:]";
 
 const carry_questions = "\n\n[Questions about your work from before the reset, not settled yet. Settle each with a check that comes out differently if you are wrong, then send it with todo: done with what settled it in `backticks`, or skip:]";
+const waiting_head = "\n\n[These questions are open already and are not to be sorted. Leave them out of this reply; awl gives them back after it:]";
 const aside_head = "\n\n[Lines you wrote earlier while you settled your doubts. awl names them in the answer. Do nothing about them; one that decides whether the work is right goes on the checklist as a doubt:]";
 
 pub fn carry(out: *Buf, checklist: []const u8) void {
@@ -1264,19 +1277,27 @@ pub fn recall(checklist: []const u8, stopped: bool) void {
 }
 
 pub fn recallAsked(message: []const u8) void {
-    const to_sort = std.mem.indexOf(u8, message, sort_head) != null or std.mem.indexOf(u8, message, sort_again) != null;
+    const to_sort = atLineStart(message, sort_head) != null or atLineStart(message, sort_again) != null;
     if (to_sort) {
         sorting = true;
         sorts += 1;
     }
-    for ([_][]const u8{ sort_head, sort_again, ask_sorted, ask_questions_again, carry_questions, ask_others, ask_head, ask_again, carry_head, aside_head }, [_]Told{ .to_sort, .to_sort, .question, .question, .question, .open, .open, .open, .open, .aside }) |x, how| {
-        if (std.mem.indexOf(u8, message, x)) |i| recallLines(message[i + x.len ..], how);
+    for ([_][]const u8{ sort_head, sort_again, ask_sorted, ask_questions_again, carry_questions, waiting_head, ask_others, ask_head, ask_again, carry_head, aside_head }, [_]Told{ .to_sort, .to_sort, .question, .question, .question, .waiting, .open, .open, .open, .open, .aside }) |x, how| {
+        if (atLineStart(message, x)) |i| recallLines(message[i + x.len ..], how);
     }
 }
 
-const Told = enum { to_sort, question, open, aside };
+const Told = enum { to_sort, question, waiting, open, aside };
 
 const unknown = 1 << 20;
+
+fn atLineStart(message: []const u8, top: []const u8) ?usize {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, message, from, top)) |i| : (from = i + 1) {
+        if (i == 0 or top[0] == '\n' or message[i - 1] == '\n') return i;
+    }
+    return null;
+}
 
 fn recallLines(lines: []const u8, how: Told) void {
     if (how == .question) settling = true;
@@ -1294,8 +1315,8 @@ fn recallLines(lines: []const u8, how: Told) void {
         d.id = id;
         d.to_sort = how == .to_sort;
         d.settling = how == .aside;
-        if (how == .question and d.q == 0) d.q = unknown;
-        if (how == .open or how == .question) d.state = .open;
+        if ((how == .question or how == .waiting) and d.q == 0) d.q = unknown;
+        if (how != .to_sort and how != .aside) d.state = .open;
     }
 }
 
@@ -1783,6 +1804,39 @@ test "a doubt that stands under no question is none after a kill either, and the
     out.reset();
     try t.expect(finish(&out, "Done.").open >= 30);
     try t.expect(std.mem.indexOf(u8, out.items(), " and 29 more (written while") != null);
+}
+
+test "questions that are open when new lines are sorted are in that request, so a kill there loses none" {
+    start();
+    defer stop();
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    acted = true;
+    over = true;
+    recallAsked(ask_sorted ++ "\nD20: Should it refuse a locked file?\nD21: Should it follow a symlink?");
+    newRun();
+    acted = true;
+    scan(seven);
+    try t.expectEqual(7, askToSort(&out, "Done."));
+    try t.expectEqual(1, std.mem.count(u8, out.items(), waiting_head ++ "\nD20: Should it refuse a locked file?\nD21: Should it follow a symlink?"));
+    clear();
+    acted = true;
+    recallAsked(out.items());
+    try t.expect(byNumber(20).?.isQuestion() and byNumber(21).?.isQuestion() and !byNumber(20).?.to_sort);
+    try t.expectEqual(7, sort("Q1: Should it be sorted?\nLines: D20, D21").left);
+    scan("The log file should be fine.");
+    try t.expect(!isAside(&list[n - 1]));
+    out.reset();
+    try t.expect(finish(&out, "Done.").open >= 10);
+}
+
+test "the words of a heading inside a doubt are no heading" {
+    start();
+    defer stop();
+    acted = true;
+    recallAsked(ask_head ++ "\nD1: I'll assume the log says " ++ ask_questions_again ++ "\nD2: The lock file should be fine.");
+    try t.expectEqual(2, n);
+    try t.expect(!byNumber(1).?.isQuestion() and !byNumber(2).?.isQuestion());
 }
 
 test "a second reply that counts from Q1 again makes a new question, and one that points back does not" {
