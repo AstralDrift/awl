@@ -101,7 +101,7 @@ pub var ask: ?*const fn () Answer = null;
 /// what the sandbox allows, or no sandbox to run in. awl: a limit of awl's own.
 pub const Status = enum { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut };
 pub const By = enum { none, user, mode, prefix, safe, env, no_terminal, sandbox, awl };
-pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, early_ms: ?u64 = null, trees: [2]?[40]u8 = .{ null, null }, job: ?usize = null } = .{};
+pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, login: @import("gitlogin.zig").Lent = .none, early_ms: ?u64 = null, trees: [2]?[40]u8 = .{ null, null }, job: ?usize = null } = .{};
 
 fn treeSeen(i: usize) void {
     var x: [40]u8 = undefined;
@@ -790,7 +790,10 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         r.open_items = n.of - n.done;
     } else if (tool == .bash) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
-        defer gitlogin.drop();
+        defer {
+            tellPushes(out);
+            gitlogin.drop();
+        }
         ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
         if (p.network and sandbox.no_net) {
@@ -805,7 +808,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
                 refuse(.awl);
                 return r;
             }
-            gitlogin.prepare(p.command.v, workdir(), mode == .plan, if (sandbox.backend == .docker) .docker else if (mode == .full or ask == null) .nobody_asked else null) catch |e| {
+            gitlogin.prepare(p.command.v, workdir(), mode == .plan, if (sandbox.backend == .docker) .docker else if (mode == .full and !approve_safe) .full else if (ask == null) .nobody_asked else null) catch |e| {
                 out.add("[interrupted by user]");
                 return e;
             };
@@ -850,7 +853,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         };
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
-        if (online) gitlogin.start(verdict.by == .user);
+        if (online) gitlogin.start(if (verdict.by == .user) .user else if (mode == .full and verdict.by == .mode) .full else .none);
+        verdict.login = gitlogin.lent_by;
         verdict.network = online; // the host network, for this command, by the user's yes
         ro_once = ro;
         defer net_once = false;
@@ -868,6 +872,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if ((sweepGuarded(out, git) or (!upstream and blockedGuarded(out.items()[base..]))) and git) guardedHint(out, p.command.v);
         if (!r.ok and failedOnHiddenDockerSocket(out.items()[base..])) dockerHint(out);
         if (upstream) out.add("\n[the push went through. Only its upstream was not saved, as .git/config is read-only here: nothing to do again; name the remote and branch in the next push or pull]");
+        tellPushes(out);
         const advice = gitlogin.advice(out.items()[base..], online);
         if (advice.len > 0) {
             ui.note("no login for this command: {s}", .{advice});
@@ -1796,14 +1801,30 @@ var net_once = false;
 /// Set for one plan-mode command: it runs in its own sandbox with the project read-only.
 var ro_once = false;
 
+fn tellPushes(out: *Buf) void {
+    if (gitlogin.lent_by != .full) return;
+    gitlogin.finish();
+    var all = gitlogin.told();
+    while (all.next()) |x| {
+        const what = if (x.sure) "pushed" else "may have pushed";
+        const unsure = if (x.sure) "" else "; awl did not see the host's report";
+        ui.note("{s} {s} to {s} (Full access{s})", .{ what, x.name, gitlogin.pushedTo(), unsure });
+        out.print("\n[{s} {s} to {s}, by Full access's rules{s}]", .{ what, x.name, gitlogin.pushedTo(), unsure });
+    }
+    gitlogin.pushesSaid();
+}
+
+const needs_login = approve.Decision{ .run = false, .why = "it needs your login" };
+
 fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!bool {
     if (mode == .full) {
+        if (approve_safe and sandbox.on and try gitlogin.needsLogin()) return askNetwork(name, cmd, needs_login, out);
         verdict.by = .mode;
         return true;
     }
     var judged = approved(name, cmd, true);
     if (judged) |d| if (d.run and try gitlogin.needsLogin()) {
-        judged = .{ .run = false, .why = "it needs your login" };
+        judged = needs_login;
     };
     if (judged) |d| if (d.run) {
         verdict.by = .safe;

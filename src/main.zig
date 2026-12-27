@@ -294,6 +294,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (settings.unused.len > 0) ui.note("{s}", .{settings.unused});
 
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
+    @import("gitlogin.zig").remember();
     const mcp = @import("mcp.zig");
     mcp.hide(); // awl's settings are locked, or known not to be, before any of them is read
     @import("agy.zig").find(); // after the sandbox: an agy the model's commands can write is skipped
@@ -750,6 +751,7 @@ test {
     _ = @import("auth.zig");
     _ = @import("gitlogin.zig");
     _ = @import("ghlogin.zig");
+    _ = @import("pushcheck.zig");
     _ = @import("agy.zig");
     _ = @import("mcp.zig");
     _ = @import("log.zig");

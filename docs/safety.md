@@ -155,7 +155,20 @@
     and hands git exactly those; when it cannot read them all, it looks for no login.
     No git that awl runs outside the sandbox writes a log (`trace2`), wherever a config file says to.
   - With no login found awl changes nothing: a push that works with credentials of the project's own works as before.
-  - No question, no login. Full access, `awl -p` with it, and `/network on` ask nothing, so awl lends none there. In plan mode a yes lets git read,
+  - **Full access lends the login without asking, for less.** So does `awl -p` with Full access, where nobody is watching. It is lent for a push to a branch of this project's own repository, and
+    `gh pr create` and `gh pr view` there. The project's own repository is its `origin` (or its only remote) as it was when awl started.
+    awl refuses the default branch, a force push, deleting a branch, tags, push options, signed pushes, any other repository, and every push with a
+    new commit that changes `.github/workflows`; one refused branch refuses the whole push. When the project's remotes changed since then, or a file that
+    commands can write has a say in git's `remote` or `url` settings, it lends nothing. `git fetch`, `pull` and `clone` get no login.
+    With [`/approve safe`](#safe-commands-without-a-question) on, Full access lends nothing by itself: what needs the login asks, and `awl -p` refuses it.
+    - The push itself is judged, not the command, so a hook or a script gets no more. awl keeps it in a repository of its own outside the
+      sandbox, fetches the branches' history from the host, checks the two together, and sends on exactly what it checked. What it cannot check
+      (over 256 MB, over 2000 new commits, a shallow clone, a folder that the host does not give out, a host that does not answer) it refuses.
+    - One line names each branch that went out, from the host's answer. When awl cannot tell from an answer, for example as the command was stopped, it says `may have pushed`. The session record says whether Full access or a yes lent the login (`awl log` shows it).
+    - **What this still allows, with nobody asked:** any program in the command can add commits to any branch but the default one, also one that somebody
+      else works on or that a deployment follows, make new branches, and open pull requests. A push can start the workflows the repository has, and they run the
+      files in the push, with whatever secrets they are given.
+  - No question, no login, anywhere else: `/network on` and `AWL_SANDBOX_NET=on` ask nothing, so awl lends none there. In plan mode a yes lets git read,
     never push. `AWL_NETWORK=off` refuses the command. With `AWL_SANDBOX=docker` the container has no way to the relay. With
     `AWL_SANDBOX=off` commands run as you and git finds your login itself. Each time a login is missing, the result and the
     screen say why and what to do.
@@ -531,7 +544,7 @@ without asking, with the network too. Only you can turn it on: nothing the model
   **everything awl does not know or cannot read with certainty**: another program or option, `$`, backquotes, `sh -c`, a
   script, a variable set before the command, `&`, an address on this machine or a private network. In a chain (`&&`, `|`, `;`) every part has to
   pass. The question, or the refusal, says why.
-- *Your git login is lent only after a yes*, so what needs it asks, whatever else awl knows of it: a push over https or to `git@…`,
+- *Your git login is lent only after a yes*, so what needs it asks, in Full access too, whatever else awl knows of it: a push over https or to `git@…`,
   a fetch, pull or clone of a private repository, `gh pr create` and `gh pr view`. awl has no login to lend for the other `gh` reads: they run unasked, and fail where gh wants one. Before a
   fetch, pull or clone over https that awl has a login for, awl asks the host without it whether anyone may read the repository; if so, no login is needed and it runs.
 - *Unchanged:* what the sandbox refuses, guarded files, MCP calls, agents and agy, `AWL_NETWORK=off`, Plan mode. Without

@@ -1733,6 +1733,10 @@ pub fn describe(buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "sandbox:{s} writes only to the project{s}, {s} and caches;{s}{s} network {s}", .{ in_docker, if (wide) " (which is your whole home folder: start awl inside a project to narrow it)" else "", if (backend == .docker and docker.config.tmp_mb > 0) "a /tmp of its own" else "/tmp", if (closed) " the rest of the home folder is hidden except toolchains and AWL_SANDBOX_HOME paths;" else "", hid, if (net) "on" else if (no_net) "off (AWL_NETWORK=off: a command with network: true is refused)" else "off, except for a bash call with network: true" }) catch "sandbox: on";
 }
 
+pub fn gitFile(buf: []u8, name: []const u8) []const u8 {
+    return if (gitdir.len == 0) "" else std.fmt.bufPrint(buf, "{s}/{s}", .{ gitdir, name }) catch "";
+}
+
 /// awl -p with AWL_SANDBOX unset: why bubblewrap cannot run the model's commands here (missing, or it
 /// cannot make the namespaces the session sandbox needs), or null. Only bubblewrap's own start is
 /// tried (probe): the session sandbox still starts at the first command, and what fails there for
