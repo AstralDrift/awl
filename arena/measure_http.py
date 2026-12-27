@@ -16,8 +16,9 @@ prompt, over plain HTTP and over TLS, on a kept connection and on a new one for 
 
 Run it as an ordinary user with nothing else running. It uses only 127.0.0.1, so it says nothing about a real
 network card, and it changes nothing in awl: the cost of joining the pieces in awl is not in table 3, and Python's
-own cost for each call is. What it could not measure is "unknown". Needs Linux; strace for table 1 and openssl for the TLS rows. Everything is in one
-temporary folder, removed at the end. It stops with a message and exit code 1 when a run was not what it should be.
+own cost for each call is. What it could not measure is "unknown". Needs Linux; strace for table 1 and openssl for
+the TLS rows. Everything is in one temporary folder, removed at the end. It stops with a message and exit code 1
+when a run was not what it should be.
 """
 import ctypes
 import hashlib
@@ -397,13 +398,16 @@ def rest(c, x, n):
 def replay(data, sizes, keep):
     """One block -> for "pieces", "one" and "same" (one write again): the medians of ns to the reply, ns of CPU to send,
     and ns from the first byte to the last at the server."""
+    # a copy for each kind, used by it alone: bytes that were sent more often than others go out faster
+    copies = [memoryview(bytearray(data)) for _ in range(3)]
+    random.shuffle(copies)  # nor is it always the same one that is made last
     cuts, at = [], 0
     for n in sizes:
-        cuts.append(data[at:at + n])
+        cuts.append(copies[0][at:at + n])
         at += n
     need(b"".join(cuts) == data, "the pieces are not the request")
     want = hashlib.sha256(data).digest()
-    kinds = {"pieces": cuts, "one": [data], "same": [data]}
+    kinds = {"pieces": cuts, "one": [copies[1]], "same": [copies[2]]}
     lis = socket.create_server(("127.0.0.1", 0))
     addr = lis.getsockname()
     pid = os.fork()
@@ -536,8 +540,10 @@ def measure(d, awl):
             again.append((os.urandom(sum(sizes)) if who[0].startswith("TLS") else most["data"], sizes if sum(sizes) <= READ else []))
     print("2 time: at the scripted server, in microseconds, medians of n requests\n"
           "  recvs: how many reads one request took. A read takes what is there, at most 64 KB, so it can hold several of\n"
-          "  awl's writes: at 1 KB this and the next column depend on how fast the server wakes. first-last: from the first\n"
-          "  of those reads to the last, and the 90th percentile; the server's copying out of the socket is in it.\n"
+          "  awl's writes: at 1 KB this and the next column depend on how fast the server wakes. On a new connection awl\n"
+          "  writes while the server still accepts it (over TLS: ends the handshake), so both come out too low there.\n"
+          "  first-last: from the first of those reads to the last, and the 90th percentile; the server's copying out of\n"
+          "  the socket is in it.\n"
           "  reply: from the last byte until this script's answer is sent; that is the script's own work.\n"
           "  awl CPU: awl's CPU time for one turn, from one request sent to the next: the reply read, a small file\n"
           "  read, the request built and sent (over TLS on a new connection: with the handshake)\n")
@@ -563,14 +569,16 @@ def measure(d, awl):
           "  kind. A block has its own server process and, when kept, its own connection.\n"
           "  first-last: at the server when sent in pieces, as in table 2 (another server, and another sender).\n"
           "  pieces, one: from the first write until the reply is there, in awl's pieces and in one write. saved: the\n"
-          "  difference, + when one write is faster. blocks: the lowest and the highest block of \"saved\". same: those\n"
-          "  two for one write against one write: chance alone. repeats: \"faster\" or \"slower\" when all blocks\n"
-          "  agree, else \"no\"; \"unclear\" when all blocks of \"same\" agree too. The server checked the hash of every\n"
-          "  request: the bytes are the same. \"saved\" is more than awl could gain: Python's own work for each call is\n"
-          "  in it, and what joining costs is not. Over TLS awl encrypts between two writes and this script does not,\n"
-          "  so awl's pieces lie further apart\n")
+          "  median of the blocks' differences, + when one write is faster; it need not be \"pieces\" less \"one\". blocks:\n"
+          "  the lowest and the highest of those differences. same: those two for one write against one write, each kind\n"
+          "  from its own copy of the bytes: chance alone. repeats: \"faster\" or \"slower\" when all blocks agree, else\n"
+          "  \"no\"; \"unclear\" when all blocks of \"same\" agree too. The server checked the hash of every request: the\n"
+          "  bytes are the same. What joining would cost in awl is not in it, and \"saved\" is no upper bound: a sender\n"
+          "  that is not Python can come out differently, most of all at 1 MB. Over TLS awl encrypts between two writes\n"
+          "  and this script does not, so awl's pieces lie further apart\n")
     table(["prompt", "conn", "writes", "first-last", "pieces", "one", "saved", "blocks", "same", "repeats"], reply_)
-    print("  The sender's CPU time for the writes alone, the same way\n")
+    print("  The sender's CPU time for the writes alone, the same way. Python's own work for each call is in it, so at\n"
+          "  1 KB awl would probably save somewhat less\n")
     table(["prompt", "conn", "writes", "pieces", "one", "saved", "blocks", "same", "repeats"], cpu)
 
 
@@ -616,6 +624,13 @@ def main():
     except Bad as e:
         print(f"FAILED: {e}", file=sys.stderr)
         return 1
+    except BrokenPipeError:
+        out = select.poll()
+        out.register(1, 0)
+        if not out.poll(0):
+            raise  # not from printing: awl or the replay's server went away
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # nobody reads on (| head): no message, and none when Python ends
+        return 128 + signal.SIGPIPE
     finally:
         signal.alarm(0)
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
