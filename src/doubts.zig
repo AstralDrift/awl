@@ -29,6 +29,7 @@ pub const Doubt = struct {
     text_n: usize = 0,
     note_n: usize = 0,
     before: bool = false,
+    cited: ?usize = null,
     place: usize = 0,
     to_sort: bool = false,
     q: u32 = 0,
@@ -89,8 +90,66 @@ var sorts: u8 = 0;
 var settling = false;
 var ran = Buf.init(4 << 20);
 
+pub const End = struct {
+    exit: ?u32,
+    how: []const u8,
+
+    fn put(e: End, out: *Buf) void {
+        if (e.exit) |x| out.print("exit {d}", .{x}) else out.add(e.how);
+    }
+};
+const Bad = struct { from: usize, to: usize, end: End, job: usize };
+var bad: [256]Bad = undefined;
+var bad_n: usize = 0;
+var last_ran: usize = 0;
+
+pub fn cameOut(exit: ?u32, how: []const u8, job: ?usize) void {
+    if (!on or exit == 0) return;
+    bad[bad_n % bad.len] = .{ .from = last_ran, .to = ran.len, .end = .{ .exit = exit, .how = how }, .job = if (exit == null) job orelse 0 else 0 };
+    bad_n += 1;
+}
+
+pub fn jobCameOut(job: usize, exit: u32) void {
+    for (bad[0..@min(bad_n, bad.len)]) |*b| if (b.job == job) {
+        if (exit == 0) b.to = b.from else b.end.exit = exit;
+        b.job = 0;
+    };
+}
+
+fn endAt(p: usize) ?End {
+    return for (bad[0..@min(bad_n, bad.len)]) |*b| (if (p >= b.from and p < b.to) break b.end) else null;
+}
+
+fn citedAt(d: *const Doubt, said: []const u8) ?usize {
+    if (ran.full()) return null;
+    var last: ?usize = null;
+    var i: usize = 0;
+    while (i < said.len) {
+        const q = quoteAt(said, i) orelse {
+            i += 1;
+            continue;
+        };
+        i = q.end;
+        last = cites(d, q.said) orelse continue;
+        if (endAt(last.?) == null) return last;
+    }
+    return last;
+}
+
+fn endNow(d: *const Doubt) ?End {
+    var p = d.cited orelse return null;
+    const all = ran.items();
+    var lines = std.mem.splitScalar(u8, all[p..], '\n');
+    const line = lines.first();
+    while (lines.next()) |l| if (std.mem.eql(u8, l, line)) {
+        p = @intFromPtr(l.ptr) - @intFromPtr(all.ptr);
+    };
+    return endAt(p);
+}
+
 pub fn clear() void {
     n = 0;
+    bad_n = 0;
     too_many = 0;
     acted = false;
     sorting = false;
@@ -497,6 +556,7 @@ fn shared(s: []const u8, of: []const u64) usize {
 pub fn did(name: []const u8, args: []const u8) bool {
     const eq = std.mem.eql;
     if (!on or eq(u8, name, "todo")) return false;
+    last_ran = ran.len;
     const changes = eq(u8, name, "write") or eq(u8, name, "edit");
     var value = Buf.init(args.len + 1);
     defer value.free();
@@ -665,14 +725,34 @@ const Pieces = struct {
     }
 };
 
-fn ranSince(d: *const Doubt, quoted: []const u8) bool {
+fn ranSince(d: *const Doubt, quoted: []const u8) ?usize {
+    var whole: ?usize = null;
+    var in: ?usize = null;
     var pieces = Pieces{ .s = quoted };
     while (pieces.next()) |one| {
         if (one.len < 2) continue;
-        var since = std.mem.splitScalar(u8, ran.items()[@min(d.from, ran.len)..], '\n');
-        while (since.next()) |l| if (holdsWords(l, one)) return true;
+        var from = @min(d.from, ran.len);
+        var since = std.mem.splitScalar(u8, ran.items()[from..], '\n');
+        while (since.next()) |l| : (from += l.len + 1) {
+            if (std.mem.eql(u8, l, one)) whole = @max(whole orelse 0, from) else if (holdsWords(l, one)) in = @max(in orelse 0, from);
+        }
     }
-    return false;
+    return whole orelse in;
+}
+
+fn cites(d: *const Doubt, said: []const u8) ?usize {
+    var line = Buf.init(said.len + 1);
+    defer line.free();
+    oneLine(said, &line);
+    if (ranSince(d, line.items())) |p| return p;
+    const first = std.mem.indexOfScalar(u8, said, '\n') orelse return null;
+    line.reset();
+    oneLine(said[first..], &line);
+    if (ranSince(d, std.mem.trim(u8, line.items(), " "))) |p| return p;
+    var last: ?usize = null;
+    var lines = std.mem.splitScalar(u8, said[first + 1 ..], '\n');
+    while (lines.next()) |l| last = ranSince(d, std.mem.trim(u8, l, " \t\r")) orelse last;
+    return last;
 }
 
 fn settles(d: *const Doubt, said: []const u8, own: []const u8) Proof {
@@ -696,19 +776,10 @@ fn settles(d: *const Doubt, said: []const u8, own: []const u8) Proof {
             continue;
         };
         i = q.end;
+        if (cites(d, q.said) != null) return .yes;
         var line = Buf.init(q.said.len + 1);
         defer line.free();
         oneLine(q.said, &line);
-        if (ranSince(d, line.items())) return .yes;
-        if (std.mem.indexOfScalar(u8, q.said, '\n')) |first| {
-            line.reset();
-            oneLine(q.said[first..], &line);
-            if (ranSince(d, std.mem.trim(u8, line.items(), " "))) return .yes;
-            var lines = std.mem.splitScalar(u8, q.said[first + 1 ..], '\n');
-            while (lines.next()) |l| if (ranSince(d, std.mem.trim(u8, l, " \t\r"))) return .yes;
-            line.reset();
-            oneLine(q.said, &line);
-        }
         var pieces = Pieces{ .s = line.items() };
         var p: []const u8 = "";
         while (pieces.next()) |one| if (one.len > p.len) {
@@ -750,7 +821,10 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
     d.listed = true;
     if (d.state == .sorted) return d;
     const again = raised and !d.isOpen();
-    if (again) d.id = 0;
+    if (again) {
+        d.id = 0;
+        d.cited = null;
+    }
     d.number();
     if (d.isOpen() or again) d.state = .open else return d;
     const done = eq(u8, status, "done");
@@ -769,6 +843,7 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
         why.print("\nD{d} stays open: {s}", .{ d.id, x });
     } else {
         d.state = if (done) .done else .guess;
+        d.cited = if (done) citedAt(d, said) else null;
         d.note_n = clip(&d.note_b, said);
     }
     return d;
@@ -1154,7 +1229,7 @@ pub fn carry(out: *Buf, checklist: []const u8) void {
     }
 }
 
-pub const Count = struct { done: usize = 0, guess: usize = 0, open: usize = 0 };
+pub const Count = struct { done: usize = 0, guess: usize = 0, open: usize = 0, bad: usize = 0 };
 
 pub var record = Buf.init(128 << 10);
 
@@ -1173,6 +1248,11 @@ fn note(d: *const Doubt, end: []const u8) void {
         record.add(",\"said\":");
         bufm.str(&record, d.note_b[0..d.note_n]);
     }
+    if (endNow(d)) |e| {
+        record.add(",\"evidence\":\"");
+        e.put(&record);
+        record.byte('"');
+    }
     record.byte('}');
 }
 
@@ -1185,6 +1265,7 @@ pub fn finish(out: *Buf, answer: []const u8) Count {
     for (list[0..n]) |*d| if (!waits(d)) switch (d.state) {
         .done => {
             c.done += 1;
+            c.bad += @intFromBool(endNow(d) != null);
             note(d, "done");
         },
         .guess => {
@@ -1978,6 +2059,66 @@ test "what counts as work, and what a call leaves as evidence" {
     try t.expect(did("edit", "{\"path\":\"b.py\",\"edits\":[{\"old_string\":\"secret one\",\"new_string\":\"two\"}]}"));
     try t.expect(did("bash", "{\"command\":\"a  -v\",\"then\":[{\"command\":\"b\\n\"}]}"));
     try t.expectEqualStrings("make \"all\"\nls\nsrc/a.zig\nb.py\na -v\nb \n", ran.items());
+}
+
+test "a doubt closed with a command keeps how that command ended when it last ran, unless another one it names came out well" {
+    start();
+    defer stop();
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    var out = Buf.init(1 << 12);
+    defer out.free();
+    const Ran = struct { cmd: []const u8, exit: ?u32 = 0 };
+    for ([_]struct { []const Ran, []const u8, []const u8 }{
+        .{ &.{.{ .cmd = "make test" }}, "`make test` passes", "" },
+        .{ &.{.{ .cmd = "make test", .exit = 2 }}, "`make test` passes", "exit 2" },
+        .{ &.{.{ .cmd = "cd a && make test", .exit = 2 }}, "`make test` passes", "exit 2" },
+        .{ &.{ .{ .cmd = "make test", .exit = 2 }, .{ .cmd = "make test" } }, "`make test` passes", "" },
+        .{ &.{ .{ .cmd = "make test" }, .{ .cmd = "make test", .exit = 1 } }, "`make test` passes", "exit 1" },
+        .{ &.{ .{ .cmd = "make test" }, .{ .cmd = "make test BAD=1", .exit = 1 } }, "`make test` passes", "" },
+        .{ &.{ .{ .cmd = "make old", .exit = 1 }, .{ .cmd = "make new" } }, "`make old` was red, `make new` is green", "" },
+        .{ &.{.{ .cmd = "make test", .exit = null }}, "`make test` passes", "background" },
+    }) |c| {
+        errdefer std.debug.print("{s}: {s}\n", .{ c[1], record.items() });
+        clear();
+        last_id = 0;
+        _ = sent("does it hold?", "doubt", &why);
+        for (c[0]) |x| {
+            var b: [64]u8 = undefined;
+            _ = did("bash", try std.fmt.bufPrint(&b, "{{\"command\":\"{s}\"}}", .{x.cmd}));
+            cameOut(x.exit, if (x.exit == null) "background" else "failed", 7);
+        }
+        var b: [64]u8 = undefined;
+        try t.expectEqualStrings("[x]", sent(try std.fmt.bufPrint(&b, "D1 {s}", .{c[1]}), "done", &why));
+        acted = true;
+        try t.expectEqual(Count{ .done = 1, .bad = @intFromBool(c[2].len > 0) }, finish(&out, "Done."));
+        const at_ = std.mem.indexOf(u8, record.items(), "\"evidence\":\"") orelse record.len - 1;
+        try t.expectEqualStrings(c[2], std.mem.trimEnd(u8, record.items()[@min(record.len, at_ + "\"evidence\":\"".len)..], "\"}"));
+    }
+}
+
+test "a job counts by its exit code once it has ended, and a command by its last run, also after the doubt is closed" {
+    start();
+    defer stop();
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    _ = sent("does it hold?", "doubt", &why);
+    for ([_][]const u8{ "make a", "make b" }, 1..) |cmd, job| {
+        var b: [64]u8 = undefined;
+        _ = did("bash", try std.fmt.bufPrint(&b, "{{\"command\":\"{s}\",\"background\":true}}", .{cmd}));
+        cameOut(null, "background", job);
+    }
+    jobCameOut(1, 0);
+    jobCameOut(2, 3);
+    list[0].cited = citedAt(&list[0], "`make a`");
+    try t.expectEqual(null, endNow(&list[0]));
+    list[0].cited = citedAt(&list[0], "`make b`");
+    try t.expectEqual(3, endNow(&list[0]).?.exit);
+    for ([_]?u32{ 0, 4 }) |exit| {
+        _ = did("bash", "{\"command\":\"make b\"}");
+        cameOut(exit, "", null);
+        try t.expectEqual(if (exit == 0) null else exit, if (endNow(&list[0])) |e| e.exit else null);
+    }
 }
 
 test "did: a call works when any command in it does more than read, whatever its name and what is beside it" {

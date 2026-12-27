@@ -332,8 +332,26 @@ const Page = struct {
                     if (!p.asked) doubts.rank(e.text, &p.task);
                 }
             },
-            .end => try p.held(e.rec.str("added")),
+            .end => {
+                try p.held(e.rec.str("added"));
+                try p.evidence(e.rec.val("doubts") orelse return, e.rec.str("t"));
+            },
             else => {},
+        }
+    }
+
+    fn evidence(p: *Page, raw: []const u8, when: []const u8) !void {
+        const Closed = struct { text: Str = .{ .v = "" }, said: Str = .{ .v = "" }, evidence: Str = .{ .v = "" } };
+        const o = &p.list;
+        const list = std.json.parseFromSliceLeaky([]const Closed, p.s, raw, .{ .ignore_unknown_fields = true }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory;
+        for (list) |x| {
+            if (x.evidence.v.len == 0) continue;
+            if (p.json) {
+                begin(o, "doubt_closed", when);
+                num(o, "run", p.runs);
+                for ([_][]const u8{ "evidence", "said", "text" }, [_][]const u8{ x.evidence.v, x.said.v, x.text.v }) |k, v| str(o, k, v);
+                o.add("}\n");
+            } else p.wrap(o, 10, 27, try p.join(&.{ "closed with ", x.evidence.v, ": ", x.said.v, " (", x.text.v, ")" }));
         }
     }
 
@@ -763,6 +781,19 @@ test "doubts: a row each, by run, with whether the run's last answer or what awl
         \\
     );
     try expectView("{\"awl\":\"0.6.1\",\"model\":\"m0\",\"cwd\":\"/p\"}", .doubts, 100, false, "no doubt found: awl looks for English phrases in what the model wrote\n");
+}
+
+test "doubts: one that was closed with a command that failed has a row with how it ended" {
+    const s =
+        \\{"awl":"0.6.1","model":"m0","cwd":"/p"}
+        \\{"role":"user","content":"Write it."}
+        \\{"role":"assistant","content":"Done."}
+        \\{"awl":"end","t":"2026-12-12T10:00:03.000Z","outcome":"done","ms":3000,"doubts":[{"text":"Is debug refused?","found":"listed","end":"done","said":"yes: `make test`","evidence":"exit 2"},{"text":"Is it fast?","found":"listed","end":"done","said":"yes: `make bench`"}]}
+    ;
+    try expectView(s, .doubts, 100, true,
+        \\{"type":"doubt_closed","t":"2026-12-12T10:00:03.000Z","run":1,"evidence":"exit 2","said":"yes: `make test`","text":"Is debug refused?"}
+        \\
+    );
 }
 
 test "doubts: the place is the one at the answer that awl gives back, with the task's words and the ones typed while it worked" {

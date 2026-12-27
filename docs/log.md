@@ -116,7 +116,7 @@ records that are left.
 `--calls` is the numbered rows and the jobs alone, `--files` the paths, `--instructions` the instructions, `--thoughts` the model's thinking, a row
 each (`tokens`: `reasoning_tokens` of its `request` record, `-` when it has none). Rows are as wide as the terminal (`COLUMNS` sets it, 30 to 400; 80 in a pipe) and end
 with `…` when cut; a path keeps its end (`…/src/a.zig`). Under 72 columns a call takes two lines, under 60 up to three, and so does one whose long tool name leaves no room for the rest; `--full` cuts nothing. `--json`: the same facts, an object a line, by `type`: `session`, `start`,
-`prompt`, `call`, `record`, `job`, `undo`, `network`, `shell`, `request`, `end`, `file`, `instruction`, `thought`, `doubt`, `doubts_not_shown`, `not_in_the_record`, `unreadable`.
+`prompt`, `call`, `record`, `job`, `undo`, `network`, `shell`, `request`, `end`, `file`, `instruction`, `thought`, `doubt`, `doubt_closed`, `doubts_not_shown`, `not_in_the_record`, `unreadable`.
 
 `tests/log_oracle.py` reads made and damaged sessions a second time, by this table, and wants the same page line for line.
 
@@ -146,6 +146,10 @@ type `question`. What became of each is in the run's `end` record.
 With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","place":1,"text":…}`, `place` left out for one that has none, `run` counting the runs of the session from
 1, and `{"type":"doubts_not_shown","run":1,"n":…}` where there were more. A doubt that the model put on its checklist itself is in the
 run's `end` record, not here.
+
+Below a run's rows stands each doubt that the model closed with a command that failed or had not ended, `closed with exit 1: ` and the
+model's closing line (`--json`: `{"type":"doubt_closed","run":1,"evidence":"exit 1","said":…,"text":…}`). That is no fault by itself:
+a test of a refusal, or `grep` that finds none, ends with 1 as it should.
 
 ### Across sessions
 
@@ -204,7 +208,7 @@ not take wait in memory and are written, in their place, once there is room. Lin
 | `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many) |
 | `shell` | when your own `!` command ended | `ms`, `ok`. Never the command: it may hold a password. awl writes its text and output only with your next prompt, which the model gets |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
-| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; with doubts `doubts_settled`, `doubts_guessed`, `doubts_open`, `added`, what awl added to the answer, and `doubts`, a list: `text`, `found` (`read` in the model's words, `listed` by the model, or a `question` it sorted others under), `end` (`sorted` under a question, which is in `said`, `dropped` for the reason in `said`, `done`, `guess`, `named` in the answer, `open`), `said` (the model's closing line); `doubts_left_out`, how many more there were than the record holds |
+| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; with doubts `doubts_settled`, `doubts_guessed`, `doubts_open`, `added`, what awl added to the answer, and `doubts`, a list: `text`, `found` (`read` in the model's words, `listed` by the model, or a `question` it sorted others under), `end` (`sorted` under a question, which is in `said`, `dropped` for the reason in `said`, `done`, `guess`, `named` in the answer, `open`), `said` (the model's closing line), `evidence` (how the command it names ended when it last ran: `exit 1`, `timeout` or `background`; left out for exit 0, for a file or the task's words, and when another command it names ended with 0); `doubts_left_out`, how many more there were than the record holds |
 
 `status` is one of: `ok`; `failed` (bash: `exit` ≠ 0); `timeout` (with `job` when the command goes on
 in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says
