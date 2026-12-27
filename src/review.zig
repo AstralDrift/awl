@@ -351,7 +351,15 @@ const Page = struct {
                 num(o, "run", p.runs);
                 for ([_][]const u8{ "evidence", "said", "text" }, [_][]const u8{ x.evidence.v, x.said.v, x.text.v }) |k, v| str(o, k, v);
                 o.add("}\n");
-            } else p.wrap(o, 10, 27, try p.join(&.{ "closed with ", x.evidence.v, ": ", x.said.v, " (", x.text.v, ")" }));
+                continue;
+            }
+            const text = try p.join(&.{ "closed with ", x.evidence.v, ": ", x.said.v, " (", x.text.v, ")" });
+            if (p.opts.full) {
+                p.wrap(o, 0, 4, text);
+                continue;
+            }
+            _ = fit.addRow(o, text, p.opts.width);
+            o.byte('\n');
         }
     }
 

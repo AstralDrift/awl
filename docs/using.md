@@ -664,9 +664,10 @@ its place ([settings.md](settings.md)).
   single word twelve. Words of yours count when they share a word with the doubt, or when the text beside them says what
   they answer. A guess about what tests check ("the tests probably don't cover this") closes nothing, neither as `done`
   nor as `skip`. awl can tell that a check ran and what a quote is about, not that it was the right check or that the
-  quote is a good answer. When the check failed or had not ended, awl says so in a note, in the session's `end` record and in
-  `awl log SESSION --doubts`: whether that is the right outcome is for you to see. A check with a pipe (`make test | tail`) is
-  `unknown` in the last two, as its exit code is that of the pipe's last command; the note leaves it out.
+  quote is a good answer. When the check failed or had not ended, and no other command it names passed, awl says so in a
+  note, in the session's `end` record and in `awl log SESSION --doubts`: whether that is the right outcome is for you to
+  see. A check with a pipe (`make test | tail`) is `unknown` in the last two, as its exit code is that of the pipe's last
+  command; the note leaves it out.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
   a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.

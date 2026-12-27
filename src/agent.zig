@@ -1949,7 +1949,7 @@ pub fn run() Outcome {
 fn tellUnsettled(o: *Buf) doubts.Count {
     didWork(null);
     const c = doubts.finish(o, ui.reply.items());
-    if (c.bad > 0) ui.note("{d} doubt{s} closed with a command that failed or had not ended: awl log SESSION --doubts", .{ c.bad, if (c.bad == 1) "" else "s" });
+    defer if (c.bad > 0) ui.note("{d} doubt{s} closed with a command that failed or had not ended{s}", .{ c.bad, if (c.bad == 1) "" else "s", if (session.fd < 0) "" else ": awl log SESSION --doubts" });
     if (o.len == 0) return c;
     ui.addToReply(o.items());
     if (pending_note.len > 0) pending_note.byte('\n');

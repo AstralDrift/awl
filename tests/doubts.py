@@ -449,6 +449,11 @@ def killed_later():
     same((b.out.count("8080"), SPACES in b.out), (1, False))
     same([b.end()[k] for k in ("doubts_settled", "doubts_open")], [1, 1])
     same([d.get("evidence") for d in b.end()["doubts"] if d["end"] == "done"], ["unknown"])
+    both = todo(("does it drop them?", "doubt"))
+    both["tool_calls"] += [{**c, "id": "check"} for c in CHECK["tool_calls"]]
+    a = Run(both, todo(("D1 `python3 f.py` drops them", "done"), ("look", "doing")), {**CHECK, "delay": 30}, during=at_request(3, signal.SIGKILL))
+    b = Run({"content": "Done."}, args=("-c", "-p", "go on"), d=a.d)
+    same([(d["end"], d.get("evidence")) for d in b.end()["doubts"]], [("done", "unknown")])
 
 
 def interrupted():
