@@ -525,6 +525,7 @@ pub fn init(cwd: []const u8) void {
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
     var sb: [1024]u8 = undefined;
     if (sandbox.on) bufm.escape(&head, std.fmt.bufPrint(&tb, "\nCommands run in a sandbox: {s}.", .{sandbox.describe(&sb)["sandbox: ".len..]}) catch "") else if (!sandbox.missing) bufm.escape(&head, if (sandbox.no_net) "\nCommands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)." else "\nCommands run with no sandbox; host network."); // missing bwrap: every command is refused, so no network fact
+    if (tools.approve_safe and sandbox.on) bufm.escape(&head, "\n" ++ tools.approve_hint);
     // AWL_ADVISOR: one line, only then, so the request without an advisor is unchanged. The tool's
     // description alone did not get a local Qwen to ask (0 of 1 unprompted runs on a security task).
     if (tools.advisorOn()) bufm.escape(&head, "\n" ++ tools.advisor_hint);
@@ -947,8 +948,8 @@ pub fn lastExchange(prompt: *Buf, reply: *Buf) void {
     while (i > 0) {
         i -= 1;
         const m = message(i);
-        if (reply.len == 0 and std.mem.startsWith(u8, m, said)) decode(reply, m[said.len..]);
-        if (@import("agents.zig").promptBody(m)) |p| return decode(prompt, p);
+        if (reply.len == 0 and std.mem.startsWith(u8, m, said) and !(i > 0 and doubts.isToSort(message(i - 1)))) decode(reply, m[said.len..]);
+        if (!doubts.isToSort(m)) if (@import("agents.zig").promptBody(m)) |p| return decode(prompt, p);
     }
 }
 
@@ -1013,8 +1014,13 @@ fn recallDoubts() void {
         }
         if (recs[i].awl) doubts.recallAsked(text);
         if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
-        if (j.reasoning_content) |r| doubts.scan(r.v);
-        doubts.scan(text);
+        if (doubts.isSorting(text, j.tool_calls != null)) {
+            _ = doubts.sort(text);
+        } else {
+            doubts.sorting = false;
+            if (j.reasoning_content) |r| doubts.scan(r.v);
+            doubts.scan(text);
+        }
         for (j.tool_calls orelse &.{}) |c| if (doubts.did(c.function.name.v, c.function.arguments.v)) {
             doubts.acted = true;
         };
@@ -1361,13 +1367,6 @@ const image_gone = "[image elided to save context; read its file again to see it
 const elided = "[old tool output elided to save context; rerun the tool if you need it]"; // no view (sessions off)
 const elided_at = "[old tool output elided to save context; it is in {s} lines {d}-{d}: read it there (offset={d}, limit={d}) instead of rerunning the tool]";
 
-/// When the prompt passes 60% of the window, replace the oldest large tool
-/// outputs with a placeholder until the estimate drops under 40%. The last
-/// 8 messages are never touched. The session log keeps the full text.
-/// Editing an old message makes the server's prefix cache miss from there on
-/// (the oldest output sits near the top, so nearly the whole prompt is read
-/// again), so below the reset point it only happens when it frees at least 10% of the
-/// window; from there on, where the alternative is a context reset, any saving goes.
 fn stringEnd(json: []const u8) ?usize {
     if (json.len == 0 or json[0] != '"') return null;
     var i: usize = 1;
@@ -1381,6 +1380,13 @@ test "stringEnd: the closing quote, past escaped ones" {
     }
 }
 
+/// When the prompt passes 60% of the window, replace the oldest large tool
+/// outputs with a placeholder until the estimate drops under 40%. The last
+/// 8 messages are never touched. The session log keeps the full text.
+/// Editing an old message makes the server's prefix cache miss from there on
+/// (the oldest output sits near the top, so nearly the whole prompt is read
+/// again), so below the reset point it only happens when it frees at least 10% of the
+/// window; from there on, where the alternative is a context reset, any saving goes.
 /// Only with AWL_ELIDE=on: by default nothing old is edited and the one reset frees the context.
 var new_offs_mem = Buf.init(max_index * @sizeOf(usize));
 var new_offs: []usize = &.{}; // elide()'s offsets, kept only if it goes ahead
@@ -1465,7 +1471,7 @@ var still_stands = false;
 var put_off = false;
 var shown_at: ?usize = null;
 var answer_before_doubts = Buf.init(4 << 20);
-var put_off_by = Buf.init(16 << 10);
+var put_off_by = Buf.init(64 << 10);
 /// How long the end of a reply waits there: a background agent always ends, so up to 10 min for one; a
 /// bash job may be a server that never exits (an embedder's or a test's), so 30 s for those alone.
 const agent_wait_ms = 10 * std.time.ms_per_min;
@@ -2009,6 +2015,7 @@ fn giveAnswerBefore() void {
 }
 
 fn noAnswerWaits() void {
+    doubts.sorting = false;
     doubts_open = false;
     still_stands = false;
     put_off = false;
@@ -2188,8 +2195,9 @@ fn runSteps() Outcome {
             continue;
         }
         if (!stands) pushAssistant(step);
-        doubts.scan(turn.reasoning.items());
-        if (turn.n > 0) doubts.scan(turn.content.items());
+        const sorts = !blank and doubts.isSorting(turn.content.items(), turn.n > 0);
+        if (!sorts) doubts.scan(turn.reasoning.items());
+        if (turn.n > 0 and !sorts) doubts.scan(turn.content.items());
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
@@ -2259,7 +2267,20 @@ fn runSteps() Outcome {
             continue;
         };
         if (turn.n == 0) {
-            if (!blank) {
+            if (blank) doubts.sorting = false;
+            if (sorts) {
+                answer.reset();
+                answer.add(answer_before_doubts.items());
+                const c = doubts.sort(turn.content.items());
+                ui.note("{d} doubt{s} sorted under {d} question{s}, {d} set aside as not about what the program does", .{ c.under, if (c.under == 1) "" else "s", c.questions, if (c.questions == 1) "" else "s", c.dropped });
+                if (c.left > 0 and roomToSettle(step) and doubts.askToSortRest(&out)) {
+                    ui.note("{d} left out; asked for {s} once more", .{ c.left, if (c.left == 1) "it" else "them" });
+                    put_off_by.reset();
+                    put_off_by.add(out.items());
+                    addUser(out.items(), "awl");
+                    continue;
+                }
+            } else if (!blank) {
                 answer.add(ui.reply.items());
                 noAnswerWaits();
             }
@@ -2296,6 +2317,14 @@ fn runSteps() Outcome {
             }
             if (asked < 2 and roomToSettle(step)) {
                 didWork(null);
+                const all = doubts.askToSort(&out, answer.items());
+                if (all > 0) {
+                    putOffAnswer(out.items());
+                    if (stands) pushAssistant(step);
+                    ui.note("{d} doubts the model wrote down are not settled; asked it to sort them into questions first", .{all});
+                    addUser(out.items(), "awl");
+                    continue;
+                }
                 const k = doubts.ask(&out, answer.items(), asked > 0);
                 if (k > 0) {
                     asked += 1;
@@ -2310,7 +2339,7 @@ fn runSteps() Outcome {
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
-            if (stands) {
+            if (stands or sorts) {
                 if (still_stands) giveAnswerBefore() else {
                     ui.reply.reset();
                     ui.reply.add(answer.items());
@@ -2318,8 +2347,10 @@ fn runSteps() Outcome {
             }
             return .done;
         }
-        _ = ui.freeText(.stdout);
+        _ = ui.freeText(if (sorts) .stderr else .stdout);
+        if (sorts) _ = doubts.sort(turn.content.items());
         doubts_open = false;
+        doubts.sorting = false;
         still_stands = still_stands and onlyTodo();
         if (still_stands) answer.add(answer_before_doubts.items());
         if (ask_doubts and before_calls == null) before_calls = folderState();
@@ -5310,6 +5341,28 @@ test "reasoning window strips the oldest turns' reasoning, escaped quotes and al
     try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[]}", message(3));
 }
 
+test "elide: the trimmed message is JSON with the call's own id, a double quote in it too" {
+    const saved = .{ elide_on, ctx_limit };
+    defer elide_on, ctx_limit = saved;
+    defer clear();
+    clear();
+    add("{\"role\":\"user\",\"content\":\"go\"}", .{});
+    for (0..20) |_| add("{\"role\":\"tool\",\"tool_call_id\":\"a\\\"b\\\\\",\"content\":\"" ++ "some words " ** 90 ++ "\"}", .{});
+    elide_on = true;
+    guess(history, n_msgs);
+    ctx_limit = ctxTokens() * 10 / 7;
+    elide();
+    const M = struct { role: []const u8, tool_call_id: []const u8, content: []const u8 };
+    var cut: usize = 0;
+    for (1..n_msgs) |i| {
+        const m = try std.json.parseFromSlice(M, std.testing.allocator, message(i), .{});
+        defer m.deinit();
+        try std.testing.expectEqualStrings("a\"b\\", m.value.tool_call_id);
+        cut += @intFromBool(std.mem.startsWith(u8, m.value.content, "[old tool output elided"));
+    }
+    try std.testing.expect(cut > 0 and cut <= 12);
+}
+
 test "the reasoning window takes from the count what the dropped reasoning put in" {
     const saved = keep_reasoning;
     defer keep_reasoning = saved;
@@ -5422,6 +5475,7 @@ const ToolEv = struct {
     exit: ?u32 = null,
     job: ?usize = null,
     network: bool = false,
+    login: @TypeOf(tools.verdict.login) = .none,
     early: ?u64 = null,
     foot: u32 = 0,
     own: usize = 0,
@@ -5434,6 +5488,7 @@ const ToolEv = struct {
         e.ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
         e.by = tools.verdict.by;
         e.network = tools.verdict.network;
+        e.login = tools.verdict.login;
         e.early = tools.verdict.early_ms;
         e.trees = tools.verdict.trees;
         e.job = tools.verdict.job;
@@ -5469,6 +5524,7 @@ const ToolEv = struct {
         if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
         if (e.network) w.add(",\"net\":true");
+        if (e.login != .none) w.print(",\"login\":\"{s}\"", .{@tagName(e.login)});
         if (e.early) |x| w.print(",\"early\":{d}", .{x});
         if (e.then) |k| w.print(",\"then\":{d}", .{k});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});
@@ -5631,6 +5687,22 @@ test "the count after images are left out: the note in their place is no new tex
     tally = .{ .tokens = 5000, .base = history, .upto = 1 };
     try std.testing.expectEqual(@as(usize, 2), stripImages(.all, image_no_room, 0));
     try std.testing.expectEqual(@as(u64, 5000), ctxTokens());
+}
+
+test "the last reply on a resumed screen is the answer, not the sorting of its doubts" {
+    clear();
+    defer clear();
+    addUser("write it", "user");
+    add("{\"role\":\"assistant\",\"content\":\"First answer.\"}", .{});
+    addUser(doubts.sort_head ++ "\nD1: It should be fine.", "awl");
+    add("{\"role\":\"assistant\",\"content\":\"Dropped:\\nD1: a comment\"}", .{ .awl = false });
+    var prompt = Buf.init(1 << 12);
+    defer prompt.free();
+    var reply = Buf.init(1 << 12);
+    defer reply.free();
+    lastExchange(&prompt, &reply);
+    try std.testing.expectEqualStrings("First answer.", reply.items());
+    try std.testing.expectEqualStrings("write it", prompt.items());
 }
 
 test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not UTF-8" {

@@ -135,16 +135,27 @@ jobs:
         if: matrix.part == 'core'
         run: bash arena/test_tb.sh
 
-  # The names the ruleset for main requires, for all parts together. It runs whatever happened to
-  # them (a skipped job would count as passed) and fails unless every one passed. On a pull request and
-  # on main `test (ubuntu-24.04-arm)` is only a name the ruleset wants: it speaks for the x86_64 parts, as
-  # no aarch64 one runs there. The release gate asks for the aarch64 parts by their own names.
+  # `test (ubuntu-24.04)` is the name the ruleset for main requires, for all parts together. It runs whatever
+  # happened to them (a skipped job would count as passed) and fails unless every one passed.
   test:
     needs: suite
     if: always()
     strategy:
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-26.04"]' || '["ubuntu-24.04"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part of the suite passed
+        run: '[ "${{ needs.suite.result }}" = success ]'
+
+  # The same for aarch64, only where its parts run: elsewhere this shows as skipped, not as passed. The name is
+  # written out because a matrix job that is skipped does not fill in its own. No job may need this one: on main
+  # it would be skipped too.
+  arm:
+    name: test (ubuntu-24.04-arm)
+    needs: suite
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

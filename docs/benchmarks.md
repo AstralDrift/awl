@@ -41,7 +41,19 @@ can be trusted (`arena/stats.py`, tested by `python3 arena/test_stats.py`):
 
 `arena/tb_report.py` does the same for Harbor jobs: a trial that errored before the tests ran
 (`E`; a container or an agent setup that timed out is one) is left out of the score and counted, and each
-pass rate has its interval.
+pass rate has its interval. It gives two pass rates, each with its own denominator:
+
+- **The score** (`N/M pass`, the table's cells and the `--board` table) counts the trials with a result: `pass`,
+  `-` (the tests failed), `T` (a timeout after the agent had started) and `?` (finished with neither a reward nor an
+  error, which counts as not passed). Left out are `E` and `U` (unfinished: `result.json` is missing, cut off or without an end time).
+  The `--board` table says how many of the attempts it scores.
+- **All attempts** (the `attempted` line below each score) leaves no trial folder out. It says how each ended and gives
+  passes over all of them. `E` is split by the times Harbor recorded: a setup error (setup began, the agent
+  never did), an agent error (the agent began, the tests did not), and an unknown error (no times, a cancelled trial, or
+  an error once the tests had begun). Trials that Harbor planned (`n_total_trials` in the job's `result.json`) but that have
+  no folder are named as missing and are not in this denominator; without that file the planned total is unknown.
+- When the tests themselves run out of time (`VerifierTimeoutError`), the score still counts the trial as `T`, not passed, as
+  it always has. The `attempted` line calls it a verifier timeout, not an agent timeout.
 
 All of these need a model: the Omarchy Local AI server on this machine (the default), or
 OpenRouter with a key in `~/.local/state/awl-arena/openrouter.key` (which costs money; each
@@ -142,7 +154,7 @@ can be read against its columns:
   (12000 s) unless a step takes under 1.2 s. The score is the macro average of the two benchmarks' resolve
   rates with a 95% bootstrap interval; another run name counts as tied when the paired bootstrap interval of
   the difference covers 0 (`arena/stats.py`, tested by `python3 arena/test_stats.py`). Each line names its task count beside the board's
-  87 and 108: a task whose every attempt errored before its tests ran is listed and left out, so check that
+  87 and 108: a task with no scored attempt is listed and left out, so check that
   count before reading the score against the board's. `--ref NAME` picks the run name the others are compared
   with (default: the first); the benchmarks are told apart by the dataset Harbor records in each trial.
 - Not the same yet: the board runs DeepSWE with no internet, and leaves out 2 Terminal-Bench and 5 DeepSWE

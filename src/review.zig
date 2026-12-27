@@ -189,7 +189,7 @@ const Page = struct {
         const exit = if (eq(u8, z, "ok") or eq(u8, z, "failed")) r.num("exit") else null;
         const word = if (exit) |x| try p.number("exit ", x) else if (eq(u8, z, "timeout")) "timed out" else if (eq(u8, z, "unknown")) "unknown tool" else z;
         const by = if (eq(u8, z, "refused")) r.str("by") else "";
-        return p.join(&.{ word, if (r.flag("net")) ", network" else "", if (r.num("job")) |j| try p.number(", job ", j) else "", if (by.len > 0) " by " else "", by });
+        return p.join(&.{ word, if (r.flag("net")) ", network" else "", if (r.opt("login")) |l| (if (eq(u8, l, "full")) ", login lent by Full access" else ", login lent by a yes") else "", if (r.num("job")) |j| try p.number(", job ", j) else "", if (by.len > 0) " by " else "", by });
     }
 
     fn argument(p: *Page, tool: []const u8, args: []const u8) !?[]const u8 {
@@ -242,6 +242,7 @@ const Page = struct {
             for ([_][]const u8{ "exit", "job", "files", "http" }) |k| if (r.num(k)) |v| num(o, k, v);
             if (r.flag("agent")) o.add(",\"agent\":true");
             if (r.flag("net")) o.add(",\"net\":true");
+            if (r.opt("login")) |by| str(o, "login", by);
             if (e.kind == .shell) o.add(if (r.flag("ok")) ",\"ok\":true" else ",\"ok\":false");
             if (e.kind == .tool or e.kind == .prompt) str(o, "what", x.what);
             return o.add("}\n");
@@ -310,12 +311,21 @@ const Page = struct {
                 try p.held("");
                 p.runs += 1;
                 try p.task.add(p.a, e.text);
-            } else if (!log.byAwl(e)) try p.task.add(p.a, e.text) else if (doubts.isQuestion(e.text)) {
+            } else if (!log.byAwl(e)) {
+                doubts.sorting = false;
+                try p.task.add(p.a, e.text);
+            } else if (doubts.isQuestion(e.text) or doubts.isToSort(e.text)) {
                 p.asked = true;
+                doubts.sorting = doubts.isToSort(e.text);
             },
             .reply => {
                 p.runs = @max(p.runs, 1);
                 doubts.at = e.t;
+                if (doubts.isSorting(e.text, e.calls.len > 0)) {
+                    _ = doubts.sort(e.text);
+                    return;
+                }
+                doubts.sorting = false;
                 doubts.scan(e.reasoning);
                 if (e.calls.len > 0) doubts.scan(e.text) else if (e.text.len > 0) {
                     p.answer = e.text;
@@ -346,7 +356,7 @@ const Page = struct {
         const how = if (p.answer == null) "no answer" else if (d.named) "named" else "left out";
         if (p.json) {
             var b: [24]u8 = undefined;
-            begin(o, "doubt", if (d.t) |ms| @import("session.zig").stamp(ms, &b) else null);
+            begin(o, if (d.isQuestion()) "question" else "doubt", if (d.t) |ms| @import("session.zig").stamp(ms, &b) else null);
             num(o, "run", p.runs);
             str(o, "answer", how);
             if (d.place > 0) num(o, "place", d.place);
@@ -357,8 +367,9 @@ const Page = struct {
         pad(o, how, 9);
         log.right(o, if (d.place > 0) p.number("", d.place) catch "" else "", 6);
         o.add("  ");
-        if (p.opts.full) return p.wrap(o, 27, 27, d.text());
-        _ = fit.addRow(o, d.text(), p.opts.width -| 27);
+        const text = if (d.isQuestion()) try p.join(&.{ "question: ", d.text() }) else d.text();
+        if (p.opts.full) return p.wrap(o, 27, 27, text);
+        _ = fit.addRow(o, text, p.opts.width -| 27);
         o.byte('\n');
     }
 

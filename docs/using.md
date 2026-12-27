@@ -64,6 +64,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/effort [LEVEL]` | reasoning effort for this session, from the next request on (`off` sends none; `default` returns to `--effort`, `AWL_REASONING` and the profile; no argument shows the current one, and says when the server refused it). A level typed while awl works counts after that turn, for what you typed behind it too. It lasts through `/new`, `/resume`, `/rewind` and `/fork` until awl exits; `awl -c` and `awl -r` start without it |
 | `/advisor [NAME]` | the advisor and the calls left for this prompt; NAME changes its model, `on` and `off` allow or refuse calls ([advisor.md](advisor.md)) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
+| `/approve [safe\|off]` | `safe`: commands that awl knows to destroy nothing run without asking, with the network too: fetches, installs, reads, an ordinary `git push` that needs no login. The others ask, and the question says why. Shows it with no argument. It lasts through `/new` and `/resume` until awl exits; `AWL_APPROVE=safe` has it on from the start ([Safety](safety.md#safe-commands-without-a-question)) |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits, in this conversation |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
@@ -89,7 +90,12 @@ login for. The command never sees the login ([Safety](safety.md)). When a login 
 
 - A push that changes files under `.github/workflows` needs one more permission, which `gh` asks for only when you
   chose HTTPS: `gh auth refresh -s workflow`.
-- Full access and `/network on` ask nothing, so they lend no login: leave them, or push yourself with `!git push`.
+- **In Full access nobody asks.** awl then pushes to branches of this project's `origin` other than the default one, and opens pull requests there. The
+  default branch, force pushes, tags, deleting a branch, changes of `.github/workflows` and other repositories are refused: do those yourself with `!`
+  ([Safety](safety.md)). Each push shows a line like `pushed fix-login to github.com/you/repo (Full access)`.
+  From a shallow clone nothing is pushed: run `git fetch --unshallow` first.
+- `/network on` asks nothing and lends no login: turn it off, or push yourself with `!git push`.
+- Under `/approve safe` what needs your login still asks, in Full access too.
 - `gh pr create` and `gh pr view` work the same way, and `git push && gh pr create` is one question. Reviewers, labels, assignees
   and other `gh` commands do not get the login: run them with `!`. So do Git LFS uploads.
 
@@ -179,7 +185,7 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   terminal that can show pictures an owl then draws itself above it in 0.9 s and stays still
   (`AWL_WELCOME`: see [settings](settings.md); `text` leaves it out, `ascii` is the owl made of characters).
 - A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
-  the context reset), the mode, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
+  the context reset), the mode, “approve safe” beside it after `/approve safe`, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one row: done, stopped or failed, the number of calls, the files and lines
   changed, and the time (in `behind` also the context and tokens). A turn of 15 s or more that ends after the terminal reported it lost the focus rings
   the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
@@ -638,6 +644,15 @@ its place ([settings.md](settings.md)).
   twice is there once, the model's own checklist items come first, then those about what the task or the program's
   behavior is about, and ones about comments or speed last. `awl log SESSION --doubts` shows their
   [places](log.md#what-the-model-doubted). A note says so.
+- **More than five are sorted first.** A long run has some thirty, most of them about a few questions, and which five
+  matter cannot be told from their words. So awl gives them all back at once (up to 16 KB of them) and asks the model to
+  sort them, without a tool call: each line goes under a question about what the program should do in a case, or is set
+  aside with a reason as not about behavior. awl checks that no number is missing and asks once more for those that are; a
+  guess about tests is no reason, nor is a remark that all are placed. Then the questions go back in the model's order, five at a time as above, and after them
+  the lines that it still did not place. When the model works on instead, the lines go back as they are.
+  What the model writes while questions are open is often about them, but may be a new guess, and awl cannot tell the two
+  apart. So these lines stay doubts, but awl does not give them back, as that made the model change work that was right.
+  They share one entry at the end of the answer: one in full and how many more. The model can put one on its checklist.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.
@@ -650,7 +665,7 @@ its place ([settings.md](settings.md)).
   quote is a good answer.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
-  a count). An answer that names the guess itself gets nothing added.
+  a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.
 - **Nothing is lost on the way.** awl keeps the doubts itself: they are in the note after a context reset or a
   summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again.
 - **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:

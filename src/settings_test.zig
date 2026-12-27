@@ -54,7 +54,7 @@ test "a line that could be read in two ways is a mistake" {
 test "every setting awl -h names can stand in the file, and nothing else" {
     const c = Clean.start();
     defer c.end();
-    for ([_][]const u8{ "AWL_URL", "AWL_KEY", "AWL_KEY_CMD", "AWL_MODE", "AWL_SANDBOX", "AWL_SANDBOX_NET", "NO_COLOR" }) |n| {
+    for ([_][]const u8{ "AWL_URL", "AWL_KEY", "AWL_KEY_CMD", "AWL_MODE", "AWL_APPROVE", "AWL_SANDBOX", "AWL_SANDBOX_NET", "NO_COLOR" }) |n| {
         var b: [64]u8 = undefined;
         with(&.{}, try std.fmt.bufPrint(&b, "{s}=1", .{n}));
         try t.expectEqualStrings("", settings.trouble);

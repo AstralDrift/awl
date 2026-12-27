@@ -155,7 +155,20 @@
     and hands git exactly those; when it cannot read them all, it looks for no login.
     No git that awl runs outside the sandbox writes a log (`trace2`), wherever a config file says to.
   - With no login found awl changes nothing: a push that works with credentials of the project's own works as before.
-  - No question, no login. Full access, `awl -p` with it, and `/network on` ask nothing, so awl lends none there. In plan mode a yes lets git read,
+  - **Full access lends the login without asking, for less.** So does `awl -p` with Full access, where nobody is watching. It is lent for a push to a branch of this project's own repository, and
+    `gh pr create` and `gh pr view` there. The project's own repository is its `origin` (or its only remote) as it was when awl started.
+    awl refuses the default branch, a force push, deleting a branch, tags, push options, signed pushes, any other repository, and every push with a
+    new commit that changes `.github/workflows`; one refused branch refuses the whole push. When the project's remotes changed since then, or a file that
+    commands can write has a say in git's `remote` or `url` settings, it lends nothing. `git fetch`, `pull` and `clone` get no login.
+    With [`/approve safe`](#safe-commands-without-a-question) on, Full access lends nothing by itself: what needs the login asks, and `awl -p` refuses it.
+    - The push itself is judged, not the command, so a hook or a script gets no more. awl keeps it in a repository of its own outside the
+      sandbox, fetches the branches' history from the host, checks the two together, and sends on exactly what it checked. What it cannot check
+      (over 256 MB, over 2000 new commits, a shallow clone, a folder that the host does not give out, a host that does not answer) it refuses.
+    - One line names each branch that went out, from the host's answer. When awl cannot tell from an answer, for example as the command was stopped, it says `may have pushed`. The session record says whether Full access or a yes lent the login (`awl log` shows it).
+    - **What this still allows, with nobody asked:** any program in the command can add commits to any branch but the default one, also one that somebody
+      else works on or that a deployment follows, make new branches, and open pull requests. A push can start the workflows the repository has, and they run the
+      files in the push, with whatever secrets they are given.
+  - No question, no login, anywhere else: `/network on` and `AWL_SANDBOX_NET=on` ask nothing, so awl lends none there. In plan mode a yes lets git read,
     never push. `AWL_NETWORK=off` refuses the command. With `AWL_SANDBOX=docker` the container has no way to the relay. With
     `AWL_SANDBOX=off` commands run as you and git finds your login itself. Each time a login is missing, the result and the
     screen say why and what to do.
@@ -256,6 +269,9 @@
   | **Auto-accept edits** (`edits`): auto-approve edits, ask before other actions | runs | asks | asks | refused |
   | **Auto** (`auto`, the default): commands and edits run in the sandbox without asking; the network and guarded files still ask | runs | runs | asks | refused |
   | **Full access** (`full`): commands, edits and the network run without asking, including fetch and localhost; the sandbox still confines files, and guarded files still ask | runs | runs | runs | refused |
+
+  With [`AWL_APPROVE=safe`](#safe-commands-without-a-question), a switch beside the modes, "asks" about a command or `fetch`
+  becomes "runs, if awl knows that it destroys nothing; else asks". The other columns, and Plan, stay as they are.
 
   "Outside the project" means outside what commands may write (the project, `/tmp`, build caches,
   `AWL_SANDBOX_WRITE`): no mode asks about it, every mode refuses it. In each of the four modes a write or edit to a
@@ -511,6 +527,37 @@
     - `AGENTS.md` that a command wrote or replaced through such a link: only the two prompt files are checked for
       that when they are read;
     - the files `AWL_SYSTEM` and `AWL_PROFILE` name, which are read wherever they are.
+
+## Safe commands without a question
+
+`AWL_APPROVE=safe`, or `/approve safe` in a session (off by default): a command that awl knows to destroy nothing runs
+without asking, with the network too. Only you can turn it on: nothing the model writes and no file of the project does.
+
+- *Runs:* git's reads, `git fetch`, `pull` and `clone`, `git add` and `commit`; **an ordinary `git push`**, of branches to a remote
+  that the project's git config names; installs with npm, pnpm, yarn, bun, pip, uv, poetry, go, gem and composer;
+  reads with `gh` (`gh pr view`, `gh api` with GET); `curl` that only reads a public web address, and `fetch` of one; `ls`, `cat`,
+  `rg` and other reads; build and test tools, for targets and scripts with names like `build`, `test` and `lint`, as long as they do not ask for the network.
+- *Asks:* **what runs the project's own code with the network** (`make`, `npm test`, every `cargo` command but `search`, `pip install .`, `bundle install`, `mix deps.get`: its files can hold anything), also while `/network on` gives it to every command;
+  git with the network where commands can write its config: another folder than the one awl started in, or a repository made since; a push in a line that clones or pushes first,
+  or, below the project's top folder, where another part of the line or a background job can change files (not seen: a process that a command left running with all of its output sent elsewhere); a push of anything but HEAD or a branch that is there or that the line makes; a forced push, one that deletes a branch, pushes a tag or goes to an address; `git reset`, `clean`, `checkout`, `rebase`; `npm publish`
+  and its like; `gh` commands that change something; requests that send data or another method than GET; `rm`, `mv`, `cp`, and output sent to a file with `>`. So does
+  **everything awl does not know or cannot read with certainty**: another program or option, `$`, backquotes, `sh -c`, a
+  script, a variable set before the command, `&`, an address on this machine or a private network. In a chain (`&&`, `|`, `;`) every part has to
+  pass. The question, or the refusal, says why.
+- *Your git login is lent only after a yes*, so what needs it asks, in Full access too, whatever else awl knows of it: a push over https or to `git@…`,
+  a fetch, pull or clone of a private repository, `gh pr create` and `gh pr view`. awl has no login to lend for the other `gh` reads: they run unasked, and fail where gh wants one. Before a
+  fetch, pull or clone over https that awl has a login for, awl asks the host without it whether anyone may read the repository; if so, no login is needed and it runs.
+- *Unchanged:* what the sandbox refuses, guarded files, MCP calls, agents and agy, `AWL_NETWORK=off`, Plan mode. Without
+  the sandbox (`AWL_SANDBOX=off`) it does nothing.
+- *With no terminal* (`awl -p`): what awl knows runs, also in Supervised and Auto-accept edits; the rest is refused, as without it.
+- *You see it:* the command's row says `ran as safe`, the session's record `"by":"safe"`, never a yes of yours, `awl log` counts them apart, the status line `approve safe`.
+- **The limit: awl reads the command, not what the command starts.** An install script (of a package, or of the project's own `package.json` or `composer.json`), the build of the project itself, which `uv sync`, `uv add` and `poetry install` can start, a git hook
+  or a program that your git config names runs with the network and can send anywhere what the sandbox lets it read, the project first of all, and can
+  do there what your credentials in its reach allow, as with `/network on`. A plain read can carry data out too, in its address.
+  The names of the programs are taken as they are: where a folder of your `PATH` is one that commands can write (a project's `.venv/bin`), another program can stand there as `git`.
+  `git pull` and `git switch` replace a file that `.gitignore` names (a `.env`) without a word when the other side has one of that name in the repository.
+  `fetch` connects only to a public address, or asks. For `curl` and `git` awl looks the name up before they do: whoever controls the
+  name can still give them another address, or an IPv6 one. If that is too much, leave it off.
 
 ## Your home folder
 
