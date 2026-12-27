@@ -48,10 +48,10 @@ containers() { docker ps -aq --filter "name=^awl-$1-" --filter "volume=$W/proj" 
 
 # 1. Commands run in the image, as the user, in the project; what they write there is the user's.
 CALLS=$(bash_call 'grep -h ^ID= /etc/os-release; echo "uid=$(id -u) gid=$(id -g)"; pwd; echo made >made.txt; env | grep -c PROBE_SECRET_TOKEN; echo shared >/tmp/awl-docker-test-'$$)
-CALLS="$CALLS,"$(bash_call 'cat '"$HOME"'/.ssh/id_probe || echo NO-SSH; cat .env.local && echo ENV-EMPTY; touch /etc/x '"$HOME"'/x /x 2>&1 | grep -c "Read-only file system"; echo x >>.git/config || echo NO-GITCONFIG; ls /var/run/docker.sock 2>&1 | grep -c "No such"')
-CALLS="$CALLS,"$(bash_call 'ls /sys/class/net; ulimit -f; ulimit -u; cat /sys/fs/cgroup/pids.max /sys/fs/cgroup/pids/pids.max 2>/dev/null; cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null; grep -c Seccomp:.2 /proc/self/status; grep ^NoNewPrivs /proc/self/status; grep ^CapEff /proc/self/status')
+CALLS="$CALLS,"$(bash_call 'cat '"$HOME"'/.ssh/id_probe || echo NO-SSH; cat .env.local && echo ENV-EMPTY; touch /etc/x '"$HOME"'/x /x 2>&1 | grep -c "Read-only file system"; echo x >>.git/config || echo NO-GITCONFIG; echo SOCK=$(ls /var/run/docker.sock 2>&1 | grep -c "No such")')
+CALLS="$CALLS,"$(bash_call 'ls /sys/class/net; ulimit -f; ulimit -u; cat /sys/fs/cgroup/pids.max /sys/fs/cgroup/pids/pids.max 2>/dev/null; cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null; echo SECCOMP=$(sed -n "s/^Seccomp_filters:.//p" /proc/self/status); grep ^NoNewPrivs /proc/self/status; grep ^CapEff /proc/self/status')
 CALLS="$CALLS,"'{"name":"bash","arguments":{"command":"echo bg-ran >bg.txt; sleep 300","background":true}}'
-CALLS="$CALLS,"$(bash_call 'sleep 1; cat bg.txt; unshare -Ur true 2>&1 | grep -c "Operation not permitted"')
+CALLS="$CALLS,"$(bash_call 'sleep 1; cat bg.txt; echo USERNS=$(unshare -Ur true 2>&1 | grep -c "Operation not permitted")')
 got=$(tool_run AWL_SANDBOX_HIDE=.env.local)
 # the host's /tmp, as in the bubblewrap sandbox: a job's log is there for both
 [ "$(cat /tmp/awl-docker-test-$$ 2>/dev/null)" = shared ] && ok "/tmp is the host's by default" || bad "shared tmp" "$got"
@@ -62,12 +62,13 @@ grep -qx "uid=$(id -u) gid=$(id -g)" <<<"$got" && grep -qx "$W/proj" <<<"$got" &
 grep -qx 0 <<<"$got" && ok "the environment allowlist holds (no PROBE_SECRET_TOKEN)" || bad "env" "$got"
 grep -q NO-SSH <<<"$got" && grep -q ENV-EMPTY <<<"$got" && ! grep -q 'SECRETKEY\|TOKEN=x' <<<"$got" && ok "secrets and AWL_SANDBOX_HIDE paths are not readable" || bad "hidden" "$got"
 grep -qx 3 <<<"$got" && grep -q NO-GITCONFIG <<<"$got" && ! grep -qx x <"$W/proj/.git/config" && ok "the image, the home folder and .git/config are read-only" || bad "read-only" "$got"
-grep -qx 1 <<<"$got" && ok "no Docker socket inside" || bad "docker socket" "$got"
+grep -qx SOCK=1 <<<"$got" && ok "no Docker socket inside" || bad "docker socket" "$got"
 grep -qx lo <<<"$got" && ! grep -q eth0 <<<"$got" && ok "no network by default (--network=none)" || bad "network" "$got"
 grep -qx 1048576 <<<"$got" && grep -qx 1024 <<<"$got" && grep -qx 4294967296 <<<"$got" && ok "the default limits: 1 GiB per file, 1024 processes, 4 GiB of memory" || bad "limits" "$got"
-grep -q 'NoNewPrivs:.1' <<<"$got" && grep -q 'CapEff:.0000000000000000' <<<"$got" && ok "no_new_privs, no capabilities, awl's seccomp filter on top of Docker's" || bad "privileges" "$got"
+filters=$(docker run --rm --pull=never --entrypoint /bin/sh "$IMAGE" -c 'sed -n "s/^Seccomp_filters:.//p" /proc/self/status') # Docker's own
+grep -q 'NoNewPrivs:.1' <<<"$got" && grep -q 'CapEff:.0000000000000000' <<<"$got" && [ "${filters:-0}" -ge 1 ] && grep -qx "SECCOMP=$((filters + 1))" <<<"$got" && ok "no_new_privs, no capabilities, awl's seccomp filter on top of Docker's" || bad "privileges" "Docker's own filters: $filters; $got"
 grep -qx bg-ran <<<"$got" && ok "a background job runs in the container" || bad "background job" "$got"
-[ "$(grep -cx 1 <<<"$got")" -ge 2 ] && ok "no user namespaces inside" || bad "unshare" "$got"
+grep -qx USERNS=1 <<<"$got" && ok "no user namespaces inside" || bad "unshare" "$got"
 for _ in $(seq 50); do [ "$(containers '[0-9]*')" = 0 ] && break; sleep 0.2; done
 [ "$(containers '[0-9]*')" = 0 ] && ok "the container (and the background job in it) is gone once awl exits" || bad "leftover containers" "$(docker ps -a --filter name=^awl-)"
 
@@ -205,7 +206,8 @@ printf '[{"tool_calls":[%s]},{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call
 serve "$W/link.json"
 (cd "$PL" && timeout 60 "$AWL" -p go >/dev/null 2>"$W/link.err")
 stop
-grep -q INSIDE-two "$LOG" && [ "$(cat "$PL/AGENTS.md")" = new ] && grep -q 'AGENTS.md was a link and was replaced or removed' "$W/link.err" && ok "a guarded link a command replaced: kept, read-only to the next command, and the user is told" || bad "a guarded link a command replaced" "$(ls -l "$PL"; cat "$PL/AGENTS.md" "$W/link.err")"
+got=$(python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG")
+grep -q INSIDE-two <<<"$got" && [ "$(cat "$PL/AGENTS.md")" = new ] && grep -q 'AGENTS.md was a link and was replaced or removed' "$W/link.err" && ok "a guarded link a command replaced: kept, read-only to the next command, and the user is told" || bad "a guarded link a command replaced" "$(ls -l "$PL"; cat "$PL/AGENTS.md" "$W/link.err"); $got"
 
 # A link a command puts in the place of a guarded file's folder is moved aside, not the file it leads to
 mkdir -p "$HOME/.claude" && echo user >"$HOME/.claude/settings.json"
