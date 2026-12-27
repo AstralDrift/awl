@@ -74,6 +74,7 @@ MAX_PROMPT = 2000
 LOG_CAP = 50_000   # characters kept of one run log; harness2 keeps 50,000 and refuses under 10,000
 LOG_FLOOR = 10_000
 LAST_RECORDS = 10  # proposer sees every distilled entry plus this many recent records
+LESSONS_CAP = 4_000  # characters of lessons in a pasted message (--simple, --k): every entry, then the newest records that fit
 NOISE = 0.05  # a cost gap under the adopt rule's 5% is inside rerun noise when pass counts match
 VERDICTS = ("helped", "hurt", "no effect", "confounded")
 CANARY_MARK = "AWL CANARY GUID"
@@ -82,6 +83,11 @@ CANARY = CANARY_LINE.rsplit(" ", 1)[-1]
 # Checker and expected-output files. setup/ is the tree the model edits; prompt.txt is stripped of the canary.
 LEAK_NAMES = ("check.sh", "probe.sh", "hidden_expected.txt", "golden.txt", "expected.json")
 LEAK_MIN = 16  # shorter lines ("echo ok", "7") appear in ordinary transcripts
+# Checker code that any program may hold. A line that loads something, or one without a quoted literal, a path, a
+# comment, a number or an assertion, says nothing about the answer; a number that is only a count, as in range(3), is none.
+LOADS = re.compile(r"#include [<\"][\w./]+[>\"]|sys\.path\.insert\([^;=#]*\)|const [\w{}, ]+ = require\([^;=]*\);")
+COUNT = re.compile(r"range\(\d+\)|\(\d\)")
+VALUE = re.compile(r"[\"'`/#0-9]|assert|expect|CHECK")
 
 
 def arg(name, default):
@@ -141,6 +147,7 @@ def save_prompt(d, text):
 
 def arena(prompt_file, tasks, tier, upstream, timeout, repeat=1, extra=None):
     """Run awl on `tasks` with this system prompt (and `extra` settings); return the result rows and the run directory."""
+    os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)  # not in git: a fresh clone has none
     before = set(os.listdir(os.path.join(ROOT, "results")))
     env = dict(os.environ, **(extra or {}), AWL_SYSTEM=prompt_file, AWL_SETTINGS="off")
     cmd = [sys.executable, os.path.join(ROOT, "run.py"), tier, "--h", "awl", "--tasks", ",".join(tasks),
@@ -206,7 +213,9 @@ def write_ctx(d, step, best, rows, rundir, cap=LOG_CAP):
     rows = stats.scored(rows)
     open(os.path.join(folder, "prompt.txt"), "w").write(best)
     open(os.path.join(folder, "lessons.md"), "w").write(lessons_text(d))
-    json.dump(rows, open(os.path.join(folder, "results.json"), "w"), indent=1)
+    # `why` is the check's last line: checker text, as in evidence()
+    shown = [{k: v for k, v in r.items() if k != "why"} for r in rows]
+    json.dump(shown, open(os.path.join(folder, "results.json"), "w"), indent=1)
     for r in rows:
         dest = os.path.join(folder, f"awl-{r['task']}-{r.get('rep', 0)}.log")
         src = run_log_path(rundir, r)
@@ -224,14 +233,30 @@ def quoted_leaks(body):
     """Quoted literals long enough to be a task answer, one quote style at a time, no newlines."""
     out = []
     for q in re.findall(r'"([^"\n]{%d,})"' % LEAK_MIN, body) + re.findall(r"'([^'\n]{%d,})'" % LEAK_MIN, body):
-        if CANARY_MARK not in q:
+        if CANARY_MARK not in q and len(q.strip()) >= LEAK_MIN:  # not "AssertionError: ", in every Python traceback
             out.append(q)
     return out
 
 
+def common_code(line):
+    """Whether a checker's code line could stand in any program (see VALUE)."""
+    return bool(LOADS.fullmatch(line)) or not VALUE.search(COUNT.sub("()", line))
+
+
+def given_text():
+    """What the tasks hand to every run: the prompts and the setup/ trees."""
+    root = os.path.join(ROOT, "tasks")
+    paths = glob.glob(os.path.join(root, "*", "prompt.txt"))
+    paths += [os.path.join(p, f) for s in glob.glob(os.path.join(root, "*", "setup")) for p, _, fs in os.walk(s) for f in fs]
+    return "\n".join(open(p, errors="replace").read() for p in paths if os.path.isfile(p))
+
+
 def leak_strings(tasks=None):
-    """Distinctive strings from task checkers, hidden tests, expected output and expected.json."""
-    found = {CANARY, CANARY_LINE}
+    """Distinctive strings from task checkers, hidden tests, expected output and expected.json.
+
+    A checker string that a run may read anyway (given_text) or that any program may hold (common_code) is no answer.
+    """
+    found, code = {CANARY, CANARY_LINE}, set()
     root = os.path.join(ROOT, "tasks")
     names = tasks or [t for t in os.listdir(root) if os.path.isdir(os.path.join(root, t))]
     for t in names:
@@ -257,10 +282,11 @@ def leak_strings(tasks=None):
                         continue
                     if expected and len(s) >= 8:
                         found.add(s)
-                    elif len(s) >= LEAK_MIN:
-                        found.add(s)
-                for q in quoted_leaks(body):
-                    found.add(q)
+                    elif len(s) >= LEAK_MIN and not common_code(s):
+                        code.add(s)
+                (found if expected else code).update(quoted_leaks(body))
+    given = given_text()
+    found.update(s for s in code if s not in given)
     exp = os.path.join(ROOT, "expected.py")
     if os.path.exists(exp):
         found.update(quoted_leaks(open(exp, errors="replace").read()))
@@ -292,8 +318,8 @@ def refuse_leaks(text, tasks=None):
 def evidence(rows, rundir):
     """--simple: one line per run, and a short tail of every log (pass and fail) for a small window."""
     out = []
-    for r in stats.scored(rows):
-        line = f"- {'PASS' if r['success'] else 'FAIL'} task {len(out) + 1}: {r['wall_s']:.0f} s, {r['turns']} turns, {r.get('prompt_tokens', 0)} prompt and {r.get('completion_tokens', 0)} output tokens"
+    for n, r in enumerate(stats.scored(rows), 1):
+        line = f"- {'PASS' if r['success'] else 'FAIL'} task {n}: {r['wall_s']:.0f} s, {r['turns']} turns, {r.get('prompt_tokens', 0)} prompt and {r.get('completion_tokens', 0)} output tokens"
         # `why` is the check's last line: checker text. Leave it out of the evidence the proposer sees.
         out.append(line)
         lp = run_log_path(rundir, r)
@@ -401,10 +427,12 @@ def ask_plan(ctx, upstream, model, task, timeout):
     return text, ""
 
 
-def lessons_text(d):
+def lessons_text(d, cap=None):
+    """The lessons for the proposer; with a cap, short enough to paste (render_lessons)."""
     if read_lessons(d):
-        return render_lessons(d)
-    return open(os.path.join(d, "lessons.md")).read() if os.path.exists(os.path.join(d, "lessons.md")) else "(none yet)"
+        return render_lessons(d, cap=cap)
+    text = open(os.path.join(d, "lessons.md")).read() if os.path.exists(os.path.join(d, "lessons.md")) else "(none yet)"
+    return text[-cap:] if cap else text
 
 
 def parse_answer(text):
@@ -527,7 +555,7 @@ def is_keep(text):
 
 
 def propose_role(d, upstream, model, role, start, best, rows, rundir):
-    msg = ROLE_PROPOSER.format(prompt=best, lessons=lessons_text(d)[-4000:], evidence=evidence(rows, rundir),
+    msg = ROLE_PROPOSER.format(prompt=best, lessons=lessons_text(d, LESSONS_CAP), evidence=evidence(rows, rundir),
                                maxlen=MAX_PROMPT, goal=GOALS[objective(d)], role=role, duty=ROLE[role])
     refuse_leaks(msg)
     text = ask_model(upstream, model, [{"role": "user", "content": msg}])
@@ -566,7 +594,7 @@ def pool_text(pool):
 
 
 def compose(d, upstream, model, best, rows, rundir, pool):
-    msg = COMPOSER.format(prompt=best, lessons=lessons_text(d)[-4000:], evidence=evidence(rows, rundir),
+    msg = COMPOSER.format(prompt=best, lessons=lessons_text(d, LESSONS_CAP), evidence=evidence(rows, rundir),
                           pool=pool_text(pool), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
     refuse_leaks(msg)
     text = ask_model(upstream, model, [{"role": "user", "content": msg}])
@@ -611,6 +639,8 @@ def try_adopt(d, model, best_p, last, cand, cp, h, why, rows, crows, crun, tasks
         rec.update(confirm_cand=cs2, confirm_best=bs2, pooled_cand=pc, pooled_best=pb,
                    adopted=set(bs["per_task"]) <= set(bs2["per_task"]) and better(pc, pb, by))
         runs.append(paired_rows(b2, c2))
+        reps = 1 + max(row_key(r)[1] for r in rows + crows)  # both runs start at rep 0, and a pair is one task and rep
+        b2, c2 = ([dict(r, rep=row_key(r)[1] + reps) for r in side] for side in (b2, c2))
         rec["pairs"] = pair_note(rows + b2, crows + c2)
         rec["trigger"] = trigger_note(c_sess + sessions_for(crows2, crun2))
         chk2 = trigger_check(sessions_for(crows, crun) + sessions_for(crows2, crun2))
@@ -686,9 +716,8 @@ def step_k(d, best_p, last, k, model, best, start, rows, rundir, tasks, upstream
 def propose(d, upstream, model, best, rows, rundir, simple=False, timeout=900, step=None, ask=None, plan=None):
     step = next_ctx_step(d) if step is None else step
     ctx = write_ctx(d, step, best, rows, rundir)
-    lessons = lessons_text(d)
     if simple:
-        msg = PROPOSER.format(prompt=best, lessons=lessons[-4000:], evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
+        msg = PROPOSER.format(prompt=best, lessons=lessons_text(d, LESSONS_CAP), evidence=evidence(rows, rundir), maxlen=MAX_PROMPT, goal=GOALS[objective(d)])
         refuse_leaks(msg)
         text = (ask or ask_model)(upstream, model, [{"role": "user", "content": msg}])
     else:
@@ -882,8 +911,12 @@ def render_record(rec):
     return "\n".join(lines)
 
 
-def render_lessons(d, n=LAST_RECORDS):
-    """Every distilled entry, then the last n records. Replaces the tail of lessons.md."""
+def render_lessons(d, n=LAST_RECORDS, cap=None):
+    """Every distilled entry, then the last n records. Replaces the tail of lessons.md.
+
+    With a cap in characters: every entry still, then as many of the newest records as fit whole; if not even the
+    newest does, its start.
+    """
     records = read_lessons(d)
     if not records:
         return "(none yet)"
@@ -898,10 +931,12 @@ def render_lessons(d, n=LAST_RECORDS):
             out.append(f"  confidence: {e['confidence']}")
     else:
         out.append("Distilled lessons: (none yet)")
-    recent = records[-n:]
-    out.append(f"Last {len(recent)} records:")
-    out.extend(render_record(r) for r in recent)
-    return "\n".join(out)
+    recent = [render_record(r) for r in records[-n:]]
+    text = "\n".join([*out, f"Last {len(recent)} records:", *recent])
+    while cap and len(text) > cap and len(recent) > 1:
+        recent.pop(0)
+        text = "\n".join([*out, f"Last {len(recent)} records:", *recent])
+    return text[:max(cap, len("\n".join(out)))] if cap else text
 
 
 def make_record(rid, rationale, edit, adopted, runs, by, cand=""):
