@@ -661,8 +661,8 @@ if __name__ == "__main__":
         print("Times are in ms. n: samples; p50, p90: half, nine tenths of them took no longer (p90 from 10 samples on); max: the longest one, no percentile.")
         main(ctx, sizes, o.dirty)
         at_end = load()
-        print(f"\nload at the end {at_end:.2f} (this script's own work is 1 to 2 of it); {time.monotonic() - start:.0f} s in all")
-        if at_end > cores / 4 + 2:
+        print(f"\nload at the end {at_end:.2f} (this script's own work is 1 to 3 of it); {time.monotonic() - start:.0f} s in all")
+        if at_end > cores / 4 + 3:
             print(f"WARNING: a load of {at_end:.2f} on {cores} cores is more than this script makes: run it again on a quiet machine")
         code = 0
     except KeyboardInterrupt:
