@@ -1,7 +1,7 @@
 //! The test runner of `zig build test`. It holds every unit test to four rules, so that none needs to be remembered:
 //!   level     a test runs without the network, other programs, waiting or writing files: the kernel refuses the call
 //!             and the test fails with its name and the fixture to use. The exceptions are the names in
-//!             tests/system_tests.txt, a list that only gets shorter (tests/testlint.py).
+//!             tests/system_tests.txt; lint prints those a branch adds (tests/testlint.py).
 //!   clock     time stands still at a fixed moment. A test that read the clock runs again at each of `moments`.
 //!   isolation a test that leaves a descriptor open, a child running, a signal blocked, another folder or environment,
 //!             or a fake switched on fails.
