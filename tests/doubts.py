@@ -417,16 +417,16 @@ def deadline():
 
 
 def finished_stays():
-    """Work that is changed while doubts are settled, with no words of the task for it, is told to the model and named in the answer; put back, it is not."""
+    """Work that is changed while doubts are settled is told to the model once and is in the end record, not in the answer; put back, it is in neither."""
     q = "The task doesn't say what a line with only spaces is, I'll go with keeping it."
     first, other = call("write", path="f.py", content="x", _reasoning=q), call("bash", command="echo y > f.py")
     closed = todo(("D1 `cat f.py` shows it", "done"))
     look, last = call("bash", command="cat f.py"), {"content": "All done."}
-    r = Run(first, {"content": "Done."}, other, look, closed, last)
-    assert "\nYou changed `f.py` after your answer" in r.results()[-1], r.results()
-    assert r.out.startswith("All done.\n\nChanged after the first answer") and r.out.endswith(": `f.py`\n"), r.out
+    r = Run(first, {"content": "Done."}, other, look, closed, closed, last)
+    same([x.count("\nYou changed `f.py` after your answer. Keep that if") for x in r.results()][-2:], [1, 0])
+    same((r.out, r.end()["changed_late"]), ("All done.\n", ["f.py"]))
     r = Run(first, {"content": "Done."}, other, look, closed, call("write", path="f.py", content="x"), last)
-    same(r.out, "All done.\n")
+    same((r.out, "changed_late" in r.end()), ("All done.\n", False))
 
 
 def killed():

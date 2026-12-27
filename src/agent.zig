@@ -1947,6 +1947,8 @@ pub fn run() Outcome {
             bufm.str(w, @import("agents.zig").cutUtf8(unsettled.items(), 8 << 10));
         }
         if (doubts.record.len > 0) w.print(",\"doubts\":[{s}]", .{doubts.record.items()});
+        if (doubts.changed_late.len > 0) w.print(",\"changed_late\":[{s}]", .{doubts.changed_late.items()});
+        doubts.changed_late.reset();
         if (doubts.unrecorded > 0) w.print(",\"doubts_left_out\":{d}", .{doubts.unrecorded});
         doubts.unrecorded = 0;
         doubts.record.reset();
