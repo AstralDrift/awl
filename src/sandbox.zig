@@ -3953,19 +3953,36 @@ pub fn envOk(name: []const u8) bool {
     return false;
 }
 
+fn entryOk(entry: []const u8) bool {
+    return envOk(entry[0 .. std.mem.indexOfScalar(u8, entry, '=') orelse return false]);
+}
+
 fn secretName(name: []const u8) bool {
     for (env_deny) |d| if (std.ascii.indexOfIgnoreCase(name, d) != null) return true;
     return false;
 }
 
+test "envp: every allowed variable goes along however many there are, and no other" {
+    var src: [3000][*:0]const u8 = undefined;
+    for (&src, 0..) |*e, i| e.* = if (i % 2 == 0) "LC_X=1" else "MY_TOKEN=x";
+    src[src.len - 2] = "LC_LAST=1";
+    var own: [1024]?[*:0]const u8 = undefined;
+    const got = std.mem.span(envp(&src, &own));
+    try std.testing.expectEqual(src.len / 2, got.len);
+    for (got) |e| try std.testing.expect(std.mem.startsWith(u8, std.mem.span(e.?), "LC_"));
+    try std.testing.expectEqualStrings("LC_LAST=1", std.mem.span(got[got.len - 1].?));
+    const few = envp(src[0..1500], &own);
+    try std.testing.expect(@intFromPtr(few) == @intFromPtr(&own));
+}
+
 /// The model's commands get only allowlisted variables (see envOk).
-pub fn envp(src: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+pub fn envp(src: []const [*:0]const u8, own: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+    var allowed: usize = 0;
+    for (src) |e| allowed += @intFromBool(entryOk(std.mem.span(e)));
+    const buf = sys.envInChild(own, allowed + 1);
     var n: usize = 0;
     for (src) |e| {
-        if (n + 1 >= buf.len) break;
-        const s = std.mem.span(e);
-        const eq = std.mem.indexOfScalar(u8, s, '=') orelse continue;
-        if (!envOk(s[0..eq])) continue;
+        if (!entryOk(std.mem.span(e))) continue;
         buf[n] = e;
         n += 1;
     }

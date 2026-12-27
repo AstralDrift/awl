@@ -709,10 +709,11 @@ fn basic(a: Allocator, user: []const u8, pass: []const u8) Allocator.Error![]con
     return std.mem.concat(a, u8, &.{ "Basic ", enc.encode(try a.alloc(u8, enc.calcSize(both.len)), both) });
 }
 
-pub fn env(e: [*:null]const ?[*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+pub fn env(e: [*:null]const ?[*:0]const u8, own: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
     if (settings_n == 0) return e;
     var n = std.mem.len(e);
-    if (n + settings_n >= buf.len) return e;
+    const buf = sys.envInChild(own, n + settings_n + 1);
+    if (buf.ptr != e) @memcpy(buf[0..n], e[0..n]);
     for (settings[0..settings_n]) |s| {
         buf[n] = s;
         n += 1;
@@ -1039,6 +1040,25 @@ fn say(c: i32, status: u16, text: []const u8) !void {
 
 const T = std.testing;
 const fake = @import("fake.zig");
+
+test "env: the login's settings reach the command behind any number of variables" {
+    const was = settings_n;
+    defer settings_n = was;
+    settings[0] = "GIT_CONFIG_KEY_0=k";
+    settings[1] = "GIT_CONFIG_COUNT=1";
+    settings_n = 2;
+    for ([_]usize{ 0, 3, 1020, 1021, 1022, 1023, 3000 }) |n| {
+        var own: [1024]?[*:0]const u8 = undefined;
+        const src = try T.allocator.alloc([*:0]const u8, n);
+        defer T.allocator.free(src);
+        @memset(src, "LC_X=1");
+        const got = std.mem.span(env(sandbox.envp(src, &own), &own));
+        try T.expectEqual(n + 2, got.len);
+        for (got[0..n]) |e| try T.expectEqualStrings("LC_X=1", std.mem.span(e.?));
+        try T.expectEqualStrings("GIT_CONFIG_KEY_0=k", std.mem.span(got[n].?));
+        try T.expectEqualStrings("GIT_CONFIG_COUNT=1", std.mem.span(got[n + 1].?));
+    }
+}
 
 test "prepare: the question names what the login found is for, and a read stays a read" {
     const FakeGit = struct {
