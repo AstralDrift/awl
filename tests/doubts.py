@@ -176,16 +176,16 @@ MANY_WRITE = call("write", path="f.py", content="x", _reasoning=MANY)
 def sorted_first():
     """More than five are sorted into questions first, one said twice is there once; what the model left out is asked for once more, then the questions go back. stdout has only the last answer."""
     r = Run(MANY_WRITE, {"content": "First answer."}, {"content": SORT, "reasoning": "I guess the port is 8080."}, {"content": "Dropped:\n- D3: which Python runs it is not what it does"}, CHECK,
-            todo(("D8 `python3 f.py` prints it", "done"), ("D9 it follows one", "skip")), {"content": "Last answer."})
+            todo(("D8 `python3 f.py` prints it", "done"), ("D9 it follows one", "skip"), _reasoning="I'll assume that the file is always UTF-8."), {"content": "Last answer."})
     lines, rest, questions = (r.sent[n][-1]["content"] for n in (2, 3, 4))
     assert lines.startswith(GIVEN_BACK) and "\nD1: The task doesn't say what a line with only spaces is" in lines and "\nD7: " in lines and "\nD8: " not in lines, lines
     same(re.findall(r"^D\d+: .*$", rest, re.M), ["D3: I'll assume Python 3.8 is there."])
     same(re.findall(r"^D\d+: .*$", questions, re.M), ["D8: Should a line with only spaces be printed, or left out as blank?", "D9: Should it follow a symlink, or refuse it?"])
-    same((len(r.sent), r.rc, r.out), (7, 0, "Last answer.\n\nNot settled:\n- it follows one\n"))
+    same((len(r.sent), r.rc, r.out), (7, 0, "Last answer.\n\nNot settled:\n- it follows one\n- \"I'll assume that the file is always UTF-8.\" (written while the model settled its questions; nothing shows that it was settled)\n"))
     assert "First answer." in r.err and "Q1: Should" in r.err, r.err
-    same(sorted((x["found"], x["end"]) for x in r.end()["doubts"]), [("question", "done"), ("question", "guess")] + [("read", "dropped")] * 4 + [("read", "sorted")] * 3)
+    same(sorted((x["found"], x["end"]) for x in r.end()["doubts"]), [("question", "done"), ("question", "guess")] + [("read", "dropped")] * 4 + [("read", "open")] + [("read", "sorted")] * 3)
     out = subprocess.run([AWL, "log", r.session(), "--doubts", "--json"], env={**os.environ, "XDG_STATE_HOME": f"{r.d}/state"}, capture_output=True, text=True).stdout
-    same([(j["type"], j["answer"]) for j in map(json.loads, out.splitlines())], [("doubt", "left out")] * 7 + [("question", "left out")] * 2)
+    same([(j["type"], j["answer"]) for j in map(json.loads, out.splitlines())], [("doubt", "left out")] * 7 + [("question", "left out")] * 2 + [("doubt", "named")])
     assert "8080" not in out, out
 
 
