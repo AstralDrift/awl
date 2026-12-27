@@ -9,6 +9,7 @@ pub var in_prompt = false;
 pub var acted = false;
 pub var over = false;
 pub var task: ?*const fn (*Buf) void = null;
+pub var fileSum: ?*const fn ([]const u8) ?u64 = null;
 
 const held_max = 1024;
 const asked_max = 5;
@@ -29,6 +30,7 @@ pub const Doubt = struct {
     text_n: usize = 0,
     note_n: usize = 0,
     before: bool = false,
+    cited: ?usize = null,
     place: usize = 0,
     to_sort: bool = false,
     q: u32 = 0,
@@ -88,14 +90,95 @@ pub var sorting = false;
 var sorts: u8 = 0;
 var settling = false;
 var ran = Buf.init(4 << 20);
+var commands_at: std.StaticBitSet((4 << 20) + 1) = undefined;
+var paths_at: std.StaticBitSet((4 << 20) + 1) = undefined;
+var changed_at: std.StaticBitSet((4 << 20) + 1) = undefined;
+
+pub const End = struct {
+    exit: ?u32,
+    how: []const u8,
+    piped: bool = false,
+
+    fn put(e: End, out: *Buf) void {
+        const x = e.exit orelse return out.add(e.how);
+        if (e.piped) out.print("unknown (pipe, exit {d})", .{x}) else out.print("exit {d}", .{x});
+    }
+
+    fn isBad(e: End) bool {
+        return if (e.exit == null) !std.mem.eql(u8, e.how, not_known) else !e.piped;
+    }
+};
+pub const not_known = "unknown";
+const Bad = struct { from: usize, to: usize, end: End, job: usize };
+var bad: [4096]Bad = undefined;
+var bad_n: usize = 0;
+var last_ran: usize = 0;
+var last_piped = false;
+
+pub fn cameOut(exit: ?u32, how: []const u8, job: ?usize) void {
+    if (!on or (exit == 0 and !last_piped)) return;
+    bad[bad_n % bad.len] = .{ .from = last_ran, .to = ran.len, .end = .{ .exit = exit, .how = how, .piped = last_piped }, .job = if (exit == null) job orelse 0 else 0 };
+    bad_n += 1;
+}
+
+pub fn jobCameOut(job: usize, exit: u32) void {
+    for (bad[0..@min(bad_n, bad.len)]) |*b| if (b.job == job) {
+        if (exit == 0 and !b.end.piped) b.to = b.from else b.end.exit = exit;
+        b.job = 0;
+    };
+}
+
+fn endAt(p: usize) ?End {
+    if (bad_n > bad.len and p < bad[bad_n % bad.len].from) return .{ .exit = null, .how = not_known };
+    return for (bad[0..@min(bad_n, bad.len)]) |*b| (if (p >= b.from and p < b.to) break b.end) else null;
+}
+
+fn citedAt(from: usize, said: []const u8) ?usize {
+    if (ran.full()) return null;
+    var best: ?Run = null;
+    var i: usize = 0;
+    while (i < said.len) {
+        const q = quoteAt(said, i) orelse {
+            i += 1;
+            continue;
+        };
+        i = q.end;
+        best = better(best, (cites(from, q.said) orelse continue).run);
+    }
+    return if (best) |r| r.at else null;
+}
+
+fn better(a: ?Run, b: ?Run) ?Run {
+    const x = a orelse return b;
+    const y = b orelse return a;
+    return if (x.named and x.passed()) x else if (y.passed() and !y.named) x else y;
+}
+
+fn endNow(d: *const Doubt) ?End {
+    return endAt(lastRun(d.cited orelse return null));
+}
+
+fn lastRun(p: usize) usize {
+    const all = ran.items();
+    var lines = std.mem.splitScalar(u8, all[p..], '\n');
+    const line = lines.first();
+    var last = p;
+    while (lines.next()) |l| {
+        const at_ = @intFromPtr(l.ptr) - @intFromPtr(all.ptr);
+        if (std.mem.eql(u8, l, line) and commands_at.isSet(at_)) last = at_;
+    }
+    return last;
+}
 
 pub fn clear() void {
     n = 0;
+    bad_n = 0;
     too_many = 0;
     acted = false;
     sorting = false;
     sorts = 0;
     settling = false;
+    forgetFinished();
     ran.reset();
 }
 
@@ -104,6 +187,7 @@ pub fn newRun() void {
     sorting = false;
     sorts = 0;
     settling = false;
+    forgetFinished();
     for (list[0..n]) |*d| d.earlier = isAside(d);
     if (over) return;
     acted = false;
@@ -497,12 +581,15 @@ fn shared(s: []const u8, of: []const u64) usize {
 pub fn did(name: []const u8, args: []const u8) bool {
     const eq = std.mem.eql;
     if (!on or eq(u8, name, "todo")) return false;
+    last_ran = ran.len;
+    last_piped = false;
     const changes = eq(u8, name, "write") or eq(u8, name, "edit");
     var value = Buf.init(args.len + 1);
     defer value.free();
     var commands: usize = 0;
     var works = false;
     var is_command = false;
+    var is_path = false;
     var skip = false;
     var i: usize = 0;
     while (std.mem.indexOfScalarPos(u8, args, i, '"')) |a| {
@@ -514,6 +601,7 @@ pub fn did(name: []const u8, args: []const u8) bool {
             const key = @import("tools.zig").awlName(raw) orelse raw;
             skip = changes and !eq(u8, key, "path");
             is_command = eq(u8, name, "bash") and eq(u8, key, "command");
+            is_path = !eq(u8, name, "bash") and eq(u8, key, "path");
             continue;
         }
         if (skip) continue;
@@ -522,7 +610,11 @@ pub fn did(name: []const u8, args: []const u8) bool {
         if (is_command) {
             commands += 1;
             works = works or !onlyReads(v);
+            last_piped = last_piped or piped(v);
         }
+        commands_at.setValue(ran.len, is_command);
+        paths_at.setValue(ran.len, is_path);
+        changed_at.setValue(ran.len, is_path and changes);
         oneLine(v, &ran);
         ran.byte('\n');
     }
@@ -567,6 +659,33 @@ fn onlyReads(cmd: []const u8) bool {
         while (words.next()) |x| if (isOne(x, writes)) return false;
     }
     return true;
+}
+
+fn piped(cmd: []const u8) bool {
+    var in_quotes = for ([_][]const u8{ "sh -", "ssh ", "eval " }) |x| (if (std.mem.indexOf(u8, cmd, x) != null) break true) else false;
+    var quote: u8 = 0;
+    var i: usize = 0;
+    while (i < cmd.len) : (i += 1) {
+        const c = cmd[i];
+        const next = if (i + 1 < cmd.len) cmd[i + 1] else 0;
+        if (c == '|') {
+            if (next == '|') i += 1 else if (quote == 0 or in_quotes) return true;
+        } else if (quote != 0 and c == quote) {
+            quote = 0;
+        } else if (quote == '\'') {
+            continue;
+        } else if (c == '\\') {
+            i += 1;
+        } else if (quote == '"') {
+            in_quotes = in_quotes or c == '`' or (c == '$' and next == '(');
+        } else if (c == '\'' or c == '"') {
+            quote = c;
+        } else {
+            const comment = c == '#' and (i == 0 or std.mem.indexOfScalar(u8, " \t\r\n;&|()", cmd[i - 1]) != null);
+            in_quotes = in_quotes or comment or (c == '<' and next == '<') or (c == '$' and next == '\'');
+        }
+    }
+    return false;
 }
 
 fn isOne(w: []const u8, of: []const []const u8) bool {
@@ -665,14 +784,71 @@ const Pieces = struct {
     }
 };
 
-fn ranSince(d: *const Doubt, quoted: []const u8) bool {
+const Run = struct {
+    at: usize,
+    named: bool,
+
+    fn passed(r: Run) bool {
+        return endAt(r.at) == null;
+    }
+};
+const Cited = struct { run: ?Run = null };
+
+fn ranSince(start_: usize, quoted: []const u8) ?Cited {
+    var whole: ?Run = null;
+    var bad_in: ?Run = null;
+    var good_in: ?Run = null;
+    var any = false;
+    var file = false;
     var pieces = Pieces{ .s = quoted };
     while (pieces.next()) |one| {
         if (one.len < 2) continue;
-        var since = std.mem.splitScalar(u8, ran.items()[@min(d.from, ran.len)..], '\n');
-        while (since.next()) |l| if (holdsWords(l, one)) return true;
+        var from = @min(start_, ran.len);
+        var since = std.mem.splitScalar(u8, ran.items()[from..], '\n');
+        while (since.next()) |l| : (from += l.len + 1) {
+            const all = std.mem.eql(u8, l, one);
+            if (!all and !holdsWords(l, one)) continue;
+            any = true;
+            const r = Run{ .at = from, .named = all or startsIn(l, one) };
+            if (!commands_at.isSet(from)) {
+                file = file or (paths_at.isSet(from) and std.mem.endsWith(u8, l, one) and (all or l[l.len - one.len - 1] == '/'));
+            } else if (all) {
+                if (whole == null or whole.?.at < from) whole = r;
+            } else if (r.passed()) {
+                if (good_in == null or r.named or !good_in.?.named) good_in = r;
+            } else if (endAt(lastRun(from)) != null) {
+                if (bad_in == null or bad_in.?.at < from) bad_in = r;
+            }
+        }
+    }
+    if (!any) return null;
+    return .{ .run = whole orelse if (file) null else bad_in orelse good_in };
+}
+
+fn startsIn(line: []const u8, p: []const u8) bool {
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, line, i, p)) |a| : (i = a + 1) {
+        const before = std.mem.trimEnd(u8, line[0..a], " ");
+        if (before.len == 0 or std.mem.indexOfScalar(u8, ";&|(", before[before.len - 1]) != null) return true;
     }
     return false;
+}
+
+fn cites(from: usize, said: []const u8) ?Cited {
+    var line = Buf.init(said.len + 1);
+    defer line.free();
+    oneLine(said, &line);
+    if (ranSince(from, line.items())) |c| return c;
+    const first = std.mem.indexOfScalar(u8, said, '\n') orelse return null;
+    line.reset();
+    oneLine(said[first..], &line);
+    if (ranSince(from, std.mem.trim(u8, line.items(), " "))) |c| return c;
+    var all: ?Cited = null;
+    var lines = std.mem.splitScalar(u8, said[first + 1 ..], '\n');
+    while (lines.next()) |l| if (ranSince(from, std.mem.trim(u8, l, " \t\r"))) |c| {
+        all = .{ .run = better(if (all) |x| x.run else null, c.run) };
+    };
+    return all;
 }
 
 fn settles(d: *const Doubt, said: []const u8, own: []const u8) Proof {
@@ -696,19 +872,10 @@ fn settles(d: *const Doubt, said: []const u8, own: []const u8) Proof {
             continue;
         };
         i = q.end;
+        if (cites(d.from, q.said) != null) return .yes;
         var line = Buf.init(q.said.len + 1);
         defer line.free();
         oneLine(q.said, &line);
-        if (ranSince(d, line.items())) return .yes;
-        if (std.mem.indexOfScalar(u8, q.said, '\n')) |first| {
-            line.reset();
-            oneLine(q.said[first..], &line);
-            if (ranSince(d, std.mem.trim(u8, line.items(), " "))) return .yes;
-            var lines = std.mem.splitScalar(u8, q.said[first + 1 ..], '\n');
-            while (lines.next()) |l| if (ranSince(d, std.mem.trim(u8, l, " \t\r"))) return .yes;
-            line.reset();
-            oneLine(q.said, &line);
-        }
         var pieces = Pieces{ .s = line.items() };
         var p: []const u8 = "";
         while (pieces.next()) |one| if (one.len > p.len) {
@@ -734,6 +901,90 @@ fn numbered(whole: []const u8) struct { u32, []const u8 } {
     return .{ std.fmt.parseInt(u32, s[1..i], 10) catch return .{ 0, whole }, std.mem.trimStart(u8, s[i..], " :.-\t\r\n])*") };
 }
 
+const Finished = struct { at: usize, len: usize, sum: ?u64 };
+var finished: [64]Finished = undefined;
+var finished_n: usize = 0;
+var given = false;
+var said_by_user: usize = 0;
+var late_said = false;
+
+fn keepFinished() void {
+    if (given) return;
+    given = true;
+    said_by_user = userSaid();
+    const sum = fileSum orelse return;
+    var from: usize = 0;
+    var it = std.mem.splitScalar(u8, ran.items(), '\n');
+    while (it.next()) |l| : (from += l.len + 1) {
+        if (l.len == 0 or !changed_at.isSet(from) or isTest(l)) continue;
+        const x = Finished{ .at = from, .len = l.len, .sum = sum(l) orelse continue };
+        if (finished_n == finished.len) return;
+        const known = for (finished[0..finished_n]) |f| {
+            if (f.sum == x.sum and oneFile(pathOf(f), pathOf(x))) break true;
+        } else false;
+        if (known) continue;
+        finished[finished_n] = x;
+        finished_n += 1;
+    }
+}
+
+fn userSaid() usize {
+    var b = Buf.init(16 << 20);
+    defer b.free();
+    if (task) |f| f(&b);
+    return b.len;
+}
+
+fn oneFile(a: []const u8, b: []const u8) bool {
+    const long, const short = if (a.len > b.len) .{ a, b } else .{ b, a };
+    if (long.len == short.len) return std.mem.eql(u8, a, b);
+    return long[0] == '/' and std.mem.endsWith(u8, long, short) and long[long.len - short.len - 1] == '/';
+}
+
+fn isTest(path: []const u8) bool {
+    const folder = std.fs.path.basename(std.fs.path.dirname(path) orelse "");
+    return for ([_][]const u8{ folder, std.fs.path.basename(path) }) |x| {
+        if (std.ascii.indexOfIgnoreCase(x, "test") != null) break true;
+    } else false;
+}
+
+fn forgetFinished() void {
+    finished_n = 0;
+    given = false;
+    late_said = false;
+}
+
+fn pathOf(f: Finished) []const u8 {
+    const p = ran.items()[f.at..][0..f.len];
+    return if (std.mem.startsWith(u8, p, "./")) p[2..] else p;
+}
+
+pub const Late = struct {
+    i: usize = 0,
+
+    pub fn next(it: *Late) ?[]const u8 {
+        const sum = fileSum orelse return null;
+        if (it.i == 0 and finished_n > 0 and userSaid() > said_by_user) finished_n = 0;
+        while (it.i < finished_n) {
+            const f = finished[it.i];
+            it.i += 1;
+            if (sum(pathOf(f)) != f.sum) return pathOf(f);
+        }
+        return null;
+    }
+};
+
+pub fn sayLate(why: *Buf) void {
+    if (late_said) return;
+    for (list[0..n]) |*d| if (d.state == .open) return;
+    var late = Late{};
+    while (late.next()) |p| {
+        why.print("{s}`{s}`", .{ if (late_said) ", " else "\nChanged since your answer: ", p });
+        late_said = true;
+    }
+    if (late_said) why.add(late_tail);
+}
+
 pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
     if (!on) return null;
     const eq = std.mem.eql;
@@ -750,7 +1001,10 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
     d.listed = true;
     if (d.state == .sorted) return d;
     const again = raised and !d.isOpen();
-    if (again) d.id = 0;
+    if (again) {
+        d.id = 0;
+        d.cited = null;
+    }
     d.number();
     if (d.isOpen() or again) d.state = .open else return d;
     const done = eq(u8, status, "done");
@@ -769,6 +1023,7 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
         why.print("\nD{d} stays open: {s}", .{ d.id, x });
     } else {
         d.state = if (done) .done else .guess;
+        d.cited = if (done) citedAt(d.from, said) else null;
         d.note_n = clip(&d.note_b, said);
     }
     return d;
@@ -776,6 +1031,7 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
 
 const tests_say = "a guess about what tests check settles nothing. Say what the task's words, the code or a check of the case itself show, or skip it and say what goes wrong if you took it wrong.";
 const no_answer = "the words you quoted are in the task, but nothing says how they answer this. Quote the ones that do and say what they answer, or run the check.";
+const late_tail = ". If you did not change it, leave it as it is. If you did, keep the change if words of the task or the project's own code call for it, if it mends a crash or a test that was there before, or if it fits both readings, and say in your answer which it is. Only if none is so, put back what was there, and say in your answer what the other reading would be.";
 const no_proof = "its text has to quote, in `backticks`, the command you ran, the file you read or the file you built for both readings since it was listed, or the task's own words. Run the check now (again, if you ran it before), or skip it: then the answer names it as a guess.";
 
 pub fn rest(out: *Buf) usize {
@@ -794,7 +1050,7 @@ const ask_head =
 ;
 const ask_tail =
     \\
-    \\Settle each one now, in one of three ways: run a check that comes out differently if you are wrong (a test of only the version you picked shows nothing); find the words of the task or the code that answer it; or, where two readings make sense, build what fits both. If the work turns out to be right, close the doubt and leave the code as it is: change only what is shown to be wrong or fits one reading alone. That something is unlikely settles nothing, nor does a guess about what tests check.
+    \\Settle each one now, in one of three ways: run a check that comes out differently if you are wrong (a test of only the version you picked shows nothing); find the words of the task or the code that answer it; or, where two readings make sense, build what fits both. If the work turns out to be right, close the doubt and leave the code as it is. What it does now stays, unless words of the task or the project's own code show that it is wrong, or it crashes or fails a test that was there before you began: name those words or that run in the todo line. Another reading, how another project does it or a test that you wrote for another reading is no reason to change it: add what fits both readings beside it, or skip the doubt and say what the other reading would be. That something is unlikely settles nothing, nor does a guess about what tests check.
     \\Then send them with todo, each text starting with its number. done: name in `backticks` the command you ran, the file you read or the file you built for both readings just now, or quote the words of the task that answer it, and say what you tried and what came out. skip: only for one that cannot be settled here; say what you took and what goes wrong if that is not right. awl puts the skipped ones into your answer as you wrote them, so write them for the person who reads it.
     \\After that give your final answer again, all of it.]
 ;
@@ -849,6 +1105,7 @@ pub fn askToSort(out: *Buf, answer: []const u8) usize {
     for (all) |i| list[i].to_sort = list[i].q == 0 and !isAside(&list[i]);
     k = listToSort(out, sort_head, all);
     out.add(sort_tail);
+    keepFinished();
     showWaiting(out);
     showEarlier(out);
     sorts = 1;
@@ -1021,6 +1278,7 @@ pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
         if (k == asked_max) break;
     }
     if (k == 0) return 0;
+    keepFinished();
     out.add(if (again) again_tail else ask_tail);
     showEarlier(out);
     return k;
@@ -1154,9 +1412,10 @@ pub fn carry(out: *Buf, checklist: []const u8) void {
     }
 }
 
-pub const Count = struct { done: usize = 0, guess: usize = 0, open: usize = 0 };
+pub const Count = struct { done: usize = 0, guess: usize = 0, open: usize = 0, bad: usize = 0 };
 
 pub var record = Buf.init(128 << 10);
+pub var changed_late = Buf.init(64 << 10);
 
 const record_most = 28 << 10;
 pub var unrecorded: usize = 0;
@@ -1173,6 +1432,11 @@ fn note(d: *const Doubt, end: []const u8) void {
         record.add(",\"said\":");
         bufm.str(&record, d.note_b[0..d.note_n]);
     }
+    if (endNow(d)) |e| {
+        record.add(",\"evidence\":\"");
+        e.put(&record);
+        record.byte('"');
+    }
     record.byte('}');
 }
 
@@ -1180,11 +1444,19 @@ pub fn finish(out: *Buf, answer: []const u8) Count {
     defer clearTold();
     record.reset();
     unrecorded = 0;
+    changed_late.reset();
+    var late = Late{};
+    while (late.next()) |p| {
+        if (changed_late.len + 6 * p.len > 16 << 10) break;
+        if (changed_late.len > 0) changed_late.byte(',');
+        bufm.str(&changed_late, p);
+    }
     hear(answer, false);
     var c = Count{};
     for (list[0..n]) |*d| if (!waits(d)) switch (d.state) {
         .done => {
             c.done += 1;
+            c.bad += @intFromBool(if (endNow(d)) |e| e.isBad() else false);
             note(d, "done");
         },
         .guess => {
@@ -1271,8 +1543,13 @@ pub fn recall(checklist: []const u8, stopped: bool) void {
         };
         if (d.id == 0) d.from = ran.len;
         d.id = id;
+        var b: [text_max]u8 = undefined;
+        const said = b[0..if (state == .open) 0 else clip(&b, text)];
+        if (d.state == state and std.mem.eql(u8, d.note_b[0..d.note_n], said)) continue;
         d.state = state;
-        d.note_n = if (state == .open) 0 else clip(&d.note_b, text);
+        d.cited = if (state == .done) citedAt(0, text) else null;
+        @memcpy(d.note_b[0..said.len], said);
+        d.note_n = said.len;
     }
 }
 
@@ -1343,6 +1620,7 @@ fn start() void {
     last_id = 0;
     on = true;
     task = null;
+    fileSum = null;
 }
 
 fn stop() void {
@@ -1350,6 +1628,7 @@ fn stop() void {
     last_id = 0;
     on = false;
     task = null;
+    fileSum = null;
 }
 
 fn expectFound(text: []const u8, want: []const []const u8) !void {
@@ -1416,6 +1695,66 @@ fn sent(text: []const u8, s: []const u8, why: *Buf) []const u8 {
 
 fn testTask(out: *Buf) void {
     out.add("Print one line per user,\n  sorted by name. Empty names are left out.");
+}
+
+var test_files: [5]?u64 = undefined;
+var test_asks: []const u8 = undefined;
+
+fn testSum(path: []const u8) ?u64 {
+    return for ([_][]const u8{ "src/a.py", "a.py", "/w/src/a.py", "a_test.py", "read.log" }, test_files) |name, x| (if (std.mem.eql(u8, name, path)) break x) else null;
+}
+
+fn testAsks(out: *Buf) void {
+    out.add(test_asks);
+}
+
+test "a finished file that is different once the doubts are settled is told once, but not one put back, a test, a file only read, or after the user wrote" {
+    const Way = enum { kept, changed, deleted, still_open, put_back, own_test, only_read, user_asks, fewer_words };
+    for (std.enums.values(Way)) |how| {
+        start();
+        defer stop();
+        test_asks = "Print one line per user, sorted by name.";
+        task = &testAsks;
+        fileSum = &testSum;
+        test_files = .{ 1, 1, 1, 3, 4 };
+        var out = Buf.init(1 << 16);
+        defer out.free();
+        var why = Buf.init(1 << 12);
+        defer why.free();
+        acted = true;
+        scan("It is unlikely that an empty name comes up.");
+        for ([_][]const u8{ "src/a.py", "./src/a.py", "a.py", "/w/src/a.py", "a_test.py", "gone.py" }) |p| {
+            var b: [64]u8 = undefined;
+            _ = did("write", try std.fmt.bufPrint(&b, "{{\"path\":\"{s}\",\"content\":\"x\"}}", .{p}));
+        }
+        _ = did("read", "{\"path\":\"read.log\"}");
+        try t.expectEqual(1, ask(&out, "Done.", false));
+        try t.expectEqual(2, finished_n);
+        test_files[
+            switch (how) {
+                .own_test => 3,
+                .only_read => 4,
+                else => 0,
+            }
+        ] = switch (how) {
+            .kept, .put_back => 1,
+            .deleted => null,
+            else => 9,
+        };
+        if (how == .user_asks) test_asks = "Print one line per user, sorted by name.\nUse tabs in it.";
+        if (how == .fewer_words) test_asks = "Print one line";
+        _ = did("bash", "{\"command\":\"python3 src/a.py\"}");
+        if (how != .still_open) try t.expectEqual(State.done, take("D1 `python3 src/a.py` leaves an empty name out", "done", &why).?.state);
+        const is_late = how == .changed or how == .deleted or how == .fewer_words;
+        sayLate(&why);
+        try t.expectEqualStrings(if (is_late) "\nChanged since your answer: `src/a.py`" ++ late_tail else "", why.items());
+        why.reset();
+        sayLate(&why);
+        try t.expectEqual(0, why.len);
+        var late = Late{};
+        try t.expectEqual(is_late or how == .still_open, late.next() != null);
+        try t.expectEqual(null, late.next());
+    }
 }
 
 test "settled only by what ran after it was given back, or by the task's words" {
@@ -1978,6 +2317,132 @@ test "what counts as work, and what a call leaves as evidence" {
     try t.expect(did("edit", "{\"path\":\"b.py\",\"edits\":[{\"old_string\":\"secret one\",\"new_string\":\"two\"}]}"));
     try t.expect(did("bash", "{\"command\":\"a  -v\",\"then\":[{\"command\":\"b\\n\"}]}"));
     try t.expectEqualStrings("make \"all\"\nls\nsrc/a.zig\nb.py\na -v\nb \n", ran.items());
+}
+
+test "a command is piped when a pipe is outside quotes, or in quotes that a shell may run" {
+    for ([_][]const u8{
+        "make test | tail -3",
+        "make test|&tee log",
+        "make test || true | cat",
+        "cd a && make test 2>&1 | grep -c 'a|b'; echo done",
+        "echo \\\" | cat; echo \\\"",
+        "bash -lc 'make test | tail'",
+        "x=\"$(make \"test\" | tail)\"",
+        "# don't\nmake 'test' | tail",
+        "cat <<E\nit's\nE\nmake test | tail",
+        "(# don't\nmake test | tail)",
+        "make a &# it's\nmake test | tail",
+        "set -o pipefail; make test | tail",
+    }) |c| try t.expect(piped(c));
+    for ([_][]const u8{
+        "make test",
+        "make test || echo no",
+        "grep -E 'a|b' f",
+        "grep -E \"it's a|b\" f#1",
+        "grep a\\|b f",
+        "x=$(grep 'a|b' f)",
+        "bash -c 'make test || true'",
+    }) |c| try t.expect(!piped(c));
+}
+
+test "a doubt closed with a command keeps how that command ended when it last ran, unless another one it names came out well" {
+    start();
+    defer stop();
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    var out = Buf.init(1 << 12);
+    defer out.free();
+    const Ran = struct { cmd: []const u8, exit: ?u32 = 0, by: []const u8 = "bash", key: []const u8 = "command" };
+    for ([_]struct { []const Ran, []const u8, []const u8 }{
+        .{ &.{.{ .cmd = "make test" }}, "`make test` passes", "" },
+        .{ &.{.{ .cmd = "make test", .exit = 2 }}, "`make test` passes", "exit 2" },
+        .{ &.{.{ .cmd = "cd a && make test", .exit = 2 }}, "`make test` passes", "exit 2" },
+        .{ &.{ .{ .cmd = "make test", .exit = 2 }, .{ .cmd = "make test" } }, "`make test` passes", "" },
+        .{ &.{ .{ .cmd = "make test" }, .{ .cmd = "make test", .exit = 1 } }, "`make test` passes", "exit 1" },
+        .{ &.{ .{ .cmd = "make test" }, .{ .cmd = "make test BAD=1", .exit = 1 } }, "`make test` passes", "" },
+        .{ &.{ .{ .cmd = "make old", .exit = 1 }, .{ .cmd = "make new" } }, "`make old` was red, `make new` is green", "" },
+        .{ &.{.{ .cmd = "make test", .exit = null }}, "`make test` passes", "background" },
+        .{ &.{.{ .cmd = "make test | tail -3" }}, "`make test` passes", "unknown (pipe, exit 0)" },
+        .{ &.{.{ .cmd = "make test | grep FAIL", .exit = 1 }}, "`make test | grep FAIL` finds none", "unknown (pipe, exit 1)" },
+        .{ &.{.{ .cmd = "make test | tail -3", .exit = null }}, "`make test | tail -3` passes", "background" },
+        .{ &.{ .{ .cmd = "make a" }, .{ .cmd = "make b | tail -3" } }, "`make a` and `make b | tail -3` pass", "" },
+        .{ &.{ .{ .cmd = "make a", .exit = 1 }, .{ .cmd = "make b | tail -3" } }, "`make a` was red, `make b | tail -3` is green", "unknown (pipe, exit 0)" },
+        .{ &.{ .{ .cmd = "cd . && make test 2>&1 | tail -3" }, .{ .cmd = "echo 'make test is green' > notes" } }, "yes `make test`", "unknown (pipe, exit 0)" },
+        .{ &.{ .{ .cmd = "cd . && make test", .exit = 2 }, .{ .cmd = "grep -n 'make test' Makefile || true" } }, "yes `make test`", "exit 2" },
+        .{ &.{ .{ .cmd = "cd . && make test", .exit = 2 }, .{ .cmd = "make test-unit" } }, "yes `make test`", "exit 2" },
+        .{ &.{ .{ .cmd = "cd . && make test", .exit = 2 }, .{ .cmd = "cd . && make test" }, .{ .cmd = "make test-unit" } }, "yes `make test`", "" },
+        .{ &.{ .{ .cmd = "cd . && make test", .exit = 2 }, .{ .cmd = "see that make test holds", .by = "agent", .key = "prompt" } }, "yes `make test`", "exit 2" },
+        .{ &.{ .{ .cmd = "make test", .exit = 2 }, .{ .cmd = "make test", .by = "grep", .key = "pattern" } }, "yes `make test`", "exit 2" },
+        .{ &.{ .{ .cmd = "make test", .exit = 2 }, .{ .cmd = "src/f.py", .by = "write", .key = "path" } }, "fixed in `f.py`, `make test` holds", "exit 2" },
+        .{ &.{ .{ .cmd = "make test", .exit = 2 }, .{ .cmd = "cat modes" } }, "`make test` holds, see `modes`", "exit 2" },
+        .{ &.{ .{ .cmd = "python3 src/f.py bad", .exit = 1 }, .{ .cmd = "src/f.py", .by = "write", .key = "path" } }, "it does in `f.py`", "" },
+        .{ &.{ .{ .cmd = "make a", .exit = 1 }, .{ .cmd = "cd . && make b" } }, "`make a` was red, `make b` is green", "" },
+    }) |c| {
+        errdefer std.debug.print("{s}: {s}\n", .{ c[1], record.items() });
+        clear();
+        last_id = 0;
+        _ = sent("does it hold?", "doubt", &why);
+        for (c[0]) |x| {
+            var b: [96]u8 = undefined;
+            _ = did(x.by, try std.fmt.bufPrint(&b, "{{\"{s}\":\"{s}\"}}", .{ x.key, x.cmd }));
+            if (std.mem.eql(u8, x.by, "bash")) cameOut(x.exit, if (x.exit == null) "background" else "failed", 7);
+        }
+        var b: [64]u8 = undefined;
+        try t.expectEqualStrings("[x]", sent(try std.fmt.bufPrint(&b, "D1 {s}", .{c[1]}), "done", &why));
+        acted = true;
+        try t.expectEqual(Count{ .done = 1, .bad = @intFromBool(c[2].len > 0 and !std.mem.startsWith(u8, c[2], not_known)) }, finish(&out, "Done."));
+        const at_ = std.mem.indexOf(u8, record.items(), "\"evidence\":\"") orelse record.len - 1;
+        try t.expectEqualStrings(c[2], std.mem.trimEnd(u8, record.items()[@min(record.len, at_ + "\"evidence\":\"".len)..], "\"}"));
+    }
+}
+
+test "a job counts by its exit code once it has ended, and a command by its last run, also after the doubt is closed" {
+    start();
+    defer stop();
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    _ = sent("does it hold?", "doubt", &why);
+    for ([_][]const u8{ "make a", "make b", "make c | tail" }, 1..) |cmd, job| {
+        var b: [64]u8 = undefined;
+        _ = did("bash", try std.fmt.bufPrint(&b, "{{\"command\":\"{s}\",\"background\":true}}", .{cmd}));
+        cameOut(null, "background", job);
+    }
+    jobCameOut(1, 0);
+    jobCameOut(2, 3);
+    jobCameOut(3, 0);
+    list[0].cited = citedAt(0, "`make c`");
+    try t.expect(endNow(&list[0]).?.exit == 0 and !endNow(&list[0]).?.isBad());
+    list[0].cited = citedAt(0, "`make a`");
+    try t.expectEqual(null, endNow(&list[0]));
+    list[0].cited = citedAt(0, "`make b`");
+    try t.expectEqual(3, endNow(&list[0]).?.exit);
+    for ([_]?u32{ 0, 4 }) |exit| {
+        _ = did("bash", "{\"command\":\"make b\"}");
+        cameOut(exit, "", null);
+        try t.expectEqual(if (exit == 0) null else exit, if (endNow(&list[0])) |e| e.exit else null);
+    }
+    for (0..bad.len) |_| {
+        _ = did("bash", "{\"command\":\"ls\"}");
+        cameOut(1, "", null);
+    }
+    try t.expectEqualStrings(not_known, endNow(&list[0]).?.how);
+}
+
+test "after a kill the command of a closing is looked for once, not again for each later checklist that has the same closing" {
+    start();
+    defer stop();
+    _ = did("bash", "{\"command\":\"make a\"}");
+    recall("[x] D1 `make a` passes", true);
+    try t.expectEqual(0, list[0].cited);
+    _ = did("bash", "{\"command\":\"make a\"}");
+    recall("[x] D1 `make a` passes", true);
+    try t.expectEqual(0, list[0].cited);
+    recall("[x] D1 now `make a` passes", true);
+    try t.expectEqual(7, list[0].cited);
+    recall("[?] D1 `make a` passes", true);
+    try t.expectEqual(null, list[0].cited);
+    recall("[x] D1 now `make a` passes", true);
+    try t.expectEqual(7, list[0].cited);
 }
 
 test "did: a call works when any command in it does more than read, whatever its name and what is beside it" {

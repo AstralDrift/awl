@@ -185,7 +185,7 @@ def sorted_first():
     assert "First answer." in r.err and "Q1: Should" in r.err, r.err
     same(sorted((x["found"], x["end"]) for x in r.end()["doubts"]), [("question", "done"), ("question", "guess")] + [("read", "dropped")] * 4 + [("read", "open")] + [("read", "sorted")] * 3)
     out = subprocess.run([AWL, "log", r.session(), "--doubts", "--json"], env={**os.environ, "XDG_STATE_HOME": f"{r.d}/state"}, capture_output=True, text=True).stdout
-    same([(j["type"], j["answer"]) for j in map(json.loads, out.splitlines())], [("doubt", "left out")] * 7 + [("question", "left out")] * 2 + [("doubt", "named")])
+    same([(j["type"], j.get("answer", j.get("evidence"))) for j in map(json.loads, out.splitlines())], [("doubt", "left out")] * 7 + [("question", "left out")] * 2 + [("doubt", "named"), ("doubt_closed", "exit 1")])
     assert "8080" not in out, out
 
 
@@ -387,6 +387,19 @@ def on_record():
     same((e["doubts_settled"], e["doubts_open"]), (1, 1))
 
 
+def evidence():
+    """A doubt closed with a check that failed stays closed, and the note, the record and awl log say how that check ended; one that passed since is told nowhere.
+    A check with a pipe is unknown in the record and awl log, and not in the note."""
+    bad, good, pipe = (call("bash", command=c) for c in ("grep -q day modes", "echo day > modes", "grep -q day modes | tail -3"))
+    close = todo(("D1 it does: `grep -q day modes`", "done"))
+    for ran, how in ([bad], "exit 2"), ([bad, good, bad], None), ([pipe], "unknown (pipe, exit 0)"):
+        r = Run(todo(("does it have day?", "doubt")), *ran, close, {"content": "Done."})
+        same((r.out, r.end()["doubts_settled"], r.end()["doubts"][0].get("evidence")), ("Done.\n", 1, how))
+        out = subprocess.run([AWL, "log", r.session(), "--doubts"], env={**os.environ, "XDG_STATE_HOME": f"{r.d}/state", "NO_COLOR": "1", "COLUMNS": "160"}, capture_output=True, text=True).stdout
+        same(("1 doubt closed with a command that failed" in r.err, "closed with" in out), (how == "exit 2", how is not None))
+        assert how is None or f"closed with {how}: it does: `grep -q day modes` (does it have day?)" in out, out
+
+
 def steps():
     """No step is left to settle it in: the run ends as it did before, and the doubt is named."""
     r = Run(WRITE, CHECK, {"content": "Done."}, {"content": "never asked for"}, env={"AWL_MAX_STEPS": "4"})
@@ -403,6 +416,19 @@ def deadline():
     assert SPACES in r.out, r.out
 
 
+def finished_stays():
+    """Work that is changed while doubts are settled is told to the model once and is in the end record, not in the answer; put back, it is in neither."""
+    q = "The task doesn't say what a line with only spaces is, I'll go with keeping it."
+    first, other = call("write", path="f.py", content="x", _reasoning=q), call("bash", command="echo y > f.py")
+    closed = todo(("D1 `cat f.py` shows it", "done"))
+    look, last = call("bash", command="cat f.py"), {"content": "All done."}
+    r = Run(first, {"content": "Done."}, other, look, closed, closed, last)
+    same([x.count("\nChanged since your answer: `f.py`. If you did not") for x in r.results()][-2:], [1, 0])
+    same((r.out, r.end()["changed_late"]), ("All done.\n", ["f.py"]))
+    r = Run(first, {"content": "Done."}, other, look, closed, call("write", path="f.py", content="x"), last)
+    same((r.out, "changed_late" in r.end()), ("All done.\n", False))
+
+
 def killed():
     """awl -c after a run that was killed: its doubt is held again. After one that ended it is not."""
     stop = at_request(2, signal.SIGKILL)
@@ -411,6 +437,21 @@ def killed():
     assert SPACES in b.out and b.sent[1][-1]["content"].startswith(GIVEN_BACK), (b.out, b.err)
     c = Run({"content": "Yes."}, args=("-c", "-p", "is it done?"), d=a.d)
     same((len(c.sent), c.out), (1, "Yes.\n"))
+
+
+def killed_early():
+    """Killed, gone on with and killed again before awl gave anything back: the third run has the first one's doubts. Those of a run that ended stay with it."""
+    slow, done, go = {**CHECK, "delay": 30}, {"content": "Done."}, ("-c", "-p", "go on")
+    for first, at in ([WRITE, slow], 2), ([MANY_WRITE, done, {"content": SORT + "\n- D3: not what it does"}, slow], 4):
+        a = Run(*first, during=at_request(at, signal.SIGKILL))
+        for _ in range(2):
+            Run(slow, args=go, d=a.d, during=at_request(1, signal.SIGKILL))
+        b = Run(done, done, done, args=go, d=a.d)
+        want = re.findall(r"^D\d+: .*$", a.sent[3][-1]["content"], re.M) if at == 4 else ["D1: " + "Blank lines are left out. " + SPACES]
+        same((re.findall(r"^D\d+: .*$", b.sent[1][-1]["content"], re.M), b.end()["doubts_open"]), (want, len(want)))
+        Run(slow, args=go, d=a.d, during=at_request(1, signal.SIGKILL))
+        c = Run(CHECK, done, args=go, d=a.d)
+        same((len(c.sent), c.out), (2, "Done.\n"))
 
 
 def list_killed():
@@ -435,6 +476,12 @@ def killed_later():
     assert "\nD2: I'll assume the port is 8080." in asked and "\nD1: " not in asked and asked.count("8080") == 1, asked
     same((b.out.count("8080"), SPACES in b.out), (1, False))
     same([b.end()[k] for k in ("doubts_settled", "doubts_open")], [1, 1])
+    same([d.get("evidence") for d in b.end()["doubts"] if d["end"] == "done"], ["unknown"])
+    both = todo(("does it drop them?", "doubt"))
+    both["tool_calls"] += [{**c, "id": "check"} for c in CHECK["tool_calls"]]
+    a = Run(both, todo(("D1 `python3 f.py` drops them", "done"), ("look", "doing")), {**CHECK, "delay": 30}, during=at_request(3, signal.SIGKILL))
+    b = Run({"content": "Done."}, args=("-c", "-p", "go on"), d=a.d)
+    same([(d["end"], d.get("evidence")) for d in b.end()["doubts"]], [("done", "unknown")])
 
 
 def interrupted():
@@ -489,7 +536,7 @@ def log_view():
     assert "left out      1  Blank lines are left out." in text and "named            I'll assume UTF-8" in text, text
 
 
-CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, sorted_first, not_sorted, killed_sorted, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, steps, deadline, killed, list_killed, subagent, log_view, log_place]
+CHECKS = [settled, task_words, guessed, ignored, fits_both, finished_stays, tests_guess, last_only, sorted_first, not_sorted, killed_sorted, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, evidence, steps, deadline, killed, killed_early, list_killed, subagent, log_view, log_place]
 
 
 def run(f):

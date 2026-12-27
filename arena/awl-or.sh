@@ -3,7 +3,8 @@
 # arena proxy (HTTPS, key, cost log) on localhost for the session and stops it on exit.
 #
 #   awl-or [awl args...]      e.g. awl-or, awl-or -c, awl-or -p "explain src/http.zig"
-# Env: AWL_OR_MODEL (default deepseek/deepseek-v4.1-flash), AWL_OR_PROVIDER (default coreweave,inference-net)
+# Env: AWL_OR_MODEL (default deepseek/deepseek-v4.1-flash), AWL_OR_PROVIDER (default coreweave,inference-net),
+#      AWL_REASONING (default low)
 set -u
 HERE=$(dirname "$(readlink -f "$0")")
 REPO=$(dirname "$HERE")
@@ -14,7 +15,7 @@ PROVIDER=${AWL_OR_PROVIDER:-coreweave,inference-net}
 [ -r "$KEY" ] || { echo "awl-or: no key at $KEY"; exit 2; }
 mkdir -p "$LOG"
 python3 "$REPO/arena/proxy.py" --upstream https://openrouter.ai/api --out "$LOG" --key-file "$KEY" \
-  --model "$MODEL" --ctx 262144 --provider "$PROVIDER" >"$LOG/port" &
+  --model "$MODEL" --ctx 262144 --provider "$PROVIDER" --keep-reasoning-params >"$LOG/port" &
 PROXY=$!
 trap 'kill $PROXY 2>/dev/null' EXIT
 for _ in $(seq 100); do [ -s "$LOG/port" ] && break; sleep 0.05; done

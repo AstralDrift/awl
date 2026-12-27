@@ -1,6 +1,7 @@
 #!/bin/sh
 # Budget gate. Usage: tests/check.sh [path/to/awl]
 set -eu
+HERE=$(dirname "$0")
 B=${1:-zig-out/bin/awl}
 fail() { echo "CHECK FAIL: $*"; exit 1; }
 ok() { echo "ok  $*"; }
@@ -95,9 +96,7 @@ else
   echo "skip startup (no hyperfine)"
 fi
 
-if [ -x tests/peak.sh ]; then
-  peak=$(tests/peak.sh "$B")
-  [ "$peak" -le 8192 ] || fail "peak RSS ${peak} KB > 8 MB"
-  ok "peak RSS ${peak} KB (50-turn scripted session)"
-fi
+peak=$(bash "$HERE/peak.sh" "$B") && [ -n "$peak" ] || fail "no number from tests/peak.sh: the peak RSS is not checked"
+[ "$peak" -le 8192 ] || fail "peak RSS ${peak} KB > 8 MB"
+ok "peak RSS ${peak} KB (50-turn scripted session)"
 echo "CHECK PASS"
