@@ -680,7 +680,7 @@ its place ([settings.md](settings.md)).
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
   a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.
 - **Nothing is lost on the way.** awl keeps the doubts itself: they are in the note after a context reset or a
-  summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again.
+  summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again, also when several in a row were.
 - **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:
   ran a command that does more than read). A question you ask is answered as before. When the run is near its step
   limit, its deadline or its token budget (a fifth left), awl does not ask, it only names. Its question ends when it is

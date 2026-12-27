@@ -995,6 +995,10 @@ fn userWords(o: *Buf) void {
     o.add(note_said.b.items());
 }
 
+fn startsRun(i: usize) bool {
+    return !recs[i].awl and std.mem.startsWith(u8, message(i), "{\"role\":\"user\"");
+}
+
 fn recallDoubts() void {
     doubts.clear();
     doubts.over = session.ended == .no;
@@ -1007,7 +1011,7 @@ fn recallDoubts() void {
     var from: usize = n_msgs;
     while (from > 0) {
         from -= 1;
-        if (!recs[from].awl and std.mem.startsWith(u8, message(from), "{\"role\":\"user\"")) break;
+        if (recs[from].run_before == .told and startsRun(from)) break;
     }
     for (0..n_msgs) |i| {
         const m = message(i);
@@ -1021,6 +1025,12 @@ fn recallDoubts() void {
             continue;
         }
         if (recs[i].awl) doubts.recallAsked(text);
+        if (startsRun(i)) {
+            const over = doubts.over;
+            doubts.over = recs[i].run_before == .no;
+            doubts.newRun();
+            doubts.over = over;
+        }
         if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
         if (doubts.isSorting(text, j.tool_calls != null)) {
             _ = doubts.sort(text);
