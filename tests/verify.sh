@@ -71,6 +71,7 @@ if touched '^arena/(evolve|test_evolve|test_guard|canary|expected|run|report|tb_
   run tbreport python3 arena/test_tb_report.py
   run tbstart bash arena/test_tb.sh
 fi
+if touched '^arena/((dogfood|test_dogfood)\.sh|proxy\.py)'; then run dogfood bash arena/test_dogfood.sh; fi
 if touched '^arena/(gaps/|fleet/|(test_gaps|stats)\.py)'; then
   [ -x zig-out/bin/awl ] || run build zig build -Doptimize=ReleaseSmall
   run gaps python3 arena/test_gaps.py "$PWD/zig-out/bin/awl"
