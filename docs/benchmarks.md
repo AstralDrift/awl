@@ -87,6 +87,11 @@ no model.
 - Work happens in `/tmp/awl-arena/<timestamp>/`, outside the repository, so no harness reads this
   repo's `AGENTS.md`. Results go to `arena/results/` (not tracked). Session files stay in each
   run's own home, `/tmp/awl-arena/<timestamp>/<run>.home/.local/state/awl-arena/`, not in the repository.
+- The first line of a results file has awl's context strategy (`context`: fresh or compact, `AWL_ELIDE`, `AWL_RESET_AT`);
+  `tb.sh` writes it to `arena/results/tb/egress/JOB.jsonl`. `run.py`, `tb.sh` and `overnight.sh` do not start when
+  the retired context mode ([settings.md](settings.md), beside `AWL_RESET_AT`) is set and the awl they would run does
+  not know it, as every awl after v0.8.0: both arms of such an A/B would be the same. `arena/ctx_ab.py`, the table for
+  that A/B, is kept for results of awl up to v0.8.0.
 - `arena/paths.py SESSIONS` reads those session files and reports desire paths: bash that
   redoes `read`, `edit`, `fetch` or a background job; the same command shape in several
   runs; a sandbox, mode or `no_terminal` refusal followed by a different command that
