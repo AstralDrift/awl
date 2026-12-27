@@ -835,9 +835,9 @@ pub fn askToSort(out: *Buf, answer: []const u8) usize {
     var b: [held_max]usize = undefined;
     const all = weightiest(&b);
     var k: usize = 0;
-    for (all) |i| k += @intFromBool(list[i].q == 0);
+    for (all) |i| k += @intFromBool(list[i].q == 0 and !isAside(&list[i]));
     if (k <= asked_max) return 0;
-    for (all) |i| list[i].to_sort = list[i].q == 0;
+    for (all) |i| list[i].to_sort = list[i].q == 0 and !isAside(&list[i]);
     k = listToSort(out, sort_head, all);
     out.add(sort_tail);
     sorts = 1;
@@ -997,6 +997,7 @@ pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
     var b: [held_max]usize = undefined;
     for (weightiest(&b)) |i| {
         const d = &list[i];
+        if (isAside(d)) continue;
         if (k == 0) out.add(if (again) ask_again else if (d.q != 0) ask_sorted else ask_head);
         d.number();
         d.state = .open;
@@ -1091,17 +1092,21 @@ fn binding(d: *const Doubt) bool {
 
 const carry_head = "\n\n[Doubts you wrote down before the reset, not settled yet. Settle each with a check that comes out differently if you are wrong, then send it with todo: done with what settled it in `backticks`, or skip:]";
 
+const aside_head = "\n\n[Lines you wrote before the reset while you settled your doubts. awl names them in the answer. Do nothing about them; one that decides whether the work is right goes on the checklist as a doubt:]";
+
 pub fn carry(out: *Buf, checklist: []const u8) void {
-    var k: usize = 0;
     const end = out.len + 2048;
-    for (list[0..n]) |*d| {
-        if (!d.isOpen() or out.len + text_max > end) continue;
-        var b: [24]u8 = undefined;
-        if (d.id != 0 and std.mem.indexOf(u8, checklist, std.fmt.bufPrint(&b, "\n[?] D{d} ", .{d.id}) catch unreachable) != null) continue;
-        if (k == 0) out.add(carry_head);
-        d.number();
-        out.print("\nD{d}: {s}", .{ d.id, d.text() });
-        k += 1;
+    for ([_]bool{ false, true }) |aside| {
+        var k: usize = 0;
+        for (list[0..n]) |*d| {
+            if (!d.isOpen() or isAside(d) != aside or out.len + text_max > end) continue;
+            var b: [24]u8 = undefined;
+            if (d.id != 0 and std.mem.indexOf(u8, checklist, std.fmt.bufPrint(&b, "\n[?] D{d} ", .{d.id}) catch unreachable) != null) continue;
+            if (k == 0) out.add(if (aside) aside_head else carry_head);
+            d.number();
+            out.print("\nD{d}: {s}", .{ d.id, d.text() });
+            k += 1;
+        }
     }
 }
 
@@ -1233,10 +1238,15 @@ pub fn recallAsked(message: []const u8) void {
         sorting = true;
         sorts += 1;
     }
+    if (std.mem.indexOf(u8, message, aside_head)) |i| recallLines(message[i + aside_head.len ..], .aside);
     const from = for ([_][]const u8{ sort_head, sort_again, ask_sorted, ask_head, ask_again, carry_head }) |x| {
         if (std.mem.indexOf(u8, message, x)) |i| break i + x.len;
     } else return;
-    var it = std.mem.splitScalar(u8, std.mem.trimStart(u8, message[from..], "\n"), '\n');
+    recallLines(message[from..], if (to_sort) .to_sort else .open);
+}
+
+fn recallLines(lines: []const u8, how: enum { to_sort, open, aside }) void {
+    var it = std.mem.splitScalar(u8, std.mem.trimStart(u8, lines, "\n"), '\n');
     while (it.next()) |l| {
         const id, const text = numbered(l);
         if (id == 0) return;
@@ -1248,8 +1258,9 @@ pub fn recallAsked(message: []const u8) void {
         };
         if (d.id == 0) d.from = ran.len;
         d.id = id;
-        d.to_sort = to_sort;
-        if (!to_sort) d.state = .open;
+        d.to_sort = how == .to_sort;
+        d.settling = how == .aside;
+        if (how == .open) d.state = .open;
     }
 }
 
@@ -1602,7 +1613,7 @@ test "two questions stay two when one has all the words of the other, and a line
 
 test "what the model writes while it settles its questions stays a doubt, in one entry of the answer after the others" {
     const own = "(the model's own words while it worked;";
-    for (0..3) |part_| {
+    for (0..4) |part_| {
         start();
         defer stop();
         acted = true;
@@ -1622,18 +1633,33 @@ test "what the model writes while it settles its questions stays a doubt, in one
             scan("The log file should be fine.");
         }
         out.reset();
-        if (part_ == 2) try t.expectEqual(3, ask(&out, "Done.", true));
+        if (part_ == 2) {
+            try t.expectEqual(1, ask(&out, "Done.", true));
+            try t.expect(std.mem.indexOf(u8, out.items(), "The log file should be fine.") != null);
+            try t.expectEqual(0, ask(&out, "Done. The log file should be fine.", true));
+            try t.expect(take("I'll assume the config file is always UTF-8.", "doubt", &why).?.isOpen());
+            try t.expectEqual(2, ask(&out, "Done.", true));
+        }
+        if (part_ == 3) {
+            out.reset();
+            carry(&out, "");
+            try t.expect(std.mem.indexOf(u8, out.items(), carry_head ++ "\nD10: The log file should be fine." ++ aside_head ++ "\nD11: ") != null);
+            clear();
+            acted = true;
+            recallAsked(out.items());
+            try t.expectEqual(1, ask(&out, "Done.", false));
+        }
         out.reset();
         try t.expectEqual(3, finish(&out, "Done.").open);
         const s = out.items();
-        try t.expectEqual(([_]usize{ 2, 1, 3 })[part_], std.mem.count(u8, s, own));
+        try t.expectEqual(([_]usize{ 2, 1, 2, 1 })[part_], std.mem.count(u8, s, own));
         switch (part_) {
             0 => try t.expect(std.mem.endsWith(u8, s, "\n- \"I'll assume the config file is always UTF-8.\" (written while the model settled its questions; nothing shows that it was settled)")),
-            1 => {
+            1, 3 => {
                 try t.expect(std.mem.indexOf(u8, s, "\n- \"The log file should be fine.\" " ++ own) != null);
                 try t.expect(std.mem.endsWith(u8, s, "\" and 1 more (written while the model settled its questions; nothing shows that it was settled: awl log SESSION --doubts shows them)"));
             },
-            else => try t.expect(std.mem.indexOf(u8, s, "written while") == null),
+            else => try t.expect(std.mem.endsWith(u8, s, "\n- \"An empty name in the listing is unlikely to matter.\" (written while the model settled its questions; nothing shows that it was settled)")),
         }
     }
 }
