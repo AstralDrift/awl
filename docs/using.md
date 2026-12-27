@@ -650,6 +650,9 @@ its place ([settings.md](settings.md)).
   aside with a reason as not about behavior. awl checks that no number is missing and asks once more for those that are; a
   guess about tests is no reason, nor is a remark that all are placed. Then the questions go back in the model's order, five at a time as above, and after them
   the lines that it still did not place. When the model works on instead, the lines go back as they are.
+  What the model writes while questions are open is often about them, but may be a new guess, and awl cannot tell the two
+  apart. So these lines stay doubts, but awl does not give them back, as that made the model change work that was right.
+  They share one entry at the end of the answer: one in full and how many more. The model can put one on its checklist.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.
@@ -662,7 +665,7 @@ its place ([settings.md](settings.md)).
   quote is a good answer.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
-  a count). An answer that names the guess itself gets nothing added.
+  a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.
 - **Nothing is lost on the way.** awl keeps the doubts itself: they are in the note after a context reset or a
   summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again.
 - **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:
