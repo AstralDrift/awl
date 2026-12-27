@@ -2927,7 +2927,7 @@ def doubt_panel():
 def doubt_dismissed():
     """Esc at awl's question, or a message in its place, ends it: the next question is answered as any other, and its failure is one."""
     work = {"reasoning": "Are blanks kept? They are unlikely to come up.", "tool_calls": [{"name": "write", "arguments": {"path": "f.py", "content": "1"}}]}
-    x = Tui([work, {"content": "first answer"}, {"content": "x", "delay": 30}, {"content": "It is 4."}, {"content": "never asked for"}], rows=24, cols=100)
+    x = Tui([work, {"content": "first answer"}, {"content": "x", "delay": 30}, {"content": "It is 4."}, {"content": "never asked for"}], rows=24, cols=100, AWL_DOUBTS="on")
     x.send("go\r")
     end = time.time() + 6
     while len(x.reqs()) < 3 and time.time() < end:
@@ -2939,7 +2939,7 @@ def doubt_dismissed():
     prompts(x, 3)
     check("Esc at awl's question ends it: the next question is not held up", len(x.reqs()) == 4 and "Not settled" not in x.plain(), (len(x.reqs()), x.plain()[-600:]))
     x.close()
-    x = Tui([work, {"content": "first answer is here for you", "pace": 0.4}, {"status": 400, "content": "boom"}], rows=24, cols=100, AWL_RETRIES="0")
+    x = Tui([work, {"content": "first answer is here for you", "pace": 0.4}, {"status": 400, "content": "boom"}], rows=24, cols=100, AWL_DOUBTS="on", AWL_RETRIES="0")
     x.send("go\r")
     x.until("first")
     x.send("also do Z\r")
