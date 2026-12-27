@@ -152,6 +152,36 @@ done
 [ "$started" = 1 ] && [ "$left" = 0 ] && ok "a command that leaves its input unread still ends when awl's side goes" || bad "unread input" "started: $started, $left left"
 got=$( (bigframes; sleep 3) | docker exec -i "$hold" /.awl/awl sandbox-exec lf -- /bin/sh -c 'sleep 1; wc -c')
 [ "$got" = 1200000 ] && ok "a command that reads its input late gets all of it" || bad "late reader" "$got"
+# More input than the 256 MB that are kept arrives whole when the command takes it in time; a command that leaves more
+# than that unread ends with an error that says so, and never meets an end that is not the input's.
+long_input() { python3 -c '
+import hashlib, struct, subprocess, sys
+hold, how = sys.argv[1:]
+frame = lambda i: struct.pack("<I", i) * 16383
+def send(a, b):
+    for i in range(a, b): p.stdin.write(struct.pack("<I", 65532) + frame(i))
+    p.stdin.flush()
+start = lambda sh: subprocess.Popen(["docker", "exec", "-i", hold, "/.awl/awl", "sandbox-exec", "lf", "--", "/bin/sh", "-c", sh], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+if how == "taken":  # 200 MB come before any is read, 150 are read, then 200 more come: never over 250 unread
+    p = start("while [ ! -e /tmp/sent ]; do sleep 0.1; done; head -c %d >/dev/null; echo first; sha256sum" % (2400 * 65532))
+    send(0, 3200)
+    subprocess.run(["docker", "exec", hold, "touch", "/tmp/sent"])
+    said = p.stdout.readline()
+    send(3200, 6400)
+    p.stdin.write(struct.pack("<I", 0)); p.stdin.flush()
+    want = hashlib.sha256()
+    for i in range(2400, 6400): want.update(frame(i))
+    print("all" if said == b"first\n" and p.stdout.readline().split()[0].decode() == want.hexdigest() else "not all")
+else:
+    p = start("sleep 5; wc -c")
+    try: send(0, 4600); p.stdin.write(struct.pack("<I", 0)); p.stdin.flush()
+    except BrokenPipeError: pass
+    said = p.stdout.read().decode().strip()
+    print("exit %d: %s" % (p.wait(), said))' "$hold" "$1" 2>&1; }
+got=$(long_input taken)
+[ "$got" = all ] && ok "400 MB of input arrive whole" || bad "long input" "$got"
+got=$(long_input left)
+grep -q '^exit 126: awl: the command left more than 256 MB of its input unread' <<<"$got" && ! grep -Eqx '[0-9]+' <<<"$got" && ok "a command that leaves more than 256 MB of its input unread ends with an error that says so" || bad "more unread input than is kept" "$got"
 docker rm -f "$hold" >/dev/null
 
 # 3c. Docker's own config does not configure the containers (its proxies, with their passwords,

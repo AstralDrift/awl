@@ -733,7 +733,8 @@ TERM, then KILL half a second later. What runs there is a copy of awl made when 
 `.awl-docker` in its state folder (removed by the next awl once this one has ended), so rebuilding or
 upgrading awl's file while it runs does not stop the sandbox. `read`'s PDF tools (poppler) run in the
 container too: the image needs `poppler-utils` for `read` to open a PDF; their input goes in on the
-same pipe, kept in the container until they read it, so they too end when awl's side goes. When a
+same pipe, kept in the container until they read it (at most 256 MB unread: a command that leaves more is ended with an
+error that says so), so they too end when awl's side goes. When a
 hidden path changes, awl kills the container's first process, so the container ends at once, as the
 bubblewrap sandbox does (where the daemon's process IDs are not the host's, as with Docker Desktop,
 awl kills its `docker run` instead and the daemon ends the container). The container ends when awl does: its first process waits on a pipe

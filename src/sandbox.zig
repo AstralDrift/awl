@@ -973,11 +973,7 @@ fn gitKnows() []const u8 {
     var uw: std.Io.Writer = .fixed(&ub);
     var names = std.mem.splitScalar(u8, ob[0..got], 0);
     while (names.next()) |x| if (x.len > 2) {
-        const w = if (x[0] == '?') &uw else &tw;
-        if (!put(w, &.{ if (w.end > 0) ", " else "", x[2..] })) {
-            w.end = w.buffer.len - 4;
-            w.writeAll(", ...") catch {};
-        }
+        addName(if (x[0] == '?') &uw else &tw, x[2..]);
     };
     if (tw.end + uw.end == 0) return "";
     var hw: std.Io.Writer = .fixed(&hide_mem.git);
@@ -986,6 +982,30 @@ fn gitKnows() []const u8 {
     if (uw.end > 0) _ = put(&hw, &.{ uw.buffered(), if (std.mem.indexOf(u8, uw.buffered(), ", ") == null) " is" else " are", " not in .gitignore. " });
     hw.writeAll("git add -A, commit -a, stash and reset --hard fail on a hidden path in the sandbox: list it in .gitignore") catch {};
     return hw.buffered();
+}
+
+fn addName(w: *std.Io.Writer, name: []const u8) void {
+    const more = ", ...";
+    const whole_names = w.end;
+    if (put(w, &.{ if (w.end > 0) ", " else "", name })) return;
+    w.end = @min(if (whole_names > 0) whole_names else w.buffer.len, w.buffer.len - more.len);
+    w.writeAll(more) catch {};
+    w.buffer = w.buffer[0..w.end];
+}
+
+test "a list of names too long for its room ends with ', ...' after a whole name, and takes no more" {
+    var b: [20]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&b);
+    for ([_][]const u8{ "one", "two", "three-does-not-fit", "4", "five" }) |x| addName(&w, x);
+    try t.expectEqualStrings("one, two, ...", w.buffered());
+    w = .fixed(&b);
+    for ([_][]const u8{ "one", "sixteen-in-all" }) |x| addName(&w, x);
+    try t.expectEqualStrings("one, sixteen-in-all", w.buffered());
+    addName(&w, "x");
+    try t.expectEqualStrings("one, sixteen-in, ...", w.buffered());
+    w = .fixed(&b);
+    addName(&w, "a-name-longer-than-the-room");
+    try t.expectEqualStrings("a-name-longer-t, ...", w.buffered());
 }
 
 /// How many paths AWL_SANDBOX_HIDE hides (the welcome note, the system prompt), and which.
