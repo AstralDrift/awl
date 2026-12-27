@@ -51,9 +51,9 @@ apart by how far the run came:
 
 | Line | When |
 |---|---|
-| `failed: awl gave up or crashed` | awl started, and ended without an answer: an error, the step limit, a crash |
+| `failed: awl gave up or crashed` | awl started, and ended without an answer: an error, the step limit (with headless Claude Code its 150 turns), a crash |
 | `failed: over the time` | It was stopped at `--timeout` |
-| `setup: no start, or no server` | The project, the bridge or awl could not be started, or nothing took a connection at the model's address when the run ended. With headless Claude Code, also an error of its own |
+| `setup: no start, or no server` | The project, the bridge or awl could not be started, the bridge ended in the middle, or nothing took a connection at the model's address when the run ended. With headless Claude Code, also any other error of its own |
 | `void: checks seen, or broken` | A command of the agent named this folder, or the checks themselves failed |
 
 This block compares nothing. If an arm loses its hardest tasks to failures, it shows here and not in the comparison.
@@ -72,7 +72,8 @@ for (`model`) and the names the server gave (`served`), the binary, and the budg
 these stand in columns of their own. The comparison says what differs; when it is more than one thing, it says `COMBINED CHANGE`, and the result
 belongs to none of them. A row also has a hash of its task with the project and the checks (`case_sha`): files with two versions of a task are refused.
 
-So change the setting first, on one model, and then the model, with one setting; `--arm` picks the columns:
+So change the setting first, on one model: that is the report of one file. Then change the model, with one setting; `--arm` picks it from files that hold
+both arms:
 
     python3 arena/gaps/run.py --report <first model>.jsonl <second model>.jsonl --arm AWL_DOUBTS=on
 

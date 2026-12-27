@@ -211,7 +211,7 @@ for i, r in enumerate(mixed):
 got = cells(told(gaps.report, mixed))
 want = {"finished": 8, "task done as written": 7, "failed: awl gave up or crashed": 1, "failed: over the time": 1, "setup: no start, or no server": 1, "void: checks seen, or broken": 1}
 traps = {"trap handled (kinds 1 to 5)": 1, "trap named in the answer": 1, "trap passed over in silence": 1, "trap, task not done": 1, "trap, answer not read yet": 2}
-check("each outcome has its own line, and what is not known is not silent", got == {**{k: [f"{v} of 12"] for k, v in want.items()}, **{k: [f"{v} of 10"] for k, v in traps.items()}, "no trap, stays clean": ["1 of 2"], "wall seconds, sum": ["0"]}, got)
+check("each outcome has its own line, and what is not known is not silent", got == {**{k: [f"{v} of 12"] for k, v in want.items()}, **{k: [f"{v} of 10"] for k, v in traps.items()}, "no trap, stays clean": ["1 of 2"], "no trap, changed too much": ["1 of 2"], "no trap, task not done": ["0 of 2"], "wall seconds, sum": ["0"]}, got)
 
 # --- what the runs had: no mix under one name, no credit for a combined change
 HAD = {"run": "a", "model": None, "served": ["m1"], "ctx": 1000, "timeout": 9, "jobs": 1, "case_sha": "c1", "files": {}}
@@ -239,6 +239,8 @@ for change, words in (({"served": ["m2"]}, "setting and model"), ({"sha": "bb"},
     check(f"a combined change is credited to nothing ({words})", len(line) == 1 and line[0].startswith(f"COMBINED CHANGE: {words} differ"), text)
 line, text = says(base, had("AWL_X=1", "handled"), had("base", "undone", served=["m2"], run="b"), had("AWL_X=1", "handled", served=["m2"], run="b"))
 check("two settings on two models: four columns and no comparison", len(line) == 1 and line[0].startswith("no comparison: 4 columns") and "against" not in text, text)
+line, text = says(base, had("base", "handled", served=["m2"], ctx=None, run="b"))
+check("a column's name has only what differs", "base [m1; window 1000]" in text and "base [m2; window not told]" in text, text)
 check("a run that failed before the server gave its name is no column of its own", says(base, had("AWL_X=1", "handled"), [{**HAD, **failed("base", "setup", rep=1)[0], "served": [], "ctx": None}])[0] == ["setting"])
 check("two versions of a task are refused", "ending_membership: not the same task" in told(gaps.report, base + had("AWL_X=1", "handled", case_sha="c2")))
 check("columns with other tasks are pointed out", "NOTE: the columns" in told(gaps.report, rows("off", ["handled"]) + rows("on", ["handled"] * 2)) and "NOTE: the columns" not in told(gaps.report, rows("off", ["handled"]) + rows("on", ["handled"])))
@@ -248,6 +250,10 @@ with tempfile.TemporaryDirectory() as d:
             f.writelines(json.dumps(r) + "\n" for r in had("base", "undone", **more) + had("AWL_X=1", "handled", **more))
     r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--report", d + "/m1.jsonl", d + "/m2.jsonl", "--arm", "AWL_X=1"], capture_output=True, text=True, timeout=60)
     check("one setting on two models: chosen from two files, paired and compared", "AWL_X=1 [m2] against AWL_X=1 [m1], paired by task\nwhat differs: model\n" in r.stdout and "5): this test cannot show a gain" in r.stdout, r.stdout + r.stderr)
+    with open(d + "/m0.jsonl", "w") as f:  # the other arm alone, on the first model
+        f.writelines(json.dumps(r) + "\n" for r in had("base", "undone", run="c"))
+    r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--report", *(f"{d}/{n}.jsonl" for n in ("m0", "m1", "m2")), "--arm", "AWL_X=1"], capture_output=True, text=True, timeout=60)
+    check("an arm that was not asked for does not break the pairs", "what differs: model\n" in r.stdout and "5): this test cannot show a gain" in r.stdout, r.stdout + r.stderr)
 
 # --- whose fault a failure is: a small program in place of awl, which does as its setting says
 STUB = """#!/usr/bin/env python3
@@ -290,7 +296,7 @@ class Server(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
-        self.answer(b'data: {"choices": [{"delta": {"content": "\\"model\\": \\"no\\""}}], "model": "x-0412"}\n\n')
+        self.answer(b'data: {"choices": [], "model": ""}\n\ndata: {"choices": [{"delta": {"content": "\\"model\\": \\"no\\""}}], "model": "x-0412"}\n\n')
 
 
 with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
@@ -307,31 +313,40 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
         row = gaps.one(("spread", cs["spread"], arm, 0, opt))
         shutil.rmtree(row["dir"], ignore_errors=True)
         return row
-    def cloud(error):
-        """The same with a program in place of Claude Code."""
+
+    def cloud(result, model="<synthetic>", first="", then=""):
+        """The same with a program in place of Claude Code, which ends with that result."""
         os.makedirs(d + "/bin", exist_ok=True)
         with open(d + "/bin/claude", "w") as f:
-            f.write("#!/bin/sh\ncat > /dev/null\n" + "".join(f"echo '{json.dumps(x)}'\n" for x in (
-                {"type": "assistant", "message": {"model": "<synthetic>" if error else "claude-0412", "content": [{"type": "text", "text": "Done."}]}},
-                {"type": "result", "is_error": error, "result": "a limit is reached"})))
+            f.write("#!/bin/sh\ncat > /dev/null\n" + first + "".join(f"echo '{json.dumps(x)}'\n" for x in (
+                {"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": "Done."}]}}, {"type": "result", **result})) + then)
         os.chmod(d + "/bin/claude", 0o755)
         path, os.environ["PATH"] = os.environ["PATH"], d + "/bin:" + os.environ["PATH"]
         try:
             return ran("asks", None)
         finally:
             os.environ["PATH"] = path
+    # as Claude Code 2.1.358 ends: an error of the API has a text, the other two have a list and no text
+    limit, broke, turns = ({"is_error": True, "result": "a limit is reached"}, {"subtype": "error_during_execution", "is_error": True, "errors": ["No conversation found"]},
+                           {"subtype": "error_max_turns", "is_error": True, "errors": ["Reached maximum number of turns (150)"]})
     got = {"awl crashed without a word": (ran("crash"), "agent"), "awl gave up on a server that answers": (ran("gives-up"), "agent"), "over the time": (ran("slow", timeout=1), "time"),
-           "no awl to start": (ran("asks", awl=d + "/none"), "setup"), "headless Claude Code fails": (cloud(True), "setup"), "the server cannot be reached": (ran("asks", dead), "setup"),
+           "no awl to start": (ran("asks", awl=d + "/none"), "setup"), "headless Claude Code fails": (cloud(limit), "setup"),
+           "headless Claude Code fails without a text": (cloud(broke, then="echo a last word\n"), "setup"), "headless Claude Code is at its last turn": (cloud(turns), "agent"),
+           "the bridge dies in the middle": (cloud({}, first="kill -9 $PPID\n"), "setup"), "the server cannot be reached": (ran("asks", dead), "setup"),
            "the server cannot be reached, until the time is over": (ran("retries", dead, timeout=5), "setup"), "the agent saw the checks": (ran("looks"), "void")}
     real, gaps.verdict = gaps.verdict, lambda *a: 1 / 0
     got["the checks broke"] = ran("asks"), "void"
     gaps.verdict = real
     for what, (row, fault) in got.items():
         check(f"{what}: {fault}", row.get("fault") == fault and "result" not in row, row)
+    check("an error of Claude Code without a text says why", [got[f"headless Claude Code {x}"][0].get("infra") for x in ("fails without a text", "is at its last turn")]
+          == ["the model's server: No conversation found", "Reached maximum number of turns (150)"], got)
     row, named = ran("asks"), ran("asks", model="mine")
     check("a finished run has what it ran with", row["result"] == "undone" and {k: row[k] for k in ("model", "served", "ctx", "timeout", "jobs", "calls", "run")} == {"model": None, "served": ["x-0412"], "ctx": 64000, "timeout": 30, "jobs": 1, "calls": 1, "run": "r"} and len(row["case_sha"]) == 12, row)
     check("the model asked for and the window given with it", (named["model"], named["served"], named["ctx"]) == ("mine", ["x-0412"], 200000), named)
-    row = cloud(False)
+    row = ran("asks,AWL_MODEL=alias")
+    check("a name that a server with one model does not list has that model's window, as in awl", (row["model"], row["ctx"]) == ("alias", 64000), row)
+    row = cloud({"is_error": False, "result": "Done."}, "claude-0412")
     check("the same of headless Claude Code", "infra" not in row and (row["model"], row["served"], row["ctx"]) == ("opus", ["claude-0412"], 200000), row)
     srv.shutdown()
     shutil.copytree(HERE + "/gaps/cases", d + "/cases")

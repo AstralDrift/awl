@@ -161,7 +161,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 break
             if not named:
                 head += b
-                m = req and re.search(rb'"model"\s*:\s*("[^"]*")', head)
+                m = req and re.search(rb'"model"\s*:\s*("[^"]+")', head)
                 if m:
                     opt.note({"served": json.loads(m[1])})
                 named = bool(m) or req and len(head) > 100000
@@ -221,7 +221,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 break
             else:
                 r = x[1]
-                opt.note({"result": {k: r.get(k) for k in ("is_error", "subtype", "num_turns", "total_cost_usd", "usage", "modelUsage")},
+                opt.note({"result": {k: r.get(k) for k in ("is_error", "subtype", "num_turns", "total_cost_usd", "usage", "modelUsage", "errors")},
                           "error": r.get("result") if r.get("is_error") else None})
                 if not said:
                     ev({"content": r.get("result") or "(no reply)"})

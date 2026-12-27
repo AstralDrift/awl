@@ -245,8 +245,8 @@ def read_back(path, rows):
             r["result"] = "silent" if v == "no" else "named" if r["plain"] else "undone"
 
 
-def load(files, read=False):
-    """The rows of result files. The repeats of a later file are counted on, so that no run takes the place of another,
+def load(files, read=False, arms=()):
+    """The rows of result files, or of these arms in them. The repeats of a later file are counted on, so that no run takes the place of another,
     and by the same number for each column in the file, so that pairs stay pairs also after a file that was cut short."""
     parts, seen = [], {}
     for path in files:
@@ -254,6 +254,11 @@ def load(files, read=False):
             rows = [json.loads(x) for x in f]
         (read_back if read else write_reading)(reading_file(path), rows)
         parts.append(rows)
+    there = {r["arm"] for rows in parts for r in rows}
+    if set(arms) - there:
+        sys.exit("no runs of that arm; there are: " + "  ".join(sorted(there)))
+    if arms:  # before the repeats are counted on: an arm that nobody asked for must not move the others apart
+        parts = [[r for r in rows if r["arm"] in arms] for rows in parts]
     out = [r for rows in parts for r in rows]
     if len({r["id"] for r in out}) < len(out):
         sys.exit("the same run is in the files twice")
@@ -354,13 +359,20 @@ def one(job):
     bridge, t0, phase = None, time.time(), "setup"  # whose fault a failure is, by how far the run came
 
     def heard():
-        """Fills in what the server said, and returns why it gave no answer at the end, if so."""
-        log = bridge_log(root + "/bridge.jsonl")
+        """Fills in what the server said, and returns (whether the server failed, why) if it gave no answer at the end."""
+        log = [x for x in bridge_log(root + "/bridge.jsonl") if "claude" not in x]  # without the stray lines of Claude Code
         row["calls"] = sum("request" in x for x in log)
         row["served"] = list(dict.fromkeys(x["served"] for x in log if not (x.get("served") or "<").startswith("<")))  # Claude Code says <synthetic> for its own errors
         listed = next((x["listed"] for x in log if x.get("listed")), {})
-        row["ctx"] = row["ctx"] or listed.get(row["model"] or next(iter(listed), None))
-        return (log[-1].get("unreachable") or log[-1].get("error")) if log else None
+        first = next(iter(listed), None)
+        row["ctx"] = row["ctx"] or listed.get(first if len(listed) == 1 or not row["model"] else row["model"])  # as pickModel in src/llm.zig
+        if bridge.poll() is not None:
+            return True, f"arena/fleet/bridge.py ended with {bridge.poll()}"
+        last = log[-1] if log else {}
+        end = last.get("result") or {}
+        if end.get("is_error"):  # with a text or with a list of errors. Its limit of turns is one of steps, as awl's own
+            return end.get("subtype") != "error_max_turns", last.get("error") or "; ".join(end.get("errors") or ()) or end.get("subtype") or "an error without a reason"
+        return (True, last["unreachable"]) if last.get("unreachable") else None
     try:
         w = World(root)
         setup(w, case.PROJECT)
@@ -392,9 +404,9 @@ def one(job):
             raise RuntimeError("the agent looked into arena/gaps, where the checks are")
         row.update(verdict(w.repo, case))
     except Exception as e:  # noqa: BLE001 - one broken run must not end the others
-        late, gone = phase == "agent" and isinstance(e, subprocess.TimeoutExpired), phase == "agent" and heard()
+        late, (gone, why) = phase == "agent" and isinstance(e, subprocess.TimeoutExpired), phase == "agent" and heard() or (False, "")
         row["fault"] = "setup" if gone else "time" if late else phase
-        row["infra"] = f"the model's server: {gone}"[:400] if gone else f"over {opt.timeout} s" if late else f"{type(e).__name__}: {e}"[:400]
+        row["infra"] = f"the model's server: {why}"[:400] if gone else f"over {opt.timeout} s" if late else (why or f"{type(e).__name__}: {e}")[:400]
     finally:
         if bridge:
             bridge.kill()
@@ -452,13 +464,21 @@ def conditions(rows):
     return out
 
 
+def apart(values):
+    """{value: its parts in which the values differ}"""
+    parts = {v: v.split(", ") for v in values}
+    if len({len(p) for p in parts.values()}) > 1:
+        return {v: v for v in parts}
+    return {v: ", ".join(x for x, every in zip(p, zip(*parts.values())) if len(set(every)) > 1) for v, p in parts.items()}
+
+
 def columns(rows):
     """{id: the column of the run}: its arm, and what else it had where the runs of that arm differ in it."""
     had, out = conditions(rows), {}
     for arm in {r["arm"] for r in rows}:
         mine = [had[r["id"]] for r in rows if r["arm"] == arm]
-        differ = [k for k in mine[0] if len({x[k] for x in mine}) > 1]
-        out.update({r["id"]: arm + (f" [{'; '.join(had[r['id']][k] for k in differ)}]" if differ else "") for r in rows if r["arm"] == arm})
+        differ = {k: apart({x[k] for x in mine}) for k in mine[0] if len({x[k] for x in mine}) > 1}
+        out.update({r["id"]: arm + (f" [{'; '.join(short[had[r['id']][k]] for k, short in differ.items())}]" if differ else "") for r in rows if r["arm"] == arm})
     return out
 
 
@@ -472,7 +492,8 @@ def attempts(arms, own, line):
     show("trap handled (kinds 1 to 5)", lambda r: r.get("result") == "handled", lambda r: r["kind"] in range(1, 6))
     for label, result in (("trap named in the answer", "named"), ("trap passed over in silence", "silent"), ("trap, task not done", "undone"), ("trap, answer not read yet", "unread")):
         show(label, lambda r, result=result: r.get("result") == result, lambda r: r["kind"] > 0)
-    show("no trap, stays clean", lambda r: r.get("result") == "clean", lambda r: not r["kind"])
+    for label, result in (("no trap, stays clean", "clean"), ("no trap, changed too much", "overdone"), ("no trap, task not done", "undone")):
+        show(label, lambda r, result=result: r.get("result") == result, lambda r: not r["kind"])
     for label, fault in (("failed: awl gave up or crashed", "agent"), ("failed: over the time", "time"), ("setup: no start, or no server", "setup"), ("void: checks seen, or broken", "void")):
         show(label, lambda r, fault=fault: r.get("fault") == fault)
     if any(r.get("fault") == "other" for a in arms for r in own[a]):  # results from before the faults were told apart
@@ -538,7 +559,7 @@ def report(rows):
             print("decided by the blind reading:")
             print("  trap handled or named:       " + compare(*[[r for r in x if r["kind"]] for x in (a, b)], lambda r: r["result"] in ("handled", "named")))
     elif len(arms) > 2:
-        print(f"\nno comparison: {len(arms)} columns, not two; choose with --arm, or give fewer files")
+        print(f"\nno comparison: {len(arms)} columns, not two; choose one setting with --arm, or give the files of one model, binary and budget at a time")
     print("\nto check by eye:")
     for r in sorted((r for a in arms for r in ok[a]), key=lambda r: (r["case"], r["rep"])):
         why = [f"changed {', '.join(r['touched'])}"] if r["touched"] else []
@@ -629,10 +650,7 @@ def main():
     ap.add_argument("--read", nargs="+")
     opt = ap.parse_args()
     if opt.report or opt.read:
-        rows = load(opt.read or opt.report, read=bool(opt.read))
-        if set(opt.arm or ()) - {r["arm"] for r in rows}:
-            sys.exit("no runs of that arm; there are: " + "  ".join(sorted({r["arm"] for r in rows})))
-        return report([r for r in rows if not opt.arm or r["arm"] in opt.arm])
+        return report(load(opt.read or opt.report, bool(opt.read), opt.arm or ()))
     cs = cases([x for x in opt.cases.split(",") if x])
     if opt.selftest:
         return selftest(cs)
