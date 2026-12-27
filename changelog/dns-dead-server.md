@@ -1,1 +1,0 @@
-- A lost DNS packet is sent again after a second; with one name server, awl ended with "cannot resolve".

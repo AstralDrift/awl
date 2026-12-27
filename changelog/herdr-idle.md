@@ -1,1 +1,0 @@
-- Herdr is no longer told *idle* for a moment when a background subagent has just finished and awl is about to go on.
