@@ -438,10 +438,17 @@ if __name__ == "__main__":
 for _ in range(3):
 const path = require('node:path');
 AssertionError: 3 != 4
+python3 - <<'PY'
+export PYTHONDONTWRITEBYTECODE=1
 """
 check("a log with ordinary code passes the leak scan", evolve.leak_hits(common) == [], evolve.leak_hits(common))
 stdlib = open(subprocess.__file__).read() + open(tempfile.__file__).read() + open(shutil.__file__).read()
 check("Python's own library passes the leak scan", evolve.leak_hits(stdlib) == [], evolve.leak_hits(stdlib))
+for task in evolve.TUNE:  # a run may name any file it is given
+    setup = os.path.join(here, "tasks", task, "setup")
+    named = "\n".join("read " + os.path.relpath(os.path.join(p, f), setup) for p, _, fs in os.walk(setup) for f in fs)
+    check(f"a log that names the files of {task} passes the leak scan", named != "" and evolve.leak_hits(named) == [], evolve.leak_hits(named))
+check("the leak scan still refuses a file name that is a task's answer", evolve.leak_hits("grep: pkg3/mod5/f15.py") != [])
 for what, text in (("a hidden test's literal", "closing balance: -50.00"), ("a hidden test's expected value", "CHECK(s.min == -5 && s.max == -1 && s.mean == -3);"),
                    ("the canary", evolve.CANARY)):
     check(f"the leak scan still refuses {what}", evolve.leak_hits("a log\n" + text) != [])
@@ -734,6 +741,14 @@ try:
         short = evolve.lessons_text(view, evolve.LESSONS_CAP)
         check("a newest record over the limit is cut at its end", "keep this" in short and "start of a long edit" in short
               and len(short) == evolve.LESSONS_CAP, len(short))
+        bad = []
+        for size in range(evolve.LESSONS_CAP - 200, evolve.LESSONS_CAP + 100):
+            recs[0]["entry"]["lesson"] = "y" * size
+            evolve.write_lessons(view, recs)
+            short = evolve.lessons_text(view, evolve.LESSONS_CAP)
+            if "y" * size not in short or not ("\nLast 1 records:\n" in short or short.endswith("\nRecords: left out, the entries fill the space")):
+                bad.append((size, short[-50:]))
+        check("entries that fill the limit stay whole, and a missing record is said", bad == [], bad[:1] + bad[-1:])
     finally:
         shutil.rmtree(view)
 finally:

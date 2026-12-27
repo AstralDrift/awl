@@ -191,7 +191,8 @@ edits is a local measure ([#168](https://github.com/AstralDrift/awl/issues/168))
 A proposal whose detector fires on most passing runs is rejected. Tier t5 is never shown to
 the proposer. State: `arena/evolve/NAME/`. Session mining: `arena/mine.py` ([arena/README.md](../arena/README.md)).
 Before proposing an edit, evolve scans evidence for checker strings, expected output and the arena canary. A match stops the step.
-What a run may read anyway (`setup/`, the prompts) and checker lines that hold no value, as `import subprocess`, do not count.
+What a run is given anyway (the prompts, and the names and contents of the files in `setup/`) and checker lines that hold no value, as
+`import subprocess`, do not count. A file name that the task's `solve.sh` holds does: it may be the answer.
 
     python3 arena/evolve.py init NAME --objective tokens [--env AWL_THINKING=off]   # tune for tokens per task
     python3 arena/evolve.py step NAME --steps 3 --upstream URL

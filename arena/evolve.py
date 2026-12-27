@@ -83,9 +83,11 @@ CANARY = CANARY_LINE.rsplit(" ", 1)[-1]
 # Checker and expected-output files. setup/ is the tree the model edits; prompt.txt is stripped of the canary.
 LEAK_NAMES = ("check.sh", "probe.sh", "hidden_expected.txt", "golden.txt", "expected.json")
 LEAK_MIN = 16  # shorter lines ("echo ok", "7") appear in ordinary transcripts
-# Checker code that any program may hold. A line that loads something, or one without a quoted literal, a path, a
-# comment, a number or an assertion, says nothing about the answer; a number that is only a count, as in range(3), is none.
-LOADS = re.compile(r"#include [<\"][\w./]+[>\"]|sys\.path\.insert\([^;=#]*\)|const [\w{}, ]+ = require\([^;=]*\);")
+# Checker code that any program may hold. A line that loads something, a bare heredoc opener, a switch set to a digit, or
+# a line without a quoted literal, a path, a comment, a number or an assertion says nothing about the answer; a number that
+# is only a count, as in range(3), is none.
+PLAIN = re.compile(r"#include [<\"][\w./]+[>\"]|sys\.path\.insert\([^;=#]*\)|const [\w{}, ]+ = require\([^;=]*\);"
+                   r"|python3 - <<'\w+'( \|\| exit 1)?|export \w+=\d")
 COUNT = re.compile(r"range\(\d+\)|\(\d\)")
 VALUE = re.compile(r"[\"'`/#0-9]|assert|expect|CHECK")
 
@@ -240,15 +242,27 @@ def quoted_leaks(body):
 
 def common_code(line):
     """Whether a checker's code line could stand in any program (see VALUE)."""
-    return bool(LOADS.fullmatch(line)) or not VALUE.search(COUNT.sub("()", line))
+    return bool(PLAIN.fullmatch(line)) or not VALUE.search(COUNT.sub("()", line))
 
 
 def given_text():
-    """What the tasks hand to every run: the prompts and the setup/ trees."""
-    root = os.path.join(ROOT, "tasks")
-    paths = glob.glob(os.path.join(root, "*", "prompt.txt"))
-    paths += [os.path.join(p, f) for s in glob.glob(os.path.join(root, "*", "setup")) for p, _, fs in os.walk(s) for f in fs]
-    return "\n".join(open(p, errors="replace").read() for p in paths if os.path.isfile(p))
+    """What the tasks hand to every run: the prompts and the setup/ trees, names and contents.
+
+    A file name that a task's solve.sh holds may be the answer itself (whereis asks for one), so it is left out.
+    """
+    def read(path):
+        return open(path, errors="replace").read() if os.path.isfile(path) else ""
+
+    out = []
+    for task in glob.glob(os.path.join(ROOT, "tasks", "*")):
+        out.append(read(os.path.join(task, "prompt.txt")))
+        setup, solve = os.path.join(task, "setup"), read(os.path.join(task, "solve.sh"))
+        for dirpath, _, files in os.walk(setup):
+            for f in files:
+                path = os.path.join(dirpath, f)
+                name = os.path.relpath(path, setup)
+                out += [read(path)] if name in solve else [name, read(path)]
+    return "\n".join(out)
 
 
 def leak_strings(tasks=None):
@@ -915,7 +929,7 @@ def render_lessons(d, n=LAST_RECORDS, cap=None):
     """Every distilled entry, then the last n records. Replaces the tail of lessons.md.
 
     With a cap in characters: every entry still, then as many of the newest records as fit whole; if not even the
-    newest does, its start.
+    newest does, its start; if the entries leave no room for that, a line that says so.
     """
     records = read_lessons(d)
     if not records:
@@ -936,7 +950,11 @@ def render_lessons(d, n=LAST_RECORDS, cap=None):
     while cap and len(text) > cap and len(recent) > 1:
         recent.pop(0)
         text = "\n".join([*out, f"Last {len(recent)} records:", *recent])
-    return text[:max(cap, len("\n".join(out)))] if cap else text
+    if not cap or len(text) <= cap:
+        return text
+    if len("\n".join([*out, "Last 1 records:\n"])) < cap:
+        return text[:cap]
+    return "\n".join([*out, "Records: left out, the entries fill the space"])
 
 
 def make_record(rid, rationale, edit, adopted, runs, by, cand=""):
