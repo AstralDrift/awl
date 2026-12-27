@@ -676,7 +676,7 @@ fn piped(cmd: []const u8) bool {
         } else if (c == '\'' or c == '"') {
             quote = c;
         } else {
-            const comment = c == '#' and (i == 0 or std.ascii.isWhitespace(cmd[i - 1]) or cmd[i - 1] == ';');
+            const comment = c == '#' and (i == 0 or std.mem.indexOfScalar(u8, " \t\r\n;&|()", cmd[i - 1]) != null);
             in_quotes = in_quotes or comment or (c == '<' and next == '<') or (c == '$' and next == '\'');
         }
     }
@@ -1443,9 +1443,13 @@ pub fn recall(checklist: []const u8, stopped: bool) void {
         };
         if (d.id == 0) d.from = ran.len;
         d.id = id;
+        var b: [text_max]u8 = undefined;
+        const said = b[0..if (state == .open) 0 else clip(&b, text)];
+        if (d.state == state and std.mem.eql(u8, d.note_b[0..d.note_n], said)) continue;
         d.state = state;
         d.cited = if (state == .done) citedAt(0, text) else null;
-        d.note_n = if (state == .open) 0 else clip(&d.note_b, text);
+        @memcpy(d.note_b[0..said.len], said);
+        d.note_n = said.len;
     }
 }
 
@@ -2164,6 +2168,8 @@ test "a command is piped when a pipe is outside quotes, or in quotes that a shel
         "x=\"$(make \"test\" | tail)\"",
         "# don't\nmake 'test' | tail",
         "cat <<E\nit's\nE\nmake test | tail",
+        "(# don't\nmake test | tail)",
+        "make a &# it's\nmake test | tail",
         "set -o pipefail; make test | tail",
     }) |c| try t.expect(piped(c));
     for ([_][]const u8{
@@ -2258,6 +2264,23 @@ test "a job counts by its exit code once it has ended, and a command by its last
         cameOut(1, "", null);
     }
     try t.expectEqualStrings(not_known, endNow(&list[0]).?.how);
+}
+
+test "after a kill the command of a closing is looked for once, not again for each later checklist that has the same closing" {
+    start();
+    defer stop();
+    _ = did("bash", "{\"command\":\"make a\"}");
+    recall("[x] D1 `make a` passes", true);
+    try t.expectEqual(0, list[0].cited);
+    _ = did("bash", "{\"command\":\"make a\"}");
+    recall("[x] D1 `make a` passes", true);
+    try t.expectEqual(0, list[0].cited);
+    recall("[x] D1 now `make a` passes", true);
+    try t.expectEqual(7, list[0].cited);
+    recall("[?] D1 `make a` passes", true);
+    try t.expectEqual(null, list[0].cited);
+    recall("[x] D1 now `make a` passes", true);
+    try t.expectEqual(7, list[0].cited);
 }
 
 test "did: a call works when any command in it does more than read, whatever its name and what is beside it" {

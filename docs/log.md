@@ -159,7 +159,8 @@ That is no fault by itself: a test of a refusal, or `grep` that finds none, ends
 When the closing line has only a part of the lines that ran (`make test` for `cd a && make test`), each different line with those words
 counts by its last run, and one that did not end with 0, or has a pipe, comes before those that did.
 Of several commands that the closing line names, one that ended with 0 and has no pipe is enough, unless the line has only words from inside
-it (`modes` for `cat modes`). A file that a tool opened or changed is no command: it neither passes nor hides one that failed.
+it (`modes` for `cat modes`). A file that a tool opened or changed is no command: beside a command it neither passes nor hides a failure, and a line that
+names only the file has no `evidence`.
 
 ### Across sessions
 
