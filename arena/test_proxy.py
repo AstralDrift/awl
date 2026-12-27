@@ -3,6 +3,7 @@
 
   python3 arena/test_proxy.py [path/to/awl]
 """
+import http.client
 import json
 import os
 import shutil
@@ -30,7 +31,7 @@ def start(cmd):
 
 
 def record(out, run):
-    """The newest proxy record of `run` (written after the reply is sent: wait for it)."""
+    """The newest proxy record of `run` (a client that leaves early is ahead of it: wait for it)."""
     f = os.path.join(out, run + ".jsonl")
     for _ in range(100):
         if os.path.exists(f) and open(f).read().endswith("\n"):
@@ -251,7 +252,7 @@ with tempfile.TemporaryDirectory() as w:
               ub and ub[0].get("model") == "model-b" and any(m.get("reasoning_content") == "old plan" for m in ub[0]["messages"]), ub[0] if ub else None)
         end = time.time() + 5
         while time.time() < end and open(os.path.join(out, "sw.jsonl")).read().count("\n") < 3:
-            time.sleep(0.02)  # a record is written after its reply was sent
+            time.sleep(0.02)  # awl can be ahead of the record: it stops at [DONE] when the end of the reply is late
         recs = [json.loads(l) for l in open(os.path.join(out, "sw.jsonl"))]
         check("switch: records name the model and mark the swap",
               [r.get("switched") for r in recs] == [False, False, True] and recs[2].get("model") == "model-b", recs)
@@ -303,6 +304,13 @@ with tempfile.TemporaryDirectory() as w:
         ua = [json.loads(l) for l in open(loga)][-2:]
         check("switch: a run's .switch file names the turn and the next model",
               [u.get("model") for u in ua] == ["model-a", "model-z"], ua)
+        os.symlink("/dev/full", os.path.join(out, "full.jsonl"))
+        try:
+            got = urllib.request.urlopen(urllib.request.Request(
+                f"http://127.0.0.1:{pport}/run/full/v1/chat/completions", body, {"Content-Type": "application/json"})).read()
+        except http.client.IncompleteRead as e:
+            got = e
+        check("a reply whose record cannot be written reaches the client to its end", isinstance(got, bytes) and b"[DONE]" in got, got)
     finally:
         proxy.kill()
         fa.kill()
