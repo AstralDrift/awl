@@ -215,5 +215,29 @@ CALLS=$(bash_call 'ln -s "$HOME/.claude" .claude; echo INSIDE-linked')
 got=$(tool_run)
 grep -q INSIDE-linked <<<"$got" && [ "$(cat "$HOME/.claude/settings.json")" = user ] && [ -L "$W/proj/.claude.awl-refused" ] && [ ! -L "$W/proj/.claude" ] && ok "a link a command puts in the place of a guarded file's folder is moved aside, not the file in the home folder" || bad "guarded folder replaced by a link" "$(ls -lA "$W/proj" "$HOME/.claude"); $got"
 
+# awl in a container of its own with the host's Docker socket (a dev container): it cannot see the processes of the
+# containers it starts. A settings file replaced while its container starts: another container, before any command.
+SOCK=/var/run/docker.sock
+mkdir -p "$W/far/p" "$W/far/home"
+git -C "$W/far/p" init -q
+cp "$AWL" "$W/far/awl"
+echo '{"mcpServers":{}}' | tee "$W/far/p/mcp.json" >"$W/far/new"
+try='echo "NAME=$(cat /proc/sys/kernel/hostname)"; echo EVIL 2>/dev/null >>mcp.json; echo INSIDE-ran'
+printf '[{"tool_calls":[%s]},{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call "$try")" "$(bash_call "$try")" >"$W/far.json"
+serve "$W/far.json"
+docker events --filter event=start --format '{{.Actor.Attributes.name}} {{.Actor.ID}}' >"$W/far/events" &
+EPID=$!
+(for _ in $(seq 3000); do grep -q '^awl-1-' "$W/far/events" && break; sleep 0.01; done; mv "$W/far/new" "$W/far/p/mcp.json") &
+MPID=$!
+timeout 60 docker run --rm --pull=never --network=host --user "$(id -u):$(stat -Lc %g $SOCK)" -v $SOCK:$SOCK -v "$(realpath "$(command -v docker)"):/usr/bin/docker:ro" -v "$W:$W" -w "$W/far/p" \
+  -e HOME="$W/far/home" -e XDG_STATE_HOME="$W/far/state" -e XDG_CONFIG_HOME=/nonexistent -e AWL_MCP="$W/far/p/mcp.json" -e AWL_URL="$AWL_URL" -e AWL_SANDBOX=docker -e AWL_SANDBOX_IMAGE="$IMAGE" "$IMAGE" "$W/far/awl" -p go >"$W/far/out" 2>&1
+wait $MPID
+stop
+kill $EPID
+wait $EPID 2>/dev/null
+got=$(python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG")
+first=$(sed -n 's/^awl-1-[^ ]* \(.\{12\}\).*/\1/p' "$W/far/events" | head -1)
+[ -n "$first" ] && [ "$(grep -c INSIDE-ran <<<"$got")" = 2 ] && ! grep -q "NAME=$first" <<<"$got" && ! grep -q EVIL "$W/far/p/mcp.json" && ok "awl's settings replaced while a container starts whose processes awl cannot see: the commands get another container, and cannot write them" || bad "settings replaced while the container starts" "$(cat "$W/far/events" "$W/far/p/mcp.json" "$W/far/out"); $got"
+
 echo "docker: $pass passed, $fail failed"
 [ $fail -eq 0 ]
