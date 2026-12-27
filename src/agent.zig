@@ -3091,24 +3091,38 @@ fn leastPrompt() u64 {
     return text * 5 / 4;
 }
 
-/// The server said exactly how many input tokens it counted ("…a total of N tokens: M tokens from the input
-/// messages and K tokens for the completion"): ask for what is left, once. False if the message has no such count.
-fn shrinkCap() bool {
-    if (cap_max == 0) return false;
+fn askLess(with_msgs: bool) bool {
+    if (llm.last_status == 413) return false;
+    learnWindow(false);
+    if (with_msgs and mustReset(0)) return false;
     const d = llm.detail[0..llm.detail_len];
-    const at = std.mem.indexOf(u8, d, " tokens from the input") orelse return false;
-    var i = at;
-    while (i > 0 and std.ascii.isDigit(d[i - 1])) i -= 1;
-    const input = std.fmt.parseInt(u64, d[i..at], 10) catch return false;
-    const lim = if (ctx_limit > 0) ctx_limit else blk: {
-        const m = std.mem.indexOf(u8, d, "context length of ") orelse return false;
-        var e = m + 18;
-        while (e < d.len and std.ascii.isDigit(d[e])) e += 1;
-        break :blk std.fmt.parseInt(u64, d[m + 18 .. e], 10) catch return false;
+    if (hasAny(d, &.{ "prompt is too long", "input is too long", "must have less than" })) return false;
+    const said = saidWindow(d) orelse window();
+    const w = if (window() > 0) @min(said, window()) else said;
+    var cap = leastReply(window());
+    if (w > 0) if (saidInput(d)) |input| {
+        const room = w -| (input +| 64);
+        if (room < cap) return false;
+        cap = room;
     };
-    if (input +| 64 >= lim) return false; // the prompt itself is too long: compaction's job
-    setCap(lim - input - 64);
+    if (cap >= cap_now) return false;
+    setCap(cap);
     return true;
+}
+
+fn saidInput(d: []const u8) ?u64 {
+    for ([_][]const u8{ " tokens from the input", " input tokens", " in the messages", " tokens) exceeds" }) |key| {
+        const at = std.mem.indexOf(u8, d, key) orelse continue;
+        var i = at;
+        while (i > 0 and std.ascii.isDigit(d[i - 1])) i -= 1;
+        return std.fmt.parseInt(u64, d[i..at], 10) catch continue;
+    }
+    for ([_][]const u8{ "request has ", "messages resulted in " }) |key| {
+        const at = (std.mem.indexOf(u8, d, key) orelse continue) + key.len;
+        const end = std.mem.indexOfPos(u8, d, at, " tokens") orelse continue;
+        return std.fmt.parseInt(u64, d[at..end], 10) catch continue;
+    }
+    return null;
 }
 
 /// An image request went through this session (since the last /model): a later image error is then
@@ -3405,7 +3419,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 img.failed = false; // that was the trouble, not the images
                 continue;
             }
-            if (e == error.Status and llm.last_status == 400 and !shrunk and shrinkCap()) {
+            if (!shrunk and !counted and tooLong(e) and askLess(with_msgs)) {
                 img.failed = false;
                 shrunk = true;
                 continue;
@@ -3901,6 +3915,7 @@ fn margin(w: u64) u64 {
 }
 
 fn leastReply(w: u64) u64 {
+    if (w == 0) return @min(cap_max, 1024);
     return @min(cap_max, 4096, @max(@min(1024, w / 8), w / 16));
 }
 
@@ -3933,7 +3948,7 @@ fn makeRoom(force: bool) bool {
     const was = msgs.len;
     var refused = ctxTokens();
     if (force) {
-        learnWindow();
+        learnWindow(true);
         refused = @max(refused, window());
         seen_rate = .{ .tokens = refused, .weight = weight(plus(sizeOf(head.items()), history)) };
         estimate();
@@ -3973,14 +3988,15 @@ fn window() u64 {
     return if (named.trial and named.model == modelHash()) listed_window else ctx_limit;
 }
 
-fn learnWindow() void {
+fn learnWindow(prompt_refused: bool) void {
     named.trial = false;
     const n = saidWindow(llm.detail[0..llm.detail_len]) orelse return;
-    if (n <= most_taken or n < likely(sizeOf(head.items())) + 1024 or (listed_window > 0 and n >= listed_window)) return;
+    if ((n <= most_taken and !prompt_refused) or n < likely(sizeOf(head.items())) + 1024 or (listed_window > 0 and n >= listed_window)) return;
     if (n == named.window and named.model == modelHash()) {
         named.sure = true;
         return;
     }
+    if (n <= most_taken) most_taken = 0;
     named = .{ .model = modelHash(), .window = n };
     applyWindow();
     ui.note("the server says its context window is {d} tokens; awl keeps to that now", .{n});
@@ -4067,7 +4083,9 @@ fn refit(most: u64) void {
             r.cut = cutMiddle(&b, t[0..foot], (least + room) -| (textTokens(t[foot..]) + 40 * newRate() / 1000), r);
             cuts += 1;
         } else b.add(t[0..foot]);
+        const foot_at = b.len;
         refigure(&b, t[foot..]);
+        r.foot = @intCast(b.len - foot_at);
         m.reset();
         if (p.tool_call_id) |id| {
             m.add(tool_prefix);
@@ -4292,7 +4310,7 @@ test "a window a refusal names: the model's that said it, dropped once a longer 
         fn f(n: []const u8) void {
             const d = std.fmt.bufPrint(&llm.detail, "maximum context length is {s} tokens", .{n}) catch unreachable;
             llm.detail_len = d.len;
-            learnWindow();
+            learnWindow(false);
         }
     }.f;
     ui.quiet = true;
@@ -4322,6 +4340,13 @@ test "a window a refusal names: the model's that said it, dropped once a longer 
     try std.testing.expectEqual(@as(u64, 131072), window());
     refuse("16384");
     try std.testing.expect(named.sure and window() == 16384);
+    windowHeld(16000);
+    refuse("12288");
+    try std.testing.expectEqual(@as(u64, 16384), window());
+    learnWindow(true);
+    try std.testing.expectEqual(@as(u64, 12288), window());
+    refuse("12288");
+    try std.testing.expect(named.sure and window() == 12288);
 }
 
 const reset_note =
@@ -5785,6 +5810,55 @@ test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not U
     try std.testing.expect(std.mem.endsWith(u8, message(n), "see \u{FFFD}tmp \u{FFFD}\"}"));
 }
 
+test "askLess: the room the server's count leaves, else the least reply, and not when the prompt is what is too long" {
+    const saved = .{ tally, listed_window, ctx_limit, named, most_taken, cap_max, cap_now, llm.detail, llm.detail_len, llm.last_status, ui.quiet, cfg.model };
+    defer {
+        tally = saved[0];
+        listed_window = saved[1];
+        ctx_limit = saved[2];
+        named = saved[3];
+        most_taken = saved[4];
+        cap_max = saved[5];
+        cap_now = saved[6];
+        llm.detail = saved[7];
+        llm.detail_len = saved[8];
+        llm.last_status = saved[9];
+        ui.quiet = saved[10];
+        cfg.model = saved[11];
+    }
+    ui.quiet = true;
+    cfg.model = "m";
+    for ([_]struct { listed: u64, prompt: u64 = 5000, max: u32 = 65536, now: u64 = 60000, status: u16 = 400, said: []const u8, cap: ?u64 }{
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 7000 input tokens", .cap = 65536 - 7000 - 64 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 67000 tokens (7000 in the messages, 60000 in the completion)", .cap = 65536 - 7000 - 64 },
+        .{ .listed = 65536, .said = "maximum context length is 32768 tokens and your request has 7000 input tokens", .cap = 32768 - 7000 - 64 },
+        .{ .listed = 65536, .said = "`inputs` tokens + `max_new_tokens` must be <= 65536", .cap = 4096 },
+        .{ .listed = 0, .said = "context_length_exceeded", .cap = 1024 },
+        .{ .listed = 65536, .said = "prompt is too long", .cap = null },
+        .{ .listed = 0, .said = "Input is too long for the model", .cap = null },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, your messages resulted in 70000 tokens.", .cap = null },
+        .{ .listed = 0, .said = "maximum context length is 32768 tokens", .cap = 2048 },
+        .{ .listed = 0, .prompt = 40000, .said = "maximum context length is 32768 tokens", .cap = null },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 65000 input tokens", .cap = null },
+        .{ .listed = 65536, .said = "request (70000 tokens) exceeds the available context size (65536 tokens)", .cap = null },
+        .{ .listed = 65536, .now = 4096, .said = "context_length_exceeded", .cap = null },
+        .{ .listed = 65536, .max = 0, .now = 0, .said = "context_length_exceeded", .cap = null },
+        .{ .listed = 65536, .status = 413, .said = "Request Entity Too Large", .cap = null },
+    }) |c| {
+        named = .{};
+        most_taken = 0;
+        setWindow(c.listed);
+        tally = .{ .tokens = c.prompt, .base = history, .upto = n_msgs };
+        cap_max = c.max;
+        cap_now = c.now;
+        llm.last_status = c.status;
+        @memcpy(llm.detail[0..c.said.len], c.said);
+        llm.detail_len = c.said.len;
+        try std.testing.expectEqual(c.cap != null, askLess(true));
+        try std.testing.expectEqual(c.cap orelse c.now, cap_now);
+    }
+}
+
 test "a window or a token count too large for any model wraps no limit" {
     const t = std.testing;
     const saved = .{ tally, ctx_limit, cap_max, cap_now, llm.detail, llm.detail_len };
@@ -5806,6 +5880,6 @@ test "a window or a token count too large for any model wraps no limit" {
     const said = "a total of 1 tokens: 18446744073709551600 tokens from the input messages";
     @memcpy(llm.detail[0..said.len], said);
     llm.detail_len = said.len;
-    try t.expect(!shrinkCap());
+    try t.expect(!askLess(false));
     try t.expectEqual(@as(u64, 65536), cap_now);
 }
