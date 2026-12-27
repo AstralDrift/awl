@@ -1759,6 +1759,15 @@ if [ -r "$W/c.pem" ]; then
   out=$(cd "$W/proj" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=$W/c.pem "$AWL" -p go 2>"$W/err")
   ms=$(gap)
   [ "$out" = "done" ] && [ "$(wc -l <"$LOG")" -eq 21 ] && [ "$ms" -lt 20 ] && ok "keep-alive over https: 21 turns ${ms} ms apart, no delayed-ACK stall" || bad "https keep-alive turn gap" "out=$out ms=$ms (40 ms a turn is a delayed ACK) $(tail -2 "$W/err")"
+  # Every size of request goes out whole: 60 requests that each grow by some 380 bytes, from ten lengths of prompt,
+  # come past every remainder of a TLS record. Of 44 in 16,600 remainders the end was lost, and awl waited for an answer.
+  python3 -c 'import json; print(json.dumps([{"tool_calls":[{"name":"read","arguments":{"path":"hello.txt"}}]}]*60+[{"content":"done"}]))' >"$W/sizes.json"
+  got=
+  for pad in $(seq 1 40 361); do
+    serve "$W/sizes.json" --keepalive 1 --cert "$W/c.pem" --key "$W/k.pem"
+    got+=" $(cd "$W/proj" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=$W/c.pem timeout 10 "$AWL" -p "$(printf "%0${pad}d" 0)" 2>"$W/err"):$(wc -l <"$LOG")"
+  done
+  [ "$got" = "$(printf ' done:61%.0s' {1..10})" ] && ok "https: a request of any size goes out whole" || bad "https request sizes" "$got"
 else
   skip "https keep-alive turn gap (no openssl)"
 fi
