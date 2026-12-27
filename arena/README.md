@@ -3,8 +3,6 @@
 `arena/` holds the task runner, reports, and the scripts that measure a change to awl.
 How to run a tier: [docs/benchmarks.md](../docs/benchmarks.md).
 
-`python3 arena/measure_http.py [AWL]`: does awl send its HTTP request in small writes, and would one write be faster (#422). No model.
-
 ## Mining sessions (`arena/mine.py`)
 
     python3 arena/mine.py SESSIONS... [--by model,tier,task] [--results FILE]
@@ -20,6 +18,10 @@ The last month of arena sessions is not in this tree. Those tables belong under
 `arena/notes/` and are tracked in
 [#162](https://github.com/AstralDrift/awl/issues/162). A cloud run does not have
 the session files.
+
+## Measuring request writes
+
+`python3 arena/measure_http.py [AWL]`: does awl send its HTTP request in small writes, and would one write be faster (#422). No model.
 
 ## Rules for using a detector
 
