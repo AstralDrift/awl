@@ -668,6 +668,14 @@ its place ([settings.md](settings.md)).
   `awl log SESSION --doubts` and in a note, unless the line names another command that passed: whether that is the right
   outcome is for you to see. A check with a pipe (`make test | tail`) is `unknown` in the first two, as its exit code is
   that of the pipe's last command. The note leaves it out, also when the line names it after a command that failed.
+- **Finished work stays.** The model is told to change what works only when words of the task or the project's own code
+  show that it is wrong, or when it crashes or fails a test that was there before; another reading goes beside it or
+  into the answer. awl compares the files that the model had written or edited with its tools before the doubts were
+  given back (64 at most, up to 16 MB each, without those with `test` in their name or folder; what only a shell command
+  wrote is not among them). When one is different at a `todo` call that leaves no doubt open, awl tells the model so,
+  once, with the reasons to keep a change of its own or to undo it. awl does not judge which it is, nor who changed the
+  file: it may be you. What is different when the run gives its answer is in the session's `end` record
+  (`changed_late`), not in the answer. Once you write a message of your own meanwhile, awl no longer compares.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
   a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.
