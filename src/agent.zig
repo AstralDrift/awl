@@ -1020,9 +1020,10 @@ fn recallDoubts() void {
             if (j.reasoning_content) |r| doubts.scan(r.v);
             doubts.scan(text);
         }
-        for (j.tool_calls orelse &.{}) |c| if (doubts.did(c.function.name.v, c.function.arguments.v)) {
-            doubts.acted = true;
-        };
+        for (j.tool_calls orelse &.{}) |c| {
+            if (doubts.did(c.function.name.v, c.function.arguments.v)) doubts.acted = true;
+            if (std.mem.eql(u8, c.function.name.v, "bash")) doubts.cameOut(null, doubts.not_known, null);
+        }
     }
 }
 
@@ -1948,6 +1949,7 @@ pub fn run() Outcome {
 fn tellUnsettled(o: *Buf) doubts.Count {
     didWork(null);
     const c = doubts.finish(o, ui.reply.items());
+    defer if (c.bad > 0) ui.note("{d} doubt{s} closed with a command that failed or had not ended{s}", .{ c.bad, if (c.bad == 1) "" else "s", if (session.fd < 0) "" else ": awl log SESSION --doubts" });
     if (o.len == 0) return c;
     ui.addToReply(o.items());
     if (pending_note.len > 0) pending_note.byte('\n');
@@ -1960,9 +1962,11 @@ fn didWork(call: ?bool) void {
     if (if (ui.oneshot) call orelse false else call == null and undo.current() != 0 and undo.newest() == undo.current()) doubts.acted = true;
 }
 
-fn ranNow(name: []const u8, args: []const u8, ok: bool) void {
-    if (!ok and !std.mem.eql(u8, name, "bash")) return;
+fn ranNow(name: []const u8, args: []const u8, ok: bool, ev: *const ToolEv) void {
+    const bash = std.mem.eql(u8, name, "bash");
+    if (!ok and !bash) return;
     if (doubts.did(name, args)) didWork(true);
+    if (bash) doubts.cameOut(ev.exit, @tagName(ev.status), ev.job);
 }
 
 fn roomToSettle(step: usize) bool {
@@ -2389,7 +2393,7 @@ fn runSteps() Outcome {
             };
             if (r.open_items) |count| open_items = count;
             ev.finish(c.name.get(), tool_t0, r.ok, false);
-            if (ev.started()) ranNow(c.name.get(), if (plan.on and plan.strip(c.args.items(), &res_plan)) res_plan.items() else c.args.items(), r.ok);
+            if (ev.started()) ranNow(c.name.get(), if (plan.on and plan.strip(c.args.items(), &res_plan)) res_plan.items() else c.args.items(), r.ok, &ev);
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
             ev.own = own;
@@ -2537,7 +2541,7 @@ const Thens = struct {
             };
             var own = tools.own_at;
             ev.finish("bash", t0, r.ok, cancelled);
-            if (ev.started()) ranNow("bash", args, r.ok);
+            if (ev.started()) ranNow("bash", args, r.ok, &ev);
             const mark = "[interrupted by user]";
             const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
             if (was) sbuf.truncate(sbuf.len - mark.len);
