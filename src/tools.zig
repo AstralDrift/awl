@@ -3236,6 +3236,7 @@ fn todo(items: anytype, out: *Buf) ?struct { done: usize, of: usize } {
     const kept = doubts.rest(out);
     const of = items.len + kept;
     out.print("\n({d}/{d} done)", .{ of - open - kept, of });
+    doubts.sayLate(&why);
     out.add(why.items());
     return .{ .done = of - open - kept, .of = of };
 }
