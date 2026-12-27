@@ -3,6 +3,8 @@
 `arena/` holds the task runner, reports, and the scripts that measure a change to awl.
 How to run a tier: [docs/benchmarks.md](../docs/benchmarks.md).
 
+`python3 arena/measure_http.py [AWL]`: does awl send its HTTP request in small writes, and would one write be faster (#422). No model.
+
 ## Mining sessions (`arena/mine.py`)
 
     python3 arena/mine.py SESSIONS... [--by model,tier,task] [--results FILE]
