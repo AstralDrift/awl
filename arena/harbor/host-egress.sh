@@ -29,7 +29,7 @@ restore() { # PID: take over the environment that process was started with, and 
   [ "$1" != $$ ] && mapfile -d '' -t all 2>/dev/null <"/proc/$1/environ" || true
   [ ${#all[@]} -gt 0 ] || { echo "host-egress: sudo dropped the environment and it could not be read back" >&2; exit 2; }
   for v in $(compgen -e); do unset "$v" 2>/dev/null || true; done
-  for v in "${all[@]}"; do export "$v" 2>/dev/null || true; done # not taken: names bash keeps to itself (UID) or that are no names
+  for v in "${all[@]}"; do export "${v?}" 2>/dev/null || true; done # not taken: names bash keeps to itself (UID) or that are no names
 }
 
 inside() {
