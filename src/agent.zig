@@ -1020,9 +1020,10 @@ fn recallDoubts() void {
             if (j.reasoning_content) |r| doubts.scan(r.v);
             doubts.scan(text);
         }
-        for (j.tool_calls orelse &.{}) |c| if (doubts.did(c.function.name.v, c.function.arguments.v)) {
-            doubts.acted = true;
-        };
+        for (j.tool_calls orelse &.{}) |c| {
+            if (doubts.did(c.function.name.v, c.function.arguments.v)) doubts.acted = true;
+            if (std.mem.eql(u8, c.function.name.v, "bash")) doubts.cameOut(null, doubts.not_known, null);
+        }
     }
 }
 

@@ -388,14 +388,16 @@ def on_record():
 
 
 def evidence():
-    """A doubt closed with a check that failed stays closed, and the note, the record and awl log say how that check ended; one that passed since is told nowhere."""
-    bad, good = (call("bash", command=c) for c in ("grep -q day modes", "echo day > modes"))
+    """A doubt closed with a check that failed stays closed, and the note, the record and awl log say how that check ended; one that passed since is told nowhere.
+    A check with a pipe is unknown in the record and awl log, and not in the note."""
+    bad, good, pipe = (call("bash", command=c) for c in ("grep -q day modes", "echo day > modes", "grep -q day modes | tail -3"))
     close = todo(("D1 it does: `grep -q day modes`", "done"))
-    for then, how in ([], "exit 2"), ([good, bad], None):
-        r = Run(todo(("does it have day?", "doubt")), bad, *then, close, {"content": "Done."})
+    for ran, how in ([bad], "exit 2"), ([bad, good, bad], None), ([pipe], "unknown (pipe, exit 0)"):
+        r = Run(todo(("does it have day?", "doubt")), *ran, close, {"content": "Done."})
         same((r.out, r.end()["doubts_settled"], r.end()["doubts"][0].get("evidence")), ("Done.\n", 1, how))
         out = subprocess.run([AWL, "log", r.session(), "--doubts"], env={**os.environ, "XDG_STATE_HOME": f"{r.d}/state", "NO_COLOR": "1", "COLUMNS": "160"}, capture_output=True, text=True).stdout
-        same(("1 doubt closed with a command that failed" in r.err, "closed with exit 2: it does: `grep -q day modes` (does it have day?)" in out), (how is not None,) * 2)
+        same(("1 doubt closed with a command that failed" in r.err, "closed with" in out), (how == "exit 2", how is not None))
+        assert how is None or f"closed with {how}: it does: `grep -q day modes` (does it have day?)" in out, out
 
 
 def steps():
@@ -446,6 +448,7 @@ def killed_later():
     assert "\nD2: I'll assume the port is 8080." in asked and "\nD1: " not in asked and asked.count("8080") == 1, asked
     same((b.out.count("8080"), SPACES in b.out), (1, False))
     same([b.end()[k] for k in ("doubts_settled", "doubts_open")], [1, 1])
+    same([d.get("evidence") for d in b.end()["doubts"] if d["end"] == "done"], ["unknown"])
 
 
 def interrupted():

@@ -147,9 +147,13 @@ With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left ou
 1, and `{"type":"doubts_not_shown","run":1,"n":…}` where there were more. A doubt that the model put on its checklist itself is in the
 run's `end` record, not here.
 
-Below a run's rows stands each doubt that the model closed with a command that failed or had not ended, `closed with exit 1: ` and the
-model's closing line (`--json`: `{"type":"doubt_closed","run":1,"evidence":"exit 1","said":…,"text":…}`). That is no fault by itself:
-a test of a refusal, or `grep` that finds none, ends with 1 as it should.
+Below a run's rows stands each doubt that the model closed with a command that failed, had not ended or whose result is not known:
+`closed with exit 1: ` and the model's closing line (`--json`: `{"type":"doubt_closed","run":1,"evidence":"exit 1","said":…,"text":…}`).
+That is no fault by itself: a test of a refusal, or `grep` that finds none, ends with 1 as it should.
+
+`unknown (pipe, exit 0)` is a command with a pipe. Its exit code is that of the last command in the pipe only, so `make test | tail` ends
+with 0 when a test failed, and `make test | grep FAIL` with 1 when none did: read the output. A `|` in quotes is no pipe, unless a
+shell may run what is quoted (`bash -c`, `ssh`, `$(…)`); where awl cannot tell, it says unknown, also after `set -o pipefail`.
 
 ### Across sessions
 
@@ -208,7 +212,7 @@ not take wait in memory and are written, in their place, once there is room. Lin
 | `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many) |
 | `shell` | when your own `!` command ended | `ms`, `ok`. Never the command: it may hold a password. awl writes its text and output only with your next prompt, which the model gets |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
-| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; with doubts `doubts_settled`, `doubts_guessed`, `doubts_open`, `added`, what awl added to the answer, and `doubts`, a list: `text`, `found` (`read` in the model's words, `listed` by the model, or a `question` it sorted others under), `end` (`sorted` under a question, which is in `said`, `dropped` for the reason in `said`, `done`, `guess`, `named` in the answer, `open`), `said` (the model's closing line), `evidence` (how the command it names ended when it last ran: `exit 1`, `timeout` or `background`; left out for exit 0, for a file or the task's words, and when another command it names ended with 0); `doubts_left_out`, how many more there were than the record holds |
+| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; with doubts `doubts_settled`, `doubts_guessed`, `doubts_open`, `added`, what awl added to the answer, and `doubts`, a list: `text`, `found` (`read` in the model's words, `listed` by the model, or a `question` it sorted others under), `end` (`sorted` under a question, which is in `said`, `dropped` for the reason in `said`, `done`, `guess`, `named` in the answer, `open`), `said` (the model's closing line), `evidence` (how the command it names ended when it last ran: `exit 1`; `timeout`, `background`, `interrupted` or `failed` when it has no exit code; `unknown (pipe, exit 0)` for one with a pipe, whatever the code; `unknown` for one from before `awl -c`, or with over 4096 such commands after it. Left out when the doubt was not closed as `done`, when a command it names has no pipe and ended with 0, when it names a file that a tool opened or changed or only the task's words, and once a run's commands and paths fill 4 MB: so no `evidence` does not say that a check passed); `doubts_left_out`, how many more there were than the record holds |
 
 `status` is one of: `ok`; `failed` (bash: `exit` ≠ 0); `timeout` (with `job` when the command goes on
 in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says

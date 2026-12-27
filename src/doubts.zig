@@ -93,30 +93,39 @@ var ran = Buf.init(4 << 20);
 pub const End = struct {
     exit: ?u32,
     how: []const u8,
+    piped: bool = false,
 
     fn put(e: End, out: *Buf) void {
-        if (e.exit) |x| out.print("exit {d}", .{x}) else out.add(e.how);
+        const x = e.exit orelse return out.add(e.how);
+        if (e.piped) out.print("unknown (pipe, exit {d})", .{x}) else out.print("exit {d}", .{x});
+    }
+
+    fn isBad(e: End) bool {
+        return if (e.exit == null) !std.mem.eql(u8, e.how, not_known) else !e.piped;
     }
 };
+pub const not_known = "unknown";
 const Bad = struct { from: usize, to: usize, end: End, job: usize };
-var bad: [256]Bad = undefined;
+var bad: [4096]Bad = undefined;
 var bad_n: usize = 0;
 var last_ran: usize = 0;
+var last_piped = false;
 
 pub fn cameOut(exit: ?u32, how: []const u8, job: ?usize) void {
-    if (!on or exit == 0) return;
-    bad[bad_n % bad.len] = .{ .from = last_ran, .to = ran.len, .end = .{ .exit = exit, .how = how }, .job = if (exit == null) job orelse 0 else 0 };
+    if (!on or (exit == 0 and !last_piped)) return;
+    bad[bad_n % bad.len] = .{ .from = last_ran, .to = ran.len, .end = .{ .exit = exit, .how = how, .piped = last_piped }, .job = if (exit == null) job orelse 0 else 0 };
     bad_n += 1;
 }
 
 pub fn jobCameOut(job: usize, exit: u32) void {
     for (bad[0..@min(bad_n, bad.len)]) |*b| if (b.job == job) {
-        if (exit == 0) b.to = b.from else b.end.exit = exit;
+        if (exit == 0 and !b.end.piped) b.to = b.from else b.end.exit = exit;
         b.job = 0;
     };
 }
 
 fn endAt(p: usize) ?End {
+    if (bad_n > bad.len and p < bad[bad_n % bad.len].from) return .{ .exit = null, .how = not_known };
     return for (bad[0..@min(bad_n, bad.len)]) |*b| (if (p >= b.from and p < b.to) break b.end) else null;
 }
 
@@ -557,6 +566,7 @@ pub fn did(name: []const u8, args: []const u8) bool {
     const eq = std.mem.eql;
     if (!on or eq(u8, name, "todo")) return false;
     last_ran = ran.len;
+    last_piped = false;
     const changes = eq(u8, name, "write") or eq(u8, name, "edit");
     var value = Buf.init(args.len + 1);
     defer value.free();
@@ -582,6 +592,7 @@ pub fn did(name: []const u8, args: []const u8) bool {
         if (is_command) {
             commands += 1;
             works = works or !onlyReads(v);
+            last_piped = last_piped or piped(v);
         }
         oneLine(v, &ran);
         ran.byte('\n');
@@ -627,6 +638,33 @@ fn onlyReads(cmd: []const u8) bool {
         while (words.next()) |x| if (isOne(x, writes)) return false;
     }
     return true;
+}
+
+fn piped(cmd: []const u8) bool {
+    var in_quotes = for ([_][]const u8{ "sh -", "ssh ", "eval " }) |x| (if (std.mem.indexOf(u8, cmd, x) != null) break true) else false;
+    var quote: u8 = 0;
+    var i: usize = 0;
+    while (i < cmd.len) : (i += 1) {
+        const c = cmd[i];
+        const next = if (i + 1 < cmd.len) cmd[i + 1] else 0;
+        if (c == '|') {
+            if (next == '|') i += 1 else if (quote == 0 or in_quotes) return true;
+        } else if (quote != 0 and c == quote) {
+            quote = 0;
+        } else if (quote == '\'') {
+            continue;
+        } else if (c == '\\') {
+            i += 1;
+        } else if (quote == '"') {
+            in_quotes = in_quotes or c == '`' or (c == '$' and next == '(');
+        } else if (c == '\'' or c == '"') {
+            quote = c;
+        } else {
+            const comment = c == '#' and (i == 0 or std.ascii.isWhitespace(cmd[i - 1]) or cmd[i - 1] == ';');
+            in_quotes = in_quotes or comment or (c == '<' and next == '<') or (c == '$' and next == '\'');
+        }
+    }
+    return false;
 }
 
 fn isOne(w: []const u8, of: []const []const u8) bool {
@@ -1265,7 +1303,7 @@ pub fn finish(out: *Buf, answer: []const u8) Count {
     for (list[0..n]) |*d| if (!waits(d)) switch (d.state) {
         .done => {
             c.done += 1;
-            c.bad += @intFromBool(endNow(d) != null);
+            c.bad += @intFromBool(if (endNow(d)) |e| e.isBad() else false);
             note(d, "done");
         },
         .guess => {
@@ -1353,6 +1391,7 @@ pub fn recall(checklist: []const u8, stopped: bool) void {
         if (d.id == 0) d.from = ran.len;
         d.id = id;
         d.state = state;
+        d.cited = if (state == .done) citedAt(d, text) else null;
         d.note_n = if (state == .open) 0 else clip(&d.note_b, text);
     }
 }
@@ -2061,6 +2100,30 @@ test "what counts as work, and what a call leaves as evidence" {
     try t.expectEqualStrings("make \"all\"\nls\nsrc/a.zig\nb.py\na -v\nb \n", ran.items());
 }
 
+test "a command is piped when a pipe is outside quotes, or in quotes that a shell may run" {
+    for ([_][]const u8{
+        "make test | tail -3",
+        "make test|&tee log",
+        "make test || true | cat",
+        "cd a && make test 2>&1 | grep -c 'a|b'; echo done",
+        "echo \\\" | cat; echo \\\"",
+        "bash -lc 'make test | tail'",
+        "x=\"$(make \"test\" | tail)\"",
+        "# don't\nmake 'test' | tail",
+        "cat <<E\nit's\nE\nmake test | tail",
+        "set -o pipefail; make test | tail",
+    }) |c| try t.expect(piped(c));
+    for ([_][]const u8{
+        "make test",
+        "make test || echo no",
+        "grep -E 'a|b' f",
+        "grep -E \"it's a|b\" f#1",
+        "grep a\\|b f",
+        "x=$(grep 'a|b' f)",
+        "bash -c 'make test || true'",
+    }) |c| try t.expect(!piped(c));
+}
+
 test "a doubt closed with a command keeps how that command ended when it last ran, unless another one it names came out well" {
     start();
     defer stop();
@@ -2078,6 +2141,11 @@ test "a doubt closed with a command keeps how that command ended when it last ra
         .{ &.{ .{ .cmd = "make test" }, .{ .cmd = "make test BAD=1", .exit = 1 } }, "`make test` passes", "" },
         .{ &.{ .{ .cmd = "make old", .exit = 1 }, .{ .cmd = "make new" } }, "`make old` was red, `make new` is green", "" },
         .{ &.{.{ .cmd = "make test", .exit = null }}, "`make test` passes", "background" },
+        .{ &.{.{ .cmd = "make test | tail -3" }}, "`make test` passes", "unknown (pipe, exit 0)" },
+        .{ &.{.{ .cmd = "make test | grep FAIL", .exit = 1 }}, "`make test | grep FAIL` finds none", "unknown (pipe, exit 1)" },
+        .{ &.{.{ .cmd = "make test | tail -3", .exit = null }}, "`make test | tail -3` passes", "background" },
+        .{ &.{ .{ .cmd = "make a" }, .{ .cmd = "make b | tail -3" } }, "`make a` and `make b | tail -3` pass", "" },
+        .{ &.{ .{ .cmd = "make a", .exit = 1 }, .{ .cmd = "make b | tail -3" } }, "`make a` was red, `make b | tail -3` is green", "unknown (pipe, exit 0)" },
     }) |c| {
         errdefer std.debug.print("{s}: {s}\n", .{ c[1], record.items() });
         clear();
@@ -2091,7 +2159,7 @@ test "a doubt closed with a command keeps how that command ended when it last ra
         var b: [64]u8 = undefined;
         try t.expectEqualStrings("[x]", sent(try std.fmt.bufPrint(&b, "D1 {s}", .{c[1]}), "done", &why));
         acted = true;
-        try t.expectEqual(Count{ .done = 1, .bad = @intFromBool(c[2].len > 0) }, finish(&out, "Done."));
+        try t.expectEqual(Count{ .done = 1, .bad = @intFromBool(c[2].len > 0 and !std.mem.startsWith(u8, c[2], not_known)) }, finish(&out, "Done."));
         const at_ = std.mem.indexOf(u8, record.items(), "\"evidence\":\"") orelse record.len - 1;
         try t.expectEqualStrings(c[2], std.mem.trimEnd(u8, record.items()[@min(record.len, at_ + "\"evidence\":\"".len)..], "\"}"));
     }
@@ -2103,13 +2171,16 @@ test "a job counts by its exit code once it has ended, and a command by its last
     var why = Buf.init(1 << 12);
     defer why.free();
     _ = sent("does it hold?", "doubt", &why);
-    for ([_][]const u8{ "make a", "make b" }, 1..) |cmd, job| {
+    for ([_][]const u8{ "make a", "make b", "make c | tail" }, 1..) |cmd, job| {
         var b: [64]u8 = undefined;
         _ = did("bash", try std.fmt.bufPrint(&b, "{{\"command\":\"{s}\",\"background\":true}}", .{cmd}));
         cameOut(null, "background", job);
     }
     jobCameOut(1, 0);
     jobCameOut(2, 3);
+    jobCameOut(3, 0);
+    list[0].cited = citedAt(&list[0], "`make c`");
+    try t.expect(endNow(&list[0]).?.exit == 0 and !endNow(&list[0]).?.isBad());
     list[0].cited = citedAt(&list[0], "`make a`");
     try t.expectEqual(null, endNow(&list[0]));
     list[0].cited = citedAt(&list[0], "`make b`");
@@ -2119,6 +2190,11 @@ test "a job counts by its exit code once it has ended, and a command by its last
         cameOut(exit, "", null);
         try t.expectEqual(if (exit == 0) null else exit, if (endNow(&list[0])) |e| e.exit else null);
     }
+    for (0..bad.len) |_| {
+        _ = did("bash", "{\"command\":\"ls\"}");
+        cameOut(1, "", null);
+    }
+    try t.expectEqualStrings(not_known, endNow(&list[0]).?.how);
 }
 
 test "did: a call works when any command in it does more than read, whatever its name and what is beside it" {
