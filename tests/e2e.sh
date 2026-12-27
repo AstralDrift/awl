@@ -69,6 +69,12 @@ doubted() {
 }
 beside doubted
 
+# 8zz2. names in Go test files that `awl -p` added: the model is asked once to rename those another change could add too
+go_names() {
+  python3 "$HERE/gonames.py" "$AWL" >"$W/gonames.out" 2>&1 && ok "names in new Go tests ($(grep -c '^ok' "$W/gonames.out") checks)" || bad "names in new Go tests" "$(grep FAIL "$W/gonames.out" || tail -n 15 "$W/gonames.out")"
+}
+beside go_names
+
 # 3b2's dead connection: one that died without a word is found long before AWL_TIMEOUT (600 s by default), and the
 # request goes again on a new one. It takes 40 s (in a network of its own, where the server may drop a connection's packets)
 dead_connection() {

@@ -24,6 +24,7 @@ const prompts = @import("prompts.zig");
 const marked = @import("marked.zig");
 const summ = @import("summary.zig");
 const doubts = @import("doubts.zig");
+const gonames = @import("gonames.zig");
 const Buf = bufm.Buf;
 
 pub var cfg: llm.Cfg = undefined;
@@ -1478,6 +1479,7 @@ pub var mode_note: []const u8 = ""; // the latest /mode change, said once
 /// Wait for background jobs and agents when the model's reply ends (no user will come back: -p, --bg, --sub).
 pub var wait_jobs = false;
 pub var ask_doubts = false;
+pub var ask_names = false;
 pub var asked_doubts = false;
 pub var doubts_unseen: []const u8 = "";
 var doubts_open = false;
@@ -2083,6 +2085,11 @@ fn runSteps() Outcome {
     doubts.newRun();
     doubts_unseen = "";
     var asked: u8 = 0;
+    var project = gonames.Project{};
+    defer project.free();
+    var names_note = Buf.init(64 << 10);
+    defer names_note.free();
+    var asked_names = !ask_names;
     answer.reset();
     ui.newTurn();
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
@@ -2103,7 +2110,8 @@ fn runSteps() Outcome {
         _ = makeRoom(false);
         if (summaryStopped()) return .cancelled;
         if (doubts_open and !holdsDoubts()) addDoubtsAgain();
-        ui.hold_text = ui.oneshot and (still_stands or (asked < 2 and doubts.mayAsk() and roomToSettle(step)) or (before_calls != null and !asked_doubts and roomToAsk(step)));
+        if (!asked_names and roomToSettle(step)) project.askAbout(&names_note) else names_note.reset();
+        ui.hold_text = ui.oneshot and (still_stands or names_note.len > 0 or (asked < 2 and doubts.mayAsk() and roomToSettle(step)) or (before_calls != null and !asked_doubts and roomToAsk(step)));
         ui.liveStart();
         ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
@@ -2334,6 +2342,15 @@ fn runSteps() Outcome {
                     continue;
                 }
             }
+            if (names_note.len > 0 and roomToSettle(step)) {
+                asked_names = true;
+                withhold(&names_note);
+                putOffAnswer(names_note.items());
+                if (stands) pushAssistant(step);
+                ui.note("the run added Go test files with names another change could add too; asked the model once to rename them", .{});
+                addUser(names_note.items(), "awl");
+                continue;
+            }
             if (open_items != 0) ui.note("checklist still has {d} open item{s}", .{ open_items, if (open_items == 1) "" else "s" });
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
@@ -2351,6 +2368,7 @@ fn runSteps() Outcome {
         still_stands = still_stands and onlyTodo();
         if (still_stands) answer.add(answer_before_doubts.items());
         if (ask_doubts and before_calls == null) before_calls = folderState();
+        if (!asked_names and !project.looked) project.remember();
         defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
             const together = i > 0 and std.mem.eql(u8, c.name.get(), "agent") and std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent");

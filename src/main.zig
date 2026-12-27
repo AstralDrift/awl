@@ -347,6 +347,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     const held = std.meta.stringToEnum(enum { on, off, ask }, sys.getenv("AWL_DOUBTS") orelse "off") orelse die("AWL_DOUBTS must be on, off or ask, not \"{s}\"", .{sys.getenv("AWL_DOUBTS").?});
     @import("doubts.zig").on = held == .on and tools.with_todo and !tools.subagent;
     agent.ask_doubts = held == .ask and prompt != null and !bg and !tools.subagent;
+    agent.ask_names = prompt != null and !bg and !tools.subagent;
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
     if (sys.getenv("AWL_SWITCH_REASONING")) |s| {
         if (std.mem.eql(u8, s, "keep")) agent.switch_drop = false else if (std.mem.eql(u8, s, "drop")) agent.switch_drop = true else die("AWL_SWITCH_REASONING must be keep or drop, not \"{s}\"", .{s});
@@ -766,5 +767,6 @@ test {
     _ = @import("setup_test.zig");
     _ = @import("quota_test.zig");
     _ = @import("approve_test.zig");
+    _ = @import("gonames_test.zig");
     _ = @import("doubts.zig");
 }
