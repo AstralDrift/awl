@@ -798,6 +798,7 @@ const ask_tail =
     \\Then send them with todo, each text starting with its number. done: name in `backticks` the command you ran, the file you read or the file you built for both readings just now, or quote the words of the task that answer it, and say what you tried and what came out. skip: only for one that cannot be settled here; say what you took and what goes wrong if that is not right. awl puts the skipped ones into your answer as you wrote them, so write them for the person who reads it.
     \\After that give your final answer again, all of it.]
 ;
+const ask_others = "\nAnd these lines of yours, which stand under none of them:";
 const ask_questions_again =
     \\[awl: these questions are open, still or since then:
 ;
@@ -848,6 +849,7 @@ pub fn askToSort(out: *Buf, answer: []const u8) usize {
     for (all) |i| list[i].to_sort = list[i].q == 0 and !isAside(&list[i]);
     k = listToSort(out, sort_head, all);
     out.add(sort_tail);
+    showEarlier(out);
     sorts = 1;
     sorting = true;
     return k;
@@ -1002,6 +1004,7 @@ fn listItem(line: []const u8) bool {
 pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
     hear(answer, true);
     var k: usize = 0;
+    var sorted_ones = false;
     var b: [held_max]usize = undefined;
     for (weightiest(&b)) |i| {
         const d = &list[i];
@@ -1009,24 +1012,30 @@ pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
         if (k == 0) out.add(if (d.q != 0) (if (again) ask_questions_again else ask_sorted) else if (again) ask_again else ask_head);
         d.number();
         d.state = .open;
-        settling = settling or d.q != 0;
+        if (d.q == 0 and sorted_ones) out.add(ask_others);
+        sorted_ones = d.q != 0;
+        settling = settling or sorted_ones;
         out.print("\nD{d}: {s}", .{ d.id, d.text() });
         k += 1;
         if (k == asked_max) break;
     }
     if (k == 0) return 0;
     out.add(if (again) again_tail else ask_tail);
-    var from_before = false;
-    const end = out.len + (4 << 10);
+    showEarlier(out);
+    return k;
+}
+
+fn showEarlier(out: *Buf) void {
+    var any = false;
+    const end = out.len + sort_bytes;
     for (list[0..n]) |*d| {
         if (!d.earlier or !isAside(d) or out.len > end) continue;
-        if (!from_before) out.add(aside_head);
-        from_before = true;
+        if (!any) out.add(aside_head);
+        any = true;
         d.earlier = false;
         d.number();
         out.print("\nD{d}: {s}", .{ d.id, d.text() });
     }
-    return k;
 }
 
 pub fn mayAsk() bool {
@@ -1260,7 +1269,7 @@ pub fn recallAsked(message: []const u8) void {
         sorting = true;
         sorts += 1;
     }
-    for ([_][]const u8{ sort_head, sort_again, ask_sorted, ask_questions_again, carry_questions, ask_head, ask_again, carry_head, aside_head }, [_]Told{ .to_sort, .to_sort, .question, .question, .question, .open, .open, .open, .aside }) |x, how| {
+    for ([_][]const u8{ sort_head, sort_again, ask_sorted, ask_questions_again, carry_questions, ask_others, ask_head, ask_again, carry_head, aside_head }, [_]Told{ .to_sort, .to_sort, .question, .question, .question, .open, .open, .open, .open, .aside }) |x, how| {
         if (std.mem.indexOf(u8, message, x)) |i| recallLines(message[i + x.len ..], how);
     }
 }
@@ -1606,7 +1615,7 @@ test "five or fewer are not sorted, and what no reply places goes back as the mo
     try t.expect(!askToSortRest(&out));
     out.reset();
     try t.expectEqual(5, ask(&out, "Done.", false));
-    try t.expect(std.mem.indexOf(u8, out.items(), "\nD8: Should the port be fixed?\nD1: ") != null);
+    try t.expect(std.mem.indexOf(u8, out.items(), "\nD8: Should the port be fixed?" ++ ask_others ++ "\nD1: ") != null);
 }
 
 test "two questions stay two when one has all the words of the other, and a line stays open when nothing but a remark names it" {
@@ -1728,6 +1737,52 @@ test "after a kill the questions are known as such, a line written while they we
     next.reset();
     try t.expectEqual(4, finish(&next, "Done.").open);
     try t.expect(std.mem.endsWith(u8, next.items(), "\n- \"I'll assume the config file is always UTF-8.\" (written while the model settled its questions; nothing shows that it was settled)"));
+}
+
+test "a doubt that stands under no question is none after a kill either, and the lines from before are in the request to sort too" {
+    start();
+    defer stop();
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    acted = true;
+    scan(seven);
+    _ = askToSort(&out, "Done.");
+    try t.expectEqual(1, sort("Q1: Should an empty name be printed?\nLines: D1, D3, D4, D5, D6, D7").left);
+    const raw = "\nD2: ";
+    for ([_]bool{ false, true }) |again| {
+        out.reset();
+        try t.expectEqual(2, ask(&out, "Done.", again));
+        try t.expectEqual(1, std.mem.count(u8, out.items(), "\nD8: Should an empty name be printed?" ++ ask_others ++ raw));
+        clear();
+        acted = true;
+        recallAsked(out.items());
+        try t.expect(byNumber(8).?.isQuestion() and !byNumber(2).?.isQuestion());
+    }
+    scan("I'll assume the config file is always UTF-8.");
+    try t.expectEqual(State.guess, take("D8: taken as it is, an empty name is printed", "skip", &why).?.state);
+    scan("The log file should be fine.");
+    newRun();
+    clear();
+    acted = true;
+    over = true;
+    recallAsked(carry_questions ++ "\nD8: Should an empty name be printed?");
+    for (0..30) |i| {
+        var b: [300]u8 = undefined;
+        scan(try std.fmt.bufPrint(&b, "I'll assume that part{d} of table{d} in{d} is {s}.", .{ i, i, i, "long" ** 60 }));
+    }
+    newRun();
+    acted = true;
+    scan(seven);
+    out.reset();
+    try t.expect(askToSort(&out, "Done.") > 5);
+    try t.expectEqual(1, std.mem.count(u8, out.items(), aside_head));
+    clear();
+    recallAsked(out.items());
+    out.reset();
+    try t.expect(finish(&out, "Done.").open >= 30);
+    try t.expect(std.mem.indexOf(u8, out.items(), " and 29 more (written while") != null);
 }
 
 test "a second reply that counts from Q1 again makes a new question, and one that points back does not" {
