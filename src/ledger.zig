@@ -174,7 +174,7 @@ test "times, searches, the lines that matter" {
     try tt.expectEqualStrings("2m05s", secs(&tb, 125_000));
     try tt.expect(isSearch("rg -n foo src") and !isSearch("rg foo | wc -l") and !isSearch("rgx") and !isSearch("find . -delete"));
     var ib: [6]usize = undefined;
-    try tt.expectEqualSlices(usize, &.{ 1, 3 }, matter("collected 3\nE  ValueError: x\n\n1 failed in 0.4s\n", &ib)[0..2]);
+    try tt.expectEqualSlices(usize, &.{ 1, 3 }, matter("collected 3\nE  ValueError: x\n\n1 failed in 0.4s\n", &ib));
     try tt.expectEqualSlices(usize, &.{ 2, 3, 4, 5, 6, 7 }, matter("0\n1\n2\n3\n4\n5\n6\n7\n", &ib));
     try tt.expectEqual(@as(usize, 0), matter("\n\n", &ib).len);
 }
