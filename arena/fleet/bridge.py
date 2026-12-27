@@ -84,6 +84,7 @@ class Conv:
                 continue
             self.sid = e.get("session_id") or self.sid
             if e.get("type") == "assistant":
+                self.opt.note({"served": e["message"].get("model")})
                 for b in e["message"].get("content") or []:
                     if b.get("type") == "text":
                         self.out.put(("text", b["text"]))
@@ -142,18 +143,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
         h = {"Content-Type": "application/json"}
         if os.environ.get("FLEET_KEY"):
             h["Authorization"] = "Bearer " + os.environ["FLEET_KEY"]
+        try:
+            c.connect()
+        except OSError as e:
+            opt.note({"unreachable": f"{type(e).__name__}: {e}"})
+            raise
         c.request("POST" if req else "GET", re.sub(r"/v1/?$", "", u.path).rstrip("/") + ("/v1/chat/completions" if req else self.path), json.dumps(req) if req else None, h)
         r = c.getresponse()
         self.send_response(r.status)
         self.send_header("Content-Type", r.getheader("Content-Type") or "text/event-stream")
         self.send_header("Connection", "close")
         self.end_headers()
+        head, named = b"", r.status != 200  # what the server says of itself: its models with their windows, or who replies
         while True:
             b = r.read1(65536)
             if not b:
                 break
+            if not named:
+                head += b
+                m = req and re.search(rb'"model"\s*:\s*("[^"]*")', head)
+                if m:
+                    opt.note({"served": json.loads(m[1])})
+                named = bool(m) or req and len(head) > 100000
             self.wfile.write(b)
             self.wfile.flush()
+        if not req and not named:
+            try:
+                opt.note({"listed": {m["id"]: m.get("max_model_len") or m.get("context_length") for m in json.loads(head)["data"]}})
+            except (ValueError, KeyError, TypeError):
+                pass
         self.close_connection = True
 
     # -- headless Claude Code

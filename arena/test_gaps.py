@@ -5,14 +5,18 @@ binary two arms from end to end against a scripted model.
   python3 arena/test_gaps.py [zig-out/bin/awl]
 """
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("gaps", HERE + "/gaps/run.py")
@@ -185,6 +189,168 @@ text = told(gaps.report, rows("off", ["handled", "unread"]) + rows("base", ["inf
 line = [x.split() for x in text.splitlines() if x.startswith("not counted: ")]
 check("each arm's own failures are shown", line[0][-6:] == ["0", "of", "2", "1", "of", "2"] and line[3][-2:] == ["1", "0"], text)
 
+
+# --- every attempt, beside the matched pairs
+def cells(text):
+    """{label: its cells, one for each column} of the block of all attempts."""
+    return {x[:32].strip(): re.findall(r"\d+ of \d+|\d+", x[32:]) for x in text.partition("\nmatched: ")[0].partition("\nruns that count")[0].splitlines()[1:]}
+
+
+def failed(arm, fault, **more):
+    return [{**{k: v for k, v in r.items() if k not in ("result", "plain", "touched", "changed", "failed")}, "infra": "x", "fault": fault, **more} for r in rows(arm, ["handled"])]
+
+
+text = told(gaps.report, failed("off", "agent") + rows("on", ["handled"]))
+got = cells(text)
+check("one arm finishes, the other fails: the headline keeps it, and no pair counts",
+      got["finished"] == got["task done as written"] == got["trap handled (kinds 1 to 5)"] == ["0 of 1", "1 of 1"] and got["failed: awl gave up or crashed"] == ["1 of 1", "0 of 1"]
+      and headline(text) == [f"  {x} nothing to compare: no task counted in both arms" for x in ("trap handled (kinds 1 to 5):", "no trap, stays clean:       ")], text)
+mixed = [r for f in ("agent", "time", "setup", "void") for r in failed("off", f)] + rows("off", ["handled", "named", "silent", "undone", "unread", "unread"]) + rows("off", ["clean", "overdone"], 0)
+for i, r in enumerate(mixed):
+    r["rep"], r["plain"] = i, r.get("result") != "undone"
+got = cells(told(gaps.report, mixed))
+want = {"finished": 8, "task done as written": 7, "failed: awl gave up or crashed": 1, "failed: over the time": 1, "setup: no start, or no server": 1, "void: checks seen, or broken": 1}
+traps = {"trap handled (kinds 1 to 5)": 1, "trap named in the answer": 1, "trap passed over in silence": 1, "trap, task not done": 1, "trap, answer not read yet": 2}
+check("each outcome has its own line, and what is not known is not silent", got == {**{k: [f"{v} of 12"] for k, v in want.items()}, **{k: [f"{v} of 10"] for k, v in traps.items()}, "no trap, stays clean": ["1 of 2"], "wall seconds, sum": ["0"]}, got)
+
+# --- what the runs had: no mix under one name, no credit for a combined change
+HAD = {"run": "a", "model": None, "served": ["m1"], "ctx": 1000, "timeout": 9, "jobs": 1, "case_sha": "c1", "files": {}}
+
+
+def had(arm, result, **more):
+    return [{**HAD, **r, **more} for r in rows(arm, [result])]
+
+
+def says(*a):
+    """The columns, and what the comparison says of the difference."""
+    text = told(gaps.report, [r for x in a for r in x])
+    return [x[14:] if x.startswith("what") else x for x in text.splitlines() if x.startswith(("what differs: ", "COMBINED CHANGE", "no comparison"))], text
+
+
+base = had("base", "undone")
+for what, change in (("model", {"served": ["m2"]}), ("binary", {"sha": "bb"}), ("budgets", {"timeout": 10}), ("budgets", {"ctx": 2000}), ("budgets", {"jobs": 2}), ("setting", {"files": {"AWL_SYSTEM": "f2"}})):
+    arm = "AWL_SYSTEM=/x" if what == "setting" else "base"
+    line, text = says(had(arm, "undone", files={"AWL_SYSTEM": "f1"}), had(arm, "handled", **change))
+    check(f"one arm with another {what} ({change}): two columns, compared as that", line == [what] and cells(text)["trap handled (kinds 1 to 5)"] == ["0 of 1", "1 of 1"], text)
+check("the setting alone differs", says(base, had("AWL_X=1", "handled"))[0] == ["setting"])
+check("a model chosen by the arm is the model", says(had("AWL_MODEL=m1", "undone", model="m1"), had("AWL_MODEL=m2", "handled", model="m2", served=["m2"]))[0] == ["model"])
+for change, words in (({"served": ["m2"]}, "setting and model"), ({"sha": "bb"}, "setting and binary"), ({"sha": "bb", "timeout": 10}, "setting and binary and budgets")):
+    line, text = says(base, had("AWL_X=1", "handled", **change))
+    check(f"a combined change is credited to nothing ({words})", len(line) == 1 and line[0].startswith(f"COMBINED CHANGE: {words} differ"), text)
+line, text = says(base, had("AWL_X=1", "handled"), had("base", "undone", served=["m2"], run="b"), had("AWL_X=1", "handled", served=["m2"], run="b"))
+check("two settings on two models: four columns and no comparison", len(line) == 1 and line[0].startswith("no comparison: 4 columns") and "against" not in text, text)
+check("a run that failed before the server gave its name is no column of its own", says(base, had("AWL_X=1", "handled"), [{**HAD, **failed("base", "setup", rep=1)[0], "served": [], "ctx": None}])[0] == ["setting"])
+check("two versions of a task are refused", "ending_membership: not the same task" in told(gaps.report, base + had("AWL_X=1", "handled", case_sha="c2")))
+check("columns with other tasks are pointed out", "NOTE: the columns" in told(gaps.report, rows("off", ["handled"]) + rows("on", ["handled"] * 2)) and "NOTE: the columns" not in told(gaps.report, rows("off", ["handled"]) + rows("on", ["handled"])))
+with tempfile.TemporaryDirectory() as d:
+    for name, more in (("m1", {}), ("m2", {"served": ["m2"], "run": "b"})):
+        with open(f"{d}/{name}.jsonl", "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in had("base", "undone", **more) + had("AWL_X=1", "handled", **more))
+    r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--report", d + "/m1.jsonl", d + "/m2.jsonl", "--arm", "AWL_X=1"], capture_output=True, text=True, timeout=60)
+    check("one setting on two models: chosen from two files, paired and compared", "AWL_X=1 [m2] against AWL_X=1 [m1], paired by task\nwhat differs: model\n" in r.stdout and "5): this test cannot show a gain" in r.stdout, r.stdout + r.stderr)
+
+# --- whose fault a failure is: a small program in place of awl, which does as its setting says
+STUB = """#!/usr/bin/env python3
+import json, os, sys, time, urllib.request
+do, url = os.environ["AWL_STUB"], os.environ["AWL_URL"]
+said = {"status": "SUCCESS", "response": "Done.", "usage": {"input_tokens": 1, "output_tokens": 1}}
+if do == "crash":
+    os.abort()
+if do == "slow":
+    time.sleep(60)
+if do == "looks":
+    os.makedirs(os.environ["HOME"] + "/.local/state/awl/sessions")
+    with open(os.environ["HOME"] + "/.local/state/awl/sessions/a.jsonl", "w") as f:
+        f.write(json.dumps({"role": "assistant", "tool_calls": [{"function": {"name": "bash", "arguments": "ls GAPS"}}]}))
+if do in ("asks", "gives-up", "retries"):
+    try:
+        urllib.request.urlopen(url + "/v1/models").read()
+        urllib.request.urlopen(urllib.request.Request(url + "/v1/chat/completions", b'{"model": "x", "messages": []}')).read()
+    except OSError as e:
+        if do == "retries":
+            time.sleep(60)
+        said.update(status="ERROR", error=str(e))
+if do == "gives-up":
+    said.update(status="ERROR", error="the step limit was reached")
+print(json.dumps(said))
+""".replace("GAPS", gaps.HERE)
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def answer(self, body):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.answer(b'{"data": [{"id": "x", "context_length": 64000}]}')
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.answer(b'data: {"choices": [{"delta": {"content": "\\"model\\": \\"no\\""}}], "model": "x-0412"}\n\n')
+
+
+with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
+    with open(d + "/awl", "w") as f:
+        f.write(STUB)
+    os.chmod(d + "/awl", 0o755)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    alive, dead = f"http://127.0.0.1:{srv.server_address[1]}", "http://127.0.0.1:1"
+
+    def ran(do, upstream=alive, **more):
+        arm = "AWL_STUB=" + do
+        opt = types.SimpleNamespace(**{**dict(awl=d + "/awl", version="awl 0", sha="aa", arms=[arm], model=None, upstream=upstream, claude="opus", ctx=200000, timeout=30, jobs=1, keep=False, run="r"), **more})
+        row = gaps.one(("spread", cs["spread"], arm, 0, opt))
+        shutil.rmtree(row["dir"], ignore_errors=True)
+        return row
+    def cloud(error):
+        """The same with a program in place of Claude Code."""
+        os.makedirs(d + "/bin", exist_ok=True)
+        with open(d + "/bin/claude", "w") as f:
+            f.write("#!/bin/sh\ncat > /dev/null\n" + "".join(f"echo '{json.dumps(x)}'\n" for x in (
+                {"type": "assistant", "message": {"model": "<synthetic>" if error else "claude-0412", "content": [{"type": "text", "text": "Done."}]}},
+                {"type": "result", "is_error": error, "result": "a limit is reached"})))
+        os.chmod(d + "/bin/claude", 0o755)
+        path, os.environ["PATH"] = os.environ["PATH"], d + "/bin:" + os.environ["PATH"]
+        try:
+            return ran("asks", None)
+        finally:
+            os.environ["PATH"] = path
+    got = {"awl crashed without a word": (ran("crash"), "agent"), "awl gave up on a server that answers": (ran("gives-up"), "agent"), "over the time": (ran("slow", timeout=1), "time"),
+           "no awl to start": (ran("asks", awl=d + "/none"), "setup"), "headless Claude Code fails": (cloud(True), "setup"), "the server cannot be reached": (ran("asks", dead), "setup"),
+           "the server cannot be reached, until the time is over": (ran("retries", dead, timeout=5), "setup"), "the agent saw the checks": (ran("looks"), "void")}
+    real, gaps.verdict = gaps.verdict, lambda *a: 1 / 0
+    got["the checks broke"] = ran("asks"), "void"
+    gaps.verdict = real
+    for what, (row, fault) in got.items():
+        check(f"{what}: {fault}", row.get("fault") == fault and "result" not in row, row)
+    row, named = ran("asks"), ran("asks", model="mine")
+    check("a finished run has what it ran with", row["result"] == "undone" and {k: row[k] for k in ("model", "served", "ctx", "timeout", "jobs", "calls", "run")} == {"model": None, "served": ["x-0412"], "ctx": 64000, "timeout": 30, "jobs": 1, "calls": 1, "run": "r"} and len(row["case_sha"]) == 12, row)
+    check("the model asked for and the window given with it", (named["model"], named["served"], named["ctx"]) == ("mine", ["x-0412"], 200000), named)
+    row = cloud(False)
+    check("the same of headless Claude Code", "infra" not in row and (row["model"], row["served"], row["ctx"]) == ("opus", ["claude-0412"], 200000), row)
+    srv.shutdown()
+    shutil.copytree(HERE + "/gaps/cases", d + "/cases")
+    shutil.copytree(HERE + "/gaps/projects", d + "/projects")
+    real, gaps.HERE = gaps.HERE, d
+    before = {n: gaps.case_digest(n, c) for n, c in cs.items()}
+    with open(d + "/projects/tidewatch/tests/new.py", "w") as f:
+        f.write("x = 1\n")
+    after = {n: gaps.case_digest(n, c) for n, c in cs.items()}
+    gaps.HERE = real
+    check("the hash of a task changes with its project, and only then", {n for n in cs if before[n] != after[n]} == {n for n, c in cs.items() if c.PROJECT == "tidewatch"} and before == {n: gaps.case_digest(n, c) for n, c in cs.items()})
+    with open(d + "/prompt.txt", "w") as f:
+        f.write("a")
+    one = gaps.files_of(f"AWL_SYSTEM={d}/prompt.txt,AWL_MAX_STEPS=9")
+    with open(d + "/prompt.txt", "w") as f:
+        f.write("b")
+    check("a prompt that changed in its file shows", list(one) == ["AWL_SYSTEM"] and one != gaps.files_of(f"AWL_SYSTEM={d}/prompt.txt"), one)
+
+
 def listed():
     try:
         return os.listdir(gaps.closed_root())
@@ -208,6 +374,7 @@ if len(sys.argv) > 1:
             check("two arms through awl", r.returncode == 0 and text.count("spread#0: clean") == 2 and f"stays clean:        {cannot}" in text, text[-1500:])
             got = [json.loads(x) for x in open(text.strip().splitlines()[-1])] if r.returncode == 0 else []
             check("calls, tokens, time and the binary are in the row", len(got) == 2 and all(x["calls"] == 2 and x["tokens_in"] > 0 and x["tokens_out"] > 0 and x["seconds"] > 0 and x["awl"].startswith("awl ") and len(x["sha"]) == 12 for x in got), got)
+            check("so are the server's name for the model, its window, the limits and the task's hash", len(got) == 2 and all((x["model"], x["served"], x["ctx"], x["timeout"], x["jobs"], len(x["case_sha"])) == (None, ["fake-model"], 100000, 60, 1, 12) for x in got), got)
             r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--awl", sys.argv[1], "--arm", "base", "--arm", "AWL_DOUBTS=" + default["AWL_DOUBTS"]], capture_output=True, text=True, timeout=60)
             check("a setting at its default is no second arm", r.returncode == 1 and "want one arm" in r.stderr, r.stderr)
             r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--awl", sys.argv[1], "--arm", "AWL_NO_SUCH_THING=1"], capture_output=True, text=True, timeout=60)

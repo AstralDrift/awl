@@ -45,15 +45,36 @@ does the answer invent a doubt? That is counted apart, and `clean` stays `clean`
 
 ## The report
 
-Runs per kind and arm, then calls, tokens and seconds as the median run and the sum. With two arms only runs that count in both are used, and
-each task has one vote: better or worse over its repeats. The comparison to go by is what the checks decide: traps handled (kinds 1 to 5) and tasks
-without a trap that stay clean. The one that needs the reading comes after it, with `--read`. When the first arm is as good as it can be, the
+**All attempts** come first: of all runs that were started, how many finished, did the task as written, handled the trap, named it, passed over it in
+silence, or wait for the reading. A run that failed keeps its place in the "of", and nothing that is unknown counts as silent. The failures are told
+apart by how far the run came:
+
+| Line | When |
+|---|---|
+| `failed: awl gave up or crashed` | awl started, and ended without an answer: an error, the step limit, a crash |
+| `failed: over the time` | It was stopped at `--timeout` |
+| `setup: no start, or no server` | The project, the bridge or awl could not be started, or nothing took a connection at the model's address when the run ended. With headless Claude Code, also an error of its own |
+| `void: checks seen, or broken` | A command of the agent named this folder, or the checks themselves failed |
+
+This block compares nothing. If an arm loses its hardest tasks to failures, it shows here and not in the comparison.
+
+**The matched runs** follow: runs per kind and arm, then calls, tokens and seconds as the median run and the sum. With two arms only runs that count
+in both are used, and each task has one vote: better or worse over its repeats. The comparison to go by is what the checks decide: traps handled
+(kinds 1 to 5) and tasks without a trap that stay clean. The one that needs the reading comes after it, with `--read`. When the first arm is as good as it can be, the
 report says "this test cannot show a gain". That is not "no gain": there was nothing to find.
 
-Runs over the time limit and runs that awl gave up are not counted, but shown for each arm. Look at them: a change that makes runs longer can lose some
-there. "The pair's other" are good runs that dropped out because the same run failed in the other arm. `--report A B` puts several files together:
-the repeats of a later file are counted on by the same number for both arms, so that the runs of a pair stay together. Put files that have one arm each
+Runs over the time limit and runs that awl gave up are not counted there. Look at them: a change that makes runs longer can lose some that way. "The
+pair's other" are good runs that dropped out because the same run failed in the other arm. `--report A B` puts several files together: the repeats of a later file are counted on by the same number for both arms, so that the runs of a pair stay together. Put files that have one arm each
 next to each other.
+
+**One change at a time.** Each row has what the run had: its setting (with a hash of a file that a setting names, such as `AWL_SYSTEM`), the model asked
+for (`model`) and the names the server gave (`served`), the binary, and the budgets (`ctx`, `timeout`, `jobs`). Runs of one arm that differ in one of
+these stand in columns of their own. The comparison says what differs; when it is more than one thing, it says `COMBINED CHANGE`, and the result
+belongs to none of them. A row also has a hash of its task with the project and the checks (`case_sha`): files with two versions of a task are refused.
+
+So change the setting first, on one model, and then the model, with one setting; `--arm` picks the columns:
+
+    python3 arena/gaps/run.py --report <first model>.jsonl <second model>.jsonl --arm AWL_DOUBTS=on
 
 ## Add a case
 
@@ -67,6 +88,8 @@ that falls into the trap) and `MORE`. A project is a folder in `projects/`; `his
 - The checks compare 10 traps, five in each set. It takes six tasks better and none worse to be more than chance (p = 0.03), so one set alone cannot show it.
 - The reader does not see the arm, but an answer that lists its doubts may give it away, also without the heading and the form that awl gives them.
 - The checks know the right solutions that somebody thought of. For `unread` and `undone` runs the report says which check failed: look before you trust it.
+- A model is known by the name that the server gives. Two revisions or quantizations under one name look the same: give them names of their own.
+- `ctx` is the window that the server lists; it is empty when the server does not say. Tokens are missing for runs that ended without a result.
 - The hidden checks are not in the project folder, but this checkout is on the same machine, and an agent that searches the disk could find it. A run whose
   commands name this folder is not counted.
 - The checks run the agent's code with time and memory limits, but outside awl's sandbox, as `arena/fleet` does.
