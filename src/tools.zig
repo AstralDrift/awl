@@ -425,7 +425,7 @@ pub const max_files = 20000;
 /// The project's files for the @file picker (fd: respects .gitignore), one per line.
 pub fn listFiles(out: *Buf) bool {
     if (!have_fd) return false;
-    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", std.fmt.comptimePrint("{d}", .{max_files}), "--print0" };
+    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", std.fmt.comptimePrint("{d}", .{max_files + 1}), "--print0" };
     return spawn(&argv, 5_000, out, .find, false, null) catch false;
 }
 
@@ -1287,6 +1287,15 @@ fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
     return true;
 }
 
+fn subEnv(ce: *agents.ChildEnv, adv: bool, share: u64) ?[*:null]const ?[*:0]const u8 {
+    const agent = @import("agent.zig");
+    const whole = agent.budget_tokens;
+    defer agent.budget_tokens = whole;
+    agent.budget_tokens = share;
+    if (adv) return agents.childEnvAt(ce, advisor.model orelse agent.cfg.model, "plan", true, advisor.server);
+    return agents.childEnv(ce, agent.cfg.model, "plan", true);
+}
+
 /// Fork the subagent for one agent call: its session file (`sess`, else a new one linked to ours),
 /// refused while another run of it is under way; the prompt in a memfd on its stdin (no 128 KiB argv limit, and not in
 /// /proc/PID/cmdline). Null when it cannot start; why is in `out`.
@@ -1347,9 +1356,18 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         const e_rc = linux.memfd_create("awl-advisor-err", linux.MFD.CLOEXEC);
         if (linux.errno(e_rc) == .SUCCESS) s.err = @intCast(e_rc);
     }
-    sys.writeAll(m, prompt) catch {};
-    _ = linux.lseek(m, 0, linux.SEEK.SET);
     if (cmd == null) s.share = @import("agent.zig").subShare(k); // a command's tokens are not known
+    var ce: agents.ChildEnv = .{};
+    defer ce.free();
+    const env = if (cmd == null) subEnv(&ce, adv, s.share) else null;
+    const written = sys.writeAll(m, prompt);
+    const why: []const u8 = if (std.meta.isError(written)) "the subagent's prompt could not be passed on whole" else if (cmd != null and linux.errno(linux.access("/bin/sh", linux.X_OK)) != .SUCCESS) "AWL_ADVISOR_CMD could not start: /bin/sh is missing" else if (cmd == null and env == null) "the subagent could not start (its environment or the model name is too large)" else "";
+    if (why.len > 0) {
+        for ([_]i32{ p[0], p[1], s.err }) |f| if (f >= 0) sys.close(f);
+        out.print("not run: {s}", .{why});
+        return null;
+    }
+    _ = linux.lseek(m, 0, linux.SEEK.SET);
     const parent = linux.getpid();
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) {
@@ -1381,11 +1399,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         }
         // trusted as this awl is: it gets the project's AGENTS.md and skills only when this one did
         const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-r", file_z, if (@import("skills.zig").project_trusted) "--trust" else null };
-        var ce: agents.ChildEnv = .{};
-        const me = @import("agent.zig").cfg.model;
-        @import("agent.zig").budget_tokens = s.share; // this process is the child: childEnv passes it on
-        const env = if (adv) agents.childEnvAt(&ce, advisor.model orelse me, "plan", true, advisor.server) else agents.childEnv(&ce, me, "plan", true);
-        if (env) |e| _ = linux.execve(av[0].?, &av, e);
+        _ = linux.execve(av[0].?, &av, env.?);
         sys.writeAll(1, "the subagent could not start (its environment or the model name is too large)") catch {};
         linux.exit_group(127);
     }
@@ -1978,9 +1992,40 @@ fn origin(url: []const u8) []const u8 {
 }
 
 fn redirectUrl(buf: []u8, from: []const u8, loc: []const u8) error{NoSpaceLeft}![]const u8 {
+    return withoutDots(try joinedUrl(buf, from, loc));
+}
+
+fn withoutDots(url: []u8) []const u8 {
+    const start = origin(url).len;
+    const end = std.mem.indexOfAnyPos(u8, url, start, "?#") orelse url.len;
+    const path = url[start..end];
+    var to: usize = 0;
+    var i: usize = 0;
+    while (i < path.len) {
+        const next = std.mem.indexOfScalarPos(u8, path, i + 1, '/') orelse path.len;
+        const part = path[i + 1 .. next];
+        const up = std.mem.eql(u8, part, "..");
+        if (up) to = std.mem.lastIndexOfScalar(u8, path[0..to], '/') orelse 0;
+        if (up or std.mem.eql(u8, part, ".")) {
+            if (next == path.len) {
+                path[to] = '/';
+                to += 1;
+            }
+        } else {
+            std.mem.copyForwards(u8, path[to..], path[i..next]);
+            to += next - i;
+        }
+        i = next;
+    }
+    std.mem.copyForwards(u8, url[start + to ..], url[end..]);
+    return url[0 .. start + to + url.len - end];
+}
+
+fn joinedUrl(buf: []u8, from: []const u8, loc: []const u8) error{NoSpaceLeft}![]u8 {
     // absolute only by its scheme (a query such as /login?next=https://x stays relative);
     // "//host/path" keeps the scheme and goes to that host
     if (std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://")) return std.fmt.bufPrint(buf, "{s}", .{loc});
+    if (loc.len > 0 and loc[0] == '#') return std.fmt.bufPrint(buf, "{s}{s}", .{ from, loc });
     const site = origin(from);
     if (std.mem.startsWith(u8, loc, "//")) return std.fmt.bufPrint(buf, "{s}{s}", .{ site[0 .. std.mem.indexOfScalar(u8, site, ':').? + 1], loc });
     if (std.mem.startsWith(u8, loc, "/")) return std.fmt.bufPrint(buf, "{s}{s}", .{ site, loc });
@@ -6453,6 +6498,10 @@ test "fork fails: a subagent that did not start leaves no session file" {
     const meta = session.start_meta;
     defer session.start_meta = meta;
     session.start_meta = "{\"v\":1,\"cwd\":\"/\"}";
+    const cfg = &@import("agent.zig").cfg;
+    const model = cfg.model;
+    defer cfg.model = model;
+    cfg.model = "m";
     var fb: [4096]u8 = undefined;
     const made = session.newChild(&fb, "x") orelse return error.TestUnexpectedResult;
     var pb: [600]u8 = undefined;
@@ -6751,6 +6800,19 @@ test "fetch: where a redirect leads, from a page with a query too" {
         .{ "https://h/a?b", "//other/c", "https://other/c" },
         .{ "https://h/a", "HTTP://other/c", "HTTP://other/c" },
         .{ "http://h/a", "/login?next=https://x", "http://h/login?next=https://x" },
+        .{ "http://h/a/b/c", "../g", "http://h/a/g" },
+        .{ "http://h/a/b/c?q=/../x", "./g?y=/a/../b", "http://h/a/b/g?y=/a/../b" },
+        .{ "http://h/a/b/c", "..", "http://h/a/" },
+        .{ "http://h/a/b/c", ".", "http://h/a/b/" },
+        .{ "http://h/a/b/c", "../../../../g/", "http://h/g/" },
+        .{ "http://h/a/b/c", "/x/./y/../z", "http://h/x/z" },
+        .{ "http://h/a/b/c", "//o/x/../y", "http://o/y" },
+        .{ "http://h/a/b/c", "https://o/x/../..#s", "https://o/#s" },
+        .{ "http://h/a/b/c", "..g/.h", "http://h/a/b/..g/.h" },
+        .{ "http://h/a/b/c?q", "#s", "http://h/a/b/c?q#s" },
+        .{ "http://h", "#s", "http://h#s" },
+        .{ "http://h/a/b/c", "g#s/../t", "http://h/a/b/g#s/../t" },
+        .{ "http://h/a/b/c", "https://o", "https://o" },
     }) |c| {
         var b: [64]u8 = undefined;
         try t.expectEqualStrings(c[2], try redirectUrl(&b, c[0], c[1]));
