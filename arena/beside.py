@@ -515,6 +515,13 @@ def run(o):
     ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: orphans' CPU time counts too
     base = os.path.realpath(o.dir)
     todo = arms(base)
+    keep = {a.name: os.path.join(o.keep, a.name.replace(" ", "-") + ".json") for a in todo} if o.keep else {}
+    try:  # a result that cannot be written is found out now, not after the runs
+        for f in (o.out, *keep.values()):
+            os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
+            open(f, "a").close()
+    except OSError as e:
+        sys.exit("cannot write %s: %s" % (e.filename, e.strerror))
     starts, longs, sessions = (3, 1, 1) if o.quick else (20, 5, 10)
     tmp = tempfile.mkdtemp(prefix="run-", dir=base)
     srv = Server(tmp)
@@ -580,8 +587,8 @@ def run(o):
                     w["last_body"] = r["log"][-1][3]
                     w["body_shrank"] = any(y[3] < x[3] for x, y in zip(r["log"], r["log"][1:]))
                     w["left"] = r["left"]
-                    if o.keep:
-                        with open(os.path.join(o.keep, a.name.replace(" ", "-") + ".json"), "w") as f:
+                    if keep:
+                        with open(keep[a.name], "w") as f:
                             f.write(r["bodies"][1])
     alone = []
     for i in range(longs):

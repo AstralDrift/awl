@@ -133,7 +133,7 @@ jobs:
           # shellcheck disable=SC2016 # the backticks are Markdown
           {
             # This version's section of CHANGELOG.md (from its "## vX.Y.Z" heading to the next "## ")
-            awk -v tag="$GITHUB_REF_NAME" '/^## /{p = index($0, "## " tag) == 1} p' ../CHANGELOG.md | tail -n +2
+            awk -v tag="$GITHUB_REF_NAME" '/^## /{p = $2 == tag} p' ../CHANGELOG.md | tail -n +2
             echo
             echo 'Static Linux binaries (no libc). Check a download with `sha256sum -c SHA256SUMS --ignore-missing`.'
             echo "Verify that this repository's CI built it: \`gh attestation verify FILE --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref $GITHUB_REF\`."
