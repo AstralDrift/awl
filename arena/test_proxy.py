@@ -5,6 +5,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -163,11 +164,35 @@ with tempfile.TemporaryDirectory() as w:
                 check("--budget refuses requests once spent", False, "second request went through")
             except urllib.error.HTTPError as e:
                 check("--budget refuses requests once spent", e.code == 402, e.code)
+            n = len(open(log).readlines())
+            try:
+                code = urllib.request.urlopen(r2).status
+            except urllib.error.HTTPError as e:
+                code = e.code
+            check("--budget refuses a Responses API request too, and nothing goes upstream",
+                  code == 402 and len(open(log).readlines()) == n, (code, len(open(log).readlines()) - n))
         finally:
             p2.kill()
     finally:
         proxy.kill()
         fake.kill()
+
+# awl-or.sh, in a tree with stand-ins for the proxy and awl: the effort awl sends has to get through the proxy
+with tempfile.TemporaryDirectory() as w:
+    for d in ("arena", "zig-out/bin", ".local/state/awl-arena"):
+        os.makedirs(os.path.join(w, d))
+    shutil.copy(os.path.join(ROOT, "awl-or.sh"), os.path.join(w, "arena"))
+    open(os.path.join(w, ".local/state/awl-arena/openrouter.key"), "w").write("sk-test\n")
+    open(os.path.join(w, "arena/proxy.py"), "w").write(
+        "import sys, time\nopen(sys.argv[0] + '.args', 'w').write('\\n'.join(sys.argv[1:]))\nprint(4321, flush=True)\ntime.sleep(30)\n")
+    open(os.path.join(w, "zig-out/bin/awl"), "w").write('#!/bin/sh\necho "$AWL_REASONING $AWL_URL $*"\n')
+    os.chmod(os.path.join(w, "zig-out/bin/awl"), 0o755)
+    env = {k: v for k, v in os.environ.items() if k != "AWL_REASONING"}
+    said = [subprocess.run(["bash", os.path.join(w, "arena/awl-or.sh"), "-p", "hi"], capture_output=True, text=True, timeout=30,
+                           env=dict(env, HOME=w, **e)).stdout for e in ({}, {"AWL_REASONING": "high"})]
+    args = open(os.path.join(w, "arena/proxy.py.args")).read().split("\n")
+    check("awl-or.sh: awl gets AWL_REASONING (low if unset), and the proxy keeps the effort it sends",
+          said == [f"{e} http://127.0.0.1:4321 -p hi\n" for e in ("low", "high")] and "--keep-reasoning-params" in args, (said, args))
 
 # report.py: several results files of one tier, model and recipe are pooled; a mix is refused
 with tempfile.TemporaryDirectory() as w:

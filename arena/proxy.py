@@ -24,7 +24,7 @@ speaks that one), so every harness runs the model at the same effort. --set k=v,
 request fields (numbers where they parse) on every chat request the same way, e.g.
 --set temperature=1.0,top_p=0.95,top_k=20 for a server that decodes greedily by default. --host ADDR binds there
 instead of 127.0.0.1 (e.g. 0.0.0.0 inside a container on the gateway's network).
---budget USD: once the reported cost of the requests so far reaches it, chat requests get
+--budget USD: once the reported cost of the requests so far reaches it, model requests get
 HTTP 402 instead of going upstream, so a long run cannot overspend.
 
 Switch mode (issue #116): after step k of a run, later chat requests go to another model
@@ -290,7 +290,7 @@ class H(BaseHTTPRequestHandler):
                 return self.models(model, ctx)
             if HOSTED:
                 return self.models()
-        if path.endswith("/chat/completions") and float(opt["--budget"]) and spent >= float(opt["--budget"]):
+        if path.endswith(("/chat/completions", "/responses")) and float(opt["--budget"]) and spent >= float(opt["--budget"]):
             msg = json.dumps({"error": {"message": f"arena budget of ${opt['--budget']} reached (spent ${spent:.4f})"}}).encode()
             self.send_response(402)
             self.send_header("Content-Type", "application/json")

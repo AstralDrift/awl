@@ -61,7 +61,7 @@ fi
 if touched '^(src/|build\.zig|mise\.toml|tests/(sandbox|nosandbox|lib)\.sh|tests/claims\.txt|tests/fake_sse\.py)'; then
   run sandbox zig build sandbox -Doptimize=ReleaseSmall
 fi
-if touched '^(src/|build\.zig|mise\.toml|arena/(proxy|test_proxy)\.py)'; then
+if touched '^(src/|build\.zig|mise\.toml|arena/((proxy|test_proxy)\.py|awl-or\.sh))'; then
   [ -e "$out/build.log" ] || run build zig build -Doptimize=ReleaseSmall
   run proxy python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
 fi
