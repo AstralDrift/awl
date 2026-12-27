@@ -13,14 +13,32 @@ The clock outside awl:
     So what it sees lies inside what awl did: awl's span can only be larger.
   - each command stamps its own first and last moment (bash's EPOCHREALTIME, no process started for it).
 
-awl writes a span's start `t` (wall clock) and its length `ms` (monotonic clock), both cut to whole ms. So a span really
-starts 0 to 1 ms after `t`, lasts 0 to 1 ms longer than `ms`, and ends 0 to 2 ms after `t + ms`. The waits here are spread
-evenly over the parts of a ms, so the cut is 0.5 ms (1 ms at an end) in the mean. The tables add that where they say
-"corrected", and "+-" is two standard errors: what is left of the cut, and of the spans' own spread, after so many. A
-stretch near 0 can so come out a little below it.
+awl writes a time `t` (wall clock) and a length `ms` (monotonic clock), both cut to whole ms. In a request or tool record
+`t` is the span's start: it really starts 0 to 1 ms after `t`, lasts 0 to 1 ms longer than `ms`, and ends 0 to 2 ms after
+`t + ms`. In an end record `t` is the run's end: the run ends 0 to 1 ms after `t`, and started up to 1 ms before or after
+`t - ms`. The waits here are spread evenly over the parts of a ms, so each cut takes 0.5 ms in the mean. The tables add
+that where they say "corrected", and "+-" is two standard errors: what is left of the cut, and of the spans' own spread,
+after so many. A stretch near 0 can so come out a little below it.
 
 What it could not measure is printed as "unknown".
 """
+import os
+import signal
+import sys
+
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def stop(number, frame):
+    for s in SIGNALS:
+        signal.signal(s, signal.SIG_IGN)
+    os.write(2, b"measure_spans: stopped; no result\n")
+    sys.exit(130)
+
+
+for s in SIGNALS:  # before the other imports: they take longer than some let pass before they press ctrl-c
+    signal.signal(s, stop)
+
 import argparse
 import ctypes
 import datetime
@@ -28,15 +46,12 @@ import gc
 import glob
 import json
 import math
-import os
 import platform
 import re
 import select
 import shutil
-import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -46,9 +61,10 @@ MARK = "measure-main"  # in the prompt of a run; a subagent's requests do not ha
 BEFORE, AFTER = "tool span starts -> command's first moment", "command's last moment -> tool span ends"
 TOGETHER, ARRIVES = "together", "request's first byte in -> its last byte in"
 NOTES = {BEFORE: "(twice)", AFTER: "(twice)", TOGETHER: "by the outside clock alone; the parts add up to it", ARRIVES: "not in the sum"}
+BELOW = "A stretch near 0 can come out a little below it: that is what is left of the cut, not a negative time.\n"
 STAMPS = re.compile(r"spans (\d+)[.,](\d{6}) (\d+)[.,](\d{6}) (in|out)side")
 LEFT_OUT = [  # what a user could ask about and this script does not answer
-    ("a real server's queue, prompt reading and network", "awl gets no such times; ttft_ms holds them all, together with its own part"),
+    ("a real server's queue, prompt reading and network", "awl reads and records none; ttft_ms holds them all, together with its own part"),
     ("approval ms", "nobody is asked under -p; it is part of the ms of the call that was asked for (docs/log.md)"),
     ("spans in the full-screen interface, and shell ms", "only -p is run"),
     ("tool ms with the snapshots of the files around a command", "awl takes them in the full-screen interface or with AWL_CHANGES=on"),
@@ -307,6 +323,9 @@ class Run:
         for r, a, b in spans:
             need(self.start(r) <= a + 0.2 and b <= self.start(r) + r["ms"] + 2.2, "seen outside its span: %s, %.3f to %.3f ms after t"
                  % (json.dumps(r), a - self.start(r), b - self.start(r)))
+        ran, ms = self.start(end[0]), end[0]["ms"]  # an end record's t is the run's end
+        need(self.requests[-1]["done"] <= ran + 1.2 and ran <= self.t1 + 0.2 and self.t0 <= ran - ms + 1.2
+             and ran - ms - 1.2 <= self.requests[0]["first"], "the end record is not of a run that ended at its t: %s" % json.dumps(end[0]))
         return self
 
     def log(self):
@@ -442,7 +461,7 @@ def report(arms, extra):
             print("%-16s%-51s%6d%9.2f%9.2f%s%7.2f" % (rec, what, len(v), mean([a for a, _ in v]), mean([b for _, b in v]),
                                                      pm([a - b + 0.5 for a, b in v], 1), max(a - b for a, b in v)))
         print("\nFrom a reply's last byte to the next request's first byte, with two commands between: awl's own time, mean ms, corrected.\n"
-              "The stretches follow each other; \"gap\" is time in no span, the others lie inside one.\n")
+              "The stretches follow each other; \"gap\" is time in no span, the others lie inside one. +- is two standard errors.\n" + BELOW)
         print("  %-54s%8s %-8s%7s" % ("", "mean", "+-", "median"))
         for k, (cuts, v) in w.items():
             middle = "%7.2f" % sorted(v)[len(v) // 2] if cuts < 3 else ""  # one gap is a whole number: no median
@@ -452,7 +471,7 @@ def report(arms, extra):
             "of \"together\", in no span", free, 100 * free / mean(w[TOGETHER][1])))
         wait = [w[BEFORE][1][i::2 * STEPS] for i in range(2 * STEPS)]  # by the command's place in its run
         print("  A run's first command came %.2f ms after its tool span's start, the later ones %.2f." % (mean(wait[0]), mean([mean(v) for v in wait[1:]])))
-        print("\nOne run, from process start to exit, mean of %d runs in ms, corrected:\n" % len(runs))
+        print("\nOne run, from process start to exit, mean of %d runs in ms, corrected.\n%s" % (len(runs), BELOW))
         rows = [account(r) for r in runs]
         whole = mean([r.t1 - r.t0 for r in runs])
         for i, (label, cuts, _) in enumerate(rows[0]):
@@ -565,7 +584,7 @@ def measure(o, box):
 
 def tidy(box, old):
     """End whatever this run started and is still there, then remove the folder. old: the logs in /tmp from before the run."""
-    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for s in SIGNALS:
         signal.signal(s, signal.SIG_IGN)
     pids = set()
     end = time.monotonic() + 5
@@ -591,10 +610,6 @@ def tidy(box, old):
         sys.exit("measure_spans: left behind: processes %s, folder %s" % (left, box if os.path.exists(box) else "none"))
 
 
-def stop(number, frame):
-    raise KeyboardInterrupt
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("awl", nargs="?", default="zig-out/bin/awl")
@@ -606,16 +621,13 @@ def main():
         die("--rounds is at least 1")
     if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER: what awl leaves behind comes here
         die("cannot become the parent of awl's orphans")
-    for s in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, stop)
     gc.disable()  # no pause of Python's own inside a stamp
     old = set(glob.glob("/tmp/awl-*.log"))
+    signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)  # no folder that nobody removes
     box = tempfile.mkdtemp(prefix="awl-spans-")
     try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
         measure(o, box)
-    except KeyboardInterrupt:
-        print("measure_spans: stopped; no result", file=sys.stderr)
-        sys.exit(130)
     finally:
         tidy(box, old)
 
