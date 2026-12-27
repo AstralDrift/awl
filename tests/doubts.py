@@ -423,7 +423,7 @@ def finished_stays():
     closed = todo(("D1 `cat f.py` shows it", "done"))
     look, last = call("bash", command="cat f.py"), {"content": "All done."}
     r = Run(first, {"content": "Done."}, other, look, closed, closed, last)
-    same([x.count("\nYou changed `f.py` after your answer. Keep that if") for x in r.results()][-2:], [1, 0])
+    same([x.count("\nChanged since your answer: `f.py`. If you did not") for x in r.results()][-2:], [1, 0])
     same((r.out, r.end()["changed_late"]), ("All done.\n", ["f.py"]))
     r = Run(first, {"content": "Done."}, other, look, closed, call("write", path="f.py", content="x"), last)
     same((r.out, "changed_late" in r.end()), ("All done.\n", False))

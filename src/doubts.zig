@@ -979,7 +979,7 @@ pub fn sayLate(why: *Buf) void {
     for (list[0..n]) |*d| if (d.state == .open) return;
     var late = Late{};
     while (late.next()) |p| {
-        why.print("{s}`{s}`", .{ if (late_said) ", " else "\nYou changed ", p });
+        why.print("{s}`{s}`", .{ if (late_said) ", " else "\nChanged since your answer: ", p });
         late_said = true;
     }
     if (late_said) why.add(late_tail);
@@ -1031,7 +1031,7 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
 
 const tests_say = "a guess about what tests check settles nothing. Say what the task's words, the code or a check of the case itself show, or skip it and say what goes wrong if you took it wrong.";
 const no_answer = "the words you quoted are in the task, but nothing says how they answer this. Quote the ones that do and say what they answer, or run the check.";
-const late_tail = " after your answer. Keep that if words of the task call for it, if it mends a crash or a test that was there before, or if it fits both readings, and say in your answer which it is. Else put back what was there, and say in your answer what the other reading would be.";
+const late_tail = ". If you did not change it, leave it as it is. If you did, keep the change if words of the task or the project's own code call for it, if it mends a crash or a test that was there before, or if it fits both readings, and say in your answer which it is. Only if none is so, put back what was there, and say in your answer what the other reading would be.";
 const no_proof = "its text has to quote, in `backticks`, the command you ran, the file you read or the file you built for both readings since it was listed, or the task's own words. Run the check now (again, if you ran it before), or skip it: then the answer names it as a guess.";
 
 pub fn rest(out: *Buf) usize {
@@ -1050,7 +1050,7 @@ const ask_head =
 ;
 const ask_tail =
     \\
-    \\Settle each one now, in one of three ways: run a check that comes out differently if you are wrong (a test of only the version you picked shows nothing); find the words of the task or the code that answer it; or, where two readings make sense, build what fits both. If the work turns out to be right, close the doubt and leave the code as it is. What it does now stays, unless words of the task show that it is wrong, or it crashes or fails a test that was there before you began: name those words or that run in the todo line. Another reading, how another project does it or a test that you wrote for another reading is no reason to change it: add what fits both readings beside it, or skip the doubt and say what the other reading would be. That something is unlikely settles nothing, nor does a guess about what tests check.
+    \\Settle each one now, in one of three ways: run a check that comes out differently if you are wrong (a test of only the version you picked shows nothing); find the words of the task or the code that answer it; or, where two readings make sense, build what fits both. If the work turns out to be right, close the doubt and leave the code as it is. What it does now stays, unless words of the task or the project's own code show that it is wrong, or it crashes or fails a test that was there before you began: name those words or that run in the todo line. Another reading, how another project does it or a test that you wrote for another reading is no reason to change it: add what fits both readings beside it, or skip the doubt and say what the other reading would be. That something is unlikely settles nothing, nor does a guess about what tests check.
     \\Then send them with todo, each text starting with its number. done: name in `backticks` the command you ran, the file you read or the file you built for both readings just now, or quote the words of the task that answer it, and say what you tried and what came out. skip: only for one that cannot be settled here; say what you took and what goes wrong if that is not right. awl puts the skipped ones into your answer as you wrote them, so write them for the person who reads it.
     \\After that give your final answer again, all of it.]
 ;
@@ -1447,6 +1447,7 @@ pub fn finish(out: *Buf, answer: []const u8) Count {
     changed_late.reset();
     var late = Late{};
     while (late.next()) |p| {
+        if (changed_late.len + 6 * p.len > 48 << 10) break;
         if (changed_late.len > 0) changed_late.byte(',');
         bufm.str(&changed_late, p);
     }
@@ -1746,7 +1747,7 @@ test "a finished file that is different once the doubts are settled is told once
         if (how != .still_open) try t.expectEqual(State.done, take("D1 `python3 src/a.py` leaves an empty name out", "done", &why).?.state);
         const is_late = how == .changed or how == .deleted or how == .fewer_words;
         sayLate(&why);
-        try t.expectEqualStrings(if (is_late) "\nYou changed `src/a.py`" ++ late_tail else "", why.items());
+        try t.expectEqualStrings(if (is_late) "\nChanged since your answer: `src/a.py`" ++ late_tail else "", why.items());
         why.reset();
         sayLate(&why);
         try t.expectEqual(0, why.len);
