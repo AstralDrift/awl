@@ -39,6 +39,7 @@ run() { # harness
   local h=$1 wd=/var/tmp/awl-dogfood/$NAME-$1 out=$HERE/results/dogfood/$NAME/$1
   [ -e "$wd" ] && { echo "dogfood: $wd exists; pick a new NAME or remove it"; return 2; }
   mkdir -p /var/tmp/awl-dogfood "$out"
+  rm -f "$out/summary.txt" "$out/pid" # an earlier run of this NAME
   git clone -q --no-hardlinks "$REPO" "$wd"
   git -C "$wd" checkout -q "$BASE_SHA"
   git -C "$wd" remote remove origin
@@ -49,10 +50,12 @@ run() { # harness
   local url
   url=http://127.0.0.1:$(cat "$out/port")
   # Guard: stop the harness when it passes the budget, or stalls (no first request within 120 s,
-  # or no new request for 300 s). Nothing may sit silently.
+  # or no new request for 300 s). Nothing may sit silently. `timeout` leads a process group that holds
+  # the harness and what it starts; its id is in $out/pid.
   (
     start=$(date +%s)
     while kill -0 $proxy 2>/dev/null; do
+      [ -s "$out/pid" ] || { sleep 0.1; continue; }
       spent=$(cat "$out"/proxy/*.jsonl 2>/dev/null | python3 -c "import sys,json; print(sum(json.loads(l).get('cost',0) or 0 for l in sys.stdin))")
       last=$(stat -c %Y "$out"/proxy/*.jsonl "$out"/proxy/*.active 2>/dev/null | sort -n | tail -1)
       now=$(date +%s)
@@ -62,25 +65,26 @@ run() { # harness
       [ -n "$last" ] && [ $((now - last)) -gt 300 ] && why="STALLED: no request for 300 s"
       if [ -n "$why" ]; then
         echo "dogfood: $h $why, stopping it" | tee -a "$out/summary.txt" >&2
-        pkill -INT -f "^$REPO/zig-out/bin/awl --trust -p|^pi --provider omarchy-local" || true
+        kill -INT -- "-$(cat "$out/pid")" 2>/dev/null || true
         sleep 5
-        pkill -KILL -f "^$REPO/zig-out/bin/awl --trust -p|^pi --provider omarchy-local" || true
+        kill -KILL -- "-$(cat "$out/pid")" 2>/dev/null || true
         break
       fi
       sleep 5
     done
   ) &
-  local guard=$! t0 rc
+  local guard=$! t0 rc lead='echo $$ >"$0"; exec timeout 1800 "$@"'
   t0=$(date +%s)
   set +e
   if [ "$h" = awl ]; then
     (cd "$wd" && AWL_SETTINGS=off XDG_STATE_HOME=$out/state AWL_URL=$url AWL_KEY=dogfood AWL_MODEL=$MODEL \
-      timeout 1800 "$REPO/zig-out/bin/awl" --trust -p "$(cat "$PROMPT_FILE")" >"$out/answer.md" 2>"$out/log.txt" </dev/null)
+      bash -c "$lead" "$out/pid" "$REPO/zig-out/bin/awl" --trust -p "$(cat "$PROMPT_FILE")" >"$out/answer.md" 2>"$out/log.txt" </dev/null)
   else
-    ARENA_CTX=262144 timeout 1800 "$HERE/adapters/$h.sh" "$wd" "$PROMPT_FILE" "$url" "$MODEL" >"$out/answer.md" 2>"$out/log.txt" </dev/null
+    ARENA_CTX=262144 bash -c "$lead" "$out/pid" "$HERE/adapters/$h.sh" "$wd" "$PROMPT_FILE" "$url" "$MODEL" >"$out/answer.md" 2>"$out/log.txt" </dev/null
   fi
   rc=$?
   set -e
+  [ ! -s "$out/summary.txt" ] || wait $guard || true # it is stopping the run: let it end what ignored the INT
   kill $proxy $guard 2>/dev/null || true
   wait $proxy 2>/dev/null || true
   cat "$out"/proxy/*.jsonl | python3 -c "
@@ -88,7 +92,7 @@ import sys, json
 rs = [json.loads(l) for l in sys.stdin]
 print(f'{\"$h\":4} exit $rc  {$(date +%s) - $t0:4d} s  {len(rs):3d} requests  '
       f'{sum(r[\"prompt_tokens\"] for r in rs):8d} prompt  {sum(r[\"completion_tokens\"] for r in rs):6d} completion  '
-      f'\${sum(r.get(\"cost\", 0) or 0 for r in rs):.4f}')" | tee "$out/summary.txt"
+      f'\${sum(r.get(\"cost\", 0) or 0 for r in rs):.4f}')" | tee -a "$out/summary.txt"
   git -C "$wd" diff --stat | tail -1
 }
 
