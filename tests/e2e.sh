@@ -1682,13 +1682,14 @@ if [ -x /usr/bin/bwrap ]; then
                 {"name":"bash","arguments":{"command":"git push origin loose","network":true}},
                 {"name":"bash","arguments":{"command":"git push origin packed","network":true}},
                 {"name":"bash","arguments":{"command":"git push nowhere","network":true}},
+                {"name":"bash","arguments":{"command":"git push origin dir","network":true}},
                 {"name":"bash","arguments":{"command":"make test","network":true}},
                 {"name":"bash","arguments":{"command":"git push -q origin main","network":true}}]},
  {"content":"end"}]
 EOF2
   mkdir -p "$W/safe/sub" && echo KEPT >"$W/safe/f.txt"
   (cd "$W/safe" && git init -q -b main && git init -q --bare o.git && git remote add origin "$W/safe/o.git" && git add f.txt &&
-    git -c user.name=t -c user.email=t@t commit -qm x && git tag packed && git pack-refs --all && git tag loose)
+    git -c user.name=t -c user.email=t@t commit -qm x && git tag packed && git pack-refs --all && git tag loose && git branch dir/one)
   for on in safe off; do
     serve "$W/safe.json"
     (cd "$W/safe" && AWL_MODE=ask AWL_APPROVE=$on "$AWL" -p go >/dev/null 2>&1)
@@ -1699,8 +1700,8 @@ r = [x["content"] for x in m if x["role"] == "tool"]
 said = "does not cover it: "
 print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) else x.split(said)[1].split("\n")[0] if said in x else x.split("\n")[0][:11].split(":")[0] for x in r))' "$LOG")
     case $on in
-      safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address. | it publishes a tag. | it publishes a tag. | not a remote this project has. | it runs the project's own code with the network. | (no output)" ;;
-      off) want="not run$(printf ' | not run%.0s' 1 2 3 4 5 6 7 8 9)" ;;
+      safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address. | it publishes a tag. | it publishes a tag. | not a remote this project has. | a ref awl does not know. | it runs the project's own code with the network. | (no output)" ;;
+      off) want="not run$(printf ' | not run%.0s' 1 2 3 4 5 6 7 8 9 10)" ;;
     esac
     pushed=$(git -C "$W/safe/o.git" for-each-ref --format='%(refname)')
     [ "$got" = "$want" ] && [ -e "$W/safe/f.txt" ] && [ "$pushed" = refs/heads/main ] && ok "AWL_APPROVE=$on under -p: $got" || bad "AWL_APPROVE=$on under -p" "got '$got' want '$want'; pushed: $pushed"

@@ -9,6 +9,7 @@ pub const Repo = struct {
     public: *const fn ([]const u8) bool,
     network: bool = false,
     top: bool,
+    jobs: bool,
     guarded: *const fn () bool,
     branch: *const fn ([]const u8) bool,
     remote: *const fn (?[]const u8) ?[]const u8,
@@ -43,9 +44,11 @@ const deletes = "it can delete branches or tags on the remote";
 const pushes_tag = "it publishes a tag";
 const other_host = "a host other than github.com";
 const other_here = "an earlier part can put another repository here";
+const other_in_pipe = "another part of the pipe can put another repository here";
+const other_job = "a background job can put another repository here";
 const foreign_config = "commands can write the git config it reads";
 
-const Before = struct { other_folder: bool = false, makes_repository: bool = false, fetches: bool = false, pushes: bool = false, changes_files: bool = false };
+const Before = struct { other_folder: bool = false, makes_repository: bool = false, fetches: bool = false, pushes: bool = false, changes_files: bool = false, in_pipe: bool = false, git_in_pipe: bool = false, new_branch: []const u8 = "", may_be_skipped: bool = false };
 
 const Word = struct { text: []const u8, glob: bool = false };
 
@@ -103,6 +106,10 @@ fn line(cmd: []const u8, repo: Repo) ?[]const u8 {
                     checked_one = true;
                     nw = 0;
                     needs_command = joins;
+                    before.in_pipe = c == '|' and next != c;
+                    if (c != '&') before.new_branch = "";
+                    if (c == ';' or c == '\n') before.may_be_skipped = false;
+                    if (c == '|' and next == c) before.may_be_skipped = true;
                 }
                 if (i >= cmd.len) return if (checked_one) null else no_read;
                 i += if (joins and next == c) 2 else 1;
@@ -403,6 +410,8 @@ fn unknown(w: []const Word) []const u8 {
 fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
     var w = words;
     const eq = std.mem.eql;
+    if (!before.in_pipe) before.git_in_pipe = false;
+    const beside_git = before.git_in_pipe;
     const c = w[0].text;
     if (w[0].glob) return no_read;
     if (eq(u8, c, "cd")) {
@@ -413,8 +422,8 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
     if (has(reads_with_any_option, c)) return null;
     if (eq(u8, c, "sed")) return printedLines(w);
     if (w.len == 2 and eq(u8, w[1].text, "--version") and has(versioned, c)) return null;
+    var away = false;
     if (eq(u8, c, "git")) {
-        var away = false;
         while (w.len > 1 and w[1].text.len > 0 and w[1].text[0] == '-') {
             const o = w[1].text;
             const n: usize = if (eq(u8, o, "--no-pager") or eq(u8, o, "-P")) 1 else if (eq(u8, o, "-C") and w.len > 2) 2 else return if (std.mem.startsWith(u8, o, "-c") or std.mem.startsWith(u8, o, "--config-env")) "it sets git's config for the command" else no_option;
@@ -431,7 +440,11 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
             if (away) return "a push from another folder";
             if (before.pushes) return "a login is lent for one push in a line";
         }
-        if (!repo.top and before.changes_files and begins(w, "git clone") == 0 and (repo.network or begins(w, "git push") > 0)) return other_here;
+        if (!repo.top and begins(w, "git clone") == 0 and (repo.network or begins(w, "git push") > 0)) {
+            if (before.changes_files) return other_here;
+            if (repo.jobs) return other_job;
+            before.git_in_pipe = true;
+        }
         if (repo.network and begins(w, "git clone") == 0 and begins(w, "git push") == 0 and (away or before.makes_repository or !repo.guarded())) return foreign_config;
     }
     if (w.len > 2 and (eq(u8, c, "python") or eq(u8, c, "python3")) and eq(u8, w[1].text, "-m") and eq(u8, w[2].text, "pip")) {
@@ -453,7 +466,11 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
     if (s.args == .clone or s.args == .gh_repo) before.makes_repository = true;
     if (eq(u8, s.name, "git fetch") or eq(u8, s.name, "git pull")) before.fetches = true;
     if (eq(u8, s.name, "git push")) before.pushes = true;
-    if (changesFiles(s)) before.changes_files = true;
+    if (changesFiles(s)) {
+        if (beside_git) return other_in_pipe;
+        before.changes_files = true;
+    }
+    if (eq(u8, s.name, "git switch") or eq(u8, s.name, "git checkout")) before.new_branch = if (away or before.may_be_skipped) "" else branchMade(w[n..]);
     return null;
 }
 
@@ -463,6 +480,20 @@ fn printedLines(w: []const Word) ?[]const u8 {
     if (s.len < 2 or s[s.len - 1] != 'p' or std.mem.indexOfNone(u8, s, "0123456789,$p;") != null) return overwrites;
     for (w[3..]) |x| if (x.text.len > 0 and (x.text[0] == '-' or (x.glob and std.mem.indexOfScalar(u8, "*?[", x.text[0]) != null))) return no_option;
     return null;
+}
+
+fn branchMade(rest: []const Word) []const u8 {
+    var only: []const u8 = "";
+    for (rest, 1..) |x, after| {
+        const o = x.text;
+        if (has("-c --create -b", o)) return if (after < rest.len) rest[after].text else "";
+        if (std.mem.startsWith(u8, o, "--create=")) return o["--create=".len..];
+        if (std.mem.startsWith(u8, o, "-c") or std.mem.startsWith(u8, o, "-b")) return o[2..];
+        if (has("-q --quiet", o)) continue;
+        if (only.len > 0 or std.mem.startsWith(u8, o, "-")) return "";
+        only = o;
+    }
+    return only;
 }
 
 fn changesFiles(s: *const Spec) bool {
@@ -595,7 +626,7 @@ fn packageFrom(x: []const u8, repo: Repo) ?[]const u8 {
 
 fn goModule(x: []const u8, repo: Repo) bool {
     const host = x[0 .. std.mem.indexOfAny(u8, x, "/@") orelse x.len];
-    if (host.len == 0 or host[0] == '.' or std.mem.indexOfAny(u8, host, ".:") == null) return true;
+    if (host.len == 0 or host[0] == '.' or std.mem.indexOfAny(u8, host, ".:") == null or (host.len == x.len and std.mem.endsWith(u8, x, ".go"))) return true;
     return publicHost(host) and repo.public(host);
 }
 
@@ -690,17 +721,12 @@ fn push(p: []const []const u8, repo: Repo, before: Before) ?[]const u8 {
             const b = if (std.mem.startsWith(u8, side, "refs/heads/")) side["refs/heads/".len..] else side;
             if (b.len == 0 or n == 2) return no_read;
             for (b) |c| if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "._/-", c) != null)) return "a ref awl does not know";
-            if (b.len == side.len and noBranch(b)) return "a ref awl does not know";
             if (std.mem.startsWith(u8, b, "refs/") or std.mem.startsWith(u8, b, "tags/") or std.mem.eql(u8, b, "tag") or repo.tag(b)) return pushes_tag;
-            if (before.fetches and n == 0 and b.len == side.len and !std.mem.eql(u8, b, "HEAD") and !repo.branch(b)) return pushes_tag;
+            const is_branch = n > 0 or b.len < side.len or std.mem.eql(u8, b, "HEAD") or std.mem.eql(u8, b, before.new_branch) or repo.branch(b);
+            if (!is_branch) return if (before.fetches) pushes_tag else "a ref awl does not know";
         }
     }
     return null;
-}
-
-fn noBranch(ref: []const u8) bool {
-    if (std.mem.endsWith(u8, ref, "_HEAD")) return true;
-    return has("notes stash remotes heads replace bisect original rewritten worktree", ref[0 .. std.mem.indexOfScalar(u8, ref, '/') orelse ref.len]);
 }
 
 fn remoteName(x: []const u8) bool {
@@ -836,7 +862,8 @@ fn isTag(name: []const u8) bool {
 fn refThere(comptime kind: []const u8, name: []const u8) bool {
     const unknown_ref = !std.mem.eql(u8, kind, "heads");
     var pb: [4600]u8 = undefined;
-    if (sandbox.kindOf(std.fmt.bufPrint(&pb, "{s}/refs/" ++ kind ++ "/{s}", .{ sandbox.gitdir, name }) catch return unknown_ref) != 0) return true;
+    const there = sandbox.kindOf(std.fmt.bufPrint(&pb, "{s}/refs/" ++ kind ++ "/{s}", .{ sandbox.gitdir, name }) catch return unknown_ref);
+    if (there == std.os.linux.S.IFREG or (there != 0 and unknown_ref)) return true;
     const file = std.fmt.bufPrint(&pb, "{s}/packed-refs", .{sandbox.gitdir}) catch return unknown_ref;
     if (sandbox.kindOf(file) == 0) return false;
     const b = std.heap.page_allocator.alloc(u8, 16 << 20) catch return unknown_ref;
@@ -846,5 +873,5 @@ fn refThere(comptime kind: []const u8, name: []const u8) bool {
 }
 
 pub fn here() Repo {
-    return .{ .cwd = @import("tools.zig").workdir(), .top = std.mem.eql(u8, @import("tools.zig").workdir(), sandbox.root), .public = leadsToPublic, .guarded = isGuarded, .branch = isBranch, .remote = guardedRemote, .tag = isTag };
+    return .{ .cwd = @import("tools.zig").workdir(), .top = std.mem.eql(u8, @import("tools.zig").workdir(), sandbox.root), .jobs = @import("tools.zig").shellJobs() > 0, .public = leadsToPublic, .guarded = isGuarded, .branch = isBranch, .remote = guardedRemote, .tag = isTag };
 }
