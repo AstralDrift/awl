@@ -28,9 +28,9 @@ the model gets says why (see [Tool results](#tool-results)).
 - **stdout**: the model's text. Each reply that has text goes on its own line, and the final reply
   comes last. An answer that awl asked the model to go over again ([using.md](using.md#doubts)) is not there but on
   stderr; when no other comes, also when the run then fails, it is printed after all. A program that kills awl by a time
-  limit of its own may do so while awl waits for that: `AWL_DEADLINE` ends the wait in time. awl may add a part that
-  starts with `Not settled:` to the final reply, after an empty line: guesses and open questions the model did not settle ([using.md](using.md#doubts)). `AWL_DOUBTS=off` leaves it out, for a caller
-  that reads the reply as data.
+  limit of its own may do so while awl waits for that: `AWL_DEADLINE` ends the wait in time. With `AWL_DOUBTS=on` awl may add a part that
+  starts with `Not settled:` to the final reply, after an empty line: guesses and open questions the model did not settle
+  ([using.md](using.md#doubts)). It is off by default (on in v0.9.0): a caller that reads the reply as data needs no setting.
 - **stderr**: progress for people (tool lines, notes, errors). Not a stable format.
 - **Exit status**:
 

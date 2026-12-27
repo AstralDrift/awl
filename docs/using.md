@@ -587,8 +587,8 @@ change, and say in the answer what was guessed or not verified. It depends on wh
   first and briefly, claim only what the sources say.
 - With `-p` and in a background agent a sixth rule says that nobody will answer questions: go on until the task is
   done or cannot be done, take the most sensible reading of what is unclear, and say so.
-- Both end with a rule on [doubts](#doubts): a question that decides whether the work is right is settled before the
-  model builds on an answer to it. `AWL_DOUBTS=off` leaves it out, and so does a window known to be under 64K tokens.
+- With `AWL_DOUBTS=on` both end with a rule on [doubts](#doubts): a question that decides whether the work is right is
+  settled before the model builds on an answer to it. A window known to be under 64K tokens leaves it out.
 - A subagent reads and answers, so it gets the rules on checking and on saying what was guessed, and that nobody will
   answer it.
 
@@ -628,10 +628,15 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
 ## Doubts
 
 A model often writes down the very question that decides whether its work is right ("a line with only spaces is
-unlikely"), picks an answer, tests only that one and says it is done. awl holds the model to those words: a doubt is
-settled by a check, or it is named in the answer. It is on by default and not measured on a live model yet.
-`AWL_DOUBTS=off` turns all of this off, and `AWL_DOUBTS=ask` puts one general question before the end of a `-p` run in
-its place ([settings.md](settings.md)).
+unlikely"), picks an answer, tests only that one and says it is done. With `AWL_DOUBTS=on` awl holds the model to those words: a
+doubt is settled by a check, or it is named in the answer. All of this section is about that setting.
+`AWL_DOUBTS=ask` puts one general question before the end of a `-p` run in its place ([settings.md](settings.md)).
+
+It is off by default, as it did not lead to more solved tasks. On 21 benchmark tasks (17 that awl v0.8.0 had missed and
+4 that it had solved, one try each, Muse Glimmer 1.5), awl without it solved 11, with it 11, and 10 with the sorting
+described below, for 41% and 60% more tokens and 43% and 70% more time. One try is noisy: a difference of a few tasks
+either way could be hidden. Turn it on when you want the guesses that the model did not settle named in the answer. What
+that is worth to a reader the test did not measure.
 
 - **Which.** awl reads the model's reasoning and its text as they come, for sentences in which it guesses ("I'll
   assume", "unlikely", "should be fine") or leaves a question and leans to an answer ("the spec doesn't say …,

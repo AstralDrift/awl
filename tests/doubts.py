@@ -42,7 +42,8 @@ class Run:
         srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", self.log, *server], stdout=subprocess.PIPE, text=True)
         e = {x: v for x, v in os.environ.items() if not x.startswith("AWL_")}
         e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_CONFIG_HOME="/nonexistent", HOME=self.d, AWL_AGY="off",
-                 **{"XDG_STATE_HOME": f"{self.d}/state", "AWL_SANDBOX": "off", **(env or {})})
+                 **{"XDG_STATE_HOME": f"{self.d}/state", "AWL_SANDBOX": "off", "AWL_DOUBTS": "on", **(env or {})})
+        e = {k: v for k, v in e.items() if v is not None}
         try:
             p = subprocess.Popen([AWL, *args], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if during:
@@ -227,11 +228,12 @@ def question():
 
 
 def off():
-    """AWL_DOUBTS=off: no word of it in a request, and none after the answer."""
-    r = Run(WRITE, todo(("a", "doubt")), {"content": "Done."}, {"content": "never asked for"}, env={"AWL_DOUBTS": "off"})
-    same((len(r.sent), r.out), (3, "Done.\n"))
-    assert "doubt" not in json.dumps(r.reqs[0]).lower(), "in the first request"
-    same(r.sent[-1][-1]["content"], 'unknown status "doubt" for "a"; use pending, doing, done or skip')
+    """AWL_DOUBTS=off, and no AWL_DOUBTS: no word of it in a request, and none after the answer."""
+    for how in ("off", None):
+        r = Run(WRITE, todo(("a", "doubt")), {"content": "Done."}, {"content": "never asked for"}, env={"AWL_DOUBTS": how})
+        same((len(r.sent), r.out), (3, "Done.\n"))
+        assert "doubt" not in json.dumps(r.reqs[0]).lower(), "in the first request"
+        same(r.sent[-1][-1]["content"], 'unknown status "doubt" for "a"; use pending, doing, done or skip')
 
 
 def recorded():
