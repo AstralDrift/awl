@@ -134,6 +134,9 @@ jobs:
       - name: Offline arena Terminal-Bench start test (tb.sh says what is missing, against stubs)
         if: matrix.part == 'core'
         run: bash arena/test_tb.sh
+      - name: Offline arena dogfood test (a run over its budget is stopped, and no other process)
+        if: matrix.part == 'core'
+        run: bash arena/test_dogfood.sh
 
   # `test (ubuntu-24.04)` is the name the ruleset for main requires, for all parts together. It runs whatever
   # happened to them (a skipped job would count as passed) and fails unless every one passed.

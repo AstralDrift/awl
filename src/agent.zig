@@ -543,6 +543,7 @@ pub fn init(cwd: []const u8) void {
     endPart(.rest);
     tellEffortFiles();
     doubts.task = &userWords;
+    doubts.fileSum = &fileSum;
 }
 
 fn gaveSkills(dir: []const u8, bytes: usize, found: []const skills.Skill, listed: usize) void {
@@ -972,6 +973,14 @@ pub fn resume_(path: []const u8) !usize {
     return n;
 }
 
+fn fileSum(path: []const u8) ?u64 {
+    var b = Buf.init(16 << 20);
+    defer b.free();
+    const room = b.extend(16 << 20);
+    const text = readGit(path, room) catch return null;
+    return if (text.len == room.len) null else std.hash.Wyhash.hash(0, text);
+}
+
 fn userWords(o: *Buf) void {
     var region = Buf.init(1 << 30);
     defer region.free();
@@ -986,6 +995,10 @@ fn userWords(o: *Buf) void {
     o.add(note_said.b.items());
 }
 
+fn startsRun(i: usize) bool {
+    return !recs[i].awl and std.mem.startsWith(u8, message(i), "{\"role\":\"user\"");
+}
+
 fn recallDoubts() void {
     doubts.clear();
     doubts.over = session.ended == .no;
@@ -998,7 +1011,7 @@ fn recallDoubts() void {
     var from: usize = n_msgs;
     while (from > 0) {
         from -= 1;
-        if (!recs[from].awl and std.mem.startsWith(u8, message(from), "{\"role\":\"user\"")) break;
+        if (recs[from].run_before == .told and startsRun(from)) break;
     }
     for (0..n_msgs) |i| {
         const m = message(i);
@@ -1012,6 +1025,12 @@ fn recallDoubts() void {
             continue;
         }
         if (recs[i].awl) doubts.recallAsked(text);
+        if (startsRun(i)) {
+            const over = doubts.over;
+            doubts.over = recs[i].run_before == .no;
+            doubts.newRun();
+            doubts.over = over;
+        }
         if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
         if (doubts.isSorting(text, j.tool_calls != null)) {
             _ = doubts.sort(text);
@@ -1020,9 +1039,10 @@ fn recallDoubts() void {
             if (j.reasoning_content) |r| doubts.scan(r.v);
             doubts.scan(text);
         }
-        for (j.tool_calls orelse &.{}) |c| if (doubts.did(c.function.name.v, c.function.arguments.v)) {
-            doubts.acted = true;
-        };
+        for (j.tool_calls orelse &.{}) |c| {
+            if (doubts.did(c.function.name.v, c.function.arguments.v)) doubts.acted = true;
+            if (std.mem.eql(u8, c.function.name.v, "bash")) doubts.cameOut(null, doubts.not_known, null);
+        }
     }
 }
 
@@ -1937,6 +1957,8 @@ pub fn run() Outcome {
             bufm.str(w, @import("agents.zig").cutUtf8(unsettled.items(), 8 << 10));
         }
         if (doubts.record.len > 0) w.print(",\"doubts\":[{s}]", .{doubts.record.items()});
+        if (doubts.changed_late.len > 0) w.print(",\"changed_late\":[{s}]", .{doubts.changed_late.items()});
+        doubts.changed_late.reset();
         if (doubts.unrecorded > 0) w.print(",\"doubts_left_out\":{d}", .{doubts.unrecorded});
         doubts.unrecorded = 0;
         doubts.record.reset();
@@ -1948,6 +1970,7 @@ pub fn run() Outcome {
 fn tellUnsettled(o: *Buf) doubts.Count {
     didWork(null);
     const c = doubts.finish(o, ui.reply.items());
+    defer if (c.bad > 0) ui.note("{d} doubt{s} closed with a command that failed or had not ended{s}", .{ c.bad, if (c.bad == 1) "" else "s", if (session.fd < 0) "" else ": awl log SESSION --doubts" });
     if (o.len == 0) return c;
     ui.addToReply(o.items());
     if (pending_note.len > 0) pending_note.byte('\n');
@@ -1960,9 +1983,11 @@ fn didWork(call: ?bool) void {
     if (if (ui.oneshot) call orelse false else call == null and undo.current() != 0 and undo.newest() == undo.current()) doubts.acted = true;
 }
 
-fn ranNow(name: []const u8, args: []const u8, ok: bool) void {
-    if (!ok and !std.mem.eql(u8, name, "bash")) return;
+fn ranNow(name: []const u8, args: []const u8, ok: bool, ev: *const ToolEv) void {
+    const bash = std.mem.eql(u8, name, "bash");
+    if (!ok and !bash) return;
     if (doubts.did(name, args)) didWork(true);
+    if (bash) doubts.cameOut(ev.exit, @tagName(ev.status), ev.job);
 }
 
 fn roomToSettle(step: usize) bool {
@@ -2389,7 +2414,7 @@ fn runSteps() Outcome {
             };
             if (r.open_items) |count| open_items = count;
             ev.finish(c.name.get(), tool_t0, r.ok, false);
-            if (ev.started()) ranNow(c.name.get(), if (plan.on and plan.strip(c.args.items(), &res_plan)) res_plan.items() else c.args.items(), r.ok);
+            if (ev.started()) ranNow(c.name.get(), if (plan.on and plan.strip(c.args.items(), &res_plan)) res_plan.items() else c.args.items(), r.ok, &ev);
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
             ev.own = own;
@@ -2537,7 +2562,7 @@ const Thens = struct {
             };
             var own = tools.own_at;
             ev.finish("bash", t0, r.ok, cancelled);
-            if (ev.started()) ranNow("bash", args, r.ok);
+            if (ev.started()) ranNow("bash", args, r.ok, &ev);
             const mark = "[interrupted by user]";
             const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
             if (was) sbuf.truncate(sbuf.len - mark.len);
