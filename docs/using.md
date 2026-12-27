@@ -472,8 +472,8 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   last eight that ended stay listed. The preview shows the end of the output (`space` for
   the full screen) under the same check as a running command's live lines, control codes left out. Of a log over
   64 KB it reads the last 64 KB and leaves out the first 16 KB of those: they may be the rest of a key (one longer than that could still show its end). `x` asks, then stops the job
-  with every process in its group: SIGTERM, and SIGKILL after half a second. The status line and the state line
-  count the jobs that run.
+  with every process in its session (also what `timeout` runs there, not what called `setsid`): SIGTERM, and SIGKILL after
+  half a second. The status line and the state line count the jobs that run.
 - ← also opens the view while a turn runs (with nothing typed ahead). The turn keeps going behind
   it: this session shows as running, and its output is printed when you leave the view. `esc`
   closes the view and does not stop the turn; Ctrl-C there closes it too. Opening or forking

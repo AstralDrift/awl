@@ -264,7 +264,7 @@ def two():
     for (_, pid, stop), names in zip(said, ("abc", "def")):
         assert alive(int(pid)), pid
         subprocess.run(["bash", "-c", stop], check=True)
-        assert all(gone(r.pid(n)) and (r.terms(n) == 1 or n == "f") for n in names), (stop, [(n, alive(r.pid(n)), r.terms(n)) for n in names])
+        assert all(gone(r.pid(n)) and (r.terms(n) == 1 or n == "f" and r.terms(n) > 0) for n in names), (stop, [(n, alive(r.pid(n)), r.terms(n)) for n in names])
 
 
 @check("a job that holds its output by another descriptor alone is told, with no command to stop it")
