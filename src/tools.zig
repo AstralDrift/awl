@@ -100,7 +100,7 @@ pub var ask: ?*const fn () Answer = null;
 /// earlier. env: a setting (AWL_NETWORK=off). no_terminal: nobody could be asked. sandbox: outside
 /// what the sandbox allows, or no sandbox to run in. awl: a limit of awl's own.
 pub const Status = enum { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut };
-pub const By = enum { none, user, mode, prefix, env, no_terminal, sandbox, awl };
+pub const By = enum { none, user, mode, prefix, safe, env, no_terminal, sandbox, awl };
 pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, login: @import("gitlogin.zig").Lent = .none, early_ms: ?u64 = null, trees: [2]?[40]u8 = .{ null, null }, job: ?usize = null } = .{};
 
 fn treeSeen(i: usize) void {
@@ -304,6 +304,36 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
     }
 }
 
+pub var approve_safe = false;
+pub const approve_hint = "A command that awl knows to destroy nothing (git fetch, an install, a read with curl, an ordinary git push that needs no login) runs without asking the user, with network: true too. Write such commands plainly, with no $ and no script around them. Others ask.";
+
+pub fn parseApprove(s: []const u8) ?bool {
+    if (std.ascii.eqlIgnoreCase(s, "safe")) return true;
+    return if (std.ascii.eqlIgnoreCase(s, "off")) false else null;
+}
+
+fn approved(name: []const u8, text: []const u8, network: bool) ?approve.Decision {
+    if (!approve_safe or mode == .plan or !sandbox.on) return null;
+    const kind: approve.Kind = if (std.mem.eql(u8, name, "bash")) (if (network) .network else .command) else if (std.mem.eql(u8, name, "fetch")) .url else return null;
+    return approve.decide(kind, text, approve.here());
+}
+
+fn askWhy(d: ?approve.Decision, what: []const u8, reason: []const u8) void {
+    const S = struct {
+        var why: [2048]u8 = undefined;
+        var row: [400]u8 = undefined;
+    };
+    ask_why = what;
+    ask_reason = reason;
+    const w = (d orelse return).why;
+    ask_why = std.fmt.bufPrint(&S.why, "{s}{s}/approve safe does not cover it: {s}.", .{ what, if (what.len > 0) " " else "", w }) catch what;
+    ask_reason = std.fmt.bufPrint(&S.row, "{s} ({s})", .{ reason, w }) catch reason;
+}
+
+fn refusedWhy(d: ?approve.Decision, out: *Buf) void {
+    if (d) |x| out.print(" AWL_APPROVE=safe, which runs what awl knows to destroy nothing, does not cover it: {s}.", .{x.why});
+}
+
 /// May this file change or command run? false: refused, and `out` says why.
 fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) error{Cancel}!bool {
     if (verdict.by == .none) verdict.by = .mode; // unless a guarded-file question was answered first
@@ -313,10 +343,16 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
         return false;
     }
     if (!modeAsks(changes_files) or (changes_files and guard_ok)) return true;
+    const judged = if (changes_files) null else approved(name, text, sandbox.net);
+    if (judged) |d| if (d.run) {
+        verdict.by = .safe;
+        return true;
+    };
     const f = ask orelse {
         // nobody to ask (awl -p): a mode refuses what it would have asked about (plan's commands run read-only)
         if (mode == .plan) return true;
         out.print("not {s}: {s} mode needs the user's yes for this {s} call and there is no terminal to ask in (awl -p). The user can run with AWL_MODE=auto to allow it.", .{ if (changes_files) "written" else "run", @tagName(mode), name });
+        refusedWhy(judged, out);
         refuse(.no_terminal);
         return false;
     };
@@ -324,7 +360,8 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
         verdict.by = .prefix;
         return true;
     }
-    ask_reason = if (changes_files) "change a file" else "run a command";
+    askWhy(judged, "", if (changes_files) "change a file" else "run a command");
+    defer ask_why = "";
     switch (askFor(f, if (changes_files) "file" else "command", name, text)) {
         .yes => return true,
         .always => {
@@ -842,7 +879,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             out.print("\n[no login for this command: {s}. Tell the user, and do not look for another way to log in]", .{advice});
         }
         if (online) {
-            out.add(if (mode == .full) "\n[ran with network, allowed by full access mode" else "\n[ran with network, approved by the user for this command only");
+            out.add(if (verdict.by == .safe) "\n[ran with network, allowed by the user's setting for commands that destroy nothing" else if (mode == .full) "\n[ran with network, allowed by full access mode" else "\n[ran with network, approved by the user for this command only");
             gitlogin.lent(out);
             out.add("]");
         }
@@ -1520,6 +1557,7 @@ fn bgReady(b: *const Bg) bool {
     return (sys.check(sys.poll(&f, 1, 0)) catch 0) > 0;
 }
 
+const approve = @import("approve.zig");
 const sandbox = @import("sandbox.zig");
 const summary = @import("summary.zig");
 const session = @import("session.zig");
@@ -1752,7 +1790,7 @@ var ro_once = false;
 fn tellPushes(out: *Buf) void {
     if (gitlogin.lent_by != .full) return;
     gitlogin.finish();
-    var all = gitlogin.pushes();
+    var all = gitlogin.told();
     while (all.next()) |x| {
         const what = if (x.sure) "pushed" else "may have pushed";
         const unsure = if (x.sure) "" else "; awl did not get the host's answer";
@@ -1762,20 +1800,31 @@ fn tellPushes(out: *Buf) void {
     gitlogin.pushesSaid();
 }
 
-/// A command that wants the network: the user approves this one call, in every mode but full
-/// (the question shows the exact command). With nobody to ask, no.
 fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!bool {
     if (mode == .full) {
         verdict.by = .mode;
         return true;
     }
+    var judged = approved(name, cmd, true);
+    if (judged) |d| if (d.run and try gitlogin.needsLogin()) {
+        judged = .{ .run = false, .why = "it needs your login" };
+    };
+    if (judged) |d| if (d.run) {
+        verdict.by = .safe;
+        return true;
+    };
+    return askNetwork(name, cmd, judged, out);
+}
+
+fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out: *Buf) error{Cancel}!bool {
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
+        if (judged != null) out.byte('.');
+        refusedWhy(judged, out);
         refuse(.no_terminal);
         return false;
     };
-    ask_why = if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.";
-    ask_reason = if (gitlogin.asks.len > 0) gitlogin.asks else "use the network";
+    askWhy(judged, if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.", if (gitlogin.asks.len > 0) gitlogin.asks else "use the network");
     asking_once = true;
     defer {
         asking_once = false;
@@ -1857,6 +1906,11 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         const rooted = std.mem.startsWith(u8, rest, "/");
         u.base = if (rooted) rest else "/";
         http.resolve(&u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
+        if (verdict.by == .safe and !approve.publicIp(u.ip)) {
+            var why: [80]u8 = undefined;
+            const d: approve.Decision = .{ .run = false, .why = std.fmt.bufPrint(&why, "it leads to {d}.{d}.{d}.{d}, not a public address", .{ u.ip[0], u.ip[1], u.ip[2], u.ip[3] }) catch "" };
+            if (!try askNetwork("fetch", url, d, out)) return false;
+        }
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
