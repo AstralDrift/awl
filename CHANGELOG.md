@@ -173,6 +173,9 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   it was of another folder. It was passed over until the view was opened again.
 - In full screen a picker (`/resume`, `/model`) that is open at a stop and `fg` is drawn again in its place, not further
   down over the prompt.
+- Over HTTPS, a request of more than 16 KB could lose its last bytes, up to 44 of them, and awl then waited for an answer that never came: about
+  one such request in 380. Zig's TLS client drops what does not fit when it is flushed; awl no longer gives it more than one record holds.
+  This held for model requests, and for a `git push` with awl's login.
 
 ## v0.8.0
 
