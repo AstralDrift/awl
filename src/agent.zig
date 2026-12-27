@@ -525,6 +525,7 @@ pub fn init(cwd: []const u8) void {
     if (osName(&ob, &nb)) |os| bufm.escape(&head, std.fmt.bufPrint(&tb, "\nSystem: {s}{s}", .{ os, if (sys.exists("/.dockerenv") or sys.exists("/run/.containerenv")) ", in a container" else "" }) catch "");
     var sb: [1024]u8 = undefined;
     if (sandbox.on) bufm.escape(&head, std.fmt.bufPrint(&tb, "\nCommands run in a sandbox: {s}.", .{sandbox.describe(&sb)["sandbox: ".len..]}) catch "") else if (!sandbox.missing) bufm.escape(&head, if (sandbox.no_net) "\nCommands run without a sandbox; the network is reachable, but a command with network: true is refused (AWL_NETWORK=off)." else "\nCommands run with no sandbox; host network."); // missing bwrap: every command is refused, so no network fact
+    if (tools.approve_safe and sandbox.on) bufm.escape(&head, "\n" ++ tools.approve_hint);
     // AWL_ADVISOR: one line, only then, so the request without an advisor is unchanged. The tool's
     // description alone did not get a local Qwen to ask (0 of 1 unprompted runs on a security task).
     if (tools.advisorOn()) bufm.escape(&head, "\n" ++ tools.advisor_hint);
@@ -1366,6 +1367,19 @@ const image_gone = "[image elided to save context; read its file again to see it
 const elided = "[old tool output elided to save context; rerun the tool if you need it]"; // no view (sessions off)
 const elided_at = "[old tool output elided to save context; it is in {s} lines {d}-{d}: read it there (offset={d}, limit={d}) instead of rerunning the tool]";
 
+fn stringEnd(json: []const u8) ?usize {
+    if (json.len == 0 or json[0] != '"') return null;
+    var i: usize = 1;
+    while (i < json.len and json[i] != '"') i += if (json[i] == '\\') 2 else 1;
+    return if (i < json.len) i else null;
+}
+
+test "stringEnd: the closing quote, past escaped ones" {
+    for ([_]struct { []const u8, ?usize }{ .{ "\"ab\",\"x\"", 3 }, .{ "\"a\\\"b\",", 5 }, .{ "\"a\\\\\",\"", 4 }, .{ "\"a\\\"", null }, .{ "\"a\\", null }, .{ "7", null }, .{ "", null } }) |c| {
+        try std.testing.expectEqual(c[1], stringEnd(c[0]));
+    }
+}
+
 /// When the prompt passes 60% of the window, replace the oldest large tool
 /// outputs with a placeholder until the estimate drops under 40%. The last
 /// 8 messages are never touched. The session log keeps the full text.
@@ -1393,9 +1407,8 @@ fn elide() void {
         new_offs[i] = nb.len;
         const est = used - used * saved / before;
         if (i + 8 < n_msgs and est > target and m.len > 400 and !isChecklist(i, m) and std.mem.startsWith(u8, m, tool_prefix)) {
-            // the id is the JSON string right after the prefix (ids never contain quotes)
             const rest = m[tool_prefix.len..];
-            if (rest.len > 1 and rest[0] == '"') if (std.mem.indexOfScalarPos(u8, rest, 1, '"')) |q| {
+            if (stringEnd(rest)) |q| {
                 const before_len = nb.len;
                 nb.add("," ++ tool_prefix);
                 nb.add(rest[0 .. q + 1]);
@@ -1410,7 +1423,7 @@ fn elide() void {
                 saved += (end - start) -| (nb.len - before_len);
                 count += 1;
                 continue;
-            };
+            }
         }
         if (i + 8 < n_msgs and est > target and image.urlBytes(m).n > 0) { // an old image: a marker
             const before_len = nb.len;
@@ -4754,7 +4767,7 @@ fn stripReasoning(upto: usize) void {
             }
             if (j < m.len) {
                 var gone = sizeOf(m[k .. j + 1]);
-                gone.reasoning = j - k - reasoning_key.len;
+                gone.reasoning = wordsIn(m[k + reasoning_key.len .. j], true);
                 shrunkBy(gone);
                 std.mem.copyForwards(u8, all[to..][0..k], m[0..k]);
                 to += k;
@@ -5328,6 +5341,44 @@ test "reasoning window strips the oldest turns' reasoning, escaped quotes and al
     try std.testing.expectEqualStrings("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[]}", message(3));
 }
 
+test "elide: the trimmed message is JSON with the call's own id, a double quote in it too" {
+    const saved = .{ elide_on, ctx_limit };
+    defer elide_on, ctx_limit = saved;
+    defer clear();
+    clear();
+    add("{\"role\":\"user\",\"content\":\"go\"}", .{});
+    for (0..20) |_| add("{\"role\":\"tool\",\"tool_call_id\":\"a\\\"b\\\\\",\"content\":\"" ++ "some words " ** 90 ++ "\"}", .{});
+    elide_on = true;
+    guess(history, n_msgs);
+    ctx_limit = ctxTokens() * 10 / 7;
+    elide();
+    const M = struct { role: []const u8, tool_call_id: []const u8, content: []const u8 };
+    var cut: usize = 0;
+    for (1..n_msgs) |i| {
+        const m = try std.json.parseFromSlice(M, std.testing.allocator, message(i), .{});
+        defer m.deinit();
+        try std.testing.expectEqualStrings("a\"b\\", m.value.tool_call_id);
+        cut += @intFromBool(std.mem.startsWith(u8, m.value.content, "[old tool output elided"));
+    }
+    try std.testing.expect(cut > 0 and cut <= 12);
+}
+
+test "the reasoning window takes from the count what the dropped reasoning put in" {
+    const saved = keep_reasoning;
+    defer keep_reasoning = saved;
+    defer clear();
+    clear();
+    add("{\"role\":\"user\",\"content\":\"go\"}", .{});
+    add("{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"look at the parser\"}", .{});
+    const older = history.reasoning;
+    add("{\"role\":\"assistant\",\"content\":\"\",\"reasoning_content\":\"now run every test of the parser again\"}", .{});
+    const both = history.reasoning;
+    try std.testing.expect(older > 0 and both > older);
+    keep_reasoning = 1;
+    dropOldReasoning();
+    try std.testing.expectEqual(both - older, history.reasoning);
+}
+
 fn pushAssistant(step: usize) void {
     @import("summary.zig").steps += 1;
     // Room for everything below at its longest (an escaped byte is at most 6): a message cut at the
@@ -5424,6 +5475,7 @@ const ToolEv = struct {
     exit: ?u32 = null,
     job: ?usize = null,
     network: bool = false,
+    login: @TypeOf(tools.verdict.login) = .none,
     early: ?u64 = null,
     foot: u32 = 0,
     own: usize = 0,
@@ -5436,6 +5488,7 @@ const ToolEv = struct {
         e.ms = (sys.nowNs() - t0) / std.time.ns_per_ms;
         e.by = tools.verdict.by;
         e.network = tools.verdict.network;
+        e.login = tools.verdict.login;
         e.early = tools.verdict.early_ms;
         e.trees = tools.verdict.trees;
         e.job = tools.verdict.job;
@@ -5471,6 +5524,7 @@ const ToolEv = struct {
         if (e.exit) |x| w.print(",\"exit\":{d}", .{x});
         if (e.job) |j| w.print(",\"job\":{d}", .{j});
         if (e.network) w.add(",\"net\":true");
+        if (e.login != .none) w.print(",\"login\":\"{s}\"", .{@tagName(e.login)});
         if (e.early) |x| w.print(",\"early\":{d}", .{x});
         if (e.then) |k| w.print(",\"then\":{d}", .{k});
         if (e.by != .none) w.print(",\"by\":\"{s}\"", .{@tagName(e.by)});

@@ -1670,6 +1670,70 @@ else
   skip "permission modes under -p (no bwrap)"
 fi
 
+# 2g3. AWL_APPROVE=safe under -p: what awl knows to destroy nothing runs, with the network too; the rest is refused
+# with the reason, since nobody can answer. Off (the default), Supervised refuses both commands.
+if [ -x /usr/bin/bwrap ]; then
+  cat >"$W/safe.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"readlink /proc/self/ns/net","network":true}},
+                {"name":"bash","arguments":{"command":"git push origin +main","network":true}},
+                {"name":"bash","arguments":{"command":"cat f.txt"}},
+                {"name":"bash","arguments":{"command":"cat f.txt; rm f.txt"}},
+                {"name":"fetch","arguments":{"url":"http://127.0.0.1:1/"}},
+                {"name":"bash","arguments":{"command":"git push origin loose","network":true}},
+                {"name":"bash","arguments":{"command":"git push origin packed","network":true}},
+                {"name":"bash","arguments":{"command":"git push nowhere","network":true}},
+                {"name":"bash","arguments":{"command":"git push origin dir","network":true}},
+                {"name":"bash","arguments":{"command":"make test","network":true}},
+                {"name":"bash","arguments":{"command":"git push -q origin main","network":true}}]},
+ {"content":"end"}]
+EOF2
+  mkdir -p "$W/safe/sub" && echo KEPT >"$W/safe/f.txt"
+  (cd "$W/safe" && git init -q -b main && git init -q --bare o.git && git remote add origin "$W/safe/o.git" && git add f.txt &&
+    git -c user.name=t -c user.email=t@t commit -qm x && git tag packed && git pack-refs --all && git tag loose && git branch dir/one)
+  for on in safe off; do
+    serve "$W/safe.json"
+    (cd "$W/safe" && AWL_MODE=ask AWL_APPROVE=$on "$AWL" -p go >/dev/null 2>&1)
+    got=$(python3 -c '
+import json, os, sys
+m = json.loads(open(sys.argv[1]).readlines()[-1])["messages"]
+r = [x["content"] for x in m if x["role"] == "tool"]
+said = "does not cover it: "
+print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) else x.split(said)[1].split("\n")[0] if said in x else x.split("\n")[0][:11].split(":")[0] for x in r))' "$LOG")
+    case $on in
+      safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address. | it publishes a tag. | it publishes a tag. | not a remote this project has. | a ref awl does not know. | it runs the project's own code with the network. | (no output)" ;;
+      off) want="not run$(printf ' | not run%.0s' 1 2 3 4 5 6 7 8 9 10)" ;;
+    esac
+    pushed=$(git -C "$W/safe/o.git" for-each-ref --format='%(refname)')
+    [ "$got" = "$want" ] && [ -e "$W/safe/f.txt" ] && [ "$pushed" = refs/heads/main ] && ok "AWL_APPROVE=$on under -p: $got" || bad "AWL_APPROVE=$on under -p" "got '$got' want '$want'; pushed: $pushed"
+    stop
+  done
+  if getent hosts awl-e2e.test >/dev/null 2>&1; then # a public-looking name that leads to this computer
+    echo '[{"tool_calls":[{"name":"fetch","arguments":{"url":"http://awl-e2e.test:1/"}},{"name":"bash","arguments":{"command":"curl http://awl-e2e.test:1/","network":true}}]},{"content":"end"}]' >"$W/inside.json"
+    serve "$W/inside.json"
+    (cd "$W/safe" && AWL_APPROVE=safe "$AWL" -p go >/dev/null 2>&1)
+    got=$(tail -1 "$LOG")
+    [[ $got == *"does not cover it: it leads to 127.0.0.1, not a public address."* && $got == *"does not cover it: its address is not known to be a public one."* ]] && ok "AWL_APPROVE=safe: a name that leads to this computer is refused, for fetch and curl" || bad "AWL_APPROVE=safe: a name that leads here" "$got"
+    stop
+  else
+    skip "AWL_APPROVE=safe: a name that leads here (no awl-e2e.test in /etc/hosts)"
+  fi
+  # a repository that a command makes in the folder awl runs in: its config, and so its origin, is the model's
+  cat >"$W/own.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"git init -q && git remote add origin ../o.git && echo MADE"}},
+                {"name":"bash","arguments":{"command":"git push origin main","network":true}}]},{"content":"end"}]
+EOF2
+  serve "$W/own.json"
+  (cd "$W/safe/sub" && AWL_APPROVE=safe "$AWL" -p go >/dev/null 2>&1)
+  got=$(tail -1 "$LOG")
+  [[ $got == *MADE* && $got == *"does not cover it: awl cannot tell where the push goes."* ]] && ok "AWL_APPROVE=safe: a push from a repository the model made is refused" || bad "AWL_APPROVE=safe: the model's own repository" "$got"
+  stop
+else
+  skip "AWL_APPROVE under -p (no bwrap)"
+fi
+out=$(cd "$W/proj" && AWL_APPROVE=all "$AWL" -p go 2>&1)
+rc=$?
+[ $rc -eq 2 ] && [[ $out == *"AWL_APPROVE must be safe or off"* ]] && ok "AWL_APPROVE with another value: nothing runs" || bad "AWL_APPROVE=all" "rc=$rc $out"
+
 # 2h. one connection for the whole run when the server keeps it open (HTTP/1.1 keep-alive):
 # no TCP connect or TLS handshake per turn; the models lookup at start shares it too
 serve "$W/loop.json" --keepalive 1
@@ -1696,6 +1760,15 @@ if [ -r "$W/c.pem" ]; then
   out=$(cd "$W/proj" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=$W/c.pem "$AWL" -p go 2>"$W/err")
   ms=$(gap)
   [ "$out" = "done" ] && [ "$(wc -l <"$LOG")" -eq 21 ] && [ "$ms" -lt 20 ] && ok "keep-alive over https: 21 turns ${ms} ms apart, no delayed-ACK stall" || bad "https keep-alive turn gap" "out=$out ms=$ms (40 ms a turn is a delayed ACK) $(tail -2 "$W/err")"
+  # Every size of request goes out whole: 60 requests that each grow by some 380 bytes, from ten lengths of prompt,
+  # come past every remainder of a TLS record. Of 44 in 16,600 remainders the end was lost, and awl waited for an answer.
+  python3 -c 'import json; print(json.dumps([{"tool_calls":[{"name":"read","arguments":{"path":"hello.txt"}}]}]*60+[{"content":"done"}]))' >"$W/sizes.json"
+  got=
+  for pad in $(seq 1 40 361); do
+    serve "$W/sizes.json" --keepalive 1 --cert "$W/c.pem" --key "$W/k.pem"
+    got+=" $(cd "$W/proj" && AWL_URL=https://localhost:$PORT AWL_CA_FILE=$W/c.pem timeout 10 "$AWL" -p "$(printf "%0${pad}d" 0)" 2>"$W/err"):$(wc -l <"$LOG")"
+  done
+  [ "$got" = "$(printf ' done:61%.0s' {1..10})" ] && ok "https: a request of any size goes out whole" || bad "https request sizes" "$got"
 else
   skip "https keep-alive turn gap (no openssl)"
 fi
@@ -1856,6 +1929,45 @@ EOF2
 [ $rc -eq 0 ] && [ "$out" = "small done" ] || bad "advisor tool run" "rc=$rc out=$out"
 stop
 kill "$APID" 2>/dev/null; wait "$APID" 2>/dev/null
+# a call that ran is recorded as run, with a hidden file named too; one that could not start (a command or a model's name
+# that is too long, a prompt that cannot be written whole) takes none of the prompt's calls, and no part of a prompt is sent
+mkdir -p "$W/advrec"
+echo private >"$W/advrec/secret.txt"
+echo '[{"tool_calls":[{"name":"advisor","arguments":{"question":"sound?","files":["secret.txt"]}}]},{"tool_calls":[{"name":"advisor","arguments":{"question":"again?"}}]},{"content":"done"}]' >"$W/advrec.json"
+echo '[{"tool_calls":[{"name":"advisor","arguments":{"question":"sound?","files":["b","b","b","b","b","b","b","b"]}}]},{"tool_calls":[{"name":"advisor","arguments":{"question":"again?"}}]},{"content":"done"}]' >"$W/advbig.json"
+seq 1 20000 >"$W/advrec/b"
+# RLIMIT_FSIZE stops the write to the prompt's memfd; nothing else awl writes here is that long
+serve "$W/advbig.json"
+(cd "$W/advrec" && trap '' XFSZ && ulimit -f 60 && XDG_STATE_HOME=$W/advrec.part AWL_ADVISOR_CMD="cat >>$W/advpart.in; echo ADVICE" AWL_ADVISOR_MAX=1 "$AWL" -p go >/dev/null 2>"$W/err")
+cp "$LOG" "$W/advrec.part.log"
+serve "$W/advrec.json"
+(cd "$W/advrec" && XDG_STATE_HOME=$W/advrec.model AWL_ADVISOR=$(printf 'm%.0s' $(seq 400)) AWL_ADVISOR_MAX=1 "$AWL" -p go >/dev/null 2>"$W/err")
+cp "$LOG" "$W/advrec.model.log"
+for how in runs long; do
+  serve "$W/advrec.json"
+  cmd="cat >$W/advrec.in; echo ADVICE"
+  [ $how = runs ] || cmd="$cmd #$(printf 'x%.0s' $(seq 5000))"
+  (cd "$W/advrec" && XDG_STATE_HOME=$W/advrec.$how AWL_ADVISOR_CMD=$cmd AWL_ADVISOR_MAX=1 AWL_SANDBOX_HIDE=secret.txt "$AWL" -p go >/dev/null 2>"$W/err")
+  cp "$LOG" "$W/advrec.$how.log"
+done
+python3 - "$W" 2>"$W/pe" <<'EOF' && ok "advisor tool: a call that ran is recorded as run, and one that could not start is not counted" || bad "advisor records" "$(tail -2 "$W/pe") $(tail -3 "$W/err")"
+import glob, json, sys
+def told(how):
+    m = [json.loads(l) for l in open("%s/advrec.%s.log" % (sys.argv[1], how))][-1]["messages"]
+    return [x["content"] for x in m if x["role"] == "tool"]
+r = [json.loads(l) for l in open(glob.glob(sys.argv[1] + "/advrec.runs/awl/sessions/*.jsonl")[0])]
+got = [(x["status"], x.get("by")) for x in r if x.get("awl") == "tool"]
+ran, long = told("runs"), told("long")
+given = open(sys.argv[1] + "/advrec.in").read()
+assert "secret.txt" in given and "private" not in given, given[-300:]
+assert got[0][0] == "ok" and got[0][1] != "sandbox" and ran[0].startswith("ADVICE") and "has answered 1 times" in ran[1], (got, ran)
+assert all("AWL_ADVISOR_CMD is too long" in x for x in long), [x[:200] for x in long]
+model, part = told("model"), told("part")
+assert all(x.startswith("not run: the subagent could not start (its environment or the model name is too large)") for x in model), [x[:200] for x in model]
+assert part[0].startswith("not run: the subagent's prompt could not be passed on whole") and part[1].startswith("ADVICE"), [x[:200] for x in part]
+given = open(sys.argv[1] + "/advpart.in").read()
+assert "again?" in given and "sound?" not in given, given[:300]
+EOF
 # AWL_ADVISOR_CMD: any headless command; the prompt on its stdin, its stdout the advice.
 cat >"$W/adv-cmd.json" <<'EOF2'
 [{"tool_calls":[{"name":"advisor","arguments":{"question":"review this","files":["auth.py"]}}]},
@@ -4765,6 +4877,16 @@ cp "$LG" "$HERE/../.zig-cache/atif-e2e-session.jsonl"
 if python3 -c "import harbor.utils.trajectory_validator" 2>/dev/null; then
   python3 -m harbor.utils.trajectory_validator "$W/lg/trajectory.json" >/dev/null && ok "atif: Harbor validator accepts the e2e session" || bad "atif Harbor validator" "$(python3 -m harbor.utils.trajectory_validator "$W/lg/trajectory.json" 2>&1 | tail -5)"
 fi
+# across sessions, as JSON, and narrowed by a text
+XDG_STATE_HOME=$W/lg/state "$AWL" log --approvals --json -g "RM -RF" >"$W/lg/appr.json" 2>&1
+XDG_STATE_HOME=$W/lg/state "$AWL" log --approvals --json -g nosuchtext >"$W/lg/none.json" 2>&1
+python3 - "$W/lg/appr.json" "$W/lg/none.json" 2>"$W/pe" <<'EOF' && ok "awl log --approvals --json: an object a line, of the sessions with -g's text" || bad "approvals as JSON" "$(tail -2 "$W/pe") $(head -c 600 "$W/lg/appr.json")"
+import json, sys
+got, none = [[json.loads(l) for l in open(f)] for f in sys.argv[1:]]
+assert got[0]["type"] == "approvals" and got[0]["sessions"] == 1 and got[0]["approvals"] == 5, got[0]
+assert {"file", "command"} <= {x["kind"] for x in got if x["type"] == "group"}, got
+assert none == [{"type": "approvals", "approvals": 0, "sessions": 0, "wait_ms": 0}], none
+EOF
 # filters: a day, this folder, text
 out=$(cd "$W/lg/proj" && XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log today --here -g "RM -RF" | mask | tail -n +2)
 want='   1  DATE TIME  DUR proj              fake-model              1     6     1     336  [agent] tidy the project  [1 failed, 1 timed out, 1 refused, 1 declined]
@@ -4772,6 +4894,16 @@ want='   1  DATE TIME  DUR proj              fake-model              1     6    
 [ "$out" = "$want" ] && ok "awl log today --here -g TEXT: the session and the line that matched" || bad "awl log filters" "$out"
 out=$(cd "$W" && XDG_STATE_HOME=$W/lg/state "$AWL" log --here; XDG_STATE_HOME=$W/lg/state "$AWL" log yesterday; XDG_STATE_HOME=$W/lg/state "$AWL" log -g nosuchtext; XDG_STATE_HOME=$W/lg/state "$AWL" log 2020-01-01)
 [ "$(grep -c '^no sessions match in ' <<<"$out")" = 4 ] && ok "awl log: another folder, another day, other text: no sessions match" || bad "awl log filters (none)" "$out"
+# a session whose first line is over 8 KB, as after hundreds of rewinds, is in its folder's list all the same
+mkdir -p "$W/lg/long/awl/sessions" "$W/lg/other"
+python3 - "$W/lg/long/awl/sessions/20261212-055535-64096.jsonl" "$W/lg/proj" <<'EOF'
+import json, sys
+with open(sys.argv[1], "w") as f:
+    for x in ({"awl": "0.8.0", "model": "m", "more": "x" * 20000, "cwd": sys.argv[2]}, {"role": "user", "content": "a long first line"}):
+        f.write(json.dumps(x, separators=(",", ":")) + "\n")
+EOF
+out=$(for d in proj other; do for how in "" --approvals; do (cd "$W/lg/$d" && XDG_STATE_HOME=$W/lg/long NO_COLOR=1 "$AWL" log --here $how); done; done)
+[ "$(grep -c 'a long first line' <<<"$out") $(grep -c '^0 approvals in 1 session ' <<<"$out") $(grep -c '^no sessions' <<<"$out")" = "1 1 2" ] && ok "awl log --here: a session with a first line of 20 KB is there, in its folder only" || bad "awl log --here, a long first line" "$out"
 XDG_STATE_HOME=$W/lg/state "$AWL" log nosuch >/dev/null 2>"$W/lg/err"
 [ $? = 2 ] && grep -q '^awl log: no session named nosuch in ' "$W/lg/err" && ok "awl log NOSUCH: exit 2 and a reason" || bad "awl log nosuch" "$(cat "$W/lg/err")"
 # wrong usage: one line saying what is wrong, exit 2, nothing on stdout
@@ -5421,6 +5553,24 @@ done
 [ -z "$cuts" ] && ok "a key a server's error writes with escapes is [REDACTED] on screen and in the records" || bad "an escaped key in an error" "$cuts"
 stop
 
+# 8e5i2. piped lines: one that starts with / is what it is at the prompt, a saved prompt (here with Windows line endings), a
+# path that is sent as written, or a name nothing has, which is said
+mkdir -p "$W/piped/conf/awl/prompts"
+printf -- '---\r\ndescription: >\r\n  look\r\n---\r\nLook at $1.\r\n' >"$W/piped/conf/awl/prompts/look.md"
+for k in aa bb; do
+  mkdir -p "$W/piped/home/.agents/skills/$k"
+  printf -- '---\nname: %s\ndescription: d\n---\nskill %s\n' $k $k >"$W/piped/home/.agents/skills/$k/SKILL.md"
+done
+echo '[{"content":"one"},{"content":"two"},{"content":"three"}]' >"$W/piped.json"
+serve "$W/piped.json"
+out=$(cd "$W/piped" && printf '/look lib.c\n/etc/hosts has a bug\n/comand\n/\n/aa then /bb\n' | HOME=$W/piped/home XDG_CONFIG_HOME=$W/piped/conf "$AWL" 2>&1)
+python3 - "$LOG" 2>"$W/pe" <<'EOF' && grep -q 'unknown command /comand (/help lists them)' <<<"$out" && grep -q '/ alone is not sent' <<<"$out" && grep -q 'skills used: /aa, /bb' <<<"$out" && ok "piped lines that start with /: a saved prompt, a path, and a name that nothing has" || bad "piped / lines" "$(tail -2 "$W/pe") $out"
+import json, sys
+said = [[m["content"] for m in json.loads(l)["messages"] if m["role"] == "user"][-1] for l in open(sys.argv[1])]
+assert said[:2] == ["Look at lib.c.", "/etc/hosts has a bug"], said
+assert len(said) == 3 and "skill aa" in said[2] and "skill bb" in said[2], said
+EOF
+
 # 8e5j. a resumed session file that cannot be appended to: awl says the conversation is not saved
 printf '%s\n' '{"awl":"0","model":"fake-model","cwd":"/x"}' '{"role":"user","content":"before"}' '{"role":"assistant","content":"first"}' >"$W/rofile.jsonl"
 chmod 400 "$W/rofile.jsonl"
@@ -5704,6 +5854,21 @@ assert got.startswith("done\n") and "background" not in got, got
 EOF
 stop
 
+# 8z0a. a prompt on stdin that breaks off (a read error after its first part) is not sent as the whole
+echo '[{"content":"answered half a prompt"}]' >"$W/half.json"
+serve "$W/half.json"
+out=$(cd "$W" && python3 - "$AWL" 2>&1 <<'EOF'
+import os, pty, subprocess, sys, tty
+m, s = pty.openpty()  # its other end closed, a terminal's master gives what was written, then an error
+tty.setraw(s)
+os.write(s, b"delete everything but")
+os.close(s)
+r = subprocess.run([sys.argv[1], "--sub"], stdin=m, capture_output=True, text=True, timeout=30)
+print(r.returncode, r.stdout, r.stderr)
+EOF
+)
+[ ! -s "$LOG" ] && grep -q '^2 ' <<<"$out" && grep -q 'the prompt on stdin broke off' <<<"$out" && ok "a prompt on stdin that breaks off is not sent, and awl says so" || bad "half a prompt" "$out $(head -c 300 "$LOG")"
+
 # 8z. fetch: a redirect is followed, HTML comes back as text, the text is saved in the named file;
 # AWL_NETWORK=off refuses it before any connection
 mkdir -p "$W/web"
@@ -5718,7 +5883,13 @@ class H(http.server.SimpleHTTPRequestHandler):
         if self.path == "/away":
             port = self.server.server_port
             self.send_response(301); self.send_header("Location", "http://awl-e2e.invalid:%d/spec.html" % port); self.send_header("Content-Length", "0"); self.end_headers(); return
-        to = {"/capitals": "HTTP://127.0.0.1:%d/spec.html" % self.server.server_port, "/ftp": "ftp://127.0.0.1/x", "/mailto": "mailto:a@b", "/AWAY": "HTTP://awl-e2e.invalid/"}.get(self.path)
+        if self.path == "/8mb" or self.path.startswith("/?"):
+            body = b"a line of a long page\n" * (400000 if self.path == "/8mb" else 1)
+            self.send_response(200); self.send_header("Content-Type", "text/plain"); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            try: self.wfile.write(body)
+            except OSError: pass
+            return
+        to = {"/login?next=/a/b": "spec.html", "/list": "?page=2", "/list?page=2": "/?q", "/capitals": "HTTP://127.0.0.1:%d/spec.html" % self.server.server_port, "/ftp": "ftp://127.0.0.1/x", "/mailto": "mailto:a@b", "/AWAY": "HTTP://awl-e2e.invalid/"}.get(self.path)
         if to:
             self.send_response(301); self.send_header("Location", to); self.send_header("Content-Length", "0"); self.end_headers(); return
         open("hits", "a").write(self.path + "\n")
@@ -5742,6 +5913,35 @@ assert "/spec.html; " in out and "1→Spec\nFile format\nA page & its cells.\n" 
 path = re.search(r"saved in (/tmp/awl-\d+-\d+\.txt)\]", out).group(1)
 assert open(path).read() == "Spec\nFile format\nA page & its cells.\n", open(path).read()
 EOF
+# a query is no part of the folder that a relative redirect starts from, and may follow the host; a page that is cut says so,
+# and one that /tmp has no room for is not said to be saved
+python3 - "$(cat "$W/web.port")" "$W/fetchmore.json" <<'EOF'
+import json, sys
+site = "http://127.0.0.1:%s" % sys.argv[1]
+json.dump([{"tool_calls": [{"name": "fetch", "arguments": {"url": site + p}}]} for p in ("/login?next=/a/b", "/list", "?x=1", "/8mb")] + [{"content": "ok"}], open(sys.argv[2], "w"))
+EOF
+serve "$W/fetchmore.json"
+(cd "$W" && AWL_SANDBOX=off AWL_MODE=full "$AWL" -p "read them" >/dev/null 2>"$W/fetch.err")
+python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "fetch: a relative redirect after a query, a query after the host, a page over 8 MB" || bad "fetch redirects and long pages" "$(tail -3 "$W/pe") $(tail -3 "$W/fetch.err")"
+import json, re, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"].split("]\n")[0] for x in m if x["role"] == "tool"]
+assert len(got) == 4, got
+for g, page in zip(got, ("/spec.html", "/?q", "?x=1", "/8mb")):
+    assert re.match(r"\[HTTP 200 from http://127\.0\.0\.1:\d+" + re.escape(page) + "; ", g), got
+assert "only the start" not in got[2] and got[3].endswith("; the page is longer than 8 MB, so this is only the start of it"), got
+EOF
+if /usr/bin/bwrap --dev-bind / / --size 65536 --tmpfs /tmp true 2>/dev/null; then
+  serve "$W/fetchmore.json"
+  cp "$AWL" "$W/awl-small-tmp"
+  (cd "$W" && AWL_SANDBOX=off AWL_MODE=full /usr/bin/bwrap --dev-bind / / --size 65536 --tmpfs /tmp --bind "$W" "$W" "$W/awl-small-tmp" -p "read them" >/dev/null 2>"$W/fetch.err")
+  python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "fetch: a page that does not fit in /tmp is not said to be saved" || bad "fetch with /tmp full" "$(tail -3 "$W/pe") $(tail -3 "$W/fetch.err")"
+import json, sys
+m = [json.loads(l) for l in open(sys.argv[1])][-1]["messages"]
+got = [x["content"][:200] for x in m if x["role"] == "tool"]
+assert got[2].startswith("[HTTP 200 from ") and got[3].startswith("not fetched: ") and "could not be saved" in got[3], got
+EOF
+else skip "fetch with /tmp full (bubblewrap cannot start here)"; fi
 # a page that never ends, and headers that never end: the call has one end, here the run's stop point (#298)
 for kind in page head flood; do
   python3 "$HERE/drip.py" $kind >"$W/drip.port" &
@@ -6945,11 +7145,13 @@ L=$D/ml10
 mkdir -p "$L/p/.git"
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"echo x >/dev/null && touch w && echo WROTE"}}]},{"content":"done"}]' >"$W/mcp11.json"
 r=""
-for v in /dev/null "$L/p/" // /usr /proc/self/environ; do
+for v in /dev/null "$L/p/" // /usr /proc/self/environ "$L/typo.json"; do
+  said="is not a file"
+  [ "$v" != "$L/typo.json" ] || said="is not there"
   serve "$W/mcp11.json"
   (cd "$L/p" && AWL_MCP="$v" AWL_MODE=full "$AWL" -p go </dev/null >/dev/null 2>"$W/mcp.err")
   res=$(mcp_res | tail -1)
-  [ "$res" = WROTE ] && grep -qF "mcp: AWL_MCP=$v is not a file: no server starts" "$W/mcp.err" || r="$r [$v: $res $(head -c 200 "$W/mcp.err")]"
+  [ "$res" = WROTE ] && grep -qF "mcp: AWL_MCP=$v $said: no server starts" "$W/mcp.err" || r="$r [$v: $res $(head -c 200 "$W/mcp.err")]"
 done
 [ -z "$r" ] && ok "mcp: AWL_MCP that is not a file (/dev/null, a folder, /proc) is refused with a note, and commands run as without it" || bad "mcp odd AWL_MCP" "$r"
 # AWL_MCP in /tmp or a cache: refused, and the folder stays writable for commands

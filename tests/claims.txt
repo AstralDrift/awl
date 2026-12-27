@@ -12,6 +12,7 @@ tests/sandbox.sh | network: true refused without a terminal | network: true need
 tests/sandbox.sh | fetch refused without a terminal | fetch needs the same yes as network: true; with no terminal the answer is no
 tests/e2e.sh | fetch stops at a redirect to another site and names it | a yes to fetch covers that site only: a redirect to another scheme, host or port is not followed unless the network runs without asking
 tests/tui.py | def lockdown | network: true asks y/n in every mode but Full access; a guarded write asks every time
+src/tools.zig | test "plan mode refuses a guarded file before it asks" | Plan refuses a write or edit to a guarded file without asking
 tests/tui.py | def permission_modes | the four modes: which of an edit, a command, a network: true command and a write outside the project ask, run or are refused (the table in docs/safety.md); outside the project is refused in every mode, Full access too
 tests/e2e.sh | under -p: edit, bash, network, outside, fetch | with no terminal, what a mode would ask about is refused (Supervised: commands and edits; Auto-accept edits: commands; all but Full access: the network); Full access fetches a page on the host's localhost and a network: true command reaches it, unasked
 tests/tui.py | Shift-Tab in Full access goes to Supervised | Shift-Tab never enters Full access (only /mode full or AWL_MODE=full); from Full access it goes to Supervised
@@ -19,8 +20,97 @@ tests/embed.sh | AWL_NETWORK=off: network commands refused | AWL_NETWORK=off ref
 tests/embed.sh | AWL_SANDBOX_NET=on alone shares the host network | AWL_SANDBOX_NET=on gives every command the network
 tests/tui.py | /network on: a bash call reaches the host without asking | /network on, typed by the user, gives every command the network until /network off
 tests/tui.py | /network on: plan-mode commands stay offline | after /network on, plan-mode commands stay offline
+src/approve_test.zig | test "asks: a push that forces, deletes, tags or goes somewhere else, in every spelling" | AWL_APPROVE=safe: a push that is more than an ordinary one asks, however it is written
+src/approve_test.zig | test "asks: what changes something on GitHub or an API, writes a file or reaches this machine" | AWL_APPROVE=safe: a request that can write, and an address on this machine or a private network, asks
+src/approve_test.zig | test "asks: what the shell would make of it, and commands that run others" | AWL_APPROVE=safe: what awl does not know or cannot read with certainty asks
+src/approve_test.zig | test "a push in the line that makes or fetches what it pushes is not judged by what is there before" | AWL_APPROVE=safe: a push in a line that clones first asks
+src/approve_test.zig | test "with the network: a git config that commands can write asks, git clone reads none" | AWL_APPROVE=safe: git with the network asks where commands can write its config
+tests/tui.py | /approve safe with /network on, in Supervised: the project's own code asks | AWL_APPROVE=safe: the project's own code asks also while /network on gives every command the network
+tests/sandbox.sh | /approve safe: a push that needs the login asks, and works after a yes | AWL_APPROVE=safe: a push that needs your git login asks, and gets it only after the yes
+tests/sandbox.sh | /approve safe: a private fetch and gh pr create ask | AWL_APPROVE=safe: a fetch of a private repository and gh pr create ask
+tests/sandbox.sh | /approve safe: a fetch that needs no login runs unasked, without the login that is there | AWL_APPROVE=safe: a repository anyone may read is fetched without a question and without the login
+tests/sandbox.sh | /approve safe under -p: a push that needs a login is refused, with the reason | AWL_APPROVE=safe with no terminal: a push that needs a login is refused, with the reason
+src/approve_test.zig | test "started below the project's top folder: after a part that can change files, that folder can be a repository" | AWL_APPROVE=safe: below the project's top folder a push, or git with the network, asks after a part of the line that can change files
+src/approve_test.zig | test "below the top folder: what runs beside a push can change its folder as it runs" | AWL_APPROVE=safe: below the project's top folder a push, or git with the network, asks beside a pipe's part or a background job that can change files
+src/approve_test.zig | test "a push names a branch that is there or that the line makes" | AWL_APPROVE=safe: a push of anything but HEAD or such a branch asks
+src/approve_test.zig | test "a branch counts as made only when the push cannot run without the switch that makes it" | AWL_APPROVE=safe: a branch the line makes counts for a push only where the push cannot run without it
+src/approve_test.zig | test "in a chain every part has to pass, wherever it stands" | AWL_APPROVE=safe: in a chain every part has to pass
+src/approve_test.zig | test "the project's git config decides whether a push is an ordinary one" | AWL_APPROVE=safe: an ordinary push goes to a remote the project's git config names, and that config makes it nothing more
+tests/tui.py | /approve safe: an ordinary push runs without a question | AWL_APPROVE=safe, /approve safe: a command awl knows to destroy nothing runs without asking, with the network
+tests/tui.py | /approve safe: a forced push asks, and the question says why | AWL_APPROVE=safe: the question says why this command still asks
+tests/tui.py | /approve safe: Plan mode and a guarded file still ask | AWL_APPROVE=safe changes nothing in Plan mode and for guarded files
+tests/tui.py | /approve safe under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides AWL_APPROVE=safe
+tests/e2e.sh | AWL_APPROVE=safe: a name that leads to this computer is refused, for fetch and curl | AWL_APPROVE=safe: fetch connects only to a public address, or asks; the name of a curl or git address is looked up first
+src/approve_test.zig | test "with the network: what runs the project's own code asks, offline it runs" | AWL_APPROVE=safe: what runs the project's own code asks when it wants the network
+src/log.zig | test "what /approve safe ran is no approval of the user's: counted apart, and in no group of --approvals" | AWL_APPROVE=safe: the record never calls such a command approved by the user
+tests/e2e.sh | AWL_APPROVE=safe: a push from a repository the model made is refused | AWL_APPROVE=safe: a push goes to a remote that was the user's to set, not one a command made
+tests/e2e.sh | AWL_APPROVE=$on under -p | AWL_APPROVE=safe with no terminal: what awl knows runs, the rest is refused with the reason
 tests/tui.py | /offline: the next command is offline again | /network off (and /offline) takes the network back: the sandbox restarts offline
 tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on
+tests/sandbox.sh | git push with gh's login: the question names repository and account | git push works after one yes with the login that gh or git has, and the question names the repository and the account
+tests/sandbox.sh | ESCAPED-token, hook | a hook of the project cannot get the token during an approved push: not in its environment, git's settings, a trace, /proc or the relay's answers
+tests/sandbox.sh | ESCAPED-repo | the lent login reaches the repository in the question only: another one is asked for without it, the host's API and TRACE are refused, and so is who does not know the command's password
+tests/sandbox.sh | ESCAPED-spy | another command of the session cannot use the login while the push runs
+tests/sandbox.sh | ESCAPED-later | nor can a later command, with the network, once the push has ended
+tests/sandbox.sh | ESCAPED-sneaked | a yes to a command that only reads lets nothing push
+tests/sandbox.sh | ESCAPED-nested | nor can programs named by the settings of a repository the model made in the project (hooks, core.sshCommand, credential.helper, gpg.program), and none of them runs outside the sandbox
+tests/sandbox.sh | ESCAPED-swapped | a remote changed after the question gets no login: it serves the repository the question named
+tests/sandbox.sh | ESCAPED-declined | a no lends nothing
+tests/sandbox.sh | ESCAPED-gh | awl runs no gh that commands could have written
+tests/sandbox.sh | ESCAPED-helper | nor a credential helper that commands could have written
+tests/sandbox.sh | ESCAPED-full | Full access lends the login without asking, and none of these reaches the host: the default branch, a force push, a deleted branch, a tag, another repository, a change of .github/workflows
+tests/sandbox.sh | ESCAPED-full-hook | nor from a pre-push hook of the project behind an allowed push: the push itself is judged, not the command
+tests/sandbox.sh | full default | the default branch is the one the host names, and the refusal says so
+tests/sandbox.sh | ESCAPED-full-unsure | a host that does not name its default branch: nothing is pushed
+tests/sandbox.sh | full force | a force push is known by the history the host has
+tests/sandbox.sh | full delete | deleting a branch is refused
+tests/sandbox.sh | full tag | tags are refused
+tests/sandbox.sh | full other | another repository gets no login
+tests/sandbox.sh | full workflow | a workflow change in an earlier commit counts, though a later one takes it back
+tests/sandbox.sh | full merge | a merge that keeps a workflow the host has replaced counts as a change
+tests/sandbox.sh | full pair | one refused branch refuses the whole push
+tests/sandbox.sh | full option | push options are not offered
+src/pushcheck.zig | test "parse: a push as git sends it, and every form awl does not know is refused" | signed pushes, push options, shallow pushes and what awl cannot read are refused
+tests/sandbox.sh | full push | a branch of the project's own repository is pushed without asking, and one line names it with its repository, from what the host answered
+tests/sandbox.sh | full merged | a workflow change that the host has already does not count when it is merged into the branch
+tests/sandbox.sh | ESCAPED-full-fetch | git fetch gets no login in Full access
+tests/sandbox.sh | ESCAPED-full-made | a repository made during the session gets no login in Full access
+tests/sandbox.sh | ESCAPED-full-nested | the project's own repository is its origin, not that of a repository inside it
+tests/sandbox.sh | ESCAPED-full-repointed | and as it was when awl started
+tests/sandbox.sh | ESCAPED-full-gh | gh pr create without asking in the project's own repository only
+tests/sandbox.sh | ESCAPED-full-token | the token stays out of the project in Full access
+tests/sandbox.sh | ESCAPED-full-hidden | a workflow folder that the push leaves out, as the host has it, is a change; one that cannot be had stops the push
+tests/sandbox.sh | ESCAPED-full-slash | nor does a workflow pass under a name with a slash in it
+tests/sandbox.sh | ESCAPED-full-unsaid | a push that a program writes by hand to hide it is named or refused
+tests/sandbox.sh | ESCAPED-full-safe | with /approve safe a push that needs the login asks in Full access too
+tests/sandbox.sh | ESCAPED-full-safe-p | and is refused where nobody can be asked
+tests/sandbox.sh | ESCAPED-full-turned | git settings that commands can write do not say which repository is the project's own
+tests/sandbox.sh | full unseen | a push whose command ended before the host answered is named, as one that may have gone through
+tests/sandbox.sh | full record | the session record says whether Full access or a yes lent the login
+tests/sandbox.sh | ESCAPED-include | nor one that a file commands can write names, included by the user's git config
+tests/sandbox.sh | ESCAPED-include-long | nor when that file is too long for awl to read
+tests/sandbox.sh | ESCAPED-include-race | nor when it is written while awl looks: git gets the settings awl checked and reads none itself
+tests/sandbox.sh | ESCAPED-trace | git that awl runs outside the sandbox writes no log (trace2) where a config file that commands can write says
+tests/sandbox.sh | ESCAPED-trace-login | nor the git that looks for the login
+tests/sandbox.sh | ESCAPED-helper-variable | nor one whose path hides behind a variable
+tests/sandbox.sh | own credentials | with no login found, a push goes on with the project's own credentials as before, in Full access too
+tests/sandbox.sh | a longer address | a repository whose address only begins like the one in the question is still reached over https, without the login
+tests/sandbox.sh | ESCAPED-neton | with the network on for every command no login is lent
+tests/sandbox.sh | ESCAPED-plan | in plan mode a yes lets git read the repository, never push
+tests/sandbox.sh | ssh alias | a host alias of ~/.ssh/config is not followed, and the result names the address to use
+tests/sandbox.sh | revoked login | a login the host refuses, or a missing one: the result says what to run
+tests/sandbox.sh | git push && gh pr create: one question, one yes, and the pull request is there | gh pr create works after one yes, together with the push
+tests/sandbox.sh | ESCAPED-gh-repo | gh's login reaches pull requests of the repository in the question: not another one, not the account, no other request; a yes to gh pr view opens none
+tests/sandbox.sh | gh shown | with ~/.config/gh in AWL_SANDBOX_HOME awl leaves gh and its login alone
+tests/sandbox.sh | ESCAPED-gh-token | a program started beside gh cannot get the token
+tests/sandbox.sh | ESCAPED-ghspy | another command of the session has no way to gh's socket
+tests/sandbox.sh | ESCAPED-gh-two | one yes lends the login for one repository, to git and gh together
+tests/sandbox.sh | ESCAPED-gh-plan | in plan mode gh pr create opens nothing
+src/ghlogin.zig | test "plan: gh's requests for the repository in the question, and what is refused" | a request awl does not know is refused, and so is a field or a setting it does not pass on
+src/ghlogin.zig | test "answer: a pull request goes to the repository awl looked up, whatever id gh sent, in awl's own words" | no query from the sandbox reaches GitHub, and the repository's id is the one awl looked up
+tests/tui.py | def git_login_question | the question and the screen say which login is lent, or what is missing and how to get it
+src/gitlogin.zig | test "prepare: with AWL_SANDBOX=docker a push gets the reason and no relay, and drop forgets it" | with AWL_SANDBOX=docker no login is lent, and the result says so
+src/gitlogin.zig | test "the relay takes git's four requests for its repository and nothing else" | not Git LFS, and no address that only looks like the repository's
 tests/sandbox.sh | ESCAPED-userns | commands cannot create user namespaces
 tests/sandbox.sh | ESCAPED-keyring | commands cannot use the kernel keyring: add_key, keyctl and request_key fail with EPERM
 tests/sandbox.sh | ESCAPED-prockeys | /proc/keys and /proc/key-users are unreadable to commands
