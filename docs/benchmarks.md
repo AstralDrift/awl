@@ -95,7 +95,9 @@ no model.
   `python3 arena/test_paths.py` checks the detectors on fixtures.
 - Each harness process maps GitHub and Hugging Face hosts to `127.0.0.1` for that run.
   Task setup and the check stay outside that map. The model proxy stays on `127.0.0.1`.
-  A request to the raw IP is not stopped by the hosts-file map.
+  A request to the raw IP is not stopped by the hosts-file map. What the map held as the harness
+  started is kept in the run's row (`egress`), and `report.py`'s `arena egress` line counts the runs it was
+  verified and failed for. Runs without a record, such as those of older results files, are `unknown`.
 - Every task prompt, checker and expected file carries the canary in `arena/canary.txt`. Adapters
   strip it before the harness sees the prompt.
 
@@ -128,7 +130,14 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
   `127.0.0.1`, so a trial cannot fetch public tests. terminus-2 runs on the host:
   `arena/harbor/host-egress.sh` maps those names to `127.0.0.1` for that `harbor run` only.
   `harbor dataset download` is unchanged. The model proxy stays on `127.0.0.1`.
-  `tb_report.py` prints that restriction. Arena harnesses use the same hosts-file map for each run.
+  Arena harnesses use the same hosts-file map for each run. `tb_report.py` states the map per job, on its
+  `trial egress` line, only as far as there is a record of it:
+  - `configured`: the hosts `tb.sh` set, written before the run to `arena/results/tb/egress/JOB.jsonl`.
+  - `verified` or `failed`: what each task container's `/etc/hosts` held as the agent was about to start, from
+    `egress.json` in the trial's folder. A failed check names the trial and does not change its result.
+  - terminus-2 has no adapter here, so its containers are `configured, not observed`. The host side, where it
+    runs, is checked by `host-egress.sh` and reported apart, from the second line of `JOB.jsonl`.
+  - `unknown`: no record, as for jobs from before these records and jobs that `tb.sh` did not start.
 - Settings (environment): `TB_N` concurrent trials (default 1), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`

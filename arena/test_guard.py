@@ -3,7 +3,9 @@
 
   python3 arena/test_guard.py
 """
+import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -150,7 +152,7 @@ tree = os.path.join(w, "arena")
 FILES = {
     "adapters/refused.sh": '#!/bin/bash\necho 1 >"$1/server.pid"\nexit 3\n',  # the check fails: process 1 runs
     # for an ordinary user the real helper goes through sudo, which stays as the parent of the harness
-    "harbor/host-egress.sh": '#!/bin/bash\nexec "$(dirname "$0")/sudo" "$@"\n',
+    "harbor/host-egress.sh": '#!/bin/bash\ncase $1 in *big.sh) echo \'{"mapped":["hf.co"],"not_mapped":["github.com"]}\' >>"$EGRESS_RECORD" ;; esac\nexec "$(dirname "$0")/sudo" "$@"\n',
     "harbor/sudo": '#!/bin/bash\n"$@"\nexit $?\n',
     "adapters/big.sh": f"""#!/bin/bash
 exec {sys.executable} -c 'import subprocess, time; b = bytearray(60 << 20); subprocess.run(["sleep", "0.6"])'
@@ -193,6 +195,8 @@ try:
     r = go("big")
     check("peak memory is the harness's when sudo stays as its parent", r["success"] and r["peak_main_kb"] > 60 << 10
           and r["peak_tree_kb"] > r["peak_main_kb"], r)
+    check("a run's row holds what the helper saw, and a failed check there does not fail the run",
+          r["success"] and r.get("egress") == {"mapped": ["hf.co"], "not_mapped": ["github.com"]}, r)
     r = {h: go(h) for h in ("group", "session", "stopped")}
     check("a process left running fails the check whichever process group the harness gave it",
           [(r[h]["success"], r[h]["why"]) for h in r] == [(False, "left running"), (False, "left running"), (True, "")], r)
@@ -202,6 +206,7 @@ try:
     r = go("refused")
     check("a harness that exits without a model request is named with its exit code, and stays an infra failure",
           r["why"] == "exit 3 without a model request: see logs/refused-t-0.log" and stats.failure_class(r) == "infra", r)
+    check("a run without a record of the helper says so", r.get("egress", "") is None, r)
 finally:
     run.ROOT = was
 
@@ -257,21 +262,54 @@ overlay = open(os.path.join(HERE, "harbor", "gateway-net.yaml.in")).read()
 for host in ("github.com", "raw.githubusercontent.com", "huggingface.co", "hf.co"):
     check(f"trial overlay blocks {host}", host in overlay and "127.0.0.1" in overlay, overlay)
 
-# reports print the restriction
-rep = open(os.path.join(HERE, "report.py")).read()
-tb = open(os.path.join(HERE, "tb_report.py")).read()
-check("report.py says arena host harnesses map those hosts to loopback",
-      "arena egress" in rep and "127.0.0.1" in rep)
+# report.py states the map only from the runs' own records (tb_report.py: test_tb_report.py)
+GOOD, BAD = {"mapped": ["github.com", "hf.co"], "not_mapped": []}, {"mapped": ["hf.co"], "not_mapped": ["github.com"]}
+for name, records, want in (
+        ("a results file from before the records is unknown", [{}, {}], "unknown"),
+        ("runs that left no record are unknown", [{"egress": None}], "unknown"),
+        ("runs that saw the map are verified", [{"egress": GOOD}] * 2, "verified for 2 of 2 runs"),
+        ("runs that differ are counted apart, and a failed one is named", [{"egress": GOOD}, {"egress": BAD}, {}],
+         "verified for 1 of 3 runs; failed for 1 of 3 runs (pi-t-1: 1 of 2 names not mapped); unknown for 1 of 3 runs")):
+    f = os.path.join(w, "egress.jsonl")
+    open(f, "w").write("".join(json.dumps(r) + "\n" for r in [{"meta": True, "tier": "t1", "model": "m"}] + [
+        {"harness": "pi", "task": "t", "rep": i, "success": True, **r} for i, r in enumerate(records)]))
+    r = subprocess.run([sys.executable, os.path.join(HERE, "report.py"), f], capture_output=True, text=True)
+    line = r.stdout.splitlines()[0] if r.stdout else ""
+    note = " (the map: GitHub and Hugging Face hosts at 127.0.0.1 in /etc/hosts; a raw IP is not blocked)" if want != "unknown" else ""
+    check(f"report.py: {name}", line == f"arena egress: {want}{note}", line + r.stderr)
 run_py = open(os.path.join(HERE, "run.py")).read()
 check("run.py starts each harness through the host egress helper", "host-egress.sh" in run_py)
-check("tb_report.py prints the trial egress restriction", "egress" in tb.lower() or "github.com" in tb)
-check("tb_report.py names the terminus-2 host block", "terminus-2" in tb and "127.0.0.1" in tb)
 tb_sh = open(os.path.join(HERE, "tb.sh")).read()
 check("tb.sh runs terminus-2 through the host egress helper",
       "host-egress.sh" in tb_sh and "terminus-2" in tb_sh)
 
 # Host path terminus-2 uses: GitHub and Hugging Face must be blocked, loopback and another host must not.
 helper = os.path.join(HERE, "harbor", "host-egress.sh")
+names = sorted(re.findall(r'"([^":]+):127', overlay))
+
+
+def recorded(cmd, path=None, **env):
+    """(what the helper wrote to EGRESS_RECORD, the command's output)"""
+    path = path or os.path.join(tempfile.mkdtemp(dir=w), "record")
+    p = subprocess.run([*cmd, "sh", "-c", 'echo "ran${EGRESS_RECORD+ with EGRESS_RECORD}"'], capture_output=True, text=True,
+                       env=dict(os.environ, EGRESS_RECORD=path, **env))
+    return json.loads(open(path).read()) if os.path.isfile(path) else p.stderr, p.stdout
+
+
+rec, out = recorded([helper])
+check("the helper records that every name of the trial overlay is mapped where the command runs",
+      out == "ran\n" and isinstance(rec, dict) and sorted(rec["mapped"]) == names and rec["not_mapped"] == [], (rec, out))
+nomount = os.path.join(w, "nomount")  # a mount that does nothing: /etc/hosts stays the host's own
+os.makedirs(nomount)
+open(os.path.join(nomount, "mount"), "w").write("#!/bin/sh\n")
+os.chmod(os.path.join(nomount, "mount"), 0o755)
+inside = [helper, "--inside", str(os.getuid()), str(os.getgid()), "--"]
+rec, out = recorded(inside, PATH=nomount + os.pathsep + os.environ["PATH"])
+check("the helper records names that are not mapped, and the command runs", out == "ran\n" and isinstance(rec, dict)
+      and sorted(rec["not_mapped"]) == names and rec["mapped"] == [], (rec, out))
+rec, out = recorded(inside, path=os.path.join(w, "no", "such", "folder"), PATH=nomount + os.pathsep + os.environ["PATH"])
+check("a record that cannot be written does not stop the command", out == "ran\n", (rec, out))
+
 host_probe = r"""
 import urllib.request
 def hit(u):
