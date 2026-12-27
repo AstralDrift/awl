@@ -32,6 +32,7 @@ pub const Doubt = struct {
     place: usize = 0,
     to_sort: bool = false,
     q: u32 = 0,
+    settling: bool = false,
     about_n: usize = 0,
     text_b: [text_max]u8 = undefined,
     note_b: [text_max]u8 = undefined,
@@ -375,6 +376,9 @@ fn found(s: []const u8) void {
         const note_ = x.note_b[0..x.note_n];
         if (note_.len > 0 and repeats(note_, telling(note_, &b), d.text(), d.about())) return;
     }
+    d.settling = for (list[0..n]) |*x| {
+        if (x.q != 0 and x.isOpen()) break true;
+    } else false;
     _ = hold(d);
 }
 
@@ -831,9 +835,9 @@ pub fn askToSort(out: *Buf, answer: []const u8) usize {
     var b: [held_max]usize = undefined;
     const all = weightiest(&b);
     var k: usize = 0;
-    for (all) |i| k += @intFromBool(list[i].q == 0);
+    for (all) |i| k += @intFromBool(list[i].q == 0 and !isAside(&list[i]));
     if (k <= asked_max) return 0;
-    for (all) |i| list[i].to_sort = list[i].q == 0;
+    for (all) |i| list[i].to_sort = list[i].q == 0 and !isAside(&list[i]);
     k = listToSort(out, sort_head, all);
     out.add(sort_tail);
     sorts = 1;
@@ -993,6 +997,7 @@ pub fn ask(out: *Buf, answer: []const u8, again: bool) usize {
     var b: [held_max]usize = undefined;
     for (weightiest(&b)) |i| {
         const d = &list[i];
+        if (isAside(d)) continue;
         if (k == 0) out.add(if (again) ask_again else if (d.q != 0) ask_sorted else ask_head);
         d.number();
         d.state = .open;
@@ -1065,7 +1070,12 @@ fn weight(d: *const Doubt, task_words: *const Words) i32 {
     if (signs(s).question) w += 2;
     if (has(s, &behaviour)) w += 2;
     if (has(s, &harmless)) w -= 3;
+    if (isAside(d)) w -= 32;
     return w;
+}
+
+fn isAside(d: *const Doubt) bool {
+    return d.settling and d.state == .found;
 }
 
 pub fn isQuestion(s: []const u8) bool {
@@ -1082,17 +1092,21 @@ fn binding(d: *const Doubt) bool {
 
 const carry_head = "\n\n[Doubts you wrote down before the reset, not settled yet. Settle each with a check that comes out differently if you are wrong, then send it with todo: done with what settled it in `backticks`, or skip:]";
 
+const aside_head = "\n\n[Lines you wrote before the reset while you settled your doubts. awl names them in the answer. Do nothing about them; one that decides whether the work is right goes on the checklist as a doubt:]";
+
 pub fn carry(out: *Buf, checklist: []const u8) void {
-    var k: usize = 0;
     const end = out.len + 2048;
-    for (list[0..n]) |*d| {
-        if (!d.isOpen() or out.len + text_max > end) continue;
-        var b: [24]u8 = undefined;
-        if (d.id != 0 and std.mem.indexOf(u8, checklist, std.fmt.bufPrint(&b, "\n[?] D{d} ", .{d.id}) catch unreachable) != null) continue;
-        if (k == 0) out.add(carry_head);
-        d.number();
-        out.print("\nD{d}: {s}", .{ d.id, d.text() });
-        k += 1;
+    for ([_]bool{ false, true }) |aside| {
+        var k: usize = 0;
+        for (list[0..n]) |*d| {
+            if (!d.isOpen() or isAside(d) != aside or out.len + text_max > end) continue;
+            var b: [24]u8 = undefined;
+            if (d.id != 0 and std.mem.indexOf(u8, checklist, std.fmt.bufPrint(&b, "\n[?] D{d} ", .{d.id}) catch unreachable) != null) continue;
+            if (k == 0) out.add(if (aside) aside_head else carry_head);
+            d.number();
+            out.print("\nD{d}: {s}", .{ d.id, d.text() });
+            k += 1;
+        }
     }
 }
 
@@ -1147,17 +1161,31 @@ pub fn finish(out: *Buf, answer: []const u8) Count {
     };
     if (acted) c.open += too_many;
     var k: usize = 0;
+    var aside: ?*const Doubt = null;
+    var asides: usize = 0;
     var b: [held_max]usize = undefined;
     for (weightiest(&b)) |i| {
         const d = &list[i];
-        if (k == quoted_max) break;
+        if (isAside(d)) {
+            aside = aside orelse d;
+            asides += 1;
+            continue;
+        }
+        if (k == quoted_max) continue;
         head(out);
         out.print("\n- \"{s}\" (the model's own words while it worked; nothing shows that it was settled)", .{d.text()});
         k += 1;
     }
-    if (c.open > k) {
+    if (c.open > k + asides) {
         head(out);
-        out.print("\n- {d} more like {s}{s}", .{ c.open - k, if (k == 1) "this one" else "these", if (too_many == 0) ": awl log SESSION --doubts shows them" else "" });
+        out.print("\n- {d} more like {s}{s}", .{ c.open - k - asides, if (k == 1) "this one" else "these", if (too_many == 0) ": awl log SESSION --doubts shows them" else "" });
+    }
+    if (aside) |d| {
+        head(out);
+        out.print("\n- \"{s}\"", .{d.text()});
+        if (asides > 1) out.print(" and {d} more", .{asides - 1});
+        out.add(" (written while the model settled its questions; nothing shows that it was settled");
+        out.add(if (asides > 1) ": awl log SESSION --doubts shows them)" else ")");
     }
     return c;
 }
@@ -1210,10 +1238,15 @@ pub fn recallAsked(message: []const u8) void {
         sorting = true;
         sorts += 1;
     }
+    if (std.mem.indexOf(u8, message, aside_head)) |i| recallLines(message[i + aside_head.len ..], .aside);
     const from = for ([_][]const u8{ sort_head, sort_again, ask_sorted, ask_head, ask_again, carry_head }) |x| {
         if (std.mem.indexOf(u8, message, x)) |i| break i + x.len;
     } else return;
-    var it = std.mem.splitScalar(u8, std.mem.trimStart(u8, message[from..], "\n"), '\n');
+    recallLines(message[from..], if (to_sort) .to_sort else .open);
+}
+
+fn recallLines(lines: []const u8, how: enum { to_sort, open, aside }) void {
+    var it = std.mem.splitScalar(u8, std.mem.trimStart(u8, lines, "\n"), '\n');
     while (it.next()) |l| {
         const id, const text = numbered(l);
         if (id == 0) return;
@@ -1225,8 +1258,9 @@ pub fn recallAsked(message: []const u8) void {
         };
         if (d.id == 0) d.from = ran.len;
         d.id = id;
-        d.to_sort = to_sort;
-        if (!to_sort) d.state = .open;
+        d.to_sort = how == .to_sort;
+        d.settling = how == .aside;
+        if (how == .open) d.state = .open;
     }
 }
 
@@ -1575,6 +1609,59 @@ test "two questions stay two when one has all the words of the other, and a line
     try t.expectEqual(Sorted{ .questions = 3, .under = 6, .dropped = 1, .left = 0 }, sort("Q2 (as above)\nLines: D5, D6\nQ1: Should it wait for a second reader?\nLines: D7"));
     try t.expectEqualStrings("Should blank lines be printed when the file ends with them?", byNumber(6).?.note_b[0..byNumber(6).?.note_n]);
     try t.expect(take(byNumber(4).?.text(), "doubt", &why).?.isOpen());
+}
+
+test "what the model writes while it settles its questions stays a doubt, in one entry of the answer after the others" {
+    const own = "(the model's own words while it worked;";
+    for (0..4) |part_| {
+        start();
+        defer stop();
+        acted = true;
+        var out = Buf.init(1 << 16);
+        defer out.free();
+        var why = Buf.init(1 << 12);
+        defer why.free();
+        scan(seven);
+        _ = askToSort(&out, "Done.");
+        try t.expectEqual(0, sort("Q1: Should an empty name be printed?\nLines: D1, D3\nQ2: Should a second reader wait?\nLines: D4, D7\nDropped:\n- D2: a comment\n- D5: is not reached\n- D6: is not in the work").left);
+        _ = ask(&out, "Done.", false);
+        scan("I'll assume the config file is always UTF-8.");
+        if (part_ > 0) {
+            scan("An empty name in the listing is unlikely to matter.");
+            try t.expectEqual(State.guess, take("D8: taken as it is, an empty name is printed", "skip", &why).?.state);
+            try t.expectEqual(State.guess, take("D9: taken as it is, it does not wait", "skip", &why).?.state);
+            scan("The log file should be fine.");
+        }
+        out.reset();
+        if (part_ == 2) {
+            try t.expectEqual(1, ask(&out, "Done.", true));
+            try t.expect(std.mem.indexOf(u8, out.items(), "The log file should be fine.") != null);
+            try t.expectEqual(0, ask(&out, "Done. The log file should be fine.", true));
+            try t.expect(take("I'll assume the config file is always UTF-8.", "doubt", &why).?.isOpen());
+            try t.expectEqual(2, ask(&out, "Done.", true));
+        }
+        if (part_ == 3) {
+            out.reset();
+            carry(&out, "");
+            try t.expect(std.mem.indexOf(u8, out.items(), carry_head ++ "\nD10: The log file should be fine." ++ aside_head ++ "\nD11: ") != null);
+            clear();
+            acted = true;
+            recallAsked(out.items());
+            try t.expectEqual(1, ask(&out, "Done.", false));
+        }
+        out.reset();
+        try t.expectEqual(3, finish(&out, "Done.").open);
+        const s = out.items();
+        try t.expectEqual(([_]usize{ 2, 1, 2, 1 })[part_], std.mem.count(u8, s, own));
+        switch (part_) {
+            0 => try t.expect(std.mem.endsWith(u8, s, "\n- \"I'll assume the config file is always UTF-8.\" (written while the model settled its questions; nothing shows that it was settled)")),
+            1, 3 => {
+                try t.expect(std.mem.indexOf(u8, s, "\n- \"The log file should be fine.\" " ++ own) != null);
+                try t.expect(std.mem.endsWith(u8, s, "\" and 1 more (written while the model settled its questions; nothing shows that it was settled: awl log SESSION --doubts shows them)"));
+            },
+            else => try t.expect(std.mem.endsWith(u8, s, "\n- \"An empty name in the listing is unlikely to matter.\" (written while the model settled its questions; nothing shows that it was settled)")),
+        }
+    }
 }
 
 test "a second reply that counts from Q1 again makes a new question, and one that points back does not" {
