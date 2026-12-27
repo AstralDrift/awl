@@ -721,6 +721,8 @@ def least():
 
 
 VLLM = "This model's maximum context length is {window} tokens and your request has {n} input tokens."
+VLLM_16 = "You passed {cut} input tokens and requested {m} output tokens. However, the model's context length is only {window} tokens."
+VLLM_18 = "This model's maximum context length is {window} tokens. However, you requested {m} output tokens and your prompt contains at least {cut} input tokens."
 
 
 def refused_once(r):
@@ -743,7 +745,7 @@ def stepwise(n, dense, size=9000):
 def cap_refused():
     w = 65536
     d, turns = stepwise(30, True)
-    for refuse in VLLM, "This model's maximum context length is {window} tokens.":
+    for refuse in VLLM, VLLM_16, VLLM_18, "This model's maximum context length is {window} tokens.":
         r = Run(turns, w, refuse=refuse, d=d, server=("--digit", "0.8", "--strict", "1"))
         yield r
         refused_once(r)

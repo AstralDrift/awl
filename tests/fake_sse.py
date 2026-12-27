@@ -37,6 +37,7 @@ tenth of o200k_base for code, prose, JSON at any indent, logs and tables padded 
 --digit N counts N per digit and capital, --bpt N one token per N bytes instead; an image counts --image tokens either way. --usage 0 reports no usage,
 --usage some only in every third reply, --usage new only the tokens after what the request shares with the one before (some servers leave cached
 tokens out), and --strict 1 also refuses a request whose tokens and max_tokens together pass N.
+--refuse TEXT: what a refusal says; {window}, {n} the prompt's tokens, {m} max_tokens, {cut} where a server that counts no further than it must stops.
 --shrink K,M: after K requests the window is M (a server started again with less).
 With --log each request then has "_tokens" and "_refused".
 """
@@ -229,10 +230,11 @@ def handle(conn, cid=0):
                 window = less if asked_so_far > after else window
             n = count(rest) if window else 0
             if window:
-                over = n + (req.get("max_tokens") or 0) * int(opt["--strict"]) > window
+                asked_for = req.get("max_tokens") or 0
+                over = n + asked_for * int(opt["--strict"]) > window
                 extra = {"_tokens": n, "_refused": over}
             if window and over:  # refused: no turn used
-                turn = {"status": 400, "content": opt["--refuse"].format(window=window, n=n)}
+                turn = {"status": 400, "content": opt["--refuse"].format(window=window, n=n, m=asked_for, cut=min(n, window - asked_for + 1))}
                 if mine:
                     named.append(mine)
             else:

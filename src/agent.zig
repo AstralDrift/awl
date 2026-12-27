@@ -3100,7 +3100,7 @@ fn askLess(with_msgs: bool) bool {
     const said = saidWindow(d) orelse window();
     const w = if (window() > 0) @min(said, window()) else said;
     var cap = leastReply(window());
-    if (w > 0) if (saidInput(d)) |input| {
+    if (w > 0) if (saidInput(d)) |input| if (input +| cap_now > said +| 1) {
         const room = w -| (input +| 64);
         if (room < cap) return false;
         cap = room;
@@ -3989,11 +3989,12 @@ fn window() u64 {
 }
 
 fn learnWindow(prompt_refused: bool) void {
+    const tried = named.trial;
     named.trial = false;
     const n = saidWindow(llm.detail[0..llm.detail_len]) orelse return;
     if ((n <= most_taken and !prompt_refused) or n < likely(sizeOf(head.items())) + 1024 or (listed_window > 0 and n >= listed_window)) return;
     if (n == named.window and named.model == modelHash()) {
-        named.sure = true;
+        named.sure = named.sure or tried;
         return;
     }
     if (n <= most_taken) most_taken = 0;
@@ -4336,6 +4337,8 @@ test "a window a refusal names: the model's that said it, dropped once a longer 
     }
     refuse("16384");
     try std.testing.expectEqual(@as(u64, 16384), window());
+    learnWindow(true);
+    try std.testing.expect(!named.sure);
     named.trial = true;
     try std.testing.expectEqual(@as(u64, 131072), window());
     refuse("16384");
@@ -4345,7 +4348,9 @@ test "a window a refusal names: the model's that said it, dropped once a longer 
     try std.testing.expectEqual(@as(u64, 16384), window());
     learnWindow(true);
     try std.testing.expectEqual(@as(u64, 12288), window());
+    named.trial = true;
     refuse("12288");
+    learnWindow(true);
     try std.testing.expect(named.sure and window() == 12288);
 }
 
@@ -5832,6 +5837,10 @@ test "askLess: the room the server's count leaves, else the least reply, and not
         .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 7000 input tokens", .cap = 65536 - 7000 - 64 },
         .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 67000 tokens (7000 in the messages, 60000 in the completion)", .cap = 65536 - 7000 - 64 },
         .{ .listed = 65536, .said = "maximum context length is 32768 tokens and your request has 7000 input tokens", .cap = 32768 - 7000 - 64 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 60000 output tokens and your prompt contains at least 5537 input tokens, for a total of at least 65537 tokens", .cap = 4096 },
+        .{ .listed = 65536, .said = "You passed 5537 input tokens and requested 60000 output tokens. However, the model's context length is only 65536 tokens, resulting in a maximum input length of 5536 tokens", .cap = 4096 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 60000 output tokens and your prompt contains 900000 characters (more than 708608 characters, which is the upper bound for 5536 input tokens)", .cap = 4096 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 60000 output tokens and your prompt contains 5538 input tokens, for a total of 65538 tokens", .cap = 65536 - 5538 - 64 },
         .{ .listed = 65536, .said = "`inputs` tokens + `max_new_tokens` must be <= 65536", .cap = 4096 },
         .{ .listed = 0, .said = "context_length_exceeded", .cap = 1024 },
         .{ .listed = 65536, .said = "prompt is too long", .cap = null },
