@@ -4227,13 +4227,14 @@ const Editor = struct {
                 const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
                 if (!std.mem.startsWith(u8, name, base) or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
                 if (name[0] == '.' and (base.len == 0 or base[0] != '.')) continue;
+                if (count > 0) common = common[0..commonLen(common, name)];
                 if (nn + name.len + 1 > names.len or count == ends.len) continue;
                 const start = nn;
                 @memcpy(names[nn .. nn + name.len], name);
                 nn += name.len;
                 names[nn] = if (e.type == linux.DT.DIR) '/' else ' ';
                 nn += 1;
-                common = if (count == 0) names[start .. start + name.len] else common[0..commonLen(common, name)];
+                if (count == 0) common = names[start .. start + name.len];
                 ends[count] = @intCast(nn);
                 count += 1;
             }
@@ -4293,7 +4294,7 @@ const Editor = struct {
         const k = @min(n, al.len);
         for (list[0..k], 0..) |x, i| al[i] = x;
         self.aside();
-        const choice = pick(if (n < max_items) "attach a file" else std.fmt.comptimePrint("attach a file (only {d} are listed)", .{max_items}), al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
+        const choice = pick(if (n <= max_items) "attach a file" else std.fmt.comptimePrint("attach a file (only {d} are listed)", .{max_items}), al[0..k], q[0..qn], .{ .paths = true }) orelse return true;
         const path = al[choice];
         self.cut(s, self.cur);
         self.insert("@");
