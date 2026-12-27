@@ -11,12 +11,15 @@ whose replies say "run the command `:`".
 A time is from that reply, sent in one piece, to awl's next request: the command, all awl does around it, and nothing
 of a model. The bare command and bubblewrap are timed from their start to their exit.
 
-Each tree is a git project with one packed commit, 100 files of 2 KB to a folder. "dirty": --dirty percent of
-the files changed and as many new ones added. Four commands are told apart, as awl does different work for each:
+Each tree is a git project with one packed commit, 100 files of 2 KB to a folder, all of them older than any snapshot
+(see settle()). "dirty": --dirty percent of the files changed and as many new ones added. Four commands are told
+apart, as awl does different work for each:
   new folder    a session's first command where awl has no snapshot yet: every file is read and stored
   known folder  a session's first command where an earlier session left one
   turn's first  the first command after a prompt: awl also lists what the snapshot leaves out, and permissions
   later         any other: one snapshot before it, one after
+In the sandbox, a session's first snapshot also starts a second sandbox, in which awl runs git: with "undo on" the two
+first commands hold that start, whatever the size of the tree.
 "undo off" is the same awl and tree with the mark awl itself leaves on a folder whose first snapshot took too
 long: awl then takes none there for a day. It has one kind of first command, which stands beside both.
 
@@ -261,6 +264,7 @@ def make_tree(tree, n):
             pass
     need(p.wait() == 0, "git fast-import failed")
     git(tree, "-c", f"checkout.workers={os.cpu_count()}", "reset", "-q", "--hard")
+    settle(tree)
     git(tree, "update-index", "-q", "--refresh")
     need(len(git(tree, "ls-files").split()) == n and status(tree) == (0, 0), "the tree made is not the one asked for")
 
@@ -273,8 +277,25 @@ def make_dirty(tree, n, percent):
             o.write(b"changed\n")
         with open(f"{tree}/d{f // 10000}/e{f // 100 % 100}/new{f}.txt", "wb") as o:
             o.write(b"new %d\n" % f * 200)
+    settle(tree)
     need(status(tree) == (k, k), f"the dirty tree has not {k} changed and {k} new files")
     return k
+
+
+def settle(tree):
+    """Wait until the disk's clock is in a later second than the files just written. git cannot trust the time of a file
+    as old, to the second, as its index, and would read it again in every snapshot: a project's files are older."""
+    probe = tree + ".clock"
+
+    def now():
+        with open(probe, "w") as f:
+            f.write("x")
+        return int(os.stat(probe).st_mtime)
+    written, end = now(), time.monotonic() + 10
+    while now() <= written:
+        need(time.monotonic() < end, "the time of new files does not advance")
+        time.sleep(0.02)
+    os.unlink(probe)
 
 
 def status(tree):
@@ -307,8 +328,9 @@ def bwrap_args(tree, home, state):
 
 
 def by_hand(tree, shadow, repeats, seconds):
-    """awl's git calls for a snapshot (tree() in src/undo.zig), from here, with no time limit and no sandbox:
-    what a new folder's first one takes, and then a command's two."""
+    """awl's git calls for a snapshot (setup(), copyPacked() and tree() in src/undo.zig), from here, with no time limit
+    and no sandbox: what a new folder's first snapshot takes, and then a command's two. A session's first command is more
+    than the first of these: a second snapshot, and the list of what the snapshot leaves out."""
     env = dict(GIT_ENV, GIT_DIR=shadow, GIT_WORK_TREE=tree, GIT_INDEX_FILE=f"{shadow}/s-index")
 
     def call(*a, stdin=None, extra=None):
@@ -327,9 +349,19 @@ def by_hand(tree, shadow, repeats, seconds):
     with open(f"{shadow}/info/attributes", "w") as f:
         f.write("* -text -eol -ident -filter -working-tree-encoding -diff -merge\n")
     held = call("ls-files", "-s", "-z", extra={"GIT_INDEX_FILE": f"{tree}/.git/index"})
-    names = b"\n".join(sorted({x.split()[1] for x in held.split(b"\0") if x})) + b"\n"
-    call("-c", "pack.compression=1", "pack-objects", "-q", "--window=0", "--delta-base-offset", f"{shadow}/objects/pack/pack", stdin=names,
-         extra={"GIT_ALTERNATE_OBJECT_DIRECTORIES": f"{tree}/.git/objects"})
+    packed = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": f"{tree}/.git/objects"}
+    ask = list(dict.fromkeys(x.split()[1] for x in held.split(b"\0") if x))
+    asked, want = set(ask), []
+    for _ in range(10):  # the files' objects, then what those are deltas of, and so on
+        if not ask or len(ask) < 100 and want:
+            break
+        told = call("cat-file", "--batch-check=%(objectname) %(deltabase) %(objectsize)", stdin=b"\n".join(ask) + b"\n", extra=packed)
+        rows = [x.split() for x in told.splitlines()]
+        want += [x[0] for x in rows]
+        ask = [b for b in dict.fromkeys(x[1] for x in rows) if b.strip(b"0") and b not in asked]
+        asked.update(ask)
+    call("-c", "pack.compression=1", "pack-objects", "-q", "--window=0", "--delta-base-offset", f"{shadow}/objects/pack/pack",
+         stdin=b"\n".join(want) + b"\n", extra=packed)
     first = snapshot()
     new = [ms_since(t)]
     pairs, end = [], time.monotonic() + seconds
@@ -494,7 +526,8 @@ def one_tree(ctx, tree, name):
         print(f"  {'awl, ' + what:<21}{'undo on:':>13}{'n':>4}{'p50':>9}{'p90':>9}{'max':>9}{'undo off:':>12}{'n':>4}{'p50':>9}{'p90':>9}{'max':>9}{'undo adds':>12}")
         for c in CASES:
             row[sandbox, c] = adds(on.ms[c], off.ms[c]), len(on.ms[c]), len(off.ms[c])
-            print(f"    {c:<30}{stats(on.ms[c])}{'':>12}{stats(off.ms[c])}{row[sandbox, c][0]:>12}")
+            beside = f"{'the same samples as above':>31}" if c == "known folder" and off.ms[c] else stats(off.ms[c])
+            print(f"    {c:<30}{stats(on.ms[c])}{'':>12}{beside}{row[sandbox, c][0]:>12}")
         if on.gave_up:
             c, ms = on.gave_up
             print(f"    awl gave up its snapshots at a command of the kind \"{c}\", which took {num(ms)} ms; the session goes on without /undo for commands")
@@ -616,9 +649,13 @@ if __name__ == "__main__":
         ctx.bwrap = bool(shutil.which("bwrap")) and subprocess.run(["bwrap", "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "--proc", "/proc",
                                                                     "--", "/bin/true"], capture_output=True).returncode == 0
         at_start = load()
-        version = subprocess.run([ctx.awl, "--version"], capture_output=True, text=True, env=dict(GIT_ENV, HOME=ctx.home)).stdout.strip()
+        try:
+            version = subprocess.run([ctx.awl, "--version"], capture_output=True, text=True, env=dict(GIT_ENV, HOME=ctx.home), timeout=10).stdout.strip()
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            raise Broken(f"{o.awl} does not run: {e}") from None
+        need(version.startswith("awl "), f"{o.awl} is not awl: --version says {version[:80]!r}")
         print(f"machine: {cores} cores, {first_match('/proc/cpuinfo', '^model name.*?:(.*)')}, Linux {os.uname().release}, {filesystem(ctx.work)} at {o.dir}")
-        print(f"{version or 'awl: version unknown'}; {git(ctx.work, 'version').decode().strip()}; load at the start {at_start:.2f}")
+        print(f"{version}; {git(ctx.work, 'version').decode().strip()}; load at the start {at_start:.2f}")
         if at_start > cores / 4:
             print(f"WARNING: a load of {at_start:.2f} on {cores} cores spoils these numbers: run it on a quiet machine")
         print("Times are in ms. n: samples; p50, p90: half, nine tenths of them took no longer (p90 from 10 samples on); max: the longest one, no percentile.")
@@ -632,7 +669,7 @@ if __name__ == "__main__":
         print("\ninterrupted: removing what was made", file=sys.stderr)
         code = 130
     except Broken as e:
-        print(f"\nFAILED, the numbers above are not to be used: {e}", file=sys.stderr)
+        print(f"\nFAILED, no number of this run is to be used: {e}", file=sys.stderr)
     finally:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, signal.SIG_IGN)
