@@ -168,7 +168,24 @@ fn write() void {
 /// the current model and `mode`, the advisor's server and key when `srv` names them, and
 /// --effort, since the child starts as plain `awl`, and AWL_AGY_MODEL when /agy model set one;
 /// a subagent (`sub`) also gets AWL_NETWORK=off. The strings live in `c`.
-pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [272]u8 = undefined, db: [40]u8 = undefined, tb: [48]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined, gb: [230]u8 = undefined };
+pub const ChildEnv = struct {
+    own: [1024]?[*:0]const u8 = undefined,
+    env: []?[*:0]const u8 = &.{},
+    mb: [300]u8 = undefined,
+    ob: [32]u8 = undefined,
+    eb: [272]u8 = undefined,
+    db: [40]u8 = undefined,
+    tb: [48]u8 = undefined,
+    ub: [4200]u8 = undefined,
+    kb: [8200]u8 = undefined,
+    cb: [4200]u8 = undefined,
+    gb: [230]u8 = undefined,
+
+    pub fn free(c: *ChildEnv) void {
+        if (c.env.len > c.own.len) std.heap.page_allocator.free(c.env);
+        c.env = &.{};
+    }
+};
 /// The advisor's server and key (AWL_ADVISOR_URL, AWL_ADVISOR_KEY, AWL_ADVISOR_KEY_CMD), for childEnv.
 /// With a url of its own, none of this awl's server settings or keys reach the child: a key goes
 /// only to the server it was given for. --effort was for this awl's model, so the child gets none.
@@ -177,6 +194,7 @@ pub fn childEnv(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool) ?[
     return childEnvAt(c, model, mode, sub, null);
 }
 pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, srv: ?Server) ?[*:null]const ?[*:0]const u8 {
+    c.env = sys.envRoom(&c.own, sys.envp.len + 32) orelse return null;
     const model_e = std.fmt.bufPrintZ(&c.mb, "AWL_MODEL={s}", .{model}) catch return null;
     const mode_e = std.fmt.bufPrintZ(&c.ob, "AWL_MODE={s}", .{mode}) catch return null;
     const own_url = if (srv) |x| x.url != null else false;
@@ -190,10 +208,11 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
     const dl_e: ?[:0]const u8 = if (!sub) null else if (@import("agent.zig").stopWall()) |t| std.fmt.bufPrintZ(&c.db, "AWL_DEADLINE=@{d}", .{t}) catch null else null;
     // AWL_BUDGET_TOKENS: a subagent has a share of this run's (tools.startSub), or none, never the whole of it
     const bt_e: ?[:0]const u8 = if (sub and @import("agent.zig").budget_tokens > 0) std.fmt.bufPrintZ(&c.tb, "AWL_BUDGET_TOKENS={d}", .{@import("agent.zig").budget_tokens}) catch null else null;
+    const safe_e: ?[:0]const u8 = if (tools.approve_safe) "AWL_APPROVE=safe" else null;
     var n: usize = 0;
     for (sys.envp) |e| {
         const s = std.mem.span(e);
-        if (std.mem.startsWith(u8, s, "AWL_SETTINGS=") or std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
+        if (std.mem.startsWith(u8, s, "AWL_SETTINGS=") or std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_APPROVE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
         if (url_e != null and std.mem.startsWith(u8, s, "AWL_URL=")) continue;
         if (effort_e != null and std.mem.startsWith(u8, s, "AWL_REASONING=")) continue;
         if (agy_e != null and std.mem.startsWith(u8, s, "AWL_AGY_MODEL=")) continue;
@@ -209,12 +228,12 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
         n += 1;
     }
     const net_e: ?[:0]const u8 = if (sub) "AWL_NETWORK=off" else null;
-    for ([_]?[:0]const u8{ "AWL_SETTINGS=off", model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e, dl_e, bt_e }) |e| if (e) |v| {
+    for ([_]?[:0]const u8{ "AWL_SETTINGS=off", model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e, dl_e, bt_e, safe_e }) |e| if (e) |v| {
         c.env[n] = v.ptr;
         n += 1;
     };
     c.env[n] = null;
-    return @ptrCast(&c.env);
+    return @ptrCast(c.env.ptr);
 }
 
 /// Start a detached background agent in this folder on `prompt`; it continues the session
@@ -228,6 +247,7 @@ pub fn spawn(prompt: marked.Text, resume_path: ?[]const u8, model: []const u8, m
     _ = linux.lseek(pf, 0, linux.SEEK.SET);
     var rb: [600]u8 = undefined;
     var ce: ChildEnv = .{};
+    defer ce.free();
     const env = childEnv(&ce, model, mode, false) orelse return false;
     var argv: [8:null]?[*:0]const u8 = .{ "awl", "--bg", "--typed", null, null, null, null, null };
     var an: usize = 3;
@@ -1207,7 +1227,10 @@ pub fn putSidecar(jsonl: []const u8, ext: []const u8, text: []const u8) bool {
     var pb: [600]u8 = undefined;
     const p = sidecar(jsonl, ext, &pb);
     var zb: [600]u8 = undefined;
-    if (text.len == 0) return linux.errno(linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), 0)) == .SUCCESS;
+    if (text.len == 0) return switch (linux.errno(linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), 0))) {
+        .SUCCESS, .NOENT => true,
+        else => false,
+    };
     // Written whole, then renamed into place: the agent wakes on IN_MOVED_TO and reads an
     // empty file as "no", so an O_TRUNC write could turn a y into a decline.
     var tb: [608]u8 = undefined;
@@ -1380,6 +1403,21 @@ test "childEnv: a background agent runs agy on the /agy model one, over AWL_AGY_
     }
 }
 
+test "childEnv: AWL_URL reaches a subagent behind any number of variables" {
+    const was = sys.envp;
+    defer sys.envp = was;
+    var src: [1200][*:0]const u8 = @splat("X=1");
+    src[src.len - 1] = "AWL_URL=http://h:1";
+    sys.envp = &src;
+    var c: ChildEnv = .{};
+    defer c.free();
+    const got = std.mem.span(childEnv(&c, "m", "plan", true).?);
+    for (got) |e| {
+        if (std.mem.eql(u8, std.mem.span(e.?), "AWL_URL=http://h:1")) break;
+    } else return error.NoUrl;
+    try std.testing.expect(got.len > src.len);
+}
+
 test "childEnvAt: an advisor on another server gets its own key, never this awl's" {
     const saved = sys.envp;
     defer sys.envp = saved;
@@ -1404,6 +1442,22 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.byte('\n');
     }
     try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_SETTINGS=off\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
+}
+
+test "childEnv: /approve as it is now reaches the child, not as this awl was started" {
+    const saved = .{ sys.envp, tools.approve_safe };
+    defer sys.envp, tools.approve_safe = saved;
+    const e = [_][*:0]const u8{ "HOME=/h", "AWL_APPROVE=safe" };
+    var c: ChildEnv = .{};
+    for ([_]bool{ false, true }) |on| {
+        sys.envp = if (on) e[0..1] else &e;
+        tools.approve_safe = on;
+        const env = childEnvAt(&c, "m", "auto", false, null).?;
+        var n: usize = 0;
+        var i: usize = 0;
+        while (env[i]) |v| : (i += 1) n += @intFromBool(std.mem.eql(u8, std.mem.span(v), "AWL_APPROVE=safe"));
+        try std.testing.expectEqual(@as(usize, @intFromBool(on)), n);
+    }
 }
 
 test "childEnv: an effort named for this awl reaches the child as AWL_REASONING, over the inherited one" {

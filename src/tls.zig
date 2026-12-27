@@ -23,6 +23,7 @@ var in_buf: [Client.min_buffer_len]u8 = undefined;
 var out_buf: [Client.min_buffer_len]u8 = undefined;
 var tls_in: [Client.min_buffer_len]u8 = undefined;
 var tls_out: [Client.min_buffer_len]u8 = undefined;
+const plain_out = tls_out[0..std.crypto.tls.max_ciphertext_inner_record_len];
 var client: Client = undefined;
 var bundle: Bundle = .empty;
 var bundle_loaded = false;
@@ -70,6 +71,22 @@ fn put(d: []const u8) std.Io.Writer.Error!void {
     };
 }
 
+var detail_b: [4200]u8 = undefined;
+fn noBundle(out: []u8) []const u8 {
+    const named = sys.getenv("AWL_CA_FILE") orelse return "no CA bundle found (set AWL_CA_FILE)";
+    return std.fmt.bufPrint(out, "no CA certificate could be read from AWL_CA_FILE={s}", .{named}) catch "no CA certificate could be read from AWL_CA_FILE";
+}
+
+test "no CA bundle: the file AWL_CA_FILE names is in the message" {
+    const was = sys.envp;
+    defer sys.envp = was;
+    var b: [100]u8 = undefined;
+    sys.envp = &.{"AWL_CA_FILE=/typo.pem"};
+    try std.testing.expectEqualStrings("no CA certificate could be read from AWL_CA_FILE=/typo.pem", noBundle(&b));
+    sys.envp = &.{};
+    try std.testing.expectEqualStrings("no CA bundle found (set AWL_CA_FILE)", noBundle(&b));
+}
+
 /// Handshake on the connected socket `s` as a client for `host`. `detail` says why on failure.
 pub fn connect(s: i32, host: []const u8) Error!void {
     fd = s;
@@ -77,7 +94,7 @@ pub fn connect(s: i32, host: []const u8) Error!void {
     socket_error = null;
     loadBundle() catch |e| {
         detail = switch (e) {
-            error.NoBundle => "no CA bundle found (set AWL_CA_FILE)",
+            error.NoBundle => noBundle(&detail_b),
             else => "the CA bundle could not be read",
         };
         return error.Tls;
@@ -92,7 +109,7 @@ pub fn connect(s: i32, host: []const u8) Error!void {
     client = Client.init(&sock_in, &sock_out, .{
         .host = .{ .explicit = host },
         .ca = .{ .bundle = .{ .gpa = std.heap.page_allocator, .io = no_io, .lock = &bundle_lock, .bundle = &bundle } },
-        .write_buffer = &tls_out,
+        .write_buffer = plain_out,
         .read_buffer = &tls_in,
         .entropy = &entropy,
         .realtime_now = .{ .nanoseconds = @as(i96, sys.wallSec()) * std.time.ns_per_s },
@@ -251,4 +268,10 @@ test "tls: a CA file that holds only expired roots is no bundle" {
     const e = [_][*:0]const u8{try std.fmt.bufPrintZ(&eb, "AWL_CA_FILE={s}", .{p})};
     sys.envp = &e;
     try std.testing.expectError(error.NoBundle, loadBundle());
+}
+
+test "a full write buffer goes out in one flush: the client's flush encrypts what fits in one empty socket buffer and drops the rest" {
+    const header_iv_mac_and_type = std.crypto.tls.record_header_len + 8 + 16 + 1;
+    try std.testing.expect(plain_out.len <= std.crypto.tls.max_ciphertext_inner_record_len);
+    try std.testing.expect(plain_out.len + header_iv_mac_and_type <= out_buf.len);
 }
