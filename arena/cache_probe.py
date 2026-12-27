@@ -34,8 +34,12 @@ KEY = open(KEYF).read().strip() if os.path.exists(KEYF) else ""
 N = int(arg("--tokens", "12000"))
 
 
+def connect(timeout):
+    return (http.client.HTTPSConnection if UP.scheme == "https" else http.client.HTTPConnection)(UP.hostname, UP.port, timeout=timeout)
+
+
 def post(body):
-    c = (http.client.HTTPSConnection if UP.scheme == "https" else http.client.HTTPConnection)(UP.hostname, UP.port, timeout=900)
+    c = connect(900)
     t0 = time.time()
     c.request("POST", UP.path.rstrip("/") + "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json", "Authorization": "Bearer " + KEY})
     r = c.getresponse()
@@ -67,8 +71,8 @@ def model():
     m = arg("--model", None)
     if m:
         return m
-    c = http.client.HTTPConnection(UP.hostname, UP.port, timeout=10)
-    c.request("GET", "/v1/models", headers={"Authorization": "Bearer " + KEY})
+    c = connect(10)
+    c.request("GET", UP.path.rstrip("/") + "/v1/models", headers={"Authorization": "Bearer " + KEY})
     return json.loads(c.getresponse().read())["data"][0]["id"]
 
 

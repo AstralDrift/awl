@@ -826,7 +826,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             defer ask_command = "";
             if (!try gate(name, false, p.command.v, out)) return r;
         }
-        if (subagent and !sandbox.on) { // nothing would keep the project read-only, and nobody approves each command
+        if (subagent and !sandbox.on and !sandbox.missing) { // nothing would keep the project read-only, and nobody approves each command
             out.add("not run: a subagent runs commands only in the OS sandbox, which is off (AWL_SANDBOX=off). Use read.");
             refuse(.env);
             return r;
@@ -3236,6 +3236,7 @@ fn todo(items: anytype, out: *Buf) ?struct { done: usize, of: usize } {
     const kept = doubts.rest(out);
     const of = items.len + kept;
     out.print("\n({d}/{d} done)", .{ of - open - kept, of });
+    doubts.sayLate(&why);
     out.add(why.items());
     return .{ .done = of - open - kept, .of = of };
 }
@@ -4006,6 +4007,7 @@ pub fn reapJobs(out: *Buf, held: bool) void {
             out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n], note });
         } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n], note });
         if (j.grp == 0) jobEnded(j.id, &j.session, false, if (j.stopped) null else code);
+        if (j.grp == 0 and !j.stopped) doubts.jobCameOut(j.id, code);
         addEnd(.{ .id = j.id, .how = if (j.stopped) .stopped else if (j.grp != 0) .ended else .exited, .code = code, .ms = if (j.t0 > 0) (j.end -| j.t0) / std.time.ns_per_ms else 0 }, j.line[0..j.line_n]);
         if (code > 128) hideStopped(out);
         std.mem.copyBackwards(Job, past[1..], past[0 .. past.len - 1]);
@@ -6482,6 +6484,23 @@ fn noForks() !linux.rlimit {
     var st: u32 = 0;
     _ = linux.wait4(@intCast(rc), &st, 0, null);
     return error.SkipZigTest;
+}
+
+test "a subagent's command without a sandbox is refused, with the reason that holds" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    const was = .{ subagent, sandbox.on, sandbox.missing, mode };
+    defer subagent, sandbox.on, sandbox.missing, mode = was;
+    subagent, sandbox.on, mode = .{ true, false, .full };
+    for ([_]bool{ true, false }, [_][]const u8{ "/usr/bin/bwrap is missing", "which is off (AWL_SANDBOX=off)" }) |missing, why| {
+        for ([_][]const u8{ "{\"command\":\"echo ran\"}", "{\"command\":\"echo ran\",\"background\":true}" }) |args| {
+            sandbox.missing = missing;
+            out.reset();
+            const r = try run("bash", args, &out);
+            try t.expect(!r.ok and std.mem.startsWith(u8, out.items(), "not run: "));
+            try t.expect(std.mem.indexOf(u8, out.items(), why) != null);
+        }
+    }
 }
 
 test "fork fails: a command and a background job leave no pipe open" {

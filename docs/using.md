@@ -664,12 +664,23 @@ its place ([settings.md](settings.md)).
   single word twelve. Words of yours count when they share a word with the doubt, or when the text beside them says what
   they answer. A guess about what tests check ("the tests probably don't cover this") closes nothing, neither as `done`
   nor as `skip`. awl can tell that a check ran and what a quote is about, not that it was the right check or that the
-  quote is a good answer.
+  quote is a good answer. When the check failed or had not ended, awl says so in the session's `end` record, in
+  `awl log SESSION --doubts` and in a note, unless the line names another command that passed: whether that is the right
+  outcome is for you to see. A check with a pipe (`make test | tail`) is `unknown` in the first two, as its exit code is
+  that of the pipe's last command. The note leaves it out, also when the line names it after a command that failed.
+- **Finished work stays.** The model is told to change what works only when words of the task or the project's own code
+  show that it is wrong, or when it crashes or fails a test that was there before; another reading goes beside it or
+  into the answer. awl compares the files that the model had written or edited with its tools before the doubts were
+  given back (64 at most, up to 16 MB each, without those with `test` in their name or folder; what only a shell command
+  wrote is not among them). When one is different at a `todo` call that leaves no doubt open, awl tells the model so,
+  once, with the reasons to keep a change of its own or to undo it. awl does not judge which it is, nor who changed the
+  file: it may be you. What is different when the run gives its answer is in the session's `end` record
+  (`changed_late`), not in the answer. Once you write a message of your own meanwhile, awl no longer compares.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
   a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.
 - **Nothing is lost on the way.** awl keeps the doubts itself: they are in the note after a context reset or a
-  summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again.
+  summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again, also when several in a row were.
 - **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:
   ran a command that does more than read). A question you ask is answered as before. When the run is near its step
   limit, its deadline or its token budget (a fifth left), awl does not ask, it only names. Its question ends when it is
