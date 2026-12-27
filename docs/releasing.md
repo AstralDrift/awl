@@ -105,9 +105,8 @@ three places in `release.yml`. `zig build lint` fails until they agree.
 
 These live on GitHub, not in the repo:
 
-- Ruleset for `main`: require a pull request, require the `lint`, `test (ubuntu-24.04)` and
-  `test (ubuntu-24.04-arm)` checks, block force-pushes and deletion. No aarch64 test runs on a pull request: there
-  the second `test` passes when the x86_64 parts did, and is there only because the ruleset asks for it (take it
-  out of the ruleset first, then out of `ci.yml`). The `sandbox` job is not required for a merge, so look at it
+- Ruleset for `main`: require a pull request, require the `lint` and `test (ubuntu-24.04)` checks, block
+  force-pushes and deletion. `test (ubuntu-24.04-arm)` is not to be required: no aarch64 test runs on a pull
+  request, so it shows as skipped there. The `sandbox` job is not required for a merge, so look at it
   before one; the Release workflow's gate does require it, on both architectures.
 - Ruleset for tags `v*`: block deletion and updates, so a published tag cannot move.
