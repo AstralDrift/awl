@@ -492,6 +492,7 @@ test "find: an agy the model's commands can write (under /tmp, the project) is s
     var db: [64]u8 = undefined;
     const dir = try std.fmt.bufPrintZ(&db, "/tmp/awl-agy-{d}", .{linux.getpid()});
     _ = linux.mkdirat(linux.AT.FDCWD, dir.ptr, 0o755);
+    defer _ = linux.unlinkat(linux.AT.FDCWD, dir.ptr, linux.AT.REMOVEDIR);
     var fb: [96]u8 = undefined;
     const file = try std.fmt.bufPrintZ(&fb, "{s}/agy", .{dir});
     const fd = try sys.open(file, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o755);

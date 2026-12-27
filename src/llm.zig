@@ -1447,11 +1447,13 @@ test "a looping stream stops: reasoning or text cut after the first copy; not wi
     // a block cut mid-character keeps the whole character
     {
         var t = Turn{};
-        const blk = "é" ** 150; // 300 bytes
-        try event("{\"choices\":[{\"delta\":{\"content\":\"x\"}}]}", &t);
+        comptime var blk: []const u8 = "";
+        inline for (0..150) |i| blk = blk ++ [_]u8{ 0xC4 + i / 64, 0x80 + i % 64 };
+        blk = blk ++ "é";
+        try event("{\"choices\":[{\"delta\":{\"content\":\"ĩ\"}}]}", &t);
         while (t.repeat == .none and t.content.len < 64 * 1024) try event("{\"choices\":[{\"delta\":{\"content\":\"" ++ blk ++ "\"}}]}", &t);
         try std.testing.expectEqual(Where.content, t.repeat);
-        try std.testing.expect(std.unicode.utf8ValidateSlice(t.content.items()));
+        try std.testing.expectEqualStrings("ĩ" ++ blk, t.content.items());
     }
     // text after a call has started is not looked at; nor anything with AWL_REPEAT=off
     for ([_]bool{ true, false }) |call| {

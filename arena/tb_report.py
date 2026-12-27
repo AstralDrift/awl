@@ -3,8 +3,8 @@
 
   arena/tb_report.py [JOB ...] [--board] [--ref NAME]   (BOARD_K: attempts per task for reliability, default 3)   default: every job under results/tb/jobs with >= 10 trials
 
-Pass/fail per task (T = agent timeout, E = an error before the tests ran, - = the tests failed)
-with agent seconds and completion
+Pass/fail per task (T = agent timeout, E = an error before the tests ran, - = the tests failed,
+? = finished with neither a reward nor an error, U = unfinished: no whole result.json) with agent seconds and completion
 tokens (exact when trials ran one at a time, as --dev does), the score, wall time, and
 model requests/tokens from the proxy log (records inside the job's time window;
 agents run one at a time, so windows do not overlap). With several jobs, a last table
@@ -12,8 +12,9 @@ pools the jobs of each run name (AGENT, or AGENT-RECIPE from sweep.sh): harnesse
 one model side by side, over all their rounds.
 
 A trial that errored before Harbor's verifier ran (E) says nothing about the agent, so it is left
-out of the pass rate and counted apart, as deepagents' Harbor runs do; each pass rate carries its
-95% Wilson interval (arena/stats.py).
+out of the pass rate and counted apart, as deepagents' Harbor runs do; so is U, while ? counts as not passed. Each pass rate
+carries its 95% Wilson interval (arena/stats.py). The "attempted" line below it leaves nothing out: how every
+trial folder ended, passes over all of them, and how many planned trials have no folder.
 
 Several attempts per task (harbor's -k, as arena/board.sh and sweep.sh run) are all counted: a cell
 shows passes/attempts. When the jobs cover more than one benchmark (Terminal-Bench 2.1 and DeepSWE,
@@ -23,6 +24,7 @@ a 95% bootstrap interval, reliability over BOARD_K attempts (default 3, as the b
 run name (--ref NAME picks another): "tied" when the interval of the difference covers 0.
 """
 import argparse, json, os, sys
+from collections import Counter
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,30 +56,78 @@ def bench_of(r):
     return src or "TB"  # an unknown dataset (a newer version, say) under its own name, never pooled with another
 
 
+# how a trial ended, for the "attempted" line, and its mark in a cell; the marks in UNSCORED are not in the score
+MARK = {"passed": "pass", "failed": "-", "agent timeout": "T", "verifier timeout": "T", "other timeout": "T",
+        "setup error": "E", "agent error": "E", "unknown error": "E", "no reward": "?", "unfinished": "U"}
+UNSCORED = "EU"
+
+
+def read(path):
+    """The JSON object in a file; {} when there is none, or one cut off while it was written."""
+    try:
+        with open(path) as f:
+            r = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
+    return r if isinstance(r, dict) else {}
+
+
+def classify(r):
+    """How a trial ended (a key of MARK), from its result.json."""
+    if not (r.get("started_at") and r.get("finished_at")):  # cut off before Harbor closed it
+        return "unfinished"
+    rewards = (r.get("verifier_result") or {}).get("rewards") or {}
+    exc = (r.get("exception_info") or {}).get("exception_type", "")
+
+    def began(phase):
+        return bool((r.get(phase) or {}).get("started_at"))
+
+    if (rewards.get("reward") or 0) >= 1:
+        return "passed"
+    # the agent's own time limit, or another one after the agent had started; a container or a setup that timed
+    # out (EnvironmentStartTimeoutError, AgentSetupTimeoutError) never got to the agent, so it is an error
+    if exc == "AgentTimeoutError":
+        return "agent timeout"
+    if "Timeout" in exc and began("agent_execution"):
+        return "verifier timeout" if exc == "VerifierTimeoutError" else "other timeout"
+    if rewards:
+        return "failed"
+    if not exc:
+        return "no reward"
+    if exc == "CancelledError" or began("verifier"):  # stopped from outside, or perhaps the verifier's own fault
+        return "unknown error"
+    if began("agent_execution"):
+        return "agent error"
+    return "setup error" if began("environment_setup") or began("agent_setup") else "unknown error"
+
+
 def load(job):
     d = os.path.join(JOBS, job)
-    trials, wins, bench = {}, {}, {}
+    trials, wins, bench, ends = {}, {}, {}, Counter()
     t0, t1 = 1e20, 0
     hin = hout = 0  # Harbor's own token counts (agents that report them)
     for t in os.listdir(d):
         f = os.path.join(d, t, "result.json")
-        if not os.path.isfile(f):
+        if not (os.path.isfile(f) or "__" in t and os.path.isdir(os.path.join(d, t))):  # the job's own files
             continue
-        r = json.load(open(f))
-        if not (r.get("started_at") and r.get("finished_at")):  # a trial cut off before Harbor closed it
-            continue
+        r = read(f)
+        end = classify(r)
+        ends[end] += 1
+        if end == "unfinished":  # Harbor writes result.json last, config.json first
+            c = read(os.path.join(d, t, "config.json")).get("task") or {}
+            r = {"task_name": r.get("task_name") or c.get("name") or os.path.basename(c.get("path") or ""),
+                 "source": r.get("source") or c.get("source"), "task_id": r.get("task_id") or c}
         task = (r.get("task_name") or t.split("__")[0]).split("/")[-1]  # "org/name" from a task.toml: the name
+        if end == "unfinished":
+            trials.setdefault(task, []).append(MARK[end])
+            wins.setdefault(task, []).append(None)
+            if bench_of(r) != "TB":
+                bench.setdefault(task, bench_of(r))
+            continue
         bench[task] = bench_of(r)
-        rew = ((r.get("verifier_result") or {}).get("rewards") or {}).get("reward") or 0
-        exc = (r.get("exception_info") or {}).get("exception_type", "")
-        verified = bool((r.get("verifier_result") or {}).get("rewards"))
         ae = r.get("agent_execution") or {}
-        # the agent's own time limit, or another one after the agent had started; a container or a setup that timed
-        # out (EnvironmentStartTimeoutError, AgentSetupTimeoutError) never got to the agent, so it is an error
-        timed_out = "Timeout" in exc and (exc == "AgentTimeoutError" or bool(ae.get("started_at")))
-        mark = "pass" if rew >= 1 else ("T" if timed_out else "E" if exc and not verified else "-")
         win = (ts(ae["started_at"]), ts(ae["finished_at"])) if ae.get("finished_at") else None
-        trials.setdefault(task, []).append(mark)
+        trials.setdefault(task, []).append(MARK[end])
         wins.setdefault(task, []).append(win)
         ar = r.get("agent_result") or {}
         hin += ar.get("n_input_tokens") or 0
@@ -85,7 +135,7 @@ def load(job):
         t0, t1 = min(t0, ts(r["started_at"])), max(t1, ts(r["finished_at"]))
     known = set(bench.values()) - {"TB"}
     if len(known) == 1:  # a job runs one dataset: results that do not say which are from the same one
-        bench = {t: next(iter(known)) for t in bench}
+        bench = {t: next(iter(known)) for t in trials}
     agent = job.rsplit("-", 2)[0]
     reqs = []
     p = os.path.join(TB, "proxy", agent + ".jsonl")
@@ -98,10 +148,9 @@ def load(job):
     cells = {}  # per task: mark, agent seconds, completion tokens (trials one at a time: windows are exact)
     for task, ws in wins.items():
         marks = trials[task]
-        if len(marks) > 1:  # several attempts: passes / attempts scored, then errors
-            n = len(marks) - marks.count("E")
-            e = marks.count("E")
-            cells[task] = f"{marks.count('pass')}/{n}" + (f" {e}E" if e else "") + (f" {marks.count('T')}T" if "T" in marks else "")
+        if len(marks) > 1:  # several attempts: passes / attempts scored, then the unscored ones and the timeouts
+            n = sum(m not in UNSCORED for m in marks)
+            cells[task] = f"{marks.count('pass')}/{n}" + "".join(f" {marks.count(m)}{m}" for m in UNSCORED + "?T" if m in marks)
             continue
         win = ws[0]
         if not win:
@@ -109,7 +158,9 @@ def load(job):
             continue
         out = sum(x["completion_tokens"] for x in reqs if win[0] <= x["t0"] <= win[1])
         cells[task] = f"{marks[0]} {win[1] - win[0]:.0f}s {out / 1e3:.1f}K"
-    return dict(job=job, agent=agent, trials=trials, bench=bench, cells=cells, secs=t1 - t0, reqs=reqs, pin=pin, pout=pout)
+    planned = read(os.path.join(d, "result.json")).get("n_total_trials")  # the job's own result.json
+    return dict(job=job, agent=agent, trials=trials, bench=bench, cells=cells, secs=max(t1 - t0, 0), reqs=reqs, pin=pin, pout=pout,
+                ends=ends, planned=planned if isinstance(planned, int) else None)
 
 
 ap = argparse.ArgumentParser(description="Per-task table for Terminal-Bench jobs run by arena/tb.sh.")
@@ -134,7 +185,7 @@ print()
 
 def line(name, group):
     marks = [v for r in group for vs in r["trials"].values() for v in vs]
-    n = len(marks) - marks.count("E")
+    n = sum(m not in UNSCORED for m in marks)
     lo, hi = stats.wilson(marks.count("pass"), n)
     err = f"  {marks.count('E')} errors left out" if "E" in marks else ""
     return (f"{name}{marks.count('pass')}/{n} pass ({lo:.0%} to {hi:.0%})  {marks.count('T')} timeouts{err}  "
@@ -143,8 +194,25 @@ def line(name, group):
             f"{sum(r['pout'] for r in group) / 1e3:.0f}K completion")
 
 
+def attempted(group):
+    """Every trial folder by how it ended, passes over all of them, and the planned trials with no folder."""
+    ends = sum((r["ends"] for r in group), Counter())
+    n = ends.total()
+    lo, hi = stats.wilson(ends["passed"], n)
+    how = ", ".join(f"{ends[e]} {e}" + ("s" if ends[e] > 1 and e.endswith(("timeout", "error")) else "") for e in MARK if ends[e])
+    out = f"  attempted {n}: {how or 'none'}; {ends['passed']}/{n} of all attempts passed ({lo:.0%} to {hi:.0%})"
+    told = [r for r in group if r["planned"] is not None]
+    if told:
+        out += (f"; {sum(max(r['planned'] - r['ends'].total(), 0) for r in told)} missing of "
+                f"{sum(r['planned'] for r in told)} planned")
+    if len(told) < len(group):
+        out += "; planned total unknown" + (f" for {len(group) - len(told)} of {len(group)} jobs" if len(group) > 1 else "")
+    return out
+
+
 for r in rs:
     print(line(f"{r['job']:<32} ", [r]))
+    print(attempted([r]))
 agents = list(dict.fromkeys(r["agent"] for r in rs))
 if opt.ref and opt.ref not in agents:
     sys.exit(f"tb_report: --ref {opt.ref} is not one of the run names: {', '.join(agents)}")
@@ -159,28 +227,30 @@ if len(rs) > len(agents) or len(agents) > 1:
     for a in agents:
         group = [r for r in rs if r["agent"] == a]
         print(line(f"{a:<{aw}}  {len(group)} jobs  ", group))
+        print(attempted(group))
 
 if len(agents) > 1:  # tasks every agent passed, or every one failed, tell the agents nothing apart
     def rate(a, t):
-        m = [v for r in rs if r["agent"] == a and t in r["trials"] for v in r["trials"][t] if v != "E"]
+        m = [v for r in rs if r["agent"] == a and t in r["trials"] for v in r["trials"][t] if v not in UNSCORED]
         return m.count("pass") / len(m) if m else None
 
     split = [t for t in tasks if len({rate(a, t) for a in agents} - {None}) > 1]
     if split and len(split) < len(tasks):
         print(f"\non the {len(split)} of {len(tasks)} tasks that split the agents")
         for a in agents:
-            m = [v for r in rs if r["agent"] == a for t in split if t in r["trials"] for v in r["trials"][t] if v != "E"]
+            m = [v for r in rs if r["agent"] == a for t in split if t in r["trials"] for v in r["trials"][t] if v not in UNSCORED]
             print(f"{a:<{aw}}  {m.count('pass')}/{len(m)} pass")
         print("(leaving out tasks all passed or all failed overstates the gaps; the full set above is the headline)")
 
 
-def scored(a):  # {benchmark: {task: [1, 0, ...]}} for one run name, errors left out
+def scored(a):  # {benchmark: {task: [1, 0, ...]}} for one run name, unscored attempts left out
     out = {}
     for r in rs:
         if r["agent"] != a:
             continue
         for t, marks in r["trials"].items():
-            out.setdefault(r["bench"].get(t, "TB"), {}).setdefault(t, []).extend(1 if m == "pass" else 0 for m in marks if m != "E")
+            if t in r["bench"]:  # else only unfinished trials that do not say their benchmark
+                out.setdefault(r["bench"][t], {}).setdefault(t, []).extend(1 if m == "pass" else 0 for m in marks if m not in UNSCORED)
     return out
 
 
@@ -196,6 +266,7 @@ if len({b for s in benches.values() for b in s}) > 1 or board:
         s = benches[a]
         lo, hi = stats.macro_ci(s)
         per = "  ".join(f"{b} {stats.macro({b: s[b]}):.1%} ({len([t for t in s[b] if s[b][t]])} tasks)" for b in names if b in s)
+        got = f"  scores {sum(len(v) for b in s.values() for v in b.values())} of {sum(r['ends'].total() for r in rs if r['agent'] == a)} attempts"
         al, an, left = stats.reliability(s, k)
         rel = f"  all {k}: {al:.0%}, at least 1: {an:.0%}" if al is not None else f"  no task with {k} scored attempts"
         if left and al is not None:
@@ -209,9 +280,11 @@ if len({b for s in benches.values() for b in s}) > 1 or board:
                 d, dl, dh, n = p
                 word = "tied" if dl <= 0 <= dh else ("ahead" if d > 0 else "behind")
                 cmp = f"  vs {base}: {d * 100:+.1f} points ({dl * 100:+.1f} to {dh * 100:+.1f}) over {n} shared tasks, {word}"
-        print(f"{a:<{aw}}  {stats.macro(s):.1%} ({lo:.1%} to {hi:.1%})  {per}{rel}{cmp}")
-        lost = sorted(t for r in rs if r["agent"] == a for t, m in r["trials"].items() if m and all(x == "E" for x in m))
+        print(f"{a:<{aw}}  {stats.macro(s):.1%} ({lo:.1%} to {hi:.1%})  {per}{got}{rel}{cmp}")
+        have = {t for b in s.values() for t, v in b.items() if v}
+        lost = sorted({t for r in rs if r["agent"] == a for t in r["trials"]
+                       if not (s[r["bench"][t]][t] if t in r["bench"] else t in have)})
         if lost:
-            print(f"{'':<{aw}}  every attempt errored, so not scored: {', '.join(lost)}")
+            print(f"{'':<{aw}}  no attempt with a result to score, so not scored: {', '.join(lost)}")
 elif ref:
     print(f"(--ref {ref} is used by the leaderboard-style table, which prints with --board or two benchmarks)")
