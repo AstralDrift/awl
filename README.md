@@ -15,6 +15,23 @@ model. Say it "owl".*
   needs the network.
 - **Little to install.** One program of about 1.4 MB, plus bubblewrap for the sandbox. No telemetry.
 
+## 86.4% on Terminal-Bench 2.1, with a 30B model on one graphics card
+
+awl gets more out of Muse Glimmer 1.5 than any entry for that model on the
+[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), and is level with the leaderboard's
+top. The leaderboard runs its models with Pi.
+
+| Model | Harness | Tasks solved | Runs |
+|---|---|---:|---:|
+| DeepSeek-V4.1-Flash, 8-bit, through an API | Pi | 86.7% | 3 |
+| **Muse Glimmer 1.5 30B, 4-bit, on one RTX 4090** | **awl** | **86.4%** | 1 |
+| NemoChonk-Nano-95B, 3-bit | Pi | 86.4% | 1 |
+| Muse Glimmer 1.5 30B, 8-bit | Pi | 81.4% | 3 |
+| GLM-5.4, 8-bit, through an API | Pi | 78.8% | 3 |
+| Muse Glimmer 1.5 30B, the same 4-bit file | Pi | 74.6% | 3 |
+
+All 88 tasks, the leaderboard as of 2026-12-27. [How it was measured, and every other result](docs/comparison.md).
+
 ## Install
 
 awl runs on Linux (x86_64; the aarch64 build is experimental), not on WSL or macOS. Download the latest release, check it,
@@ -93,16 +110,6 @@ The sandbox has limits:
 [docs/safety.md](docs/safety.md) has every rule, its limits and how it is tested.
 
 ## How it compares
-
-**Terminal-Bench 2.1, all 88 tasks, with Muse Glimmer 1.5 (4-bit, reasoning effort xhigh) on one GPU:**
-
-| | awl | Pi 1.10.0 |
-|---|---:|---:|
-| Tasks solved | **86.4%** | 74.6% |
-
-awl: one run, 76 of 88. Pi: the average of its three runs on the
-[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), 2026-12-26. Same model file and
-time limits. [How it was measured](docs/comparison.md#all-of-terminal-bench-21-beside-pis-published-result).
 
 **The program itself, awl v0.7.0 and Pi 1.11.0 on one machine, without a model:**
 
