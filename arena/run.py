@@ -222,13 +222,16 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
         subprocess.run(["sh", os.path.join(tdir, "setup.sh")], cwd=wd, env=env, check=True, capture_output=True)
     prompt = os.path.join(ROOT, "tasks", task, "prompt.txt")
     log = open(os.path.join(outdir, "logs", rid + ".log"), "w")
+    seen = os.path.join(outdir, "logs", rid + ".egress")  # made here, so it is not root's: the helper adds to it as root
+    open(seen, "w").close()
     t0 = time.time()
     # Host harnesses (pi, opencode, omp, grok, awl) share the host network. Map GitHub and Hugging Face
     # to 127.0.0.1 for this process only. setup.sh and check.sh stay outside that map. The model proxy
-    # stays on 127.0.0.1. A request to the raw IP is not stopped by a hosts-file map.
+    # stays on 127.0.0.1. A request to the raw IP is not stopped by a hosts-file map. The helper records what it mapped.
     p = subprocess.Popen([os.path.join(ROOT, "harbor", "host-egress.sh"),
                           os.path.join(ROOT, "adapters", h + ".sh"), wd, prompt, f"{base}/run/{rid}", model],
-                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                         env=dict(env, EGRESS_RECORD=seen))
     peak_tree = peak_main = 0
     timed_out = stalled = False
     while p.poll() is None:
@@ -270,6 +273,11 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
         except subprocess.TimeoutExpired:
             probe = False
     end_run(p.pid, env["ARENA_HOME"])
+    try:
+        with open(seen) as f:
+            egress = json.loads(f.readline())
+    except (OSError, ValueError):  # no record: the report says unknown
+        egress = None
     reqs = []
     pf = os.path.join(outdir, "proxy", rid + ".jsonl")
     if timed_out:  # the proxy records the reply the kill cut off once its write fails: wait for that line
@@ -285,7 +293,7 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
     if not ok and not timed_out and p.returncode and not reqs:  # it never started: a refused flag, a missing program
         why = f"exit {p.returncode} without a model request: see logs/{rid}.log"
     return {
-        "harness": h, "task": task, "rep": rep, "success": ok, "probe": probe, "why": why, "timed_out": timed_out, "exit": p.returncode,
+        "harness": h, "task": task, "rep": rep, "success": ok, "probe": probe, "why": why, "timed_out": timed_out, "exit": p.returncode, "egress": egress,
         "wall_s": round(wall, 2), "model_s": round(model_s, 2), "harness_s": round(wall - model_s, 2),
         "turns": len(reqs), "tool_calls": sum(r["tool_calls"] for r in reqs),
         "prompt_tokens": sum(r["prompt_tokens"] for r in reqs),
