@@ -3697,8 +3697,9 @@ fn saidPids(fd: i32) Said {
         n += k;
         var it = std.mem.tokenizeAny(u8, b[0..n], " \n");
         while (it.next()) |word| {
-            const v = std.fmt.parseInt(linux.pid_t, word, 10) catch continue;
-            if (v < 0) said.lead = -v else said.shown = v;
+            if (std.mem.cutPrefix(u8, word, sandbox.seen_by_awl)) |v| {
+                said.lead = std.fmt.parseInt(linux.pid_t, v, 10) catch null;
+            } else said.shown = std.fmt.parseInt(linux.pid_t, word, 10) catch continue;
         }
         if (said.shown != null and (said.lead != null or sandbox.backend == .docker)) break;
     }
@@ -3794,7 +3795,7 @@ fn endsSoon(pid: linux.pid_t) bool {
 }
 
 fn holdRest(j: *Job) void {
-    j.grp = j.pid;
+    j.grp = j.sid();
     j.pid = j.drain;
     j.drain = 0;
     j.end = 0;
@@ -4017,6 +4018,9 @@ fn opMoved(p: []const u8, moved: bool) void {
     if (moved) ui.note("a command left {s}, {s}; moved to {s}.awl-refused… Read it before you move it back. Without it git sees no rebase: git switch takes you back to a branch.", .{ p, what, p }) else ui.note("WARNING: a command left {s}, {s}, and awl could not move it aside. Read it, or end it with git rebase --abort (git cherry-pick --abort).", .{ p, what });
 }
 
+/// A held job's group (its command's pid, reaped long ago) is still the command's: no process has that pid now.
+/// Once the group empties (what held the output moved to a group of its own) its number can be a new process's,
+/// and a new group's; awl then leaves it alone.
 fn ownSession(j: *const Job) bool {
     return j.grp == 0 or linux.errno(linux.kill(j.grp, @enumFromInt(0))) == .SRCH;
 }
@@ -4140,12 +4144,14 @@ const Procs = struct {
             const ppid = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
             const pgrp = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
             const sid = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
-            return .{ .pid = pid, .parent = ppid, .group = pgrp, .session = sid, .dead = state[0] == 'Z' or state[0] == 'X' };
+            for (0..13) |_| _ = it.next();
+            const threads = std.fmt.parseInt(u32, it.next() orelse continue, 10) catch continue;
+            const first_ended = state[0] == 'Z' or state[0] == 'X';
+            return .{ .pid = pid, .parent = ppid, .group = pgrp, .session = sid, .dead = first_ended and threads <= 1 };
         }
     }
 };
 
-/// The first process in /proc that is a child of `id`, or that is in the process group `id` and not a zombie.
 fn findProc(comptime by: enum { parent, session, output }, id: if (by == .output) u64 else linux.pid_t) ?linux.pid_t {
     var procs = Procs.open() orelse return null;
     defer sys.close(procs.d);
@@ -4340,15 +4346,30 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     try t.expect(v[v.len - 2].id == a and v[v.len - 2].stopped and v[v.len - 1].end == 0);
     var zb: [64]u8 = undefined;
     for ([_]usize{ a, b }) |id| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&wb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), id }) catch unreachable));
+    _ = try run("bash", "{\"command\":\"setsid sleep 3.7 & echo x\"}", &out);
+    const out_of_reach = for (jobs) |*j| {
+        if (j.pid != 0 and j.grp != 0) break j;
+    } else unreachable;
+    var pb: [100]u8 = undefined;
+    const held_log = sys.z(&pb, out_of_reach.log[0..out_of_reach.log_n]);
+    defer _ = linux.unlink(held_log);
+    var before: linux.rusage = undefined;
+    var after: linux.rusage = undefined;
+    _ = linux.getrusage(linux.rusage.SELF, &before);
+    killJobs();
+    _ = linux.getrusage(linux.rusage.SELF, &after);
+    const naps = after.nvcsw - before.nvcsw;
+    try t.expect(!tracked() and naps < 60);
+    try t.expectEqual(@as(usize, 0), shellJobs());
 }
 
 fn signalSessions(sids: []align(1) const linux.pid_t, which: []const Job, sig: linux.SIG, sent: *Groups) bool {
-    var procs = Procs.open() orelse {
-        for (which) |*j| if (j.pid != 0 and j.grp == 0 and sent.add(j.sid())) {
-            _ = linux.kill(-j.sid(), sig);
-        };
-        return true;
+    const probe: linux.SIG = @enumFromInt(0);
+    var unreaped = false;
+    for (which) |*j| if (j.pid != 0 and j.grp == 0 and j.lead == 0 and j.status == null) {
+        if (linux.errno(linux.kill(-j.pid, if (sent.add(j.pid)) sig else probe)) == .SUCCESS) unreaped = true;
     };
+    var procs = Procs.open() orelse return unreaped;
     defer sys.close(procs.d);
     const by_output = tracked() and which.len > 0;
     const own = linux.getpgid(0);
@@ -4362,7 +4383,7 @@ fn signalSessions(sids: []align(1) const linux.pid_t, which: []const Job, sig: l
                 if (j.pid != 0 and j.pipe != 0 and std.mem.indexOfScalar(u64, &pipes, j.pipe) != null) break true;
             } else false;
         };
-        if (!ours or sent.add(p.group) and linux.errno(linux.kill(-p.group, sig)) == .PERM) continue;
+        if (!ours or linux.errno(linux.kill(-p.group, if (sent.add(p.group)) sig else probe)) == .PERM) continue;
         left = true;
     }
     return left;
@@ -4402,6 +4423,7 @@ pub fn killJobs() void {
         sent.b.reset();
         const left = signalSessions(sids.all(), jobs, .KILL, &sent);
         if (endedJobs() and !left) return;
+        if (!left and !tracked()) break;
         sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
     }
     for (jobs) |*j| while (j.pid != 0) {

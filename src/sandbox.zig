@@ -3801,9 +3801,11 @@ test "a process that a plain fork of forkCommand made starts no thread" {
     try std.testing.expectEqual(@as(u32, 0), st);
 }
 
-fn sayPid(fd: i32, pid: i32) void {
-    var b: [16]u8 = undefined;
-    sys.writeAll(fd, std.fmt.bufPrint(&b, "{d} ", .{pid}) catch "") catch {};
+pub const seen_by_awl = "outside:";
+
+fn sayPid(fd: i32, from: []const u8, pid: i32) void {
+    var b: [32]u8 = undefined;
+    sys.writeAll(fd, std.fmt.bufPrint(&b, "{s}{d} ", .{ from, pid }) catch "") catch {};
 }
 
 /// In a forked child: run argv inside the session sandbox (after ready()). Never returns.
@@ -3825,7 +3827,7 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
         if (pid_fd >= 0) {
             _ = linux.setsid();
-            sayPid(pid_fd, linux.getpid());
+            sayPid(pid_fd, "", linux.getpid());
             sys.close(pid_fd);
         }
         // no setuid binary may hand the command privileges back: without this, nothing runs
@@ -3845,7 +3847,7 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         _ = linux.execve(argv[0].?, argv, env);
         linux.exit_group(127);
     }
-    if (pid_fd >= 0) sayPid(pid_fd, -@as(i32, @intCast(pid_rc)));
+    if (pid_fd >= 0) sayPid(pid_fd, seen_by_awl, @intCast(pid_rc));
     // The waiter never execs, so close-on-exec does not apply: it lives as long as the command, past awl if
     // awl is killed (execOnce), and must not hold awl's files: the session's lock would keep a resume refused.
     if (linux.errno(linux.close_range(0, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS)

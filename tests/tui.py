@@ -3442,6 +3442,48 @@ def job_view():
 job_view()
 
 
+def stopped_whole():
+    """x reaches a process whose first thread has ended while another runs (/proc shows it as a zombie), and Ctrl-C all of a
+    command with `timeout` in it, while awl lives on."""
+    code = """import ctypes, os, platform, signal, threading
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+signal.alarm(60)
+def rest():
+    signal.sigwait([signal.SIGTERM])
+    open("clean", "w").close()
+    os._exit(0)
+threading.Thread(target=rest).start()
+open("up", "w").close()
+ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)
+"""
+    beats = "cd . && timeout 60 bash -c 'while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}; echo end"
+    for box in "off", "on":
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "exec %s threads.py" % sys.executable, "background": True}}]},
+                 {"tool_calls": [{"name": "bash", "arguments": {"command": beats}}]}, {"content": "turn over"}], AWL_SANDBOX=box)
+        at = lambda name: os.path.join(x.d, name)
+        beating = lambda: subprocess.run(["pgrep", "-f", ">>beats; .* %s$" % os.path.basename(x.d)], capture_output=True, text=True).stdout.split()
+        open(at("threads.py"), "w").write(code)
+        x.send("go\r")
+        end = time.time() + 8
+        while not (os.path.exists(at("beats")) and os.path.exists(at("up"))) and time.time() < end:
+            time.sleep(0.05)
+        began = beating()
+        x.send("\x03")
+        end = time.time() + 3
+        while (left := beating()) and time.time() < end:
+            time.sleep(0.05)
+        check("Ctrl-C ends what `timeout` runs in a command, awl lives on (sandbox %s)" % box, began and not left and os.waitpid(x.pid, os.WNOHANG) == (0, 0), (began, left, x.plain()[-300:]))
+        x.send("\x1b[D", 0.5)
+        x.send("\x1b[A", 0.4)
+        x.send("x", 0.3)
+        x.send("y")
+        check("x: a job whose first thread has ended gets SIGTERM (sandbox %s)" % box, x.seen(r"\u25a0 exec .* you stopped it after") and os.path.exists(at("clean")), "\n".join(x.view()))
+        x.close()
+
+
+stopped_whole()
+
+
 def saved_session(x, name, lines, meta=None, **sidecars):
     """A session file `x` did not write, with what stands beside it (live=..., title=...)."""
     os.makedirs(x.sess, exist_ok=True)
