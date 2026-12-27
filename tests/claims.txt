@@ -77,6 +77,10 @@ tests/sandbox.sh | ESCAPED-full-repointed | and as it was when awl started
 tests/sandbox.sh | ESCAPED-full-gh | gh pr create without asking in the project's own repository only
 tests/sandbox.sh | ESCAPED-full-token | the token stays out of the project in Full access
 tests/sandbox.sh | ESCAPED-full-hidden | a workflow folder that the push leaves out, as the host has it, is a change; one that cannot be had stops the push
+tests/sandbox.sh | ESCAPED-full-slash | nor does a workflow pass under a name with a slash in it
+tests/sandbox.sh | ESCAPED-full-unsaid | a push that a program writes by hand to hide it is named or refused
+tests/sandbox.sh | ESCAPED-full-safe | with /approve safe a push that needs the login asks in Full access too
+tests/sandbox.sh | ESCAPED-full-safe-p | and is refused where nobody can be asked
 tests/sandbox.sh | ESCAPED-full-turned | git settings that commands can write do not say which repository is the project's own
 tests/sandbox.sh | full unseen | a push whose command ended before the host answered is named, as one that may have gone through
 tests/sandbox.sh | full record | the session record says whether Full access or a yes lent the login

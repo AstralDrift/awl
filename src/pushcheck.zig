@@ -39,7 +39,7 @@ fn isId(s: []const u8) bool {
 }
 
 fn has(list: []const u8, word: []const u8) bool {
-    var it = std.mem.tokenizeAny(u8, list, " \t\n");
+    var it = std.mem.tokenizeAny(u8, list, " \t\r\n");
     while (it.next()) |w| if (eql(u8, w, word) or (startsWith(u8, w, word) and w.len > word.len and w[word.len] == '=')) return true;
     return false;
 }
@@ -64,6 +64,7 @@ pub fn parse(a: Allocator, body: []const u8) Allocator.Error!Parsed {
         if (updates.items.len == 100) return .{ .refuse = "awl checks at most 100 branches in one push" };
         try updates.append(a, .{ .old = text[0..40], .new = text[41..81], .ref = text[82..] });
     }
+    for (std.mem.trimEnd(u8, caps, "\n")) |c| if (c < ' ' or c > '~') return unread;
     for ([_][]const u8{ "push-options", "push-cert" }) |c| if (has(caps, c)) return .{ .refuse = "push options and signed pushes are not lent the login without a question" };
     if (updates.items.len == 0) return unread;
     if (!has(caps, "report-status") and !has(caps, "report-status-v2")) return .{ .refuse = "this push does not ask the host for its answer, so nobody would see what it did" };
@@ -151,21 +152,31 @@ pub fn stopped(a: Allocator, head: []const u8, why: []const u8) Allocator.Error!
     return out.items;
 }
 
-pub fn accepted(a: Allocator, reply: []const u8, side_band: bool) (Allocator.Error || error{Bad})![]const []const u8 {
+pub const Answer = struct { ok: []const []const u8, refused: []const []const u8 };
+
+pub fn answered(a: Allocator, reply: []const u8, side_band: bool) (Allocator.Error || error{Bad})!Answer {
     var inner: std.ArrayList(u8) = .empty;
     if (side_band) {
         var at: usize = 0;
         while (try nextLine(reply, &at)) |l| if (l.text.len > 0 and l.text[0] == 1) try inner.appendSlice(a, l.text[1..]);
     } else try inner.appendSlice(a, reply);
-    var refs: std.ArrayList([]const u8) = .empty;
+    var ok: std.ArrayList([]const u8) = .empty;
+    var refused: std.ArrayList([]const u8) = .empty;
     var at: usize = 0;
+    var first = true;
     var unpacked = false;
     while (try nextLine(inner.items, &at)) |l| {
         const text = std.mem.trimEnd(u8, l.text, "\n");
-        if (eql(u8, text, "unpack ok")) unpacked = true;
-        if (unpacked and startsWith(u8, text, "ok refs/heads/")) try refs.append(a, text["ok refs/heads/".len..]);
+        if (first and !startsWith(u8, text, "unpack ")) return error.Bad;
+        if (first) unpacked = eql(u8, text, "unpack ok");
+        first = false;
+        if (unpacked and startsWith(u8, text, "ok refs/heads/")) try ok.append(a, text["ok refs/heads/".len..]);
+        if (startsWith(u8, text, "ng refs/heads/")) {
+            const named = text["ng refs/heads/".len..];
+            try refused.append(a, named[0 .. std.mem.indexOfScalar(u8, named, ' ') orelse named.len]);
+        }
     }
-    return refs.items;
+    return if (first) error.Bad else .{ .ok = ok.items, .refused = refused.items };
 }
 
 const Commit = struct { id: []const u8, parents: []const []const u8 };
@@ -214,6 +225,7 @@ fn entryOf(tree: []const u8, name: []const u8) error{Bad}!?Entry {
         const space = std.mem.indexOfScalarPos(u8, tree, at, ' ') orelse return error.Bad;
         const zero = std.mem.indexOfScalarPos(u8, tree, space, 0) orelse return error.Bad;
         if (tree.len - zero - 1 < 20) return error.Bad;
+        if (std.mem.indexOfScalar(u8, tree[space + 1 .. zero], '/') != null) return error.Bad;
         if (eql(u8, tree[space + 1 .. zero], name)) {
             if (found != null) return error.Bad;
             found = .{ .mode = tree[at..space], .id = std.fmt.bytesToHex(tree[zero + 1 ..][0..20], .lower) };
@@ -467,6 +479,8 @@ test "parse: a push as git sends it, and every form awl does not know is refused
         try std.mem.concat(a, u8, &.{ try pkt(a, "shallow " ++ id_a), try pkt(a, first), "0000PACK" }),
         try std.mem.concat(a, u8, &.{ try pkt(a, none ++ " " ++ id_a ++ " refs/heads/f\x00 side-band-64k"), "0000PACK" }),
         try std.mem.concat(a, u8, &.{ try pkt(a, none ++ " " ++ id_a ++ " refs/heads/f\x00 report-status\tpush-options"), "0000PACK" }),
+        try std.mem.concat(a, u8, &.{ try pkt(a, none ++ " " ++ id_a ++ " refs/heads/f\x00 report-status x\rside-band-64k"), "0000PACK" }),
+        try std.mem.concat(a, u8, &.{ try pkt(a, none ++ " " ++ id_a ++ " refs/heads/f\x00 report-status side-band-64k\x00x"), "0000PACK" }),
         try std.mem.concat(a, u8, &.{ try pkt(a, "push-cert\x00push-cert"), "0000PACK" }),
         try std.mem.concat(a, u8, &.{ try pkt(a, none ++ " " ++ id_a ++ " refs/heads/f\x00 report-status push-options"), "0000", try pkt(a, "merge_request.create"), "0000PACK" }),
     }) |bad| try T.expect(try parse(a, bad) == .refuse);
@@ -508,7 +522,7 @@ test "advertised: only what awl can check is offered to git, and packs come whol
     try T.expectEqualStrings("", defaultBranch("0000"));
 }
 
-test "refusal and accepted: git's report, in a side band and without" {
+test "refusal and answered: git's report, in a side band and without" {
     var arena = std.heap.ArenaAllocator.init(T.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -516,13 +530,16 @@ test "refusal and accepted: git's report, in a side band and without" {
     for ([_]bool{ false, true }) |band| {
         const said = try refusal(a, .{ .updates = &us, .side_band = band, .pack_at = 0 });
         try T.expect(std.mem.indexOf(u8, said, "ng refs/heads/main awl: no\n") != null and std.mem.indexOf(u8, said, "ng refs/heads/f awl: refused with the rest") != null);
-        try T.expectEqual(@as(usize, 0), (try accepted(a, said, band)).len);
+        try T.expectEqual(@as(usize, 0), (try answered(a, said, band)).ok.len);
     }
     const report = try std.mem.concat(a, u8, &.{ try pkt(a, "unpack ok\n"), try pkt(a, "ok refs/heads/f\n"), try pkt(a, "ng refs/heads/g no\n"), "0000" });
-    const ok = try accepted(a, try std.mem.concat(a, u8, &.{ try pkt(a, try std.mem.concat(a, u8, &.{ "\x01", report })), "0000" }), true);
-    try T.expectEqual(@as(usize, 1), ok.len);
-    try T.expectEqualStrings("f", ok[0]);
-    try T.expectEqual(@as(usize, 0), (try accepted(a, try std.mem.concat(a, u8, &.{ try pkt(a, "unpack broken\n"), try pkt(a, "ok refs/heads/f\n"), "0000" }), false)).len);
+    const x = try answered(a, try std.mem.concat(a, u8, &.{ try pkt(a, try std.mem.concat(a, u8, &.{ "\x01", report })), "0000" }), true);
+    try T.expect(x.ok.len == 1 and x.refused.len == 1);
+    try T.expectEqualStrings("f", x.ok[0]);
+    try T.expectEqualStrings("g", x.refused[0]);
+    try T.expectError(error.Bad, answered(a, try pkt(a, "\x01" ++ "000eunpack ok\n"), false));
+    try T.expectError(error.Bad, answered(a, "0000", true));
+    try T.expectEqual(@as(usize, 0), (try answered(a, try std.mem.concat(a, u8, &.{ try pkt(a, "unpack broken\n"), try pkt(a, "ok refs/heads/f\n"), "0000" }), false)).ok.len);
 }
 
 test "stopped: a reason that git shows, or none where git could not read it" {
@@ -567,7 +584,7 @@ test "entryOf and nextObject: a folder as git stores it, and what is cut, double
     const e = (try entryOf(one, ".github")).?;
     try T.expect(isTree(e.mode) and eql(u8, &e.id, "01" ** 20));
     try T.expect(try entryOf(one, "b") == null and try entryOf("", "b") == null);
-    for ([_][]const u8{ one ++ "120000 .github\x00" ++ raw, one[0 .. one.len - 1], "100644 a", "100644" }) |bad| try T.expectError(error.Bad, entryOf(bad, ".github"));
+    for ([_][]const u8{ one ++ "120000 .github\x00" ++ raw, one ++ "40000 .github/workflows\x00" ++ raw, "100644 workflows/evil.yml\x00" ++ raw, one[0 .. one.len - 1], "100644 a", "100644" }) |bad| try T.expectError(error.Bad, entryOf(bad, ".github"));
     var at: usize = 0;
     const text = id_a ++ " tree 3\nabc\n" ++ id_b ++ " missing\n";
     try T.expectEqualStrings("abc", (try nextObject(text, &at)).?.bytes);

@@ -808,7 +808,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
                 refuse(.awl);
                 return r;
             }
-            gitlogin.prepare(p.command.v, workdir(), mode == .plan, if (sandbox.backend == .docker) .docker else if (mode == .full) .full else if (ask == null) .nobody_asked else null) catch |e| {
+            gitlogin.prepare(p.command.v, workdir(), mode == .plan, if (sandbox.backend == .docker) .docker else if (mode == .full and !approve_safe) .full else if (ask == null) .nobody_asked else null) catch |e| {
                 out.add("[interrupted by user]");
                 return e;
             };
@@ -1793,21 +1793,24 @@ fn tellPushes(out: *Buf) void {
     var all = gitlogin.told();
     while (all.next()) |x| {
         const what = if (x.sure) "pushed" else "may have pushed";
-        const unsure = if (x.sure) "" else "; awl did not get the host's answer";
+        const unsure = if (x.sure) "" else "; awl did not see the host's report";
         ui.note("{s} {s} to {s} (Full access{s})", .{ what, x.name, gitlogin.pushedTo(), unsure });
         out.print("\n[{s} {s} to {s}, by Full access's rules{s}]", .{ what, x.name, gitlogin.pushedTo(), unsure });
     }
     gitlogin.pushesSaid();
 }
 
+const needs_login = approve.Decision{ .run = false, .why = "it needs your login" };
+
 fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!bool {
     if (mode == .full) {
+        if (approve_safe and sandbox.on and try gitlogin.needsLogin()) return askNetwork(name, cmd, needs_login, out);
         verdict.by = .mode;
         return true;
     }
     var judged = approved(name, cmd, true);
     if (judged) |d| if (d.run and try gitlogin.needsLogin()) {
-        judged = .{ .run = false, .why = "it needs your login" };
+        judged = needs_login;
     };
     if (judged) |d| if (d.run) {
         verdict.by = .safe;

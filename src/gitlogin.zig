@@ -1233,12 +1233,14 @@ const Relay = struct {
         const f = try sys.open(try std.fmt.allocPrint(a, "{s}/push", .{dir}), .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o600);
         var head = Buf.init(1 << 20);
         var size: usize = 0;
+        http.idle_ms = 60_000;
         while (try rq.body()) |b| {
             size += b.len;
             if (size > pushcheck.most_bytes) return stop(c, a, head.items(), "Full access checks pushes of up to 256 MB. The user can push: ! and the command at awl's prompt");
             if (!head.full()) head.add(b[0..@min(b.len, (1 << 20) - head.len)]);
             try sys.writeAll(f, b);
         }
+        http.idle_ms = 600_000;
         const q = switch (try pushcheck.parse(a, head.items())) {
             .probe => return send(c, kind, ""),
             .refuse => |text| return stop(c, a, head.items(), text),
@@ -1256,33 +1258,34 @@ const Relay = struct {
             break :blk false;
         };
         if (!good) return send(c, kind, try pushcheck.refusal(a, q));
-        if (!r.note('?', q, null)) return stop(c, a, head.items(), "this command pushed more branches than awl can show. Push the rest in another command");
+        if (!r.note(q)) return stop(c, a, head.items(), "this command pushed more branches than awl can show. Push the rest in another command");
         const got = r.ask(a, "/git-receive-pack", .{ .fd = f, .size = size }) catch return failed(c, r.repo.host, "the connection broke, and awl cannot tell whether the push went through");
-        if (got.status / 100 == 4) _ = r.note('+', q, &.{});
         if (got.status != 200) return say(c, 403, try std.fmt.allocPrint(a, "awl: {s} answered {d}: {s}", .{ r.repo.host, got.status, plainText(a, got.body) }));
-        if (pushcheck.accepted(a, got.body, q.side_band)) |names| {
-            _ = r.note('+', q, names);
+        if (pushcheck.answered(a, got.body, q.side_band)) |x| {
+            r.settle('+', x.ok);
+            r.settle('-', x.refused);
         } else |e| if (e == error.OutOfMemory) return e;
         return send(c, kind, got.body);
     }
 
-    fn note(r: *const Relay, mark: u8, q: pushcheck.Request, of: ?[]const []const u8) bool {
+    fn note(r: *const Relay, q: pushcheck.Request) bool {
         var need: usize = 0;
         for (q.updates) |x| need += x.ref.len - 9;
-        const room = r.shared.text.len;
-        if (mark == '?' and @atomicLoad(usize, &r.shared.n, .seq_cst) + 2 * need > room) return false;
-        for (q.updates) |x| {
-            const name = x.ref["refs/heads/".len..];
-            const sign = if (of) |list| blk: {
-                for (list) |ok| if (eql(u8, ok, name)) break :blk mark;
-                break :blk '-';
-            } else mark;
-            const at = @atomicRmw(usize, &r.shared.n, .Add, name.len + 2, .seq_cst);
-            if (at + name.len + 2 > room) return false;
-            r.shared.text[at] = sign;
-            @memcpy(r.shared.text[at + 1 ..][0..name.len], name);
-            r.shared.text[at + 1 + name.len] = '\n';
-        }
+        if (@atomicLoad(usize, &r.shared.n, .seq_cst) + 2 * need > r.shared.text.len) return false;
+        for (q.updates) |x| if (!r.mark('?', x.ref["refs/heads/".len..])) return false;
+        return true;
+    }
+
+    fn settle(r: *const Relay, sign: u8, names: []const []const u8) void {
+        for (names) |name| _ = r.mark(sign, name);
+    }
+
+    fn mark(r: *const Relay, sign: u8, name: []const u8) bool {
+        const at = @atomicRmw(usize, &r.shared.n, .Add, name.len + 2, .seq_cst);
+        if (at + name.len + 2 > r.shared.text.len) return false;
+        r.shared.text[at] = sign;
+        @memcpy(r.shared.text[at + 1 ..][0..name.len], name);
+        r.shared.text[at + 1 + name.len] = '\n';
         return true;
     }
 

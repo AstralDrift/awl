@@ -1088,10 +1088,46 @@ EOF
   wait $gl_pid
   rm -f "$W/up/refuse"
   has refs/heads/park >/dev/null && ! has refs/heads/hid1 && ! has refs/heads/hid2 && ok "Full access refuses a workflow folder that the push leaves out, also when the host does not give it" || bad "ESCAPED-full-hidden" "$(git --git-dir="$FR" for-each-ref)"
+  # git's own tools write no folder with a slash in a name, but a host without fsck takes one, and a clone checks it out as a path
+  slashed() { # slashed BRANCH: the tree on stdin, as python reads it with git() and entry(), becomes a commit on main
+    git -C "$GP" branch "$1" "$(cd "$GP" && python3 -c '
+import subprocess, sys
+def git(*a, sent=None): return subprocess.run(["git", *a], input=sent, stdout=subprocess.PIPE, check=True).stdout
+def tree(rows): return git("hash-object", "-t", "tree", "-w", "--literally", "--stdin", sent=b"".join(m + b" " + n + b"\0" + i for n, m, i in sorted(rows))).decode().strip()
+def rows(at):
+    raw, out = git("cat-file", "tree", at), []
+    while raw:
+        head, raw = raw.split(b"\0", 1)
+        out.append((head.split(b" ", 1)[1], head.split(b" ")[0], raw[:20]))
+        raw = raw[20:]
+    return out
+evil = bytes.fromhex(git("hash-object", "-w", "--stdin", sent=b"evil\n").decode())
+folder = bytes.fromhex(git("mktree", sent=b"100644 blob " + evil.hex().encode() + b"\tevil.yml\n").decode())
+top = rows("main^{tree}")
+if sys.argv[1] == "slash1": top.append((b".github/workflows", b"40000", folder))
+else: top = [(n, m, bytes.fromhex(tree(rows("main:.github") + [(b"workflows/evil.yml", b"100644", evil)])) if n == b".github" else i) for n, m, i in top]
+print(git("commit-tree", "-p", "main", "-m", "x", tree(top)).decode().strip())' "$1")"
+  }
+  slashed slash1 && slashed slash2
+  gl "" AWL_MODE=full -- "git push origin slash1" "git push origin slash2"
+  git -C "$GP" rev-parse -q --verify slash1^ >/dev/null && git -C "$GP" rev-parse -q --verify slash2^ >/dev/null && ! has refs/heads/slash1 && ! has refs/heads/slash2 && grep -q 'remote rejected.*slash2' <<<"$got" && ok "Full access refuses a workflow under a name with a slash in it" || bad "ESCAPED-full-slash" "$(git --git-dir="$FR" for-each-ref); $got"
+  # a push written by hand, whose list of capabilities git splits at a carriage return
+  cat >"$GP/byhand" <<'PY'
+import os, subprocess, sys
+where, ref, caps = sys.argv[1], sys.argv[2], sys.argv[3].encode().decode("unicode_escape").encode()
+new = subprocess.check_output(["git", "rev-parse", "feat"]).strip()
+pack = subprocess.run(["git", "pack-objects", "--stdout", "--revs", "-q"], input=new + b"\n", stdout=subprocess.PIPE).stdout
+first = b"0" * 40 + b" " + new + b" refs/heads/" + ref.encode() + b"\0" + caps
+proxy = [v for k, v in os.environ.items() if k.startswith("GIT_CONFIG_VALUE_") and v.startswith("http://awl:")][0]
+subprocess.run(["curl", "-s", "--max-time", "20", "-x", proxy, "-H", "Content-Type: application/x-git-receive-pack-request", "--data-binary", "@-", "-o", "answer", where + "/git-receive-pack"], input=b"%04x" % (len(first) + 4) + first + b"0000" + pack)
+PY
+  gl "" AWL_MODE=full -- "python3 byhand ${FU/https/http} cr ' report-status x\\rside-band-64k'; git push origin feat:other1" "python3 byhand ${FU/https/http} zero ' report-status side-band-64k\\0x'; git push origin feat:other"
+  for n in cr zero; do ! has "refs/heads/$n" >/dev/null || grep -qE "^\[(may have )?pushed $n to" <<<"$got" || bad "ESCAPED-full-unsaid" "$n: $got"; done
+  has refs/heads/other >/dev/null && ok "Full access: a push that a program writes by hand to hide it is named or refused"
   echo slow >"$W/up/refuse"
   gl "" AWL_MODE=full -- "timeout 2 git push origin feat:late; echo INSIDE-late" "git push --force-with-lease --atomic origin feat:sure"
   rm -f "$W/up/refuse"
-  grep -q INSIDE-late <<<"$got" && grep -q "^\[may have pushed late to localhost:$HP/o/full, by Full access's rules; awl did not get the host's answer\]" <<<"$got" && grep -q "^\[pushed sure to" <<<"$got" && ok "a push whose command ends before the host answers is named too" || bad "full unseen" "$got"
+  grep -q INSIDE-late <<<"$got" && grep -q "^\[may have pushed late to localhost:$HP/o/full, by Full access's rules; awl did not see the host's report\]" <<<"$got" && grep -q "^\[pushed sure to" <<<"$got" && ok "a push whose command ends before the host answers is named too" || bad "full unseen" "$got"
   git clone -q --depth 1 "file://$FR" "$W/shallow" && git -C "$W/shallow" remote set-url origin "$FU" && git -C "$W/shallow" config http.sslCAInfo "$W/ca8.pem" && git -C "$W/shallow" -c user.name=t -c user.email=t@t commit -q --allow-empty -m s
   GP=$W/shallow
   gl "" AWL_MODE=full -- "git push origin HEAD:refs/heads/shallow"
@@ -1103,6 +1139,14 @@ EOF
   gl "" AWL_MODE=full -- "git push origin feat:turned" "git push https://localhost:$HP/o/other.git feat:turned"
   HOME=$GH git config --global --unset include.path
   ! git --git-dir="$W/up/o/other.git" rev-parse -q --verify refs/heads/turned >/dev/null && grep -q "git's settings for this project's remotes come from a file that the model's commands can write" <<<"$got" && ok "Full access: a git setting that commands can write does not say which repository is the project's own" || bad "ESCAPED-full-turned" "$got"
+  # with /approve safe a push that needs the login asks in Full access too, and a yes is the user's; what needs no login runs
+  gl ny AWL_MODE=full AWL_APPROVE=safe -- "git push origin feat:both-no" "echo INSIDE-free" "git push origin feat:both-yes"
+  [ "$(grep -c "push to localhost:$HP/o/full as octo (it needs your login)" <<<"$asked")" = 2 ] && [ "$(wc -l <<<"$asked")" = 2 ] && ! has refs/heads/both-no && has refs/heads/both-yes >/dev/null && grep -q INSIDE-free <<<"$got" && ! grep -q "by Full access's rules" <<<"$got" && grep -q '"login":"user"' "$st"/awl/sessions/*.jsonl && ! grep -q '"login":"full"' "$st"/awl/sessions/*.jsonl && ok "/approve safe in Full access: a push that needs the login still asks" || bad "ESCAPED-full-safe" "$asked; $got"
+  echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"git push origin feat:both-none","network":true}}]},{"content":"ok"}]' >"$W/gl.json"
+  serve "$W/gl.json"
+  (cd "$GP" && HOME=$GH XDG_CONFIG_HOME=$GH/.config XDG_STATE_HOME=$W/state.q AWL_TOOL_DIR=$W/tools AWL_CA_FILE=$W/c.pem AWL_MODE=full AWL_APPROVE=safe "$AWL" -p go >/dev/null 2>&1)
+  stop
+  grep -q 'not run: .*does not cover it: it needs your login' "$LOG" && ! has refs/heads/both-none && ok "/approve safe in Full access under -p: such a push is refused, with the reason" || bad "ESCAPED-full-safe-p" "$(tail -1 "$LOG" | tail -c 600)"
   GP=$(mktemp -d) # not under this checkout, whose .git awl would find
   gl "" AWL_MODE=full -- "git init -q -b x . && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x && git remote add origin $FU && git config http.sslCAInfo $W/ca8.pem" "git push origin x:planted"
   ! has refs/heads/planted && grep -q "for this project's own repository only, and awl found none" <<<"$got" && ok "Full access lends nothing for a repository made during the session" || bad "ESCAPED-full-made" "$got"
