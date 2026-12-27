@@ -4,8 +4,9 @@
   python3 arena/measure_spans.py [AWL] [--rounds N]      AWL: the binary (default zig-out/bin/awl); under a minute
 
 Runs `awl -p` against a scripted server of its own on localhost: no model, no root, nothing of yours is read or written,
-all files in one temporary folder that is removed at the end. The numbers are only good on a quiet machine: it prints
-the load, and warns.
+all files in one temporary folder that is removed at the end. Only an empty /tmp/tmux-UID stays, which awl's sandbox makes
+where there is none: another awl may be using it by then. The numbers are only good on a quiet machine: it prints the load,
+and warns.
 
 The clock outside awl:
   - the server stamps each request's first and last byte as it reads them, and each part of a reply just before it sends it.
@@ -48,8 +49,9 @@ NOTES = {BEFORE: "(twice)", AFTER: "(twice)", TOGETHER: "by the outside clock al
 STAMPS = re.compile(r"spans (\d+)[.,](\d{6}) (\d+)[.,](\d{6}) (in|out)side")
 LEFT_OUT = [  # what a user could ask about and this script does not answer
     ("a real server's queue, prompt reading and network", "awl gets no such times; ttft_ms holds them all, together with its own part"),
-    ("approval ms", "nobody is asked under -p"),
-    ("spans in the full-screen interface", "only -p is run"),
+    ("approval ms", "nobody is asked under -p; it is part of the ms of the call that was asked for (docs/log.md)"),
+    ("spans in the full-screen interface, and shell ms", "only -p is run"),
+    ("tool ms with the snapshots of the files around a command", "awl takes them in the full-screen interface or with AWL_CHANGES=on"),
     ("compaction, MCP tools, background jobs, TLS", "not run"),
 ]
 
@@ -464,7 +466,7 @@ def report(arms, extra):
               % (len(g), ", ".join("%d of %d ms" % (g.count(x), x) for x in sorted(set(g))[:6]) + (", longer ones" if len(set(g)) > 6 else ""),
                  mean(g), mean(g) - 0.5))
         neg = sum(x < 0 for x in g)
-        print("Overlap: %s" % ("none; a span never starts before the one before it has ended." if not neg else
+        print("Overlap: %s" % ("none seen in these gaps (one of under 2 ms can hide in the cut)." if not neg else
                                "%d spans start before the end of the one before them, up to %d ms." % (neg, -min(g))))
         logs = [r.log() for r in runs]
         for r, x in zip(runs, logs):
@@ -495,7 +497,7 @@ def cases(box, awl, srv):
     r = Run(box, awl, srv, "reads", False, [{"calls": [("read", {"path": "small.txt"})] * n}, done], seed=2).check()
     seen = r.requests[1]["first"] - r.requests[0]["done"]
     out.append("%d reads of a small file in one reply: their ms add up to %d; the server saw %.2f ms from the reply's last byte to the next\n"
-               "  request, all of awl's work between included. So a read took at most %.3f ms in the mean, and more than that is unknown." %
+               "  request, all of awl's work between included. So the mean read took at most %.3f ms; how long any single one took is unknown." %
                (n, sum(t["ms"] for t in r.records("tool")), seen, seen / n))
     r = Run(box, awl, srv, "agents", False, [{"calls": [("agent", {"prompt": "one"}), ("agent", {"prompt": "two"})]}, done],
             sub={"text": "the answer", "wait": 200}, seed=3).check()
@@ -507,7 +509,7 @@ def cases(box, awl, srv):
     both = s[0][1] - s[1][0]
     out.append("Two subagents side by side: tool ms %d and %d (early %s), and in their own session files request ms %d and %d.\n"
                "  By the server's clock both were being answered at once for %.0f ms. So over several files the sums overlap: a subagent's\n"
-               "  requests lie inside its parent's tool span, and beside those of its neighbour. Within one file no span overlapped another." %
+               "  requests lie inside its parent's tool span, and beside those of its neighbour." %
                (t[0]["ms"], t[1]["ms"], ", ".join(str(x.get("early", "none")) for x in t), subs[0]["ms"], subs[1]["ms"], both))
     return out
 
@@ -561,8 +563,8 @@ def measure(o, box):
         print("WARNING   the machine was not quiet: do not use these numbers")
 
 
-def tidy(box):
-    """End whatever this run started and is still there, then remove the folder."""
+def tidy(box, old):
+    """End whatever this run started and is still there, then remove the folder. old: the logs in /tmp from before the run."""
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, signal.SIG_IGN)
     pids = set()
@@ -572,14 +574,18 @@ def tidy(box):
             pids.add(p)
             try:
                 os.kill(p, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            except OSError:
+                pass  # it ended
         time.sleep(0.01)
     left = kids()
-    # awl keeps a running command's output in /tmp, whatever TMPDIR is; one that was killed leaves it there
-    for p in pids:
-        for f in glob.glob("/tmp/awl-%d-*.log" % p):
-            os.unlink(f)
+    # awl keeps a running command's output in /tmp, whatever TMPDIR is; one that was killed leaves it there. An older awl
+    # may have had the same pid: what was there before this run, or is another user's, is not this run's.
+    for f in {f for p in pids for f in glob.glob("/tmp/awl-%d-*.log" % p)} - old:
+        try:
+            if os.lstat(f).st_uid == os.getuid():
+                os.unlink(f)
+        except OSError:
+            pass  # gone
     shutil.rmtree(box, ignore_errors=True)
     if left or os.path.exists(box):
         sys.exit("measure_spans: left behind: processes %s, folder %s" % (left, box if os.path.exists(box) else "none"))
@@ -603,6 +609,7 @@ def main():
     for s in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, stop)
     gc.disable()  # no pause of Python's own inside a stamp
+    old = set(glob.glob("/tmp/awl-*.log"))
     box = tempfile.mkdtemp(prefix="awl-spans-")
     try:
         measure(o, box)
@@ -610,7 +617,7 @@ def main():
         print("measure_spans: stopped; no result", file=sys.stderr)
         sys.exit(130)
     finally:
-        tidy(box)
+        tidy(box, old)
 
 
 if __name__ == "__main__":
