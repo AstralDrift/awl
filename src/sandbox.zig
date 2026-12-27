@@ -2033,7 +2033,10 @@ fn guardedMount(g: []const u8, pb: []u8, lb: []u8) ?[]const u8 {
     if (std.mem.eql(u8, g, "/HEAD")) return null;
     const p = guardedAt(pb, g) orelse return null;
     const real = resolve(p, lb);
-    if (std.mem.eql(u8, real, p) and !secret(p)) return p;
+    if (std.mem.eql(u8, real, p)) {
+        if (secret(p)) for (secrets_at) |s| if (under(p, s) and under(s, root)) return null;
+        return p;
+    }
     return if (!writable(real) or under(root, real)) null else real;
 }
 
@@ -4332,6 +4335,8 @@ test "sandbox: write rule and path normalization" {
     var lb: [4096]u8 = undefined;
     try t.expectEqualStrings("/home/u/.codex/config.toml", guardedMount("/.codex/config.toml", &gb, &lb).?);
     try t.expect(guardedMount("/.gemini/settings.json", &gb, &lb) == null);
+    testHome("/home/u", "/home/u/.docker/foo", &.{});
+    for ([_][]const u8{ "/AGENTS.md", "/.gemini/settings.json" }) |g| try t.expect(guardedMount(g, &gb, &lb) != null);
     testHome("/home/u", "/home/u/proj", &.{"AWL_SANDBOX_WRITE=/home/u"});
     try t.expect(writable("/home/u/notes.txt"));
     try t.expect(!writable("/home/u/.aws/credentials"));
