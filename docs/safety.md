@@ -526,7 +526,7 @@ without asking, with the network too. Only you can turn it on: nothing the model
   `rg` and other reads; build and test tools, for targets and scripts with names like `build`, `test` and `lint`, as long as they do not ask for the network.
 - *Asks:* **what runs the project's own code with the network** (`make`, `npm test`, every `cargo` command but `search`, `pip install .`, `bundle install`, `mix deps.get`: its files can hold anything), also while `/network on` gives it to every command;
   git with the network where commands can write its config: another folder than the one awl started in, or a repository made since; a push in a line that clones or pushes first,
-  or, below the project's top folder, in one that can change files first; a forced push, one that deletes a branch, pushes a tag or goes to an address; `git reset`, `clean`, `checkout`, `rebase`; `npm publish`
+  or, below the project's top folder, where another part of the line or a background job can change files; a push of anything but HEAD or a branch that is there or that the line makes; a forced push, one that deletes a branch, pushes a tag or goes to an address; `git reset`, `clean`, `checkout`, `rebase`; `npm publish`
   and its like; `gh` commands that change something; requests that send data or another method than GET; `rm`, `mv`, `cp`, and output sent to a file with `>`. So does
   **everything awl does not know or cannot read with certainty**: another program or option, `$`, backquotes, `sh -c`, a
   script, a variable set before the command, `&`, an address on this machine or a private network. In a chain (`&&`, `|`, `;`) every part has to

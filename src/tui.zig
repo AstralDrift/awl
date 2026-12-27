@@ -2496,7 +2496,7 @@ fn approveCommand(arg: []const u8) void {
     tools.approve_safe = on;
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
     agent.pending_note.add(if (on) "[The user turned on /approve safe. " ++ tools.approve_hint ++ "]" else "[The user turned /approve safe off: the mode alone decides again which commands ask.]");
-    ui.note("approve {s}{s}", .{ if (on) "safe: fetches, installs, reads and ordinary pushes run without asking · what can destroy or publish still asks · /approve off ends it" else "off: the mode alone decides what asks", if (on) idle else "" });
+    ui.note("approve {s}{s}", .{ if (on) "safe: fetches, installs, reads and ordinary pushes that need no login run without asking · what can destroy or publish still asks · /approve off ends it" else "off: the mode alone decides what asks", if (on) idle else "" });
 }
 
 /// Shift-Tab (ESC [ Z): Supervised → Auto-accept edits → Auto → Plan → Supervised. It never enters

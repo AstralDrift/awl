@@ -42,7 +42,7 @@ fn tag(name: []const u8) bool {
 }
 
 fn public(host: []const u8) bool {
-    return !std.mem.eql(u8, host, "inside.example.com");
+    return !std.mem.eql(u8, host, "inside.example.com") and !std.mem.endsWith(u8, host, ".go");
 }
 
 fn guarded() bool {
@@ -54,10 +54,11 @@ fn unguarded() bool {
 }
 
 fn branch(name: []const u8) bool {
-    return std.mem.eql(u8, name, "main");
+    for ([_][]const u8{ "main", "my/topic-1", "v2", "notes/today" }) |b| if (std.mem.eql(u8, name, b)) return true;
+    return false;
 }
 
-const repo: approve.Repo = .{ .cwd = "/home/me/it", .public = public, .guarded = guarded, .top = true, .branch = branch, .remote = remote, .tag = tag };
+const repo: approve.Repo = .{ .cwd = "/home/me/it", .public = public, .guarded = guarded, .top = true, .jobs = false, .branch = branch, .remote = remote, .tag = tag };
 
 fn expectRuns(commands: []const []const u8) !void {
     var wrong: usize = 0;
@@ -225,8 +226,8 @@ test "asks: a push that forces, deletes, tags or goes somewhere else, in every s
         .{ "git push origin main:refs/tags/x", pushes_tag },
         .{ "git push origin 'refs/heads/*:refs/heads/*'", "a ref awl does not know" },
         .{ "git push origin ma*", "a file name pattern" },
-        .{ "git push origin a:b:c", no_read },
-        .{ "git push origin a:", no_read },
+        .{ "git push origin main:b:c", no_read },
+        .{ "git push origin main:", no_read },
         .{ "git push upstream", "not a remote this project has" },
         .{ "git push https://github.com/a/b main", "a push to an address, not to a remote of the project" },
         .{ "git push ../other main", "a push to an address, not to a remote of the project" },
@@ -567,6 +568,44 @@ test "started below the project's top folder: after a part that can change files
     try t.expectEqualStrings(why, decide(.network, "git switch x && git fetch", below).why);
     for ([_][]const u8{ "git fetch && git push origin main", "git add -A && git commit -qm x && git push", "git status; ls; git fetch" }) |c| try t.expect(decide(.network, c, below).run);
     try expectRunsWithNetwork(&.{ "git switch main && git push origin main", "git pull && git push" });
+}
+
+test "below the top folder: what runs beside a push can change its folder as it runs" {
+    const pipe = "another part of the pipe can put another repository here";
+    var below = repo;
+    below.top = false;
+    for ([_][]const u8{ "git push origin main | git switch x", "git push origin main | cat | git switch x", "git push origin main |\n git pull" }) |c| {
+        for ([_]approve.Kind{ .command, .network }) |k| try t.expectEqualStrings(pipe, decide(k, c, below).why);
+        try t.expect(decide(.command, c, repo).run);
+    }
+    try t.expectEqualStrings(pipe, decide(.network, "git fetch | git switch x", below).why);
+    for ([_][]const u8{ "git push origin main 2>&1 | tail -5", "git push origin main; git switch x", "git push origin main || git switch x", "git push origin main | cat; git switch x" }) |c| try t.expect(decide(.network, c, below).run);
+    below.jobs = true;
+    const job = "a background job can put another repository here";
+    try t.expectEqualStrings(job, decide(.command, "git push", below).why);
+    try t.expectEqualStrings(job, decide(.network, "git fetch", below).why);
+    try t.expect(decide(.command, "git status", below).run and decide(.network, "git clone https://a.com/b", below).run);
+    var busy = repo;
+    busy.jobs = true;
+    try t.expect(decide(.network, "git push", busy).run);
+}
+
+test "a push names a branch that is there or that the line makes" {
+    const unknown = "a ref awl does not know";
+    try expectAsks(&.{
+        .{ "git push origin pull/7/head", unknown },
+        .{ "git push origin fork/x", unknown },
+        .{ "git push origin fork/x:refs/heads/x", unknown },
+        .{ "git push origin 0123abc:refs/heads/x", unknown },
+        .{ "git switch -c x && git push origin y", unknown },
+        .{ "git switch -d x && git push origin x", unknown },
+        .{ "git switch '' && git push origin y", unknown },
+    });
+    try expectRunsWithNetwork(&.{ "git push origin notes/today", "git push origin main:notes/today", "git push origin refs/heads/x", "git switch -c x && git push -u origin x", "git switch --create x origin/main && git push origin x", "git checkout -b a/b && git push -u origin a/b", "git switch x && git push origin x" });
+}
+
+test "with the network: a Go file is no host" {
+    try expectRunsWithNetwork(&.{ "go build main.go", "go vet main.go util.go", "go build cmd/a/main.go" });
 }
 
 test "a push of anything but a branch, or a second push in the line, asks" {

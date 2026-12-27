@@ -570,7 +570,7 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
     var sb: [4200]u8 = undefined;
     const own_keys = repo.ssh and !sandbox.hidden(std.fmt.bufPrint(&sb, "{s}/.ssh", .{sys.getenv("HOME") orelse ""}) catch "");
     if (refused == .nobody_asked) {
-        reason = nobody;
+        reason = nobody();
     } else login = try findLogin(a, repo);
     const l = login orelse {
         const works_without = gh_repo == null and (own_keys or (!repo.ssh and !target.?.push));
@@ -595,11 +595,16 @@ fn without(a: Allocator) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(a, "It gets the network, for this call only, and no login: {s}{s}", .{ reason, ending });
 }
 
-const nobody = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. Run the command yourself, or in awl's prompt, in a mode that asks (/mode auto)";
+fn nobody() []const u8 {
+    const unasked = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. Run the command yourself, or ";
+    const tools = @import("tools.zig");
+    if (tools.mode == .full) return unasked ++ "leave Full access: `/mode auto` at awl's prompt, which asks";
+    return if (tools.approve_safe) unasked ++ "type `/approve off` at awl's prompt, which then asks" else unasked ++ "ask for it at awl's prompt, where awl can ask you";
+}
 
 pub fn start(yes: bool) void {
     if (!yes) {
-        if (target != null or gh_repo != null) reason = nobody;
+        if (target != null or gh_repo != null) reason = nobody();
         target, login, gh_repo = .{ null, null, null };
         return;
     }

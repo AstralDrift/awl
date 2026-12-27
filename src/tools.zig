@@ -255,6 +255,14 @@ test "a prefix there is no room for is not said to be allowed, and its command s
     try std.testing.expect(!prefixAllowed("jq .a x.json") and prefixAllowed("make -j8"));
 }
 
+test "a question keeps its reason behind the longest login text" {
+    defer ask_why, ask_reason = .{ "", "" };
+    const login = "It gets the network and can push to " ++ "h" ** 253 ++ "/" ++ "p" ** 1500 ++ " as octo, for this call only.";
+    askWhy(.{ .run = false, .why = "a force push" }, login, "use the network");
+    try std.testing.expectEqualStrings(login ++ " /approve safe does not cover it: a force push.", ask_why);
+    try std.testing.expectEqualStrings("use the network (a force push)", ask_reason);
+}
+
 test "command prefixes" {
     try std.testing.expectEqualStrings("zig build", commandPrefix("zig build test -Doptimize=ReleaseSmall"));
     try std.testing.expectEqualStrings("python3", commandPrefix("python3 calc.py"));
