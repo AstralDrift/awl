@@ -368,14 +368,13 @@ class H(BaseHTTPRequestHandler):
                 beat()
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                 self.wfile.flush()
-            self.wfile.write(b"0\r\n\r\n")
         except (OSError, http.client.HTTPException):  # HTTPException: the upstream dropped its reply midway (IncompleteRead)
             answered = status == 200  # the upstream's reply had begun (not a retried 429 or 5xx): its prompt was read
             status = status or 599
             cut = True
         self.close_connection = True
         if path.endswith("/models"):
-            return
+            return self.end_reply(cut)
         calls = meter.finish()  # first: a plain JSON reply's usage is read here
         rec = {"t0": t0, "model_s": round(time.time() - t0, 3), "ttfb_s": round(ttfb, 3) if ttfb is not None else None, "path": path, "status": status,
                "bytes_sent": len(body), "prompt_tokens": meter.prompt, "completion_tokens": meter.completion,
@@ -405,6 +404,14 @@ class H(BaseHTTPRequestHandler):
                 f.write(body)
             with open(os.path.join(OUT, f"{run}.think.txt"), "a") as f:
                 f.write(f"=== turn ({meter.completion} tok)\n" + "".join(meter.think) + "\n")
+        self.end_reply(cut)  # only now: the next request finds this one counted, in the cost and in the run's turns
+
+    def end_reply(self, cut):
+        if not cut:
+            try:
+                self.wfile.write(b"0\r\n\r\n")
+            except OSError:  # the client has gone
+                pass
 
 
 srv = ThreadingHTTPServer((opt["--host"], int(opt["--port"])), H)
