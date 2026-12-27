@@ -4483,6 +4483,8 @@ test "/compact with no session file: Ctrl-C in its request stops nothing later, 
     var shown = Buf.init(1 << 16);
     var ctx: u8 = 0;
     clear();
+    head.reset();
+    part_end = @splat(0);
     ui.capture = &shown;
     defer {
         cfg = saved;
