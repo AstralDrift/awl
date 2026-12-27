@@ -633,10 +633,10 @@ doubt is settled by a check, or it is named in the answer. All of this section i
 `AWL_DOUBTS=ask` puts one general question before the end of a `-p` run in its place ([settings.md](settings.md)).
 
 It is off by default, as it did not lead to more solved tasks. On 21 benchmark tasks (17 that awl v0.8.0 had missed and
-4 that it had solved, one try each, Muse Glimmer 1.5), awl without it solved 11, with it 11, and 10 with the sorting
-described below, for 41% and 60% more tokens and 43% and 70% more time. One try is noisy: a difference of a few tasks
-either way could be hidden. Turn it on when you want the guesses that the model did not settle named in the answer. What
-that is worth to a reader the test did not measure.
+4 that it had solved, one try each, Muse Glimmer 1.5), awl without it solved 11 and with it 11, for 41% more tokens and
+43% more time. A step that had the model sort its doubts into questions first solved 10, for 60% more tokens, and is
+gone. One try is noisy: a difference of a few tasks either way could be hidden. Turn it on when you want the guesses
+that the model did not settle named in the answer. What that is worth to a reader the test did not measure.
 
 - **Which.** awl reads the model's reasoning and its text as they come, for sentences in which it guesses ("I'll
   assume", "unlikely", "should be fine") or leaves a question and leans to an answer ("the spec doesn't say …,
@@ -649,17 +649,6 @@ that is worth to a reader the test did not measure.
   twice is there once, the model's own checklist items come first, then those about what the task or the program's
   behavior is about, and ones about comments or speed last. `awl log SESSION --doubts` shows their
   [places](log.md#what-the-model-doubted). A note says so.
-- **More than five are sorted first.** A long run has some thirty, most of them about a few questions, and which five
-  matter cannot be told from their words. So awl gives them all back at once (up to 16 KB of them) and asks the model to
-  sort them, without a tool call: each line goes under a question about what the program should do in a case, or is set
-  aside with a reason as not about behavior. awl checks that no number is missing and asks once more for those that are; a
-  guess about tests is no reason, nor is a remark that all are placed. Then the questions go back in the model's order, five at a time as above, and after them
-  the lines that it still did not place. When the model works on instead, the lines go back as they are.
-  What the model writes while questions are open is often about them, but may be a new guess, and awl cannot tell the two
-  apart. So these lines stay doubts, but awl does not give them back, as that made the model change work that was right.
-  They share one entry at the end of the answer: one in full and how many more. The model can put one on its checklist.
-  They are in the note after a context reset and, after a killed run, in the next message that gives doubts back, as
-  lines to do nothing about.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.
@@ -683,7 +672,7 @@ that is worth to a reader the test did not measure.
   (`changed_late`), not in the answer. Once you write a message of your own meanwhile, awl no longer compares.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
-  a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.
+  a count). An answer that names the guess itself gets nothing added.
 - **Nothing is lost on the way.** awl keeps the doubts itself: they are in the note after a context reset or a
   summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again, also when several in a row were.
 - **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:
