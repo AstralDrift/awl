@@ -29,7 +29,10 @@ restore() { # PID: take over the environment that process was started with, and 
   [ "$1" != $$ ] && mapfile -d '' -t all 2>/dev/null <"/proc/$1/environ" || true
   [ ${#all[@]} -gt 0 ] || { echo "host-egress: sudo dropped the environment and it could not be read back" >&2; exit 2; }
   for v in $(compgen -e); do unset "$v" 2>/dev/null || true; done
-  for v in "${all[@]}"; do export "${v?}" 2>/dev/null || true; done # not taken: names bash keeps to itself (UID) or that are no names
+  for v in "${all[@]}"; do
+    case ${v%%=*} in UID | EUID | PPID | SHELLOPTS | BASHOPTS | BASH_VERSINFO) continue ;; esac # bash keeps these to itself and would stop here
+    export "${v?}" 2>/dev/null || true # not taken: what is no name in bash, such as a.b
+  done
 }
 
 inside() {
@@ -66,9 +69,9 @@ gid=$(id -g)
 if [ "$uid" -eq 0 ]; then
   exec unshare -m --propagation private "$0" --inside "$uid" "$gid" - -- "$@"
 fi
-if said=$(sudo -n -E true 2>&1); then
-  [ -n "$said" ] || exec sudo -n -E unshare -m --propagation private "$0" --inside "$uid" "$gid" - -- "$@"
-  # sudo-rs (Ubuntu 26.04) says that it ignores -E and drops the environment. This process becomes sudo and keeps its
+if kept=$(HOST_EGRESS_PROBE=yes sudo -n -E sh -c 'echo "${HOST_EGRESS_PROBE-no}"' 2>/dev/null); then
+  [ "$kept" = no ] || exec sudo -n -E unshare -m --propagation private "$0" --inside "$uid" "$gid" - -- "$@"
+  # sudo-rs (Ubuntu 26.04) ignores -E and drops the environment. This process becomes sudo and keeps its
   # own, so the other side reads it from there: no key goes into a file or a command line.
   exec sudo -n unshare -m --propagation private "$0" --inside "$uid" "$gid" $$ -- "$@"
 fi
