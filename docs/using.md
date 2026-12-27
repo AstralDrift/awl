@@ -719,7 +719,7 @@ already saved, from any version, and whether its answer named it ([log.md](log.m
   prompt is, else the least useful reply (also when the server stopped counting where the prompt no longer fit, as vLLM
   does). Only when that is refused too, when the room left is less than the least useful reply, or when the prompt alone is
   too long by the server's words or count or by awl's, does it start the fresh context. When nothing can be dropped, as with
-  one long prompt, awl asks for the little room that is left.
+  one long prompt, awl asks for the little room that is left, if the server says exactly how long the prompt is.
 - A server that does not report its window has to refuse one request before awl knows. When the refusal names the
   window, awl keeps to it for that model and says so, also when it is under `AWL_CTX`; `/model` to another model goes
   back to that one's own window. A number that cannot be right (too small for the system prompt) is not
