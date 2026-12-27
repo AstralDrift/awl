@@ -909,6 +909,7 @@ fn forward(out_fd: i32, cut_fd: i32) noreturn {
             const k = @min(left, d.len);
             if (out >= 0) {
                 if (tail + k - head > most_unread_input) {
+                    sys.writeAll(2, "awl: the command left more than 256 MB of its input unread, which is all that awl keeps for it in the container: it was ended, without the rest\n") catch linux.exit_group(0);
                     sys.writeAll(cut_fd, "x") catch linux.exit_group(0);
                     ended = true;
                     head, tail = .{ 0, 0 };
@@ -1022,7 +1023,6 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
                 var b: [64]u8 = undefined;
                 const r = sys.read(watch, &b) catch 0;
                 cut = framed and r > 0;
-                if (cut) sys.writeAll(2, "awl: the command left more than 256 MB of its input unread, which is all that awl keeps for it in the container: it was ended, without the rest\n") catch {};
                 if (r == 0 or cut) { // awl's waiter is gone: so is the command, with what it started
                     // TERM first, as awl gives its jobs when it exits, then KILL
                     _ = linux.kill(-child, .TERM);
