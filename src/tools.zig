@@ -3618,38 +3618,34 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         refuse(.awl);
         return false;
     };
-    var lfd, const path = newLog(&slot.log, "job{d}.log", &job_seq, if (tracked()) tee_flags else log_flags) catch |e| return errMsg(out, "background", std.mem.sliceTo(&slot.log, 0), e);
-    var drainer: linux.pid_t = 0;
-    var pipe: u64 = 0;
-    if (tracked()) {
-        var p: [2]i32 = undefined;
-        if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) {
-            sys.close(lfd);
-            return errMsg(out, "background", "pipe", error.Sys);
-        }
-        pipe = inode(p[0]);
-        const d = forkDrain(p[0], .{ .fd = lfd });
-        sys.close(p[0]);
-        sys.close(lfd);
-        lfd = p[1];
-        drainer = d orelse {
-            sys.close(lfd);
-            return errMsg(out, "background", "fork", error.Sys);
-        };
-    }
+    const lfd, const path = newLog(&slot.log, "job{d}.log", &job_seq, tee_flags) catch |e| return errMsg(out, "background", std.mem.sliceTo(&slot.log, 0), e);
     sandbox.begin();
+    var p: [2]i32 = undefined;
+    _ = sys.check(linux.pipe2(&p, .{ .CLOEXEC = true })) catch |e| {
+        sys.close(lfd);
+        return errMsg(out, "background", "pipe", e);
+    };
+    const pipe = inode(p[0]);
+    const told = if (tracked()) null else toldAt(job_seq);
+    const drainer: ?linux.pid_t = if (tracked()) forkDrain(p[0], .{ .fd = lfd }) else if (detachDrain(p[0], .{ .fd = lfd }, told)) 0 else null;
+    sys.close(p[0]);
+    sys.close(lfd);
+    if (drainer == null) {
+        sys.close(p[1]);
+        return errMsg(out, "background", "fork", error.Sys);
+    }
     var pp: [2]i32 = .{ -1, -1 };
     if (sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
     const JobCommand = struct {
         cmd: [*:0]const u8,
-        log: i32,
+        out: i32,
         inner_pid: i32,
         pub fn run(c: *const @This()) noreturn {
             _ = linux.setsid(); // own session and process group: no terminal signals, one kill stops it all
             const devnull = linux.open("/dev/null", .{}, 0);
             _ = linux.dup2(@intCast(devnull), 0);
-            _ = linux.dup2(c.log, 1);
-            _ = linux.dup2(c.log, 2);
+            _ = linux.dup2(c.out, 1);
+            _ = linux.dup2(c.out, 2);
             sys.unblockAll();
             var env: [1024]?[*:0]const u8 = undefined;
             const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", c.cmd };
@@ -3660,14 +3656,14 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
             linux.exit_group(127);
         }
     };
-    const pid_rc = sandbox.forkCommand(sandbox.net, &JobCommand{ .cmd = cmd, .log = lfd, .inner_pid = pp[1] });
+    const pid_rc = sandbox.forkCommand(sandbox.net, &JobCommand{ .cmd = cmd, .out = p[1], .inner_pid = pp[1] });
     _ = sys.check(pid_rc) catch |e| {
-        for ([_]i32{ lfd, pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
-        if (drainer != 0) _ = endsSoon(drainer);
+        for ([_]i32{ p[1], pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
+        if (drainer.? != 0) _ = endsSoon(drainer.?);
         return errMsg(out, "background", "fork", e);
     };
     const pid: linux.pid_t = @intCast(pid_rc);
-    sys.close(lfd);
+    sys.close(p[1]);
     // Inside the sandbox the job has its own pid; the model needs that one to stop it.
     var shown: linux.pid_t = pid;
     if (sandbox.on) {
@@ -3678,7 +3674,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
     }
     const c = std.mem.span(cmd);
-    slot.* = .{ .pid = pid, .drain = drainer, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .inner = sandbox.on and sandbox.backend == .bwrap, .t0 = sys.nowNs() };
+    slot.* = .{ .pid = pid, .drain = drainer.?, .told = told, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .inner = sandbox.on and sandbox.backend == .bwrap, .t0 = sys.nowNs() };
     slot.command(c);
     summary.ran = .{ .background = job_seq };
     // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
@@ -3704,17 +3700,8 @@ fn adoptJob(pid: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, a
         slot.pipe = inode(pipe_fd);
         return true;
     }
-    const told = toldAt(job_seq);
-    const d = linux.fork();
-    if (linux.errno(d) != .SUCCESS) return false;
-    if (d == 0) {
-        const copier = linux.fork();
-        if (copier == 0) drain(pipe_fd, log, told);
-        linux.exit_group(@intFromBool(linux.errno(copier) != .SUCCESS));
-    }
-    var st: u32 = 0;
-    while (linux.errno(linux.wait4(@intCast(d), &st, 0, null)) == .INTR) {}
-    if (st != 0) return false;
+    const told = toldAt(job_seq + 1);
+    if (!detachDrain(pipe_fd, log, told)) return false;
     addJob(slot, pid, 0, log_path, argv);
     slot.told = told;
     slot.pipe = inode(pipe_fd);
@@ -3730,15 +3717,23 @@ fn holdOutput(grp: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, ar
 }
 
 fn forkDrain(pipe_fd: i32, log: Log) ?linux.pid_t {
-    const d = linux.fork();
-    if (linux.errno(d) != .SUCCESS) return null;
+    const d: linux.pid_t = @intCast(sys.check(linux.fork()) catch return null);
+    if (d == 0) drain(pipe_fd, log, null);
+    _ = linux.setpgid(d, d); // as the child does: a killJobs before it runs still reaches it
+    return d;
+}
+
+fn detachDrain(pipe_fd: i32, log: Log, told: ?*volatile u8) bool {
+    const d: linux.pid_t = @intCast(sys.check(linux.fork()) catch return false);
     if (d == 0) {
-        _ = linux.setpgid(0, 0); // no Ctrl-C from awl's terminal; killJobs stops it with its group
-        sys.unblockAll();
-        drain(pipe_fd, log, null);
+        const copier = linux.fork();
+        if (copier == 0) drain(pipe_fd, log, told);
+        linux.exit_group(@intCast(@intFromEnum(linux.errno(copier))));
     }
-    _ = linux.setpgid(@intCast(d), @intCast(d)); // as the child does: a killJobs before it runs still reaches it
-    return @intCast(d);
+    var st: u32 = 0;
+    while (linux.errno(linux.wait4(d, &st, 0, null)) == .INTR) {}
+    if (st != 0) sys.last_errno = @enumFromInt(st >> 8);
+    return st == 0;
 }
 
 fn hasEnded(pid: linux.pid_t) bool {
@@ -3828,6 +3823,8 @@ fn logNote(j: *const Job) []const u8 {
 /// and holding awl's stdout would keep whoever reads awl's output waiting. So it keeps only the pipe and the log.
 fn drain(pipe_fd_in: i32, log_in: Log, told: ?*volatile u8) noreturn {
     sys.rename("joblog");
+    _ = linux.setpgid(0, 0); // no Ctrl-C from awl's terminal; killJobs stops it with its group
+    sys.unblockAll();
     const p_hi = linux.fcntl(pipe_fd_in, linux.F.DUPFD, 10); // above 0-2 first, so neither is lost if one is 0 or 1
     const l_hi = linux.fcntl(log_in.fd, linux.F.DUPFD, 10);
     _ = linux.dup2(@intCast(p_hi), 0); // pipe and log become 0 and 1

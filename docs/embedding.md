@@ -58,7 +58,7 @@ A log takes 64 MB at most. Of a longer output it keeps the first and the last 32
 this output is left out here; its last 32 MB follow]` between them. While such an output goes on, its last 32 MB are written
 round and round and put in order at the end; until then the last line of the file says before which byte the newest output
 is. What a full disk does not take is dropped: the job goes on, and the file (once it has room for a line) and the notice of
-the job's end say so. The log of a sandboxed `background: true` job is written by the job itself and has no such limit.
+the job's end say so.
 
 Without a sandbox awl knows such a process only by the output it was given, so these it neither stops nor names:
 
