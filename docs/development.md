@@ -6,7 +6,7 @@
     tests/push_check.sh --install    # once per clone: the hooks, and no agent as author (cloud sessions of Claude Code do it themselves)
     zig build                        # zig-out/bin/awl, ReleaseSmall
 
-The tests also need `python3`, `git`, `curl`, `ip`, `busctl`, `openssl`, `file`, `tmux`, poppler (`pdftotext`,
+The tests also need `python3`, `git`, `curl`, `ip`, `openssl`, `file`, `tmux`, poppler (`pdftotext`,
 `pdftoppm`), `/usr/bin/rg`, `/usr/bin/fd` and `/usr/bin/bwrap` (bubblewrap; on Ubuntu 24.04 it cannot start
 until you allow it: [ubuntu.md](ubuntu.md)).
 None of them needs a model or a GPU: every suite talks to `tests/fake_sse.py`, a scripted
