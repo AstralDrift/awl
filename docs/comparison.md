@@ -69,7 +69,7 @@ RTX 4090.
 
 The best entry of each model that scores above 70% on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), as it
 stood on 2026-12-27 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/c4dcd788832a580a214bebef3902e951cc1c67ff/index.json)),
-and awl's run from the section above. The leaderboard ran all of its models with Pi 1.10.0. With more than one run, the score is the average.
+Pi's entry with the file awl used, and awl's run from the section above. The leaderboard ran all of its models with Pi 1.10.0. With more than one run, the score is the average.
 
 | Model | Harness | Solved | Runs, each |
 |---|---|---:|---|
@@ -80,7 +80,7 @@ and awl's run from the section above. The leaderboard ran all of its models with
 | GLM-5.4 MXFP8, through an API | Pi | 78.8% | 78.4, 78.4, 79.5 |
 | Qwen3.8-Flash-Next, UD-Q4_K_XL | Pi | 76.1% | 76.1, 73.9, 78.4 |
 | Muse Glimmer 1.5 30B, UD-Q4_K_XL, the file awl used | Pi | 74.6% | 74.7, 75.0, 73.9 |
-| Qwen4 ThinkingCap NVFP4 | Pi | 73.9% | 73.9 |
+| Qwen4 ThinkingCap NVFP4, xhigh | Pi | 73.9% | 73.9 |
 | Hy4.1-flash INT4 | Pi | 73.6% | 73.6 |
 
 The models differ in size and in the machine they ran on. What differs between awl's run and Pi's is listed in the section above.
@@ -88,13 +88,15 @@ The models differ in size and in the machine they ran on. What differs between a
 ## All of DeepSWE beside Pi's published result
 
 2026-12-25 and 26, awl v0.8.0, one run of all 113 tasks of DeepSWE v1.0 on one RTX 4090, with the same model file, context, reply length and time limits
-as in the Terminal-Bench run.
+as in the Terminal-Bench run. No request named a reasoning effort in either, so Glimmer worked at its default, xhigh.
 
 | | awl v0.8.0 | Pi 1.10.0, published |
 |---|---:|---:|
 | Solved | 72 of 113 (63.7%), one run | 67.8%: 67.0%, 69.0%, 67.6% |
 
 - **How sure it is.** The 95% interval of awl's run is 54.5% to 72.0%, so this does not show which of the two is better.
+- **What differs.** awl could reach servers that it started on localhost; the leaderboard blocks that for Pi. It may touch 19 of the
+  113 tasks. The differences in machine and model server are those of the Terminal-Bench run.
 - **Pi's result** is row `muse15-q4` of the same [index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/c4dcd788832a580a214bebef3902e951cc1c67ff/index.json).
 
 ## The check before v0.8.0

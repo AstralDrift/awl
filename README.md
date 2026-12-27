@@ -17,9 +17,9 @@ model. Say it "owl".*
 
 ## 86.4% on Terminal-Bench 2.1, with a 30B model on one graphics card
 
-awl gets more out of Muse Glimmer 1.5 than any entry for that model on the
-[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), and is level with the leaderboard's
-top. The leaderboard runs its models with Pi.
+On this test, awl solves more tasks with Muse Glimmer 1.5 than any entry for that model on the
+[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), and is level with the best score
+there. The leaderboard runs its models with Pi. Some of its entries:
 
 | Model | Harness | Tasks solved | Runs |
 |---|---|---:|---:|
@@ -30,7 +30,8 @@ top. The leaderboard runs its models with Pi.
 | GLM-5.4, 8-bit, through an API | Pi | 78.8% | 3 |
 | Muse Glimmer 1.5 30B, the same 4-bit file | Pi | 74.6% | 3 |
 
-All 88 tasks, the leaderboard as of 2026-12-27. [How it was measured, and every other result](docs/comparison.md).
+All 88 tasks, reasoning effort xhigh for Glimmer, the leaderboard as of 2026-12-27.
+[How it was measured, and more results](docs/comparison.md).
 
 ## Install
 
@@ -129,7 +130,7 @@ equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB
 [docs/comparison.md](docs/comparison.md) has how each number was measured, and older, smaller tests beside Oppi, goose
 and OpenCode.
 
-**awl v0.8.0, checked before its release** on 22 tasks, one run each, with the same model: no crash and no hang.
+**awl v0.8.0, checked before its release** on 22 tasks, one run each, with Muse Glimmer 1.5: no crash and no hang.
 [Details](docs/comparison.md#the-check-before-v080).
 
 | Tasks from | Run | Solved |
