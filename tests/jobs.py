@@ -115,8 +115,8 @@ class Run:
         json.dump(turns, open(f"{self.d}/script.json", "w"))
         srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", f"{self.d}/log"], stdout=subprocess.PIPE, text=True)
         e = {x: v for x, v in os.environ.items() if not x.startswith("AWL_")}
-        e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent",
-                 HOME=self.d, AWL_AGY="off", **{"AWL_SANDBOX": "off", "AWL_DEADLINE": "14", **(env or {})})
+        e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_CONFIG_HOME="/nonexistent",
+                 HOME=self.d, AWL_AGY="off", **{"XDG_STATE_HOME": f"{self.d}/state", "AWL_SANDBOX": "off", "AWL_DEADLINE": "14", **(env or {})})
         try:
             p = subprocess.Popen([*wrap, AWL, "-p", "go", *args], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, **k)
             if interrupt or during:
@@ -591,6 +591,66 @@ def stands_reset():
     kept(r, "All done.")
     a = r.asked()
     assert len(a) == 7 and "exited with code 0" in a[4][-1]["content"] and a[4][2]["content"].startswith("[Context reset"), [(m["role"], m["content"][:300]) for m in a[-1][1:]]
+
+
+@check("an answer, a job's end, then the stop point, the budget or an error at once: the answer stands")
+def stands_at_once():
+    job = bash("sleep 0.5", background=True)
+    for turns, env, why in (((DONE, FAIL), LONG, "HTTP 400: no"), (({**DONE, "usage": {"prompt_tokens": 60000, "completion_tokens": 10}},), {**LONG, "AWL_BUDGET_TOKENS": "61000"}, "AWL_BUDGET_TOKENS"),
+                            (({**DONE, "delay": 3.8},), {"AWL_DEADLINE": "4"}, "AWL_DEADLINE")):
+        r = Run(job, *turns, env={**SUM, **env}, **JSON)
+        kept(r, "All done.")
+        assert f"no other reply came ({why}); the answer before it stands" in r.err and "asking again" not in r.err, (why, r.err[-500:])
+
+
+@check("an answer, a job's end, a reply of thinking alone cut at a limit, for a loop or with a call that is not sent back, then empty replies: the answer stands")
+def stands_thought():
+    job, call = bash("sleep 0.5", background=True), '<tool_call>{"name": "bash", "arguments": {"command": "ls"}}</tool_call>'
+    loop = "The same passage of thought again, word for word, about parsers and the way they read their input text. " * 3 + "\n"
+    for thought, env, said in (({"reasoning": "hm", "finish": "length"}, {}, "cut off at the token limit while thinking"), ({"reasoning": "hm hm " * 3000}, {"AWL_THINK_MAX": "1024"}, "(AWL_THINK_MAX)"),
+                               ({"reasoning": loop * 60}, {}, "reasoning kept repeating"), ({"reasoning": call}, {"AWL_KEEP_REASONING": "0"}, "sent an empty reply")):
+        r = Run(job, DONE, {"content": "", **thought}, EMPTY, env={**SUM, **LONG, **env}, **JSON)
+        kept(r, "All done.")
+        assert said in r.err and r.err.count("asking again") == 2, (said, r.err[-500:])
+    r = Run(job, DONE, {"content": "", "reasoning": loop * 60}, env={**SUM, **LONG}, **JSON)
+    kept(r, "All done.")
+    r = Run(job, DONE, {"content": "", "reasoning": call}, EMPTY, env=LONG, **JSON)
+    assert r.rc == 1 and "wrote a bash call as text" in r.err and "written as text" in r.asked()[4][-1]["content"], (r.rc, r.err[-500:])
+
+
+@check("an answer that stands is what awl --sub prints")
+def stands_sub():
+    job, env = bash("sleep 0.5", background=True), {**LONG, "AWL_SANDBOX": "on"}  # without a sandbox a subagent runs no command
+    for after in (EMPTY,), (EMPTY, FAIL), (FAIL,):
+        r = Run(job, DONE, *after, env=env, args=("--sub",))
+        if re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):
+            return
+        assert "exited with code 0" in r.asked()[2][-1]["content"], r.asked()[-1][-1]
+        assert r.rc == 0 and r.out.strip() == "All done.", (after, r.rc, r.out, r.err[-500:])
+
+
+@check("a session that is not saved: Ctrl-C in the summary ends the run with no other request, and the summary is not the response")
+def summary_stop():
+    def used(turn, n):
+        return {**turn, "usage": {"prompt_tokens": n, "completion_tokens": 500}}
+
+    def stop(r, pid):
+        end = time.time() + 20
+        while '"tool_choice": "none"' not in open(f"{r.d}/log").read() and time.time() < end:
+            time.sleep(0.02)
+        os.kill(pid, signal.SIGINT)
+    env = {**LONG, "XDG_STATE_HOME": "/dev/null", "AWL_CTX": "20000"}
+    first, fill = used(bash("touch up; sleep 2", background=True), 2000), [used(bash("seq 2000"), 2500), used(bash("seq 2000 4000"), 5000)]
+    summary = {"content": "SUMMARY: the goal is X, the parser is half ported."}
+    long = {"status": 400, "content": "This model's maximum context length is 20000 tokens. Your request has 21000 tokens."}
+    for turns in (used(bash("true"), 16900),), (used(DONE, 16900),), (used(DONE, 12000), long):
+        r = Run(first, *fill, *turns, {**summary, "delay": 5}, FAIL, during=stop, env=env, **JSON)
+        j, asks = json.loads(r.out), [json.loads(x) for x in open(f"{r.d}/log")]
+        assert r.rc == 130 and j["status"] == "CANCELLED" and "SUMMARY" not in j["response"], (turns, r.rc, j, r.err[-500:])
+        assert len(asks) == 4 + len(turns) and asks[-1].get("tool_choice") == "none", (turns, len(asks))
+    r = Run(first, *fill, used(bash("true"), 16900), summary, FAIL, env=env, **JSON)
+    j = json.loads(r.out)
+    assert r.rc == 1 and j["status"] == "ERROR" and "SUMMARY" not in j["response"] and "SUMMARY" in r.asked()[-1][2]["content"], (r.rc, j, r.err[-500:])
 
 
 def one(c):

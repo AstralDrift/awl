@@ -644,10 +644,10 @@ const loaders = [_][]const u8{ "AWL_", "PYTHON*", "VIRTUAL_ENV", "CONDA_PREFIX",
 /// awl's environment without `loaders` and without a variable that names a place the model's
 /// commands can write (an absolute path in it, or in one of its `:` parts; HOME aside), with the
 /// server's own `env` over it. Runs in the child, before exec.
-fn envFor(env: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+fn envFor(env: []const [*:0]const u8, room: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+    const buf = sys.envInChild(room, sys.envp.len + env.len + 1);
     var n: usize = 0;
     outer: for (sys.envp) |e| {
-        if (n + env.len + 1 >= buf.len) break;
         const es = std.mem.span(e);
         const eq = std.mem.indexOfScalar(u8, es, '=') orelse es.len;
         const k = es[0..eq];
@@ -671,7 +671,6 @@ fn envFor(env: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0
         n += 1;
     }
     for (env) |o| {
-        if (n + 1 >= buf.len) break;
         buf[n] = o;
         n += 1;
     }
@@ -1363,6 +1362,19 @@ test "program: a command on PATH the model's commands can write is skipped" {
     try tst.expectEqualStrings("/bin/sh", try program(fba_.allocator(), "sh", path));
     try tst.expectError(error.Writable, program(fba_.allocator(), file, path));
     try tst.expectError(error.Writable, program(fba_.allocator(), "sh", dir));
+}
+
+test "envFor: a server gets every variable, and its own env, however many there are" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var src: [1500][*:0]const u8 = @splat("X=1");
+    src[src.len - 1] = "LAST=1";
+    sys.envp = &src;
+    var buf: [1024]?[*:0]const u8 = undefined;
+    const got = std.mem.span(envFor(&.{"TOKEN=t"}, &buf));
+    try tst.expectEqual(src.len + 1, got.len);
+    try tst.expectEqualStrings("LAST=1", std.mem.span(got[got.len - 2].?));
+    try tst.expectEqualStrings("TOKEN=t", std.mem.span(got[got.len - 1].?));
 }
 
 test "envFor: awl's environment without AWL_* and code-loading variables, the server's env over it" {

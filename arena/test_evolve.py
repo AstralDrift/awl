@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks for arena/evolve.py's decision rule, settings and --k control flow: python3 arena/test_evolve.py"""
+import glob
 import io
 import json
 import os
@@ -290,6 +291,8 @@ try:
     asks, probes, out = run_step(reply_adopt, scores_adopt, ["--k", "2"])
     check("a composed prompt that wins is confirmed with a paired rerun",
           probes == [GENERAL, MODEL, COMPOSED, start, COMPOSED])
+    pairs = json.loads(open(os.path.join(d, "log.jsonl")).read().splitlines()[-1])["pairs"]
+    check("the log names the recoveries of both runs", pairs == "recoveries: b#0, b#1; regressions: none", pairs)
     check("the composed prompt is adopted under the existing rule", open(os.path.join(d, "best.txt")).read() == COMPOSED)
     check("adoption names the composition", "ADOPTED (both contrasts hold)" in open(os.path.join(d, "lessons.md")).read())
 
@@ -364,6 +367,17 @@ try:
     asks, probes, out = run_step(reply_old, scores_stall_rerun, ["--simple"])
     check("a rerun that stalled on a task does not confirm a candidate", probes == [OLD, start, OLD] and open(os.path.join(d, "best.txt")).read() == start, probes)
 
+    d = make_state()  # the candidate wins the probe, and the rerun shows no difference
+    ran = []
+
+    def scores_even_rerun(prompt):
+        ran.append(prompt)
+        return win_rows(prompt) if ran == [OLD] else base_rows(prompt)
+
+    run_step(reply_old, scores_even_rerun, ["--simple"])
+    pairs = json.loads(open(os.path.join(d, "log.jsonl")).read().splitlines()[-1])["pairs"]
+    check("a rerun without a recovery leaves the first run's in the log", pairs == "recoveries: b#0; regressions: none", pairs)
+
     d = make_state()  # every run of the candidate stalls: no result, so no lesson either
     asks, probes, out = run_step(reply_old, lambda p: [stall(r) for r in base_rows(p)], ["--simple"])
     check("a probe that stalled throughout is logged and teaches nothing", "every run stalled" in open(os.path.join(d, "log.jsonl")).read()
@@ -417,6 +431,48 @@ def fixture_run(root, logs):
     return rows, rundir
 
 
+# --- the leak scan: code that any program may hold is no answer; a checker's values are ---
+common = """import subprocess
+def setUp(self):
+if __name__ == "__main__":
+for _ in range(3):
+const path = require('node:path');
+AssertionError: 3 != 4
+python3 - <<'PY'
+export PYTHONDONTWRITEBYTECODE=1
+"""
+check("a log with ordinary code passes the leak scan", evolve.leak_hits(common) == [], evolve.leak_hits(common))
+stdlib = open(subprocess.__file__).read() + open(tempfile.__file__).read() + open(shutil.__file__).read()
+check("Python's own library passes the leak scan", evolve.leak_hits(stdlib) == [], evolve.leak_hits(stdlib))
+for task in evolve.TUNE:  # a run may name any file it is given
+    setup = os.path.join(here, "tasks", task, "setup")
+    named = "\n".join("read " + os.path.relpath(os.path.join(p, f), setup) for p, _, fs in os.walk(setup) for f in fs)
+    check(f"a log that names the files of {task} passes the leak scan", named != "" and evolve.leak_hits(named) == [], evolve.leak_hits(named))
+check("the leak scan still refuses a file name that is a task's answer", evolve.leak_hits("grep: pkg3/mod5/f15.py") != [])
+for what, text in (("a hidden test's literal", "closing balance: -50.00"), ("a hidden test's expected value", "CHECK(s.min == -5 && s.max == -1 && s.mean == -3);"),
+                   ("the canary", evolve.CANARY)):
+    check(f"the leak scan still refuses {what}", evolve.leak_hits("a log\n" + text) != [])
+for name in ("hidden_expected.txt", "golden.txt"):
+    for path in glob.glob(os.path.join(here, "tasks", "*", name)):
+        missed = [l for l in open(path).read().splitlines() if len(l.strip()) >= 8 and not evolve.leak_hits(l)]
+        check(f"the leak scan refuses every line of {os.path.relpath(path, here)}", missed == [], missed[:3])
+
+# --- a fresh clone has no arena/results: the first run makes it ---
+clone = tempfile.mkdtemp()
+real_root = evolve.ROOT
+try:
+    open(os.path.join(clone, "run.py"), "w").write(
+        "import os\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'results', 'r1.jsonl'), 'w').write('{\"task\": \"a\"}\\n')\n")
+    evolve.ROOT = clone
+    try:
+        got = evolve.arena("best.txt", ["a"], "t3", "http://evolve.test", 9)
+    except OSError as e:
+        got = e
+    check("a run works without arena/results", got == ([{"task": "a"}], os.path.join(clone, "results", "r1")), got)
+finally:
+    evolve.ROOT = real_root
+    shutil.rmtree(clone)
+
 raised = False
 try:
     evolve.clip_log("x" * 20_000, cap=9_999)
@@ -447,7 +503,16 @@ try:
           open(os.path.join(folder, "prompt.txt")).read() == BEST
           and open(os.path.join(folder, "lessons.md")).read() == "- none yet\n"
           and json.load(open(os.path.join(folder, "results.json")))[0]["task"] == "alpha")
+    leaky = [dict(r, why="closing balance: -50.00") for r in rows]  # a checker's last line, from tasks/wrongfix
+    try:
+        folder = evolve.write_ctx(d, 1, BEST, leaky, rundir)
+        shown = json.load(open(os.path.join(folder, "results.json")))
+    except SystemExit as e:
+        shown = str(e)
+    check("the checker's failure text does not reach the context folder, and does not stop the step",
+          isinstance(shown, list) and len(shown) == 2 and not any("why" in r for r in shown), shown)
     ev = evolve.evidence(rows, rundir)
+    check("--simple evidence numbers the runs one by one", "PASS task 1:" in ev and "FAIL task 2:" in ev, ev[:200])
     check("--simple evidence includes a passing run's transcript", "PASS_UNIQUE_STEP" in ev and "PASS task" in ev)
     check("--simple evidence still includes a failing run", "FAIL task" in ev and "gave up" in ev)
 
@@ -647,6 +712,43 @@ try:
         check("proposer sees a distilled entry from a record outside the last N", "old cue" in text and "keep this" in text)
         check("proposer sees the last N records", "record 3:" in recent and "record 12:" in recent)
         check("proposer does not see a record older than the last N", "record 1:" not in recent and "record 2:" not in recent)
+
+        # a pasted message has room for less: every entry, then whole records from the newest back
+        for rec in recs:
+            rec["edit"] = f"start of edit {rec['id']}\n" + "x" * 700 + f"\nend of edit {rec['id']}"
+        evolve.write_lessons(view, recs)
+        asked = []
+
+        def note_ask(_upstream, _model, messages):
+            asked.append(messages[0]["content"])
+            return "KEEP"
+
+        real_ask, evolve.ask_model = evolve.ask_model, note_ask
+        try:
+            evolve.propose(view, "http://x", "m", BEST, [], view, simple=True)
+            evolve.propose_role(view, "http://x", "m", "general", BEST, BEST, [], view)
+            evolve.compose(view, "http://x", "m", BEST, [], view, [])
+        finally:
+            evolve.ask_model = real_ask
+        for who, msg in zip(("--simple", "a --k role", "the composer"), asked, strict=True):
+            check(f"{who} gets an old distilled entry", "keep this" in msg)
+            check(f"{who} gets the newest records whole", all(f"{end} of edit {i}\n" in msg for i in (11, 12) for end in ("start", "end"))
+                  and msg.count("start of edit") == msg.count("end of edit") < 10)
+        short = evolve.lessons_text(view, evolve.LESSONS_CAP)
+        check("the pasted lessons keep their limit", len(short) <= evolve.LESSONS_CAP, len(short))
+        recs[-1]["edit"] = "start of a long edit\n" + "x" * 9000
+        evolve.write_lessons(view, recs)
+        short = evolve.lessons_text(view, evolve.LESSONS_CAP)
+        check("a newest record over the limit is cut at its end", "keep this" in short and "start of a long edit" in short
+              and len(short) == evolve.LESSONS_CAP, len(short))
+        bad = []
+        for size in range(evolve.LESSONS_CAP - 200, evolve.LESSONS_CAP + 100):
+            recs[0]["entry"]["lesson"] = "y" * size
+            evolve.write_lessons(view, recs)
+            short = evolve.lessons_text(view, evolve.LESSONS_CAP)
+            if "y" * size not in short or not ("\nLast 1 records:\n" in short or short.endswith("\nRecords: left out, the entries fill the space")):
+                bad.append((size, short[-50:]))
+        check("entries that fill the limit stay whole, and a missing record is said", bad == [], bad[:1] + bad[-1:])
     finally:
         shutil.rmtree(view)
 finally:

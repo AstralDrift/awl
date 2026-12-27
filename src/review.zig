@@ -189,7 +189,7 @@ const Page = struct {
         const exit = if (eq(u8, z, "ok") or eq(u8, z, "failed")) r.num("exit") else null;
         const word = if (exit) |x| try p.number("exit ", x) else if (eq(u8, z, "timeout")) "timed out" else if (eq(u8, z, "unknown")) "unknown tool" else z;
         const by = if (eq(u8, z, "refused")) r.str("by") else "";
-        return p.join(&.{ word, if (r.flag("net")) ", network" else "", if (r.num("job")) |j| try p.number(", job ", j) else "", if (by.len > 0) " by " else "", by });
+        return p.join(&.{ word, if (r.flag("net")) ", network" else "", if (r.opt("login")) |l| (if (eq(u8, l, "full")) ", login lent by Full access" else ", login lent by a yes") else "", if (r.num("job")) |j| try p.number(", job ", j) else "", if (by.len > 0) " by " else "", by });
     }
 
     fn argument(p: *Page, tool: []const u8, args: []const u8) !?[]const u8 {
@@ -242,6 +242,7 @@ const Page = struct {
             for ([_][]const u8{ "exit", "job", "files", "http" }) |k| if (r.num(k)) |v| num(o, k, v);
             if (r.flag("agent")) o.add(",\"agent\":true");
             if (r.flag("net")) o.add(",\"net\":true");
+            if (r.opt("login")) |by| str(o, "login", by);
             if (e.kind == .shell) o.add(if (r.flag("ok")) ",\"ok\":true" else ",\"ok\":false");
             if (e.kind == .tool or e.kind == .prompt) str(o, "what", x.what);
             return o.add("}\n");
@@ -310,20 +311,55 @@ const Page = struct {
                 try p.held("");
                 p.runs += 1;
                 try p.task.add(p.a, e.text);
-            } else if (!log.byAwl(e)) try p.task.add(p.a, e.text) else if (doubts.isQuestion(e.text)) {
+            } else if (!log.byAwl(e)) {
+                doubts.sorting = false;
+                try p.task.add(p.a, e.text);
+            } else if (doubts.isQuestion(e.text) or doubts.isToSort(e.text)) {
                 p.asked = true;
+                doubts.sorting = doubts.isToSort(e.text);
             },
             .reply => {
                 p.runs = @max(p.runs, 1);
                 doubts.at = e.t;
+                if (doubts.isSorting(e.text, e.calls.len > 0)) {
+                    _ = doubts.sort(e.text);
+                    return;
+                }
+                doubts.sorting = false;
                 doubts.scan(e.reasoning);
                 if (e.calls.len > 0) doubts.scan(e.text) else if (e.text.len > 0) {
                     p.answer = e.text;
                     if (!p.asked) doubts.rank(e.text, &p.task);
                 }
             },
-            .end => try p.held(e.rec.str("added")),
+            .end => {
+                try p.held(e.rec.str("added"));
+                try p.evidence(e.rec.val("doubts") orelse return, e.rec.str("t"));
+            },
             else => {},
+        }
+    }
+
+    fn evidence(p: *Page, raw: []const u8, when: []const u8) !void {
+        const Closed = struct { text: Str = .{ .v = "" }, said: Str = .{ .v = "" }, evidence: Str = .{ .v = "" } };
+        const o = &p.list;
+        const list = std.json.parseFromSliceLeaky([]const Closed, p.s, raw, .{ .ignore_unknown_fields = true }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory;
+        for (list) |x| {
+            if (x.evidence.v.len == 0) continue;
+            if (p.json) {
+                begin(o, "doubt_closed", when);
+                num(o, "run", p.runs);
+                for ([_][]const u8{ "evidence", "said", "text" }, [_][]const u8{ x.evidence.v, x.said.v, x.text.v }) |k, v| str(o, k, v);
+                o.add("}\n");
+                continue;
+            }
+            const text = try p.join(&.{ "closed with ", x.evidence.v, ": ", x.said.v, " (", x.text.v, ")" });
+            if (p.opts.full) {
+                p.wrap(o, 0, 4, text);
+                continue;
+            }
+            _ = fit.addRow(o, text, p.opts.width);
+            o.byte('\n');
         }
     }
 
@@ -346,7 +382,7 @@ const Page = struct {
         const how = if (p.answer == null) "no answer" else if (d.named) "named" else "left out";
         if (p.json) {
             var b: [24]u8 = undefined;
-            begin(o, "doubt", if (d.t) |ms| @import("session.zig").stamp(ms, &b) else null);
+            begin(o, if (d.isQuestion()) "question" else "doubt", if (d.t) |ms| @import("session.zig").stamp(ms, &b) else null);
             num(o, "run", p.runs);
             str(o, "answer", how);
             if (d.place > 0) num(o, "place", d.place);
@@ -357,8 +393,9 @@ const Page = struct {
         pad(o, how, 9);
         log.right(o, if (d.place > 0) p.number("", d.place) catch "" else "", 6);
         o.add("  ");
-        if (p.opts.full) return p.wrap(o, 27, 27, d.text());
-        _ = fit.addRow(o, d.text(), p.opts.width -| 27);
+        const text = if (d.isQuestion()) try p.join(&.{ "question: ", d.text() }) else d.text();
+        if (p.opts.full) return p.wrap(o, 27, 27, text);
+        _ = fit.addRow(o, text, p.opts.width -| 27);
         o.byte('\n');
     }
 
@@ -752,6 +789,19 @@ test "doubts: a row each, by run, with whether the run's last answer or what awl
         \\
     );
     try expectView("{\"awl\":\"0.6.1\",\"model\":\"m0\",\"cwd\":\"/p\"}", .doubts, 100, false, "no doubt found: awl looks for English phrases in what the model wrote\n");
+}
+
+test "doubts: one that was closed with a command that failed has a row with how it ended" {
+    const s =
+        \\{"awl":"0.6.1","model":"m0","cwd":"/p"}
+        \\{"role":"user","content":"Write it."}
+        \\{"role":"assistant","content":"Done."}
+        \\{"awl":"end","t":"2026-12-12T10:00:03.000Z","outcome":"done","ms":3000,"doubts":[{"text":"Is debug refused?","found":"listed","end":"done","said":"yes: `make test`","evidence":"exit 2"},{"text":"Is it fast?","found":"listed","end":"done","said":"yes: `make bench`"}]}
+    ;
+    try expectView(s, .doubts, 100, true,
+        \\{"type":"doubt_closed","t":"2026-12-12T10:00:03.000Z","run":1,"evidence":"exit 2","said":"yes: `make test`","text":"Is debug refused?"}
+        \\
+    );
 }
 
 test "doubts: the place is the one at the answer that awl gives back, with the task's words and the ones typed while it worked" {
