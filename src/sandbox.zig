@@ -2652,13 +2652,15 @@ pub fn ready() ?[]const u8 {
 }
 
 fn startsFor(why: []const u8) u8 {
-    const a_listed_path_went_away = [_][]const u8{ "bwrap: Can't create file at ", "bwrap: Can't mkdir ", "bwrap: Can't find source path " };
+    const a_listed_path_went_away = [_][]const u8{ "bwrap: Can't create file ", "bwrap: Can't mkdir ", "bwrap: Can't find source path ", ": Read-only file system", ": No such file or directory" };
     for (a_listed_path_went_away) |x| if (std.mem.indexOf(u8, why, x) != null) return 6;
     return 2;
 }
 
 test "a start that failed on a path that went away is tried six times, any other twice" {
     try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't create file at /srv/x/s: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't create file /srv/x/s: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Words of another version /srv/x/s: Read-only file system"));
     try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't mkdir /srv/x/d: Read-only file system"));
     try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't find source path /srv/x/f: No such file or directory"));
     try t.expectEqual(2, startsFor("the sandbox did not start: bwrap: setting up uid map: Permission denied"));
