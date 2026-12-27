@@ -137,8 +137,11 @@ ended without one. A run holds 1024 at most; `more of that run, not shown` count
 words is one row, at its first time. `--full` shows a row whole: 320 bytes at most, cut around the words that guess.
 
 `place` is the doubt's rank at the answer that awl gave back, else at the run's last answer, else at its end. With `AWL_DOUBTS=on`
-awl gives 1 to 5 back then, and in a second round those of them that are still open, then the next. A doubt that this answer
+awl gives them back in this order: five or fewer to be settled, more to be sorted into questions first ([using.md](using.md#doubts)). A doubt that this answer
 names, or that came after it, has no place. A place does not say that awl asked: it does not in a run that changed nothing.
+
+The questions that the model sorted its doubts into are rows of their own, after the doubts: `question: …`, in `--json` with the
+type `question`. What became of each is in the run's `end` record.
 
 With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","place":1,"text":…}`, `place` left out for one that has none, `run` counting the runs of the session from
 1, and `{"type":"doubts_not_shown","run":1,"n":…}` where there were more. A doubt that the model put on its checklist itself is in the
@@ -201,7 +204,7 @@ not take wait in memory and are written, in their place, once there is room. Lin
 | `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many) |
 | `shell` | when your own `!` command ended | `ms`, `ok`. Never the command: it may hold a password. awl writes its text and output only with your next prompt, which the model gets |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
-| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; with doubts `doubts_settled`, `doubts_guessed`, `doubts_open`, `added`, what awl added to the answer, and `doubts`, a list: `text`, `found` (`read` in the model's words, or `listed` by the model), `end` (`done`, `guess`, `named` in the answer, `open`), `said` (the model's closing line); `doubts_left_out`, how many more there were than the record holds |
+| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; with doubts `doubts_settled`, `doubts_guessed`, `doubts_open`, `added`, what awl added to the answer, and `doubts`, a list: `text`, `found` (`read` in the model's words, `listed` by the model, or a `question` it sorted others under), `end` (`sorted` under a question, which is in `said`, `dropped` for the reason in `said`, `done`, `guess`, `named` in the answer, `open`), `said` (the model's closing line); `doubts_left_out`, how many more there were than the record holds |
 
 `status` is one of: `ok`; `failed` (bash: `exit` ≠ 0); `timeout` (with `job` when the command goes on
 in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says

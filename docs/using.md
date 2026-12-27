@@ -644,6 +644,12 @@ its place ([settings.md](settings.md)).
   twice is there once, the model's own checklist items come first, then those about what the task or the program's
   behavior is about, and ones about comments or speed last. `awl log SESSION --doubts` shows their
   [places](log.md#what-the-model-doubted). A note says so.
+- **More than five are sorted first.** A long run has some thirty, most of them about a few questions, and which five
+  matter cannot be told from their words. So awl gives them all back at once (up to 16 KB of them) and asks the model to
+  sort them, without a tool call: each line goes under a question about what the program should do in a case, or is set
+  aside with a reason as not about behavior. awl checks that no number is missing and asks once more for those that are; a
+  guess about tests is no reason, nor is a remark that all are placed. Then the questions go back in the model's order, five at a time as above, and after them
+  the lines that it still did not place. When the model works on instead, the lines go back as they are.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.
