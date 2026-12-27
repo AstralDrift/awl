@@ -48,7 +48,7 @@ const other_in_pipe = "another part of the pipe can put another repository here"
 const other_job = "a background job can put another repository here";
 const foreign_config = "commands can write the git config it reads";
 
-const Before = struct { other_folder: bool = false, makes_repository: bool = false, fetches: bool = false, pushes: bool = false, changes_files: bool = false, in_pipe: bool = false, git_in_pipe: bool = false, new_branch: []const u8 = "" };
+const Before = struct { other_folder: bool = false, makes_repository: bool = false, fetches: bool = false, pushes: bool = false, changes_files: bool = false, in_pipe: bool = false, git_in_pipe: bool = false, new_branch: []const u8 = "", may_be_skipped: bool = false };
 
 const Word = struct { text: []const u8, glob: bool = false };
 
@@ -107,6 +107,9 @@ fn line(cmd: []const u8, repo: Repo) ?[]const u8 {
                     nw = 0;
                     needs_command = joins;
                     before.in_pipe = c == '|' and next != c;
+                    if (c != '&') before.new_branch = "";
+                    if (c == ';' or c == '\n') before.may_be_skipped = false;
+                    if (c == '|' and next == c) before.may_be_skipped = true;
                 }
                 if (i >= cmd.len) return if (checked_one) null else no_read;
                 i += if (joins and next == c) 2 else 1;
@@ -467,7 +470,7 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
         if (beside_git) return other_in_pipe;
         before.changes_files = true;
     }
-    if (eq(u8, s.name, "git switch") or eq(u8, s.name, "git checkout")) before.new_branch = branchMade(w[n..]);
+    if (eq(u8, s.name, "git switch") or eq(u8, s.name, "git checkout")) before.new_branch = if (before.may_be_skipped) "" else branchMade(w[n..]);
     return null;
 }
 
@@ -480,8 +483,17 @@ fn printedLines(w: []const Word) ?[]const u8 {
 }
 
 fn branchMade(rest: []const Word) []const u8 {
-    for (rest, 1..) |x, after| if (has("-c --create -b", x.text)) return if (after < rest.len) rest[after].text else "";
-    return if (rest.len == 1 and rest[0].text.len > 0 and rest[0].text[0] != '-') rest[0].text else "";
+    var only: []const u8 = "";
+    for (rest, 1..) |x, after| {
+        const o = x.text;
+        if (has("-c --create -b", o)) return if (after < rest.len) rest[after].text else "";
+        if (std.mem.startsWith(u8, o, "--create=")) return o["--create=".len..];
+        if (std.mem.startsWith(u8, o, "-c") or std.mem.startsWith(u8, o, "-b")) return o[2..];
+        if (has("-q --quiet", o)) continue;
+        if (only.len > 0 or std.mem.startsWith(u8, o, "-")) return "";
+        only = o;
+    }
+    return only;
 }
 
 fn changesFiles(s: *const Spec) bool {
@@ -614,7 +626,7 @@ fn packageFrom(x: []const u8, repo: Repo) ?[]const u8 {
 
 fn goModule(x: []const u8, repo: Repo) bool {
     const host = x[0 .. std.mem.indexOfAny(u8, x, "/@") orelse x.len];
-    if (host.len == 0 or host[0] == '.' or std.mem.indexOfAny(u8, host, ".:") == null or std.mem.endsWith(u8, x, ".go")) return true;
+    if (host.len == 0 or host[0] == '.' or std.mem.indexOfAny(u8, host, ".:") == null or (host.len == x.len and std.mem.endsWith(u8, x, ".go"))) return true;
     return publicHost(host) and repo.public(host);
 }
 
@@ -850,7 +862,8 @@ fn isTag(name: []const u8) bool {
 fn refThere(comptime kind: []const u8, name: []const u8) bool {
     const unknown_ref = !std.mem.eql(u8, kind, "heads");
     var pb: [4600]u8 = undefined;
-    if (sandbox.kindOf(std.fmt.bufPrint(&pb, "{s}/refs/" ++ kind ++ "/{s}", .{ sandbox.gitdir, name }) catch return unknown_ref) != 0) return true;
+    const there = sandbox.kindOf(std.fmt.bufPrint(&pb, "{s}/refs/" ++ kind ++ "/{s}", .{ sandbox.gitdir, name }) catch return unknown_ref);
+    if (there == std.os.linux.S.IFREG or (there != 0 and unknown_ref)) return true;
     const file = std.fmt.bufPrint(&pb, "{s}/packed-refs", .{sandbox.gitdir}) catch return unknown_ref;
     if (sandbox.kindOf(file) == 0) return false;
     const b = std.heap.page_allocator.alloc(u8, 16 << 20) catch return unknown_ref;

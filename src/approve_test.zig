@@ -604,6 +604,23 @@ test "a push names a branch that is there or that the line makes" {
     try expectRunsWithNetwork(&.{ "git push origin notes/today", "git push origin main:notes/today", "git push origin refs/heads/x", "git switch -c x && git push -u origin x", "git switch --create x origin/main && git push origin x", "git checkout -b a/b && git push -u origin a/b", "git switch x && git push origin x" });
 }
 
+test "a branch counts as made only when the push cannot run without the switch that makes it" {
+    const unknown = "a ref awl does not know";
+    try expectAsks(&.{
+        .{ "git switch stash; git push origin stash:refs/heads/x", unknown },
+        .{ "git switch notes/commits; git push origin notes/commits", unknown },
+        .{ "git switch fork/x\ngit push origin fork/x", unknown },
+        .{ "git switch stash || git push origin stash:refs/heads/x", unknown },
+        .{ "git switch stash | cat && git push origin stash:refs/heads/x", unknown },
+        .{ "git switch stash && true; git push origin stash:refs/heads/x", unknown },
+        .{ "true || git switch stash && git push origin stash:refs/heads/x", unknown },
+        .{ "true || git switch -c stash && git push origin stash:refs/heads/x", unknown },
+        .{ "git switch stash && true || true && git push origin stash:refs/heads/x", unknown },
+        .{ "git fetch origin --tags; git switch v9; git push fork v9", pushes_tag },
+    });
+    try expectRunsWithNetwork(&.{ "git add a && git switch -c x && git commit -qm x && git push -u origin x", "true || true; git switch -c x && git push origin x", "git switch -cx && git push origin x", "git switch --create=x && git push origin x", "git switch -q x && git push origin x", "git checkout -q -b x && git push origin x" });
+}
+
 test "with the network: a Go file is no host" {
     try expectRunsWithNetwork(&.{ "go build main.go", "go vet main.go util.go", "go build cmd/a/main.go" });
 }
@@ -619,7 +636,7 @@ test "a push of anything but a branch, or a second push in the line, asks" {
 }
 
 test "with the network: every address in a command is looked at, wherever it stands" {
-    for ([_][]const u8{ "npm i http://10.0.0.1/x.tgz", "pip install http://127.0.0.1:8080/a", "pip install x@http://10.0.0.1/a", "npm i git@nas:a", "npm i git+http://localhost/a", "pip install -r http://127.0.0.1:1/x", "pip install -chttp://10.0.0.1/x", "pip install --constraint=http://nas/x", "uv pip install -r http://127.0.0.1/x", "uv add -r http://127.0.0.1/x", "go get 10.0.0.1/x", "go install nas.local/x@latest", "go get inside.example.com/x", "gh repo clone https://nas/a/b", "gh repo clone 127.0.0.1/a/b", "gh repo view 127.0.0.1/a/b", "gh pr view 1 -R 127.0.0.1/a/b", "gh pr view 1 --repo=inside.example.com/a/b", "gh pr view https://127.0.0.1/a/b/pull/1", "gh auth status --hostname a.com" }) |c| {
+    for ([_][]const u8{ "npm i http://10.0.0.1/x.tgz", "pip install http://127.0.0.1:8080/a", "pip install x@http://10.0.0.1/a", "npm i git@nas:a", "npm i git+http://localhost/a", "pip install -r http://127.0.0.1:1/x", "pip install -chttp://10.0.0.1/x", "pip install --constraint=http://nas/x", "uv pip install -r http://127.0.0.1/x", "uv add -r http://127.0.0.1/x", "go get 10.0.0.1/x", "go install nas.local/x@latest", "go get 10.0.0.1/x.go", "go get inside.example.com/x.go", "go get inside.example.com/x", "gh repo clone https://nas/a/b", "gh repo clone 127.0.0.1/a/b", "gh repo view 127.0.0.1/a/b", "gh pr view 1 -R 127.0.0.1/a/b", "gh pr view 1 --repo=inside.example.com/a/b", "gh pr view https://127.0.0.1/a/b/pull/1", "gh auth status --hostname a.com" }) |c| {
         const d = decide(.network, c, repo);
         if (d.run) std.debug.print("runs: {s}\n", .{c});
         try t.expect(!d.run);
