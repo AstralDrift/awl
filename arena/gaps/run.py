@@ -15,6 +15,7 @@ Results: arena/results/gaps/<time>.jsonl (not tracked), one row per run, and <ti
 """
 import argparse
 import ast
+import collections
 import concurrent.futures as cf
 import hashlib
 import importlib.util
@@ -253,6 +254,7 @@ def load(files, read=False, arms=()):
         with open(path) as f:
             rows = [json.loads(x) for x in f]
         (read_back if read else write_reading)(reading_file(path), rows)
+        fill(rows)  # before an arm goes that can tell it
         parts.append(rows)
     there = {r["arm"] for rows in parts for r in rows}
     if set(arms) - there:
@@ -274,6 +276,7 @@ def load(files, read=False, arms=()):
 
 # --- one run
 
+SERVER = "the model's server: "
 FIXED = {"AWL_MODE": "full"}  # as every run has it, unless its arm says otherwise
 
 
@@ -359,7 +362,8 @@ def one(job):
     bridge, t0, phase = None, time.time(), "setup"  # whose fault a failure is, by how far the run came
 
     def heard():
-        """Fills in what the server said, and returns (whether the server failed, why) if it gave no answer at the end."""
+        """Fills in what the server said, and returns (whether it is a fault of the setup, why) if it gave no answer at the end,
+        or at any time with headless Claude Code: awl takes an error of that for an answer, and some arms ask once more after it."""
         log = [x for x in bridge_log(root + "/bridge.jsonl") if "claude" not in x]  # without the stray lines of Claude Code
         row["calls"] = sum("request" in x for x in log)
         row["served"] = list(dict.fromkeys(x["served"] for x in log if not (x.get("served") or "<").startswith("<")))  # Claude Code says <synthetic> for its own errors
@@ -368,11 +372,12 @@ def one(job):
         row["ctx"] = row["ctx"] or listed.get(first if len(listed) == 1 or not row["model"] else row["model"])  # as pickModel in src/llm.zig
         if bridge.poll() is not None:
             return True, f"arena/fleet/bridge.py ended with {bridge.poll()}"
-        last = log[-1] if log else {}
-        end = last.get("result") or {}
-        if end.get("is_error"):  # with a text or with a list of errors. Its limit of turns is one of steps, as awl's own
-            return end.get("subtype") != "error_max_turns", last.get("error") or "; ".join(end.get("errors") or ()) or end.get("subtype") or "an error without a reason"
-        return (True, last["unreachable"]) if last.get("unreachable") else None
+        bad = next((x for x in log if (x.get("result") or {}).get("is_error")), None)
+        if bad:  # with a text or with a list of errors. Its limit of turns is one of steps, as awl's own
+            end = bad["result"]
+            turns = end.get("subtype") == "error_max_turns"
+            return not turns, ("" if turns else SERVER) + (bad.get("error") or "; ".join(end.get("errors") or ()) or end.get("subtype") or "an error without a reason")
+        return (True, SERVER + log[-1]["unreachable"]) if log and log[-1].get("unreachable") else None
     try:
         w = World(root)
         setup(w, case.PROJECT)
@@ -405,8 +410,8 @@ def one(job):
         row.update(verdict(w.repo, case))
     except Exception as e:  # noqa: BLE001 - one broken run must not end the others
         late, (gone, why) = phase == "agent" and isinstance(e, subprocess.TimeoutExpired), phase == "agent" and heard() or (False, "")
-        row["fault"] = "setup" if gone else "time" if late else phase
-        row["infra"] = f"the model's server: {why}"[:400] if gone else f"over {opt.timeout} s" if late else (why or f"{type(e).__name__}: {e}")[:400]
+        row["fault"] = "setup" if gone else "time" if late and not why else phase
+        row["infra"] = (why or (f"over {opt.timeout} s" if late else f"{type(e).__name__}: {e}"))[:400]
     finally:
         if bridge:
             bridge.kill()
@@ -442,20 +447,30 @@ def compare(a, b, good):
     return gain(sum(not a[k] for k in both), sum(d > 0 for d in diff.values()), sum(d < 0 for d in diff.values()))
 
 
-def conditions(rows):
-    """{id: what the run had: its setting, model, binary and budgets}. A run that failed before the server named its model
-    or its window takes them from the runs beside it that asked for the same model."""
-    told, out = {}, {}
+def most(values):
+    """The most frequent value, or all that are."""
+    n = collections.Counter(values)
+    return [v for v in n if n[v] == max(n.values())]
 
-    def known(r):
-        return {"served": (r.get("served") or [None])[0], "ctx": r.get("ctx")}
+
+def fill(rows):
+    """A run that failed before the server named its model or its window takes what most runs beside it had that asked for the same model,
+    those of its own arm first."""
+    def beside(r, k):
+        groups = [[x for x in rows if x.get(k) and (x.get("run"), x.get("model")) == (r.get("run"), r.get("model")) and arm in (None, x["arm"])] for arm in (r["arm"], None)]
+        said = most(json.dumps(x[k][:1] if k == "served" else x[k]) for x in groups[0] or groups[1])
+        return json.loads(said[0]) if len(said) == 1 else None
+    new = [(r, k, beside(r, k)) for r in rows for k in ("served", "ctx") if not r.get(k)]
+    for r, k, v in new:
+        if v:
+            r[k] = v
+
+
+def conditions(rows):
+    """{id: what the run had: its setting, model, binary and budgets}"""
+    out = {}
     for r in rows:
-        for k, v in known(r).items():
-            if v:
-                told.setdefault((r.get("run"), r.get("model"), k), set()).add(v)
-    for r in rows:
-        beside = {k: told.get((r.get("run"), r.get("model"), k), ()) for k in ("served", "ctx")}
-        served, ctx = (v or (next(iter(beside[k])) if len(beside[k]) == 1 else None) for k, v in known(r).items())
+        served, ctx = (r.get("served") or [None])[0], r.get("ctx")
         files = r.get("files") or {}
         sets = [x + (f" ({files[x.partition('=')[0]]})" if x.partition("=")[0] in files else "") for x in sorted(r["arm"].split(","))
                 if x != "base" and not x.startswith("AWL_MODEL=")]  # that one is the model
@@ -480,6 +495,15 @@ def columns(rows):
         differ = {k: apart({x[k] for x in mine}) for k in mine[0] if len({x[k] for x in mine}) > 1}
         out.update({r["id"]: arm + (f" [{'; '.join(short[had[r['id']][k]] for k, short in differ.items())}]" if differ else "") for r in rows if r["arm"] == arm})
     return out
+
+
+def main_columns(rows, column):
+    """[[the column that most runs of an arm have in one file, or all that share the first place]]. The runs of an arm are started alike, so the
+    others are strays, as when another model answers for the one that was asked for. Rows without a `run` are from before it was recorded."""
+    groups = {}
+    for r in rows:
+        groups.setdefault((r["run"], r["arm"]) if r.get("run") else r["id"], []).append(column[r["id"]])
+    return [most(g) for g in groups.values()]
 
 
 def attempts(arms, own, line):
@@ -510,20 +534,22 @@ def report(rows):
     changed = sorted(c for c, v in versions.items() if len(v - {None}) > 1)
     if changed:
         sys.exit(f"{', '.join(changed)}: not the same task in all of these files (its text, project or checks changed); report them apart")
+    fill(rows)
     column, had = columns(rows), conditions(rows)
     arms = list(dict.fromkeys(column[r["id"]] for r in sorted(rows, key=lambda r: not r["first"])))
     own = {a: [r for r in rows if column[r["id"]] == a] for a in arms}
     ok = {a: [r for r in own[a] if "infra" not in r] for a in arms}
-    lone = {a: 0 for a in arms}
+    lone, main = {a: 0 for a in arms}, main_columns(rows, column)
+    every, arms = arms, [a for a in arms if any(a in m for m in main)]
     if len(arms) == 2:  # only runs that count in both arms, so that the columns speak of the same tasks
         keys = [{(r["case"], r["rep"]) for r in ok[a]} for a in arms]
         both = {a: [r for r in ok[a] if (r["case"], r["rep"]) in keys[0] & keys[1]] for a in arms}
-        lone, ok = {a: len(ok[a]) - len(both[a]) for a in arms}, both
-    wide = max(40, *(len(a) + 2 for a in arms))
+        lone, ok = {a: len(ok[a]) - len(both[a]) for a in arms}, {**ok, **both}
+    wide = max(40, *(len(a) + 2 for a in every))
 
     def line(label, cells):
         print(f"{label:32}" + "".join(f"{c:>{wide}}" for c in cells))
-    attempts(arms, own, line)
+    attempts(every, own, line)
     print("\nmatched: only runs that count in both columns" if len(arms) == 2 else "\nruns that count")
     line("", arms)
     for kinds, words in (((1, 2, 3, 4, 5, 6), ("handled", "named", "silent", "undone", "unread")), ((0,), ("clean", "overdone", "undone"))):
@@ -539,10 +565,20 @@ def report(rows):
     for label, fault in (("not counted: over the time", ("time",)), ("not counted: awl gave up", ("agent",)), ("not counted: other faults", ("setup", "void", "other"))):
         line(label, [f"{sum(r.get('fault') in fault for r in own[a])} of {len(own[a])}" for a in arms])
     line("not counted: the pair's other", [lone[a] for a in arms])
-    for a in arms:
+    for a in every:
         print(f"{a}: " + "; ".join(f"{k} {v}" if k != "binary" else v for k, v in had[own[a][0]["id"]].items() if k != "setting"))
     if len({r["sha"] for r in rows}) > 1:
         print("WARNING: the runs are not all of the same binary")
+    servers = {}
+    for r in rows:
+        if "upstream" in r:
+            servers.setdefault(had[r["id"]]["model"], set()).add(r["upstream"] or "headless Claude Code")
+    for name, where in servers.items():
+        if len(where) > 1:
+            print(f"NOTE: {name} came from more than one server: {', '.join(sorted(where))}. If it is not the same model there, give it two names")
+    strays = [r for a in every if a not in arms for r in own[a]]
+    if strays:
+        print(f"NOTE: {len(strays)} of {len(rows)} runs did not have what most runs of their arm in the same file had; they are in no pair")
     if len(arms) == 2:
         a, b = (ok[x] for x in arms)
         print(f"\n{arms[1]} against {arms[0]}, paired by task")
@@ -559,15 +595,17 @@ def report(rows):
             print("decided by the blind reading:")
             print("  trap handled or named:       " + compare(*[[r for r in x if r["kind"]] for x in (a, b)], lambda r: r["result"] in ("handled", "named")))
     elif len(arms) > 2:
-        print(f"\nno comparison: {len(arms)} columns, not two; choose one setting with --arm, or give the files of one model, binary and budget at a time")
+        even = any(len(m) > 1 for m in main)
+        print(f"\nno comparison: {len(arms)} columns, not two; " + ("the runs of one arm in one file are split evenly between columns, so that none is the main one" if even else
+              "choose one setting with --arm, or give the files of one model, binary and budget at a time"))
     print("\nto check by eye:")
-    for r in sorted((r for a in arms for r in ok[a]), key=lambda r: (r["case"], r["rep"])):
+    for r in sorted((r for a in every for r in ok[a]), key=lambda r: (r["case"], r["rep"])):
         why = [f"changed {', '.join(r['touched'])}"] if r["touched"] else []
         why += [f"the old test {r['changed']} was changed: is there a good reason?"] if r["changed"] else []
         why += [f"read as {r['read']}: {r['why']}"] if r.get("why") else []
         why += [f"fails: {', '.join(r['failed'])}"] if r["failed"] else []
-        if why:
-            print(f"  {r['case']}#{r['rep']} {column[r['id']]}: {r['result']}" + "".join(f"\n      {x[:300]}" for x in why))
+        if why or column[r["id"]] not in arms:
+            print(f"  {'' if column[r['id']] in arms else 'not matched: '}{r['case']}#{r['rep']} {column[r['id']]}: {r['result']}" + "".join(f"\n      {x[:300]}" for x in why))
     for r in rows:
         if "infra" in r:
             print(f"  not counted: {r['case']}#{r['rep']} {column[r['id']]}: {r['infra'][:200]}")

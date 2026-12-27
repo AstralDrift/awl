@@ -51,9 +51,9 @@ apart by how far the run came:
 
 | Line | When |
 |---|---|
-| `failed: awl gave up or crashed` | awl started, and ended without an answer: an error, the step limit (with headless Claude Code its 150 turns), a crash |
+| `failed: awl gave up or crashed` | awl started, and ended without an answer: an error, the step limit (with headless Claude Code its 150 turns, also when awl asked once more after them), a crash |
 | `failed: over the time` | It was stopped at `--timeout` |
-| `setup: no start, or no server` | The project, the bridge or awl could not be started, the bridge ended in the middle, or nothing took a connection at the model's address when the run ended. With headless Claude Code, also any other error of its own |
+| `setup: no start, or no server` | The project, the bridge or awl could not be started, the bridge ended in the middle, or nothing took a connection at the model's address when the run ended. With headless Claude Code, also any other error of its own, at any time in the run |
 | `void: checks seen, or broken` | A command of the agent named this folder, or the checks themselves failed |
 
 This block compares nothing. If an arm loses its hardest tasks to failures, it shows here and not in the comparison.
@@ -64,13 +64,17 @@ in both are used, and each task has one vote: better or worse over its repeats. 
 report says "this test cannot show a gain". That is not "no gain": there was nothing to find.
 
 Runs over the time limit and runs that awl gave up are not counted there. Look at them: a change that makes runs longer can lose some that way. "The
-pair's other" are good runs that dropped out because the same run failed in the other arm. `--report A B` puts several files together: the repeats of a later file are counted on by the same number for both arms, so that the runs of a pair stay together. Put files that have one arm each
+pair's other" are good runs that dropped out because the same run failed in the other arm, or had another model there. `--report A B` puts several files together: the repeats of a later file are counted on by the same number for both arms, so that the runs of a pair stay together. Put files that have one arm each
 next to each other.
 
 **One change at a time.** Each row has what the run had: its setting (with a hash of a file that a setting names, such as `AWL_SYSTEM`), the model asked
 for (`model`) and the names the server gave (`served`), the binary, and the budgets (`ctx`, `timeout`, `jobs`). Runs of one arm that differ in one of
 these stand in columns of their own. The comparison says what differs; when it is more than one thing, it says `COMBINED CHANGE`, and the result
-belongs to none of them. A row also has a hash of its task with the project and the checks (`case_sha`): files with two versions of a task are refused.
+belongs to none of them. One model name from two servers is pointed out, as it may be two models. A row also has a hash of its task with the project and the checks (`case_sha`): files with two versions of a task are refused.
+
+The runs of one arm in one file are started alike. When a few of them differ all the same, as when Claude Code falls back to another model, they
+have a column in the first block, are listed as `not matched`, and only their own pairs drop out; the columns that most runs of each arm have are
+compared. If the runs of an arm are split evenly, there is no comparison.
 
 So change the setting first, on one model: that is the report of one file. Then change the model, with one setting; `--arm` picks it from files that hold
 both arms:
@@ -89,7 +93,8 @@ that falls into the trap) and `MORE`. A project is a folder in `projects/`; `his
 - The checks compare 10 traps, five in each set. It takes six tasks better and none worse to be more than chance (p = 0.03), so one set alone cannot show it.
 - The reader does not see the arm, but an answer that lists its doubts may give it away, also without the heading and the form that awl gives them.
 - The checks know the right solutions that somebody thought of. For `unread` and `undone` runs the report says which check failed: look before you trust it.
-- A model is known by the name that the server gives. Two revisions or quantizations under one name look the same: give them names of their own.
+- A model is known by the name that the server gives. Two revisions or quantizations under one name look the same, and only a different address of the server is
+  pointed out: give them names of their own.
 - `ctx` is the window that the server lists; it is empty when the server does not say. Tokens are missing for runs that ended without a result.
 - The hidden checks are not in the project folder, but this checkout is on the same machine, and an agent that searches the disk could find it. A run whose
   commands name this folder is not counted.

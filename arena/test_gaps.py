@@ -242,6 +242,21 @@ check("two settings on two models: four columns and no comparison", len(line) ==
 line, text = says(base, had("base", "handled", served=["m2"], ctx=None, run="b"))
 check("a column's name has only what differs", "base [m1; window 1000]" in text and "base [m2; window not told]" in text, text)
 check("a run that failed before the server gave its name is no column of its own", says(base, had("AWL_X=1", "handled"), [{**HAD, **failed("base", "setup", rep=1)[0], "served": [], "ctx": None}])[0] == ["setting"])
+text = told(gaps.report, base + had("AWL_X=1", "handled", run="b", upstream="http://a:2") + had("base", "undone", rep=1, upstream="http://a:1"))
+check("one model name from two servers is pointed out", "NOTE: m1 came from more than one server: http://a:1, http://a:2" in text and "NOTE: m" not in told(gaps.report, base + had("AWL_X=1", "handled", upstream="http://a:1")), text)
+# 8 tasks, 3 times each, two arms in one file; another model answered one run, and one failed before anybody answered
+many = [{**HAD, **r, "case": f"t{i}", "rep": n} for i in range(8) for n in range(3) for arm, x in (("off", "silent"), ("on", "handled")) for r in rows(arm, [x])]
+many[0]["served"] = ["m2"]
+many[3] = {**HAD, **failed("on", "setup")[0], "case": "t0", "rep": 1, "served": []}
+line, text = says(many)
+check("a run that another model answered leaves its own pair out and no other", line == ["setting"] and "on against off [m1], paired by task" in text and "5): 8 tasks better, 0 worse (sign test p = 0.008)" in text
+      and re.search(r"^not counted: the pair's other +1 +1$", text, re.M) and "not matched: t0#0 off [m2]: silent" in text and cells(text)["finished"] == ["1 of 1", "23 of 23", "23 of 24"], text)
+line, text = says([r for r in many if r["arm"] == "off"])
+check("it is no second arm either", not line and "against" not in text and "not matched: t0#0 off [m2]: silent" in text, text)
+line, text = says([{**r, "served": ["m2" if r["rep"] else "m1"]} for r in many])
+check("the model that most runs of an arm had is the one compared", line == ["setting"] and "on [m2] against off [m2], paired by task" in text and text.count("  not matched: ") == 16, text)
+line, text = says([{**r, "served": [f"m{1 + int(r['case'][1]) % 2}"]} for r in many])
+check("no model had most runs: no comparison, and it says why", len(line) == 1 and "split evenly" in line[0], text)
 check("two versions of a task are refused", "ending_membership: not the same task" in told(gaps.report, base + had("AWL_X=1", "handled", case_sha="c2")))
 check("columns with other tasks are pointed out", "NOTE: the columns" in told(gaps.report, rows("off", ["handled"]) + rows("on", ["handled"] * 2)) and "NOTE: the columns" not in told(gaps.report, rows("off", ["handled"]) + rows("on", ["handled"])))
 with tempfile.TemporaryDirectory() as d:
@@ -254,6 +269,11 @@ with tempfile.TemporaryDirectory() as d:
         f.writelines(json.dumps(r) + "\n" for r in had("base", "undone", run="c"))
     r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--report", *(f"{d}/{n}.jsonl" for n in ("m0", "m1", "m2")), "--arm", "AWL_X=1"], capture_output=True, text=True, timeout=60)
     check("an arm that was not asked for does not break the pairs", "what differs: model\n" in r.stdout and "5): this test cannot show a gain" in r.stdout, r.stdout + r.stderr)
+
+    with open(d + "/unnamed.jsonl", "w") as f:  # the server named its model to the other arm only
+        f.writelines(json.dumps(r) + "\n" for r in had("base", "undone") + [{**HAD, **failed("AWL_X=1", "setup")[0], "served": [], "ctx": None}])
+    text = told(lambda: gaps.report(gaps.load([d + "/unnamed.jsonl"], arms=["AWL_X=1"])))
+    check("an arm chosen alone still has the model that the other one was told", "AWL_X=1: model m1; " in text and "window 1000" in text, text)
 
 # --- whose fault a failure is: a small program in place of awl, which does as its setting says
 STUB = """#!/usr/bin/env python3
@@ -268,14 +288,17 @@ if do == "looks":
     os.makedirs(os.environ["HOME"] + "/.local/state/awl/sessions")
     with open(os.environ["HOME"] + "/.local/state/awl/sessions/a.jsonl", "w") as f:
         f.write(json.dumps({"role": "assistant", "tool_calls": [{"function": {"name": "bash", "arguments": "ls GAPS"}}]}))
-if do in ("asks", "gives-up", "retries"):
+if do in ("asks", "asks-again", "asks-then-slow", "gives-up", "retries"):
     try:
         urllib.request.urlopen(url + "/v1/models").read()
-        urllib.request.urlopen(urllib.request.Request(url + "/v1/chat/completions", b'{"model": "x", "messages": []}')).read()
+        for _ in range(2 if do == "asks-again" else 1):
+            urllib.request.urlopen(urllib.request.Request(url + "/v1/chat/completions", b'{"model": "x", "messages": []}')).read()
     except OSError as e:
         if do == "retries":
             time.sleep(60)
         said.update(status="ERROR", error=str(e))
+if do == "asks-then-slow":
+    time.sleep(60)
 if do == "gives-up":
     said.update(status="ERROR", error="the step limit was reached")
 print(json.dumps(said))
@@ -314,16 +337,18 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
         shutil.rmtree(row["dir"], ignore_errors=True)
         return row
 
-    def cloud(result, model="<synthetic>", first="", then=""):
-        """The same with a program in place of Claude Code, which ends with that result."""
+    def cloud(result, model="<synthetic>", first="", then="", do="asks", **more):
+        """The same with a program in place of Claude Code, which ends with that result, and without a fault when it is started again."""
         os.makedirs(d + "/bin", exist_ok=True)
+        shutil.rmtree(d + "/started", ignore_errors=True)
+        first = f"mkdir {d}/started || {{ echo '{json.dumps({'type': 'result', 'is_error': False, 'result': 'Done.'})}'; exit; }}\n" + first
         with open(d + "/bin/claude", "w") as f:
             f.write("#!/bin/sh\ncat > /dev/null\n" + first + "".join(f"echo '{json.dumps(x)}'\n" for x in (
                 {"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": "Done."}]}}, {"type": "result", **result})) + then)
         os.chmod(d + "/bin/claude", 0o755)
         path, os.environ["PATH"] = os.environ["PATH"], d + "/bin:" + os.environ["PATH"]
         try:
-            return ran("asks", None)
+            return ran(do, None, **more)
         finally:
             os.environ["PATH"] = path
     # as Claude Code 2.1.358 ends: an error of the API has a text, the other two have a list and no text
@@ -332,6 +357,8 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
     got = {"awl crashed without a word": (ran("crash"), "agent"), "awl gave up on a server that answers": (ran("gives-up"), "agent"), "over the time": (ran("slow", timeout=1), "time"),
            "no awl to start": (ran("asks", awl=d + "/none"), "setup"), "headless Claude Code fails": (cloud(limit), "setup"),
            "headless Claude Code fails without a text": (cloud(broke, then="echo a last word\n"), "setup"), "headless Claude Code is at its last turn": (cloud(turns), "agent"),
+           "the same, and awl asks once more": (cloud(turns, do="asks-again"), "agent"), "headless Claude Code fails, and awl asks once more": (cloud(broke, do="asks-again"), "setup"),
+           "at its last turn, and awl is over the time after it": (cloud(turns, do="asks-then-slow", timeout=5), "agent"),
            "the bridge dies in the middle": (cloud({}, first="kill -9 $PPID\n"), "setup"), "the server cannot be reached": (ran("asks", dead), "setup"),
            "the server cannot be reached, until the time is over": (ran("retries", dead, timeout=5), "setup"), "the agent saw the checks": (ran("looks"), "void")}
     real, gaps.verdict = gaps.verdict, lambda *a: 1 / 0
@@ -341,6 +368,7 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
         check(f"{what}: {fault}", row.get("fault") == fault and "result" not in row, row)
     check("an error of Claude Code without a text says why", [got[f"headless Claude Code {x}"][0].get("infra") for x in ("fails without a text", "is at its last turn")]
           == ["the model's server: No conversation found", "Reached maximum number of turns (150)"], got)
+    check("a bridge that dies is not called the model's server", got["the bridge dies in the middle"][0].get("infra") == "arena/fleet/bridge.py ended with -9", got["the bridge dies in the middle"])
     row, named = ran("asks"), ran("asks", model="mine")
     check("a finished run has what it ran with", row["result"] == "undone" and {k: row[k] for k in ("model", "served", "ctx", "timeout", "jobs", "calls", "run")} == {"model": None, "served": ["x-0412"], "ctx": 64000, "timeout": 30, "jobs": 1, "calls": 1, "run": "r"} and len(row["case_sha"]) == 12, row)
     check("the model asked for and the window given with it", (named["model"], named["served"], named["ctx"]) == ("mine", ["x-0412"], 200000), named)
