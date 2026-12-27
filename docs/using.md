@@ -670,11 +670,12 @@ its place ([settings.md](settings.md)).
   that of the pipe's last command. The note leaves it out, also when the line names it after a command that failed.
 - **Finished work stays.** The model is told to change what works only when words of the task show that it is wrong, or
   when it crashes or fails a test that was there before; another reading goes beside it or into the answer. awl compares
-  the files that the model had opened or changed before its doubts were given back (64 at most, up to 16 MB each, without
-  those with `test` in their name or folder). When one is different after a doubt is closed, awl says so to the model
-  once, and names the file in the answer. Not when a closing line quotes words of yours, or says that the file fits
-  both readings, nor when it was put back. awl cannot tell whether the words you wrote call for the change, and after
-  `awl -c` it does not know of a change from before.
+  the files that the model had written or edited with its tools before the doubts were given back (64 at most, up to
+  16 MB each, without those with `test` in their name or folder; what only a shell command wrote is not among them).
+  When one is different and the checklist quotes no words of yours, awl says so to the model once, and a line at the end
+  of the answer names the file, also when the change mends a crash. Not when a closing line says that the file fits both
+  readings, when it was put back, or once you wrote a message of your own meanwhile. awl cannot tell whether the words
+  call for the change: a quote covers all changes up to then. After `awl -c` it does not know of a change from before.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
   a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.

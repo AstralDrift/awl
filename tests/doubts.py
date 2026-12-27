@@ -424,7 +424,7 @@ def finished_stays():
     look, last = call("bash", command="cat f.py"), {"content": "All done."}
     r = Run(first, {"content": "Done."}, other, look, closed, last)
     assert "\nYou changed `f.py` after your answer" in r.results()[-1], r.results()
-    assert r.out.startswith("All done.\n\nNot settled:\n- Changed after the first answer") and r.out.endswith(": `f.py`\n"), r.out
+    assert r.out.startswith("All done.\n\nChanged after the first answer") and r.out.endswith(": `f.py`\n"), r.out
     r = Run(first, {"content": "Done."}, other, look, closed, call("write", path="f.py", content="x"), last)
     same(r.out, "All done.\n")
 
