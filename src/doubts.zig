@@ -1447,7 +1447,7 @@ pub fn finish(out: *Buf, answer: []const u8) Count {
     changed_late.reset();
     var late = Late{};
     while (late.next()) |p| {
-        if (changed_late.len + 6 * p.len > 48 << 10) break;
+        if (changed_late.len + 6 * p.len > 16 << 10) break;
         if (changed_late.len > 0) changed_late.byte(',');
         bufm.str(&changed_late, p);
     }
