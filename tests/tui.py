@@ -2903,7 +2903,7 @@ def doubt_panel():
         {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "D1: " + guess, "status": "skip"}, {"text": "look", "status": "done"}]}}]},
         {"content": "last answer"},
         {"reasoning": "That is unlikely to matter, I guess.", "content": "plain answer"},
-    ], rows=24, cols=100)
+    ], rows=24, cols=100, AWL_DOUBTS="on")
     x.send("go\r")
     x.until("until [ -e seen ]")
     pinned = lambda lines: any(l.strip().startswith("? D1 Are blanks kept?") for l in lines)
