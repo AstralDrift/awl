@@ -3558,7 +3558,7 @@ const Job = struct {
     log_n: usize = 0,
     cmd: [60]u8 = undefined,
     cmd_n: usize = 0,
-    inner: bool = false, // in awl's sandbox: the command leads a group of its own, under the waiter `pid`
+    lead: linux.pid_t = 0,
     stopped: bool = false, // by the user, in the ← view
     end: u64 = 0, // when awl saw that it had ended (0: it runs); reapJobs tells the model later
     code: u32 = 0,
@@ -3575,6 +3575,9 @@ const Job = struct {
     /// nor one the user stopped (that is told with the next tool result or prompt).
     fn awaited(j: *const Job) bool {
         return j.pid != 0 and j.grp == 0 and !j.stopped;
+    }
+    fn sid(j: *const Job) linux.pid_t {
+        return if (j.grp != 0) j.grp else if (j.lead != 0) j.lead else j.pid;
     }
     fn reap(j: *Job) ?u32 {
         if (j.status == null) j.status = endedWith(j.pid);
@@ -3651,7 +3654,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
             const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", c.cmd };
             const e = sandbox.envp(sys.envp, &env);
             if (jobs_outlive) dropInherited();
-            if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), c.inner_pid, true);
+            if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), c.inner_pid);
             _ = linux.execve(av[0].?, &av, e);
             linux.exit_group(127);
         }
@@ -3665,31 +3668,66 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     const pid: linux.pid_t = @intCast(pid_rc);
     sys.close(p[1]);
     // Inside the sandbox the job has its own pid; the model needs that one to stop it.
-    var shown: linux.pid_t = pid;
+    var said = Said{};
     if (sandbox.on) {
         sys.close(pp[1]);
-        var nb: [16]u8 = undefined;
-        const n = sys.read(pp[0], &nb) catch 0;
+        said = saidPids(pp[0]);
         sys.close(pp[0]);
-        shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
     }
+    const shown = said.shown orelse pid;
     const c = std.mem.span(cmd);
-    slot.* = .{ .pid = pid, .drain = drainer.?, .told = told, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .inner = sandbox.on and sandbox.backend == .bwrap, .t0 = sys.nowNs() };
+    slot.* = .{ .pid = pid, .drain = drainer.?, .told = told, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .lead = said.lead orelse 0, .t0 = sys.nowNs() };
     slot.command(c);
     summary.ran = .{ .background = job_seq };
     // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
     const life = if (jobs_outlive) " only if this run fails, is stopped or runs out of steps or time; after a normal end it goes on" else if (sandbox.on) ", like anything started in the sandbox; if it must keep running, report how to start it" else "; detach what must keep running instead (setsid, all I/O redirected)";
-    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: kill -- -{d}", .{ job_seq, shown, path, life, shown });
+    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: {s}{d}", .{ job_seq, shown, path, life, stopWith("kill -- -"), shown });
     return true;
+}
+
+const Said = struct { shown: ?linux.pid_t = null, lead: ?linux.pid_t = null };
+
+fn saidPids(fd: i32) Said {
+    var b: [48]u8 = undefined;
+    var n: usize = 0;
+    var said = Said{};
+    while (n < b.len) {
+        const k = sys.read(fd, b[n..]) catch 0;
+        if (k == 0) break;
+        n += k;
+        var it = std.mem.tokenizeAny(u8, b[0..n], " \n");
+        while (it.next()) |word| {
+            const v = std.fmt.parseInt(linux.pid_t, word, 10) catch continue;
+            if (v < 0) said.lead = -v else said.shown = v;
+        }
+        if (said.shown != null and (said.lead != null or sandbox.backend == .docker)) break;
+    }
+    return said;
+}
+
+fn stopWith(kill_it: []const u8) []const u8 {
+    if (sandbox.on and sandbox.backend == .docker) return kill_it;
+    return if (inPath("pkill", sys.getenv("PATH") orelse "")) "pkill -s " else "kill -- -";
+}
+
+fn inPath(name: []const u8, path: []const u8) bool {
+    var dirs = std.mem.splitScalar(u8, path, ':');
+    while (dirs.next()) |d| {
+        var b: [linux.PATH_MAX]u8 = undefined;
+        const p = std.fmt.bufPrintZ(&b, "{s}/{s}", .{ d, name }) catch continue;
+        if (d.len > 0 and linux.errno(linux.access(p, linux.X_OK)) == .SUCCESS) return true;
+    }
+    return false;
 }
 
 /// Take over a command that is still running at its timeout as a background job: a drainer process keeps copying
 /// its pipe into the log file (double-forked, so init reaps it), and the job table reports its exit like any job's.
-fn adoptJob(pid: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
+fn adoptJob(pid: linux.pid_t, lead: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log.fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot() orelse return false;
     const pipe_fd = open_pipe orelse {
         addJob(slot, pid, 0, log_path, argv);
+        slot.lead = lead;
         slot.lost = log.whole != null;
         return true;
     };
@@ -3703,6 +3741,7 @@ fn adoptJob(pid: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, a
     const told = toldAt(job_seq + 1);
     if (!detachDrain(pipe_fd, log, told)) return false;
     addJob(slot, pid, 0, log_path, argv);
+    slot.lead = lead;
     slot.told = told;
     slot.pipe = inode(pipe_fd);
     return true;
@@ -3978,11 +4017,8 @@ fn opMoved(p: []const u8, moved: bool) void {
     if (moved) ui.note("a command left {s}, {s}; moved to {s}.awl-refused… Read it before you move it back. Without it git sees no rebase: git switch takes you back to a branch.", .{ p, what, p }) else ui.note("WARNING: a command left {s}, {s}, and awl could not move it aside. Read it, or end it with git rebase --abort (git cherry-pick --abort).", .{ p, what });
 }
 
-/// A held job's group (its command's pid, reaped long ago) is still the command's: no process has that pid now.
-/// Once the group empties (what held the output moved to a group of its own) its number can be a new process's,
-/// and a new group's; awl then leaves it alone.
-fn ownGroup(grp: linux.pid_t) bool {
-    return linux.errno(linux.kill(grp, @enumFromInt(0))) == .SRCH;
+fn ownSession(j: *const Job) bool {
+    return j.grp == 0 or linux.errno(linux.kill(j.grp, @enumFromInt(0))) == .SRCH;
 }
 
 // ---- the user's view of the shell jobs (dash.zig) ----
@@ -4078,7 +4114,7 @@ const Procs = struct {
     got: usize = 0,
     off: usize = 0,
 
-    const Proc = struct { pid: linux.pid_t, parent: linux.pid_t, group: linux.pid_t, dead: bool };
+    const Proc = struct { pid: linux.pid_t, parent: linux.pid_t, group: linux.pid_t, session: linux.pid_t, dead: bool };
 
     fn open() ?Procs {
         return .{ .d = sys.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return null };
@@ -4103,18 +4139,19 @@ const Procs = struct {
             const state = it.next() orelse continue;
             const ppid = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
             const pgrp = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
-            return .{ .pid = pid, .parent = ppid, .group = pgrp, .dead = state[0] == 'Z' or state[0] == 'X' };
+            const sid = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
+            return .{ .pid = pid, .parent = ppid, .group = pgrp, .session = sid, .dead = state[0] == 'Z' or state[0] == 'X' };
         }
     }
 };
 
 /// The first process in /proc that is a child of `id`, or that is in the process group `id` and not a zombie.
-fn findProc(comptime by: enum { parent, group, output }, id: if (by == .output) u64 else linux.pid_t) ?linux.pid_t {
+fn findProc(comptime by: enum { parent, session, output }, id: if (by == .output) u64 else linux.pid_t) ?linux.pid_t {
     var procs = Procs.open() orelse return null;
     defer sys.close(procs.d);
     while (procs.next()) |p| if (switch (by) {
         .parent => p.parent == id,
-        .group => p.group == id and !p.dead,
+        .session => p.session == id and !p.dead,
         .output => writesTo(p.pid, id),
     }) return p.pid;
     return null;
@@ -4169,11 +4206,10 @@ pub fn leaveJobs() void {
         groups.b.reset();
         stop.reset();
         var pid: ?linux.pid_t = if (j.grp == 0) j.pid else null;
-        if (j.grp != 0 and ownGroup(j.grp)) for (seen) |x| if (x.p.group == j.grp and !x.p.dead) {
-            pid = x.p.pid;
-            break;
+        if (pid) |p| _ = groups.add(p);
+        if (ownSession(j)) for (seen) |x| if (x.p.session == j.sid() and !x.p.dead and groups.add(x.p.group)) {
+            pid = pid orelse x.p.pid;
         };
-        if (pid != null) _ = groups.add(if (j.grp != 0) j.grp else j.pid);
         for (seen) |x| if (j.pipe != 0 and std.mem.indexOfScalar(u64, &x.pipes, j.pipe) != null and groups.add(x.p.group)) {
             pid = pid orelse x.p.pid;
         };
@@ -4190,27 +4226,29 @@ pub fn leaveJobs() void {
 
 pub const Stop = enum { stopped, ended, left };
 
-/// The user stops shell job `id`: SIGTERM to its process group, SIGKILL to what is left of it after half a second.
-/// ended: it had ended by itself. left: something it started runs on in a group of its own.
 pub fn stopJob(id: usize) Stop {
     seeEnds();
     const j = for (jobs) |*j| {
         if (j.pid != 0 and j.id == id) break j;
     } else return .ended;
     if (j.end != 0) return .ended;
-    // In the sandbox `pid` only waits for the command; stopping that alone would leave what the command started.
-    const g = if (j.grp != 0) j.grp else if (j.inner) (findProc(.parent, j.pid) orelse j.pid) else j.pid;
-    // No other process can have this group's number: `pid` is not reaped yet, and a held job's group is looked at.
-    if (j.grp != 0 and !ownGroup(g)) return .left;
-    _ = linux.kill(-g, .TERM);
+    if (!ownSession(j)) return .left;
+    const which: *const [1]Job = j;
+    const sids = [_]linux.pid_t{j.sid()};
+    var sent = Groups{};
+    defer sent.b.free();
     const nap = linux.timespec{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
+    var left = true;
     for (0..25) |_| {
-        if (findProc(.group, g) == null) break;
+        left = signalSessions(&sids, which, .TERM, &sent);
+        if (!left) break;
         sys.nap(&nap);
-    } else _ = linux.kill(-g, .KILL);
+    }
     for (0..25) |_| { // its waiter, or what copies its output, ends right after it
+        sent.b.reset();
+        if (left) left = signalSessions(&sids, which, .KILL, &sent);
         seeEnds();
-        if (j.end != 0) break;
+        if (j.end != 0 and !left) break;
         sys.nap(&nap);
     }
     // slow to go after SIGKILL is still the user's doing; what a held job's other groups do is not
@@ -4218,8 +4256,8 @@ pub fn stopJob(id: usize) Stop {
     return if (j.end != 0) .stopped else .left;
 }
 
-fn groupAlive(g: linux.pid_t) bool {
-    return findProc(.group, g) != null;
+fn sessionAlive(sid: linux.pid_t) bool {
+    return findProc(.session, sid) != null;
 }
 
 fn goneSoon(comptime alive: fn (linux.pid_t) bool, pid: linux.pid_t) bool {
@@ -4236,7 +4274,7 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     var out = Buf.init(1 << 20);
     defer out.free();
     // a child that ignores SIGTERM, one that does not, and a second job beside it
-    _ = try run("bash", "{\"command\":\"(trap '' TERM; echo ready; sleep 31; sleep 31) & sleep 32; :\",\"background\":true}", &out);
+    _ = try run("bash", "{\"command\":\"(trap '' TERM; echo ready; sleep 31)& timeout 60 sleep 32; :\",\"background\":true}", &out);
     _ = try run("bash", "{\"command\":\"sleep 33.5\",\"background\":true}", &out);
     defer killJobs();
     var vb: [40]JobView = undefined;
@@ -4252,14 +4290,14 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     };
     const limit = sys.nowNs() + 5 * std.time.ns_per_s;
     var rb: [64]u8 = undefined;
-    while (!std.mem.eql(u8, try sys.readFile(v[v.len - 2].log, &rb), "ready\n") or !groupAlive(other)) {
+    while (!std.mem.eql(u8, try sys.readFile(v[v.len - 2].log, &rb), "ready\n") or !sessionAlive(other)) {
         try t.expect(sys.nowNs() < limit);
         sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
     }
     try t.expectEqual(@as(usize, 2), shellJobs());
     try t.expectEqual(Stop.stopped, stopJob(a));
-    try t.expect(goneSoon(groupAlive, g));
-    try t.expect(findProc(.group, other) != null);
+    try t.expect(goneSoon(sessionAlive, g));
+    try t.expect(sessionAlive(other));
     try t.expectEqual(Stop.ended, stopJob(a)); // again: nothing to stop
     try t.expectEqual(@as(usize, 1), shellJobs());
     try t.expectEqual(@as(usize, 1), jobsRunning()); // not waited for at the end of a reply
@@ -4268,39 +4306,75 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     try t.expectEqualStrings("", out.items()); // no turn for it alone
     reapJobs(&out, true);
     var wb: [200]u8 = undefined;
-    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "[background job {d} ((trap '' TERM; echo ready; sleep 31; sleep 31) & sleep 32; :) was stopped by the user; output in /tmp/awl-{d}-job{d}.log]\n", .{ a, linux.getpid(), a }), out.items());
+    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "[background job {d} ((trap '' TERM; echo ready; sleep 31)& timeout 60 sleep 32; :) was stopped by the user; output in /tmp/awl-{d}-job{d}.log]\n", .{ a, linux.getpid(), a }), out.items());
     out.reset();
     reapJobs(&out, true);
     try t.expectEqualStrings("", out.items());
+    var ready: [2]i32 = undefined;
+    var hold: [2]i32 = undefined;
+    for ([_]*[2]i32{ &ready, &hold }) |x| _ = try sys.check(linux.pipe2(x, .{ .CLOEXEC = true }));
+    const first: linux.pid_t = @intCast(try sys.check(linux.fork()));
+    if (first == 0) {
+        _ = linux.setpgid(0, 0);
+        if (linux.fork() == 0) {
+            sys.close(hold[1]);
+            const me = linux.getpid();
+            sys.writeAll(ready[1], std.mem.asBytes(&me)) catch linux.exit_group(1);
+            _ = sys.read(hold[0], &rb) catch 0;
+        }
+        linux.exit_group(0);
+    }
+    var stranger: linux.pid_t = 0;
+    try t.expectEqual(@sizeOf(linux.pid_t), try sys.read(ready[0], std.mem.asBytes(&stranger)));
+    var st: u32 = 0;
+    _ = try sys.check(linux.wait4(first, &st, 0, null));
+    const reused = for (jobs) |*j| {
+        if (j.pid != 0 and j.id == b) break j;
+    } else unreachable;
+    reused.grp = first;
+    try t.expectEqual(Stop.left, stopJob(b));
+    try t.expect(procAlive(stranger) and sessionAlive(other));
+    reused.grp = 0;
+    for (ready ++ hold) |f| sys.close(f);
     v = jobViews(&vb); // still in the list, as stopped
     try t.expect(v[v.len - 2].id == a and v[v.len - 2].stopped and v[v.len - 1].end == 0);
     var zb: [64]u8 = undefined;
     for ([_]usize{ a, b }) |id| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&wb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), id }) catch unreachable));
 }
 
-fn signalJobs(sig: linux.SIG, sent: *Groups) bool {
-    var left = false;
-    for (jobs) |*j| {
-        while (j.pid != 0 and j.reap() != null) holdRest(j);
-        if (j.pid == 0) continue;
-        left = true;
-        const g = if (j.grp != 0) j.grp else j.pid;
-        if ((j.grp == 0 or ownGroup(g)) and sent.add(g)) _ = linux.kill(-g, sig);
-    }
-    if (!left or !tracked()) return left;
-    var procs = Procs.open() orelse return left;
+fn signalSessions(sids: []align(1) const linux.pid_t, which: []const Job, sig: linux.SIG, sent: *Groups) bool {
+    var procs = Procs.open() orelse {
+        for (which) |*j| if (j.pid != 0 and j.grp == 0 and sent.add(j.sid())) {
+            _ = linux.kill(-j.sid(), sig);
+        };
+        return true;
+    };
     defer sys.close(procs.d);
+    const by_output = tracked() and which.len > 0;
+    const own = linux.getpgid(0);
+    var left = false;
     while (procs.next()) |p| {
-        if (p.group <= 1 or p.group == linux.getpgid(0)) continue;
-        const pipes = pipesOf(p.pid);
-        if (pipes[0] == 0 and pipes[1] == 0) continue;
-        for (jobs) |*j| {
-            if (j.pid == 0 or j.pipe == 0 or std.mem.indexOfScalar(u64, &pipes, j.pipe) == null) continue;
-            if (sent.add(p.group)) _ = linux.kill(-p.group, sig);
-            break;
-        }
+        if (p.dead or p.group <= 1 or p.group == own) continue;
+        const ours = std.mem.indexOfScalar(linux.pid_t, @alignCast(sids), p.session) != null or by_output and blk: {
+            const pipes = pipesOf(p.pid);
+            if (pipes[0] == 0 and pipes[1] == 0) break :blk false;
+            break :blk for (which) |*j| {
+                if (j.pid != 0 and j.pipe != 0 and std.mem.indexOfScalar(u64, &pipes, j.pipe) != null) break true;
+            } else false;
+        };
+        if (!ours or sent.add(p.group) and linux.errno(linux.kill(-p.group, sig)) == .PERM) continue;
+        left = true;
     }
     return left;
+}
+
+fn endedJobs() bool {
+    var all = true;
+    for (jobs) |*j| {
+        while (j.pid != 0 and j.reap() != null) holdRest(j);
+        all = all and j.pid == 0;
+    }
+    return all;
 }
 
 /// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
@@ -4311,19 +4385,26 @@ pub fn killJobs() void {
         sandbox.sweepOps(opMoved);
     }
     stopBgAll();
+    if (endedJobs()) return;
+    var sids = Groups{};
+    defer sids.b.free();
+    for (jobs) |*j| if (j.pid != 0 and ownSession(j)) {
+        _ = sids.add(j.sid());
+    };
     var sent = Groups{};
     defer sent.b.free();
     for (0..10) |_| {
-        if (!signalJobs(.TERM, &sent)) return;
+        const left = signalSessions(sids.all(), jobs, .TERM, &sent);
+        if (endedJobs() and !left) return;
         sys.nap(&.{ .sec = 0, .nsec = 50 * std.time.ns_per_ms });
     }
-    if (tracked()) for (0..100) |_| {
+    for (0..100) |_| {
         sent.b.reset();
-        if (!signalJobs(.KILL, &sent)) return;
+        const left = signalSessions(sids.all(), jobs, .KILL, &sent);
+        if (endedJobs() and !left) return;
         sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
-    };
+    }
     for (jobs) |*j| while (j.pid != 0) {
-        if (j.grp != 0 and ownGroup(j.grp)) _ = linux.kill(-j.grp, .KILL);
         _ = linux.kill(-j.pid, .KILL);
         var status: u32 = 0;
         _ = linux.wait4(j.pid, &status, 0, null);
@@ -4540,7 +4621,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
                 const e = gitlogin.env(sandbox.envp(sys.envp, &env), &env);
                 if (c.own_sandbox) sandbox.execOnce(c.argv, e, @ptrCast(workdir().ptr), c.host_net, ro_once);
                 if (jobs_outlive) dropInherited();
-                if (sandbox.on) sandbox.execIn(c.argv, e, @ptrCast(workdir().ptr), c.inner_pid, false);
+                if (sandbox.on) sandbox.execIn(c.argv, e, @ptrCast(workdir().ptr), c.inner_pid);
                 _ = linux.execve(c.argv[0].?, c.argv, e);
             } else _ = linux.execve(c.argv[0].?, c.argv, sys.childEnvp(sys.envp, &env));
             linux.exit_group(127);
@@ -4694,23 +4775,32 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     end.flush(); // a last line with no \n
     const tn = end.n;
     var dropped = end.dropped;
-    const adopted = timed_out and adoptable and adoptJob(pid, if (eof) null else p[0], log, log_path, argv);
+    const said = if (pp[0] >= 0 and (timed_out or cancelled or held)) saidPids(pp[0]) else Said{};
+    const adopted = timed_out and adoptable and adoptJob(pid, said.lead orelse 0, if (eof) null else p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
     var reaped = false;
     if (kill_it and (kind == .agent or kind == .agy)) reaped = interrupt(pid, &status);
     if (kill_it and !reaped) {
+        const lead = said.lead orelse if (pp[0] >= 0) findProc(.parent, pid) else null;
         // The group, and the process itself: a Ctrl-C that was already pending when the child
         // was forked gets here before the child has made its own session, and a kill of a
         // group that does not exist yet reaches nothing (awl then waited, frozen, for the
         // command to end by itself).
         _ = linux.kill(-pid, .KILL);
         _ = linux.kill(pid, .KILL);
+        var sent = Groups{};
+        defer sent.b.free();
+        for (0..20) |_| {
+            sent.b.reset();
+            if (!signalSessions(&.{ pid, lead orelse pid }, &.{}, .KILL, &sent)) break;
+            sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+        }
     }
     if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
     if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
     const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
-    const kept = (held or escaped) and holdOutput(pid, p[0], log, log_path, argv);
+    const kept = (held or escaped) and holdOutput(said.lead orelse pid, p[0], log, log_path, argv);
     if (eof or (!adopted and !kept)) log.finish();
     if (log.fd >= 0) sys.close(log.fd);
     if (kind == .bash and log.fd >= 0) {
@@ -4733,13 +4823,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     }
     if (kind == .bash) said_to = out.len;
     if (adopted) {
-        var shown: linux.pid_t = pid;
-        if (pp[0] >= 0) {
-            var nb: [16]u8 = undefined;
-            const n = sys.read(pp[0], &nb) catch 0;
-            shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
-        }
-        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: kill {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", if (sandbox.on) "" else "-- -", shown });
+        const shown = said.shown orelse pid;
+        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", stopWith("kill "), shown });
         if (kind == .bash) summary.ran = .{ .background = job_seq };
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
@@ -6030,6 +6115,13 @@ test "background jobs: waitJobs returns the exit notice, or nothing at its limit
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log), 0);
 }
 
+test "inPath: a file that can run, in any folder of the list" {
+    try t.expect(inPath("sh", "/nonexistent::/bin"));
+    try t.expect(!inPath("passwd", "/etc"));
+    try t.expect(!inPath("sh", "/nonexistent"));
+    try t.expect(!inPath("sh", ""));
+}
+
 test "agent stop: an id that is not running" {
     ui.quiet = true;
     var out = Buf.init(1 << 20);
@@ -6399,7 +6491,7 @@ test "fork fails: a command and a background job leave no pipe open" {
     if (rc == 0) {
         _ = linux.unshare(linux.CLONE.NEWUSER);
         _ = linux.setrlimit(.NPROC, &.{ .cur = 2, .max = 2 });
-        const goes_on = adoptJob(linux.getpid(), 0, .{ .fd = 1 }, "/tmp/awl-no-copier.log", &a);
+        const goes_on = adoptJob(linux.getpid(), 0, 0, .{ .fd = 1 }, "/tmp/awl-no-copier.log", &a);
         linux.exit_group(@intFromBool(goes_on));
     }
     var st: u32 = 0;
