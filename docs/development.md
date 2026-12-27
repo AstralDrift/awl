@@ -50,7 +50,16 @@ What a user notices goes in a file of its own, `changelog/NAME.md` ([changelog/R
 
 A behavior is tested in `src/NAME_test.zig`, through what `src/NAME.zig` exports, with
 `src/fake.zig` in place of the network, commands and the clock (`src/quota_test.zig` shows how).
-`tests/runner.zig` and lint refuse the rest and name what to use. One case of it goes end to end:
+`tests/runner.zig` and lint refuse the rest and name what to use. One case of it goes end to end.
+
+Two exceptions, where a fake would prove nothing:
+
+- What only shows in the whole program, such as a signal, the terminal or the sandbox, may have an end-to-end
+  check and no unit test.
+- A unit test of a system call itself, such as a socket, a child process or a file it writes, may use the system. Add its
+  name to `tests/system_tests.txt`, kept sorted (`LC_ALL=C sort -u`); lint prints the names a branch adds, for the review.
+
+For an end-to-end check:
 
 - A check prints `ok   name` or `FAIL name: detail`; the suite exits 1 if any failed.
 - Start the fake server with `serve SCRIPT.json` from `tests/lib.sh`. The script is a JSON list

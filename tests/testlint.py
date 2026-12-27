@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """What a branch adds to the tests that the next agent would copy. Usage: testlint.py BASE-COMMIT
 Each habit below is in the suite already. The number of them may fall and not rise, over the whole suite, so a test
-that is moved or renamed costs nothing. tests/runner.zig holds the unit tests to the rest while they run."""
+that is moved or renamed costs nothing. A unit test named in tests/system_tests.txt may wait and read the real clock;
+the names a branch adds there are printed, for the review. tests/runner.zig holds the unit tests to the rest while they run."""
 import glob
 import pathlib
 import re
@@ -36,16 +37,17 @@ def unit_tests(source):
     return {m[1]: m[2] for m in re.finditer(r'^test "((?:[^"\\]|\\.)*)" \{\n(.*?)^\}', source, re.S | re.M)}
 
 
-def measure(tree):
-    """tree: {path: text}. The habits' counts with one place of each, the unit tests and the feature checks"""
+def measure(tree, system):
+    """tree: {path: text}, system: its LIST. The habits' counts, the unit tests and the feature checks"""
     count, units = {}, set()
     for path, text in tree.items():
         kind = path.rsplit(".", 1)[1]
         parts = [text]
         if kind == "zig":
             found = unit_tests(text)
-            units |= {"%s.test.%s" % (pathlib.Path(path).stem, n.replace('\\"', '"')) for n in found}
-            parts = list(found.values())
+            named = {"%s.test.%s" % (pathlib.Path(path).stem, n.replace('\\"', '"')): body for n, body in found.items()}
+            units |= set(named)
+            parts = [body for n, body in named.items() if n not in system]
         for i, (_, files, pattern, _) in enumerate(HABITS):
             if files == kind:
                 count[i] = count.get(i, 0) + sum(len(re.findall(pattern, p, re.M)) for p in parts)
@@ -62,22 +64,17 @@ now = {f: read(f, pathlib.Path(f).read_text("utf-8")) for f in glob.glob("src/*.
 was = {f: read(f, git("show", "%s:%s" % (base, f))) for f in git("ls-tree", "-r", "--name-only", base, "src/", "tests/").split() if wanted(f)}
 bad = []
 
-(n, units, checks), (n0, units0, checks0) = measure(now), measure(was)
+listed = pathlib.Path(LIST).read_text("utf-8").splitlines()
+listed0 = git("show", "%s:%s" % (base, LIST)).splitlines()
+(n, units, checks), (n0, _, _) = measure(now, listed), measure(was, listed0)
 for i, (what, _, _, instead) in enumerate(HABITS):
     if n.get(i, 0) > n0.get(i, 0):
         bad.append("%s: %d, and %d before this branch: %s" % (what, n[i], n0.get(i, 0), instead))
 
-listed = pathlib.Path(LIST).read_text("utf-8").splitlines()
-listed0 = git("show", "%s:%s" % (base, LIST)).splitlines()
 if listed != sorted(set(listed)):
     bad.append("%s is not sorted, or names a test twice (LC_ALL=C sort -u)" % LIST)
 for name in sorted(set(listed) - units):
     bad.append("%s names a test that is not there: %s" % (LIST, name))
-if listed0 and len(listed) > len(listed0):
-    bad.append("%s: %d tests, and %d before this branch. A new test runs without the system: src/fake.zig answers the network and commands and moves the clock" % (LIST, len(listed), len(listed0)))
-
-if checks - checks0 > len(units) - len(units0):
-    bad.append("%d new end-to-end checks and %d new unit tests: test the cases in src/NAME_test.zig, and one of them end to end" % (checks - checks0, len(units) - len(units0)))
 
 ELAPSED = r"sys\.(?:nowNs|wallMs|wallSec)\(\) - \w"
 for path, text in now.items():
@@ -100,5 +97,6 @@ for path, text in now.items():
 for b in bad:
     print("testlint: " + b)
 if not bad:
-    print("%d unit tests, %d of them with the system; %d end-to-end checks; %s" % (len(units), len(listed), checks, ", ".join("%d %s" % (n.get(i, 0), h[0].split(" that ")[-1].split(" in ")[0]) for i, h in enumerate(HABITS))))
+    added = sorted(set(listed) - set(listed0)) if listed0 else []
+    print("%d unit tests, %d of them with the system; %d end-to-end checks; %s%s" % (len(units), len(listed), checks, ", ".join("%d %s" % (n.get(i, 0), h[0].split(" that ")[-1].split(" in ")[0]) for i, h in enumerate(HABITS)), "".join("; new in %s: %s" % (LIST, a) for a in added)))
 sys.exit(1 if bad else 0)
