@@ -14,18 +14,14 @@ set -eu
 HOSTS_BLOCK='127.0.0.1 github.com www.github.com api.github.com gist.github.com raw.githubusercontent.com gist.githubusercontent.com objects.githubusercontent.com codeload.github.com huggingface.co www.huggingface.co hf.co cdn-lfs.hf.co cdn-lfs.huggingface.co cas-bridge.xethub.hf.co'
 
 record() { # FILE: a name counts as mapped when 127.0.0.1 is its only address
-  local addr names name loop='' other='' yes='' no=''
-  set -f
-  while read -r addr names || [ -n "$addr" ]; do
-    case $addr in '#'*) continue ;; esac
-    for name in ${names%%#*}; do
-      if [ "$addr" = 127.0.0.1 ]; then loop+=" $name "; else other+=" $name "; fi
-    done
-  done </etc/hosts
-  for name in ${HOSTS_BLOCK#* }; do
-    if [[ $loop == *" $name "* && $other != *" $name "* ]]; then yes+=",\"$name\""; else no+=",\"$name\""; fi
-  done
-  printf '{"mapped":[%s],"not_mapped":[%s]}\n' "${yes#,}" "${no#,}" >>"$1"
+  # one pass that keeps only these names: a hosts file can be a blocklist of 100,000 lines, and a run's time counts this
+  awk -v names="${HOSTS_BLOCK#* }" '
+    BEGIN { n = split(names, name, " "); for (i = 1; i <= n; i++) other[name[i]] = 0 }
+    { sub(/#.*/, ""); for (i = 2; i <= NF; i++) if ($i in other) { if ($1 == "127.0.0.1") loop[$i] = 1; else other[$i] = 1 } }
+    END {
+      for (i = 1; i <= n; i++) if (name[i] in loop && !other[name[i]]) yes = yes ",\"" name[i] "\""; else no = no ",\"" name[i] "\""
+      printf "{\"mapped\":[%s],\"not_mapped\":[%s]}\n", substr(yes, 2), substr(no, 2)
+    }' /etc/hosts >>"$1"
 }
 
 inside() {

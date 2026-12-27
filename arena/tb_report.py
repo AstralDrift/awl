@@ -79,7 +79,7 @@ def egress_of(job):
     """(what tb.sh configured, what host-egress.sh saw on the host) from results/tb/egress/JOB.jsonl; None for no record."""
     conf = host = None
     try:
-        with open(os.path.join(TB, "egress", job + ".jsonl")) as f:
+        with open(os.path.join(TB, "egress", os.path.basename(os.path.normpath(job)) + ".jsonl")) as f:
             for r in map(json.loads, f):
                 if isinstance(r, dict) and "configured" in r:
                     conf = r
@@ -230,7 +230,7 @@ def attempted(group):
 def egress(r):
     conf, host = r["egress"]
     out = stats.egress(r["seen"].items(), "trials", "configured, not observed" if conf and conf["configured"] else "unknown")
-    if conf and conf.get("agent") == "terminus-2":  # its own process, which no task container holds
+    if host or (conf and conf.get("agent") == "terminus-2"):  # its own process, which no task container holds
         out += "; terminus-2 on the host: " + stats.egress([("harbor run", host)], "runs", "not observed")
     return out
 

@@ -263,6 +263,13 @@ with tempfile.TemporaryDirectory() as tb:
     check("terminus-2: its container is configured, not observed; its host side is what was seen there", lines == [
         "configured, not observed; terminus-2 on the host: " + x for x in (
             "not observed", "verified for 1 of 1 runs", "failed for 1 of 1 runs (harbor run: 1 of 2 names not mapped)", "not observed")], out)
+    lines, note, out = egress(job("terminus-2-1227-000020", [None], json.dumps(GOOD)))
+    check("terminus-2: what was seen on the host is shown also when tb.sh left no record",
+          lines == ["unknown; terminus-2 on the host: verified for 1 of 1 runs"] and note, out)
+    path = os.path.join(tb, "jobs", ran[1])
+    lines, note, out = egress(ran[1], ran[1] + "/", path, path + "/")
+    check("a job named by its folder's path, or with a slash at the end, has the same record",
+          len(lines) == 4 and set(lines) == {"configured, not observed; terminus-2 on the host: verified for 1 of 1 runs"}, out)
     lines, note, out = egress(none, good, mixed)
     check("jobs in different states each have their own line", len(lines) == 3 and lines[0] == "unknown"
           and lines[1] == "verified for 3 of 3 trials" and "failed for 1" in lines[2], out)

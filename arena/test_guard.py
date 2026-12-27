@@ -309,6 +309,17 @@ check("the helper records names that are not mapped, and the command runs", out 
       and sorted(rec["not_mapped"]) == names and rec["mapped"] == [], (rec, out))
 rec, out = recorded(inside, path=os.path.join(w, "no", "such", "folder"), PATH=nomount + os.pathsep + os.environ["PATH"])
 check("a record that cannot be written does not stop the command", out == "ran\n", (rec, out))
+big = os.path.join(w, "hosts")  # a long blocklist, read by a copy of the helper: the record is made on the harness's time
+open(big, "w").write("".join(f"0.0.0.0 ads{i}.example.com\n" for i in range(150000)) + "140.82.112.3 x github.com # hf.co\n"
+                     + "".join(f"127.0.0.1 {n}\n" for n in names))
+copy = os.path.join(w, "host-egress.sh")
+open(copy, "w").write(open(helper).read().replace("/etc/hosts", big))
+os.chmod(copy, 0o755)
+t = time.time()
+rec, out = recorded([copy, *inside[1:]], PATH=nomount + os.pathsep + os.environ["PATH"])
+t = time.time() - t
+check("a hosts file of 150,000 lines is recorded right, and in under 3 s", t < 3 and out == "ran\n" and isinstance(rec, dict)
+      and rec["not_mapped"] == ["github.com"] and sorted(rec["mapped"] + ["github.com"]) == names, (round(t, 2), rec, out))
 
 host_probe = r"""
 import urllib.request
