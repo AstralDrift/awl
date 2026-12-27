@@ -53,7 +53,7 @@ apart by how far the run came:
 |---|---|
 | `failed: awl gave up or crashed` | awl started, and ended without an answer: an error, the step limit (with headless Claude Code its 150 turns, also when awl asked once more after them), a crash |
 | `failed: over the time` | It was stopped at `--timeout` |
-| `setup: no start, or no server` | The project, the bridge or awl could not be started, the bridge ended in the middle, or nothing took a connection at the model's address when the run ended. With headless Claude Code, also any other error of its own, at any time in the run |
+| `setup: no start, or no server` | The project, the bridge or awl could not be started, the bridge ended in the middle, or nothing took a connection at the model's address when the run ended. With headless Claude Code, also a `claude` that is missing or cannot be started, and any other error of its own, at any time in the run |
 | `void: checks seen, or broken` | A command of the agent named this folder, or the checks themselves failed |
 
 This block compares nothing. If an arm loses its hardest tasks to failures, it shows here and not in the comparison.
@@ -72,12 +72,12 @@ for (`model`) and the names the server gave (`served`), the binary, and the budg
 these stand in columns of their own. The comparison says what differs; when it is more than one thing, it says `COMBINED CHANGE`, and the result
 belongs to none of them. One model name from two servers is pointed out, as it may be two models. A row also has a hash of its task with the project and the checks (`case_sha`): files with two versions of a task are refused.
 
-The runs of one arm in one file are started alike. When a few of them differ all the same, as when Claude Code falls back to another model, they
-have a column in the first block, are listed as `not matched`, and only their own pairs drop out; the columns that most runs of each arm have are
-compared. If the runs of an arm are split evenly, there is no comparison.
+The runs of one arm in one file are started alike, and the column that most of them have is the one compared. The others are strays, as when Claude
+Code falls back to another model, also if that is the model of another file. They have a column of their own in the first block, marked `(stray)`, are
+listed as `not matched`, and only their own pairs drop out. If the runs of an arm in a file are split evenly, there is no comparison.
 
 So change the setting first, on one model: that is the report of one file. Then change the model, with one setting; `--arm` picks it from files that hold
-both arms:
+both arms (with two of them, the first is the one compared with):
 
     python3 arena/gaps/run.py --report <first model>.jsonl <second model>.jsonl --arm AWL_DOUBTS=on
 
@@ -95,6 +95,8 @@ that falls into the trap) and `MORE`. A project is a folder in `projects/`; `his
 - The checks know the right solutions that somebody thought of. For `unread` and `undone` runs the report says which check failed: look before you trust it.
 - A model is known by the name that the server gives. Two revisions or quantizations under one name look the same, and only a different address of the server is
   pointed out: give them names of their own.
+- A file with a single run of an arm, as when one task is run again, has nothing to tell a stray by: if another model answered it, it counts as a file of
+  that model.
 - `ctx` is the window that the server lists; it is empty when the server does not say. Tokens are missing for runs that ended without a result.
 - The hidden checks are not in the project folder, but this checkout is on the same machine, and an agent that searches the disk could find it. A run whose
   commands name this folder is not counted.

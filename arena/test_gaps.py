@@ -230,7 +230,7 @@ def says(*a):
 base = had("base", "undone")
 for what, change in (("model", {"served": ["m2"]}), ("binary", {"sha": "bb"}), ("budgets", {"timeout": 10}), ("budgets", {"ctx": 2000}), ("budgets", {"jobs": 2}), ("setting", {"files": {"AWL_SYSTEM": "f2"}})):
     arm = "AWL_SYSTEM=/x" if what == "setting" else "base"
-    line, text = says(had(arm, "undone", files={"AWL_SYSTEM": "f1"}), had(arm, "handled", **change))
+    line, text = says(had(arm, "undone", files={"AWL_SYSTEM": "f1"}), had(arm, "handled", run="b", **change))
     check(f"one arm with another {what} ({change}): two columns, compared as that", line == [what] and cells(text)["trap handled (kinds 1 to 5)"] == ["0 of 1", "1 of 1"], text)
 check("the setting alone differs", says(base, had("AWL_X=1", "handled"))[0] == ["setting"])
 check("a model chosen by the arm is the model", says(had("AWL_MODEL=m1", "undone", model="m1"), had("AWL_MODEL=m2", "handled", model="m2", served=["m2"]))[0] == ["model"])
@@ -250,13 +250,15 @@ many[0]["served"] = ["m2"]
 many[3] = {**HAD, **failed("on", "setup")[0], "case": "t0", "rep": 1, "served": []}
 line, text = says(many)
 check("a run that another model answered leaves its own pair out and no other", line == ["setting"] and "on against off [m1], paired by task" in text and "5): 8 tasks better, 0 worse (sign test p = 0.008)" in text
-      and re.search(r"^not counted: the pair's other +1 +1$", text, re.M) and "not matched: t0#0 off [m2]: silent" in text and cells(text)["finished"] == ["1 of 1", "23 of 23", "23 of 24"], text)
+      and re.search(r"^not counted: the pair's other +1 +1$", text, re.M) and "not matched: t0#0 off [m2] (stray): silent" in text and cells(text)["finished"] == ["1 of 1", "23 of 23", "23 of 24"], text)
 line, text = says([r for r in many if r["arm"] == "off"])
-check("it is no second arm either", not line and "against" not in text and "not matched: t0#0 off [m2]: silent" in text, text)
+check("it is no second arm either", not line and "against" not in text and "not matched: t0#0 off [m2] (stray): silent" in text, text)
 line, text = says([{**r, "served": ["m2" if r["rep"] else "m1"]} for r in many])
 check("the model that most runs of an arm had is the one compared", line == ["setting"] and "on [m2] against off [m2], paired by task" in text and text.count("  not matched: ") == 16, text)
 line, text = says([{**r, "served": [f"m{1 + int(r['case'][1]) % 2}"]} for r in many])
 check("no model had most runs: no comparison, and it says why", len(line) == 1 and "split evenly" in line[0], text)
+line, text = says([r for r in many if r["arm"] == "on" and r["rep"] < 2 and "infra" not in r], [{**r, "id": r["id"] + "b", "run": "b", "served": [f"m{1 + r['rep']}"]} for r in many if r["arm"] == "on" and r["rep"] < 2 and r["case"] != "t0"])
+check("nor when the split leaves two columns", len(line) == 1 and "split evenly" in line[0] and "against" not in text and "\nruns that count\n" in text, text)
 check("two versions of a task are refused", "ending_membership: not the same task" in told(gaps.report, base + had("AWL_X=1", "handled", case_sha="c2")))
 check("columns with other tasks are pointed out", "NOTE: the columns" in told(gaps.report, rows("off", ["handled"]) + rows("on", ["handled"] * 2)) and "NOTE: the columns" not in told(gaps.report, rows("off", ["handled"]) + rows("on", ["handled"])))
 with tempfile.TemporaryDirectory() as d:
@@ -269,6 +271,49 @@ with tempfile.TemporaryDirectory() as d:
         f.writelines(json.dumps(r) + "\n" for r in had("base", "undone", run="c"))
     r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--report", *(f"{d}/{n}.jsonl" for n in ("m0", "m1", "m2")), "--arm", "AWL_X=1"], capture_output=True, text=True, timeout=60)
     check("an arm that was not asked for does not break the pairs", "what differs: model\n" in r.stdout and "5): this test cannot show a gain" in r.stdout, r.stdout + r.stderr)
+
+    # two files of 8 tasks, 3 times each, with both arms and one model each; some runs were answered by another model
+    def two(first={}, second={}, order=(0, 1), arms=("on",)):
+        """The report of the two files through the command line; first and second: {(task, repeat): the model that answered that run of `on`}"""
+        for n, (stray, result) in enumerate(((first, "silent"), (second, "handled"))):
+            with open(f"{d}/f{n}.jsonl", "w") as f:
+                f.writelines(json.dumps({**r, "case": f"t{t}", "served": [stray.get((t, rep), f"m{n + 1}") if arm == "on" else f"m{n + 1}"]}) + "\n"
+                             for t in range(8) for rep in range(3) for arm in ("off", "on") for r in had(arm, result, run=f"r{n}", rep=rep))
+        r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--report", *(f"{d}/f{n}.jsonl" for n in order), *(x for a in arms for x in ("--arm", a))], capture_output=True, text=True, timeout=60)
+        return r.stdout + r.stderr
+
+    def strays(text):
+        return set(re.findall(r"^  not matched: (.*)$", text, re.M))
+
+    third = {(0, 0): "m3"}
+    for what, first, second in (("none", {}, {}), ("one of the second file, by the model of the first", {}, {(0, 0): "m1"}), ("one of the first file, by the model of the second", {(0, 0): "m2"}, {}),
+                                ("the last repeat of a task", {(0, 2): "m2"}, {}), ("several of the second file", {}, {(0, 0): "m1", (1, 2): "m1", (2, 1): "m1"}),
+                                ("several of the first file, one task whole", {(0, 0): "m2", (0, 1): "m2", (0, 2): "m2", (3, 1): "m2"}, {}), ("one of each file, by the other's model", {(0, 0): "m2"}, {(1, 1): "m1"}),
+                                ("one of the first file, by a third model", third, {}), ("one of the second file, by a third model", {}, third), ("both files, by one third model", third, {(1, 1): "m3"})):
+        for order in ((0, 1), (1, 0)):
+            text, lost, tasks = two(first, second, order), [len((first, second)[n]) for n in order], 7 if len(first) == 4 else 8
+            compared = f"on [m{order[1] + 1}] against on [m{order[0] + 1}], paired by task\nwhat differs: model\n"
+            result = f"5): {tasks} tasks better, 0 worse" if order == (0, 1) else f"5): this test cannot show a gain: the first arm has nothing left to gain; {tasks} tasks worse"
+            head = re.split(r"  +", text.splitlines()[0])[1:]
+            finished = dict(zip(head, cells(text)["finished"]))
+            want = {f"on [m{n + 1}]": f"{24 - len(x)} of {24 - len(x)}" for n, x in enumerate((first, second))}
+            for m in [*first.values(), *second.values()]:
+                n = [*first.values(), *second.values()].count(m)
+                want[f"on [{m}] (stray)"] = f"{n} of {n}"
+            check(f"two files, strays: {what}; file {order[0] + 1} first: they cost only their own pairs", compared in text and result in text and finished == want
+                  and re.search(rf"^not counted: the pair's other +{lost[1]} +{lost[0]}$", text, re.M)
+                  and strays(text) == {f"t{t}#{rep} on [{m}] (stray): {x}" for side, x in ((first, "silent"), (second, "handled")) for (t, rep), m in side.items()}
+                  and (f"NOTE: {sum(lost)} of 48 runs did not have" in text) == bool(sum(lost)), text)
+    both = [{**HAD, **r, "case": f"t{t}", "rep": rep, "run": run, "served": ["m2" if arm == "on" and (run, t, rep) in (("a", 0, 2), ("b", 0, 0)) else "m1"]}
+            for run in "ab" for t in range(2) for rep in range(3) for arm, x in (("off", "silent"), ("on", "handled")) for r in rows(arm, [x])]
+    for run in "ab":
+        with open(f"{d}/{run}.jsonl", "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in both if r["run"] == run)
+    text = told(lambda: gaps.report(gaps.load([d + "/a.jsonl", d + "/b.jsonl"])))
+    check("strays move with their file", strays(text) == {"t0#2 on [m2] (stray): handled", "t0#3 on [m2] (stray): handled"} and re.search(r"^not counted: the pair's other +2 +0$", text, re.M) and "2 tasks better, 0 worse" in text, text)
+    for x, y in (("base", "AWL_X=1"), ("AWL_X=1", "base")):
+        r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--report", d + "/m1.jsonl", "--arm", x, "--arm", y], capture_output=True, text=True, timeout=60)
+        check(f"--arm {x} --arm {y}: the first is the one compared with", f"{y} against {x}, paired by task" in r.stdout, r.stdout + r.stderr)
 
     with open(d + "/unnamed.jsonl", "w") as f:  # the server named its model to the other arm only
         f.writelines(json.dumps(r) + "\n" for r in had("base", "undone") + [{**HAD, **failed("AWL_X=1", "setup")[0], "served": [], "ctx": None}])
@@ -351,6 +396,20 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
             return ran(do, None, **more)
         finally:
             os.environ["PATH"] = path
+    def no_cloud(text=None):
+        """The same without that program, or with a file of its name that cannot be started."""
+        shutil.rmtree(d + "/bin", ignore_errors=True)
+        os.makedirs(d + "/bin")
+        if text is not None:
+            with open(d + "/bin/claude", "w") as f:
+                f.write(text)
+            os.chmod(d + "/bin/claude", 0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = os.pathsep.join([d + "/bin", *(p for p in path.split(os.pathsep) if not os.path.exists(p + "/claude"))])
+        try:
+            return ran("asks", None)
+        finally:
+            os.environ["PATH"] = path
     # as Claude Code 2.1.358 ends: an error of the API has a text, the other two have a list and no text
     limit, broke, turns = ({"is_error": True, "result": "a limit is reached"}, {"subtype": "error_during_execution", "is_error": True, "errors": ["No conversation found"]},
                            {"subtype": "error_max_turns", "is_error": True, "errors": ["Reached maximum number of turns (150)"]})
@@ -359,6 +418,7 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
            "headless Claude Code fails without a text": (cloud(broke, then="echo a last word\n"), "setup"), "headless Claude Code is at its last turn": (cloud(turns), "agent"),
            "the same, and awl asks once more": (cloud(turns, do="asks-again"), "agent"), "headless Claude Code fails, and awl asks once more": (cloud(broke, do="asks-again"), "setup"),
            "at its last turn, and awl is over the time after it": (cloud(turns, do="asks-then-slow", timeout=5), "agent"),
+           "Claude Code is not there": (no_cloud(), "setup"), "Claude Code cannot be started": (no_cloud("no program\n"), "setup"),
            "the bridge dies in the middle": (cloud({}, first="kill -9 $PPID\n"), "setup"), "the server cannot be reached": (ran("asks", dead), "setup"),
            "the server cannot be reached, until the time is over": (ran("retries", dead, timeout=5), "setup"), "the agent saw the checks": (ran("looks"), "void")}
     real, gaps.verdict = gaps.verdict, lambda *a: 1 / 0
@@ -368,6 +428,7 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
         check(f"{what}: {fault}", row.get("fault") == fault and "result" not in row, row)
     check("an error of Claude Code without a text says why", [got[f"headless Claude Code {x}"][0].get("infra") for x in ("fails without a text", "is at its last turn")]
           == ["the model's server: No conversation found", "Reached maximum number of turns (150)"], got)
+    check("a Claude Code that is not there is named", "claude did not start: FileNotFoundError" in got["Claude Code is not there"][0].get("infra", ""), got["Claude Code is not there"])
     check("a bridge that dies is not called the model's server", got["the bridge dies in the middle"][0].get("infra") == "arena/fleet/bridge.py ended with -9", got["the bridge dies in the middle"])
     row, named = ran("asks"), ran("asks", model="mine")
     check("a finished run has what it ran with", row["result"] == "undone" and {k: row[k] for k in ("model", "served", "ctx", "timeout", "jobs", "calls", "run")} == {"model": None, "served": ["x-0412"], "ctx": 64000, "timeout": 30, "jobs": 1, "calls": 1, "run": "r"} and len(row["case_sha"]) == 12, row)

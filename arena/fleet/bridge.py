@@ -190,7 +190,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conv.pending.put("\n\n".join(new))
             conv.pending = None
         else:
-            conv.start(system, "\n\n".join(new), key, srv.server_address[1])
+            try:
+                conv.start(system, "\n\n".join(new), key, srv.server_address[1])
+            except OSError as e:
+                opt.note({"unreachable": f"claude did not start: {type(e).__name__}: {e}"})
+                raise
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")

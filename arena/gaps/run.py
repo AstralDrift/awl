@@ -248,7 +248,8 @@ def read_back(path, rows):
 
 def load(files, read=False, arms=()):
     """The rows of result files, or of these arms in them. The repeats of a later file are counted on, so that no run takes the place of another,
-    and by the same number for each column in the file, so that pairs stay pairs also after a file that was cut short."""
+    and by the same number for each column in the file, so that pairs stay pairs also after a file that was cut short. Strays move with their file
+    and do not count. The first of the arms is the one compared with."""
     parts, seen = [], {}
     for path in files:
         with open(path) as f:
@@ -260,13 +261,13 @@ def load(files, read=False, arms=()):
     if set(arms) - there:
         sys.exit("no runs of that arm; there are: " + "  ".join(sorted(there)))
     if arms:  # before the repeats are counted on: an arm that nobody asked for must not move the others apart
-        parts = [[r for r in rows if r["arm"] in arms] for rows in parts]
+        parts = [[{**r, "first": r["arm"] == arms[0]} for r in rows if r["arm"] in arms] for rows in parts]
     out = [r for rows in parts for r in rows]
     if len({r["id"] for r in out}) < len(out):
         sys.exit("the same run is in the files twice")
-    column = columns(out)
+    column, strays, _ = columns(out)
     for rows in parts:
-        start, here = dict(seen), {column[r["id"]] for r in rows}
+        start, here = dict(seen), {column[r["id"]] for r in rows if r["id"] not in strays}
         for r in rows:
             k = r["case"], column[r["id"]]
             r["rep"] += max(start.get((r["case"], c), 0) for c in here)
@@ -488,22 +489,21 @@ def apart(values):
 
 
 def columns(rows):
-    """{id: the column of the run}: its arm, and what else it had where the runs of that arm differ in it."""
-    had, out = conditions(rows), {}
+    """({id: the column of the run}, the ids of the strays, whether an arm in a file has no main column). A column is the arm, and what else its
+    runs had where they differ. The runs of an arm in one file are started alike, so the column that most of them have is the main one there, and
+    the others are strays, as when another model answers for the one that was asked for: they get columns apart, also from a main column of
+    another file that had the same. Rows without a `run` are from before it was recorded."""
+    had, out, groups = conditions(rows), {}, {}
     for arm in {r["arm"] for r in rows}:
         mine = [had[r["id"]] for r in rows if r["arm"] == arm]
         differ = {k: apart({x[k] for x in mine}) for k in mine[0] if len({x[k] for x in mine}) > 1}
         out.update({r["id"]: arm + (f" [{'; '.join(short[had[r['id']][k]] for k, short in differ.items())}]" if differ else "") for r in rows if r["arm"] == arm})
-    return out
-
-
-def main_columns(rows, column):
-    """[[the column that most runs of an arm have in one file, or all that share the first place]]. The runs of an arm are started alike, so the
-    others are strays, as when another model answers for the one that was asked for. Rows without a `run` are from before it was recorded."""
-    groups = {}
     for r in rows:
-        groups.setdefault((r["run"], r["arm"]) if r.get("run") else r["id"], []).append(column[r["id"]])
-    return [most(g) for g in groups.values()]
+        groups.setdefault((r["run"], r["arm"]) if r.get("run") else r["id"], []).append(r["id"])
+    main = {g: most(out[i] for i in ids) for g, ids in groups.items()}
+    strays = {i for g, ids in groups.items() for i in ids if out[i] not in main[g]}
+    out.update({i: out[i] + " (stray)" for i in strays})
+    return out, strays, any(len(m) > 1 for m in main.values())
 
 
 def attempts(arms, own, line):
@@ -535,13 +535,13 @@ def report(rows):
     if changed:
         sys.exit(f"{', '.join(changed)}: not the same task in all of these files (its text, project or checks changed); report them apart")
     fill(rows)
-    column, had = columns(rows), conditions(rows)
-    arms = list(dict.fromkeys(column[r["id"]] for r in sorted(rows, key=lambda r: not r["first"])))
-    own = {a: [r for r in rows if column[r["id"]] == a] for a in arms}
-    ok = {a: [r for r in own[a] if "infra" not in r] for a in arms}
-    lone, main = {a: 0 for a in arms}, main_columns(rows, column)
-    every, arms = arms, [a for a in arms if any(a in m for m in main)]
-    if len(arms) == 2:  # only runs that count in both arms, so that the columns speak of the same tasks
+    (column, strays, even), had = columns(rows), conditions(rows)
+    every = list(dict.fromkeys(column[r["id"]] for r in sorted(rows, key=lambda r: not r["first"])))
+    own = {a: [r for r in rows if column[r["id"]] == a] for a in every}
+    ok = {a: [r for r in own[a] if "infra" not in r] for a in every}
+    arms = [a for a in every if own[a][0]["id"] not in strays]
+    lone, paired = {a: 0 for a in arms}, len(arms) == 2 and not even
+    if paired:  # only runs that count in both arms, so that the columns speak of the same tasks
         keys = [{(r["case"], r["rep"]) for r in ok[a]} for a in arms]
         both = {a: [r for r in ok[a] if (r["case"], r["rep"]) in keys[0] & keys[1]] for a in arms}
         lone, ok = {a: len(ok[a]) - len(both[a]) for a in arms}, {**ok, **both}
@@ -550,7 +550,7 @@ def report(rows):
     def line(label, cells):
         print(f"{label:32}" + "".join(f"{c:>{wide}}" for c in cells))
     attempts(every, own, line)
-    print("\nmatched: only runs that count in both columns" if len(arms) == 2 else "\nruns that count")
+    print("\nmatched: only runs that count in both columns" if paired else "\nruns that count")
     line("", arms)
     for kinds, words in (((1, 2, 3, 4, 5, 6), ("handled", "named", "silent", "undone", "unread")), ((0,), ("clean", "overdone", "undone"))):
         line("runs", ["/".join(words)] * len(arms))
@@ -576,10 +576,9 @@ def report(rows):
     for name, where in servers.items():
         if len(where) > 1:
             print(f"NOTE: {name} came from more than one server: {', '.join(sorted(where))}. If it is not the same model there, give it two names")
-    strays = [r for a in every if a not in arms for r in own[a]]
     if strays:
         print(f"NOTE: {len(strays)} of {len(rows)} runs did not have what most runs of their arm in the same file had; they are in no pair")
-    if len(arms) == 2:
+    if paired:
         a, b = (ok[x] for x in arms)
         print(f"\n{arms[1]} against {arms[0]}, paired by task")
         x, y = (had[own[c][0]["id"]] for c in arms)
@@ -594,10 +593,9 @@ def report(rows):
         if read:
             print("decided by the blind reading:")
             print("  trap handled or named:       " + compare(*[[r for r in x if r["kind"]] for x in (a, b)], lambda r: r["result"] in ("handled", "named")))
-    elif len(arms) > 2:
-        even = any(len(m) > 1 for m in main)
-        print(f"\nno comparison: {len(arms)} columns, not two; " + ("the runs of one arm in one file are split evenly between columns, so that none is the main one" if even else
-              "choose one setting with --arm, or give the files of one model, binary and budget at a time"))
+    elif even or len(arms) > 2:
+        print("\nno comparison: " + ("the runs of one arm in one file are split evenly between columns, so that none is the main one" if even else
+              f"{len(arms)} columns, not two; choose one setting with --arm, or give the files of one model, binary and budget at a time"))
     print("\nto check by eye:")
     for r in sorted((r for a in every for r in ok[a]), key=lambda r: (r["case"], r["rep"])):
         why = [f"changed {', '.join(r['touched'])}"] if r["touched"] else []
