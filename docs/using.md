@@ -653,6 +653,8 @@ its place ([settings.md](settings.md)).
   What the model writes while questions are open is often about them, but may be a new guess, and awl cannot tell the two
   apart. So these lines stay doubts, but awl does not give them back, as that made the model change work that was right.
   They share one entry at the end of the answer: one in full and how many more. The model can put one on its checklist.
+  They are in the note after a context reset and, after a killed run, in the next message that gives doubts back, as
+  lines to do nothing about.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.
