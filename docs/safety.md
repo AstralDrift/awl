@@ -142,7 +142,8 @@
     and asks again. While a background job that awl knows of runs, the question says which of these files it can change. A process that
     a command left behind with its output sent elsewhere (`cmd >log 2>&1 &`) is not known to awl: the question does not mention it, so a
     question without that sentence does not mean that nothing runs. The look after your `y` still finds what it changed.
-  - Not covered: a file that the script itself loads, one named by a pattern or a variable (`sh *.sh`, `sh $F`) or joined to other text in a
+  - Not covered: a file that the script itself loads, what a program finds by itself from a folder or a module name
+    (`node .`, `go run .`, `python3 -m pkg`, `just`), a file named by a pattern or a variable (`sh *.sh`, `sh $F`) or joined to other text in a
     way awl does not take apart (`make -kfb.mk`, `a.sh,b.sh`; it does see `<a.sh>out`, `--file=a.sh` and `-fa.mk`), what changed before the
     question, and a change after the check: while the command runs, and before it starts, when awl first takes its snapshot for `/undo`, which
     can take a while in a big project. With `AWL_SANDBOX=docker` and a `/tmp` of its own (`AWL_SANDBOX_TMP`), awl looks at the host's `/tmp`, not at
