@@ -321,12 +321,17 @@ env -i PATH="$PATH" SUDO_USER=u "$@"
 exit $?"""}.items():
     open(os.path.join(rs, name), "w").write(f"#!/bin/bash\n{text}\n")
     os.chmod(os.path.join(rs, name), 0o755)
-env = {"PATH": rs + os.pathsep + os.environ["PATH"], "HOME": "/h", "MODEL_KEY": "k-1 'x' $y\nsecond line", "EMPTY": "", "EGRESS_RECORD": os.path.join(rs, "record")}
+env = {"PATH": rs + os.pathsep + os.environ["PATH"], "HOME": "/h", "MODEL_KEY": "k-1 'x' $y\nsecond line", "EMPTY": "", "UID": "1000", "EGRESS_RECORD": os.path.join(rs, "record")}
 p = subprocess.run([helper, sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ))); raise SystemExit(7)"], capture_output=True, text=True, env=env)
 got = {k: v for k, v in json.loads(p.stdout or "{}").items() if k not in ("_", "PWD", "OLDPWD", "SHLVL", "LC_CTYPE")}
-del env["EGRESS_RECORD"]
+del env["EGRESS_RECORD"], env["UID"]  # bash keeps UID to itself
 check("with a sudo that drops the environment, the command still gets all of it, the record is made and its exit code comes back",
       got == env and p.returncode == 7 and p.stderr == "" and os.path.isfile(os.path.join(rs, "record")), (p.returncode, got, p.stderr))
+keeps = os.path.join(rs, "sudo")  # and one that keeps it, says something all the same and runs the command in its own place
+open(keeps, "w").write("#!/bin/bash\necho 'sudo: unable to resolve host x' >&2\nwhile case $1 in -*) ;; *) false ;; esac; do shift; done\nSUDO_USER=u exec \"$@\"\n")
+p = subprocess.run([helper, sys.executable, "-c", "import os; print(os.environ.get('MODEL_KEY') == \"k-1 'x' $y\\nsecond line\", os.environ.get('SUDO_USER'))"],
+                   capture_output=True, text=True, env=env)
+check("a sudo that keeps the environment is used as before, whatever it says", p.returncode == 0 and p.stdout == "True u\n", (p.returncode, p.stdout, p.stderr))
 check("and no value of it is on a command line", "k-1" not in open(os.path.join(rs, "commands")).read())
 big = os.path.join(w, "hosts")  # a long blocklist, read by a copy of the helper: the record is made on the harness's time
 open(big, "w").write("".join(f"0.0.0.0 ads{i}.example.com\n" for i in range(150000)) + "140.82.112.3 x github.com # hf.co\n"
