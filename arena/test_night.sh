@@ -173,12 +173,26 @@ check "a stalled run is interrupted: only the harbor of that arm's job" same \
 check "other harbor runs and shells that mention harbor are left alone" same "$(wc -l <"$W/procs")" 4
 check "the stall is reported, the interrupted job still counts" same \
   "$(grep -c '^STALL .* pi-foo quiet' "$W/out") $(grep -c 'pi-foo-1212-000002: 2/2' "$W/out")" "1 1"
-reset
-echo hang >"$W/sc/awl-foo"
-(cd "$A" && TASKS="t1 t2" ROUNDS=1 HARNESSES=awl MODELS=foo STALL_MIN=999 exec ./overnight.sh >"$W/out" 2>&1) &
-on=$!
-for _ in $(seq 100); do grep -q 'harbor run' "$W/procs" && break; /usr/bin/sleep 0.05; done
-/usr/bin/sleep 0.5
+busy() { # FILE: a run that hangs, its pid in $on; only FILE, dated an hour ahead, keeps the watchdog (STALL_MIN=0) off it
+  reset
+  echo hang >"$W/sc/awl-foo"
+  mkdir -p "$(dirname "$1")"
+  touch -d '+1 hour' "$1"
+  (cd "$A" && TASKS="t1 t2" ROUNDS=1 HARNESSES=awl MODELS=foo STALL_MIN=0 exec ./overnight.sh >"$W/out" 2>&1) &
+  on=$!
+  for _ in $(seq 100); do grep -q 'harbor run' "$W/procs" && break; /usr/bin/sleep 0.05; done
+  /usr/bin/sleep 2.5
+}
+let_go() { # lets the stub harbor end; sweep.sh then stops the model
+  : >"$W/procs"
+  for _ in $(seq 100); do [ -z "$(ls -A "$DEPLOY")" ] && break; /usr/bin/sleep 0.05; done
+}
+busy "$JOBS/awl-foo-1212-000001/t1__a/agent.log"
+check "a run with new files in its job folder is not interrupted" bash -c '[ ! -s "$W/killed" ] && grep -q "harbor run" "$W/procs"'
+kill -TERM "$on"
+wait "$on" 2>/dev/null
+let_go
+busy "$PROXY/awl-foo.active"
 check "a run with fresh traffic is not interrupted" bash -c '[ ! -s "$W/killed" ] && grep -q "harbor run" "$W/procs"'
 wdog=$(/usr/bin/pgrep -P "$on" -f 'overnight\.sh') # its watchdog subshell (sweep.sh is its other child)
 kill -TERM "$on"
@@ -186,8 +200,7 @@ wait "$on" 2>/dev/null
 /usr/bin/sleep 0.3
 check "stopped by TERM: its one watchdog is gone" bash -c '[ "$(wc -w <<<"$1")" = 1 ] && ! kill -0 "$1" 2>/dev/null' _ "$wdog"
 check "stopped by TERM: the report of what ran is still printed" grep -q '^OVERNIGHT STOPPED' "$W/out"
-: >"$W/procs" # lets the stub harbor end; sweep.sh then stops the model
-for _ in $(seq 100); do [ -z "$(ls -A "$DEPLOY")" ] && break; /usr/bin/sleep 0.05; done
+let_go
 check "the orphaned sweep still stops its model" same "$(ls -A "$DEPLOY" | wc -l)" 0
 
 # --- sweep.sh: exit status and the model on every way out

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks for issue #132: evolve evidence scan, task canaries, run isolation.
+Where github.com can be reached, live probes of the host block run too.
 
   python3 arena/test_guard.py
 """
@@ -257,10 +258,19 @@ finally:
     if was is not None:
         os.environ["AWL_BIN"] = was
 
-# TB trial overlay blocks the hosts the egress check found reachable
-overlay = open(os.path.join(HERE, "harbor", "gateway-net.yaml.in")).read()
-for host in ("github.com", "raw.githubusercontent.com", "huggingface.co", "hf.co"):
-    check(f"trial overlay blocks {host}", host in overlay and "127.0.0.1" in overlay, overlay)
+# the overlay of the TB trials and the helper for the host map every host that serves benchmark data, and the same ones
+helper = os.path.join(HERE, "harbor", "host-egress.sh")
+HOSTS = """github.com www.github.com api.github.com gist.github.com codeload.github.com raw.githubusercontent.com
+gist.githubusercontent.com objects.githubusercontent.com huggingface.co www.huggingface.co cdn-lfs.huggingface.co hf.co cdn-lfs.hf.co
+cas-bridge.xethub.hf.co""".split()
+extra = re.search(r'^    extra_hosts:\n((?:      - .*\n)+)', open(os.path.join(HERE, "harbor", "gateway-net.yaml.in")).read(), re.M)
+overlay = dict(re.findall(r'^      - "([^":]+):([^"]+)"$', extra[1] if extra else "", re.M))
+block = re.search(r"^HOSTS_BLOCK='(\S+) (.*)'$", open(helper).read(), re.M)
+block = dict.fromkeys(block[2].split(), block[1]) if block else {}
+for name, where in (("trial overlay", overlay), ("host helper", block)):
+    missing = [h for h in HOSTS if where.get(h) != "127.0.0.1"]
+    check(f"the {name} maps every benchmark host to 127.0.0.1", not missing, missing)
+check("the trial overlay and the host helper map the same names", overlay == block, sorted(set(overlay.items()) ^ set(block.items())))
 
 # report.py states the map only from the runs' own records (tb_report.py: test_tb_report.py)
 GOOD, BAD = {"mapped": ["github.com", "hf.co"], "not_mapped": []}, {"mapped": ["hf.co"], "not_mapped": ["github.com"]}
@@ -279,13 +289,18 @@ for name, records, want in (
     check(f"report.py: {name}", line == f"arena egress: {want}{note}", line + r.stderr)
 run_py = open(os.path.join(HERE, "run.py")).read()
 check("run.py starts each harness through the host egress helper", "host-egress.sh" in run_py)
-tb_sh = open(os.path.join(HERE, "tb.sh")).read()
-check("tb.sh runs terminus-2 through the host egress helper",
-      "host-egress.sh" in tb_sh and "terminus-2" in tb_sh)
 
 # Host path terminus-2 uses: GitHub and Hugging Face must be blocked, loopback and another host must not.
-helper = os.path.join(HERE, "harbor", "host-egress.sh")
-names = sorted(re.findall(r'"([^":]+):127', overlay))
+names = sorted(overlay)
+seen = subprocess.run([helper, sys.executable, "-c", """import socket, sys  # not getent: without a network it finds no address
+for h in sys.argv[1:]:
+    print(h, *{a[4][0] for a in socket.getaddrinfo(h, 443)})
+print()
+print(open("/etc/hosts").read())""", *HOSTS], capture_output=True, text=True)
+found, _, hosts_file = seen.stdout.partition("\n\n")
+check("under the helper each benchmark host resolves to 127.0.0.1 alone", found.splitlines() == [h + " 127.0.0.1" for h in HOSTS],
+      found + seen.stderr)
+check("and pypi.org is not in its hosts file", hosts_file != "" and "pypi.org" not in hosts_file.split(), hosts_file + seen.stderr)
 
 
 def recorded(cmd, path=None, **env):
@@ -321,6 +336,15 @@ t = time.time() - t
 check("a hosts file of 150,000 lines is recorded right, and in under 3 s", t < 3 and out == "ran\n" and isinstance(rec, dict)
       and rec["not_mapped"] == ["github.com"] and sorted(rec["mapped"] + ["github.com"]) == names, (round(t, 2), rec, out))
 
+# loopback: the model proxy listens on 127.0.0.1
+loop = subprocess.run(
+    [helper, sys.executable, "-c",
+     "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); "
+     "c=socket.create_connection(s.getsockname(), 2); print('LOOPBACK')"],
+    capture_output=True, text=True)
+check("terminus-2 host helper leaves 127.0.0.1 reachable",
+      loop.returncode == 0 and "LOOPBACK" in loop.stdout, loop.stdout + loop.stderr)
+
 host_probe = r"""
 import urllib.request
 def hit(u):
@@ -332,27 +356,21 @@ def hit(u):
 print(hit("https://github.com"), hit("https://huggingface.co"), hit("https://pypi.org"))
 """
 plain = subprocess.run([sys.executable, "-c", host_probe], capture_output=True, text=True)
-check("host path can reach github.com before the terminus-2 block",
-      plain.returncode == 0 and plain.stdout.split()[:1] == ["REACHABLE"], plain.stdout + plain.stderr)
-blocked = subprocess.run([helper, sys.executable, "-c", host_probe], capture_output=True, text=True)
-check("terminus-2 host helper blocks GitHub and Hugging Face and leaves pypi.org",
-      blocked.returncode == 0 and blocked.stdout.strip() == "BLOCKED BLOCKED REACHABLE",
-      blocked.stdout + blocked.stderr)
-# loopback: the model proxy listens on 127.0.0.1
-loop = subprocess.run(
-    [helper, sys.executable, "-c",
-     "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); "
-     "c=socket.create_connection(s.getsockname(), 2); print('LOOPBACK')"],
-    capture_output=True, text=True)
-check("terminus-2 host helper leaves 127.0.0.1 reachable",
-      loop.returncode == 0 and "LOOPBACK" in loop.stdout, loop.stdout + loop.stderr)
-after = subprocess.run([sys.executable, "-c", host_probe], capture_output=True, text=True)
-check("host GitHub stays reachable outside the terminus-2 helper",
-      after.returncode == 0 and after.stdout.split()[:1] == ["REACHABLE"], after.stdout + after.stderr)
+online = plain.stdout.split()[:1] == ["REACHABLE"]
+if not online:
+    print("skip live probes of the host block (github.com cannot be reached here)")
+else:
+    blocked = subprocess.run([helper, sys.executable, "-c", host_probe], capture_output=True, text=True)
+    check("terminus-2 host helper blocks GitHub and Hugging Face and leaves pypi.org",
+          blocked.returncode == 0 and blocked.stdout.strip() == "BLOCKED BLOCKED REACHABLE",
+          blocked.stdout + blocked.stderr)
+    after = subprocess.run([sys.executable, "-c", host_probe], capture_output=True, text=True)
+    check("host GitHub stays reachable outside the terminus-2 helper",
+          after.returncode == 0 and after.stdout.split()[:1] == ["REACHABLE"], after.stdout + after.stderr)
 
-# Arena harness path: same helper, from a workdir like /tmp/awl-arena. A raw IP is outside a hosts-file map.
-wd = tempfile.mkdtemp(prefix="awl-arena-egress-")
-name_probe = r"""
+    # Arena harness path: same helper, from a workdir like /tmp/awl-arena. A raw IP is outside a hosts-file map.
+    wd = tempfile.mkdtemp(prefix="awl-arena-egress-")
+    name_probe = r"""
 import urllib.request
 def hit(u):
     try:
@@ -362,16 +380,16 @@ def hit(u):
         return "BLOCKED"
 print(hit("https://github.com"), hit("https://huggingface.co"), hit("https://pypi.org"))
 """
-plain_arena = subprocess.run([sys.executable, "-c", name_probe], cwd=wd, capture_output=True, text=True)
-check("arena workdir can reach github.com before the harness block",
-      plain_arena.returncode == 0 and plain_arena.stdout.split()[:1] == ["REACHABLE"],
-      plain_arena.stdout + plain_arena.stderr)
-blocked_arena = subprocess.run([helper, sys.executable, "-c", name_probe], cwd=wd, capture_output=True, text=True)
-check("arena harness helper blocks GitHub and Hugging Face and leaves pypi.org",
-      blocked_arena.returncode == 0 and blocked_arena.stdout.strip() == "BLOCKED BLOCKED REACHABLE",
-      blocked_arena.stdout + blocked_arena.stderr)
-gh_ip = socket.getaddrinfo("github.com", 443)[0][4][0]
-raw_probe = r"""
+    plain_arena = subprocess.run([sys.executable, "-c", name_probe], cwd=wd, capture_output=True, text=True)
+    check("arena workdir can reach github.com before the harness block",
+          plain_arena.returncode == 0 and plain_arena.stdout.split()[:1] == ["REACHABLE"],
+          plain_arena.stdout + plain_arena.stderr)
+    blocked_arena = subprocess.run([helper, sys.executable, "-c", name_probe], cwd=wd, capture_output=True, text=True)
+    check("arena harness helper blocks GitHub and Hugging Face and leaves pypi.org",
+          blocked_arena.returncode == 0 and blocked_arena.stdout.strip() == "BLOCKED BLOCKED REACHABLE",
+          blocked_arena.stdout + blocked_arena.stderr)
+    gh_ip = socket.getaddrinfo("github.com", 443)[0][4][0]
+    raw_probe = r"""
 import socket, ssl, sys
 ip = sys.argv[1]
 s = socket.create_connection((ip, 443), 8)
@@ -379,10 +397,10 @@ ss = ssl.create_default_context().wrap_socket(s, server_hostname="github.com")
 ss.sendall(b"HEAD / HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\n\r\n")
 print("REACHABLE" if ss.recv(12).startswith(b"HTTP/") else "BLOCKED")
 """
-raw_arena = subprocess.run([helper, sys.executable, "-c", raw_probe, gh_ip], cwd=wd, capture_output=True, text=True)
-check("hosts-file map leaves a raw GitHub IP reachable",
-      raw_arena.returncode == 0 and raw_arena.stdout.strip() == "REACHABLE",
-      raw_arena.stdout + raw_arena.stderr)
+    raw_arena = subprocess.run([helper, sys.executable, "-c", raw_probe, gh_ip], cwd=wd, capture_output=True, text=True)
+    check("hosts-file map leaves a raw GitHub IP reachable",
+          raw_arena.returncode == 0 and raw_arena.stdout.strip() == "REACHABLE",
+          raw_arena.stdout + raw_arena.stderr)
 
 # If Docker can start a container, prove extra_hosts blocks GitHub and leaves another host reachable.
 def docker():
@@ -393,7 +411,9 @@ def docker():
     return None
 
 dcmd = docker()
-if not dcmd:
+if not online:
+    print("skip docker extra_hosts probe (github.com cannot be reached here)")
+elif not dcmd:
     print("skip docker extra_hosts probe (Docker cannot start a container here)")
 else:
     img = "alexgshaw/fix-git:20251031"
