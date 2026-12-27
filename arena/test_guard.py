@@ -332,6 +332,10 @@ open(keeps, "w").write("#!/bin/bash\necho 'sudo: unable to resolve host x' >&2\n
 p = subprocess.run([helper, sys.executable, "-c", "import os; print(os.environ.get('MODEL_KEY') == \"k-1 'x' $y\\nsecond line\", os.environ.get('SUDO_USER'))"],
                    capture_output=True, text=True, env=env)
 check("a sudo that keeps the environment is used as before, whatever it says", p.returncode == 0 and p.stdout == "True u\n", (p.returncode, p.stdout, p.stderr))
+text = open(keeps).read()
+open(keeps, "w").write(text.replace("SUDO_USER=u", '[ "$1" != sh ] || exit 1\nSUDO_USER=u'))
+p = subprocess.run([helper, "echo", "ran"], capture_output=True, text=True, env=env)
+check("also one whose rules allow only true and unshare", p.returncode == 0 and p.stdout == "ran\n", (p.returncode, p.stdout, p.stderr))
 check("and no value of it is on a command line", "k-1" not in open(os.path.join(rs, "commands")).read())
 big = os.path.join(w, "hosts")  # a long blocklist, read by a copy of the helper: the record is made on the harness's time
 open(big, "w").write("".join(f"0.0.0.0 ads{i}.example.com\n" for i in range(150000)) + "140.82.112.3 x github.com # hf.co\n"
