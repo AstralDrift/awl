@@ -375,7 +375,28 @@ fn found(s: []const u8) void {
         const note_ = x.note_b[0..x.note_n];
         if (note_.len > 0 and repeats(note_, telling(note_, &b), d.text(), d.about())) return;
     }
+    if (settling(&d)) |q| {
+        d.state = .sorted;
+        d.note_n = clip(&d.note_b, q.text());
+    }
     _ = hold(d);
+}
+
+fn settling(d: *const Doubt) ?*const Doubt {
+    var best: ?*const Doubt = null;
+    var most: usize = 1;
+    for (list[0..n]) |*q| {
+        if (q.q == 0 or !q.isOpen()) continue;
+        var k: usize = 0;
+        for (d.about()) |w| k += for (list[0..n]) |*x| {
+            const of_it = x == q or (x.state == .sorted and x.id != 0 and std.mem.eql(u8, x.note_b[0..x.note_n], q.text()));
+            if (of_it and std.mem.indexOfScalar(u64, x.about(), w) != null) break @as(usize, 1);
+        } else 0;
+        if (k <= most or k * 3 < d.about_n) continue;
+        best = q;
+        most = k;
+    }
+    return best;
 }
 
 fn hold(d: Doubt) ?*Doubt {
@@ -739,7 +760,7 @@ pub fn take(text: []const u8, status: []const u8, why: *Buf) ?*Doubt {
         break :blk hold(x) orelse return null;
     } else return null;
     d.listed = true;
-    if (d.state == .sorted) return d;
+    if (d.state == .sorted and !(raised and d.id == 0)) return d;
     const again = raised and !d.isOpen();
     if (again) d.id = 0;
     d.number();
@@ -1575,6 +1596,33 @@ test "two questions stay two when one has all the words of the other, and a line
     try t.expectEqual(Sorted{ .questions = 3, .under = 6, .dropped = 1, .left = 0 }, sort("Q2 (as above)\nLines: D5, D6\nQ1: Should it wait for a second reader?\nLines: D7"));
     try t.expectEqualStrings("Should blank lines be printed when the file ends with them?", byNumber(6).?.note_b[0..byNumber(6).?.note_n]);
     try t.expect(take(byNumber(4).?.text(), "doubt", &why).?.isOpen());
+}
+
+test "a thought about a question that is being settled goes under it, a new guess and one after it is closed do not" {
+    start();
+    defer stop();
+    acted = true;
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    var why = Buf.init(1 << 12);
+    defer why.free();
+    scan(seven);
+    _ = askToSort(&out, "Done.");
+    try t.expectEqual(0, sort("Q1: Should an empty name be printed, or left out of the listing?\nLines: D1, D3\nQ2: Should a second reader wait for the cache?\nLines: D4, D7\nDropped:\n- D2: a comment\n- D5: is not reached\n- D6: is not in the work").left);
+    _ = ask(&out, "Done.", false);
+    const before = n;
+    scan("An empty name in the listing is unlikely to be printed as a blank line.");
+    try t.expectEqual(State.sorted, list[before].state);
+    try t.expectEqualStrings("Should an empty name be printed, or left out of the listing?", list[before].note_b[0..list[before].note_n]);
+    scan("I'll assume the log file is rotated by the system.");
+    try t.expectEqual(State.found, list[before + 1].state);
+    try t.expect(binding(&list[before + 1]));
+    _ = take("D8: checked, `cat f.py` prints the empty name", "skip", &why);
+    try t.expect(!byNumber(8).?.isOpen());
+    scan("An empty name in a listing with colors is unlikely to line up.");
+    try t.expectEqual(State.found, list[before + 2].state);
+    const d = take(list[before].text(), "doubt", &why).?;
+    try t.expect(d.isOpen() and d.id != 0);
 }
 
 test "a second reply that counts from Q1 again makes a new question, and one that points back does not" {

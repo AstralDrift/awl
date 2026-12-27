@@ -1,0 +1,1 @@
+- What the model writes about a question while it settles it no longer counts as one more doubt in the answer.

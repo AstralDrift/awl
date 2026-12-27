@@ -628,6 +628,8 @@ its place ([settings.md](settings.md)).
   aside with a reason as not about behavior. awl checks that no number is missing and asks once more for those that are; a
   guess about tests is no reason, nor is a remark that all are placed. Then the questions go back in the model's order, five at a time as above, and after them
   the lines that it still did not place. When the model works on instead, the lines go back as they are.
+  What the model writes about a question while it settles it goes under that question. A guess about something else is a
+  doubt of its own.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.
