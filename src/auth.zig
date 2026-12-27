@@ -302,6 +302,10 @@ test "run: Ctrl-C right after the start ends the command" {
         try std.testing.expectEqual(null, run("sleep 3", &o, &e, &en));
         try std.testing.expect(sys.nowNs() - t0 < std.time.ns_per_s);
     }
+    defer most_ms = 60_000;
+    most_ms = 0;
+    try std.testing.expectEqual(null, run("echo late", &o, &e, &en));
+    try std.testing.expect(!stopped);
 }
 
 test "run: Ctrl-C ends a command that closed its output and goes on" {
