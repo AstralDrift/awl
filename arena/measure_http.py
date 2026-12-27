@@ -9,12 +9,14 @@ prompt, over plain HTTP and over TLS, on a kept connection and on a new one for 
   1 writes  awl's write calls for one request and their sizes, from strace (runs of their own: strace slows awl down)
   2 time    the same runs without strace, as the server sees them, and awl's CPU time
   3 replay  the script itself sends one of those requests again to a second process, in awl's pieces and in one
-            write, in turns, and takes the time to the reply. One write is also compared with itself ("same"),
-            which shows what chance alone does on this machine
+            write, in turns, and takes the time to the reply. All of it is done again in blocks spread over the
+            run, each with a new server process and connection, since those alone shift the result by some
+            microseconds: only what all blocks agree on is called faster or slower. Run the script again before
+            you believe it: a result counts when the next runs say the same
 
 Run it as an ordinary user with nothing else running. It uses only 127.0.0.1, so it says nothing about a real
-network card, and it changes nothing in awl: the cost of joining the pieces in awl is not in table 3. What it could
-not measure is "unknown". Needs Linux; strace for table 1 and openssl for the TLS rows. Everything is in one
+network card, and it changes nothing in awl: the cost of joining the pieces in awl is not in table 3, and Python's
+own cost for each call is. What it could not measure is "unknown". Needs Linux; strace for table 1 and openssl for the TLS rows. Everything is in one
 temporary folder, removed at the end. It stops with a message and exit code 1 when a run was not what it should be.
 """
 import ctypes
@@ -22,6 +24,7 @@ import hashlib
 import json
 import os
 import platform
+import random
 import re
 import resource
 import select
@@ -38,10 +41,12 @@ import time
 
 CASES = (("1 KB", 1_000, ""), ("1 KB + key", 1_000, "k" * 40), ("100 KB", 100_000, ""), ("1 MB", 1_000_000, ""))
 TURNS, RUNS = 20, 10  # requests measured in a run (one more comes first and is left out), runs of each kind
-ROUNDS, EACH = 40, 20  # of the replay: rounds, and sends of each kind in a round
-SURE = 30  # of 40 rounds: chance alone gets that far, one way or the other, in 1 of 450 rows
+BLOCKS, EACH = 10, 80  # of the replay: blocks, and sends of each kind in a block. By chance 10 blocks agree in 1 of 512 rows
+WARM = 10  # sends of each kind at the start of a block that do not count
 LIMIT = 175  # seconds, then it gives up
 READ = 65536
+BUF = memoryview(bytearray(b"-") * (4 << 20))  # what awl sends goes here, written once so that no page is new when timed
+FLAGS = socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL  # awl's, for each write
 now = time.perf_counter_ns
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -124,10 +129,11 @@ def end_children():
 # ---- the scripted server awl talks to ----
 
 class Wire:
-    """One connection from awl. Notes size and time of each recv; takes TLS off itself, to see the bytes as they came."""
+    """One connection from awl. Notes time and size of each recv, and does little else until the last byte is there: the
+    time between them is to be awl's. Takes TLS off itself, to see the bytes as they came."""
 
     def __init__(self, sock, ctx):
-        self.s, self.plain, self.raw, self.recvs, self.tls = sock, b"", 0, [], None
+        self.s, self.raw, self.tls = sock, 0, None
         sock.settimeout(20)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         if ctx:
@@ -139,54 +145,57 @@ class Wire:
                     break
                 except ssl.SSLWantReadError:
                     self.out()
-                    need(self.take(), "awl closed the connection during the TLS handshake")
+                    # one record and no more: what follows the handshake is the request
+                    head = self.exactly(5)
+                    self.i.write(head + self.exactly(head[3] << 8 | head[4]))
             self.out()
-            # the last of the handshake can come with the start of the request, or be all that came
-            self.recvs = []
-            self.open()
+            need(self.tls.version() == "TLSv1.3", f"awl speaks {self.tls.version()}: teach this script its record sizes")
+
+    def exactly(self, n):
+        d = whole(self.s, n, "awl closed the connection during the TLS handshake")
+        self.raw += n
+        return d
 
     def out(self):
         if self.o.pending:
             self.s.sendall(self.o.read())
 
-    def take(self):
-        d = self.s.recv(READ)
-        self.recvs.append((now(), len(d)))
-        self.raw += len(d)
-        if self.tls:
-            self.i.write(d)
-        else:
-            self.plain += d
-        return len(d)
-
-    def open(self):
+    def open(self, d):
+        self.i.write(d)
+        out = []
         while True:
             try:
-                d = self.tls.read(READ)
+                out.append(self.tls.read(READ))
             except (ssl.SSLWantReadError, ssl.SSLZeroReturnError):
-                return
-            if not d:
-                return
-            self.plain += d
+                out.append(b"")
+            if not out[-1]:
+                return b"".join(out)
 
     def request(self):
         """The next request's bytes and its recvs, or None when awl closed the connection."""
-        early = now() if self.plain else None
-        end = None
-        while True:
-            if end is None and (h := self.plain.find(b"\r\n\r\n")) >= 0:
-                m = re.search(rb"\r\nContent-Length: (\d+)\r\n", self.plain[:h + 2])
-                end = h + 4 + (int(m.group(1)) if m else 0)
-            if end is not None and len(self.plain) >= end:
-                need(len(self.plain) == end, "awl sent more than the request says")
-                got, self.plain = self.plain, b""
-                recvs, self.recvs = self.recvs, []
-                return got, ([(early, 0)] if early else []) + recvs
-            if not self.take():
-                need(not self.plain, "awl closed the connection in the middle of a request")
+        recvs, n, end = [], 0, None  # end: the request's length without TLS
+        plain, opened, at, inside = b"", 0, 0, 0  # TLS: opened up to here, records seen up to here, bytes in those
+        while end is None or (inside if self.tls else n) < end:
+            need(n < len(BUF), "a request larger than this script's buffer")
+            k = self.s.recv_into(BUF[n:n + READ])
+            recvs.append((now(), k))
+            if not k:
+                need(not (plain if self.tls else n), "awl closed the connection in the middle of a request")
                 return None
-            if self.tls:
-                self.open()
+            n += k
+            self.raw += k
+            while self.tls and at + 5 <= n and (to := at + 5 + (BUF[at + 3] << 8 | BUF[at + 4])) <= n:
+                inside += to - at - 22  # a record's header, type and tag
+                at = to
+                if end is None:  # only the first is opened now, for the length; the rest when all is there
+                    plain += self.open(BUF[opened:at])
+                    opened, end = at, length(plain)
+            if not self.tls and end is None:
+                end = length(bytes(BUF[:min(n, 4096)]))
+        need(not self.tls or at == n, "awl sent more than the request says")
+        got = plain + self.open(BUF[opened:n]) if self.tls else bytes(BUF[:n])
+        need(len(got) == end, f"awl sent {len(got)} bytes for a request that says {end}")
+        return got, recvs
 
     def send(self, d):
         if self.tls:
@@ -194,6 +203,15 @@ class Wire:
             self.out()
         else:
             self.s.sendall(d)
+
+
+def length(got):
+    """The whole length of the request that starts like this, None while its head is not complete."""
+    h = got.find(b"\r\n\r\n")
+    if h < 0:
+        return None
+    m = re.search(rb"\r\nContent-Length: (\d+)\r\n", got[:h + 2])
+    return h + 4 + (int(m.group(1)) if m else 0)
 
 
 def reply(turn, last, size, keep):
@@ -356,18 +374,29 @@ def sink(lis, total):
         c.close()
 
 
-def whole(c, n):
+def whole(c, n, gone="the replay's server is gone"):
     b = b""
     while len(b) < n:
         d = c.recv(n - len(b))
-        need(d, "the replay's server is gone")
+        need(d, gone)
         b += d
     return b
 
 
+def rest(c, x, n):
+    """After a write that took only n bytes of x: as awl does it (sendAll in src/http.zig), waiting when the socket is full."""
+    while n < len(x):
+        x = memoryview(x)[n:]
+        try:
+            n = c.send(x, FLAGS)
+        except BlockingIOError:
+            select.select([], [c], [])
+            n = 0
+
+
 def replay(data, sizes, keep):
-    """-> for "pieces", "one" and "same" (one write again): a list of rounds, each its median (ns to the reply, ns of CPU
-    to send, ns from the first byte to the last at the server)."""
+    """One block -> for "pieces", "one" and "same" (one write again): the medians of ns to the reply, ns of CPU to send,
+    and ns from the first byte to the last at the server."""
     cuts, at = [], 0
     for n in sizes:
         cuts.append(data[at:at + n])
@@ -387,47 +416,46 @@ def replay(data, sizes, keep):
         finally:
             os._exit(1)
     lis.close()
-    out = {k: [] for k in kinds}
+    got = {k: [] for k in kinds}
     c = None
     order = list(kinds)
-    for r in range(-1, ROUNDS):  # one round to warm up
-        got = {k: [] for k in kinds}
-        for i in range(EACH):
-            for k in order[i % 3:] + order[:i % 3] if (i + r) % 2 else (order[i % 3:] + order[:i % 3])[::-1]:
-                if c is None or not keep:
-                    if c:
-                        c.close()
-                    c = socket.create_connection(addr, 20)
-                    c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                time.sleep(0.0003)  # as between awl's requests, the server waits in recv
-                cpu, t = time.thread_time_ns(), now()
-                for x in kinds[k]:
-                    c.sendall(x)
-                spent = time.thread_time_ns() - cpu
-                need(c.recv(100, socket.MSG_WAITALL) == b"r" * 100, "the replay's server gave no reply")
-                t = now() - t
-                tail = whole(c, 40)
-                need(tail[:32] == want, f"the bytes changed on the way ({k})")
+    for i in range(WARM + EACH):
+        random.shuffle(order)  # what was sent just before shifts the time of the next one
+        for k in order:
+            if c is None or not keep:
+                if c:
+                    c.close()
+                # no timeout on this socket: Python would poll before each send, which awl does not. The alarm ends a hang
+                c = socket.create_connection(addr)
+                c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            time.sleep(0.0003)  # as between awl's requests, the server waits in recv
+            cpu, t = time.thread_time_ns(), now()
+            for x in kinds[k]:
+                try:
+                    n = c.send(x, FLAGS)
+                except BlockingIOError:
+                    n = 0
+                if n < len(x):
+                    rest(c, x, n)
+            spent = time.thread_time_ns() - cpu
+            need(c.recv(100, socket.MSG_WAITALL) == b"r" * 100, "the replay's server gave no reply")
+            t = now() - t
+            tail = whole(c, 40)
+            need(tail[:32] == want, f"the bytes changed on the way ({k})")
+            if i >= WARM:
                 got[k].append((t, spent, *struct.unpack("<Q", tail[32:])))
-        if r >= 0:
-            for k in kinds:
-                out[k].append([statistics.median(x) for x in zip(*got[k])])
     c.close()
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
-    return out
+    return {k: [statistics.median(x) for x in zip(*got[k])] for k in kinds}
 
 
-def compare(a, b, i):
-    """Rounds in which b was below a, and the median of the differences."""
-    d = [x[i] - y[i] for x, y in zip(a, b)]
-    return sum(x > 0 for x in d), statistics.median(d)
-
-
-def verdict(n, same):
-    if not ROUNDS - SURE < same < SURE:
-        return "unclear"
-    return "faster" if n >= SURE else "slower" if n <= ROUNDS - SURE else "no"
+def compare(blocks, i):
+    """What one write saved: the median of the blocks, the lowest and highest, and whether they agree."""
+    d = [b["pieces"][i] - b["one"][i] for b in blocks]
+    same = [b["one"][i] - b["same"][i] for b in blocks]
+    says = "no" if min(d) <= 0 <= max(d) else "unclear" if not min(same) <= 0 <= max(same) else "faster" if min(d) > 0 else "slower"
+    return [signed(statistics.median(d)), f"{signed(min(d))} {signed(max(d))}", f"{signed(min(same))} {signed(max(same))}", says]
 
 
 # ---- all of it ----
@@ -465,7 +493,8 @@ def measure(d, awl):
     tls, no_trace = certificate(d), can_trace(d)
     if no_trace:
         print(f"{no_trace}: awl's write calls are unknown. Table 3 then sends the pieces the server received, and pieces\n"
-              "that arrived together are one there, so awl may have written more.\n")
+              "that arrived together are one there, so awl may have written more. A request larger than one read is left\n"
+              "out of it: there the server cuts what awl wrote at once.\n")
     if not tls:
         print("openssl is not installed: no certificate, so all about TLS is unknown.\n")
     kinds = [(c, ctx, keep) for ctx in (None, tls)[:2 if tls else 1] for c in CASES for keep in (True, False)]
@@ -504,36 +533,45 @@ def measure(d, awl):
         if no_trace:
             most = max(s, key=lambda x: len(x["recvs"]))
             sizes = [n for _, n in most["recvs"] if n]
-            again.append((os.urandom(sum(sizes)) if who[0].startswith("TLS") else most["data"], sizes))
+            again.append((os.urandom(sum(sizes)) if who[0].startswith("TLS") else most["data"], sizes if sum(sizes) <= READ else []))
     print("2 time: at the scripted server, in microseconds, medians of n requests\n"
-          "  recvs: how many reads one request took. first-last: from its first byte to its last, and the 90th\n"
-          "  percentile. reply: from the last byte until this script's answer is sent; that is the script's own work.\n"
+          "  recvs: how many reads one request took. A read takes what is there, at most 64 KB, so it can hold several of\n"
+          "  awl's writes: at 1 KB this and the next column depend on how fast the server wakes. first-last: from the first\n"
+          "  of those reads to the last, and the 90th percentile; the server's copying out of the socket is in it.\n"
+          "  reply: from the last byte until this script's answer is sent; that is the script's own work.\n"
           "  awl CPU: awl's CPU time for one turn, from one request sent to the next: the reply read, a small file\n"
           "  read, the request built and sent (over TLS on a new connection: with the handshake)\n")
     table(["prompt", "conn", "n", "recvs", "first-last", "90%", "reply", "awl CPU"], times)
 
-    rows = []
-    for who, (data, sizes) in zip(names, again):
-        if len(sizes) == 1:
-            rows.append([*who, 1] + ["one write already"] + [""] * 10)
+    blocks = [[] for _ in names]
+    for _ in range(BLOCKS):  # a block of each row in turn, so that a row's blocks are spread over the time this takes
+        for (data, sizes), who, b in zip(again, names, blocks):
+            if len(sizes) > 1:
+                b.append(replay(data, sizes, who[1] == "kept"))
+    reply_, cpu = [], []
+    for who, (_, sizes), b in zip(names, again, blocks):
+        if not b:
+            none = [1, "one write already"] if sizes else ["unknown", "unknown"]
+            reply_.append([*who, *none] + [""] * 6)
+            cpu.append([*who, *none] + [""] * 5)
             continue
-        r = replay(data, sizes, who[1] == "kept")
-        mid = {k: [statistics.median(x) for x in zip(*r[k])] for k in r}
-        n, gain = compare(r["pieces"], r["one"], 0)
-        same, _ = compare(r["one"], r["same"], 0)
-        nc, saved = compare(r["pieces"], r["one"], 1)
-        same_c, _ = compare(r["one"], r["same"], 1)
-        rows.append([*who, len(sizes), us(mid["pieces"][2]), us(mid["pieces"][0]), us(mid["one"][0]), signed(gain), n, same, verdict(n, same),
-                     us(mid["pieces"][1]), us(mid["one"][1]), signed(saved), verdict(nc, same_c)])
-    print(f"3 replay: one request of awl's sent by this script, in microseconds, medians of {ROUNDS} rounds of {EACH}\n"
-          "  first-last: at the server when sent in pieces, to compare with table 2 (awl's pieces come from awl there).\n"
-          "  reply: from the first write until the reply is there, in awl's pieces and in one write. saved: the median\n"
-          f"  difference, + when one write is faster. won: the rounds of {ROUNDS} in which one write was faster; same: the same\n"
-          "  count for one write against one write, which should be near the middle. repeats: \"faster\" or \"slower\" when\n"
-          f"  won is {SURE} or more, or {ROUNDS - SURE} or less; else \"no\"; \"unclear\" when \"same\" is that far off too. Then the sender's CPU\n"
-          "  time for the writes alone, the same way. The server checked the hash of every request: the bytes are the same.\n"
-          "  Over TLS awl encrypts between two writes and this script does not, so awl's pieces lie further apart\n")
-    table(["prompt", "conn", "pieces", "first-last", "reply:pieces", "one", "saved", "won", "same", "repeats", "CPU:pieces", "one", "saved", "repeats"], rows)
+        first_last, before, spent = (us(statistics.median(x["pieces"][i] for x in b)) for i in (2, 0, 1))
+        after, spent_one = (us(statistics.median(x["one"][i] for x in b)) for i in (0, 1))
+        reply_.append([*who, len(sizes), first_last, before, after, *compare(b, 0)])
+        cpu.append([*who, len(sizes), spent, spent_one, *compare(b, 1)])
+    print(f"3 replay: one request of awl's sent by this script, in microseconds, medians of {BLOCKS} blocks of {EACH} sends of each\n"
+          "  kind. A block has its own server process and, when kept, its own connection.\n"
+          "  first-last: at the server when sent in pieces, as in table 2 (another server, and another sender).\n"
+          "  pieces, one: from the first write until the reply is there, in awl's pieces and in one write. saved: the\n"
+          "  difference, + when one write is faster. blocks: the lowest and the highest block of \"saved\". same: those\n"
+          "  two for one write against one write: chance alone. repeats: \"faster\" or \"slower\" when all blocks\n"
+          "  agree, else \"no\"; \"unclear\" when all blocks of \"same\" agree too. The server checked the hash of every\n"
+          "  request: the bytes are the same. \"saved\" is more than awl could gain: Python's own work for each call is\n"
+          "  in it, and what joining costs is not. Over TLS awl encrypts between two writes and this script does not,\n"
+          "  so awl's pieces lie further apart\n")
+    table(["prompt", "conn", "writes", "first-last", "pieces", "one", "saved", "blocks", "same", "repeats"], reply_)
+    print("  The sender's CPU time for the writes alone, the same way\n")
+    table(["prompt", "conn", "writes", "pieces", "one", "saved", "blocks", "same", "repeats"], cpu)
 
 
 def main():
