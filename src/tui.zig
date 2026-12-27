@@ -722,7 +722,7 @@ fn footer(b: *Buf, w: usize) void {
         const text: []const u8 = if (eq(u8, name, "model")) cutCols(agent.cfg.model, 32) //
             else if (eq(u8, name, "mode")) blk: {
                 color = modeColor();
-                break :blk tools.modeName(tools.mode);
+                break :blk if (tools.approve_safe) std.fmt.bufPrint(&item_b, "{s} · approve safe", .{tools.modeName(tools.mode)}) catch "" else tools.modeName(tools.mode);
             } else if (eq(u8, name, "think")) (std.fmt.bufPrint(&item_b, "thinking {s}", .{@tagName(ui.think_view)}) catch "") //
             else if (eq(u8, name, "view")) blk: { // and the thinking view, when it is not the view's own
                 const own = ui.think_view == ui.viewThink(ui.view);
@@ -2217,6 +2217,11 @@ fn cmdMode(text: []const u8, _: marked.Text) bool {
     return false;
 }
 
+fn cmdApprove(text: []const u8, _: marked.Text) bool {
+    approveCommand(std.mem.trim(u8, text["/approve".len..], " "));
+    return false;
+}
+
 fn cmdNetwork(text: []const u8, _: marked.Text) bool {
     const eq = std.mem.eql;
     networkCommand(if (eq(u8, text, "/online")) "on" else if (eq(u8, text, "/offline")) "off" else std.mem.trim(u8, text[8..], " "));
@@ -2478,6 +2483,20 @@ fn networkCommand(arg: []const u8) void {
     agent.pending_note.add(if (on) "[The user turned the network on for this session: your commands reach the host network without asking (in plan mode they stay offline).]" else "[The user turned the network off: commands are offline again; one with network: true asks the user.]");
     if (ended > 0) agent.pending_note.print("\n[The sandbox restarted for it, which ended your {d} background job{s}; start again what you still need.]", .{ ended, if (ended == 1) "" else "s" });
     ui.note("network {s}{s}", .{ if (on) "on: commands reach the host network without asking · /network off ends it" else "off: commands are offline", if (ended > 0) " · the sandbox restarted, ending its background jobs" else "" });
+}
+
+fn approveCommand(arg: []const u8) void {
+    const sx = @import("sandbox.zig");
+    const idle: []const u8 = if (!sx.on) " · it does nothing without the sandbox" else if (tools.mode == .plan) " · not in Plan mode" else "";
+    const on = tools.parseApprove(arg) orelse {
+        if (arg.len > 0) ui.note("/approve safe or /approve off", .{});
+        return ui.note("approve: {s}{s} · /approve safe|off", .{ if (tools.approve_safe) "safe, commands awl knows to destroy nothing run without asking" else "off, the mode alone decides what asks", if (tools.approve_safe) idle else "" });
+    };
+    if (on == tools.approve_safe) return ui.note("approve: already {s}", .{if (on) "safe" else "off"});
+    tools.approve_safe = on;
+    if (agent.pending_note.len > 0) agent.pending_note.add("\n");
+    agent.pending_note.add(if (on) "[The user turned on /approve safe. " ++ tools.approve_hint ++ "]" else "[The user turned /approve safe off: the mode alone decides again which commands ask.]");
+    ui.note("approve {s}{s}", .{ if (on) "safe: fetches, installs, reads and ordinary pushes run without asking · what can destroy or publish still asks · /approve off ends it" else "off: the mode alone decides what asks", if (on) idle else "" });
 }
 
 /// Shift-Tab (ESC [ Z): Supervised → Auto-accept edits → Auto → Plan → Supervised. It never enters
@@ -3106,6 +3125,7 @@ const commands = [_]Cmd{
     .{ .name = "/effort", .arg = "[LEVEL]", .desc = "reasoning effort, this session", .takes = .words, .run = cmdEffort },
     .{ .name = "/advisor", .arg = "[NAME]", .desc = "model the advisor asks; on, off", .takes = .words, .run = cmdAdvisor },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting", .takes = .words, .run = cmdMode },
+    .{ .name = "/approve", .arg = "[safe]", .desc = "run safe commands unasked; off", .takes = .words, .run = cmdApprove },
     .{ .name = "/network", .also = &.{ "/online", "/offline" }, .desc = "on/off (also /online, /offline)", .takes = .words, .run = cmdNetwork },
     .{ .name = "/undo", .desc = "undo the last turn's file edits", .run = cmdUndo },
     .{ .name = "/copy", .desc = "copy the last reply", .run = cmdCopy },
@@ -3436,7 +3456,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]     open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 40) else 56);
+        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 41) else 57);
     }
 }
 

@@ -483,6 +483,7 @@ var login: ?[2][]const u8 = null;
 var reason: []const u8 = "";
 var turned_down: []const u8 = "";
 var wants = false;
+var pushes = false;
 var account: []const u8 = "";
 pub var why: []const u8 = "";
 pub var asks: []const u8 = "";
@@ -513,7 +514,7 @@ pub fn drop() void {
     if (mem.end_index == 0) return;
     settings_n = 0;
     target, login, reason, turned_down, wants, account, why, asks = .{ null, null, "", "", false, "", "", "" };
-    gh_repo, gh_create, other_gh, can = .{ null, false, false, "" };
+    gh_repo, gh_create, other_gh, pushes, can = .{ null, false, false, false, "" };
     const used = @min(mem_b.len, mem.end_index + (16 << 10));
     std.crypto.secureZero(u8, mem_b[0..used]);
     mem.reset();
@@ -544,6 +545,7 @@ fn look(cmd: []const u8, dir: []const u8, read_only: bool, refused: ?Refused) (A
         return;
     }
     wants = uses.git != null;
+    pushes = if (uses.git) |u| u.push else false;
     if (refused == .docker) {
         reason = "with AWL_SANDBOX=docker a command has no way to awl's login relay. Run the command yourself";
     } else {
@@ -593,7 +595,7 @@ fn without(a: Allocator) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(a, "It gets the network, for this call only, and no login: {s}{s}", .{ reason, ending });
 }
 
-const nobody = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. In awl's prompt, Shift-Tab leaves Full access; or run the command yourself";
+const nobody = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. Run the command yourself, or in awl's prompt, in a mode that asks (/mode auto)";
 
 pub fn start(yes: bool) void {
     if (!yes) {
@@ -733,6 +735,35 @@ pub fn advice(said: []const u8, online: bool) []const u8 {
     if (!online and sandbox.net) return "while the network is on for every command, awl asks no question and lends no login. After `/network off` awl asks about this command, and lends it";
     if (gh) return if (online) "awl lends the login to a command line that names it: run `gh pr create` as a command of its own, with network: true" else "";
     return if (online and !wants) "awl lends the login to a command line that names it: run `git push` (fetch, pull, clone, ls-remote) as a command of its own, with network: true" else "";
+}
+
+pub fn needsLogin() error{Cancel}!bool {
+    if (pushes) return why.len > 0 or reason.len > 0;
+    if (login == null) return false;
+    const read = target orelse return true;
+    if (read.repo.ssh or gh_repo != null) return true;
+    return !try anyoneMayRead(read.repo);
+}
+
+fn anyoneMayRead(r: Repo) error{Cancel}!bool {
+    var b: [4300]u8 = undefined;
+    const url = std.fmt.bufPrint(&b, "https://{s}", .{r.host}) catch return false;
+    const answered = readStatus(url, r.path) catch |e| return if (e == error.Cancel) error.Cancel else false;
+    return answered == 200;
+}
+
+fn readStatus(url: []const u8, path: []const u8) !u16 {
+    const was = http.Limits.forCall(10_000);
+    defer was.restore();
+    var u = try http.parseUrl(url);
+    var b: [4300]u8 = undefined;
+    u.base = try std.fmt.bufPrint(&b, "{s}/info/refs?service=git-upload-pack", .{path});
+    try http.resolve(&u);
+    var resp = http.Response{ .fd = try http.connect(u), .tls = u.tls };
+    defer resp.deinit();
+    try http.send(resp.fd, u, "GET", "", null, &.{}, false);
+    try resp.readHead();
+    return resp.status;
 }
 
 pub fn lent(out: *Buf) void {
@@ -1080,6 +1111,68 @@ test "prepare: the question names what the login found is for, and a read stays 
     g.url = "http://github.com/o/r.git";
     try prepare("git push", "/p", false, null);
     try T.expect(target == null and std.mem.indexOf(u8, why, "a login is sent over https only") != null);
+}
+
+test "needsLogin: a push, ssh and gh do; a read over https only where the host does not answer everyone" {
+    const Host = struct {
+        url: []const u8 = "https://github.com/o/r.git",
+        status: u16 = 200,
+        asked: usize = 0,
+        wrong: bool = false,
+
+        fn run(ctx: *anyopaque, cmd: []const u8) fake.Ran {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            if (std.mem.indexOf(u8, cmd, "'^remote") != null) return .{ .out = "remote.origin.url\nhub:o/r\x00" };
+            if (std.mem.indexOf(u8, cmd, "symbolic-ref") != null) return .{ .out = "main\n" };
+            if (std.mem.indexOf(u8, cmd, "--get-url") != null or std.mem.indexOf(u8, cmd, "remote get-url") != null) return .{ .out = h.url };
+            if (std.mem.indexOf(u8, cmd, "credential fill") != null) return .{ .out = "username=octo\npassword=p\n" };
+            return .{ .ok = std.mem.indexOf(u8, cmd, "'^credential") != null };
+        }
+        fn answer(ctx: *anyopaque, r: fake.Request) fake.Reply {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            h.asked += 1;
+            h.wrong = h.wrong or !r.tls or r.header("Authorization") != null or !eql(u8, r.host, "github.com") or !eql(u8, r.target, "/o/r.git/info/refs?service=git-upload-pack");
+            return .{ .status = h.status };
+        }
+    };
+    var h = Host{};
+    fake.runWith(.{ .ctx = &h, .run = &Host.run });
+    fake.answerWith(.{ .ctx = &h, .answer = &Host.answer });
+    defer fake.off();
+    defer drop();
+    try prepare("git fetch", "/p", false, null);
+    try T.expect(why.len > 0 and !try needsLogin());
+    for ([_]u16{ 401, 403, 404, 301, 500 }) |status| {
+        h.status = status;
+        try T.expect(try needsLogin());
+    }
+    try T.expect(h.asked == 6 and !h.wrong);
+    h.status = 200;
+    fake.wire.?.fails = .{ .at = .connect, .with = error.Connect };
+    try T.expect(try needsLogin());
+    fake.wire.?.fails = null;
+    try prepare("git push", "/p", false, null);
+    try T.expect(try needsLogin());
+    try prepare("gh pr view 1 -R o/r", "/p", false, null);
+    try T.expect(try needsLogin());
+    try prepare("git push", "/p", false, .nobody_asked);
+    try T.expect(try needsLogin());
+    h.url = "git@github.com:o/r.git";
+    try prepare("git fetch", "/p", false, null);
+    try T.expect(try needsLogin() and h.asked == 6);
+    h.url = "git@work:o/r.git";
+    try prepare("git push", "/p", false, null);
+    try T.expect(try needsLogin());
+    h.url = "http://github.com/o/r.git";
+    try prepare("git push", "/p", false, null);
+    try T.expect(try needsLogin());
+    for ([_][]const u8{ "git fetch", "npm ci", "gh pr list" }) |c| {
+        try prepare(c, "/p", false, null);
+        try T.expect(!try needsLogin());
+    }
+    h.url = "/srv/r.git";
+    try prepare("git push", "/p", false, null);
+    try T.expect(!try needsLogin());
 }
 
 test "prepare: with AWL_SANDBOX=docker a push gets the reason and no relay, and drop forgets it" {

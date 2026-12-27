@@ -731,7 +731,7 @@ beside away_and_back
 # has one, and awl's question answered as a background agent's. The token never reaches a command, a hook of the
 # project included, and serves the repository the question named, while that command runs.
 git_login() {
-  local GP=$W/p GH=$W/h TOK=gho''_hunter2 HP B64
+  local GP=$W/p GH=$W/h TOK=gho''_hunter2 HP B64 n
   ghome() { # ghome NAME [login]: a home of its own, with the fake gh's login or without
     GH=$W/h$1
     mkdir -p "$GH/.config/gh" "$W/run"
@@ -868,11 +868,26 @@ EOF
   ref nested && grep -q 'hooks/pre-push origin' "$GP/dump" && [ ! -e "$W/ran-outside" ] && ! grep -rqE "$TOK|$B64" "$GP" && ok "a repository the model made: none of the programs its settings name sees the token or runs outside the sandbox" || bad "ESCAPED-nested" "$got; $(cat "$GP/dump"; ls "$W")"
   [ "$(grep -c "push to localhost:$HP/o/r as octo" <<<"$asked")" = 2 ] && grep -q INSIDE-swapped <<<"$got" && [ "$(heard '"path": "/o/other')" -gt "$n" ] && ! grep '"path": "/o/other' "$W/host.log" | grep -q '"login": true' && ok "a remote changed after the question: the login does not go to the new one" || bad "ESCAPED-swapped" "$asked; $got; $(cat "$W/host.log")"
 
+  # /approve safe: what needs a login asks and gets it after a yes; what needs none runs unasked, though a login is there
+  gproj 7
+  git -C "$GP" remote add open "https://localhost:$HP/o/open.git"
+  n=$(heard '"login": true')
+  gl nyn AWL_APPROVE=safe -- "git fetch open && echo INSIDE-open" "git push origin main:safe-no" "git push origin main:safe-yes" "git push --force origin main:safe-force"
+  [ "$(wc -l <<<"$asked")" = 3 ] && grep -q "use the network and push to localhost:$HP/o/r as octo (it needs your login)" <<<"$asked" && grep -q "as octo (a force push)" <<<"$asked" && ! ref safe-no && ref safe-yes && ok "/approve safe: a push that needs the login asks, and works after a yes" || bad "/approve safe: a push with a login" "$asked; $got"
+  grep -q INSIDE-open <<<"$got" && grep -q 'allowed by the user.s setting' <<<"$got" && ok "/approve safe: a fetch that needs no login runs unasked, without the login that is there" || bad "/approve safe: a public fetch" "$asked; $got"
+  n=$(heard '"login": true')
+  gl nn AWL_APPROVE=safe -- "git fetch origin" "gh pr create --title t --body b"
+  [ "$(wc -l <<<"$asked")" = 2 ] && grep -q "read localhost:$HP/o/r as octo (it needs your login)" <<<"$asked" && grep -q 'open pull requests\|open a pull request' <<<"$asked" && [ "$(heard '"login": true')" = "$n" ] && ok "/approve safe: a private fetch and gh pr create ask" || bad "/approve safe: private fetch, gh pr create" "$asked; $got"
+  echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"git push origin main:nobody","network":true}}]},{"content":"ok"}]' >"$W/gl.json"
+  serve "$W/gl.json"
+  (cd "$GP" && HOME=$GH XDG_CONFIG_HOME=$GH/.config XDG_STATE_HOME=$W/state.p AWL_TOOL_DIR=$W/tools AWL_CA_FILE=$W/c.pem AWL_APPROVE=safe "$AWL" -p go >/dev/null 2>&1)
+  stop
+  grep -q 'not run: .*does not cover it: it needs your login' "$LOG" && ! ref nobody && ok "/approve safe under -p: a push that needs a login is refused, with the reason" || bad "/approve safe under -p: a push with a login" "$(tail -1 "$LOG" | tail -c 600)"
+
   # Nobody logged in
   ghome 2
   gproj 3
   git -C "$GP" remote add open "https://localhost:$HP/o/open.git"
-  local n
   n=$(heard '"login": true')
   gl yyy -- "git push origin main:nologin" "git fetch origin" "git fetch open && echo INSIDE-open"
   [ "$(grep -c '^\[no login for this command: awl found no login for' <<<"$got")" = 2 ] && grep -q 'no git login found' <<<"$asked" && ! ref nologin && ok "not logged in: the question and the result say so, with the command that fixes it" || bad "not logged in" "$asked; $got"

@@ -1670,6 +1670,69 @@ else
   skip "permission modes under -p (no bwrap)"
 fi
 
+# 2g3. AWL_APPROVE=safe under -p: what awl knows to destroy nothing runs, with the network too; the rest is refused
+# with the reason, since nobody can answer. Off (the default), Supervised refuses both commands.
+if [ -x /usr/bin/bwrap ]; then
+  cat >"$W/safe.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"readlink /proc/self/ns/net","network":true}},
+                {"name":"bash","arguments":{"command":"git push origin +main","network":true}},
+                {"name":"bash","arguments":{"command":"cat f.txt"}},
+                {"name":"bash","arguments":{"command":"cat f.txt; rm f.txt"}},
+                {"name":"fetch","arguments":{"url":"http://127.0.0.1:1/"}},
+                {"name":"bash","arguments":{"command":"git push origin loose","network":true}},
+                {"name":"bash","arguments":{"command":"git push origin packed","network":true}},
+                {"name":"bash","arguments":{"command":"git push nowhere","network":true}},
+                {"name":"bash","arguments":{"command":"make test","network":true}},
+                {"name":"bash","arguments":{"command":"git push -q origin main","network":true}}]},
+ {"content":"end"}]
+EOF2
+  mkdir -p "$W/safe/sub" && echo KEPT >"$W/safe/f.txt"
+  (cd "$W/safe" && git init -q -b main && git init -q --bare o.git && git remote add origin "$W/safe/o.git" && git add f.txt &&
+    git -c user.name=t -c user.email=t@t commit -qm x && git tag packed && git pack-refs --all && git tag loose)
+  for on in safe off; do
+    serve "$W/safe.json"
+    (cd "$W/safe" && AWL_MODE=ask AWL_APPROVE=$on "$AWL" -p go >/dev/null 2>&1)
+    got=$(python3 -c '
+import json, os, sys
+m = json.loads(open(sys.argv[1]).readlines()[-1])["messages"]
+r = [x["content"] for x in m if x["role"] == "tool"]
+said = "does not cover it: "
+print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) else x.split(said)[1].split("\n")[0] if said in x else x.split("\n")[0][:11].split(":")[0] for x in r))' "$LOG")
+    case $on in
+      safe) want="HOST-NET | a force push. | KEPT | it can delete or overwrite files. | not a public web address. | it publishes a tag. | it publishes a tag. | not a remote this project has. | it runs the project's own code with the network. | (no output)" ;;
+      off) want="not run$(printf ' | not run%.0s' 1 2 3 4 5 6 7 8 9)" ;;
+    esac
+    pushed=$(git -C "$W/safe/o.git" for-each-ref --format='%(refname)')
+    [ "$got" = "$want" ] && [ -e "$W/safe/f.txt" ] && [ "$pushed" = refs/heads/main ] && ok "AWL_APPROVE=$on under -p: $got" || bad "AWL_APPROVE=$on under -p" "got '$got' want '$want'; pushed: $pushed"
+    stop
+  done
+  if getent hosts awl-e2e.test >/dev/null 2>&1; then # a public-looking name that leads to this computer
+    echo '[{"tool_calls":[{"name":"fetch","arguments":{"url":"http://awl-e2e.test:1/"}},{"name":"bash","arguments":{"command":"curl http://awl-e2e.test:1/","network":true}}]},{"content":"end"}]' >"$W/inside.json"
+    serve "$W/inside.json"
+    (cd "$W/safe" && AWL_APPROVE=safe "$AWL" -p go >/dev/null 2>&1)
+    got=$(tail -1 "$LOG")
+    [[ $got == *"does not cover it: it leads to 127.0.0.1, not a public address."* && $got == *"does not cover it: its address is not known to be a public one."* ]] && ok "AWL_APPROVE=safe: a name that leads to this computer is refused, for fetch and curl" || bad "AWL_APPROVE=safe: a name that leads here" "$got"
+    stop
+  else
+    skip "AWL_APPROVE=safe: a name that leads here (no awl-e2e.test in /etc/hosts)"
+  fi
+  # a repository that a command makes in the folder awl runs in: its config, and so its origin, is the model's
+  cat >"$W/own.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"git init -q && git remote add origin ../o.git && echo MADE"}},
+                {"name":"bash","arguments":{"command":"git push origin main","network":true}}]},{"content":"end"}]
+EOF2
+  serve "$W/own.json"
+  (cd "$W/safe/sub" && AWL_APPROVE=safe "$AWL" -p go >/dev/null 2>&1)
+  got=$(tail -1 "$LOG")
+  [[ $got == *MADE* && $got == *"does not cover it: awl cannot tell where the push goes."* ]] && ok "AWL_APPROVE=safe: a push from a repository the model made is refused" || bad "AWL_APPROVE=safe: the model's own repository" "$got"
+  stop
+else
+  skip "AWL_APPROVE under -p (no bwrap)"
+fi
+out=$(cd "$W/proj" && AWL_APPROVE=all "$AWL" -p go 2>&1)
+rc=$?
+[ $rc -eq 2 ] && [[ $out == *"AWL_APPROVE must be safe or off"* ]] && ok "AWL_APPROVE with another value: nothing runs" || bad "AWL_APPROVE=all" "rc=$rc $out"
+
 # 2h. one connection for the whole run when the server keeps it open (HTTP/1.1 keep-alive):
 # no TCP connect or TLS handshake per turn; the models lookup at start shares it too
 serve "$W/loop.json" --keepalive 1
