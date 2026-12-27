@@ -349,7 +349,7 @@ A call that did not run has one of these results instead. Each opening is stable
 
 | Result starts with | Cause |
 |---|---|
-| `not run: ` | Refused before it started. Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…` (with `AWL_SANDBOX=on`; unset, `-p` stops before its first request instead, see [Environment](#environment)). |
+| `not run: ` | Refused before it started, such as a command over 128 KB, which Linux does not start (`not run: this command is N bytes long…`). Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…` (with `AWL_SANDBOX=on`; unset, `-p` stops before its first request instead, see [Environment](#environment)). |
 | `[not run: ` | The reply was cut off by the token limit inside this call, or (`[not run: the run's deadline is near`) the run reached the point where its deadline stops its tools (`AWL_DEADLINE`). |
 | `[skipped: ` | An earlier call in the same reply was interrupted. |
 | `not read: ` | `read` of a path the sandbox hides from the model. |

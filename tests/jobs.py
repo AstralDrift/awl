@@ -8,8 +8,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AWL = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "zig-out/bin/awl")
@@ -370,6 +372,38 @@ def deleted():
     r = Run(bash(f"{S} own & sleep 2; seq 100000", background=True), up("own"), bash("rm /tmp/awl-$PPID-job1.log; sleep 2.5"), bash("true"), FAIL)
     assert any("exited with code 0; output in /tmp/" in x and "(deleted since: that output is lost)]" in x for x in r.results()), r.results()
     stopped(r, "own")
+
+
+class Page(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"the page\n")
+
+    def log_message(self, *a):
+        pass
+
+
+@check("with the first names of its logs taken, as in a container restarted with its /tmp, a job starts, a command past its timeout goes on and fetch saves its page; a link there is not followed")
+def taken():
+    web = HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    fetch = {"tool_calls": [{"name": "fetch", "arguments": {"url": f"http://127.0.0.1:{web.server_port}/"}}]}
+    names = ('for n in job1.log 1.log 1.txt; do ln -s "$PWD/bait" /tmp/awl-$$-$n; done; '
+             'for i in $(seq 2 60); do for n in job$i.log $i.log; do : >/tmp/awl-$$-$n; done; [ $i -gt 20 ] || : >/tmp/awl-$$-$i.txt; done; echo $$ >pid; exec "$@"')
+    r = Run(fetch, bash("echo from the job", background=True), bash("echo begun; sleep 1.5; echo went on", timeout=1), bash("sleep 1; cat /tmp/awl-$PPID-job61.log /tmp/awl-$PPID-61.log"),
+            {"content": "x"}, wrap=("sh", "-c", names, "sh"), env={"AWL_MODE": "full"})
+    web.shutdown()
+    web.server_close()
+    try:
+        said = r.results()
+        assert f"saved in /tmp/awl-{r.pid('pid')}-21.txt]\n1→the page" in said[0], said[0]
+        assert "started background job 61 " in said[1] and "still running after 1 s: it continues as background job 62" in said[2], said[1:3]
+        assert "from the job\nbegun\nwent on\n" in said[3] and not os.path.exists(f"{r.d}/bait"), said[3]
+    finally:
+        for n in os.listdir("/tmp"):
+            if n.startswith(f"awl-{r.pid('pid')}-"):
+                os.unlink(f"/tmp/{n}")
 
 
 # awl with a /tmp of its own of that size (a mount of the test's own, in a user namespace)

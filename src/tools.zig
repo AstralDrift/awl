@@ -362,8 +362,16 @@ fn save(path: []const u8) Saved {
 /// A command the user typed with `!`: no approval, same output limits as bash.
 pub fn userShell(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
     _ = sweepGuarded(null, false); // a background job may have made one since the last call
+    if (tooLong(cmd, out)) return false;
     const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
     return spawn(&argv, 600_000, out, .bash, false, null);
+}
+
+fn tooLong(cmd: []const u8, out: *Buf) bool {
+    const most = 32 * std.heap.pageSize() - 1;
+    if (cmd.len <= most) return false;
+    out.print("not run: this command is {d} bytes long, and Linux starts none over {d}. Put it in a script file and run that file.", .{ cmd.len, most });
+    return true;
 }
 
 /// A command of awl's own that runs git in the project: in a sandbox of its own like the
@@ -759,6 +767,10 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (p.network and sandbox.no_net) {
             out.add("not run: AWL_NETWORK=off: commands cannot use the network in this session, and nobody can approve it. Do without it: use what is installed and in the project.");
             refuse(.env);
+            return r;
+        }
+        if (tooLong(p.command.v, out)) {
+            refuse(.awl);
             return r;
         }
         const online = p.network and sandbox.on and (!sandbox.net or (mode == .plan and net_by_user));
@@ -1880,19 +1892,11 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     defer text.free();
     if (html) htmlText(raw.items(), &text) else text.add(raw.items());
     var pb: [64]u8 = undefined;
-    var path: []const u8 = "";
-    var fd: sys.fd_t = -1;
-    var tries: usize = 0;
-    while (fd < 0 and tries < 8) : (tries += 1) { // a planted name is skipped, never followed
-        log_seq += 1;
-        path = std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch "";
-        fd = sys.open(path, log_flags, 0o600) catch -1;
-    }
-    if (fd < 0) return fetchErr(out, url, "cannot save it under /tmp");
+    const fd, const path = newLog(&pb, "{d}.txt", &log_seq, log_flags) catch return fetchErr(out, url, "cannot save it under /tmp");
     const wrote = sys.writeAll(fd, text.items());
     sys.close(fd);
     wrote catch {
-        _ = linux.unlink(pb[0..path.len :0]);
+        _ = linux.unlink(path);
         return fetchErr(out, url, "the page came, but it could not be saved: a write under /tmp failed (is it full?)");
     };
     out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}", .{ status, url, text.len, if (html) " as text" else "", path });
@@ -2431,11 +2435,12 @@ fn missingHints(out: *Buf, base: usize) void {
 
 const Map = struct {
     bytes: []const u8,
+    copy: usize = 0,
     fn deinit(m: Map) void {
         mapped.end = 0;
         if (mapped.fd >= 0) sys.close(mapped.fd);
         mapped.fd = -1;
-        if (m.bytes.len > 0) _ = linux.munmap(@ptrCast(@constCast(m.bytes.ptr)), m.bytes.len);
+        if (m.bytes.len > 0) _ = linux.munmap(@ptrCast(@constCast(m.bytes.ptr)), @max(m.bytes.len, m.copy));
     }
 };
 
@@ -2482,7 +2487,7 @@ fn mapFile(path: []const u8) !Map {
         if (sandbox.hidden(real)) return error.Hidden;
     } else if (sandbox.enforce) return error.Hidden;
     mapped.cut = false;
-    if (st.size == 0) return .{ .bytes = &.{} };
+    if (st.size == 0) return readUnsized(fd);
     const rc = try sys.check(linux.mmap(null, st.size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0));
     mapped.at = rc;
     mapped.end = rc + std.mem.alignForward(usize, st.size, std.heap.pageSize());
@@ -2492,6 +2497,31 @@ fn mapFile(path: []const u8) !Map {
     in_use = true;
     _ = linux.sigaction(.BUS, &mapped.act, null);
     return .{ .bytes = @as([*]const u8, @ptrFromInt(rc))[0..st.size] };
+}
+
+fn readUnsized(fd: sys.fd_t) !Map {
+    var b = Buf.init(64 << 20);
+    errdefer b.free();
+    while (true) {
+        const had = b.len;
+        const room = b.extend(64 << 10);
+        b.len = had;
+        const n = sys.read(fd, room) catch |e| if (had > 0) 0 else return e;
+        if (n == 0) break;
+        b.len += n;
+        if (b.full()) {
+            sys.last_errno = .FBIG;
+            return error.Sys;
+        }
+    }
+    if (b.len == 0) {
+        b.free();
+        return .{ .bytes = &.{} };
+    }
+    mapped.end = 0;
+    if (mapped.fd >= 0) sys.close(mapped.fd);
+    mapped.fd = -1;
+    return .{ .bytes = b.items(), .copy = b.cap };
 }
 
 /// Without a limit, read shows at most read_budget bytes: a whole large file in context is
@@ -2513,7 +2543,7 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) er
     const m = mapFile(path) catch |e| return errMsg(out, "read", path, e);
     defer m.deinit();
     const b = m.bytes;
-    if (see) reads.saw(path, sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb), sig, b);
+    if (see and m.copy == 0) reads.saw(path, sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb), sig, b);
     if (b.len == 0) {
         out.add("(empty file)");
         return true;
@@ -2888,12 +2918,19 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
 const log_flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true };
 const log_cap: usize = 64 << 20;
 
+const names_tried = 1 << 16;
+
+fn newLog(name: []u8, comptime end: []const u8, seq: *usize, flags: linux.O) !struct { sys.fd_t, [:0]const u8 } {
+    for (0..names_tried) |_| { // a name a command planted (a link into $HOME) is skipped, never followed
+        seq.* += 1;
+        const path = try std.fmt.bufPrintZ(name, "/tmp/awl-{d}-" ++ end, .{ linux.getpid(), seq.* });
+        return .{ sys.open(path, flags, 0o600) catch |e| if (e == error.Exists) continue else return e, path };
+    }
+    return error.Exists;
+}
+
 pub fn keepText(text: []const u8, name: *[64]u8) ?[]const u8 {
-    const f, const path = for (0..100) |_| {
-        log_seq += 1;
-        const path = std.fmt.bufPrintZ(name, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch return null;
-        break .{ sys.open(path, log_flags, 0o600) catch |e| if (e == error.Exists) continue else return null, path };
-    } else return null;
+    const f, const path = newLog(name, "{d}.txt", &log_seq, log_flags) catch return null;
     defer sys.close(f);
     sys.writeAll(f, text) catch {
         _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
@@ -3581,20 +3618,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         refuse(.awl);
         return false;
     };
-    job_seq += 1;
-    var path = std.fmt.bufPrint(&slot.log, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), job_seq }) catch return false;
-    var lfd: sys.fd_t = -1;
-    var tries: usize = 0;
-    while (tries < 8) : (tries += 1) { // a name a command planted (a link into $HOME) is skipped, never followed
-        lfd = sys.open(path, if (tracked()) tee_flags else log_flags, 0o600) catch |e| {
-            if (e != error.Exists) return errMsg(out, "background", path, e);
-            job_seq += 1;
-            path = std.fmt.bufPrint(&slot.log, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), job_seq }) catch return false;
-            continue;
-        };
-        break;
-    }
-    if (lfd < 0) return errMsg(out, "background", path, error.Exists);
+    var lfd, const path = newLog(&slot.log, "job{d}.log", &job_seq, if (tracked()) tee_flags else log_flags) catch |e| return errMsg(out, "background", std.mem.sliceTo(&slot.log, 0), e);
     var drainer: linux.pid_t = 0;
     var pipe: u64 = 0;
     if (tracked()) {
@@ -3684,11 +3708,13 @@ fn adoptJob(pid: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, a
     const d = linux.fork();
     if (linux.errno(d) != .SUCCESS) return false;
     if (d == 0) {
-        if (linux.fork() != 0) linux.exit_group(0);
-        drain(pipe_fd, log, told);
+        const copier = linux.fork();
+        if (copier == 0) drain(pipe_fd, log, told);
+        linux.exit_group(@intFromBool(linux.errno(copier) != .SUCCESS));
     }
     var st: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(d), &st, 0, null)) == .INTR) {}
+    if (st != 0) return false;
     addJob(slot, pid, 0, log_path, argv);
     slot.told = told;
     slot.pipe = inode(pipe_fd);
@@ -4550,14 +4576,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var log_path: []const u8 = "";
     var log = Log{};
     if (kind == .bash) {
-        var tries: usize = 0;
-        while (log.fd < 0 and tries < 8) : (tries += 1) { // a planted name (a link into $HOME) is skipped, never followed
-            log_seq += 1;
-            log_path = std.fmt.bufPrint(&log_b, "/tmp/awl-{d}-{d}.log", .{ linux.getpid(), log_seq }) catch "";
-            if (log_path.len == 0) break;
-            log.fd = sys.open(log_path, tee_flags, 0o600) catch -1;
-        }
-        if (log.fd < 0) log_path = "";
+        log.fd, log_path = newLog(&log_b, "{d}.log", &log_seq, tee_flags) catch .{ -1, "" };
     }
     var total: usize = 0;
     var end = Tail{ .cap = tail_cap, .line0 = base };
@@ -6378,6 +6397,41 @@ test "fork fails: a command and a background job leave no pipe open" {
     var pb: [64]u8 = undefined;
     _ = linux.unlink(try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), seq + 1 }));
     try t.expectEqual(before, try openFds());
+    _ = linux.setrlimit(.NPROC, &old);
+    const rc = linux.fork();
+    if (rc == 0) {
+        _ = linux.unshare(linux.CLONE.NEWUSER);
+        _ = linux.setrlimit(.NPROC, &.{ .cur = 2, .max = 2 });
+        const goes_on = adoptJob(linux.getpid(), 0, .{ .fd = 1 }, "/tmp/awl-no-copier.log", &a);
+        linux.exit_group(@intFromBool(goes_on));
+    }
+    var st: u32 = 0;
+    try t.expect(linux.errno(linux.wait4(@intCast(rc), &st, 0, null)) == .SUCCESS);
+    try t.expectEqual(@as(u32, 0), st);
+}
+test "bash: a command longer than Linux takes is refused with its size, whether it goes to the background or not" {
+    const most = 32 * std.heap.pageSize() - 1;
+    var args = Buf.init(1 << 22);
+    defer args.free();
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    for ([_][]const u8{ "", ",\"background\":true" }) |more| {
+        args.reset();
+        out.reset();
+        args.add("{\"command\":\"");
+        @memset(args.extend(most + 1), 'x');
+        args.print("\"{s}}}", .{more});
+        try t.expect(!(try run("bash", args.items(), &out)).ok);
+        var want: [200]u8 = undefined;
+        try t.expectEqualStrings(try std.fmt.bufPrint(&want, "not run: this command is {d} bytes long, and Linux starts none over {d}. Put it in a script file and run that file.", .{ most + 1, most }), out.items());
+    }
+    try t.expect(!tooLong(args.items()[0..most], &out));
+}
+test "read: a file in /proc whose size says 0 shows its text" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    try t.expect(try read("/proc/self/status", 1, 1, &out, true));
+    try t.expect(std.mem.startsWith(u8, out.items(), "1→Name:\t"));
 }
 test "fork fails: a subagent that did not start leaves no session file" {
     var out = Buf.init(1 << 16);
