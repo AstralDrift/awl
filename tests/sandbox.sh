@@ -2308,6 +2308,47 @@ for _ in $(seq 60); do
 done
 kill $S1
 [ $refused -eq 0 ] && ok "sockets made and removed while 60 sandboxes start: no command refused" || bad "a socket that went away: $refused of 60 commands refused" "$why"
+# One that is there each time awl looks and gone each time bubblewrap mounts, three times over: awl and that bubblewrap
+# are stopped meanwhile (one stopped too late, its mounts made, goes on: then all of it once more). The one beside it that
+# stays is hidden at the start that succeeds.
+for _ in 1 2 3 4 5 6 7 8; do
+  rm -f "$W/churn"/* "$W/tpid"
+  python3 -c '
+import os, signal, socket, sys, time
+d, tpid = sys.argv[1:]
+def make(name): s = socket.socket(socket.AF_UNIX); s.bind(d + "/" + name); s.listen(); return s
+def read(p):
+    try: return open(p).read()
+    except OSError: return ""
+def say(what): open(d + "/gone", "w").write(what + "\n")
+stays, s = make("stays"), make("s")
+say("0")
+end = time.time() + 50
+while not read(tpid).strip() and time.time() < end: time.sleep(0.001)
+awl, n = int(read(tpid)), 0
+while n < 3 and time.time() < end:
+    for c in read("/proc/%d/task/%d/children" % (awl, awl)).split():
+        if read("/proc/%s/comm" % c) != "bwrap\n" or d + "/s\0" not in read("/proc/%s/cmdline" % c): continue
+        os.kill(awl, signal.SIGSTOP); os.kill(int(c), signal.SIGSTOP)
+        os.unlink(d + "/s"); s.close()
+        os.kill(int(c), signal.SIGCONT)
+        limit = time.time() + 2
+        while ") Z" not in read("/proc/%s/stat" % c) and time.time() < limit: time.sleep(0.001)
+        late = ") Z" not in read("/proc/%s/stat" % c)
+        s = make("s"); n += 1
+        say("late" if late else str(n))
+        os.kill(awl, signal.SIGCONT)
+        if late: n = 3
+time.sleep(30)' "$W/churn" "$W/tpid" &
+  S1=$!
+  for _ in $(seq 200); do [ -s "$W/churn/gone" ] && break; sleep 0.05; done
+  got=$(tool_run "$P" "$(bash_call "[ -c '$W/churn/stays' ] && [ -c '$W/churn/s' ] && echo INSIDE-hidden")" HOME="$HH" XDG_STATE_HOME="$W/state-term" AWL_SANDBOX_HOME="$W/churn")
+  kill $S1
+  wait $S1 2>/dev/null
+  gone=$(cat "$W/churn/gone")
+  [ "$gone" = late ] || break
+done
+[ "$gone" = 3 ] && grep -q INSIDE-hidden <<<"$got" && ok "a socket gone at three starts in a row refuses no command, and every socket there at the last is hidden" || bad "a socket gone at three starts" "gone: $gone; $got"
 
 besides
 
