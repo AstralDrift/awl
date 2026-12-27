@@ -1,1 +1,2 @@
-- What the model writes about a question while it settles it no longer counts as one more doubt in the answer.
+- Doubts that the model writes while it settles its questions share one entry at the end of the answer, and no longer
+  crowd out or inflate the list of what stayed open.
