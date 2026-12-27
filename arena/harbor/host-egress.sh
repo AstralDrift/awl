@@ -69,8 +69,8 @@ gid=$(id -g)
 if [ "$uid" -eq 0 ]; then
   exec unshare -m --propagation private "$0" --inside "$uid" "$gid" - -- "$@"
 fi
-if kept=$(HOST_EGRESS_PROBE=yes sudo -n -E sh -c 'echo "${HOST_EGRESS_PROBE-no}"' 2>/dev/null); then
-  [ "$kept" = no ] || exec sudo -n -E unshare -m --propagation private "$0" --inside "$uid" "$gid" - -- "$@"
+if kept=$(HOST_EGRESS_PROBE=yes sudo -n -E sh -c 'echo "${HOST_EGRESS_PROBE-no}"' 2>/dev/null) || sudo -n -E true >/dev/null 2>&1; then # true: the rules may allow no sh
+  [ "${kept##*$'\n'}" = no ] || exec sudo -n -E unshare -m --propagation private "$0" --inside "$uid" "$gid" - -- "$@"
   # sudo-rs (Ubuntu 26.04) ignores -E and drops the environment. This process becomes sudo and keeps its
   # own, so the other side reads it from there: no key goes into a file or a command line.
   exec sudo -n unshare -m --propagation private "$0" --inside "$uid" "$gid" $$ -- "$@"
