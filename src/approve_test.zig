@@ -617,6 +617,8 @@ test "a branch counts as made only when the push cannot run without the switch t
         .{ "true || git switch -c stash && git push origin stash:refs/heads/x", unknown },
         .{ "git switch stash && true || true && git push origin stash:refs/heads/x", unknown },
         .{ "git fetch origin --tags; git switch v9; git push fork v9", pushes_tag },
+        .{ "git -C sub switch -c stash && git push origin stash:refs/heads/x", unknown },
+        .{ "git switch -c x && git -C sub switch -c stash && git push origin stash:refs/heads/x", unknown },
     });
     try expectRunsWithNetwork(&.{ "git add a && git switch -c x && git commit -qm x && git push -u origin x", "true || true; git switch -c x && git push origin x", "git switch -cx && git push origin x", "git switch --create=x && git push origin x", "git switch -q x && git push origin x", "git checkout -q -b x && git push origin x" });
 }

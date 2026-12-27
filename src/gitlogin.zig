@@ -598,8 +598,11 @@ fn without(a: Allocator) Allocator.Error![]const u8 {
 fn nobody() []const u8 {
     const unasked = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. Run the command yourself, or ";
     const tools = @import("tools.zig");
-    if (tools.mode == .full) return unasked ++ "leave Full access: `/mode auto` at awl's prompt, which asks";
-    return if (tools.approve_safe) unasked ++ "type `/approve off` at awl's prompt, which then asks" else unasked ++ "ask for it at awl's prompt, where awl can ask you";
+    const full = tools.mode == .full;
+    if (full and tools.approve_safe) return unasked ++ "type `/mode auto` and `/approve off` at awl's prompt, which then asks";
+    if (full) return unasked ++ "leave Full access: `/mode auto` at awl's prompt, which then asks";
+    if (tools.approve_safe) return unasked ++ "type `/approve off` at awl's prompt, which then asks";
+    return unasked ++ "ask for it at awl's prompt, where awl can ask you";
 }
 
 pub fn start(yes: bool) void {
@@ -1136,6 +1139,19 @@ test "prepare: the question names what the login found is for, and a read stays 
     g.url = "http://github.com/o/r.git";
     try prepare("git push", "/p", false, null);
     try T.expect(target == null and std.mem.indexOf(u8, why, "a login is sent over https only") != null);
+}
+
+test "nobody: the hint names each setting that keeps awl from asking, and no other" {
+    const tools = @import("tools.zig");
+    const saved = .{ tools.mode, tools.approve_safe };
+    defer tools.mode, tools.approve_safe = saved;
+    for ([_]@TypeOf(tools.mode){ .auto, .ask, .full }) |mode| for ([_]bool{ false, true }) |safe| {
+        tools.mode, tools.approve_safe = .{ mode, safe };
+        const text = nobody();
+        try T.expectEqual(mode == .full, std.mem.indexOf(u8, text, "`/mode auto`") != null);
+        try T.expectEqual(safe, std.mem.indexOf(u8, text, "`/approve off`") != null);
+        try T.expect(std.mem.startsWith(u8, text, "awl lends a login only to a command the user said yes to"));
+    };
 }
 
 test "needsLogin: a push, ssh and gh do; a read over https only where the host does not answer everyone" {

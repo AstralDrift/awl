@@ -422,8 +422,8 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
     if (has(reads_with_any_option, c)) return null;
     if (eq(u8, c, "sed")) return printedLines(w);
     if (w.len == 2 and eq(u8, w[1].text, "--version") and has(versioned, c)) return null;
+    var away = false;
     if (eq(u8, c, "git")) {
-        var away = false;
         while (w.len > 1 and w[1].text.len > 0 and w[1].text[0] == '-') {
             const o = w[1].text;
             const n: usize = if (eq(u8, o, "--no-pager") or eq(u8, o, "-P")) 1 else if (eq(u8, o, "-C") and w.len > 2) 2 else return if (std.mem.startsWith(u8, o, "-c") or std.mem.startsWith(u8, o, "--config-env")) "it sets git's config for the command" else no_option;
@@ -470,7 +470,7 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
         if (beside_git) return other_in_pipe;
         before.changes_files = true;
     }
-    if (eq(u8, s.name, "git switch") or eq(u8, s.name, "git checkout")) before.new_branch = if (before.may_be_skipped) "" else branchMade(w[n..]);
+    if (eq(u8, s.name, "git switch") or eq(u8, s.name, "git checkout")) before.new_branch = if (away or before.may_be_skipped) "" else branchMade(w[n..]);
     return null;
 }
 
