@@ -3094,19 +3094,19 @@ fn leastPrompt() u64 {
 fn askLess(with_msgs: bool) bool {
     if (llm.last_status == 413) return false;
     learnWindow(false);
-    if (with_msgs and mustReset(0)) return false;
     const d = llm.detail[0..llm.detail_len];
     if (hasAny(d, &.{ "prompt is too long", "input is too long", "must have less than" })) return false;
     const said = saidWindow(d) orelse window();
     const w = if (window() > 0) @min(said, window()) else said;
-    var cap = leastReply(window());
+    const least = leastReply(window());
     if (w > 0) if (saidInput(d)) |input| if (input +| cap_now > said +| 1) {
         const room = w -| (input +| 64);
-        if (room < cap) return false;
-        cap = room;
+        if (room == 0 or (room < least and cap_now > least and with_msgs and lastStep() > 0)) return false;
+        setCap(room);
+        return true;
     };
-    if (cap >= cap_now) return false;
-    setCap(cap);
+    if (least >= cap_now or (with_msgs and mustReset(0))) return false;
+    setCap(least);
     return true;
 }
 
@@ -5831,9 +5831,10 @@ test "askLess: the room the server's count leaves, else the least reply, and not
         ui.quiet = saved[10];
         cfg.model = saved[11];
     }
+    defer clear();
     ui.quiet = true;
     cfg.model = "m";
-    for ([_]struct { listed: u64, prompt: u64 = 5000, max: u32 = 65536, now: u64 = 60000, status: u16 = 400, said: []const u8, cap: ?u64 }{
+    for ([_]struct { listed: u64, prompt: u64 = 5000, max: u32 = 65536, now: u64 = 60000, status: u16 = 400, step: bool = false, said: []const u8, cap: ?u64 }{
         .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 7000 input tokens", .cap = 65536 - 7000 - 64 },
         .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 67000 tokens (7000 in the messages, 60000 in the completion)", .cap = 65536 - 7000 - 64 },
         .{ .listed = 65536, .said = "maximum context length is 32768 tokens and your request has 7000 input tokens", .cap = 32768 - 7000 - 64 },
@@ -5848,12 +5849,19 @@ test "askLess: the room the server's count leaves, else the least reply, and not
         .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, your messages resulted in 70000 tokens.", .cap = null },
         .{ .listed = 0, .said = "maximum context length is 32768 tokens", .cap = 2048 },
         .{ .listed = 0, .prompt = 40000, .said = "maximum context length is 32768 tokens", .cap = null },
-        .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 65000 input tokens", .cap = null },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 65000 input tokens", .cap = 65536 - 65000 - 64 },
+        .{ .listed = 65536, .step = true, .said = "maximum context length is 65536 tokens and your request has 65000 input tokens", .cap = null },
+        .{ .listed = 65536, .step = true, .now = 4096, .said = "maximum context length is 65536 tokens and your request has 65000 input tokens", .cap = 65536 - 65000 - 64 },
+        .{ .listed = 65536, .prompt = 60000, .said = "maximum context length is 65536 tokens and your request has 58000 input tokens", .cap = 65536 - 58000 - 64 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 65472 input tokens", .cap = null },
+        .{ .listed = 65536, .prompt = 60000, .said = "context_length_exceeded", .cap = null },
         .{ .listed = 65536, .said = "request (70000 tokens) exceeds the available context size (65536 tokens)", .cap = null },
         .{ .listed = 65536, .now = 4096, .said = "context_length_exceeded", .cap = null },
         .{ .listed = 65536, .max = 0, .now = 0, .said = "context_length_exceeded", .cap = null },
         .{ .listed = 65536, .status = 413, .said = "Request Entity Too Large", .cap = null },
     }) |c| {
+        clear();
+        for ([_][]const u8{ "{\"role\":\"user\"}", "{\"role\":\"assistant\"}" }) |m| if (c.step) add(m, .{});
         named = .{};
         most_taken = 0;
         setWindow(c.listed);

@@ -717,8 +717,9 @@ already saved, from any version, and whether its answer named it ([log.md](log.m
 - Some servers refuse a request when the prompt and the reply limit (`max_tokens`) together pass the window. After such a
   refusal awl sends the same messages once more with a lower limit: the room that is left when the server says how long the
   prompt is, else the least useful reply (also when the server stopped counting where the prompt no longer fit, as vLLM
-  does). Only when that is refused too, or the prompt alone is too long by the
-  server's words or count or by awl's, does it start the fresh context.
+  does). Only when that is refused too, when the room left is less than the least useful reply, or when the prompt alone is
+  too long by the server's words or count or by awl's, does it start the fresh context. When nothing can be dropped, as with
+  one long prompt, awl asks for the little room that is left.
 - A server that does not report its window has to refuse one request before awl knows. When the refusal names the
   window, awl keeps to it for that model and says so, also when it is under `AWL_CTX`; `/model` to another model goes
   back to that one's own window. A number that cannot be right (too small for the system prompt) is not

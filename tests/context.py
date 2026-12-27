@@ -723,6 +723,7 @@ def least():
 VLLM = "This model's maximum context length is {window} tokens and your request has {n} input tokens."
 VLLM_16 = "You passed {cut} input tokens and requested {m} output tokens. However, the model's context length is only {window} tokens."
 VLLM_18 = "This model's maximum context length is {window} tokens. However, you requested {m} output tokens and your prompt contains at least {cut} input tokens."
+SGLANG = "Requested token count exceeds the model's maximum context length of {window} tokens. You requested a total of more tokens: {n} tokens from the input messages and {m} tokens for the completion."
 
 
 def refused_once(r):
@@ -754,6 +755,23 @@ def cap_refused():
             if q["_refused"] and q["_tokens"] < w * 0.7:
                 assert q["messages"] == b["messages"] and b["max_tokens"] == (w - q["_tokens"] - 64 if refuse == VLLM else 4096), (q["_tokens"], b["max_tokens"])
         assert all(r.reqs[i - 1]["_tokens"] > w * 0.7 for i in r.fresh), [r.reqs[i - 1]["_tokens"] for i in r.fresh]
+
+
+@check("one long prompt that leaves less than the least reply: awl asks for what is left, before and after a small step")
+def little_left():
+    step = {"tool_calls": [call("bash", command="seq 60")]}
+    for w in 8192, 32768, 65536:
+        least = max(1024, w // 16)
+        empty = Run([{"content": "all done"}], w)
+        yield empty
+        for refuse in SGLANG, VLLM:
+            for turns, left in ([{"content": "all done"}], least // 2), ([step, {"content": "all done"}], least + 100):
+                r = Run(turns, w, refuse=refuse, server=("--strict", "1"), prompt="7" * (w - empty.reqs[0]["_tokens"] - 64 - left))
+                yield r
+                assert (r.rc, r.out) == (0, "all done"), "outcome"
+                last = r.reqs[-1]
+                assert not r.fresh and 0 < last["max_tokens"] == w - last["_tokens"] - 64 < least, (last["_tokens"], last["max_tokens"])
+                assert len(r.reqs) == 2 or len(turns) == 2 and len(r.reqs) <= 5, [(q["_tokens"], q["max_tokens"], q["_refused"]) for q in r.reqs]
 
 
 @check("no usage and no window listed: one refusal of max_tokens does not raise the estimate")

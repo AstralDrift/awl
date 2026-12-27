@@ -4298,7 +4298,10 @@ out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
 rc=$?
 n=$(wc -l <"$LOG")
 resets=$(resets)
-[ $rc -eq 1 ] && [ "$resets" -ge 1 ] && [ "$resets" -le 3 ] && [ "$n" -gt $((4 + resets)) ] && [ "$n" -le $((5 + 2 * resets)) ] && grep -q "model error: HTTP 400" "$W/o" && ok "too long every time -> $resets reset(s), then fails" || bad "endless too-long" "rc=$rc requests=$n resets=$resets $(tail -3 "$W/o")"
+asked=$(python3 -c 'import collections, json, sys
+c = collections.Counter(json.dumps(json.loads(l)["messages"]) for l in open(sys.argv[1]))
+print(len(c), max(c.values()))' "$LOG") # different prompts, and how often one was sent at most
+[ $rc -eq 1 ] && [ "$resets" -ge 1 ] && [ "$resets" -le 3 ] && [ "$asked" = "$((4 + resets)) 2" ] && grep -q "model error: HTTP 400" "$W/o" && ok "too long every time -> $resets reset(s), then fails" || bad "endless too-long" "rc=$rc requests=$n prompts, times=$asked resets=$resets $(tail -3 "$W/o")"
 stop
 
 # 8e4. a resumed session already over the window resets before its first request, and the newest
