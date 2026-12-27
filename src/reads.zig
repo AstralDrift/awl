@@ -17,8 +17,15 @@ pub const Sig = struct {
     mtime: i128,
     ctime: i128,
     settled: bool,
+    mode: u16 = 0,
 
-    fn eql(a: Sig, b: Sig) bool {
+    pub fn isFile(s: Sig) bool {
+        return linux.S.ISREG(s.mode);
+    }
+    pub fn isDir(s: Sig) bool {
+        return linux.S.ISDIR(s.mode);
+    }
+    pub fn eql(a: Sig, b: Sig) bool {
         return a.ino == b.ino and a.dev == b.dev and a.size == b.size and a.mtime == b.mtime and a.ctime == b.ctime;
     }
 };
@@ -67,7 +74,7 @@ pub fn sign(path: []const u8) ?Sig {
     var now: linux.timespec = undefined;
     _ = linux.clock_gettime(.REALTIME, &now);
     const last = @max(ns(st.mtime), ns(st.ctime));
-    return .{ .ino = st.ino, .dev = @as(u64, st.dev_major) << 32 | st.dev_minor, .size = st.size, .mtime = ns(st.mtime), .ctime = ns(st.ctime), .settled = ns(now) - last > 20 * std.time.ns_per_ms };
+    return .{ .ino = st.ino, .dev = @as(u64, st.dev_major) << 32 | st.dev_minor, .size = st.size, .mtime = ns(st.mtime), .ctime = ns(st.ctime), .settled = ns(now) - last > 20 * std.time.ns_per_ms, .mode = st.mode };
 }
 
 fn hashOf(b: []const u8) ?u64 {

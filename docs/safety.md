@@ -136,6 +136,17 @@
   `/network on` typed by you (the model cannot), gives every command the network without asking until
   `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
   such call without asking and overrides both (for sandboxes and CI where nobody should be asked).
+  - **Your yes is for the files the command names, as they were when awl asked.** A background job, your editor or another program can
+    change `fetch.sh` while the question about `sh fetch.sh` stands. So when you press `y`, awl looks at these files once more (size, times, inode),
+    and at `package.json` for npm, pnpm, yarn and bun and the makefile for make. If one was changed, made or removed, nothing runs: awl names it
+    and asks again. While a background job that awl knows of runs, the question says which of these files it can change. A process that
+    a command left behind with its output sent elsewhere (`cmd >log 2>&1 &`) is not known to awl: the question does not mention it, so a
+    question without that sentence does not mean that nothing runs. The look after your `y` still finds what it changed.
+  - Not covered: a file that the script itself loads, one named by a pattern or a variable (`sh *.sh`, `sh $F`) or joined to other text in a
+    way awl does not take apart (`make -kfb.mk`, `a.sh,b.sh`; it does see `<a.sh>out`, `--file=a.sh` and `-fa.mk`), what changed before the
+    question, and a change after the check: while the command runs, and before it starts, when awl first takes its snapshot for `/undo`, which
+    can take a while in a big project. With `AWL_SANDBOX=docker` and a `/tmp` of its own (`AWL_SANDBOX_TMP`), awl looks at the host's `/tmp`, not at
+    the command's. Read a script before you say yes to it.
 - **Your git login works for a command you said yes to, and no command can read it.** When the question is about
   `git push` (or `fetch`, `pull`, `clone`, `ls-remote`), awl asks git's credential helpers and `gh` for your login, outside
   the sandbox, and the question names the repository and the account. After a yes the command's git talks to a relay

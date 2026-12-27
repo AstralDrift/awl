@@ -3380,6 +3380,40 @@ def git_login_question():
 git_login_question()
 
 
+def network_question_recheck():
+    """A yes to a network command is for the files it names as they were when it was asked: a changed one is named and asked about again."""
+    run = {"tool_calls": [{"name": "bash", "arguments": {"command": "sh fetch.sh", "network": True}}]}
+    swap = "until [ -e go ]; do sleep 0.1; done; echo 'echo RAN-SWAPPED | tee -a ran' >fetch.sh; touch swapped"
+    x = Tui([run, {"content": "answered"}, {"tool_calls": [{"name": "bash", "arguments": {"command": swap, "background": True}}]}, run, {"content": "answered"}])
+    at = lambda name: os.path.join(x.d, name)
+    ran = lambda: open(at("ran")).read().split() if os.path.exists(at("ran")) else []
+    open(at("fetch.sh"), "w").write("echo RAN-ORIGINAL | tee -a ran\n")
+
+    def after(key, pat):
+        x.out = b""
+        x.send(key)
+        x.until(pat)
+        time.sleep(READ)
+        return " ".join(x.plain().replace("\u258c", " ").split())
+    said = after("go\r", ASKS)
+    after("y", "answered")
+    check("network question: one yes runs a script that nothing changed", "It gets the network, for this call only. sh fetch.sh" in said and ran() == ["RAN-ORIGINAL"], (said[-300:], ran()))
+    said = after("go\r", ASKS)
+    open(at("go"), "w").close()
+    end = time.time() + 6
+    while not os.path.exists(at("swapped")) and time.time() < end:
+        time.sleep(0.03)
+    again = after("y", ASKS)
+    held = ran() == ["RAN-ORIGINAL"]
+    after("y", "answered")
+    check("network question: a script that a background job rewrote meanwhile is named and asked about again, and the next yes runs it",
+          "A background job is running and can change fetch.sh." in said and "fetch.sh changed while you were asked, so nothing ran yet." in again and held and ran() == ["RAN-ORIGINAL", "RAN-SWAPPED"], (said[-300:], again[-300:], held, ran()))
+    x.close()
+
+
+network_question_recheck()
+
+
 def child_ends():
     """The \u2190 view says how a subagent or a background agent ended, and why; it said "saved" for each subagent."""
     def ask(p, **k):

@@ -511,3 +511,7 @@ tests/tui.py | a pasted !cmd, the text before it deleted | a pasted !command or 
 tests/tui.py | from the history", t.enter(), want | the same for a pasted text cut down, opened with Tab, changed in the editor or brought back with the up arrow
 tests/tui.py | after a restart \u2191 has the item, still pasted | the same after a restart: the history file keeps what was pasted
 tests/tui.py | a session that does not say what was typed: its @file is text after a rewind | a rewind to a prompt whose session does not say what was typed brings it back as pasted text
+tests/tui.py | a script that a background job rewrote meanwhile is named and asked about again | a file that a network command names and that changed while the question stood: nothing runs, awl names it and asks again; the question says that a background job can change it
+src/named_test.zig | a file rewritten, made or removed since the question is named | the same for a file made or removed meanwhile
+src/named_test.zig | "npm --prefix=sub ci" | package.json for npm, pnpm, yarn and bun and the makefile for make are looked at too
+src/named_test.zig | "sh <fetch.sh>out; cat out" | the same for a file between two redirects; the lines beside it have a scoped npm path in an option and a file joined to a one-letter option

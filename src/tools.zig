@@ -7,6 +7,7 @@ const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 const ui = @import("ui.zig");
 const undo = @import("undo.zig");
+const named_files = @import("named.zig");
 const reads = @import("reads.zig");
 const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
@@ -1849,24 +1850,51 @@ fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out:
         refuse(.no_terminal);
         return false;
     };
-    askWhy(judged, if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.", if (gitlogin.asks.len > 0) gitlogin.asks else "use the network");
     asking_once = true;
     defer {
         asking_once = false;
         ask_why = "";
     }
-    return switch (askFor(f, "network", name, cmd)) {
-        .yes, .always => true,
-        .no => blk: {
-            refuse(.user);
-            out.add("The user declined network access for this command. Do without it, or ask the user.");
-            break :blk false;
-        },
-        .cancel => blk: {
-            out.add("[interrupted by user]");
-            break :blk error.Cancel;
-        },
-    };
+    const a = arg_fba.allocator();
+    const text = if (std.mem.eql(u8, name, "bash")) cmd else "";
+    var changed: ?named_files.Change = null;
+    while (true) {
+        const was = askAbout(a, text, judged, changed) catch return tooLong(out);
+        switch (askFor(f, "network", name, cmd)) {
+            .yes, .always => {
+                const now = named_files.files(a, text, workdir(), sandbox.root, &reads.sign) catch return tooLong(out);
+                changed = named_files.changed(was, now) orelse return true;
+            },
+            .no => {
+                refuse(.user);
+                out.add("The user declined network access for this command. Do without it, or ask the user.");
+                return false;
+            },
+            .cancel => {
+                out.add("[interrupted by user]");
+                return error.Cancel;
+            },
+        }
+    }
+}
+
+fn askAbout(a: std.mem.Allocator, cmd: []const u8, judged: ?approve.Decision, changed: ?named_files.Change) std.mem.Allocator.Error![]const named_files.File {
+    const dir = workdir();
+    const found = try named_files.files(a, cmd, dir, sandbox.root, &reads.sign);
+    const in_reach = if (found.len > 0 and shellJobs() > 0) try named_files.reach(a, found, &sandbox.exposed) else &.{};
+    askWhy(judged, if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.", if (gitlogin.asks.len > 0) gitlogin.asks else "use the network");
+    const note = try named_files.note(a, dir, changed, in_reach);
+    if (note.len > 0) {
+        ask_why = try std.fmt.allocPrint(a, "{s} {s}.", .{ ask_why, note });
+        ask_reason = try std.fmt.allocPrint(a, "{s} ({s})", .{ ask_reason, note });
+    }
+    return found;
+}
+
+fn tooLong(out: *Buf) bool {
+    out.add("not run: the command is too long for awl to read which files it names");
+    refuse(.awl);
+    return false;
 }
 
 /// An MCP server's tool: the server runs as the user, outside the sandbox, often with the network
