@@ -202,11 +202,25 @@ def not_sorted():
 
 
 def killed_sorted():
-    """Killed after the sorting: the next run has the questions, with their numbers, and none of the lines under them."""
+    """Killed after the sorting: the next run has the questions, with their numbers, and none of the lines under them, also when it is killed while it sorts new ones."""
     a = Run(MANY_WRITE, {"content": "Done."}, {"content": SORT + "\n- D3: not what it does"}, {**CHECK, "delay": 30}, during=at_request(4, signal.SIGKILL))
     b = Run({"content": "Done."}, {"content": "Done."}, {"content": "Done."}, args=("-c", "-p", "go on"), d=a.d)
     same(re.findall(r"^D\d+: .*$", b.sent[1][-1]["content"], re.M), re.findall(r"^D\d+: .*$", a.sent[3][-1]["content"], re.M))
     same(b.end()["doubts_open"], 2)
+    go = {"args": ("-c", "-p", "go on")}
+    first = MANY_WRITE, {"content": "Done."}, {"content": SORT + "\n- D3: not what it does"}, FAILS
+    a = kill_at(*first, HANGS)
+    closed(Run(yes(8), {"content": "Done."}, {"content": "Done."}, {"content": "Done."}, d=a.d, **go), "unknown")
+    a = kill_at(*first, HANGS)
+    more = {**MANY_WRITE, "reasoning": "\n".join(f"The {x} is unlikely to be wrong." for x in ("port", "colour", "locale", "licence", "umask", "weekday"))}
+    sort = kill_at(more, FAILS, {"content": "Done."}, HANGS, last="sort your doubts", d=a.d, **go)
+    asked = sort.sent[3][-1]["content"]
+    assert "umask" in asked and "D8: Should a line" in asked and "D9: Should it follow" in asked, asked
+    b = Run(FAILS, yes(8), {"content": "Done."}, {"content": "Done."}, {"content": "Done."}, d=a.d, **go)
+    same((b.end()["doubts_settled"], b.end()["doubts_open"]), (1, 7))
+    closed(b, "exit 2")
+    b = Run({"content": "Done."}, {"content": "Done."}, {"content": "Done."}, d=kill_at(MANY_WRITE, FAILS, {"content": "Done."}, HANGS, last="sort your doubts").d, **go)
+    same(b.end()["doubts_open"], 7)
 
 
 def named():
@@ -416,6 +430,54 @@ def deadline():
     assert SPACES in r.out, r.out
 
 
+FAILS, MAKES, PIPED = (call("bash", command=c) for c in ("grep -q day modes", "echo day > modes", "grep -q day modes | tail -3"))
+HANGS = {**CHECK, "delay": 30}
+
+
+def yes(d):
+    """The closing line of doubt d, which names the check of FAILS."""
+    return todo((f"D{d} it does: `grep -q day modes`", "done"), ("look", "doing"))
+
+
+def kill_at(*turns, last="[exit 2]", args=("-p", TASK), d=None):
+    """A run killed while the model has the last of the turns to give: `last` is in the message before that."""
+    r = Run(*turns, during=at_request(len(turns), signal.SIGKILL), args=args, d=d)
+    assert (r.rc, len(r.sent)) == (-signal.SIGKILL, len(turns)) and last in r.sent[-1][-1]["content"], (r.rc, r.sent[-1][-1])
+    return r
+
+
+def closed(r, *how):
+    """The doubts that r closed: how each one's command ended in the record, and that awl log shows it unless it passed."""
+    same([d.get("evidence") for d in r.end()["doubts"] if d["end"] == "done"], list(how))
+    out = subprocess.run([AWL, "log", r.session(), "--doubts", "--json"], env={**os.environ, "XDG_STATE_HOME": f"{r.d}/state"}, capture_output=True, text=True).stdout
+    same([j["evidence"] for j in map(json.loads, out.splitlines()) if j["type"] == "doubt_closed"], [h for h in how if h])
+
+
+def check_killed():
+    """Killed after a check that failed, or in it: its doubt is still open, and when the model names that check it is unknown until it has run again."""
+    go = {"args": ("-c", "-p", "go on")}
+    ask, done = todo(("does it have day?", "doubt")), {"content": "Done."}
+    b = Run(done, done, done, d=kill_at(ask, FAILS, HANGS).d, **go)
+    same((len(b.sent), b.end()["doubts_open"]), (3, 1))
+    assert "\nD1: does it have day?\n" in b.given_back()[0], b.sent[1][-1]
+    for again, how in ([], "unknown"), ([FAILS], "exit 2"), ([MAKES, FAILS], None), ([PIPED], "unknown"):
+        closed(Run(*again, yes(1), done, d=kill_at(ask, FAILS, HANGS).d, **go), how)
+        closed(Run(*again, done, d=kill_at(ask, FAILS, yes(1), HANGS, last="[x] D1 it does").d, **go), how)
+
+    def in_it(r, p):
+        end = time.time() + 20
+        while not os.path.exists(f"{r.d}/in_it") and time.time() < end:
+            time.sleep(0.02)
+        p.send_signal(signal.SIGKILL)
+    slow = call("bash", command="touch in_it; sleep 1; grep -q day modes")
+    for turns, how in ([done, done], []), ([yes(1), done], ["unknown"]), ([FAILS, yes(1), done], ["exit 2"]):
+        a = Run(ask, slow, during=in_it)
+        assert a.rc == -signal.SIGKILL and len(a.sent) == 2 and os.path.exists(f"{a.d}/in_it") and '"role":"tool"' not in open(a.session()).read().split("in_it")[-1], a.err
+        b = Run(*turns, d=a.d, **go)
+        same(b.end()["doubts_open"], 1 - len(how))
+        closed(b, *how)
+
+
 def killed():
     """awl -c after a run that was killed: its doubt is held again. After one that ended it is not."""
     stop = at_request(2, signal.SIGKILL)
@@ -508,7 +570,7 @@ def log_view():
     assert "left out      1  Blank lines are left out." in text and "named            I'll assume UTF-8" in text, text
 
 
-CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, sorted_first, not_sorted, killed_sorted, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, evidence, steps, deadline, killed, list_killed, subagent, log_view, log_place]
+CHECKS = [settled, task_words, guessed, ignored, fits_both, tests_guess, last_only, sorted_first, not_sorted, killed_sorted, named, question, off, recorded, many, reset, planted, windows, summary, on_list, failed, broken_off, closed_and_silent, never_lost, dropped, in_time, killed_later, interrupted, very_many, works_on, reset_after, on_record, evidence, steps, deadline, killed, check_killed, list_killed, subagent, log_view, log_place]
 
 
 def run(f):
