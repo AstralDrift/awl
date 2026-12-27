@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import re
+import select
 import ssl
 import subprocess
 import sys
@@ -70,6 +71,12 @@ class Host(http.server.BaseHTTPRequestHandler):
         if ".git/" not in path:
             return self.reply(301, Location=f"https://{self.headers['Host']}" + self.path.replace("/info/refs", ".git/info/refs"))
         reads = "receive-pack" not in self.path
+        told = os.path.join(root, "refuse")  # an object this host does not give out; "slow" there: a push is answered late
+        told = open(told).read().split() if os.path.exists(told) else []
+        if any(x.encode() in body for x in told if x != "slow") and reads:
+            return self.reply(500, b"no\n", Content_Type="text/plain")
+        if "slow" in told and not reads and self.command == "POST":
+            select.select([self.connection], [], [], 3)  # or until the other side is gone
         if auth != want and not (reads and auth is None and path.startswith("/o/open")):
             return self.reply(401, b"who are you?\n", WWW_Authenticate='Basic realm="host"', Content_Type="text/plain")
         env = dict(os.environ, GIT_PROJECT_ROOT=root, GIT_HTTP_EXPORT_ALL="1", REQUEST_METHOD=self.command, PATH_INFO=path, QUERY_STRING=query, CONTENT_TYPE=self.headers.get("Content-Type", ""), CONTENT_LENGTH=str(len(body)), HTTP_CONTENT_ENCODING=self.headers.get("Content-Encoding", ""), GIT_PROTOCOL=self.headers.get("Git-Protocol", ""))

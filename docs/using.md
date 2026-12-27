@@ -90,8 +90,12 @@ login for. The command never sees the login ([Safety](safety.md)). When a login 
 
 - A push that changes files under `.github/workflows` needs one more permission, which `gh` asks for only when you
   chose HTTPS: `gh auth refresh -s workflow`.
-- Under `/approve safe` what needs your login still asks.
-- Full access and `/network on` ask nothing, so they lend no login: leave them, or push yourself with `!git push`.
+- **In Full access nobody asks.** awl then pushes to branches of this project's `origin` other than the default one, and opens pull requests there. The
+  default branch, force pushes, tags, deleting a branch, changes of `.github/workflows` and other repositories are refused: do those yourself with `!`
+  ([Safety](safety.md)). Each push shows a line like `pushed fix-login to github.com/you/repo (Full access)`.
+  From a shallow clone nothing is pushed: run `git fetch --unshallow` first.
+- `/network on` asks nothing and lends no login: turn it off, or push yourself with `!git push`.
+- Under `/approve safe` what needs your login still asks, in Full access too.
 - `gh pr create` and `gh pr view` work the same way, and `git push && gh pr create` is one question. Reviewers, labels, assignees
   and other `gh` commands do not get the login: run them with `!`. So do Git LFS uploads.
 

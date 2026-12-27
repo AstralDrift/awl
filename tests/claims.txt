@@ -58,6 +58,35 @@ tests/sandbox.sh | ESCAPED-swapped | a remote changed after the question gets no
 tests/sandbox.sh | ESCAPED-declined | a no lends nothing
 tests/sandbox.sh | ESCAPED-gh | awl runs no gh that commands could have written
 tests/sandbox.sh | ESCAPED-helper | nor a credential helper that commands could have written
+tests/sandbox.sh | ESCAPED-full | Full access lends the login without asking, and none of these reaches the host: the default branch, a force push, a deleted branch, a tag, another repository, a change of .github/workflows
+tests/sandbox.sh | ESCAPED-full-hook | nor from a pre-push hook of the project behind an allowed push: the push itself is judged, not the command
+tests/sandbox.sh | full default | the default branch is the one the host names, and the refusal says so
+tests/sandbox.sh | ESCAPED-full-unsure | a host that does not name its default branch: nothing is pushed
+tests/sandbox.sh | full force | a force push is known by the history the host has
+tests/sandbox.sh | full delete | deleting a branch is refused
+tests/sandbox.sh | full tag | tags are refused
+tests/sandbox.sh | full other | another repository gets no login
+tests/sandbox.sh | full workflow | a workflow change in an earlier commit counts, though a later one takes it back
+tests/sandbox.sh | full merge | a merge that keeps a workflow the host has replaced counts as a change
+tests/sandbox.sh | full pair | one refused branch refuses the whole push
+tests/sandbox.sh | full option | push options are not offered
+src/pushcheck.zig | test "parse: a push as git sends it, and every form awl does not know is refused" | signed pushes, push options, shallow pushes and what awl cannot read are refused
+tests/sandbox.sh | full push | a branch of the project's own repository is pushed without asking, and one line names it with its repository, from what the host answered
+tests/sandbox.sh | full merged | a workflow change that the host has already does not count when it is merged into the branch
+tests/sandbox.sh | ESCAPED-full-fetch | git fetch gets no login in Full access
+tests/sandbox.sh | ESCAPED-full-made | a repository made during the session gets no login in Full access
+tests/sandbox.sh | ESCAPED-full-nested | the project's own repository is its origin, not that of a repository inside it
+tests/sandbox.sh | ESCAPED-full-repointed | and as it was when awl started
+tests/sandbox.sh | ESCAPED-full-gh | gh pr create without asking in the project's own repository only
+tests/sandbox.sh | ESCAPED-full-token | the token stays out of the project in Full access
+tests/sandbox.sh | ESCAPED-full-hidden | a workflow folder that the push leaves out, as the host has it, is a change; one that cannot be had stops the push
+tests/sandbox.sh | ESCAPED-full-slash | nor does a workflow pass under a name with a slash in it
+tests/sandbox.sh | ESCAPED-full-unsaid | a push that a program writes by hand to hide it is named or refused
+tests/sandbox.sh | ESCAPED-full-safe | with /approve safe a push that needs the login asks in Full access too
+tests/sandbox.sh | ESCAPED-full-safe-p | and is refused where nobody can be asked
+tests/sandbox.sh | ESCAPED-full-turned | git settings that commands can write do not say which repository is the project's own
+tests/sandbox.sh | full unseen | a push whose command ended before the host answered is named, as one that may have gone through
+tests/sandbox.sh | full record | the session record says whether Full access or a yes lent the login
 tests/sandbox.sh | ESCAPED-include | nor one that a file commands can write names, included by the user's git config
 tests/sandbox.sh | ESCAPED-include-long | nor when that file is too long for awl to read
 tests/sandbox.sh | ESCAPED-include-race | nor when it is written while awl looks: git gets the settings awl checked and reads none itself
@@ -66,7 +95,6 @@ tests/sandbox.sh | ESCAPED-trace-login | nor the git that looks for the login
 tests/sandbox.sh | ESCAPED-helper-variable | nor one whose path hides behind a variable
 tests/sandbox.sh | own credentials | with no login found, a push goes on with the project's own credentials as before, in Full access too
 tests/sandbox.sh | a longer address | a repository whose address only begins like the one in the question is still reached over https, without the login
-tests/sandbox.sh | ESCAPED-full | Full access asks nothing and lends no login
 tests/sandbox.sh | ESCAPED-neton | with the network on for every command no login is lent
 tests/sandbox.sh | ESCAPED-plan | in plan mode a yes lets git read the repository, never push
 tests/sandbox.sh | ssh alias | a host alias of ~/.ssh/config is not followed, and the result names the address to use
