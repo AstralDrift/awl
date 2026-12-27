@@ -63,7 +63,7 @@ pub fn parseUrl(s0: []const u8) Error!Url {
 /// Look up a host name once (/etc/hosts, then the resolv.conf nameservers). Addresses pass through.
 pub fn resolve(u: *Url) Error!void {
     if (!u.named) return;
-    if (fake.on) if (fake.wire) |*w| return w.failAt(.resolve);
+    if (fake.on) if (fake.wire) |*w| return w.lookUp(u);
     u.ip = try dns.resolve(u.name) orelse return error.Resolve;
 }
 

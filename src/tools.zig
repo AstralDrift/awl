@@ -1827,7 +1827,7 @@ const needs_login = approve.Decision{ .run = false, .why = "it needs your login"
 
 fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!bool {
     if (mode == .full) {
-        if (approve_safe and sandbox.on and try gitlogin.needsLogin()) return askNetwork(name, cmd, needs_login, out);
+        if (approve_safe and sandbox.on and try gitlogin.needsLogin()) return askNetwork(name, cmd, needs_login, null, out);
         verdict.by = .mode;
         return true;
     }
@@ -1839,10 +1839,10 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         verdict.by = .safe;
         return true;
     };
-    return askNetwork(name, cmd, judged, out);
+    return askNetwork(name, cmd, judged, null, out);
 }
 
-fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out: *Buf) error{Cancel}!bool {
+fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, inside: ?http.Url, out: *Buf) error{Cancel}!bool {
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
         if (judged != null) out.byte('.');
@@ -1859,7 +1859,7 @@ fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out:
     const text = if (std.mem.eql(u8, name, "bash")) cmd else "";
     var changed: ?named_files.Change = null;
     while (true) {
-        const was = askAbout(a, text, judged, changed) catch return tooLong(out);
+        const was = askAbout(a, text, judged, inside, changed) catch return tooLong(out);
         switch (askFor(f, "network", name, cmd)) {
             .yes, .always => {
                 const now = named_files.files(a, text, workdir(), sandbox.root, &reads.sign) catch return tooLong(out);
@@ -1878,11 +1878,15 @@ fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out:
     }
 }
 
-fn askAbout(a: std.mem.Allocator, cmd: []const u8, judged: ?approve.Decision, changed: ?named_files.Change) std.mem.Allocator.Error![]const named_files.File {
+fn askAbout(a: std.mem.Allocator, cmd: []const u8, judged: ?approve.Decision, inside: ?http.Url, changed: ?named_files.Change) std.mem.Allocator.Error![]const named_files.File {
     const dir = workdir();
     const found = try named_files.files(a, cmd, dir, sandbox.root, &reads.sign);
     const in_reach = if (found.len > 0 and shellJobs() > 0) try named_files.reach(a, found, &sandbox.exposed) else &.{};
-    askWhy(judged, if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.", if (gitlogin.asks.len > 0) gitlogin.asks else "use the network");
+    if (inside) |u| {
+        const ip = try std.fmt.allocPrint(a, "{d}.{d}.{d}.{d}", .{ u.ip[0], u.ip[1], u.ip[2], u.ip[3] });
+        ask_why = try std.fmt.allocPrint(a, "{s} is {s}: {s}.", .{ u.name, ip, approve.whereIp(u.ip) });
+        ask_reason = try std.fmt.allocPrint(a, "fetch from {s} ({s})", .{ ip, approve.whereIp(u.ip) });
+    } else askWhy(judged, if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.", if (gitlogin.asks.len > 0) gitlogin.asks else "use the network");
     const note = try named_files.note(a, dir, changed, in_reach);
     if (note.len > 0) {
         ask_why = try std.fmt.allocPrint(a, "{s} {s}.", .{ ask_why, note });
@@ -1940,7 +1944,7 @@ fn mcpApproved(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!bool
 fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     const was = http.Limits.forCall(@import("agent.zig").timeLeftMs()); // a stalled site ends the call, not the session
     defer was.restore();
-    const t0 = sys.nowNs();
+    var t0 = sys.nowNs();
     var late = false;
     var cut = false;
     var ub: [2][2048]u8 = undefined;
@@ -1948,6 +1952,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     var raw = Buf.init(64 << 20);
     defer raw.free();
     var hops: usize = 0;
+    var reached: [6][4]u8 = undefined;
     var status: u16 = 0;
     var html = false;
     while (true) : (hops += 1) {
@@ -1959,10 +1964,18 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
         const rooted = std.mem.startsWith(u8, rest, "/");
         u.base = if (rooted) rest else "/";
         http.resolve(&u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
-        if (verdict.by == .safe and !approve.publicIp(u.ip)) {
+        const safe = verdict.by == .safe;
+        const asked = verdict.by == .user and u.named and !any_site;
+        const again = for (reached[0..hops]) |ip| {
+            if (std.mem.eql(u8, &ip, &u.ip)) break true;
+        } else false;
+        reached[hops] = u.ip;
+        if ((safe or asked) and !again and !approve.publicIp(u.ip)) {
             var why: [80]u8 = undefined;
             const d: approve.Decision = .{ .run = false, .why = std.fmt.bufPrint(&why, "it leads to {d}.{d}.{d}.{d}, not a public address", .{ u.ip[0], u.ip[1], u.ip[2], u.ip[3] }) catch "" };
-            if (!try askNetwork("fetch", url, d, out)) return false;
+            if (!try askNetwork("fetch", url, if (safe) d else null, if (safe) null else u, out)) return false;
+            _ = http.Limits.forCall(@import("agent.zig").timeLeftMs());
+            t0 = sys.nowNs();
         }
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };

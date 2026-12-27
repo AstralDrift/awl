@@ -3414,6 +3414,50 @@ def network_question_recheck():
 network_question_recheck()
 
 
+def fetch_local_name():
+    """fetch of a name that leads to this computer: a second question names the address, and only a yes to that one reaches it."""
+    import http.server
+    import socket
+    import threading
+    try:
+        socket.gethostbyname("awl-e2e.test")
+    except OSError:
+        print("skip fetch of a name that leads to this computer (no awl-e2e.test in /etc/hosts)")
+        return
+    hits = []
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"FROM-LOCALHOST")
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    get = {"tool_calls": [{"name": "fetch", "arguments": {"url": f"http://awl-e2e.test:{srv.server_port}/x"}}]}
+    x = Tui([get, {"content": "answered"}, get, {"content": "answered"}])
+    got = []
+    for last in "ny":
+        for key, pat in (("go\r", ASKS), ("y", ASKS), (last, "answered")):
+            x.out = b""
+            x.send(key)
+            x.until(pat)
+            time.sleep(READ)
+            got.append((" ".join(x.plain().replace("\u258c", " ").split()), list(hits)))
+    named = "awl-e2e.test is 127.0.0.1: this computer."
+    result = x.reqs()[-1]["messages"][-1]["content"]
+    check("fetch: a name that leads to this computer is asked about again with its address; no reaches nothing, yes reaches it",
+          named not in got[0][0] and named in got[1][0] and got[2][1] == [] and named in got[4][0] and got[4][1] == [] and hits == ["/x"] and "FROM-LOCALHOST" in result, (got, hits, result))
+    x.close()
+    srv.shutdown()
+
+
+fetch_local_name()
+
+
 def child_ends():
     """The \u2190 view says how a subagent or a background agent ended, and why; it said "saved" for each subagent."""
     def ask(p, **k):

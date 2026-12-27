@@ -516,3 +516,6 @@ tests/tui.py | a script that a background job rewrote meanwhile is named and ask
 src/named_test.zig | a file rewritten, made or removed since the question is named | the same for a file made or removed meanwhile
 src/named_test.zig | "npm --prefix=sub ci" | package.json for npm, pnpm, yarn and bun and the makefile for make are looked at too
 src/named_test.zig | "sh <fetch.sh>out; cat out" | the same for a file between two redirects; the lines beside it have a scoped npm path in an option and a file joined to a one-letter option
+tests/tui.py | fetch: a name that leads to this computer is asked about again with its address; no reaches nothing, yes reaches it | fetch of a name that leads to an address that is not public asks a second time, before it connects, and names the address
+src/tools_test.zig | test "fetch: a name that leads to an address that is not public is asked about again, each address once, and the address shown is the one reached" | fetch connects to the address it named; a redirect within the site whose name leads to another such address asks again; no lookup before the first yes
+src/tools_test.zig | test "fetch: one question for a name with a public address, and for a URL that says localhost or an address itself" | a URL that itself says localhost or an address gets one question

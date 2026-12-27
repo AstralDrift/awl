@@ -136,6 +136,11 @@
   `/network on` typed by you (the model cannot), gives every command the network without asking until
   `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
   such call without asking and overrides both (for sandboxes and CI where nobody should be asked).
+  - **A name can lead to this computer or the local network.** awl looks a host name up only after your yes, so that no name server hears of it
+    before. When `fetch` then finds an address that is not public (this computer, a private network, a cloud machine's metadata address), it asks a second time, before it connects, and says which:
+    `docs.example.com is 127.0.0.1: this computer`. It connects to the address it named. A redirect within the site looks the name up again; another such address asks again.
+    A URL that itself says `localhost` or an address gets one question. Where `fetch` runs without asking (Full access, or Auto with `/network on` or without the sandbox) there is no such question,
+    and none for a command with `network: true`, which can reach the same places.
   - **Your yes is for the files the command names, as they were when awl asked.** A background job, your editor or another program can
     change `fetch.sh` while the question about `sh fetch.sh` stands. So when you press `y`, awl looks at these files once more (size, times, inode),
     and at `package.json` for npm, pnpm, yarn and bun and the makefile for make. If one was changed, made or removed, nothing runs: awl names it
@@ -296,7 +301,8 @@
   sandbox shows, write only where it lets them, and a command without `network: true` stays offline.
   Shift-Tab never enters Full access: only `/mode full` or `AWL_MODE=full` does, and Shift-Tab from it goes
   to Supervised.
-  With `AWL_SANDBOX=off` nothing confines commands or guards files, the network question never comes up, and Auto runs
+  With `AWL_SANDBOX=off` nothing confines commands or guards files, the network question never comes up (but for a
+  `fetch` you were asked about whose name leads to an address that is not public), and Auto runs
   them as Full access does.
   A question about an edit shows its diff first. At a command's question `p` allows its prefix (e.g.
   `zig build`) until the conversation ends: after `/new` or `/resume` it asks again. A command that chains,
