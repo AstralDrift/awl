@@ -311,6 +311,27 @@ with tempfile.TemporaryDirectory() as d:
             f.writelines(json.dumps(r) + "\n" for r in both if r["run"] == run)
     text = told(lambda: gaps.report(gaps.load([d + "/a.jsonl", d + "/b.jsonl"])))
     check("strays move with their file", strays(text) == {"t0#2 on [m2] (stray): handled", "t0#3 on [m2] (stray): handled"} and re.search(r"^not counted: the pair's other +2 +0$", text, re.M) and "2 tasks better, 0 worse" in text, text)
+
+    def several(files, handled, lost, stray):
+        """The report of 8 tasks, 3 times each, on one model. files: the arms in each; handled and lost: {(file, arm, task, repeat)}; the lost runs
+        were answered by another model, or failed."""
+        for n, there in enumerate(files):
+            with open(f"{d}/s{n}.jsonl", "w") as f:
+                for arm, t, rep in ((arm, t, rep) for t in range(8) for rep in range(3) for arm in there):
+                    r, at = had(arm, "handled" if (n, arm, t, rep) in handled else "silent")[0], {"case": f"t{t}", "rep": rep, "run": f"s{n}"}
+                    if (n, arm, t, rep) in lost:
+                        r = {**r, "served": ["m9"]} if stray else {**HAD, **failed(arm, "agent")[0]}
+                    f.write(json.dumps({**r, **at}) + "\n")
+        return told(lambda: gaps.report(gaps.load([f"{d}/s{n}.jsonl" for n in range(len(files))])))
+
+    one_each, mixed = (("off",), ("on",), ("off",), ("on",)), (("off", "on"), ("off",), ("on",))
+    for files, handled, lost, want in (
+            (one_each, {(3, "on", t, 2) for t in range(5)}, {(0, "off", t, 2) for t in range(5)}, "5 tasks better, 0 worse (sign test p = 0.062, may be chance)"),
+            (one_each, {(1, "on", 0, 2)}, {(0, "off", 0, 2)}, "no difference (47 runs left room for a gain)"),
+            (mixed, {(2, "on", t, 2) for t in range(5)}, {(0, "off", t, 2) for t in range(5)}, "5 tasks better, 0 worse (sign test p = 0.062, may be chance)"),
+            (mixed, {(0, "on", 0, 2)}, {(0, "off", 0, 2)}, "no difference (47 runs left room for a gain)")):
+        got = [headline(several(files, handled, lost, stray))[0] for stray in (False, True)]
+        check(f"{len(files)} files, {len(lost)} last repeats by another model: later files pair as they do beside failed runs", got == ["  trap handled (kinds 1 to 5): " + want] * 2, got)
     for x, y in (("base", "AWL_X=1"), ("AWL_X=1", "base")):
         r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--report", d + "/m1.jsonl", "--arm", x, "--arm", y], capture_output=True, text=True, timeout=60)
         check(f"--arm {x} --arm {y}: the first is the one compared with", f"{y} against {x}, paired by task" in r.stdout, r.stdout + r.stderr)
@@ -396,6 +417,7 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
             return ran(do, None, **more)
         finally:
             os.environ["PATH"] = path
+
     def no_cloud(text=None):
         """The same without that program, or with a file of its name that cannot be started."""
         shutil.rmtree(d + "/bin", ignore_errors=True)
@@ -410,6 +432,7 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
             return ran("asks", None)
         finally:
             os.environ["PATH"] = path
+
     # as Claude Code 2.1.358 ends: an error of the API has a text, the other two have a list and no text
     limit, broke, turns = ({"is_error": True, "result": "a limit is reached"}, {"subtype": "error_during_execution", "is_error": True, "errors": ["No conversation found"]},
                            {"subtype": "error_max_turns", "is_error": True, "errors": ["Reached maximum number of turns (150)"]})
@@ -428,7 +451,7 @@ with tempfile.TemporaryDirectory(dir=gaps.closed_root()) as d:
         check(f"{what}: {fault}", row.get("fault") == fault and "result" not in row, row)
     check("an error of Claude Code without a text says why", [got[f"headless Claude Code {x}"][0].get("infra") for x in ("fails without a text", "is at its last turn")]
           == ["the model's server: No conversation found", "Reached maximum number of turns (150)"], got)
-    check("a Claude Code that is not there is named", "claude did not start: FileNotFoundError" in got["Claude Code is not there"][0].get("infra", ""), got["Claude Code is not there"])
+    check("a Claude Code that does not start is named, and not called the model's server", all(got[f"Claude Code {x}"][0].get("infra", "").startswith("claude did not start: ") for x in ("is not there", "cannot be started")), got)
     check("a bridge that dies is not called the model's server", got["the bridge dies in the middle"][0].get("infra") == "arena/fleet/bridge.py ended with -9", got["the bridge dies in the middle"])
     row, named = ran("asks"), ran("asks", model="mine")
     check("a finished run has what it ran with", row["result"] == "undone" and {k: row[k] for k in ("model", "served", "ctx", "timeout", "jobs", "calls", "run")} == {"model": None, "served": ["x-0412"], "ctx": 64000, "timeout": 30, "jobs": 1, "calls": 1, "run": "r"} and len(row["case_sha"]) == 12, row)

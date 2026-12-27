@@ -74,7 +74,8 @@ belongs to none of them. One model name from two servers is pointed out, as it m
 
 The runs of one arm in one file are started alike, and the column that most of them have is the one compared. The others are strays, as when Claude
 Code falls back to another model, also if that is the model of another file. They have a column of their own in the first block, marked `(stray)`, are
-listed as `not matched`, and only their own pairs drop out. If the runs of an arm in a file are split evenly, there is no comparison.
+listed as `not matched`, and only their own pairs drop out, as when a run fails. If the runs of an arm in a file are split evenly, there is no
+comparison.
 
 So change the setting first, on one model: that is the report of one file. Then change the model, with one setting; `--arm` picks it from files that hold
 both arms (with two of them, the first is the one compared with):

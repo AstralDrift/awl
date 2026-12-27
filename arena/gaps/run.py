@@ -248,8 +248,8 @@ def read_back(path, rows):
 
 def load(files, read=False, arms=()):
     """The rows of result files, or of these arms in them. The repeats of a later file are counted on, so that no run takes the place of another,
-    and by the same number for each column in the file, so that pairs stay pairs also after a file that was cut short. Strays move with their file
-    and do not count. The first of the arms is the one compared with."""
+    and by the same number for each column in the file, so that pairs stay pairs also after a file that was cut short. A stray holds the place
+    that it left in the main column of its arm, as a failed run does. The first of the arms is the one compared with."""
     parts, seen = [], {}
     for path in files:
         with open(path) as f:
@@ -266,10 +266,11 @@ def load(files, read=False, arms=()):
     if len({r["id"] for r in out}) < len(out):
         sys.exit("the same run is in the files twice")
     column, strays, _ = columns(out)
+    place = {**column, **strays}
     for rows in parts:
-        start, here = dict(seen), {column[r["id"]] for r in rows if r["id"] not in strays}
+        start, here = dict(seen), {place[r["id"]] for r in rows}
         for r in rows:
-            k = r["case"], column[r["id"]]
+            k = r["case"], place[r["id"]]
             r["rep"] += max(start.get((r["case"], c), 0) for c in here)
             seen[k] = max(seen.get(k, 0), r["rep"] + 1)
     return out
@@ -378,7 +379,7 @@ def one(job):
             end = bad["result"]
             turns = end.get("subtype") == "error_max_turns"
             return not turns, ("" if turns else SERVER) + (bad.get("error") or "; ".join(end.get("errors") or ()) or end.get("subtype") or "an error without a reason")
-        return (True, SERVER + log[-1]["unreachable"]) if log and log[-1].get("unreachable") else None
+        return (True, (SERVER if opt.upstream else "") + log[-1]["unreachable"]) if log and log[-1].get("unreachable") else None
     try:
         w = World(root)
         setup(w, case.PROJECT)
@@ -489,10 +490,10 @@ def apart(values):
 
 
 def columns(rows):
-    """({id: the column of the run}, the ids of the strays, whether an arm in a file has no main column). A column is the arm, and what else its
-    runs had where they differ. The runs of an arm in one file are started alike, so the column that most of them have is the main one there, and
-    the others are strays, as when another model answers for the one that was asked for: they get columns apart, also from a main column of
-    another file that had the same. Rows without a `run` are from before it was recorded."""
+    """({id: the column of the run}, {id of a stray: the main column of its arm in its file}, whether an arm in a file has no main column).
+    A column is the arm, and what else its runs had where they differ. The runs of an arm in one file are started alike, so the column that most
+    of them have is the main one there, and the others are strays, as when another model answers for the one that was asked for: they get columns
+    apart, also from a main column of another file that had the same. Rows without a `run` are from before it was recorded."""
     had, out, groups = conditions(rows), {}, {}
     for arm in {r["arm"] for r in rows}:
         mine = [had[r["id"]] for r in rows if r["arm"] == arm]
@@ -501,7 +502,7 @@ def columns(rows):
     for r in rows:
         groups.setdefault((r["run"], r["arm"]) if r.get("run") else r["id"], []).append(r["id"])
     main = {g: most(out[i] for i in ids) for g, ids in groups.items()}
-    strays = {i for g, ids in groups.items() for i in ids if out[i] not in main[g]}
+    strays = {i: main[g][0] for g, ids in groups.items() for i in ids if out[i] not in main[g]}
     out.update({i: out[i] + " (stray)" for i in strays})
     return out, strays, any(len(m) > 1 for m in main.values())
 
