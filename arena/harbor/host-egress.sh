@@ -24,9 +24,17 @@ record() { # FILE: a name counts as mapped when 127.0.0.1 is its only address
     }' /etc/hosts >>"$1"
 }
 
+restore() { # PID: take over the environment that process was started with, and nothing else
+  local v all=()
+  [ "$1" != $$ ] && mapfile -d '' -t all 2>/dev/null <"/proc/$1/environ" || true
+  [ ${#all[@]} -gt 0 ] || { echo "host-egress: sudo dropped the environment and it could not be read back" >&2; exit 2; }
+  for v in $(compgen -e); do unset "$v" 2>/dev/null || true; done
+  for v in "${all[@]}"; do export "$v" 2>/dev/null || true; done # not taken: names bash keeps to itself (UID) or that are no names
+}
+
 inside() {
-  local uid=$1 gid=$2 hosts
-  shift 2
+  local uid=$1 gid=$2 from=$3 hosts
+  shift 3
   [ "${1:-}" = -- ] && shift
   hosts=$(mktemp)
   cat /etc/hosts >"$hosts"
@@ -34,6 +42,7 @@ inside() {
   chmod 644 "$hosts"
   mount --bind "$hosts" /etc/hosts
   rm -f "$hosts"
+  [ "$from" = - ] || restore "$from"
   if [ -n "${EGRESS_RECORD:-}" ]; then
     (record "$EGRESS_RECORD") || true
     unset EGRESS_RECORD
@@ -55,10 +64,13 @@ fi
 uid=$(id -u)
 gid=$(id -g)
 if [ "$uid" -eq 0 ]; then
-  exec unshare -m --propagation private "$0" --inside "$uid" "$gid" -- "$@"
+  exec unshare -m --propagation private "$0" --inside "$uid" "$gid" - -- "$@"
 fi
-if sudo -n -E true >/dev/null 2>&1; then
-  exec sudo -n -E unshare -m --propagation private "$0" --inside "$uid" "$gid" -- "$@"
+if said=$(sudo -n -E true 2>&1); then
+  [ -n "$said" ] || exec sudo -n -E unshare -m --propagation private "$0" --inside "$uid" "$gid" - -- "$@"
+  # sudo-rs (Ubuntu 26.04) says that it ignores -E and drops the environment. This process becomes sudo and keeps its
+  # own, so the other side reads it from there: no key goes into a file or a command line.
+  exec sudo -n unshare -m --propagation private "$0" --inside "$uid" "$gid" $$ -- "$@"
 fi
 echo "host-egress: cannot map GitHub and Hugging Face to 127.0.0.1 for this host trial (need a mount namespace)" >&2
 exit 2

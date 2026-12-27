@@ -303,12 +303,31 @@ nomount = os.path.join(w, "nomount")  # a mount that does nothing: /etc/hosts st
 os.makedirs(nomount)
 open(os.path.join(nomount, "mount"), "w").write("#!/bin/sh\n")
 os.chmod(os.path.join(nomount, "mount"), 0o755)
-inside = [helper, "--inside", str(os.getuid()), str(os.getgid()), "--"]
+inside = [helper, "--inside", str(os.getuid()), str(os.getgid()), "-", "--"]
 rec, out = recorded(inside, PATH=nomount + os.pathsep + os.environ["PATH"])
 check("the helper records names that are not mapped, and the command runs", out == "ran\n" and isinstance(rec, dict)
       and sorted(rec["not_mapped"]) == names and rec["mapped"] == [], (rec, out))
 rec, out = recorded(inside, path=os.path.join(w, "no", "such", "folder"), PATH=nomount + os.pathsep + os.environ["PATH"])
 check("a record that cannot be written does not stop the command", out == "ran\n", (rec, out))
+# sudo-rs: says that it ignores -E, drops the environment and stays as the parent. id, unshare and mount stand in for a user who is not root.
+rs = os.path.join(w, "sudo-rs")
+os.makedirs(rs)
+for name, text in {
+        "id": "echo 1000", "mount": "", "unshare": 'while [ "${1##*/}" != host-egress.sh ]; do shift; done; exec "$@"',
+        "sudo": f"""for a; do [ "$a" != -E ] || echo "sudo: preserving the entire environment is not supported, '-E' is ignored" >&2; done
+while case $1 in -*) ;; *) false ;; esac; do shift; done
+printf '%s\\n' "$*" >>{rs}/commands
+env -i PATH="$PATH" SUDO_USER=u "$@"
+exit $?"""}.items():
+    open(os.path.join(rs, name), "w").write(f"#!/bin/bash\n{text}\n")
+    os.chmod(os.path.join(rs, name), 0o755)
+env = {"PATH": rs + os.pathsep + os.environ["PATH"], "HOME": "/h", "MODEL_KEY": "k-1 'x' $y\nsecond line", "EMPTY": "", "EGRESS_RECORD": os.path.join(rs, "record")}
+p = subprocess.run([helper, sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ))); raise SystemExit(7)"], capture_output=True, text=True, env=env)
+got = {k: v for k, v in json.loads(p.stdout or "{}").items() if k not in ("_", "PWD", "OLDPWD", "SHLVL", "LC_CTYPE")}
+del env["EGRESS_RECORD"]
+check("with a sudo that drops the environment, the command still gets all of it, the record is made and its exit code comes back",
+      got == env and p.returncode == 7 and p.stderr == "" and os.path.isfile(os.path.join(rs, "record")), (p.returncode, got, p.stderr))
+check("and no value of it is on a command line", "k-1" not in open(os.path.join(rs, "commands")).read())
 big = os.path.join(w, "hosts")  # a long blocklist, read by a copy of the helper: the record is made on the harness's time
 open(big, "w").write("".join(f"0.0.0.0 ads{i}.example.com\n" for i in range(150000)) + "140.82.112.3 x github.com # hf.co\n"
                      + "".join(f"127.0.0.1 {n}\n" for n in names))
