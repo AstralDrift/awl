@@ -2,9 +2,15 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
+const image = @import("image.zig");
+const sandbox = @import("sandbox.zig");
+const tools = @import("tools.zig");
 
 const ask = "Before this is finished, one thing about the test files you added: in Go every top-level name in a package's tests is shared by all its files, and another change that adds one of the same name breaks the build of all of them. Keep the tests, and rename these the usual Go way, then run them once. A test is called TestSubject_Case, where Subject comes from its file's name and Case is what it checks: in retry_queue_test.go, TestRetryQueueStopsOnCancel becomes TestRetryQueue_StopsOnCancel. A helper, type or variable starts with the subject in lower case: retryQueueFixture. Do not say the same word twice in a name.";
+const answer_again = "\nAfter that give your final answer again, all of it.";
 const suffix = "_test.go";
+const systems = "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos";
+const processors = "386 amd64 amd64p32 arm arm64 arm64be armbe loong64 mips mips64 mips64le mips64p32 mips64p32le mipsle ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm";
 pub const most_names = 60;
 
 pub const Message = struct {
@@ -13,6 +19,7 @@ pub const Message = struct {
     left_out: usize = 0,
 
     pub fn file(m: *Message, path: []const u8, text: []const u8) void {
+        if (std.mem.eql(u8, std.fs.path.basename(path), "export_test.go")) return;
         var names = Names{ .text = text };
         const stem = stemOf(path);
         var first = true;
@@ -36,17 +43,26 @@ pub const Message = struct {
 
     pub fn end(m: *Message) void {
         if (m.left_out > 0) m.out.print("\n(the list is cut here: {d} more names in the test files you added need the same)", .{m.left_out});
+        if (m.named > 0) m.out.add(answer_again);
     }
 };
 
 fn stemOf(path: []const u8) []const u8 {
     const name = std.fs.path.basename(path);
-    return if (std.mem.endsWith(u8, name, suffix)) name[0 .. name.len - suffix.len] else name;
+    const whole = if (std.mem.endsWith(u8, name, suffix)) name[0 .. name.len - suffix.len] else name;
+    return withoutLast(withoutLast(whole, processors), systems);
+}
+
+fn withoutLast(stem: []const u8, any_of: []const u8) []const u8 {
+    const at = std.mem.lastIndexOfScalar(u8, stem, '_') orelse return stem;
+    var it = std.mem.splitScalar(u8, any_of, ' ');
+    while (it.next()) |w| if (at > 0 and std.mem.eql(u8, stem[at + 1 ..], w)) return stem[0..at];
+    return stem;
 }
 
 fn usual(n: Name, stem: []const u8) bool {
     for ([_][]const u8{ "_", "TestMain", "init", "main" }) |keeps| if (std.mem.eql(u8, n.name, keeps)) return true;
-    if (n.func and isTest(n.name)) return std.mem.indexOfScalar(u8, n.name, '_') != null;
+    if (n.func and isTest(n.name)) return std.mem.startsWith(u8, n.name, "Example") or std.mem.indexOfScalar(u8, n.name, '_') != null;
     return startsWithSubject(n.name, stem);
 }
 
@@ -175,17 +191,20 @@ const Names = struct {
 
 const first_look_ms = 500;
 const next_look_ms = 100;
+const git_ms = 1000;
 const deepest = 64;
 const most_text = 1 << 20;
 
 pub const Project = struct {
     there: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    counted: std.AutoHashMapUnmanaged(u64, void) = .empty,
     since_ms: i64 = 0,
     looked: bool = false,
     known: bool = false,
 
     pub fn free(p: *Project) void {
         p.there.deinit(std.heap.page_allocator);
+        p.counted.deinit(std.heap.page_allocator);
         p.* = .{};
     }
 
@@ -204,18 +223,19 @@ pub const Project = struct {
     pub fn askAbout(p: *Project, out: *Buf) void {
         out.reset();
         if (!p.known) return;
-        p.known = p.look(out, sys.nowNs() + next_look_ms * std.time.ns_per_ms) catch false;
+        p.known = p.look(out) catch false;
         if (!p.known) out.reset();
     }
 
-    fn look(p: *const Project, out: *Buf, until: u64) !bool {
+    fn look(p: *Project, out: *Buf) !bool {
         var found = Buf.init(16 << 20);
         defer found.free();
-        if (!list(&found, until)) return false;
+        if (!list(&found, sys.nowNs() + next_look_ms * std.time.ns_per_ms)) return false;
         var added: std.ArrayListUnmanaged([]const u8) = .empty;
         defer added.deinit(std.heap.page_allocator);
         var it = std.mem.tokenizeScalar(u8, found.items(), 0);
         while (it.next()) |path| if (!p.there.contains(keyOf(path)) and !olderThan(path, p.since_ms)) try added.append(std.heap.page_allocator, path);
+        try p.leaveOutIgnored(&added);
         if (added.items.len == 0) return true;
         std.mem.sort([]const u8, added.items, {}, struct {
             fn less(_: void, a: []const u8, b: []const u8) bool {
@@ -225,6 +245,7 @@ pub const Project = struct {
         var text = Buf.init(most_text);
         defer text.free();
         var m = Message{ .out = out };
+        const until = sys.nowNs() + next_look_ms * std.time.ns_per_ms;
         for (added.items) |path| {
             if (sys.nowNs() > until) return false;
             const fd = sys.open(path, .{ .NOFOLLOW = true, .NONBLOCK = true, .CLOEXEC = true }, 0) catch continue;
@@ -236,7 +257,38 @@ pub const Project = struct {
         m.end();
         return true;
     }
+
+    fn leaveOutIgnored(p: *Project, added: *std.ArrayListUnmanaged([]const u8)) !void {
+        const a = std.heap.page_allocator;
+        const all_known = for (added.items) |path| {
+            if (!p.counted.contains(keyOf(path))) break false;
+        } else true;
+        if (all_known) return;
+        var shown = Buf.init(16 << 20);
+        defer shown.free();
+        if (notIgnored(&shown)) {
+            var it = std.mem.tokenizeScalar(u8, shown.items(), 0);
+            while (it.next()) |path| try p.counted.put(a, keyOf(path), {});
+        } else for (added.items) |path| try p.counted.put(a, keyOf(path), {});
+        var kept: usize = 0;
+        for (added.items) |path| {
+            if (p.counted.contains(keyOf(path))) {
+                added.items[kept] = path;
+                kept += 1;
+            } else try p.there.put(a, keyOf(path), {});
+        }
+        added.shrinkRetainingCapacity(kept);
+    }
 };
+
+fn notIgnored(out: *Buf) bool {
+    var gb: [64]u8 = undefined;
+    var zb: [4097]u8 = undefined;
+    const git = sys.systemTool("git", &gb) orelse return false;
+    if (sandbox.on and sandbox.ready() != null) return false;
+    const argv = [_:null]?[*:0]const u8{ git, "-c", "core.fsmonitor=false", "-C", sys.z(&zb, tools.workdir()), "ls-files", "-z", "-c", "-o", "--exclude-standard", "--", "*" ++ suffix };
+    return image.capture(&argv, -1, sandbox.on, false, out, out.cap, git_ms) catch false;
+}
 
 fn keyOf(path: []const u8) u64 {
     return std.hash.Wyhash.hash(0, path);

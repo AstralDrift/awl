@@ -21,6 +21,7 @@ ASK = ("Before this is finished, one thing about the test files you added: in Go
        "Go way, then run them once. A test is called TestSubject_Case, where Subject comes from its file's name and Case is what it checks: in "
        "retry_queue_test.go, TestRetryQueueStopsOnCancel becomes TestRetryQueue_StopsOnCancel. A helper, type or variable starts with the subject "
        "in lower case: retryQueueFixture. Do not say the same word twice in a name.")
+END = "\nAfter that give your final answer again, all of it."
 BAD = "package x\n\nfunc TestXStops(t *testing.T) {}\n\ntype gate struct{}\n"
 FINE = "package x\n\nfunc TestX_Stops(t *testing.T) {}\n\ntype xGate struct{}\n"
 FIRST, LAST, NEVER = {"content": "first answer"}, {"content": "last answer"}, {"content": "never asked for"}
@@ -38,13 +39,15 @@ ADD, RENAME = call("write", path="x_test.go", content=BAD), sh("sed -i 's/TestXS
 
 
 class Run:
-    def __init__(self, *turns, args=(), env=None, files=None, start=None, during=None):
+    def __init__(self, *turns, args=(), env=None, files=None, start=None, during=None, repo=False):
         self.d = tempfile.mkdtemp(dir=T.name)
         self.p = f"{self.d}/p"
         os.mkdir(self.p)
         for name, text in (files or {}).items():
             os.makedirs(os.path.dirname(f"{self.p}/{name}"), exist_ok=True)
             open(f"{self.p}/{name}", "w").write(text)
+        if repo:
+            subprocess.run(["git", "init", "-q", self.p], check=True)
         json.dump(turns, open(f"{self.d}/script.json", "w"))
         self.log = f"{self.d}/requests"
         open(self.log, "w").close()
@@ -86,7 +89,7 @@ def silent(*turns, **k):
 def asked_once():
     """A run that adds x_test.go gets the message, word for word, once; the answer after it is the only one on stdout."""
     r = Run(ADD, FIRST, RENAME, LAST, NEVER)
-    same(r.sent[2][-2:], [{"role": "assistant", "content": "first answer"}, {"role": "user", "content": ASK + "\n- x_test.go: TestXStops, gate"}])
+    same(r.sent[2][-2:], [{"role": "assistant", "content": "first answer"}, {"role": "user", "content": ASK + "\n- x_test.go: TestXStops, gate" + END}])
     same((r.out, r.rc, len(r.sent), len(r.asks())), ("last answer\n", 0, 4, 1))
     assert "first answer" in r.err, r.err
     r = Run(ADD, FIRST, LAST, NEVER)
@@ -97,7 +100,7 @@ def by_command():
     """Files a command made count, in folders too, one line for each; an old file beside them and those Go does not build are left out."""
     make = sh("mkdir -p a/b testdata _old .hid; cp old_test.go a/b/retry_queue_test.go; cp old_test.go a/fine_test.go; cp old_test.go testdata/z_test.go; cp old_test.go _old/z_test.go; cp old_test.go .hid/z_test.go; echo >a/b/none_test.go")
     r = Run(make, FIRST, LAST, NEVER, files={"old_test.go": BAD})
-    same(r.asks(), [ASK + "\n- a/b/retry_queue_test.go: TestXStops, gate\n- a/fine_test.go: TestXStops, gate"])
+    same(r.asks(), [ASK + "\n- a/b/retry_queue_test.go: TestXStops, gate\n- a/fine_test.go: TestXStops, gate" + END])
 
 
 def fine_names():
@@ -121,6 +124,17 @@ def outside():
     assert os.path.exists(f"{r.d}/x_test.go")
     r = silent(sh(f"mkdir -p dep/.git; cat >dep/x_test.go <<'E'\n{BAD}E"))
     assert os.path.exists(f"{r.p}/dep/x_test.go")
+
+
+def ignored():
+    """Files git ignores, such as a module cache in the project, are left out, and the run's own file beside them is not."""
+    cache = sh(f"mkdir -p cache/m; cat >cache/m/x_test.go <<'E'\n{BAD}E")
+    for box in "off", None:
+        repo = {"files": {".gitignore": "cache/\n"}, "repo": True, "env": {"AWL_SANDBOX": box}}
+        r = silent(cache, **repo)
+        assert os.path.exists(f"{r.p}/cache/m/x_test.go")
+        r = Run(cache, ADD, FIRST, RENAME, LAST, NEVER, **repo)
+        same((r.asks(), r.out), ([ASK + "\n- x_test.go: TestXStops, gate" + END], "last answer\n"))
 
 
 def subagent():
@@ -206,7 +220,7 @@ def with_doubts():
     same((len(r.sent), len(r.asks()), len(r.asks(3)), len(r.asks(4)), r.out.startswith("last answer\n")), (5, 1, 0, 1, True))
 
 
-CHECKS = [asked_once, by_command, fine_names, was_there, outside, subagent, with_a_person, json_output, answer_stands, no_room, no_snapshot, with_doubts]
+CHECKS = [asked_once, by_command, fine_names, was_there, outside, ignored, subagent, with_a_person, json_output, answer_stands, no_room, no_snapshot, with_doubts]
 
 
 def run(f):

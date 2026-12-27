@@ -696,12 +696,17 @@ In Go every top-level name in a package's test files is shared by all of them. W
 another change adds a test or helper of the same name, the tests of that package no longer build, though both changes are
 right. So when `awl -p` is about to end and the run added a file ending in `_test.go`, awl asks the model, once, to
 rename what is not named the usual Go way yet: a test is `TestSubject_Case`, a helper, type or variable starts with the
-subject of its file in lower case (`retryQueueFixture` in `retry_queue_test.go`). `TestMain`, `init`, `main` and `_` stay as they are.
+subject of its file in lower case (`retryQueueFixture` in `retry_queue_test.go`). `TestMain`, `init`, `main` and `_` stay as
+they are, as do examples (`ExampleParse` says what it documents) and all of `export_test.go`. An ending such as `_linux` or `_amd64` is not part of
+the subject. awl also asks for the final answer again, in full, since the new one takes the place of the old.
 
-- **The answer that stands** is on stdout, the one from before on stderr, as with [doubts](#doubts). It does not need `AWL_DOUBTS`.
+- **The answer that stands** is on stdout, the one from before on stderr, as with [doubts](#doubts); with
+  `--output-format json` the one from before is only in the session file. It does not need `AWL_DOUBTS`.
 - **When not.** A session with a person, a background agent and a subagent are not asked; nor is a run near its step limit,
   its deadline or its token budget. A file that was there when the run began does not count, also when it was changed or moved, nor does
-  one in `testdata`, `vendor`, `node_modules`, a folder whose name starts with `.` or `_`, or another git repository inside the project.
+  one in `testdata`, `vendor`, `node_modules`, a folder whose name starts with `.` or `_`, or another git repository inside the project,
+  nor one that git ignores.
+- **Only the folder awl runs in**, and those below it: started in a subfolder of a repository, awl does not see a test file added elsewhere in it.
 - **How awl knows.** It lists the project's `_test.go` files before the model's first tool call, and again before each
   request after that. A listing that takes too long (0.5 s for the first, 0.1 s later) ends this for the run, and nothing is asked. A test file that a
   command brought in from elsewhere, such as by `git pull`, counts as added.
