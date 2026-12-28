@@ -111,6 +111,7 @@ const usage =
     \\     AWL_VIEW (compact, normal, detailed or behind: how much of the work shows; Ctrl-O cycles)
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default: the view's)
     \\     AWL_THINK_ROWS (reasoning rows at most in peek, 0: off; default: from the window's height)
+    \\     AWL_ANIMATE (off: the marks of what runs stand still)
     \\     AWL_ELIDE (on: trim old tool outputs from 60%; default off, so the cache prefix lasts to the reset)
     \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 85)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
@@ -349,6 +350,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         if (std.mem.eql(u8, s, "keep")) agent.switch_drop = false else if (std.mem.eql(u8, s, "drop")) agent.switch_drop = true else die("AWL_SWITCH_REASONING must be keep or drop, not \"{s}\"", .{s});
     }
     if (sys.getenv("AWL_THINK_ROWS") != null) ui.think_rows = @min(num("AWL_THINK_ROWS", usize, 0), 64);
+    if (sys.getenv("AWL_ANIMATE")) |v| @import("look.zig").animate = !std.mem.eql(u8, v, "off");
     if (sys.getenv("AWL_VIEW")) |v| ui.view = std.meta.stringToEnum(ui.View, v) orelse die("AWL_VIEW must be compact, normal, detailed or behind, not \"{s}\"", .{v});
     ui.think_view = ui.viewThink(ui.view); // AWL_THINK_ROWS=0: the timer only
     if (sys.getenv("AWL_THINK_VIEW")) |v| {
@@ -713,6 +715,7 @@ test {
     _ = @import("look.zig");
     _ = @import("diff.zig");
     _ = @import("ledger.zig");
+    _ = @import("progress.zig");
     _ = @import("buf.zig");
     _ = @import("redact.zig");
     _ = @import("http.zig");
@@ -754,6 +757,7 @@ test {
     _ = @import("selcopy.zig");
     _ = @import("marked.zig");
     _ = @import("terminal.zig");
+    _ = @import("progress_test.zig");
     _ = @import("settings_test.zig");
     _ = @import("setup_test.zig");
     _ = @import("quota_test.zig");

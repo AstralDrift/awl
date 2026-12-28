@@ -207,7 +207,7 @@ port = srv.stdout.readline().decode().strip()
 # No check reads the user's real clipboard (Ctrl-V would find a screenshot there): no display at all;
 # images() sets WAYLAND_DISPLAY with its own fake wl-paste.
 env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "WAYLAND_DISPLAY", "DISPLAY")}
-env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ACCOUNTS="off")  # no quota tool, no calls to a real account
+env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ANIMATE="off", AWL_ACCOUNTS="off")  # marks stand still, no quota tool, no calls to a real account
 # No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
 # there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
 # lib.sh has made one already).
@@ -2858,7 +2858,7 @@ def todo_panel():
         s = Screen(24, 80)
         s.feed(out)
         return "\n".join(s.lines)
-    pinned = until(lambda: b"until [ -e seen ]" in out and all(x in on_screen() for x in ("1 done", "► fix tokenize", " WORKING ", "until [ -e seen ]")))
+    pinned = until(lambda: b"until [ -e seen ]" in out and all(x in on_screen() for x in ("1 of 3 done", "► fix tokenize", " WORKING ", "until [ -e seen ]")))
     shown = on_screen()
     open(os.path.join(d, "seen"), "w").close()
     until(lambda: b"panel done" in out)
@@ -5735,6 +5735,60 @@ class Drive:
 
 def bash_calls(*commands):
     return {"tool_calls": [{"name": "bash", "arguments": c if isinstance(c, dict) else {"command": c}} for c in commands]}
+
+
+def plan_progress():
+    """While a plan is worked on: a bar with a part for each item, the time on the one in progress, marks that move,
+    and how much of the plan is done on the turn's last row. What is printed holds no moving mark."""
+    spins = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
+    items = lambda *st: {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": t, "status": s} for t, s in zip(("read the parser", "fix tokenize", "add a test"), st)]}}]}
+    wait = lambda f: {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e %s ]; do sleep 0.1; done" % f}}]}
+    turns = [items("done", "doing", "pending"), wait("one"), items("done", "done", "doing"), wait("two"), {"content": "stopped early"}, {"content": "no plan here"}]
+    part = lambda *thick: " ".join(("\u2501" if t else "\u2500") * 12 for t in thick)
+    for how, marks in (("on", spins), ("off", "\u25ba")):
+        x = Tui(turns, rows=30, cols=80, AWL_ANIMATE=how)
+
+        def screen():
+            s = Screen(30, 80)
+            s.feed(x.out)
+            return [l.rstrip() for l in s.lines]
+
+        def until(*pats, t=8.0):
+            end = time.time() + t
+            while time.time() < end:
+                rows = screen()
+                if all(any(re.fullmatch(p, l) for l in rows) for p in pats):
+                    return True
+                time.sleep(0.05)
+            return False
+
+        x.send("go\r")
+        first = until("     %s  1 of 3 done" % part(1, 1, 0), " [%s] run +until \\[ -e one .*" % marks, "     [%s] fix tokenize +[1-9]s" % marks, "     \u25cb add a test")
+        rows = screen()
+        used = set()
+        end = time.time() + 5
+        while len(used) < 4 and time.time() < end:
+            used |= {l[1] for l in screen() if re.match(" . run +until", l)}
+            time.sleep(0.05)
+        check("plan in progress (marks %s): a bar with a part for each item, and the time on the current one" % how, first, rows)
+        check("plan in progress (marks %s): the mark of a running call %s" % (how, "moves" if how == "on" else "stands still"), len(used) >= 4 and used <= set(spins) if how == "on" else used == {"\u25ba"}, used)
+        open(os.path.join(x.d, "one"), "w").close()
+        second = until("     %s  2 of 3 done" % part(1, 1, 1), "     [%s] add a test( +\\ds)?" % marks)
+        check("plan in progress (marks %s): the bar and the clock go on with the plan" % how, second, screen())
+        open(os.path.join(x.d, "two"), "w").close()
+        ended = until("   \u2500\u2500 done \u00b7 4 calls \u00b7 plan 2 of 3 \u2500.*")
+        prompts(x, 2)
+        rows = screen()
+        check("plan in progress (marks %s): the last row says how much is done, and no live mark or bar is left" % how, ended and not any(re.search("[%s\u25ba\u2501]" % spins, l) for l in rows), rows)
+        x.send("more\r")
+        x.until("no plan here")
+        prompts(x, 3)
+        last = [l for l in screen() if l.startswith("   \u2500\u2500 done")]
+        check("plan in progress (marks %s): a turn that did not touch the plan does not count it" % how, len(last) == 2 and "plan" not in last[-1], last)
+        x.close()
+
+
+plan_progress()
 
 
 def undo_then_quit():
