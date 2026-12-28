@@ -1,0 +1,1 @@
+- `edit`: when `old_string` is in several places, the error names their lines (the first five, then how many more) and says that `replace_all: true` changes them all.

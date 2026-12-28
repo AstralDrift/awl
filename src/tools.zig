@@ -3443,6 +3443,30 @@ pub fn isGuarded(path: []const u8) bool {
 }
 var dry = false;
 
+fn sayPlaces(bytes: []const u8, old: []const u8, path: []const u8, out: *Buf) void {
+    var named: [5]usize = undefined;
+    var places: usize = 0;
+    var lines: usize = 0;
+    var line: usize = 1;
+    var last: usize = 0;
+    var seen: usize = 0;
+    var pos: usize = 0;
+    const step = if (std.mem.count(u8, bytes, old) > 1) old.len else 1;
+    while (std.mem.indexOfPos(u8, bytes, pos, old)) |i| : (pos = i + step) {
+        line += std.mem.count(u8, bytes[seen..i], "\n");
+        seen = i;
+        places += 1;
+        if (line != last) {
+            if (lines < named.len) named[lines] = line;
+            lines += 1;
+            last = line;
+        }
+    }
+    out.print("old_string matches {d} places in {s}, on line{s} ", .{ places, path, if (lines == 1) "" else "s" });
+    for (named[0..@min(lines, named.len)], 0..) |n, k| out.print("{s}{d}", .{ if (k == 0) "" else ", ", n });
+    if (lines > named.len) out.print(" and {d} more", .{lines - named.len});
+}
+
 fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool, out: *Buf) bool {
     var at: [max_edits]usize = undefined; // match offset per pair
     for (pairs, 0..) |p, k| {
@@ -3456,8 +3480,9 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
         };
         if (std.mem.indexOfPos(u8, bytes, i + 1, p.old) != null) {
             editLabel(k, pairs.len, out);
-            out.print("old_string matches {d} places in {s}. Add surrounding lines to make it unique.", .{ std.mem.count(u8, bytes, p.old), path });
-            if (pairs.len > 1) out.add(" No changes were made.");
+            sayPlaces(bytes, p.old, path, out);
+            out.add(". Add surrounding lines to make it unique, or change them all with replace_all: true");
+            out.add(if (pairs.len > 1) " in a call of its own. No changes were made." else ".");
             return false;
         }
         at[k] = i;
@@ -5742,7 +5767,8 @@ test "edit: several changes in one call, all or nothing" {
     // ambiguous old_string names the edit
     out.reset();
     try t.expect(!editFile(f, &.{ .{ .old = "c = 3", .new = "C" }, .{ .old = " = ", .new = "=" } }, &out));
-    try t.expect(std.mem.startsWith(u8, out.items(), "edit 2 of 2: old_string matches 5 places"));
+    var want: [400]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&want, "edit 2 of 2: old_string matches 5 places in {s}, on lines 1, 2, 3, 4, 5. Add surrounding lines to make it unique, or change them all with replace_all: true in a call of its own. No changes were made.", .{f}), out.items());
     try t.expectEqualStrings("a = 10\na2 = 11\nb = 2\nc = 3\nd = 40\n", try sys.readFile(f, &fb));
 }
 
@@ -5980,6 +6006,27 @@ test "edit replace_all" {
     out.reset();
     try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"q\",\"new_string\":\"Q\",\"replace_all\":true}}", .{f}), &out)).ok);
     try t.expect(std.mem.indexOf(u8, out.items(), "replaced 5 occurrences in ") != null and std.mem.indexOf(u8, out.items(), " (the first 3 shown):\n1→Q\n\n3→\nQ\n\n6→\nQ\n\n") != null);
+    var want: [400]u8 = undefined;
+    for ([_][3][]const u8{
+        .{ "x\nq q\nq\n", "3 places", "lines 2, 3" },
+        .{ "x\nq q\n", "2 places", "line 2" },
+        .{ "q\n" ** 8, "8 places", "lines 1, 2, 3, 4, 5 and 3 more" },
+    }) |c| {
+        out.reset();
+        try t.expect(write(f, &.{c[0]}, &out));
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"q\",\"new_string\":\"Q\"}}", .{f}), &out)).ok);
+        try t.expectEqualStrings(try std.fmt.bufPrint(&want, "old_string matches {s} in {s}, on {s}. Add surrounding lines to make it unique, or change them all with replace_all: true.", .{ c[1], f, c[2] }), out.items());
+    }
+    for ([_][3][]const u8{
+        .{ "a\n\n\n\n\nb\n\nc", "\n\n", "3 places in f, on lines 1, 3, 6" },
+        .{ "x\n        y\n", "    ", "2 places in f, on line 2" },
+        .{ "x\naaa", "aa", "2 places in f, on line 2" },
+    }) |c| {
+        out.reset();
+        sayPlaces(c[0], c[1], "f", &out);
+        try t.expectEqualStrings(c[2], out.items()["old_string matches ".len..]);
+    }
 }
 
 test "an edit's result shows the changed lines as the file now reads" {
