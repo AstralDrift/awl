@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Context-strategy A/B table: one row per harness (awl = compact, awl-fresh, awl-async).
+"""Context-strategy A/B table, historical: made for awl up to v0.8.0, which had AWL_CTX_MODE (compact or fresh; before
+v0.6.0 async too). A later awl has only fresh, so there is no mode left to compare; AWL_ELIDE and AWL_RESET_AT still differ.
 
   arena/ctx_ab.py results/A.jsonl [results/B.jsonl ...] [--tasks a,b | --exclude a,b] [--engine CONTAINER] [--runs]
 
-Per mode, over every run in the given results files: pass, recall (task probe.sh passed, over runs that
+A row is one harness, awl version and strategy, as run.py recorded it in the results file ("context"). Files from before
+that record say "not recorded (awl VERSION)": what their runs used cannot be told from them. Rows with the same recorded
+strategy are no A/B of it: nothing is printed then, and the exit code is 1.
+Per row, over every run in the given results files: pass, recall (task probe.sh passed, over runs that
 have one), mean wall s, mean prompt tokens split cached/uncached, completion tokens, turns (requests),
 retrievals (tool calls that read the session view or session files), resets (compactions, fresh
 contexts, swapped summaries, from the run log) and, for async, background summaries started/used/failed.
@@ -92,6 +96,18 @@ def retrievals(f):
     return n
 
 
+def label(h, meta):
+    """(row name, recorded strategy or None) of harness h's runs in the results file with this meta record."""
+    if not h.startswith("awl"):
+        return h, None
+    v, c = (meta.get("versions") or {}).get(h) or "awl, version unknown", meta.get("context")
+    v = v if v.startswith("awl") else "awl " + v
+    if not c:
+        return f"{h}: not recorded ({v})", None
+    s = f"{c['mode']}, elide {c['elide']}, reset at {c['reset_at']}%"
+    return f"{h}: {s} ({v})", s
+
+
 def main():
     files = [a for a in sys.argv[1:] if a.endswith(".jsonl")]
     container = arg("--engine", None) or engine_name()
@@ -128,17 +144,25 @@ def main():
             r["bg"] = "/".join(str(len(re.findall(v, text))) for v in BG.values())  # async: background summaries started/used/failed
             wd = os.path.join("/tmp/awl-arena", meta.get("ts", ""), rid)  # run.py: SANDBOX/<ts>/<rid>
             r["retrievals"] = retrievals(session_of(wd, reqs[0]["t0"], reqs[-1]["t0"] + reqs[-1]["model_s"])) if reqs else 0
+            r["row"], r["strategy"] = label(r["harness"], meta)
             runs.append(r)
+    names = {}
+    for r in runs:
+        if r["strategy"]:
+            names.setdefault(r["strategy"], set()).add(r["row"])
+    same = [n for n in names.values() if len(n) > 1]
+    if same:
+        sys.exit("\n".join("ctx_ab: the same context strategy, so no comparison of strategies: " + " | ".join(sorted(n)) for n in same))
     if "--runs" in sys.argv:
         for r in runs:
             print(f"{r['harness']:10} {r['task']:9} {r['rep']} {'PASS' if r['success'] else 'fail':4} probe={r.get('probe')} "
                   f"{r['wall_s']:7.1f}s turns={r['turns']:3} prompt={r['prompt_tokens']} cached={r['cached']} uncached={r['uncached']} "
                   f"compl={r['completion_tokens']} resets={r['resets']} bg={r['bg']} retr={r['retrievals']} {r['why'][:60]} {r['warn']}")
         print()
-    print("| mode | runs | pass | recall | wall s | prompt tok cached / uncached | completion tok | turns | retrievals | resets | bg summaries started/used/failed |")
+    print("| harness: strategy | runs | pass | recall | wall s | prompt tok cached / uncached | completion tok | turns | retrievals | resets | bg summaries started/used/failed |")
     print("|---|---|---|---|---|---|---|---|---|---|---|")
-    for h in sorted({r["harness"] for r in runs}):
-        rs = [r for r in runs if r["harness"] == h]
+    for h in sorted({r["row"] for r in runs}):
+        rs = [r for r in runs if r["row"] == h]
         n = len(rs)
         probes = [r["probe"] for r in rs if r.get("probe") is not None]
         mean = lambda k: sum(r[k] for r in rs) / n

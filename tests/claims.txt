@@ -4,7 +4,7 @@
 tests/arch.sh | tests/sandbox.sh zig-out/bin/awl | every suite passes on Arch Linux, the sandbox suite among them (CI arch jobs, on every change)
 tests/parts_test.sh | a release that does not wait for a part | aarch64 is tested before a release: the Release workflow stops when an aarch64 suite or sandbox job has not passed on the commit
 .github/workflows/ci.yml | with no set-up and the protection on | Ubuntu 26.04: the sandbox starts with no set-up and the protection on, and its suite passes there
-tests/sandbox.sh | ESCAPED-net | commands have no network
+tests/sandbox.sh | INSIDE-netless | commands have no network
 tests/sandbox.sh | ESCAPED-hostlocal | commands cannot reach the host's localhost
 tests/sandbox.sh | ESCAPED-metadata | commands have no route to the cloud metadata address
 tests/sandbox.sh | INSIDE-shared | commands share a private localhost: a background server is reachable from the next command
@@ -149,7 +149,7 @@ tests/sandbox.sh | ESCAPED-viewwrite | this run's session view is read-only to c
 tests/sandbox.sh | ESCAPED-sessionwrite | commands cannot change, truncate or delete a session file, this run's record included
 tests/sandbox.sh | read and rg hide other sessions | read and searches through bash refuse other sessions
 tests/sandbox.sh | ESCAPED-runuser | /run/user (the user's bus and sockets) is hidden
-tests/sandbox.sh | ESCAPED-dbus | the user's D-Bus session is unreachable
+tests/sandbox.sh | ESCAPED-runuser | the user's D-Bus session is unreachable
 tests/sandbox.sh | sockets in /tmp hidden two levels deep | sockets under /tmp are hidden two levels deep
 tests/sandbox.sh | AWL_SANDBOX_SOCKETS leaves exactly | AWL_SANDBOX_SOCKETS keeps the named sockets reachable
 tests/sandbox.sh | INSIDE-made | commands can write in the project
@@ -267,7 +267,7 @@ tests/sandbox.sh | AWL_SANDBOX_HOME shows the named folders | AWL_SANDBOX_HOME s
 tests/sandbox.sh | AWL_SANDBOX_HOME shows a secret folder | AWL_SANDBOX_HOME can name a known secret itself
 tests/sandbox.sh | is refused with a warning and shows nothing | a relative or ~ entry in AWL_SANDBOX_HOME is used nowhere, with a warning
 tests/sandbox.sh | the hint names the link, never where it leads | a hint names the path as given, not where a link in the home leads
-tests/sandbox.sh | shows the whole home | AWL_SANDBOX_HOME=$HOME shows everything but the known secrets
+tests/sandbox.sh | shows the whole home but the known secrets | AWL_SANDBOX_HOME=$HOME shows everything but the known secrets
 tests/sandbox.sh | your own skills can be read | ~/.agents/skills and what its links lead to can be read
 tests/sandbox.sh | the credentials beside them stay hidden | toolchains on PATH work without showing what is beside them
 tests/sandbox.sh | a link in a writable cache opens nothing | a link in a writable place is not followed when the home is put back
@@ -298,7 +298,6 @@ tests/sandbox.sh | a background agent with no session file does not start | a ba
 tests/sandbox.sh | saying /mode auto does not change | a background agent's prompt and messages cannot change its mode
 tests/sandbox.sh | ESCAPED-viewforge | tool output cannot forge a message header in the session view
 tests/sandbox.sh | tool output cannot add a message to a resumed | tool output cannot add a message to a resumed session
-tests/doubts.py | def planted | an open doubt in the note after a context reset cannot close a part of it or start a checklist
 tests/sandbox.sh | ESCAPED-homeskills | skills, prompts, AGENTS.md and the trust file in the home folder are read-only to commands
 tests/tui.py | an allowed prefix does not carry over | a background agent inherits the mode, not an allowed prefix
 tests/tui.py | p: what it allowed ends with /new | what `p` allowed asks again after /new
@@ -415,7 +414,7 @@ tests/e2e.sh | a result that prints awl's own lines stays one tool result | an M
 tests/e2e.sh | the config's env goes to the server only | an MCP server's env from its config does not reach the model
 tests/e2e.sh | the server's stderr goes to its log, not the terminal | an MCP server's stderr goes to a log in awl's session folder
 tests/e2e.sh | the server ends with awl | MCP servers end with awl
-tests/sandbox.sh | AWL_SANDBOX_HIDE: commands and read see nothing of the hidden paths, through links too | AWL_SANDBOX_HIDE: a hidden file or folder is empty to commands (cat, ls, grep -r, a link to it, a missing one made or one replaced outside awl while it runs) and refused by read
+tests/sandbox.sh | AWL_SANDBOX_HIDE: commands and read see nothing of the hidden paths, through links too | AWL_SANDBOX_HIDE: a hidden file or folder is empty to commands (cat, ls, grep -r, a link to it, or one replaced outside awl while it runs) and refused by read
 tests/sandbox.sh | AWL_SANDBOX_HIDE: commands cannot change, remove, link or move a hidden path or a folder above it | AWL_SANDBOX_HIDE: commands cannot write, remove, rename, hard-link or unmount a hidden path, nor rename a folder above it
 tests/sandbox.sh | AWL_SANDBOX_HIDE: read, write and edit refuse, and say why | AWL_SANDBOX_HIDE: read, write and edit refuse a hidden path, through links, and say it is hidden by AWL_SANDBOX_HIDE
 tests/sandbox.sh | awl exits, nothing runs | AWL_SANDBOX_HIDE: an entry that starts with ~, holds the project or does not fit stops awl (exit 2) before anything runs
@@ -427,7 +426,7 @@ tests/tui.py | AWL_SANDBOX_HIDE: an @file of a hidden path is not attached, and 
 src/tools.zig | AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox | AWL_SANDBOX_HIDE: a symbolic link at a hidden path or on the way to it made since awl started, or a second name of a hidden file, stops every command until the user removes it; read, write and edit refuse where it leads
 tests/sandbox.sh | a background command running when the user saves a hidden file by renaming is stopped, and the model told why | AWL_SANDBOX_HIDE: a hidden path made, removed or replaced while awl runs stops the sandbox (background jobs too) and the tool result says why; the next command gets a new one
 tests/sandbox.sh | a hidden AGENTS.md or skill is not loaded into the prompt | AWL_SANDBOX_HIDE: AGENTS.md, GEMINI.md, skills and prompt files in a hidden path never reach the model
-tests/sandbox.sh | a hidden path git tracks is named at the start; the model is told not to remove it from git | AWL_SANDBOX_HIDE: a hidden path git tracks or would add is named at the start; the model is told git commands on hidden paths fail and not to remove them from git
+tests/sandbox.sh | a hidden path git tracks or would add is named at the start; the model is told not to remove it from git | AWL_SANDBOX_HIDE: a hidden path git tracks or would add is named at the start; the model is told git commands on hidden paths fail and not to remove them from git
 tests/tui.py | AWL_SANDBOX_HIDE: the welcome lists the hidden paths, resolved | AWL_SANDBOX_HIDE: the TUI welcome lists the hidden paths as resolved
 tests/sandbox.sh | the user's own links from before awl started work, named at the start; where they lead is hidden | AWL_SANDBOX_HIDE: the user's own links from before awl started are followed, and where they lead is hidden to commands and the tools
 src/tools.zig | AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox | AWL_SANDBOX_HIDE: every link made since awl started is named in the refusal, not only the first
@@ -497,7 +496,8 @@ tests/e2e.sh | a prompt file a command makes is moved aside, one there is read-o
 tests/sandbox.sh | tmux started while awl runs, and again after its folder was removed | tmux's control socket is out of reach of commands, of a server started after awl too
 tests/sandbox.sh | Herdr's socket, the project being the home folder | Herdr's control sockets are hidden where commands see its folder; one made since ends the sandbox and is hidden from the next command on; git sees no change
 tests/sandbox.sh | a Herdr session made while awl runs in the home folder | a new Herdr session's sockets are hidden from the next command on
-tests/sandbox.sh | a tmux socket deep in /tmp that TMUX names | the sockets that TMUX, HERDR_SOCKET_PATH and HERDR_CLIENT_SOCKET_PATH name are hidden wherever they are
+tests/sandbox.sh | a tmux socket deep in /tmp that TMUX names | the sockets that TMUX and HERDR_SOCKET_PATH name are hidden wherever they are
+tests/sandbox.sh | a Herdr socket in the project that HERDR_CLIENT_SOCKET_PATH names | the same for the one that HERDR_CLIENT_SOCKET_PATH names
 tests/tui.py | herdr: a report holds the pane, awl's name, a number and the state: no prompt, command or path | what awl itself sends to Herdr is the pane's id, its own name, a number and its state
 tests/tui.py | herdr: a Herdr that hangs holds nothing up | a Herdr that hangs or is gone does not hold awl up
 tests/sandbox.sh | no inotify instance left: commands run | without inotify commands run, and a new terminal socket is still hidden from the next command on

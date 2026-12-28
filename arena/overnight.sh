@@ -49,6 +49,14 @@ preflight() {
   done
   (cd "$HERE/.." && Z=$(mise where zig) && PATH="$Z:$PATH" zig build -Doptimize=ReleaseSmall) ||
     { echo "preflight: awl does not build"; bad=1; }
+  if [ -n "${AWL_CTX_MODE:-}" ]; then # tb.sh would refuse each arm whose awl does not know it, hours into the night
+    for r in "${HARNESSES[@]}"; do
+      case $r in awl) n=$HERE/.. ;; awl-lean) n=${AWL_LEAN_SRC:-/no/AWL_LEAN_SRC} ;; *) continue ;; esac
+      [ "$r" = awl ] || (cd "$n" && Z=$(mise where zig) && PATH="$Z:$PATH" zig build -Doptimize=ReleaseSmall) ||
+        { echo "preflight: $r does not build"; bad=1; continue; }
+      n=$(python3 ./ctx_mode.py "$n/zig-out/bin/awl" 2>&1 >/dev/null) || { echo "preflight: $n"; bad=1; }
+    done
+  fi
   return $bad
 }
 

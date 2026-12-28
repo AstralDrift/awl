@@ -20,6 +20,9 @@
 #   public tests. terminus-2 runs on the host, so harbor/host-egress.sh maps those names
 #   to 127.0.0.1 for that harbor run only. harbor dataset download is host-side setup
 #   and is not restricted. The model proxy stays on 127.0.0.1.
+#   results/tb/egress/JOB.jsonl keeps the hosts this run configured and, for terminus-2, what host-egress.sh then
+#   saw on the host; harbor/awl_agent.py writes what it saw in a task container to the trial's egress.json. The first
+#   line also has awl's context strategy ("context", from ctx_mode.py). AWL_CTX_MODE with an awl after v0.8.0: exit 2.
 # - TB_N: concurrent trials (default 1: the server answers one request at a time, so a second trial only makes
 #   both wait and makes times noisy). Keep the total across agents run at once
 #   under ~25: each trial gets its own Docker network and the default address pools run out
@@ -112,8 +115,14 @@ sed "s/@NET@/$NET/" "$HERE/harbor/gateway-net.yaml.in" >"$OVERLAY"
 CBASE=http://$PIP:$PORT/run/$RUN # as seen from task containers
 HBASE=http://127.0.0.1:$PORT/run/$RUN # as seen from the host
 export OPENAI_API_KEY=local
-ARGS=(-p "${TB_TASKS:-$TB/tb2/terminal-bench}" -o "$TB/jobs" --job-name "$RUN-$(date +%m%d-%H%M%S)" -n "${TB_N:-1}" -y
+JOB=$RUN-$(date +%m%d-%H%M%S)
+ARGS=(-p "${TB_TASKS:-$TB/tb2/terminal-bench}" -o "$TB/jobs" --job-name "$JOB" -n "${TB_N:-1}" -y
   --extra-docker-compose "$OVERLAY")
+# The proxy sits on the Local AI gateway's Docker network; left running, it blocks the app from removing that network,
+# so the model cannot be restarted ("network ... already exists", 2026-10-27). Stop it when no other job still uses it
+# (match the harbor executable, not any shell whose command text mentions "harbor run").
+stop_proxy() { pgrep -f "bin/harbor run" >/dev/null || docker stop "$PROXY" >/dev/null 2>&1 || true; }
+CONTEXT=null
 Z=$(cd "$REPO" && mise where zig) && export PATH="$Z:$PATH"
 case $AGENT in
 awl|awl-lean)
@@ -121,6 +130,7 @@ awl|awl-lean)
   SRC=$REPO; [ "$AGENT" = awl-lean ] && SRC=${AWL_LEAN_SRC:?tb: awl-lean needs AWL_LEAN_SRC, the checkout to build}
   BIN=$TB/awl-$(git -C "$SRC" rev-parse --short HEAD) # frozen copy for this job
   (cd "$SRC" && zig build -Doptimize=ReleaseSmall) && cp "$SRC/zig-out/bin/awl" "$BIN" || exit 2
+  CONTEXT=$(python3 "$HERE/ctx_mode.py" "$BIN") || { stop_proxy; exit 2; }
   export AWL_BIN=$BIN AWL_TB_URL=$CBASE AWL_TB_MODEL=$MODEL PYTHONPATH=$REPO AWL_MAX_TOKENS=${TB_MAX_OUT:-65536}
   ARGS+=(-a arena.harbor.awl_agent:Awl) ;;
 terminus-2)
@@ -144,14 +154,15 @@ hermes)
   ARGS+=(-a arena.harbor.awl_agent:HermesFixed -m "openai/$MODEL") ;;
 *) echo "tb: unknown agent $AGENT"; exit 2 ;;
 esac
+# Not in the job's folder: Harbor takes one that is there for a job to resume. No record only means that the report says unknown.
+EGRESS=$TB/egress/$JOB.jsonl
+{ mkdir -p "$TB/egress" && printf '{"agent":"%s","configured":[%s],"context":%s}\n' "$AGENT" \
+  "$(sed -n 's/^ *- \("[^":]*\):127\.0\.0\.1"$/\1"/p' "$OVERLAY" | paste -sd,)" "$CONTEXT" >"$EGRESS"; } || true
 rc=0
 if [ "$AGENT" = terminus-2 ]; then
-  "$HERE/harbor/host-egress.sh" harbor run "${ARGS[@]}" "$@" </dev/null || rc=$?
+  EGRESS_RECORD=$EGRESS "$HERE/harbor/host-egress.sh" harbor run "${ARGS[@]}" "$@" </dev/null || rc=$?
 else
   harbor run "${ARGS[@]}" "$@" </dev/null || rc=$?
 fi
-# The proxy sits on the Local AI gateway's Docker network; left running, it blocks the app from removing that network,
-# so the model cannot be restarted ("network ... already exists", 2026-10-27). Stop it when no other job still uses it
-# (match the harbor executable, not any shell whose command text mentions "harbor run").
-pgrep -f "bin/harbor run" >/dev/null || docker stop "$PROXY" >/dev/null 2>&1 || true
+stop_proxy
 exit $rc

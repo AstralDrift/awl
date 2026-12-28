@@ -15,7 +15,6 @@ const quota = @import("quota.zig");
 const image = @import("image.zig");
 const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
-const doubts = @import("doubts.zig");
 const fit = @import("fit.zig");
 const gitlogin = @import("gitlogin.zig");
 
@@ -526,7 +525,7 @@ pub const Tool = enum {
         return if (tool.on()) tool else null;
     }
 };
-pub const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
+const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
 const schema_read =
     \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}}
 ;
@@ -564,8 +563,6 @@ const schema_advisor_b =
 ;
 /// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep), nor agy.
 pub var subagent = false;
-const doubt_status = ",\"doubt\"";
-const doubt_says = "A question that decides whether the work is right and is not settled yet, such as words of the task that can be read two ways, goes on it as a doubt the moment you see it, on a quick fix too: it ends as done, its text naming in `backticks` the command, file or words of the task that settled it and what came out, or as skip, a guess your answer names. ";
 fn placeOf(comptime s: []const u8, comptime mark: []const u8) usize {
     @setEvalBranchQuota(100_000);
     return comptime std.mem.indexOf(u8, s, mark).?;
@@ -591,16 +588,6 @@ fn addSchema(tool: Tool, out: *Buf) void {
             if (@import("plan.zig").on) out.add(@import("plan.zig").schema_then);
             out.add(schema_bash[after_last_property..]);
         },
-        .todo => if (doubts.in_prompt) {
-            const says_at = comptime placeOf(schema_todo, "Keep exactly one item doing.");
-            const last = "\"done\",\"skip\"";
-            const status_at = comptime placeOf(schema_todo, last) + last.len;
-            out.add(schema_todo[0..says_at]);
-            out.add(doubt_says);
-            out.add(schema_todo[says_at..status_at]);
-            out.add(doubt_status);
-            out.add(schema_todo[status_at..]);
-        } else out.add(schema_todo),
         .advisor => out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b }),
         else => out.add(tool.text()),
     }
@@ -2363,7 +2350,7 @@ const arg_aliases = [_][2][]const u8{
     .{ "line_start", "offset" },   .{ "max_lines", "limit" },     .{ "timeout_seconds", "timeout" }, .{ "timeoutSeconds", "timeout" },
 };
 
-pub fn awlName(key: []const u8) ?[]const u8 {
+fn awlName(key: []const u8) ?[]const u8 {
     for (arg_aliases) |al| if (std.mem.eql(u8, al[0], key)) return al[1];
     return null;
 }
@@ -3229,38 +3216,25 @@ fn todo(items: anytype, out: *Buf) ?struct { done: usize, of: usize } {
         out.add("too many items (max 50); group them");
         return null;
     }
-    const marks = [_][2][]const u8{ .{ "pending", "[ ]" }, .{ "doing", "[>]" }, .{ "done", "[x]" }, .{ "skip", "[-]" }, .{ "doubt", "[?]" } };
-    const known = marks[0 .. marks.len - @intFromBool(!doubts.on)];
+    const marks = [_][2][]const u8{ .{ "pending", "[ ]" }, .{ "doing", "[>]" }, .{ "done", "[x]" }, .{ "skip", "[-]" } };
     const mark = struct {
         fn of(status: []const u8, in: []const [2][]const u8) ?[]const u8 {
             return for (in) |k| (if (std.mem.eql(u8, status, k[0])) break k[1]) else null;
         }
     }.of;
-    for (items) |it| if (mark(it.status.v, known) == null) {
-        out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done{s}", .{ it.status.v, it.text.v, if (doubts.on) ", skip or doubt" else " or skip" });
+    for (items) |it| if (mark(it.status.v, &marks) == null) {
+        out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done or skip", .{ it.status.v, it.text.v });
         return null;
     };
     out.add(todo_marker);
     var open: usize = 0;
-    var why = Buf.init(64 << 10);
-    defer why.free();
     for (items) |it| {
-        const m = if (doubts.take(it.text.v, it.status.v, &why)) |d| blk: {
-            out.print("\n{s} D{d} {s}", .{ d.mark(), d.id, d.words() });
-            break :blk d.mark();
-        } else blk: {
-            const m = mark(it.status.v, known).?;
-            out.print("\n{s} {s}", .{ m, it.text.v });
-            break :blk m;
-        };
+        const m = mark(it.status.v, &marks).?;
+        out.print("\n{s} {s}", .{ m, it.text.v });
         open += @intFromBool(m[1] != 'x' and m[1] != '-');
     }
-    const kept = doubts.rest(out);
-    const of = items.len + kept;
-    out.print("\n({d}/{d} done)", .{ of - open - kept, of });
-    doubts.sayLate(&why);
-    out.add(why.items());
-    return .{ .done = of - open - kept, .of = of };
+    out.print("\n({d}/{d} done)", .{ items.len - open, items.len });
+    return .{ .done = items.len - open, .of = items.len };
 }
 
 const max_edits = 64;
@@ -4054,7 +4028,6 @@ pub fn reapJobs(out: *Buf, held: bool) void {
             out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n], note });
         } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n], note });
         if (j.grp == 0) jobEnded(j.id, &j.session, false, if (j.stopped) null else code);
-        if (j.grp == 0 and !j.stopped) doubts.jobCameOut(j.id, code);
         addEnd(.{ .id = j.id, .how = if (j.stopped) .stopped else if (j.grp != 0) .ended else .exited, .code = code, .ms = if (j.t0 > 0) (j.end -| j.t0) / std.time.ns_per_ms else 0 }, j.line[0..j.line_n]);
         if (code > 128) hideStopped(out);
         std.mem.copyBackwards(Job, past[1..], past[0 .. past.len - 1]);
@@ -6139,46 +6112,6 @@ test "todo renders the checklist and rejects unknown statuses" {
     const bad = try run("todo", "{\"items\":[{\"text\":\"x\",\"status\":\"maybe\"}]}", &out);
     try t.expect(!bad.ok);
     try t.expectEqualStrings("unknown status \"maybe\" for \"x\"; use pending, doing, done or skip", out.items());
-}
-
-test "todo with doubts: awl's number and words, one left out put back, and the schema says so only while they are on" {
-    ui.quiet = true;
-    var out = Buf.init(1 << 20);
-    defer out.free();
-    schema(&out);
-    const plain = out.len;
-    try t.expect(std.mem.indexOf(u8, out.items(), "doubt") == null);
-    if (!with_todo) return;
-    doubts.on = true;
-    doubts.in_prompt = true;
-    defer doubts.on = false;
-    defer doubts.in_prompt = false;
-    defer doubts.clear();
-    out.reset();
-    schema(&out);
-    try t.expectEqual(plain + doubt_says.len + doubt_status.len, out.len);
-    try t.expect(std.mem.indexOf(u8, out.items(), "\"enum\":[\"pending\",\"doing\",\"done\",\"skip\",\"doubt\"]") != null);
-    var all = Buf.init(1 << 20);
-    defer all.free();
-    all.byte('[');
-    all.add(out.items());
-    all.byte(']');
-    try t.expect(try std.json.validate(t.allocator, all.items()));
-    out.reset();
-    var r = try run("todo", "{\"items\":[{\"text\":\"are blanks kept?\",\"status\":\"doubt\"},{\"text\":\"write it\",\"status\":\"doing\"}]}", &out);
-    var b: [512]u8 = undefined;
-    const id = doubts.last_id;
-    try t.expectEqualStrings(try std.fmt.bufPrint(&b, "Checklist (current):\n[?] D{d} are blanks kept?\n[>] write it\n(0/2 done)", .{id}), out.items());
-    try t.expectEqual(2, r.open_items.?);
-    out.reset();
-    r = try run("todo", "{\"items\":[{\"text\":\"write it\",\"status\":\"done\"}]}", &out);
-    try t.expectEqualStrings(try std.fmt.bufPrint(&b, "Checklist (current):\n[x] write it\n[?] D{d} are blanks kept?\n(1/2 done)", .{id}), out.items());
-    try t.expectEqualStrings("1/2 done", r.summary[0..r.summary_n]);
-    try t.expectEqual(1, r.open_items.?);
-    out.reset();
-    const bad = try run("todo", "{\"items\":[{\"text\":\"x\",\"status\":\"maybe\"}]}", &out);
-    try t.expect(!bad.ok);
-    try t.expectEqualStrings("unknown status \"maybe\" for \"x\"; use pending, doing, done, skip or doubt", out.items());
 }
 
 test "background jobs: start, log, exit notice, kill on exit" {

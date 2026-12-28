@@ -216,6 +216,64 @@ with tempfile.TemporaryDirectory() as tb:
     check("an unfinished trial that does not say its benchmark is not taken for a second one",
           cell.get("t4") == ["U"] and not any("leaderboard does" in ln for ln in out), "\n".join(out) + err)
 
+# what is on record about each job's network map: tb.sh's own record, and what was seen in the containers and on the host
+with tempfile.TemporaryDirectory() as tb:
+    GOOD, BAD = {"mapped": ["github.com", "hf.co"], "not_mapped": []}, {"mapped": ["hf.co"], "not_mapped": ["github.com"]}
+
+    def job(name, records, *lines):
+        """One trial per record (an object, raw text, or None for no egress.json), and the lines of tb.sh's record."""
+        for i, r in enumerate(records):
+            trial(os.path.join(tb, "jobs", name), f"t{i}", 0, "pass")
+            if r is not None:
+                open(os.path.join(tb, "jobs", name, f"t{i}__0", "egress.json"), "w").write(r if isinstance(r, str) else json.dumps(r))
+        if lines:
+            os.makedirs(os.path.join(tb, "egress"), exist_ok=True)
+            open(os.path.join(tb, "egress", name + ".jsonl"), "w").write("".join(x + "\n" for x in lines))
+        return name
+
+    def egress(*names):
+        """The report's egress lines, one per job, and whether its note on the map is there."""
+        p = subprocess.run([sys.executable, os.path.join(HERE, "tb_report.py"), *names], capture_output=True, text=True,
+                           env={**os.environ, "TB_RESULTS": tb})
+        return [ln.split("trial egress: ")[1] for ln in p.stdout.splitlines() if "trial egress: " in ln], "a raw IP is not blocked" in p.stdout, p.stdout + p.stderr
+
+    def conf(agent):
+        return json.dumps({"agent": agent, "configured": ["github.com", "hf.co"]})
+
+    none = job("terminus-2-1227-000000", [None, None])
+    lines, note, out = egress(none)
+    check("a job with no record is unknown, and no restriction is claimed", lines == ["unknown"] and not note
+          and not any(x in out for x in ("127.0.0.1", "verified", "github.com", "on the host")), out)
+    good = job("awl-1227-000000", [GOOD] * 3, conf("awl"))
+    lines, note, out = egress(good)
+    check("a job whose trials all saw the map is verified, and a raw IP is named as not blocked",
+          lines == ["verified for 3 of 3 trials"] and note, out)
+    mixed = job("awl-1227-000001", [GOOD, BAD, None, "{}", '{"mapped": ["github', "[1]"], conf("awl"))
+    lines, note, out = egress(mixed)
+    check("trials of one job that differ are counted apart, and one whose check failed is named",
+          lines == ["verified for 1 of 6 trials; failed for 1 of 6 trials (t1__0: 1 of 2 names not mapped); "
+                    "configured, not observed for 4 of 6 trials"], out)
+    check("a failed check leaves the trial's result as it was", "6/6 pass" in out, out)
+    lines, note, out = egress(job("awl-1227-000002", [GOOD, None]))
+    check("without tb.sh's record, a trial that saw nothing is unknown, not configured",
+          lines == ["verified for 1 of 2 trials; unknown for 1 of 2 trials"], out)
+    ran = [job(f"terminus-2-1227-00001{i}", [None], conf("terminus-2"), *more) for i, more in enumerate(
+        ([], [json.dumps(GOOD)], [json.dumps(BAD)], ['{"mapped": ["gith']))]
+    lines, note, out = egress(*ran)
+    check("terminus-2: its container is configured, not observed; its host side is what was seen there", lines == [
+        "configured, not observed; terminus-2 on the host: " + x for x in (
+            "not observed", "verified for 1 of 1 runs", "failed for 1 of 1 runs (harbor run: 1 of 2 names not mapped)", "not observed")], out)
+    lines, note, out = egress(job("terminus-2-1227-000020", [None], json.dumps(GOOD)))
+    check("terminus-2: what was seen on the host is shown also when tb.sh left no record",
+          lines == ["unknown; terminus-2 on the host: verified for 1 of 1 runs"] and note, out)
+    path = os.path.join(tb, "jobs", ran[1])
+    lines, note, out = egress(ran[1], ran[1] + "/", path, path + "/")
+    check("a job named by its folder's path, or with a slash at the end, has the same record",
+          len(lines) == 4 and set(lines) == {"configured, not observed; terminus-2 on the host: verified for 1 of 1 runs"}, out)
+    lines, note, out = egress(none, good, mixed)
+    check("jobs in different states each have their own line", len(lines) == 3 and lines[0] == "unknown"
+          and lines[1] == "verified for 3 of 3 trials" and "failed for 1" in lines[2], out)
+
 # tb.sh against stubs: the run's name on each upstream, with a tag and without. No Docker, no Harbor, no model.
 with tempfile.TemporaryDirectory() as w:
     os.makedirs(os.path.join(w, "arena", "harbor"))
@@ -225,19 +283,23 @@ with tempfile.TemporaryDirectory() as w:
         os.makedirs(os.path.dirname(os.path.join(w, "home/.local/state", f)))
         open(os.path.join(w, "home/.local/state", f), "w").write("k\n")
     stubs = {"docker": 'case "$1 $*" in ps*) echo x-gateway ;; "inspect "*IPAddress*) echo 10.0.0.2 ;; "inspect "*) echo net ;; esac',
-             "harbor": 'echo "url=$OPENAI_BASE_URL $*"', "mise": "echo /none", "sleep": ":", "pgrep": "exit 1",
+             "host-egress.sh": 'echo "url= EGRESS_RECORD=$EGRESS_RECORD $*"', "harbor": 'echo "url=$OPENAI_BASE_URL $*"', "mise": "echo /none", "sleep": ":", "pgrep": "exit 1",
              "curl": """echo '{"data": [{"id": "m", "max_model_len": 1000}]}'"""}
     os.makedirs(os.path.join(w, "bin"))
     for name, body in stubs.items():
         open(os.path.join(w, "bin", name), "w").write(f"#!/bin/bash\n{body}\n")
         os.chmod(os.path.join(w, "bin", name), 0o755)
+    os.rename(os.path.join(w, "bin", "host-egress.sh"), os.path.join(w, "arena", "harbor", "host-egress.sh"))
 
-    def names(upstream, tag):
-        """(job name without its time, run name in the proxy's URL) that tb.sh gives Harbor."""
+    def start(upstream, tag, agent="pi"):
         env = {k: v for k, v in os.environ.items() if not k.startswith("TB_")}
         env.update(HOME=os.path.join(w, "home"), PATH=os.path.join(w, "bin") + os.pathsep + os.environ["PATH"], TB_UPSTREAM=upstream,
                    **({"TB_TAG": tag} if tag else {}))
-        p = subprocess.run(["bash", os.path.join(w, "arena", "tb.sh"), "pi"], capture_output=True, text=True, env=env)
+        return subprocess.run(["bash", os.path.join(w, "arena", "tb.sh"), agent], capture_output=True, text=True, env=env)
+
+    def names(upstream, tag):
+        """(job name without its time, run name in the proxy's URL) that tb.sh gives Harbor."""
+        p = start(upstream, tag)
         words = p.stdout.split()
         if "--job-name" not in words:
             return p.stdout + p.stderr
@@ -247,5 +309,19 @@ with tempfile.TemporaryDirectory() as w:
         got = names(up, ""), names(up, "a"), names(up, "b")
         check(f"tb.sh on {up}: a tag is in the job's name and in the proxy log's",
               got == ((plain, plain), (f"{plain}-a", f"{plain}-a"), (f"{plain}-b", f"{plain}-b")), got)
+    overlay = open(os.path.join(HERE, "harbor", "gateway-net.yaml.in")).read()
+    for agent in ("pi", "terminus-2"):
+        p = start("local", "egress", agent)
+        words = p.stdout.split()
+        path = os.path.join(w, "arena/results/tb/egress", words[words.index("--job-name") + 1] + ".jsonl") if "--job-name" in words else ""
+        rec = json.load(open(path)) if os.path.isfile(path) else {}
+        check(f"tb.sh {agent}: the hosts it configured are on record under the job's name", rec.get("agent") == agent and "github.com" in rec["configured"]
+              and [f'      - "{h}:127.0.0.1"' for h in rec["configured"]] == [ln for ln in overlay.splitlines() if ln.endswith(':127.0.0.1"')], (rec, p.stdout + p.stderr))
+        if agent == "terminus-2":
+            check("tb.sh terminus-2: the host side's check goes into the same record", f"EGRESS_RECORD={path}" in words, p.stdout)
+    shutil.rmtree(os.path.join(w, "arena/results/tb/egress"), ignore_errors=True)
+    open(os.path.join(w, "arena/results/tb/egress"), "w").close()  # a file, so no record can be written
+    p = start("local", "norecord")
+    check("tb.sh runs the job when it cannot write that record", p.returncode == 0 and "--job-name" in p.stdout, p.stdout + p.stderr)
 
 sys.exit(1 if fails else 0)

@@ -35,6 +35,7 @@ ROOTS = ("src/", "tests/", "scripts/", "arena/", "docs/", ".github/")
 OUTPUT = ("arena/results", "arena/recordings")  # written by runs, named in .gitignore
 # Named in a design that is not built: the file says so itself.
 PROPOSED = {"AWL_EXEC"}  # docs/nested-sandbox.md, option C
+RETIRED = {("docs/settings.md", "AWL_CTX_MODE")}  # the one place that says what became of a removed setting
 BUILTIN = {"install", "uninstall"}  # steps every build.zig has
 ELSEWHERE = {"docs/awl.md"}  # a file of another project (Hearth), named in docs/nested-sandbox.md
 
@@ -92,6 +93,8 @@ for f in FILES:
             bad.append("%s links to %s#%s, and no heading there has that id" % (f, to, part))
     for v in sorted(set(re.findall(r"\bAWL_[A-Z0-9_]+\*?", t)) - settings):
         if v.endswith("*") and any(s.startswith(v[:-1]) for s in settings):  # `AWL_SANDBOX_*`: a family
+            continue
+        if (f, v) in RETIRED:
             continue
         bad.append("%s names %s, which src/ does not read" % (f, v.rstrip("*")))
     for s in sorted(set(re.findall(r"zig build ([a-z0-9_][a-z0-9_-]*)", t)) - steps):
