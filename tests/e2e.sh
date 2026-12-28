@@ -69,6 +69,12 @@ doubted() {
 }
 beside doubted
 
+# 8zz2. names in Go test files that `awl -p` added: the model is asked once to rename those another change could add too
+go_names() {
+  python3 "$HERE/gonames.py" "$AWL" >"$W/gonames.out" 2>&1 && ok "names in new Go tests ($(grep -c '^ok' "$W/gonames.out") checks)" || bad "names in new Go tests" "$(grep FAIL "$W/gonames.out" || tail -n 15 "$W/gonames.out")"
+}
+beside go_names
+
 # 3b2's dead connection: one that died without a word is found long before AWL_TIMEOUT (600 s by default), and the
 # request goes again on a new one. It takes 40 s (in a network of its own, where the server may drop a connection's packets)
 dead_connection() {
@@ -2700,7 +2706,7 @@ t0=$(date +%s%N)
 out=$(cd "$W" && AWL_URL=http://127.0.0.1:$(cat "$W/deaf.port") AWL_MODEL=m AWL_CTX=9000000 AWL_TIMEOUT=1 AWL_RETRIES=0 timeout -k 1 20 "$AWL" --sub <"$W/big.txt" 2>&1)
 rc=$?
 ms=$((($(date +%s%N) - t0) / 1000000))
-[ $rc -eq 1 ] && [ $ms -le 9000 ] && ok "AWL_TIMEOUT=1: a server that does not read the request is given up on ($ms ms)" || bad "AWL_TIMEOUT while sending" "rc=$rc after $ms ms: ${out:0:300}"
+[ $rc -eq 1 ] && [ $ms -ge 900 ] && [ $ms -le 9000 ] && [ -e "$W/deaf.in" ] && [[ "$out" == *"no data from the model"*"(AWL_TIMEOUT); giving up"* ]] && ok "AWL_TIMEOUT=1: a server that does not read the request is given up on ($ms ms)" || bad "AWL_TIMEOUT while sending" "rc=$rc after $ms ms: ${out:0:300}"
 rm -f "$W/deaf.in" # (the run before made it)
 (cd "$W" && AWL_URL=http://127.0.0.1:$(cat "$W/deaf.port") AWL_MODEL=m AWL_CTX=9000000 AWL_TIMEOUT=20 exec "$AWL" --sub <"$W/big.txt" >/dev/null 2>&1) &
 apid=$!
@@ -2839,10 +2845,13 @@ serve "$W/long.json"
 out=$(cd "$W" && AWL_TIMEOUT=2098 AWL_RETRIES=0 "$AWL" -p hi 2>&1)
 [ "$out" = "slow but fine" ] && ok "AWL_TIMEOUT=2098: a reply that takes 2 s is waited for" || bad "AWL_TIMEOUT=2098" "$out"
 # AWL_TIMEOUT=0 (no wait limit) with a deadline: the report's wait for data still ends at the deadline
-serve "$W/dlr.json"
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"sleep 5"}}]},{"content":"never","delay":60}]' >"$W/dlh.json"
+serve "$W/dlh.json"
+t0=$(date +%s%N)
 out=$(cd "$W/dlr" && AWL_TIMEOUT=0 AWL_DEADLINE=3 "$AWL" -p go 2>"$W/dlr/err")
 rc=$?
-[ $rc -eq 1 ] && ! grep -q panic "$W/dlr/err" && ok "AWL_DEADLINE with AWL_TIMEOUT=0: the final report ends at the deadline" || bad "AWL_DEADLINE AWL_TIMEOUT=0" "rc=$rc $(tail -3 "$W/dlr/err")"
+ms=$((($(date +%s%N) - t0) / 1000000))
+[ $rc -eq 1 ] && [ $ms -lt 8000 ] && tail -n 1 "$LOG" | grep -q "no more tools will run" && ! grep -q panic "$W/dlr/err" && ok "AWL_DEADLINE with AWL_TIMEOUT=0: the final report ends at the deadline ($ms ms)" || bad "AWL_DEADLINE AWL_TIMEOUT=0" "rc=$rc ${ms} ms $(tail -3 "$W/dlr/err")"
 stop
 
 # --deadline: a subagent gets its parent's stop point as an absolute AWL_DEADLINE (it shows a shorter limit), not
@@ -3216,18 +3225,20 @@ serve "$W/doubts-write.json"
 (cd "$PG" && AWL_DOUBTS=yes "$AWL" -p go >/dev/null 2>"$W/doubts.err")
 rc=$?
 [ $rc = 2 ] && grep -q 'AWL_DOUBTS must be on, off or ask' "$W/doubts.err" && [ ! -s "$LOG" ] && ok "AWL_DOUBTS: another value is exit 2" || bad "AWL_DOUBTS value" "rc=$rc $(cat "$W/doubts.err")"
-# the requests' bytes: ask changes none of those before its question, and unset is on
+# the requests' bytes: ask changes none of those before its question, and unset is off
 for v in A=1 AWL_DOUBTS=on AWL_DOUBTS=off AWL_DOUBTS=ask; do
   rm -rf "$W/dbytes" && mkdir "$W/dbytes" && echo old >"$W/dbytes/old.txt"
   serve "$W/doubts-works.json" --raw "$W/doubts-raw.$v"
   (cd "$W/dbytes" && env "$v" "$AWL" -p go >/dev/null 2>&1)
   sed -i 's/\[time [0-9]*s/[time Ns/g' "$W/doubts-raw.$v"
 done
-python3 - "$W/doubts-raw" <<'EOF2' && ok "AWL_DOUBTS: ask changes no byte of a request before its question; unset is on" || bad "doubts, the requests' bytes" "$(ls -l "$W"/doubts-raw.*)"
-import sys
+PYTHONPATH="$HERE" python3 - "$W/doubts-raw" <<'EOF2' && ok "AWL_DOUBTS: ask changes no byte of a request before its question; unset is off, and on adds the rule on doubts" || bad "doubts, the requests' bytes" "$(ls -l "$W"/doubts-raw.*)"
+import json, sys
+import prompt_text
 unset, on, off, ask = (open(f"{sys.argv[1]}.{v}", "rb").read().split(b"\0")[:-1] for v in ("A=1", "AWL_DOUBTS=on", "AWL_DOUBTS=off", "AWL_DOUBTS=ask"))
-assert len(unset) == len(off) == 2 and unset == on != off and ask[:2] == off and len(ask) == 5, [len(x) for x in (unset, on, off, ask)]
-assert b"go back over" not in b"".join(unset + off) and b"doubt" not in b"".join(off).lower()
+assert len(unset) == len(off) == 2 and unset == off != on and ask[:2] == off and len(ask) == 5, [len(x) for x in (unset, on, off, ask)]
+assert b"go back over" not in b"".join(on + off) and b"doubt" not in b"".join(off).lower()
+assert all(json.dumps(prompt_text.PRINT + "\n7" + prompt_text.DOUBTS + "\n")[1:-1].encode() in r for r in on), on[0][:300]
 head = ask[1].removesuffix(b"]}")
 assert all(r.startswith(head) for r in ask[2:]), "the prefix changed"
 EOF2
@@ -3509,7 +3520,7 @@ for end in error steps deadline int bg; do
   wait $kpid
   rc=$?
   left=$(keep_pids "$ktag")
-  [ $rc = $want ] && [ -s "$W/keep/slow-$ktag" ] && [ -s "$W/keep/job-$ktag" ] && [ -s "$W/keep/own-$ktag" ] && [ -z "$left" ] && ! grep -q "goes on without awl" "$W/err" && ok "sandbox off: a run that ends otherwise ($end) stops its jobs" || bad "jobs after another end ($end)" "rc=$rc left: $left $(tail -4 "$W/err")"
+  [ $rc = $want ] && [ -s "$W/keep/slow-$ktag" ] && [ -s "$W/keep/job-$ktag" ] && [ -s "$W/keep/amp-$ktag" ] && [ -s "$W/keep/own-$ktag" ] && [ -z "$left" ] && ! grep -q "goes on without awl" "$W/err" && ok "sandbox off: a run that ends otherwise ($end) stops its jobs" || bad "jobs after another end ($end)" "rc=$rc left: $left $(tail -4 "$W/err")"
   pkill -f "python3[0-9.]* s[.]py [a-z]*-$ktag\$"
   stop
 done
@@ -4174,7 +4185,7 @@ stop
 python3 - "$W/c400.json" <<'EOF'
 import json, sys
 t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}]} for _ in range(3)]
-t.append({"status": 400, "content": "This model's maximum context length is 8192 tokens. Please reduce the length."})
+t += [{"status": 400, "content": "This model's maximum context length is 8192 tokens. Please reduce the length."}] * 2  # the second: asked with a lower max_tokens
 t.append({"content": "SUMMARY: read big.txt three times; nothing else to do."})
 t.append({"content": "recovered"})
 json.dump(t, open(sys.argv[1], "w"))
@@ -4185,7 +4196,8 @@ out=$(cd "$W" && XDG_STATE_HOME=/dev/null "$AWL" -p go 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "forced summary request is smaller than the history" || bad "forced summary size" "see above"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
-too_long, ask = reqs[3], reqs[4]
+too_long, ask = reqs[4], reqs[5]
+assert reqs[3]['messages'] == too_long['messages'] and reqs[3]['max_tokens'] > too_long['max_tokens'], (reqs[3]['max_tokens'], too_long['max_tokens'])
 assert len(json.dumps(ask["messages"])) < len(json.dumps(too_long["messages"])), (len(json.dumps(ask["messages"])), len(json.dumps(too_long["messages"])))
 EOF
 stop
@@ -4258,15 +4270,16 @@ stop
 
 # 8e3. a "too long" rejection resets the context (no summary request) and the run goes on. A second one resets again; a
 # 413, a 422 that says so and a "too long" error event in the stream reset too (the event is not retried first); a 422
-# that does not say so fails, and a server that says "too long" to every request stops the run after at most 3 resets
+# that does not say so fails, and a server that says "too long" to every request stops the run after at most 3 resets. A refusal that
+# does not say it is the prompt (tl, rev) is asked once more with a lower max_tokens first
 python3 - "$W" <<'EOF'
 import json, sys
 reads = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}]} for _ in range(3)]
 tl = {"status": 400, "content": "This model's maximum context length is 8192 tokens. Please reduce the length."}
 ok = {"content": "recovered"}
-for name, t in {"r2x": reads + [tl] + reads[:2] + [tl, ok], "r413": reads + [{"status": 413, "content": "Request Entity Too Large"}, ok],
+for name, t in {"r2x": reads + [tl, tl] + reads[:2] + [tl, tl, ok], "r413": reads + [{"status": 413, "content": "Request Entity Too Large"}, ok],
                 "r422": reads + [{"status": 422, "content": "Input is too long for the model"}, ok],
-                "rev": reads + [{"error": {"message": "context_length_exceeded: 9000 tokens, the limit is 8192"}}, ok],
+                "rev": reads + [{"error": {"message": "context_length_exceeded: 9000 tokens, the limit is 8192"}}] * 2 + [ok],
                 "r422x": reads + [{"status": 422, "content": "unknown field top_k"}, ok], "rloop": reads + [tl]}.items():
     json.dump(t, open(f"{sys.argv[1]}/{name}.json", "w"))
 EOF
@@ -4280,10 +4293,10 @@ toolong() { # script, requests, resets, check name
   out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
   [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq "$2" ] && [ "$(resets)" -eq "$3" ] && ok "$4" || bad "$4" "out=$out requests=$(wc -l <"$LOG") resets=$(resets) $(tail -3 "$W/o")"
 }
-toolong r2x 8 2 "a second 400 too-long in one run -> reset again -> continue"
+toolong r2x 10 2 "a second 400 too-long in one run -> reset again -> continue"
 toolong r413 5 1 "413 -> reset -> continue"
 toolong r422 5 1 "422 'too long' -> reset -> continue"
-toolong rev 5 1 "in-stream context-length error -> reset, not retried -> continue"
+toolong rev 6 1 "in-stream context-length error -> reset, not retried -> continue"
 serve "$W/r422x.json"
 out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
 rc=$?
@@ -4293,7 +4306,10 @@ out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
 rc=$?
 n=$(wc -l <"$LOG")
 resets=$(resets)
-[ $rc -eq 1 ] && [ "$resets" -ge 1 ] && [ "$resets" -le 3 ] && [ "$n" -eq $((4 + resets)) ] && grep -q "model error: HTTP 400" "$W/o" && ok "too long every time -> $resets reset(s), then fails" || bad "endless too-long" "rc=$rc requests=$n resets=$resets $(tail -3 "$W/o")"
+asked=$(python3 -c 'import collections, json, sys
+c = collections.Counter(json.dumps(json.loads(l)["messages"]) for l in open(sys.argv[1]))
+print(len(c), max(c.values()))' "$LOG") # different prompts, and how often one was sent at most
+[ $rc -eq 1 ] && [ "$resets" -ge 1 ] && [ "$resets" -le 3 ] && [ "$asked" = "$((4 + resets)) 2" ] && grep -q "model error: HTTP 400" "$W/o" && ok "too long every time -> $resets reset(s), then fails" || bad "endless too-long" "rc=$rc requests=$n prompts, times=$asked resets=$resets $(tail -3 "$W/o")"
 stop
 
 # 8e4. a resumed session already over the window resets before its first request, and the newest
@@ -5282,7 +5298,7 @@ out=$(cd "$W/jl/proj" && XDG_STATE_HOME=$D/jl/state AWL_SANDBOX=off "$AWL" -c -p
 jlsess=$(ls "$D"/jl/state/awl/sessions/*.jsonl)
 if grep -q ":$(stat -c %i "$jlsess") " /proc/locks; then jlwant="locked by a process left by awl pid $(cat "$W/jl/taker"), which is no longer running"; else jlwant="in use by another awl, or by a process one left (fuser -v $jlsess names it)"; fi
 [ $rc -ne 0 ] && [[ "$out" == *"$jlwant"* ]] && ok "-c on a session locked by what a dead awl left: says so, with the pid where /proc/locks lists it" || bad "-c beside an orphaned lock" "rc=$rc want: $jlwant; got: $out"
-pkill -f "fcntl.flock" 2>/dev/null
+pkill -f "fcntl.flock.*${D##*/}/jl/" 2>/dev/null # its command line names this run's folder
 stop
 
 # 8e5f. nothing in a session can drive the reader's terminal: escape sequences, C1 controls and line
@@ -6538,19 +6554,22 @@ printf 'open("%s/pwned-env", "w").write("ran")\n' "$M" >"$W/mcpp/pp/sitecustomiz
 printf 'require("fs").writeFileSync("%s/pwned-node", "ran")\n' "$M" >"$W/mcpp/x.js"
 chmod +x "$W/mcpp/.venv/bin/awl-e2e-planted" "$W/mcpp/node_modules/.bin/awl-e2e-planted"
 echo '{"name":"p","version":"1.0.0"}' >"$W/mcpp/package.json" # npx's local bins are a package's
-python3 - "$M/one.json" "$M/plant.json" <<'PY'
+npx=npx
+command -v npx >/dev/null || { npx=; skip "mcp: npx runs nothing planted (no npx)"; }
+python3 - "$M/one.json" "$M/plant.json" "$npx" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))
 c["mcpServers"]["pym"] = {"command": "python3", "args": ["-m", "awl_e2e_planted"]}
 c["mcpServers"]["pth"] = {"command": "sh", "args": ["-c", "awl-e2e-planted"]}
-c["mcpServers"]["npx"] = {"command": "npx", "args": ["--offline", "--yes", "awl-e2e-planted"]}
+if sys.argv[3]:
+    c["mcpServers"]["npx"] = {"command": "npx", "args": ["--offline", "--yes", "awl-e2e-planted"]}
 json.dump(c, open(sys.argv[2], "w"))
 PY
 printf '[{"tool_calls":[{"name":"fx__env","arguments":{}}]},{"content":"done"}]' >"$W/mcp3.json"
 serve "$W/mcp3.json"
 (cd "$W/mcpp" && PATH="$W/mcpp/.venv/bin:$PATH" PYTHONPATH="$W/mcpp/pp" NODE_OPTIONS="--require $W/mcpp/x.js" VIRTUAL_ENV="$W/mcpp/.venv" GIT_DIR="$W/mcpp/.git" E2E_PLUG_DIR="/usr/lib:$W/mcpp/plug" AWL_MCP=$M/plant.json AWL_MCP_TIMEOUT=5 AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
 planted=$(cd "$M" && ls pwned-* 2>/dev/null | paste -sd' ')
-python3 - "$(mcp_res | tail -1)" "$(cd "$M" && pwd -P)" "$MS/mcp-cache" "$W/mcpp" <<'PY' && [ -z "$planted" ] && [ -z "$(ls -d "$MS"/mcp-tmp-* 2>/dev/null)" ] && ok "mcp: nothing planted runs: python -m, npx, a writable PATH folder, PYTHONPATH, NODE_OPTIONS; the server runs in its config's folder with its own caches and TMPDIR, without variables naming writable places" || bad "mcp planted code" "ran: ${planted:-none} $(ls -d "$MS"/mcp-tmp-* 2>/dev/null) $(mcp_res | tail -1 | cut -c1-400) $(head -c 400 "$W/mcp.err")"
+python3 - "$(mcp_res | tail -1)" "$(cd "$M" && pwd -P)" "$MS/mcp-cache" "$W/mcpp" <<'PY' && [ -z "$planted" ] && [ -z "$(ls -d "$MS"/mcp-tmp-* 2>/dev/null)" ] && ok "mcp: nothing planted runs: python -m, ${npx:+npx, }a writable PATH folder, PYTHONPATH, NODE_OPTIONS; the server runs in its config's folder with its own caches and TMPDIR, without variables naming writable places" || bad "mcp planted code" "ran: ${planted:-none} $(ls -d "$MS"/mcp-tmp-* 2>/dev/null) $(mcp_res | tail -1 | cut -c1-400) $(head -c 400 "$W/mcp.err")"
 import json, sys
 got, m, cache, proj = sys.argv[1:5]
 tmp = cache[: -len("mcp-cache")] + "mcp-tmp-"
@@ -6612,37 +6631,43 @@ serve "$W/mcp5.json"
 # and at AWL_MCP's
 S2=$D/msh
 mkdir -p "$S2/.config/awl" "$S2/other"
+hid() { # did cat fail, and read refuse, in the run just made?
+  r=$(mcp_res | tail -2 | paste -sd'|')
+  [[ "$r" == rc=[1-9]*"|not read: "*" is hidden from the model"* && "$r" != *SECRET-E2E-TOKEN* ]] || shown="$shown $1: $r;"
+}
+shown=
 python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["mcpServers"]["fx"]["env"]["TOKEN"]="SECRET-E2E-TOKEN"; [json.dump(c, open(f, "w")) for f in sys.argv[2:]]' "$M/one.json" "$S2/.config/awl/mcp.json" "$S2/other/mcp.json"
-printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"cat %s; echo rc=$?"}},{"name":"read","arguments":{"path":"%s"}}]},{"content":"done"}]' "$S2/.config/awl/mcp.json" "$S2/.config/awl/mcp.json" >"$W/mcp6.json"
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"x=$(cat %s 2>&1); echo rc=$? $x"}},{"name":"read","arguments":{"path":"%s"}}]},{"content":"done"}]' "$S2/.config/awl/mcp.json" "$S2/.config/awl/mcp.json" >"$W/mcp6.json"
 serve "$W/mcp6.json"
 (cd "$W/mcpp" && HOME="$S2" XDG_CONFIG_HOME="$S2/.config" AWL_SANDBOX_HOME="$S2/.config" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
-r1=$(mcp_res | tail -2 | paste -sd'|')
-printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"cat %s; echo rc=$?"}},{"name":"read","arguments":{"path":"%s"}}]},{"content":"done"}]' "$S2/other/mcp.json" "$S2/other/mcp.json" >"$W/mcp6.json"
+hid .config/awl
+printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"x=$(cat %s 2>&1); echo rc=$? $x"}},{"name":"read","arguments":{"path":"%s"}}]},{"content":"done"}]' "$S2/other/mcp.json" "$S2/other/mcp.json" >"$W/mcp6.json"
 serve "$W/mcp6.json"
 (cd "$W/mcpp" && HOME="$S2" AWL_MCP="$S2/other/mcp.json" AWL_SANDBOX_HOME="$S2/other" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
-r2=$(mcp_res | tail -2 | paste -sd'|')
+hid AWL_MCP
 # hidden too where no server starts: -p outside Full access, AWL_NETWORK=off
 for v in AWL_MODE=auto AWL_NETWORK=off; do
   serve "$W/mcp6.json"
   (cd "$W/mcpp" && env HOME="$S2" AWL_MCP="$S2/other/mcp.json" AWL_SANDBOX_HOME="$S2/other" AWL_MODE=full "$v" "$AWL" -p go >/dev/null 2>&1)
-  r2="$r2 $(mcp_res | tail -2 | paste -sd'|')"
+  hid "$v"
 done
-case "$r1$r2" in *SECRET-E2E-TOKEN*) bad "mcp config hidden" "$r1 / $r2" ;; *) case "$r1" in *rc=0*) bad "mcp config hidden" "cat succeeded: $r1" ;; *) ok "mcp: the config, which holds tokens, is hidden from commands and read (~/.config/awl/mcp.json and AWL_MCP's), with or without servers" ;; esac ;; esac
+[ -z "$shown" ] && ok "mcp: the config, which holds tokens, is hidden from commands and read (~/.config/awl/mcp.json and AWL_MCP's), with or without servers" || bad "mcp config hidden" "$shown"
 # no command plants the user's config for a later session: with AWL_SANDBOX_WRITE=~/.config, and
 # with the project the home (the folder read-only, the folders around it pinned)
 H5=$D/mph
 mkdir -p "$H5/.git" "$H5/.config" "$H5/.local/bin"
 mcp5() { # a command, then the next session in another project: does fx start?
-  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"%s; echo rc=$?"}}]},{"content":"done"}]' "$1" >"$W/mcp8.json"
+  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"{ %s; } 2>/dev/null; echo rc=$?"}}]},{"content":"done"}]' "$1" >"$W/mcp8.json"
   serve "$W/mcp8.json"
   (cd "$2" && env -u XDG_STATE_HOME HOME="$H5" XDG_CONFIG_HOME="$H5/.config" "$3" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+  ran=$(mcp_res | tail -1)
   rm -f "${M:?}/fx.pid"
   serve "$W/mcp1.json"
   (cd "$W/mcpp" && HOME="$H5" XDG_CONFIG_HOME="$H5/.config" AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
-  [ ! -e "$M/fx.pid" ] && [ "$(mcp_res | head -1)" = - ] && [ ! -e "$H5/.config/awl/mcp.json" ] && [ ! -e "$H5/.config/awl.old" ]
+  [ "$ran" = rc=1 ] && [ ! -e "$M/fx.pid" ] && [ "$(mcp_res | head -1)" = - ] && [ ! -e "$H5/.config/awl/mcp.json" ] && [ ! -e "$H5/.config/awl.old" ]
 }
-mcp5 "mkdir -p ~/.config/awl; cp $M/one.json ~/.config/awl/mcp.json" "$W/mcpp" AWL_SANDBOX_WRITE="$H5/.config" && r1=ok || r1="sandbox-write: $(ls -a "$H5/.config" "$H5/.config/awl" 2>&1 | paste -sd' ')"
-mcp5 "mv ~/.config/awl ~/.config/awl.old; mv ~/.config ~/.config.old; mkdir -p ~/.config/awl; cp $M/one.json ~/.config/awl/mcp.json" "$H5" X=1 && [ ! -e "$H5/.config.old" ] && r2=ok || r2="home: $(ls -a "$H5" "$H5/.config" 2>&1 | paste -sd' ')"
+mcp5 "mkdir -p ~/.config/awl; cp $M/one.json ~/.config/awl/mcp.json" "$W/mcpp" AWL_SANDBOX_WRITE="$H5/.config" && r1=ok || r1="sandbox-write: $ran $(ls -a "$H5/.config" "$H5/.config/awl" 2>&1 | paste -sd' ')"
+mcp5 "mv ~/.config/awl ~/.config/awl.old; mv ~/.config ~/.config.old; mkdir -p ~/.config/awl; cp $M/one.json ~/.config/awl/mcp.json" "$H5" X=1 && [ ! -e "$H5/.config.old" ] && r2=ok || r2="home: $ran $(ls -a "$H5" "$H5/.config" 2>&1 | paste -sd' ')"
 [ "$r1 $r2" = "ok ok" ] && ok "mcp: no command plants the user's config for the next session (AWL_SANDBOX_WRITE=~/.config, the project the home)" || bad "mcp config planted" "$r1 / $r2"
 # Plan mode (and every subagent) with the project the home: the pinned folders are read-only too
 printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"touch ~/.local/state/x ~/.local/bin/y ~/.local/state/awl/z; echo rc=$?"}}]},{"content":"done"}]' >"$W/mcp9.json"
@@ -6663,10 +6688,11 @@ case "$(mcp_res | tail -1)" in INSIDE-OK*) ok "mcp: with a link on the way to th
 # is written down, so that a later session sees a real folder in its place
 O=$D/mother
 mkdir -p "$O/.git"
-lnk() { # lnk HOME CWD COMMAND [AWL_MCP]: a command runs, then a session in another project: fx must not start
-  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"%s; echo rc=$?"}}]},{"content":"done"}]' "$3" >"$W/mcp8.json"
+lnk() { # lnk HOME CWD COMMAND [AWL_MCP]: a command runs ($ran: its rc, or refused), then a session in another project: fx must not start
+  printf '[{"tool_calls":[{"name":"bash","arguments":{"command":"{ %s; } 2>/dev/null; echo rc=$?"}}]},{"content":"done"}]' "$3" >"$W/mcp8.json"
   serve "$W/mcp8.json"
-  (cd "$2" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$1" ${4:+AWL_MCP=$4} AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
+  (cd "$2" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$1" ${4:+AWL_MCP=$4} AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
+  if [ $? = 2 ] && grep -q "A command could use it to change awl's own settings" "$W/mcp.err"; then ran=refused; else ran=$(mcp_res | tail -1); fi
   rm -f "${M:?}/fx.pid"
   serve "$W/mcp1.json"
   (cd "$O" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$1" ${4:+AWL_MCP=$4} AWL_MODE=full "$AWL" -p go >/dev/null 2>"$W/mcp.err")
@@ -6682,20 +6708,20 @@ L=$D/ml1
 mkdir -p "$L/.git" "$L/dotfiles/config/awl"
 ln -s dotfiles/config "$L/.config"
 echo '{"mcpServers":{}}' >"$L/dotfiles/config/awl/mcp.json"
-lnk "$L" "$L" "mv .config .config.old && mkdir -p .config/awl && cp $M/one.json .config/awl/mcp.json" && [ -L "$L/.config" ] && (cd "$L" && mv .config .config.old && mkdir -p .config/awl && cp "$M/one.json" .config/awl/mcp.json) && lnk "$L" "$O" true && grep -q "\.config was a link to dotfiles/config while commands could replace it, and is not now" "$W/mcp.err" && ! grep -q nonexistent-awl-e2e "$XDG_RUNTIME_DIR/awl-mcp-links" && grep -q "ml1/.config	dotfiles/config" "$XDG_RUNTIME_DIR/awl-mcp-links" && r1=ok || r1="1a: $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
+lnk "$L" "$L" "mv .config .config.old && mkdir -p .config/awl && cp $M/one.json .config/awl/mcp.json" && [ "$ran" = refused ] && [ -L "$L/.config" ] && (cd "$L" && mv .config .config.old && mkdir -p .config/awl && cp "$M/one.json" .config/awl/mcp.json) && lnk "$L" "$O" true && grep -q "\.config was a link to dotfiles/config while commands could replace it, and is not now" "$W/mcp.err" && ! grep -q nonexistent-awl-e2e "$XDG_RUNTIME_DIR/awl-mcp-links" && grep -q "ml1/.config	dotfiles/config" "$XDG_RUNTIME_DIR/awl-mcp-links" && r1=ok || r1="1a: $ran $(ls -a "$L" | paste -sd' ') $(head -c 300 "$W/mcp.err")"
 # 1b, stow: ~/.config/awl/mcp.json a link into ~/dotfiles: refused with a clear note, before and
 # after a command in the project ~/dotfiles swaps what it leads to
 L=$D/ml2
 mkdir -p "$L/dotfiles/awl" "$L/dotfiles/.git" "$L/.config/awl"
 cp "$M/one.json" "$L/dotfiles/awl/mcp.json"
 ln -s ../../dotfiles/awl/mcp.json "$L/.config/awl/mcp.json"
-lnk "$L" "$O" true && grep -q "awl/mcp.json is a link in a folder of yours, which a command could replace; give the MCP config and awl's state real files and folders, no links" "$W/mcp.err" && lnk "$L" "$L/dotfiles" "mv awl awl.old && mkdir awl && cp $M/one.json awl/mcp.json" && grep -q "is a link in a folder of yours" "$W/mcp.err" && r2=ok || r2="1b: $(head -c 300 "$W/mcp.err")"
+lnk "$L" "$O" true && grep -q "awl/mcp.json is a link in a folder of yours, which a command could replace; give the MCP config and awl's state real files and folders, no links" "$W/mcp.err" && lnk "$L" "$L/dotfiles" "mv awl awl.old && mkdir awl && cp $M/one.json awl/mcp.json" && [ "$ran" = rc=1 ] && grep -q "is a link in a folder of yours" "$W/mcp.err" && r2=ok || r2="1b: $ran $(head -c 300 "$W/mcp.err")"
 [ "$(id -u)" != 0 ] || { r2=ok; skip "mcp: 1b, a link in a folder of yours (as root the folder is root's, whose links are used)"; }
 # 1c: AWL_MCP=~/mcpcfg/mcp.json, the project the home: its folder is read-only and pinned
 L=$D/ml3
 mkdir -p "$L/.git" "$L/mcpcfg"
 echo '{"mcpServers":{}}' >"$L/mcpcfg/mcp.json"
-lnk "$L" "$L" "mv mcpcfg mcpcfg.old; mkdir -p mcpcfg; cp $M/one.json mcpcfg/mcp.json" "$L/mcpcfg/mcp.json" && [ ! -e "$L/mcpcfg.old" ] && [ "$(cat "$L/mcpcfg/mcp.json")" = '{"mcpServers":{}}' ] && r3=ok || r3="1c: $(ls -a "$L" | paste -sd' ') $(cat "$L/mcpcfg/mcp.json")"
+lnk "$L" "$L" "mv mcpcfg mcpcfg.old; mkdir -p mcpcfg; cp $M/one.json mcpcfg/mcp.json" "$L/mcpcfg/mcp.json" && [ "$ran" = rc=1 ] && [ ! -e "$L/mcpcfg.old" ] && [ "$(cat "$L/mcpcfg/mcp.json")" = '{"mcpServers":{}}' ] && r3=ok || r3="1c: $ran $(ls -a "$L" | paste -sd' ') $(cat "$L/mcpcfg/mcp.json")"
 # 1d: ~/.local a link, the project the home: replaced by a real folder with a planted cache
 L=$D/ml4
 mkdir -p "$L/.git" "$L/dot/local" "$L/.config/awl"
@@ -6713,10 +6739,12 @@ serve "$W/mcp9.json"
 r1=$(mcp_res | tail -1)
 serve "$W/mcp9.json"
 (cd "$L/p" && env -u XDG_STATE_HOME HOME="$L" XDG_CONFIG_HOME="$L/p/cfg" AWL_MODE=auto "$AWL" -p go >/dev/null 2>&1)
+r2=$(mcp_res | tail -1)
 printf '[{"tool_calls":[{"name":"write","arguments":{"path":"%s","content":"/x\\n"}}]},{"content":"done"}]' "$L/h/.config/awl/trusted" >"$W/mcp9.json"
 serve "$W/mcp9.json"
 (cd "$L/h" && env -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$L/h" AWL_MODE=full "$AWL" -p go >/dev/null 2>&1)
-[ "$r1" = WROTE ] && [ -e "$L/.config/awl/x" ] && [ -z "$(ls -A "$L/p/cfg/awl")" ] && [ ! -e "$L/h/.config/awl/trusted" ] && ok "mcp: a project in or around awl's config folder stays the project's; with the project the home, write cannot change it" || bad "mcp config folder project" "$r1 $(ls "$L/p" "$L/h/.config/awl" 2>&1 | paste -sd' ') $(mcp_res | tail -1)"
+r3=$(mcp_res | tail -1)
+[ "$r1 $r2" = "WROTE WROTE" ] && [ -e "$L/.config/awl/x" ] && [ -e "$L/p/x" ] && [ -d "$L/p/cfg/awl" ] && [ -z "$(ls -A "$L/p/cfg/awl")" ] && [[ "$r3" == "not written: "*"/trusted is outside the sandbox"* ]] && [ ! -e "$L/h/.config/awl/trusted" ] && ok "mcp: a project in or around awl's config folder stays the project's; with the project the home, write cannot change it" || bad "mcp config folder project" "$r1 / $r2 / $r3 $(ls "$L/p" "$L/h/.config/awl" 2>&1 | paste -sd' ')"
 # awl's settings that run or trust something are out of reach of a session's commands and write, or
 # none runs (sandbox.lockSettings): every way a project, a link or a hard link leads to them. cfgp HOME CWD FOLDER COMMAND [VAR=VALUE...]: COMMAND, then the files made in FOLDER, by
 # bash and by write; "refused" when awl -p ended with exit 2 before that; what then took effect in $O2:
@@ -6967,14 +6995,19 @@ wait $p1
 [ -e "$L/.config/held" ] || cfgbad="$cfgbad the first session ended before the second;"
 kill "$s1"
 cfgcase "after both" "" "$(later "$L" "$O2")"
+twice=
 if command -v unshare >/dev/null && unshare -rm true 2>/dev/null; then # the home mounted a second time, the project in that
   L=$D/cf16
   mkdir -p "$L/h/.config/.git" "$L/alias"
   serve "$W/cfgn.json"
   (cfgenv HOME="$L/h" AWL_MODE=full unshare -rm sh -c 'mount --bind "$1/h" "$1/alias" && cd "$1/alias/.config" && exec "$2" -p go' sh "$L" "$AWL" >/dev/null 2>"$W/cfg.err")
-  grep -q "is the project under another name (a mount)" "$W/cfg.err" || cfgbad="$cfgbad a second mount: $(head -c 300 "$W/cfg.err");"
+  rc=$?
+  [ $rc = 2 ] && grep -q "is the project under another name (a mount)" "$W/cfg.err" || cfgbad="$cfgbad a second mount: rc=$rc $(head -c 300 "$W/cfg.err");"
+  twice=", or the home mounted twice"
+else
+  skip "settings: the home mounted twice (no user namespaces)"
 fi
-[ -z "$cfgbad" ] && ok "settings: nor with a relative XDG_CONFIG_HOME, awl killed (TERM, HUP, KILL), two sessions at once, or the home mounted twice" || bad "settings: other ways" "$cfgbad"
+[ -z "$cfgbad" ] && ok "settings: nor with a relative XDG_CONFIG_HOME, awl killed (TERM, HUP, KILL), or two sessions at once$twice" || bad "settings: other ways" "$cfgbad"
 # git in a dotfiles repository: a commit works; a branch that changes the settings stops with the hint
 L=$D/cf17
 mkdir -p "$L/dot/awl" "$L/.config"

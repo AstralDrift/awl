@@ -587,8 +587,8 @@ change, and say in the answer what was guessed or not verified. It depends on wh
   first and briefly, claim only what the sources say.
 - With `-p` and in a background agent a sixth rule says that nobody will answer questions: go on until the task is
   done or cannot be done, take the most sensible reading of what is unclear, and say so.
-- Both end with a rule on [doubts](#doubts): a question that decides whether the work is right is settled before the
-  model builds on an answer to it. `AWL_DOUBTS=off` leaves it out, and so does a window known to be under 64K tokens.
+- With `AWL_DOUBTS=on` both end with a rule on [doubts](#doubts): a question that decides whether the work is right is
+  settled before the model builds on an answer to it. A window known to be under 64K tokens leaves it out.
 - A subagent reads and answers, so it gets the rules on checking and on saying what was guessed, and that nobody will
   answer it.
 
@@ -628,10 +628,15 @@ Together with `AWL_REASONING`, which changes the effort alone, that is enough to
 ## Doubts
 
 A model often writes down the very question that decides whether its work is right ("a line with only spaces is
-unlikely"), picks an answer, tests only that one and says it is done. awl holds the model to those words: a doubt is
-settled by a check, or it is named in the answer. It is on by default and not measured on a live model yet.
-`AWL_DOUBTS=off` turns all of this off, and `AWL_DOUBTS=ask` puts one general question before the end of a `-p` run in
-its place ([settings.md](settings.md)).
+unlikely"), picks an answer, tests only that one and says it is done. With `AWL_DOUBTS=on` awl holds the model to those words: a
+doubt is settled by a check, or it is named in the answer. All of this section is about that setting.
+`AWL_DOUBTS=ask` puts one general question before the end of a `-p` run in its place ([settings.md](settings.md)).
+
+It is off by default, as it did not lead to more solved tasks. On 21 benchmark tasks (17 that awl v0.8.0 had missed and
+4 that it had solved, one try each, Muse Glimmer 1.5), awl without it solved 11 and with it 11, for 41% more tokens and
+43% more time. A step that had the model sort its doubts into questions first solved 10, for 60% more tokens, and is
+gone. One try is noisy: a difference of a few tasks either way could be hidden. Turn it on when you want the guesses
+that the model did not settle named in the answer. What that is worth to a reader the test did not measure.
 
 - **Which.** awl reads the model's reasoning and its text as they come, for sentences in which it guesses ("I'll
   assume", "unlikely", "should be fine") or leaves a question and leans to an answer ("the spec doesn't say …,
@@ -644,15 +649,6 @@ its place ([settings.md](settings.md)).
   twice is there once, the model's own checklist items come first, then those about what the task or the program's
   behavior is about, and ones about comments or speed last. `awl log SESSION --doubts` shows their
   [places](log.md#what-the-model-doubted). A note says so.
-- **More than five are sorted first.** A long run has some thirty, most of them about a few questions, and which five
-  matter cannot be told from their words. So awl gives them all back at once (up to 16 KB of them) and asks the model to
-  sort them, without a tool call: each line goes under a question about what the program should do in a case, or is set
-  aside with a reason as not about behavior. awl checks that no number is missing and asks once more for those that are; a
-  guess about tests is no reason, nor is a remark that all are placed. Then the questions go back in the model's order, five at a time as above, and after them
-  the lines that it still did not place. When the model works on instead, the lines go back as they are.
-  What the model writes while questions are open is often about them, but may be a new guess, and awl cannot tell the two
-  apart. So these lines stay doubts, but awl does not give them back, as that made the model change work that was right.
-  They share one entry at the end of the answer: one in full and how many more. The model can put one on its checklist.
 - **`awl -p` prints the answer that stands.** An answer that awl gives back is not on stdout but on stderr, with the
   progress. For that, awl holds the text of a reply that it may give back until the reply is complete. Text beside a
   tool call goes to stdout as always.
@@ -662,12 +658,23 @@ its place ([settings.md](settings.md)).
   single word twelve. Words of yours count when they share a word with the doubt, or when the text beside them says what
   they answer. A guess about what tests check ("the tests probably don't cover this") closes nothing, neither as `done`
   nor as `skip`. awl can tell that a check ran and what a quote is about, not that it was the right check or that the
-  quote is a good answer.
+  quote is a good answer. When the check failed or had not ended, awl says so in the session's `end` record, in
+  `awl log SESSION --doubts` and in a note, unless the line names another command that passed: whether that is the right
+  outcome is for you to see. A check with a pipe (`make test | tail`) is `unknown` in the first two, as its exit code is
+  that of the pipe's last command. The note leaves it out, also when the line names it after a command that failed.
+- **Finished work stays.** The model is told to change what works only when words of the task or the project's own code
+  show that it is wrong, or when it crashes or fails a test that was there before; another reading goes beside it or
+  into the answer. awl compares the files that the model had written or edited with its tools before the doubts were
+  given back (64 at most, up to 16 MB each, without those with `test` in their name or folder; what only a shell command
+  wrote is not among them). When one is different at a `todo` call that leaves no doubt open, awl tells the model so,
+  once, with the reasons to keep a change of its own or to undo it. awl does not judge which it is, nor who changed the
+  file: it may be you. What is different when the run gives its answer is in the session's `end` record
+  (`changed_late`), not in the answer. Once you write a message of your own meanwhile, awl no longer compares.
 - **What stays open is in the answer.** `skip` is a guess, and awl adds it to the end of the answer under `Not
   settled:` in the model's words for you. A doubt the model never came back to is added too, quoted (5 at most, then
-  a count; lines written while it settled its questions have the one entry above). An answer that names the guess itself gets nothing added.
+  a count). An answer that names the guess itself gets nothing added.
 - **Nothing is lost on the way.** awl keeps the doubts itself: they are in the note after a context reset or a
-  summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again.
+  summary, a `todo` call that leaves one out does not drop it, and `awl -c` after a run that was killed holds them again, also when several in a row were.
 - **When not.** What awl only read in the reasoning counts in a run that did work: it changed files (with `-p` also:
   ran a command that does more than read). A question you ask is answered as before. When the run is near its step
   limit, its deadline or its token budget (a fifth left), awl does not ask, it only names. Its question ends when it is
@@ -682,6 +689,27 @@ doubts the requests that settle them. In a window known to be under 64K tokens a
 no room there, and does the rest as above. What it cannot do: the phrases are English, reasoning that the server does not
 send cannot be read, and a doubt the model never writes down is not seen. `awl log SESSION --doubts` lists what awl would hold in a session that is
 already saved, from any version, and whether its answer named it ([log.md](log.md#what-the-model-doubted)).
+
+## Names in new Go tests
+
+In Go every top-level name in a package's test files is shared by all of them. When an unattended run adds a test file and
+another change adds a test or helper of the same name, the tests of that package no longer build, though both changes are
+right. So when `awl -p` is about to end and the run added a file ending in `_test.go`, awl asks the model, once, to
+rename what is not named the usual Go way yet: a test is `TestSubject_Case`, a helper, type or variable starts with the
+subject of its file in lower case (`retryQueueFixture` in `retry_queue_test.go`). `TestMain`, `init`, `main` and `_` stay as
+they are, as do examples (`ExampleParse` says what it documents) and all of `export_test.go`. An ending such as `_linux` or `_amd64` is not part of
+the subject. awl also asks for the final answer again, in full, since the new one takes the place of the old.
+
+- **The answer that stands** is on stdout, the one from before on stderr, as with [doubts](#doubts); with
+  `--output-format json` the one from before is only in the session file. It does not need `AWL_DOUBTS`.
+- **When not.** A session with a person, a background agent and a subagent are not asked; nor is a run near its step limit,
+  its deadline or its token budget. A file that was there when the run began does not count, also when it was changed or moved, nor does
+  one in `testdata`, `vendor`, `node_modules`, a folder whose name starts with `.` or `_`, or another git repository inside the project,
+  nor one that git ignores.
+- **Only the folder awl runs in**, and those below it: started in a subfolder of a repository, awl does not see a test file added elsewhere in it.
+- **How awl knows.** It lists the project's `_test.go` files before the model's first tool call, and again before each
+  request after that. A listing that takes too long (0.5 s for the first, 0.1 s later) ends this for the run, and nothing is asked. A test file that a
+  command brought in from elsewhere, such as by `git pull`, counts as added.
 
 ## Long sessions
 
@@ -709,10 +737,17 @@ already saved, from any version, and whether its answer named it ([log.md](log.m
   left out with a note. A line of over 2000 bytes in the view needs a command to read whole (`cut`, `python3`).
 - From 10 points below the reset point (75%) one tool result tells the model, once per context, that room is
   tight and to note its progress. A burst that fills the window in one step resets without it.
+- Some servers refuse a request when the prompt and the reply limit (`max_tokens`) together pass the window. After such a
+  refusal awl sends the same messages once more with a lower limit: the room that is left when the server says how long the
+  prompt is, else the least useful reply (also when the server stopped counting where the prompt no longer fit, as vLLM
+  does). Only when that is refused too, when the room left is less than the least useful reply, or when the prompt alone is
+  too long by the server's words or count or by awl's, does it start the fresh context. When nothing can be dropped, as with
+  one long prompt, awl asks for the little room that is left, if the server says exactly how long the prompt is.
 - A server that does not report its window has to refuse one request before awl knows. When the refusal names the
   window, awl keeps to it for that model and says so, also when it is under `AWL_CTX`; `/model` to another model goes
-  back to that one's own window. A number that cannot be right (under a prompt the model has taken, or too small for
-  the system prompt) is not used. awl tries it once more, in the next prompt that would pass it, and forgets it when
+  back to that one's own window. A number that cannot be right (too small for the system prompt) is not
+  used, and one under a prompt the model has taken only when the prompt itself was refused: the server may have started
+  again with a smaller window. awl tries it once more, in the next prompt that would pass it, and forgets it when
   a longer request goes through. When the refusal says neither the window nor
   that the request is too long, the run fails: set `AWL_CTX`.
 - The note carries progress. The changed files are those written or edited, and the files read in the project

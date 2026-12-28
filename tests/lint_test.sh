@@ -196,7 +196,6 @@ test "planted takes the time in a function" {
     try expect(took(planted) < 5);
 }
 ZIG
-for i in 1 2 3 4 5; do echo "ok \"planted $i\""; done >>tests/e2e.sh
 echo 'sleep 2' >>tests/embed.sh
 echo 'time.sleep(2)' >>tests/tui.py
 { echo "jint.test.gone"; echo "agent.test.gone"; } >>tests/system_tests.txt
@@ -215,11 +214,32 @@ a fixed sleep in a TUI check|read_until, back_at_prompt
 a fake in the released program|a fake in the released program
 a time taken with the clock that stands still|test "planted takes the time" takes the time
 the same in a function of the tests|test "planted takes the time in a function" takes the time
-one more test with the system|A new test runs without the system
 a list of them that is not in order|is not sorted
 a name in it that no test has|names a test that is not there: jint.test.gone
-more end-to-end checks than unit tests|new end-to-end checks and
 CASES
+git reset -q --hard "$base" && git clean -fdq
+
+# An end-to-end check alone, a unit test less, and a new test that is named in the list and waits: no mistake
+echo 'ok "planted"' >>tests/e2e.sh
+sed -i "$(grep -n -m1 '^test "' src/jint.zig | cut -d: -f1),/^}\$/d" src/jint.zig
+cat >>src/jint.zig <<'ZIG'
+test "planted waits" {
+    sys.nap(&ts);
+    try expect(sys.wallSec() > 0);
+}
+ZIG
+echo "jint.test.planted waits" >>tests/system_tests.txt
+LC_ALL=C sort -o tests/system_tests.txt tests/system_tests.txt
+"$ZIG" fmt src/jint.zig >/dev/null # the blank line that the deleted test leaves
+if ! git diff "$base" -- src/jint.zig | grep -q '^-test "'; then
+  echo "FAIL no unit test was deleted from src/jint.zig"
+  rc=1
+elif out=$(lint) && echo "$out" | grep -qF "new in tests/system_tests.txt: jint.test.planted waits"; then
+  echo "ok  an end-to-end check alone, a deleted unit test and a listed test that waits pass, and lint names the last"
+else
+  echo "FAIL an end-to-end check alone, a deleted unit test or a listed test that waits: $out"
+  rc=1
+fi
 git reset -q --hard "$base" && git clean -fdq
 
 sed -i 's/^    "run": "/&jint /' tests/lint.sh

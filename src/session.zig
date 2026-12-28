@@ -510,7 +510,7 @@ pub fn append(json: []const u8) void {
 /// Where a message is: its line in the session file, and its body in the view (first line, line count). 0 = none.
 /// `todo`: the result of a todo call, known from the call and not from the text, which any output can imitate.
 /// `awl`: a user message awl wrote itself (a cut-off reply, a reset's note), known from its `prompt` record.
-pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{}, prompt: []const u8 = "" };
+pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, run_before: End = .no, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{}, prompt: []const u8 = "" };
 pub const Cut = struct { at: usize = 0, note: usize = 0, gone: usize = 0 };
 
 /// What the view shows of a message: role, text, the calls an assistant made, the call a tool result answers.
@@ -915,7 +915,15 @@ pub fn busyNote(p: []const u8, buf: []u8) []const u8 {
 pub var filled: usize = 0;
 /// The last load stopped at its buffer's 1 GiB: the rest of the file was not read.
 pub var cut = false;
-pub var ended: enum { no, stopped, told } = .no;
+pub const End = enum { no, stopped, told };
+pub var ended: End = .no;
+
+fn endOf(line: []const u8) ?End {
+    if (!std.mem.startsWith(u8, line, "{\"awl\":\"end\",")) return null;
+    return for ([_][]const u8{ ",\"outcome\":\"cancelled\"", ",\"outcome\":\"failed\"" }) |x| {
+        if (std.mem.indexOf(u8, line, x) != null and std.mem.indexOf(u8, line, ",\"doubts_settled\":") == null) break .stopped;
+    } else .told;
+}
 
 /// Read all of `f` into `mb`; false when `mb` filled up first (the rest is not read).
 fn slurp(f: sys.fd_t, mb: *Buf) !bool {
@@ -1069,11 +1077,9 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         if (std.mem.startsWith(u8, line, "{\"awl\":\"context\",")) rewritten = true;
         if (std.mem.startsWith(u8, line, "{\"awl\":\"request\",")) request = if (rewritten) "" else line;
         by_awl = std.mem.startsWith(u8, line, "{\"awl\":\"prompt\",") and std.mem.endsWith(u8, line, ",\"by\":\"awl\"}");
-        if (std.mem.startsWith(u8, line, "{\"awl\":\"end\","))
-            ended = for ([_][]const u8{ ",\"outcome\":\"cancelled\"", ",\"outcome\":\"failed\"" }) |x| {
-                if (std.mem.indexOf(u8, line, x) != null and std.mem.indexOf(u8, line, ",\"doubts_settled\":") == null) break .stopped;
-            } else .told;
+        ended = endOf(line) orelse ended;
         const m = parser.msg(line) orelse continue;
+        const run_before = ended;
         ended = .no;
         var due = std.mem.splitScalar(u8, parser.due.items(), '\n'); // results the calls before this message never got
         while (due.next()) |d| if (d.len > 0) {
@@ -1088,6 +1094,7 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
         r.n = lines;
         r.todo = isTodo(m);
         r.awl = awl;
+        r.run_before = run_before;
         r.prompt = promptIn(it.peek() orelse "");
         if (std.mem.eql(u8, m.role, "assistant") and counted(request)) {
             r.in = field(request, ",\"in\":");
@@ -1502,6 +1509,15 @@ test "lockPid: the pid that holds a flock on a real file, on this filesystem" {
     try std.testing.expectEqual(@as(linux.pid_t, 0), lockPid(p));
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.flock(f, LOCK_EX | LOCK_NB)));
     try std.testing.expectEqual(linux.getpid(), lockPid(p));
+}
+
+test "an end record says whether the answer named the doubts; no other line ends a run" {
+    const t_ = std.testing;
+    try t_.expectEqual(End.told, endOf("{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"done\",\"ms\":5}").?);
+    try t_.expectEqual(End.told, endOf("{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"failed\",\"ms\":5,\"doubts_settled\":0}").?);
+    try t_.expectEqual(End.stopped, endOf("{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"cancelled\",\"ms\":5}").?);
+    try t_.expectEqual(End.stopped, endOf("{\"awl\":\"end\",\"t\":\"x\",\"outcome\":\"failed\",\"ms\":5}").?);
+    try t_.expectEqual(null, endOf("{\"role\":\"user\",\"content\":\"{\\\"awl\\\":\\\"end\\\",\"}"));
 }
 
 test "resume: a call with no result gets one before the next message; one with a result does not" {

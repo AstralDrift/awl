@@ -2,6 +2,10 @@
 
 - [All of Terminal-Bench 2.1](#all-of-terminal-bench-21-beside-pis-published-result): awl solved 76 of 88 tasks (86.4%),
   Pi 74.6% as the average of its three published runs.
+- [Beside every model on the leaderboard](#terminal-bench-21-beside-every-model-on-the-leaderboard): one entry of 99 is above
+  awl's 86.4%, and one is equal.
+- [All of DeepSWE](#all-of-deepswe-beside-pis-published-result): awl v0.8.0 solved 72 of 113 tasks (63.7%), Pi 67.8% as the average
+  of its three published runs.
 - Two smaller and older tests: awl solved no more tasks than the best of the others in either. In the
   [first](#muse-glimmer-15-on-one-rtx-4090) Oppi and goose solved 10 of 10, awl and Pi 8. In the
   [second](#awl-pi-and-opencode-on-terminal-bench-20) OpenCode solved 29 of 40, Pi 27 and awl 26.
@@ -60,6 +64,40 @@ RTX 4090.
   make-doom-for-mips (out of time), raman-fitting, sanitize-git-repo, torch-pipeline-parallelism, train-fasttext, and
   qemu-startup and qemu-alpine-ssh. The checker of the last two could not run, twice each, because a package it downloads
   is gone. They count as not solved.
+
+## Terminal-Bench 2.1 beside every model on the leaderboard
+
+The best entry of each model that scores above 70% on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), as it
+stood on 2026-12-27 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/c4dcd788832a580a214bebef3902e951cc1c67ff/index.json)),
+Pi's entry with the file awl used, and awl's run from the section above. The leaderboard ran all of its models with Pi 1.10.0. With more than one run, the score is the average.
+
+| Model | Harness | Solved | Runs, each |
+|---|---|---:|---|
+| DeepSeek-V4.1-Flash FP8, through an API | Pi | 86.7% | 89.8, 84.1, 86.4 |
+| Muse Glimmer 1.5 30B, UD-Q4_K_XL | awl | 86.4% | 86.4 |
+| NemoChonk-Nano-95B-A7B, GSQ-RCO IQ3_S | Pi | 86.4% | 86.4 |
+| Muse Glimmer 1.5 30B, Q8_0 | Pi | 81.4% | 80.7, 81.4, 82.8 |
+| GLM-5.4 MXFP8, through an API | Pi | 78.8% | 78.4, 78.4, 79.5 |
+| Qwen3.8-Flash-Next, UD-Q4_K_XL | Pi | 76.1% | 76.1, 73.9, 78.4 |
+| Muse Glimmer 1.5 30B, UD-Q4_K_XL, the file awl used | Pi | 74.6% | 74.7, 75.0, 73.9 |
+| Qwen4 ThinkingCap NVFP4, xhigh | Pi | 73.9% | 73.9 |
+| Hy4.1-flash INT4 | Pi | 73.6% | 73.6 |
+
+The models differ in size and in the machine they ran on. What differs between awl's run and Pi's is listed in the section above.
+
+## All of DeepSWE beside Pi's published result
+
+2026-12-25 and 26, awl v0.8.0, one run of all 113 tasks of DeepSWE v1.0 on one RTX 4090, with the same model file, context, reply length and time limits
+as in the Terminal-Bench run. No request named a reasoning effort in either, so Glimmer worked at its default, xhigh.
+
+| | awl v0.8.0 | Pi 1.10.0, published |
+|---|---:|---:|
+| Solved | 72 of 113 (63.7%), one run | 67.8%: 67.0%, 69.0%, 67.6% |
+
+- **How sure it is.** The 95% interval of awl's run is 54.5% to 72.0%, so this does not show which of the two is better.
+- **What differs.** awl could reach servers that it started on localhost; the leaderboard blocks that for Pi. It may touch 19 of the
+  113 tasks. The differences in machine and model server are those of the Terminal-Bench run.
+- **Pi's result** is row `muse15-q4` of the same [index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/c4dcd788832a580a214bebef3902e951cc1c67ff/index.json).
 
 ## The check before v0.8.0
 

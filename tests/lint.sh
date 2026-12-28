@@ -221,7 +221,7 @@ elif [ -z "$cbase" ]; then echo "skip new ignored errors (no commit shared with 
 elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new ignored error: $out"
 else echo "$out"; fail "new ignored errors in src (tests/newcode.py)"; fi
 
-# No new sleep, real clock or test with the system, and no end-to-end checks where unit tests would do (tests/testlint.py).
+# No new sleep or real clock in the tests; it names the unit tests that are new in tests/system_tests.txt (tests/testlint.py).
 if [ -z "$cbase" ]; then echo "skip what the tests may not grow by (no main ref)"
 elif out=$(python3 tests/testlint.py "$cbase" 2>&1); then ok "the tests grow no bad habit: $out"
 else

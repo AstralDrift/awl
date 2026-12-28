@@ -14,7 +14,10 @@ one model side by side, over all their rounds.
 A trial that errored before Harbor's verifier ran (E) says nothing about the agent, so it is left
 out of the pass rate and counted apart, as deepagents' Harbor runs do; so is U, while ? counts as not passed. Each pass rate
 carries its 95% Wilson interval (arena/stats.py). The "attempted" line below it leaves nothing out: how every
-trial folder ended, passes over all of them, and how many planned trials have no folder.
+trial folder ended, passes over all of them, and how many planned trials have no folder. The "trial egress" line
+says what is on record about the hosts-file map (GitHub and Hugging Face at 127.0.0.1): "configured" is what tb.sh
+set (results/tb/egress/JOB.jsonl), "verified" and "failed" are what was seen in each task container (egress.json in the
+trial's folder) and, for terminus-2, on the host. A job with no record is "unknown".
 
 Several attempts per task (harbor's -k, as arena/board.sh and sweep.sh run) are all counted: a cell
 shows passes/attempts. When the jobs cover more than one benchmark (Terminal-Bench 2.1 and DeepSWE,
@@ -72,6 +75,21 @@ def read(path):
     return r if isinstance(r, dict) else {}
 
 
+def egress_of(job):
+    """(what tb.sh configured, what host-egress.sh saw on the host) from results/tb/egress/JOB.jsonl; None for no record."""
+    conf = host = None
+    try:
+        with open(os.path.join(TB, "egress", os.path.basename(os.path.normpath(job)) + ".jsonl")) as f:
+            for r in map(json.loads, f):
+                if isinstance(r, dict) and "configured" in r:
+                    conf = r
+                else:
+                    host = r
+    except (OSError, ValueError):  # none, or cut off: what stands before the cut counts
+        pass
+    return conf, host
+
+
 def classify(r):
     """How a trial ended (a key of MARK), from its result.json."""
     if not (r.get("started_at") and r.get("finished_at")):  # cut off before Harbor closed it
@@ -103,7 +121,7 @@ def classify(r):
 
 def load(job):
     d = os.path.join(JOBS, job)
-    trials, wins, bench, ends = {}, {}, {}, Counter()
+    trials, wins, bench, ends, seen = {}, {}, {}, Counter(), {}
     t0, t1 = 1e20, 0
     hin = hout = 0  # Harbor's own token counts (agents that report them)
     for t in os.listdir(d):
@@ -113,6 +131,7 @@ def load(job):
         r = read(f)
         end = classify(r)
         ends[end] += 1
+        seen[t] = read(os.path.join(d, t, "egress.json"))
         if end == "unfinished":  # Harbor writes result.json last, config.json first
             c = read(os.path.join(d, t, "config.json")).get("task") or {}
             r = {"task_name": r.get("task_name") or c.get("name") or os.path.basename(c.get("path") or ""),
@@ -160,7 +179,7 @@ def load(job):
         cells[task] = f"{marks[0]} {win[1] - win[0]:.0f}s {out / 1e3:.1f}K"
     planned = read(os.path.join(d, "result.json")).get("n_total_trials")  # the job's own result.json
     return dict(job=job, agent=agent, trials=trials, bench=bench, cells=cells, secs=max(t1 - t0, 0), reqs=reqs, pin=pin, pout=pout,
-                ends=ends, planned=planned if isinstance(planned, int) else None)
+                ends=ends, seen=seen, egress=egress_of(job), planned=planned if isinstance(planned, int) else None)
 
 
 ap = argparse.ArgumentParser(description="Per-task table for Terminal-Bench jobs run by arena/tb.sh.")
@@ -175,8 +194,6 @@ jobs = opt.jobs or sorted(j for j in os.listdir(JOBS)
 rs = [load(j) for j in jobs]
 tasks = sorted({t for r in rs for t in r["trials"]})
 w = max(map(len, tasks), default=0)
-print("trial egress: task containers map github.com, raw.githubusercontent.com, huggingface.co, hf.co (and related hosts) to 127.0.0.1")
-print("trial egress: terminus-2 runs on the host with those hosts mapped to 127.0.0.1; the model proxy stays on 127.0.0.1")
 print(" " * w + "".join(f" {r['agent'][:16]:>16}" for r in rs))
 for t in tasks:
     print(t.ljust(w) + "".join(f" {r['cells'].get(t, ''):>16}" for r in rs))
@@ -210,9 +227,20 @@ def attempted(group):
     return out
 
 
+def egress(r):
+    conf, host = r["egress"]
+    out = stats.egress(r["seen"].items(), "trials", "configured, not observed" if conf and conf["configured"] else "unknown")
+    if host or (conf and conf.get("agent") == "terminus-2"):  # its own process, which no task container holds
+        out += "; terminus-2 on the host: " + stats.egress([("harbor run", host)], "runs", "not observed")
+    return out
+
+
 for r in rs:
     print(line(f"{r['job']:<32} ", [r]))
     print(attempted([r]))
+    print(f"  trial egress: {egress(r)}")
+if any(egress(r) != "unknown" for r in rs):
+    print(stats.EGRESS_NOTE)
 agents = list(dict.fromkeys(r["agent"] for r in rs))
 if opt.ref and opt.ref not in agents:
     sys.exit(f"tb_report: --ref {opt.ref} is not one of the run names: {', '.join(agents)}")

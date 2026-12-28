@@ -24,6 +24,7 @@ const prompts = @import("prompts.zig");
 const marked = @import("marked.zig");
 const summ = @import("summary.zig");
 const doubts = @import("doubts.zig");
+const gonames = @import("gonames.zig");
 const Buf = bufm.Buf;
 
 pub var cfg: llm.Cfg = undefined;
@@ -543,6 +544,7 @@ pub fn init(cwd: []const u8) void {
     endPart(.rest);
     tellEffortFiles();
     doubts.task = &userWords;
+    doubts.fileSum = &fileSum;
 }
 
 fn gaveSkills(dir: []const u8, bytes: usize, found: []const skills.Skill, listed: usize) void {
@@ -947,8 +949,8 @@ pub fn lastExchange(prompt: *Buf, reply: *Buf) void {
     while (i > 0) {
         i -= 1;
         const m = message(i);
-        if (reply.len == 0 and std.mem.startsWith(u8, m, said) and !(i > 0 and doubts.isToSort(message(i - 1)))) decode(reply, m[said.len..]);
-        if (!doubts.isToSort(m)) if (@import("agents.zig").promptBody(m)) |p| return decode(prompt, p);
+        if (reply.len == 0 and std.mem.startsWith(u8, m, said)) decode(reply, m[said.len..]);
+        if (@import("agents.zig").promptBody(m)) |p| return decode(prompt, p);
     }
 }
 
@@ -972,6 +974,14 @@ pub fn resume_(path: []const u8) !usize {
     return n;
 }
 
+fn fileSum(path: []const u8) ?u64 {
+    var b = Buf.init(16 << 20);
+    defer b.free();
+    const room = b.extend(16 << 20);
+    const text = readGit(path, room) catch return null;
+    return if (text.len == room.len) null else std.hash.Wyhash.hash(0, text);
+}
+
 fn userWords(o: *Buf) void {
     var region = Buf.init(1 << 30);
     defer region.free();
@@ -986,6 +996,10 @@ fn userWords(o: *Buf) void {
     o.add(note_said.b.items());
 }
 
+fn startsRun(i: usize) bool {
+    return !recs[i].awl and std.mem.startsWith(u8, message(i), "{\"role\":\"user\"");
+}
+
 fn recallDoubts() void {
     doubts.clear();
     doubts.over = session.ended == .no;
@@ -998,7 +1012,7 @@ fn recallDoubts() void {
     var from: usize = n_msgs;
     while (from > 0) {
         from -= 1;
-        if (!recs[from].awl and std.mem.startsWith(u8, message(from), "{\"role\":\"user\"")) break;
+        if (recs[from].run_before == .told and startsRun(from)) break;
     }
     for (0..n_msgs) |i| {
         const m = message(i);
@@ -1012,17 +1026,19 @@ fn recallDoubts() void {
             continue;
         }
         if (recs[i].awl) doubts.recallAsked(text);
-        if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
-        if (doubts.isSorting(text, j.tool_calls != null)) {
-            _ = doubts.sort(text);
-        } else {
-            doubts.sorting = false;
-            if (j.reasoning_content) |r| doubts.scan(r.v);
-            doubts.scan(text);
+        if (startsRun(i)) {
+            const over = doubts.over;
+            doubts.over = recs[i].run_before == .no;
+            doubts.newRun();
+            doubts.over = over;
         }
-        for (j.tool_calls orelse &.{}) |c| if (doubts.did(c.function.name.v, c.function.arguments.v)) {
-            doubts.acted = true;
-        };
+        if (!std.mem.startsWith(u8, m, "{\"role\":\"assistant\"")) continue;
+        if (j.reasoning_content) |r| doubts.scan(r.v);
+        doubts.scan(text);
+        for (j.tool_calls orelse &.{}) |c| {
+            if (doubts.did(c.function.name.v, c.function.arguments.v)) doubts.acted = true;
+            if (std.mem.eql(u8, c.function.name.v, "bash")) doubts.cameOut(null, doubts.not_known, null);
+        }
     }
 }
 
@@ -1463,6 +1479,7 @@ pub var mode_note: []const u8 = ""; // the latest /mode change, said once
 /// Wait for background jobs and agents when the model's reply ends (no user will come back: -p, --bg, --sub).
 pub var wait_jobs = false;
 pub var ask_doubts = false;
+pub var ask_names = false;
 pub var asked_doubts = false;
 pub var doubts_unseen: []const u8 = "";
 var doubts_open = false;
@@ -1471,7 +1488,7 @@ var still_stands = false;
 var put_off = false;
 var shown_at: ?usize = null;
 var answer_before_doubts = Buf.init(4 << 20);
-var put_off_by = Buf.init(64 << 10);
+var put_off_by = Buf.init(16 << 10);
 /// How long the end of a reply waits there: a background agent always ends, so up to 10 min for one; a
 /// bash job may be a server that never exits (an embedder's or a test's), so 30 s for those alone.
 const agent_wait_ms = 10 * std.time.ms_per_min;
@@ -1937,6 +1954,8 @@ pub fn run() Outcome {
             bufm.str(w, @import("agents.zig").cutUtf8(unsettled.items(), 8 << 10));
         }
         if (doubts.record.len > 0) w.print(",\"doubts\":[{s}]", .{doubts.record.items()});
+        if (doubts.changed_late.len > 0) w.print(",\"changed_late\":[{s}]", .{doubts.changed_late.items()});
+        doubts.changed_late.reset();
         if (doubts.unrecorded > 0) w.print(",\"doubts_left_out\":{d}", .{doubts.unrecorded});
         doubts.unrecorded = 0;
         doubts.record.reset();
@@ -1948,6 +1967,7 @@ pub fn run() Outcome {
 fn tellUnsettled(o: *Buf) doubts.Count {
     didWork(null);
     const c = doubts.finish(o, ui.reply.items());
+    defer if (c.bad > 0) ui.note("{d} doubt{s} closed with a command that failed or had not ended{s}", .{ c.bad, if (c.bad == 1) "" else "s", if (session.fd < 0) "" else ": awl log SESSION --doubts" });
     if (o.len == 0) return c;
     ui.addToReply(o.items());
     if (pending_note.len > 0) pending_note.byte('\n');
@@ -1960,9 +1980,11 @@ fn didWork(call: ?bool) void {
     if (if (ui.oneshot) call orelse false else call == null and undo.current() != 0 and undo.newest() == undo.current()) doubts.acted = true;
 }
 
-fn ranNow(name: []const u8, args: []const u8, ok: bool) void {
-    if (!ok and !std.mem.eql(u8, name, "bash")) return;
+fn ranNow(name: []const u8, args: []const u8, ok: bool, ev: *const ToolEv) void {
+    const bash = std.mem.eql(u8, name, "bash");
+    if (!ok and !bash) return;
     if (doubts.did(name, args)) didWork(true);
+    if (bash) doubts.cameOut(ev.exit, @tagName(ev.status), ev.job);
 }
 
 fn roomToSettle(step: usize) bool {
@@ -2019,7 +2041,6 @@ fn giveAnswerBefore() void {
 }
 
 fn noAnswerWaits() void {
-    doubts.sorting = false;
     doubts_open = false;
     still_stands = false;
     put_off = false;
@@ -2064,6 +2085,11 @@ fn runSteps() Outcome {
     doubts.newRun();
     doubts_unseen = "";
     var asked: u8 = 0;
+    var project = gonames.Project{};
+    defer project.free();
+    var names_note = Buf.init(64 << 10);
+    defer names_note.free();
+    var asked_names = !ask_names;
     answer.reset();
     ui.newTurn();
     var why: Outcome = .max_steps; // what stopped the steps: or the deadline's stop point, or the token budget
@@ -2084,7 +2110,8 @@ fn runSteps() Outcome {
         _ = makeRoom(false);
         if (summaryStopped()) return .cancelled;
         if (doubts_open and !holdsDoubts()) addDoubtsAgain();
-        ui.hold_text = ui.oneshot and (still_stands or (asked < 2 and doubts.mayAsk() and roomToSettle(step)) or (before_calls != null and !asked_doubts and roomToAsk(step)));
+        if (!asked_names and roomToSettle(step)) project.askAbout(&names_note) else names_note.reset();
+        ui.hold_text = ui.oneshot and (still_stands or names_note.len > 0 or (asked < 2 and doubts.mayAsk() and roomToSettle(step)) or (before_calls != null and !asked_doubts and roomToAsk(step)));
         ui.liveStart();
         ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
@@ -2198,9 +2225,8 @@ fn runSteps() Outcome {
             continue;
         }
         if (!stands) pushAssistant(step);
-        const sorts = !blank and doubts.isSorting(turn.content.items(), turn.n > 0);
-        if (!sorts) doubts.scan(turn.reasoning.items());
-        if (turn.n > 0 and !sorts) doubts.scan(turn.content.items());
+        doubts.scan(turn.reasoning.items());
+        if (turn.n > 0) doubts.scan(turn.content.items());
         const asst_at = n_msgs - 1; // this reply's message, for Thens.unsay
         elide();
         no_think = false;
@@ -2269,20 +2295,7 @@ fn runSteps() Outcome {
             continue;
         };
         if (turn.n == 0) {
-            if (blank) doubts.sorting = false;
-            if (sorts) {
-                answer.reset();
-                answer.add(answer_before_doubts.items());
-                const c = doubts.sort(turn.content.items());
-                ui.note("{d} doubt{s} sorted under {d} question{s}, {d} set aside as not about what the program does", .{ c.under, if (c.under == 1) "" else "s", c.questions, if (c.questions == 1) "" else "s", c.dropped });
-                if (c.left > 0 and roomToSettle(step) and doubts.askToSortRest(&out)) {
-                    ui.note("{d} left out; asked for {s} once more", .{ c.left, if (c.left == 1) "it" else "them" });
-                    put_off_by.reset();
-                    put_off_by.add(out.items());
-                    addUser(out.items(), "awl");
-                    continue;
-                }
-            } else if (!blank) {
+            if (!blank) {
                 answer.add(ui.reply.items());
                 noAnswerWaits();
             }
@@ -2319,14 +2332,6 @@ fn runSteps() Outcome {
             }
             if (asked < 2 and roomToSettle(step)) {
                 didWork(null);
-                const all = doubts.askToSort(&out, answer.items());
-                if (all > 0) {
-                    putOffAnswer(out.items());
-                    if (stands) pushAssistant(step);
-                    ui.note("{d} doubts the model wrote down are not settled; asked it to sort them into questions first", .{all});
-                    addUser(out.items(), "awl");
-                    continue;
-                }
                 const k = doubts.ask(&out, answer.items(), asked > 0);
                 if (k > 0) {
                     asked += 1;
@@ -2337,11 +2342,20 @@ fn runSteps() Outcome {
                     continue;
                 }
             }
+            if (names_note.len > 0 and roomToSettle(step)) {
+                asked_names = true;
+                withhold(&names_note);
+                putOffAnswer(names_note.items());
+                if (stands) pushAssistant(step);
+                ui.note("the run added Go test files with names another change could add too; asked the model once to rename them", .{});
+                addUser(names_note.items(), "awl");
+                continue;
+            }
             if (open_items != 0) ui.note("checklist still has {d} open item{s}", .{ open_items, if (open_items == 1) "" else "s" });
             if (wait_jobs and waited_out and (if (tools.jobs_outlive) tools.agentsRunning() else tools.jobsRunning()) != 0)
                 ui.note("background work remains unfinished and will stop when awl exits", .{});
             _ = secs;
-            if (stands or sorts) {
+            if (stands) {
                 if (still_stands) giveAnswerBefore() else {
                     ui.reply.reset();
                     ui.reply.add(answer.items());
@@ -2349,13 +2363,12 @@ fn runSteps() Outcome {
             }
             return .done;
         }
-        _ = ui.freeText(if (sorts) .stderr else .stdout);
-        if (sorts) _ = doubts.sort(turn.content.items());
+        _ = ui.freeText(.stdout);
         doubts_open = false;
-        doubts.sorting = false;
         still_stands = still_stands and onlyTodo();
         if (still_stands) answer.add(answer_before_doubts.items());
         if (ask_doubts and before_calls == null) before_calls = folderState();
+        if (!asked_names and !project.looked) project.remember();
         defer tools.stopAgents(); // any not reached (an interrupt)
         for (turn.calls[0..turn.n], 0..) |*c, i| {
             const together = i > 0 and std.mem.eql(u8, c.name.get(), "agent") and std.mem.eql(u8, turn.calls[i - 1].name.get(), "agent");
@@ -2389,7 +2402,7 @@ fn runSteps() Outcome {
             };
             if (r.open_items) |count| open_items = count;
             ev.finish(c.name.get(), tool_t0, r.ok, false);
-            if (ev.started()) ranNow(c.name.get(), if (plan.on and plan.strip(c.args.items(), &res_plan)) res_plan.items() else c.args.items(), r.ok);
+            if (ev.started()) ranNow(c.name.get(), if (plan.on and plan.strip(c.args.items(), &res_plan)) res_plan.items() else c.args.items(), r.ok, &ev);
             var own = tools.own_at; // where the command's own output starts (an AWL_PLAN guard reads from there)
             withholdAt(&out, &own);
             ev.own = own;
@@ -2537,7 +2550,7 @@ const Thens = struct {
             };
             var own = tools.own_at;
             ev.finish("bash", t0, r.ok, cancelled);
-            if (ev.started()) ranNow("bash", args, r.ok);
+            if (ev.started()) ranNow("bash", args, r.ok, &ev);
             const mark = "[interrupted by user]";
             const was = cancelled and std.mem.endsWith(u8, sbuf.items(), mark);
             if (was) sbuf.truncate(sbuf.len - mark.len);
@@ -3077,24 +3090,38 @@ fn leastPrompt() u64 {
     return text * 5 / 4;
 }
 
-/// The server said exactly how many input tokens it counted ("…a total of N tokens: M tokens from the input
-/// messages and K tokens for the completion"): ask for what is left, once. False if the message has no such count.
-fn shrinkCap() bool {
-    if (cap_max == 0) return false;
+fn askLess(with_msgs: bool) bool {
+    if (llm.last_status == 413) return false;
+    learnWindow(false);
     const d = llm.detail[0..llm.detail_len];
-    const at = std.mem.indexOf(u8, d, " tokens from the input") orelse return false;
-    var i = at;
-    while (i > 0 and std.ascii.isDigit(d[i - 1])) i -= 1;
-    const input = std.fmt.parseInt(u64, d[i..at], 10) catch return false;
-    const lim = if (ctx_limit > 0) ctx_limit else blk: {
-        const m = std.mem.indexOf(u8, d, "context length of ") orelse return false;
-        var e = m + 18;
-        while (e < d.len and std.ascii.isDigit(d[e])) e += 1;
-        break :blk std.fmt.parseInt(u64, d[m + 18 .. e], 10) catch return false;
+    if (hasAny(d, &.{ "prompt is too long", "input is too long", "must have less than" })) return false;
+    const said = saidWindow(d) orelse window();
+    const w = if (window() > 0) @min(said, window()) else said;
+    const least = leastReply(window());
+    if (w > 0) if (saidInput(d)) |input| if (input +| cap_now > said +| 1) {
+        const room = w -| (input +| 64);
+        if (room == 0 or (room < least and cap_now > least and with_msgs and lastStep() > 0)) return false;
+        setCap(room);
+        return true;
     };
-    if (input +| 64 >= lim) return false; // the prompt itself is too long: compaction's job
-    setCap(lim - input - 64);
+    if (least >= cap_now or (with_msgs and mustReset(0))) return false;
+    setCap(least);
     return true;
+}
+
+fn saidInput(d: []const u8) ?u64 {
+    for ([_][]const u8{ " tokens from the input", " input tokens", " in the messages", " tokens) exceeds" }) |key| {
+        const at = std.mem.indexOf(u8, d, key) orelse continue;
+        var i = at;
+        while (i > 0 and std.ascii.isDigit(d[i - 1])) i -= 1;
+        return std.fmt.parseInt(u64, d[i..at], 10) catch continue;
+    }
+    for ([_][]const u8{ "request has ", "messages resulted in " }) |key| {
+        const at = (std.mem.indexOf(u8, d, key) orelse continue) + key.len;
+        const end = std.mem.indexOfPos(u8, d, at, " tokens") orelse continue;
+        return std.fmt.parseInt(u64, d[at..end], 10) catch continue;
+    }
+    return null;
 }
 
 /// An image request went through this session (since the last /model): a later image error is then
@@ -3391,7 +3418,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 img.failed = false; // that was the trouble, not the images
                 continue;
             }
-            if (e == error.Status and llm.last_status == 400 and !shrunk and shrinkCap()) {
+            if (!shrunk and !counted and tooLong(e) and askLess(with_msgs)) {
                 img.failed = false;
                 shrunk = true;
                 continue;
@@ -3887,6 +3914,7 @@ fn margin(w: u64) u64 {
 }
 
 fn leastReply(w: u64) u64 {
+    if (w == 0) return @min(cap_max, 1024);
     return @min(cap_max, 4096, @max(@min(1024, w / 8), w / 16));
 }
 
@@ -3919,7 +3947,7 @@ fn makeRoom(force: bool) bool {
     const was = msgs.len;
     var refused = ctxTokens();
     if (force) {
-        learnWindow();
+        learnWindow(true);
         refused = @max(refused, window());
         seen_rate = .{ .tokens = refused, .weight = weight(plus(sizeOf(head.items()), history)) };
         estimate();
@@ -3959,14 +3987,16 @@ fn window() u64 {
     return if (named.trial and named.model == modelHash()) listed_window else ctx_limit;
 }
 
-fn learnWindow() void {
+fn learnWindow(prompt_refused: bool) void {
+    const tried = named.trial;
     named.trial = false;
     const n = saidWindow(llm.detail[0..llm.detail_len]) orelse return;
-    if (n <= most_taken or n < likely(sizeOf(head.items())) + 1024 or (listed_window > 0 and n >= listed_window)) return;
+    if ((n <= most_taken and !prompt_refused) or n < likely(sizeOf(head.items())) + 1024 or (listed_window > 0 and n >= listed_window)) return;
     if (n == named.window and named.model == modelHash()) {
-        named.sure = true;
+        named.sure = named.sure or tried;
         return;
     }
+    if (n <= most_taken) most_taken = 0;
     named = .{ .model = modelHash(), .window = n };
     applyWindow();
     ui.note("the server says its context window is {d} tokens; awl keeps to that now", .{n});
@@ -4053,7 +4083,9 @@ fn refit(most: u64) void {
             r.cut = cutMiddle(&b, t[0..foot], (least + room) -| (textTokens(t[foot..]) + 40 * newRate() / 1000), r);
             cuts += 1;
         } else b.add(t[0..foot]);
+        const foot_at = b.len;
         refigure(&b, t[foot..]);
+        r.foot = @intCast(b.len - foot_at);
         m.reset();
         if (p.tool_call_id) |id| {
             m.add(tool_prefix);
@@ -4278,7 +4310,7 @@ test "a window a refusal names: the model's that said it, dropped once a longer 
         fn f(n: []const u8) void {
             const d = std.fmt.bufPrint(&llm.detail, "maximum context length is {s} tokens", .{n}) catch unreachable;
             llm.detail_len = d.len;
-            learnWindow();
+            learnWindow(false);
         }
     }.f;
     ui.quiet = true;
@@ -4304,10 +4336,21 @@ test "a window a refusal names: the model's that said it, dropped once a longer 
     }
     refuse("16384");
     try std.testing.expectEqual(@as(u64, 16384), window());
+    learnWindow(true);
+    try std.testing.expect(!named.sure);
     named.trial = true;
     try std.testing.expectEqual(@as(u64, 131072), window());
     refuse("16384");
     try std.testing.expect(named.sure and window() == 16384);
+    windowHeld(16000);
+    refuse("12288");
+    try std.testing.expectEqual(@as(u64, 16384), window());
+    learnWindow(true);
+    try std.testing.expectEqual(@as(u64, 12288), window());
+    named.trial = true;
+    refuse("12288");
+    learnWindow(true);
+    try std.testing.expect(named.sure and window() == 12288);
 }
 
 const reset_note =
@@ -5744,22 +5787,6 @@ test "the count after images are left out: the note in their place is no new tex
     try std.testing.expectEqual(@as(u64, 5000), ctxTokens());
 }
 
-test "the last reply on a resumed screen is the answer, not the sorting of its doubts" {
-    clear();
-    defer clear();
-    addUser("write it", "user");
-    add("{\"role\":\"assistant\",\"content\":\"First answer.\"}", .{});
-    addUser(doubts.sort_head ++ "\nD1: It should be fine.", "awl");
-    add("{\"role\":\"assistant\",\"content\":\"Dropped:\\nD1: a comment\"}", .{ .awl = false });
-    var prompt = Buf.init(1 << 12);
-    defer prompt.free();
-    var reply = Buf.init(1 << 12);
-    defer reply.free();
-    lastExchange(&prompt, &reply);
-    try std.testing.expectEqualStrings("First answer.", reply.items());
-    try std.testing.expectEqualStrings("write it", prompt.items());
-}
-
 test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not UTF-8" {
     const n = n_msgs;
     const len = msgs.len;
@@ -5769,6 +5796,67 @@ test "a message carries the byte 0xFF as U+FFFD, as any other byte that is not U
         msgs.truncate(len);
     }
     try std.testing.expect(std.mem.endsWith(u8, message(n), "see \u{FFFD}tmp \u{FFFD}\"}"));
+}
+
+test "askLess: the room the server's count leaves, else the least reply, and not when the prompt is what is too long" {
+    const saved = .{ tally, listed_window, ctx_limit, named, most_taken, cap_max, cap_now, llm.detail, llm.detail_len, llm.last_status, ui.quiet, cfg.model };
+    defer {
+        tally = saved[0];
+        listed_window = saved[1];
+        ctx_limit = saved[2];
+        named = saved[3];
+        most_taken = saved[4];
+        cap_max = saved[5];
+        cap_now = saved[6];
+        llm.detail = saved[7];
+        llm.detail_len = saved[8];
+        llm.last_status = saved[9];
+        ui.quiet = saved[10];
+        cfg.model = saved[11];
+    }
+    defer clear();
+    ui.quiet = true;
+    cfg.model = "m";
+    for ([_]struct { listed: u64, prompt: u64 = 5000, max: u32 = 65536, now: u64 = 60000, status: u16 = 400, step: bool = false, said: []const u8, cap: ?u64 }{
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 7000 input tokens", .cap = 65536 - 7000 - 64 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 67000 tokens (7000 in the messages, 60000 in the completion)", .cap = 65536 - 7000 - 64 },
+        .{ .listed = 65536, .said = "maximum context length is 32768 tokens and your request has 7000 input tokens", .cap = 32768 - 7000 - 64 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 60000 output tokens and your prompt contains at least 5537 input tokens, for a total of at least 65537 tokens", .cap = 4096 },
+        .{ .listed = 65536, .said = "You passed 5537 input tokens and requested 60000 output tokens. However, the model's context length is only 65536 tokens, resulting in a maximum input length of 5536 tokens", .cap = 4096 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 60000 output tokens and your prompt contains 900000 characters (more than 708608 characters, which is the upper bound for 5536 input tokens)", .cap = 4096 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, you requested 60000 output tokens and your prompt contains 5538 input tokens, for a total of 65538 tokens", .cap = 65536 - 5538 - 64 },
+        .{ .listed = 65536, .said = "`inputs` tokens + `max_new_tokens` must be <= 65536", .cap = 4096 },
+        .{ .listed = 0, .said = "context_length_exceeded", .cap = 1024 },
+        .{ .listed = 65536, .said = "prompt is too long", .cap = null },
+        .{ .listed = 0, .said = "Input is too long for the model", .cap = null },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens. However, your messages resulted in 70000 tokens.", .cap = null },
+        .{ .listed = 0, .said = "maximum context length is 32768 tokens", .cap = 2048 },
+        .{ .listed = 0, .prompt = 40000, .said = "maximum context length is 32768 tokens", .cap = null },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 65000 input tokens", .cap = 65536 - 65000 - 64 },
+        .{ .listed = 65536, .step = true, .said = "maximum context length is 65536 tokens and your request has 65000 input tokens", .cap = null },
+        .{ .listed = 65536, .step = true, .now = 4096, .said = "maximum context length is 65536 tokens and your request has 65000 input tokens", .cap = 65536 - 65000 - 64 },
+        .{ .listed = 65536, .prompt = 60000, .said = "maximum context length is 65536 tokens and your request has 58000 input tokens", .cap = 65536 - 58000 - 64 },
+        .{ .listed = 65536, .said = "maximum context length is 65536 tokens and your request has 65472 input tokens", .cap = null },
+        .{ .listed = 65536, .prompt = 60000, .said = "context_length_exceeded", .cap = null },
+        .{ .listed = 65536, .said = "request (70000 tokens) exceeds the available context size (65536 tokens)", .cap = null },
+        .{ .listed = 65536, .now = 4096, .said = "context_length_exceeded", .cap = null },
+        .{ .listed = 65536, .max = 0, .now = 0, .said = "context_length_exceeded", .cap = null },
+        .{ .listed = 65536, .status = 413, .said = "Request Entity Too Large", .cap = null },
+    }) |c| {
+        clear();
+        for ([_][]const u8{ "{\"role\":\"user\"}", "{\"role\":\"assistant\"}" }) |m| if (c.step) add(m, .{});
+        named = .{};
+        most_taken = 0;
+        setWindow(c.listed);
+        tally = .{ .tokens = c.prompt, .base = history, .upto = n_msgs };
+        cap_max = c.max;
+        cap_now = c.now;
+        llm.last_status = c.status;
+        @memcpy(llm.detail[0..c.said.len], c.said);
+        llm.detail_len = c.said.len;
+        try std.testing.expectEqual(c.cap != null, askLess(true));
+        try std.testing.expectEqual(c.cap orelse c.now, cap_now);
+    }
 }
 
 test "a window or a token count too large for any model wraps no limit" {
@@ -5792,6 +5880,6 @@ test "a window or a token count too large for any model wraps no limit" {
     const said = "a total of 1 tokens: 18446744073709551600 tokens from the input messages";
     @memcpy(llm.detail[0..said.len], said);
     llm.detail_len = said.len;
-    try t.expect(!shrinkCap());
+    try t.expect(!askLess(false));
     try t.expectEqual(@as(u64, 65536), cap_now);
 }

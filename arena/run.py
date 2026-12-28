@@ -42,6 +42,8 @@ import sys
 import time
 import urllib.request
 
+import ctx_mode
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SANDBOX = "/tmp/awl-arena"
 SESSIONS = ".local/state/awl-arena/awl/awl/sessions"  # awl's, under a run's home (adapters/common.sh, awl.sh)
@@ -90,9 +92,12 @@ def check_openrouter_model(model):
         sys.exit(f"ARENA: OpenRouter has no model {model}")
 
 
+def awl_bin():  # as adapters/awl.sh picks it
+    return os.environ.get("AWL_BIN") or os.path.join(REPO, "zig-out/bin/awl")
+
+
 def version(h):
-    awl = [os.environ.get("AWL_BIN") or os.path.join(REPO, "zig-out/bin/awl"), "--version"]  # as adapters/awl.sh picks it
-    cmd = awl if h.startswith("awl") else [h, "--version"]
+    cmd = [awl_bin(), "--version"] if h.startswith("awl") else [h, "--version"]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
         return (out.stdout or out.stderr).strip().splitlines()[0][:80]
@@ -222,13 +227,16 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
         subprocess.run(["sh", os.path.join(tdir, "setup.sh")], cwd=wd, env=env, check=True, capture_output=True)
     prompt = os.path.join(ROOT, "tasks", task, "prompt.txt")
     log = open(os.path.join(outdir, "logs", rid + ".log"), "w")
+    seen = os.path.join(outdir, "logs", rid + ".egress")  # made here, so it is not root's: the helper adds to it as root
+    open(seen, "w").close()
     t0 = time.time()
     # Host harnesses (pi, opencode, omp, grok, awl) share the host network. Map GitHub and Hugging Face
     # to 127.0.0.1 for this process only. setup.sh and check.sh stay outside that map. The model proxy
-    # stays on 127.0.0.1. A request to the raw IP is not stopped by a hosts-file map.
+    # stays on 127.0.0.1. A request to the raw IP is not stopped by a hosts-file map. The helper records what it mapped.
     p = subprocess.Popen([os.path.join(ROOT, "harbor", "host-egress.sh"),
                           os.path.join(ROOT, "adapters", h + ".sh"), wd, prompt, f"{base}/run/{rid}", model],
-                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                         env=dict(env, EGRESS_RECORD=seen))
     peak_tree = peak_main = 0
     timed_out = stalled = False
     while p.poll() is None:
@@ -270,6 +278,11 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
         except subprocess.TimeoutExpired:
             probe = False
     end_run(p.pid, env["ARENA_HOME"])
+    try:
+        with open(seen) as f:
+            egress = json.loads(f.readline())
+    except (OSError, ValueError):  # no record: the report says unknown
+        egress = None
     reqs = []
     pf = os.path.join(outdir, "proxy", rid + ".jsonl")
     if timed_out:  # the proxy records the reply the kill cut off once its write fails: wait for that line
@@ -285,7 +298,7 @@ def run_one(h, task, rep, base, model, timeout, outdir, wd_root, env0):
     if not ok and not timed_out and p.returncode and not reqs:  # it never started: a refused flag, a missing program
         why = f"exit {p.returncode} without a model request: see logs/{rid}.log"
     return {
-        "harness": h, "task": task, "rep": rep, "success": ok, "probe": probe, "why": why, "timed_out": timed_out, "exit": p.returncode,
+        "harness": h, "task": task, "rep": rep, "success": ok, "probe": probe, "why": why, "timed_out": timed_out, "exit": p.returncode, "egress": egress,
         "wall_s": round(wall, 2), "model_s": round(model_s, 2), "harness_s": round(wall - model_s, 2),
         "turns": len(reqs), "tool_calls": sum(r["tool_calls"] for r in reqs),
         "prompt_tokens": sum(r["prompt_tokens"] for r in reqs),
@@ -358,6 +371,10 @@ def main():
     harnesses = arg("--h", "awl pi").split()
     if harnesses == ["all"]:
         harnesses = "awl pi omp grok".split()
+    try:
+        context = ctx_mode.strategy(awl_bin()) if any(h.startswith("awl") for h in harnesses) else None
+    except ValueError as e:
+        sys.exit(f"ARENA: {e}")
     repeat = int(arg("--repeat", "1" if tier == "t1" else "2"))
     timeout = int(arg("--timeout", {"t5": "1200", "t6": "900", "t3": "600", "t4": "600"}.get(tier, "300")))
     tasks = arg("--tasks", "").split(",") if "--tasks" in sys.argv else tier_tasks(tier)
@@ -419,6 +436,7 @@ def main():
             "ctx": int(env0["ARENA_CTX"]), "budget": budget, "keep_reasoning": "--keep-reasoning" in sys.argv,
             "reasoning": reasoning, "set": sets, "deadline": env0.get("AWL_DEADLINE", ""), "recipe": arg("--recipe", ""),
             "awl_reasoning": os.environ.get("AWL_REASONING", ""), "total": repeat * len(tasks) * len(harnesses), "versions": {h: version(h) for h in harnesses},
+            "context": context,  # awl's context strategy; None: no awl here, or its binary does not say
             "switch_after": arg("--switch-after", ""), "switch_to": arg("--switch-to", ""),
             "switch_upstream": arg("--switch-upstream", ""),
             "switch_reasoning": arg("--switch-reasoning", os.environ.get("AWL_SWITCH_REASONING", "keep")) if "--switch-to" in sys.argv else ""}

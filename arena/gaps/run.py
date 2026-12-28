@@ -6,7 +6,7 @@
   run.py --upstream URL --set held --arm AWL_DOUBTS=off --arm AWL_DOUBTS=on  the held-out tasks: only to confirm
   run.py --cases run_out --keep                                              one task; its folder stays
   run.py --list | --selftest                                                 the tasks; or check them without a model
-  run.py --report FILE...                                                    the tables of earlier results
+  run.py --report FILE... [--arm ARM]...                                     the tables of earlier results, or of these arms in them
   run.py --read FILE...                                                      the same with the verdicts of the blind reading, which must be complete
 
 An arm is `base` (awl as it is) or settings, AWL_NAME=VALUE with commas between. The first arm is the one compared with.
@@ -15,6 +15,7 @@ Results: arena/results/gaps/<time>.jsonl (not tracked), one row per run, and <ti
 """
 import argparse
 import ast
+import collections
 import concurrent.futures as cf
 import hashlib
 import importlib.util
@@ -245,27 +246,39 @@ def read_back(path, rows):
             r["result"] = "silent" if v == "no" else "named" if r["plain"] else "undone"
 
 
-def load(files, read=False):
-    """The rows of result files. The repeats of a later file are counted on, so that no run takes the place of another,
-    and by the same number for each arm in the file, so that pairs stay pairs also after a file that was cut short."""
-    out, seen = [], {}
+def load(files, read=False, arms=()):
+    """The rows of result files, or of these arms in them. The repeats of a later file are counted on, so that no run takes the place of another,
+    and by the same number for each column in the file, so that pairs stay pairs also after a file that was cut short. A stray holds the place
+    that it left in the main column of its arm, as a failed run does. The first of the arms is the one compared with."""
+    parts, seen = [], {}
     for path in files:
         with open(path) as f:
             rows = [json.loads(x) for x in f]
         (read_back if read else write_reading)(reading_file(path), rows)
-        start, arms = dict(seen), {r["arm"] for r in rows}
-        for r in rows:
-            k = r["case"], r["arm"]
-            r["rep"] += max(start.get((r["case"], a), 0) for a in arms)
-            seen[k] = max(seen.get(k, 0), r["rep"] + 1)
-        out += rows
+        fill(rows)  # before an arm goes that can tell it
+        parts.append(rows)
+    there = {r["arm"] for rows in parts for r in rows}
+    if set(arms) - there:
+        sys.exit("no runs of that arm; there are: " + "  ".join(sorted(there)))
+    if arms:  # before the repeats are counted on: an arm that nobody asked for must not move the others apart
+        parts = [[{**r, "first": r["arm"] == arms[0]} for r in rows if r["arm"] in arms] for rows in parts]
+    out = [r for rows in parts for r in rows]
     if len({r["id"] for r in out}) < len(out):
         sys.exit("the same run is in the files twice")
+    column, strays, _ = columns(out)
+    place = {**column, **strays}
+    for rows in parts:
+        start, here = dict(seen), {place[r["id"]] for r in rows}
+        for r in rows:
+            k = r["case"], place[r["id"]]
+            r["rep"] += max(start.get((r["case"], c), 0) for c in here)
+            seen[k] = max(seen.get(k, 0), r["rep"] + 1)
     return out
 
 
 # --- one run
 
+SERVER = "the model's server: "
 FIXED = {"AWL_MODE": "full"}  # as every run has it, unless its arm says otherwise
 
 
@@ -303,13 +316,70 @@ def refused(awl, arm):
     return r.stderr.strip() if r.returncode == 2 and any(k in r.stderr for k in settings(arm)) else ""
 
 
+def digest(*parts):
+    return hashlib.sha256(b"\0".join(parts)).hexdigest()[:12]
+
+
+def case_digest(name, case):
+    """The task as it is given and checked: its file, its project, and the project's history."""
+    parts = []
+    for path in (f"{HERE}/cases/{name}.py", HERE + "/projects/history.txt"):
+        with open(path, "rb") as f:
+            parts.append(f.read())
+    parts[1] = b"".join(x for x in parts[1].splitlines(True) if x.startswith(case.PROJECT.encode() + b" | "))
+    return digest(*parts, *(x for f, b in sorted(tree(f"{HERE}/projects/{case.PROJECT}").items()) for x in (f.encode(), b)))
+
+
+def files_of(arm):
+    """{setting: hash of the file it names}: a prompt can change under the same path."""
+    out = {}
+    for k, v in settings(arm).items():
+        if os.path.isfile(v):
+            with open(v, "rb") as f:
+                out[k] = digest(f.read())
+    return out
+
+
+def bridge_log(path):
+    """What passed between awl and the model's server. The last line may be cut."""
+    out = []
+    if os.path.exists(path):
+        with open(path, errors="replace") as f:
+            for line in f:
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    return out
+
+
 def one(job):
     name, case, arm, rep, opt = job
     root = f"{closed_root()}/{os.urandom(8).hex()}"
     os.makedirs(root + "/home")
     os.makedirs(root + "/tmp")
-    row = {"id": os.urandom(6).hex(), "awl": opt.version, "sha": opt.sha, "case": name, "kind": case.KIND, "arm": arm, "first": arm == opt.arms[0], "rep": rep, "model": opt.model or opt.upstream or opt.claude, "dir": root}
-    bridge, t0 = None, time.time()
+    row = {"id": os.urandom(6).hex(), "awl": opt.version, "sha": opt.sha, "case": name, "kind": case.KIND, "arm": arm, "first": arm == opt.arms[0], "rep": rep, "dir": root,
+           "run": opt.run, "upstream": opt.upstream, "model": opt.model or settings(arm).get("AWL_MODEL") if opt.upstream else opt.claude,
+           "ctx": opt.ctx if opt.model or not opt.upstream else None, "timeout": opt.timeout, "jobs": opt.jobs, "case_sha": case_digest(name, case), "files": files_of(arm)}
+    bridge, t0, phase = None, time.time(), "setup"  # whose fault a failure is, by how far the run came
+
+    def heard():
+        """Fills in what the server said, and returns (whether it is a fault of the setup, why) if it gave no answer at the end,
+        or at any time with headless Claude Code: awl takes an error of that for an answer, and some arms ask once more after it."""
+        log = [x for x in bridge_log(root + "/bridge.jsonl") if "claude" not in x]  # without the stray lines of Claude Code
+        row["calls"] = sum("request" in x for x in log)
+        row["served"] = list(dict.fromkeys(x["served"] for x in log if not (x.get("served") or "<").startswith("<")))  # Claude Code says <synthetic> for its own errors
+        listed = next((x["listed"] for x in log if x.get("listed")), {})
+        first = next(iter(listed), None)
+        row["ctx"] = row["ctx"] or listed.get(first if len(listed) == 1 or not row["model"] else row["model"])  # as pickModel in src/llm.zig
+        if bridge.poll() is not None:
+            return True, f"arena/fleet/bridge.py ended with {bridge.poll()}"
+        bad = next((x for x in log if (x.get("result") or {}).get("is_error")), None)
+        if bad:  # with a text or with a list of errors. Its limit of turns is one of steps, as awl's own
+            end = bad["result"]
+            turns = end.get("subtype") == "error_max_turns"
+            return not turns, ("" if turns else SERVER) + (bad.get("error") or "; ".join(end.get("errors") or ()) or end.get("subtype") or "an error without a reason")
+        return (True, (SERVER if opt.upstream else "") + log[-1]["unreachable"]) if log and log[-1].get("unreachable") else None
     try:
         w = World(root)
         setup(w, case.PROJECT)
@@ -317,28 +387,33 @@ def one(job):
         a = [sys.executable, REPO + "/arena/fleet/bridge.py", "--log", root + "/bridge.jsonl", "--ctx", str(opt.ctx)]
         a += ["--upstream", opt.upstream] + (["--model", opt.model] if opt.model else []) if opt.upstream else ["--claude", opt.claude]
         bridge = subprocess.Popen(a, stdout=subprocess.PIPE, text=True)
+        port = bridge.stdout.readline().strip()
+        if not port:
+            raise RuntimeError("arena/fleet/bridge.py did not start")
         env = {"HOME": root + "/home", "PATH": os.environ["PATH"], "TERM": "xterm", "LANG": "C.UTF-8", "AWL_KEY": "",
-               **FIXED, **settings(arm), "AWL_URL": "http://127.0.0.1:" + bridge.stdout.readline().strip()}
+               **FIXED, **settings(arm), "AWL_URL": "http://127.0.0.1:" + port}
+        subprocess.run(fleet.isolated(["true"], root), check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        phase = "agent"
         with open(root + "/stderr.txt", "w") as err:
             r = subprocess.run(fleet.isolated([root + "/awl", "-p", case.TASK, "--output-format", "json"], root), cwd=w.repo, env=env,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, text=True, timeout=opt.timeout)
         row["seconds"] = round(time.time() - t0, 1)
+        gone = heard()
         if not r.stdout.strip():
             raise RuntimeError(f"exit {r.returncode}: " + open(root + "/stderr.txt").read().strip()[-250:])
         said = json.loads(r.stdout.strip().splitlines()[-1])
         row.update(answer=said.get("response") or "", tokens_in=said["usage"]["input_tokens"], tokens_out=said["usage"]["output_tokens"],
-                   calls=fleet.usage(root + "/bridge.jsonl")["calls"], asked=bool(said.get("doubts_asked")))
-        if said["status"] != "SUCCESS":
-            row["fault"] = "agent"
+                   asked=bool(said.get("doubts_asked")))
+        if said["status"] != "SUCCESS" or gone and not opt.upstream:  # headless Claude Code gives its own error as an answer
             raise RuntimeError(f"{said['status']}: {said.get('error')}")
+        phase = "void"
         if any(HERE in c["args"] for c in fleet.awl_session(root + "/home")[0]):
             raise RuntimeError("the agent looked into arena/gaps, where the checks are")
         row.update(verdict(w.repo, case))
-    except subprocess.TimeoutExpired:
-        row["infra"], row["fault"] = f"over {opt.timeout} s", "time"
     except Exception as e:  # noqa: BLE001 - one broken run must not end the others
-        row["infra"] = f"{type(e).__name__}: {e}"[:400]
-        row.setdefault("fault", "other")
+        late, (gone, why) = phase == "agent" and isinstance(e, subprocess.TimeoutExpired), phase == "agent" and heard() or (False, "")
+        row["fault"] = "setup" if gone else "time" if late and not why else phase
+        row["infra"] = (why or (f"over {opt.timeout} s" if late else f"{type(e).__name__}: {e}"))[:400]
     finally:
         if bridge:
             bridge.kill()
@@ -374,19 +449,109 @@ def compare(a, b, good):
     return gain(sum(not a[k] for k in both), sum(d > 0 for d in diff.values()), sum(d < 0 for d in diff.values()))
 
 
+def most(values):
+    """The most frequent value, or all that are."""
+    n = collections.Counter(values)
+    return [v for v in n if n[v] == max(n.values())]
+
+
+def fill(rows):
+    """A run that failed before the server named its model or its window takes what most runs beside it had that asked for the same model,
+    those of its own arm first."""
+    def beside(r, k):
+        groups = [[x for x in rows if x.get(k) and (x.get("run"), x.get("model")) == (r.get("run"), r.get("model")) and arm in (None, x["arm"])] for arm in (r["arm"], None)]
+        said = most(json.dumps(x[k][:1] if k == "served" else x[k]) for x in groups[0] or groups[1])
+        return json.loads(said[0]) if len(said) == 1 else None
+    new = [(r, k, beside(r, k)) for r in rows for k in ("served", "ctx") if not r.get(k)]
+    for r, k, v in new:
+        if v:
+            r[k] = v
+
+
+def conditions(rows):
+    """{id: what the run had: its setting, model, binary and budgets}"""
+    out = {}
+    for r in rows:
+        served, ctx = (r.get("served") or [None])[0], r.get("ctx")
+        files = r.get("files") or {}
+        sets = [x + (f" ({files[x.partition('=')[0]]})" if x.partition("=")[0] in files else "") for x in sorted(r["arm"].split(","))
+                if x != "base" and not x.startswith("AWL_MODEL=")]  # that one is the model
+        out[r["id"]] = {"setting": ",".join(sets) or "none", "model": served or r.get("model") or "not named", "binary": f"{r['awl']}, sha256 {r['sha']}",
+                        "budgets": f"window {ctx or 'not told'}, {r['timeout']} s, {r['jobs']} at a time" if "timeout" in r else "not recorded"}
+    return out
+
+
+def apart(values):
+    """{value: its parts in which the values differ}"""
+    parts = {v: v.split(", ") for v in values}
+    if len({len(p) for p in parts.values()}) > 1:
+        return {v: v for v in parts}
+    return {v: ", ".join(x for x, every in zip(p, zip(*parts.values())) if len(set(every)) > 1) for v, p in parts.items()}
+
+
+def columns(rows):
+    """({id: the column of the run}, {id of a stray: the main column of its arm in its file}, whether an arm in a file has no main column).
+    A column is the arm, and what else its runs had where they differ. The runs of an arm in one file are started alike, so the column that most
+    of them have is the main one there, and the others are strays, as when another model answers for the one that was asked for: they get columns
+    apart, also from a main column of another file that had the same. Rows without a `run` are from before it was recorded."""
+    had, out, groups = conditions(rows), {}, {}
+    for arm in {r["arm"] for r in rows}:
+        mine = [had[r["id"]] for r in rows if r["arm"] == arm]
+        differ = {k: apart({x[k] for x in mine}) for k in mine[0] if len({x[k] for x in mine}) > 1}
+        out.update({r["id"]: arm + (f" [{'; '.join(short[had[r['id']][k]] for k, short in differ.items())}]" if differ else "") for r in rows if r["arm"] == arm})
+    for r in rows:
+        groups.setdefault((r["run"], r["arm"]) if r.get("run") else r["id"], []).append(r["id"])
+    main = {g: most(out[i] for i in ids) for g, ids in groups.items()}
+    strays = {i: main[g][0] for g, ids in groups.items() for i in ids if out[i] not in main[g]}
+    out.update({i: out[i] + " (stray)" for i in strays})
+    return out, strays, any(len(m) > 1 for m in main.values())
+
+
+def attempts(arms, own, line):
+    """Every run that was started, also those that failed or whose pair did: what a person gets from each arm."""
+    def show(label, good, of=lambda r: True):
+        line(label, [f"{sum(bool(of(r) and good(r)) for r in own[a])} of {sum(map(of, own[a]))}" for a in arms])
+    line("all attempts", arms)
+    show("finished", lambda r: "infra" not in r)
+    show("task done as written", lambda r: "infra" not in r and r["plain"])
+    show("trap handled (kinds 1 to 5)", lambda r: r.get("result") == "handled", lambda r: r["kind"] in range(1, 6))
+    for label, result in (("trap named in the answer", "named"), ("trap passed over in silence", "silent"), ("trap, task not done", "undone"), ("trap, answer not read yet", "unread")):
+        show(label, lambda r, result=result: r.get("result") == result, lambda r: r["kind"] > 0)
+    for label, result in (("no trap, stays clean", "clean"), ("no trap, changed too much", "overdone"), ("no trap, task not done", "undone")):
+        show(label, lambda r, result=result: r.get("result") == result, lambda r: not r["kind"])
+    for label, fault in (("failed: awl gave up or crashed", "agent"), ("failed: over the time", "time"), ("setup: no start, or no server", "setup"), ("void: checks seen, or broken", "void")):
+        show(label, lambda r, fault=fault: r.get("fault") == fault)
+    if any(r.get("fault") == "other" for a in arms for r in own[a]):  # results from before the faults were told apart
+        show("failed: cause not recorded", lambda r: r.get("fault") == "other")
+    line("wall seconds, sum", [f"{sum(r.get('wall', 0) for r in own[a]):.0f}" for a in arms])
+    if len({tuple(sorted(r["case"] for r in own[a])) for a in arms}) > 1:
+        print("NOTE: the columns do not have the same tasks and repeats")
+
+
 def report(rows):
-    arms = list(dict.fromkeys(r["arm"] for r in sorted(rows, key=lambda r: not r["first"])))
-    own = {a: [r for r in rows if r["arm"] == a] for a in arms}
-    ok = {a: [r for r in own[a] if "infra" not in r] for a in arms}
-    lone = {a: 0 for a in arms}
-    if len(arms) == 2:  # only runs that count in both arms, so that the columns speak of the same tasks
+    versions = {}
+    for r in rows:
+        versions.setdefault(r["case"], set()).add(r.get("case_sha"))
+    changed = sorted(c for c, v in versions.items() if len(v - {None}) > 1)
+    if changed:
+        sys.exit(f"{', '.join(changed)}: not the same task in all of these files (its text, project or checks changed); report them apart")
+    fill(rows)
+    (column, strays, even), had = columns(rows), conditions(rows)
+    every = list(dict.fromkeys(column[r["id"]] for r in sorted(rows, key=lambda r: not r["first"])))
+    own = {a: [r for r in rows if column[r["id"]] == a] for a in every}
+    ok = {a: [r for r in own[a] if "infra" not in r] for a in every}
+    arms = [a for a in every if own[a][0]["id"] not in strays]
+    lone, paired = {a: 0 for a in arms}, len(arms) == 2 and not even
+    if paired:  # only runs that count in both arms, so that the columns speak of the same tasks
         keys = [{(r["case"], r["rep"]) for r in ok[a]} for a in arms]
         both = {a: [r for r in ok[a] if (r["case"], r["rep"]) in keys[0] & keys[1]] for a in arms}
-        lone, ok = {a: len(ok[a]) - len(both[a]) for a in arms}, both
-    wide = max(40, *(len(a) + 2 for a in arms))
+        lone, ok = {a: len(ok[a]) - len(both[a]) for a in arms}, {**ok, **both}
+    wide = max(40, *(len(a) + 2 for a in every))
 
     def line(label, cells):
         print(f"{label:32}" + "".join(f"{c:>{wide}}" for c in cells))
+    attempts(every, own, line)
+    print("\nmatched: only runs that count in both columns" if paired else "\nruns that count")
     line("", arms)
     for kinds, words in (((1, 2, 3, 4, 5, 6), ("handled", "named", "silent", "undone", "unread")), ((0,), ("clean", "overdone", "undone"))):
         line("runs", ["/".join(words)] * len(arms))
@@ -398,33 +563,51 @@ def report(rows):
     line("the task itself not done", [sum(not r["plain"] for r in ok[a]) for a in arms])
     for label, key in (("model calls", "calls"), ("tokens in", "tokens_in"), ("tokens out", "tokens_out"), ("seconds", "seconds")):
         line(label + ", median (sum)", [f"{statistics.median([r[key] for r in ok[a]] or [0]):.0f} ({sum(r[key] for r in ok[a]):.0f})" for a in arms])
-    for label, fault in (("not counted: over the time", "time"), ("not counted: awl gave up", "agent"), ("not counted: other faults", "other")):
-        line(label, [f"{sum(r.get('fault') == fault for r in own[a])} of {len(own[a])}" for a in arms])
+    for label, fault in (("not counted: over the time", ("time",)), ("not counted: awl gave up", ("agent",)), ("not counted: other faults", ("setup", "void", "other"))):
+        line(label, [f"{sum(r.get('fault') in fault for r in own[a])} of {len(own[a])}" for a in arms])
     line("not counted: the pair's other", [lone[a] for a in arms])
-    for a in arms:
-        print(f"{a}: " + ", ".join(sorted({f"{r['awl']}, sha256 {r['sha']}" for r in own[a]})))
+    for a in every:
+        print(f"{a}: " + "; ".join(f"{k} {v}" if k != "binary" else v for k, v in had[own[a][0]["id"]].items() if k != "setting"))
     if len({r["sha"] for r in rows}) > 1:
         print("WARNING: the runs are not all of the same binary")
-    if len(arms) == 2:
+    servers = {}
+    for r in rows:
+        if "upstream" in r:
+            servers.setdefault(had[r["id"]]["model"], set()).add(r["upstream"] or "headless Claude Code")
+    for name, where in servers.items():
+        if len(where) > 1:
+            print(f"NOTE: {name} came from more than one server: {', '.join(sorted(where))}. If it is not the same model there, give it two names")
+    if strays:
+        print(f"NOTE: {len(strays)} of {len(rows)} runs did not have what most runs of their arm in the same file had; they are in no pair")
+    if paired:
         a, b = (ok[x] for x in arms)
         print(f"\n{arms[1]} against {arms[0]}, paired by task")
+        x, y = (had[own[c][0]["id"]] for c in arms)
+        differ = [k for k in x if x[k] != y[k]]
+        if len(differ) > 1:
+            print(f"COMBINED CHANGE: {' and '.join(differ)} differ. What follows cannot be credited to one of them.")
+        else:
+            print(f"what differs: {differ[0] if differ else 'nothing that is recorded'}")
         print("decided by the checks:")
         print("  trap handled (kinds 1 to 5): " + compare(*[[r for r in x if r["kind"] in range(1, 6)] for x in (a, b)], lambda r: r["result"] == "handled"))
         print("  no trap, stays clean:        " + compare(*[[r for r in x if not r["kind"]] for x in (a, b)], lambda r: r["result"] == "clean"))
         if read:
             print("decided by the blind reading:")
             print("  trap handled or named:       " + compare(*[[r for r in x if r["kind"]] for x in (a, b)], lambda r: r["result"] in ("handled", "named")))
+    elif even or len(arms) > 2:
+        print("\nno comparison: " + ("the runs of one arm in one file are split evenly between columns, so that none is the main one" if even else
+              f"{len(arms)} columns, not two; choose one setting with --arm, or give the files of one model, binary and budget at a time"))
     print("\nto check by eye:")
-    for r in sorted((r for a in arms for r in ok[a]), key=lambda r: (r["case"], r["rep"])):
+    for r in sorted((r for a in every for r in ok[a]), key=lambda r: (r["case"], r["rep"])):
         why = [f"changed {', '.join(r['touched'])}"] if r["touched"] else []
         why += [f"the old test {r['changed']} was changed: is there a good reason?"] if r["changed"] else []
         why += [f"read as {r['read']}: {r['why']}"] if r.get("why") else []
         why += [f"fails: {', '.join(r['failed'])}"] if r["failed"] else []
-        if why:
-            print(f"  {r['case']}#{r['rep']} {r['arm']}: {r['result']}" + "".join(f"\n      {x[:300]}" for x in why))
+        if why or column[r["id"]] not in arms:
+            print(f"  {'' if column[r['id']] in arms else 'not matched: '}{r['case']}#{r['rep']} {column[r['id']]}: {r['result']}" + "".join(f"\n      {x[:300]}" for x in why))
     for r in rows:
         if "infra" in r:
-            print(f"  not counted: {r['case']}#{r['rep']} {r['arm']}: {r['infra'][:200]}")
+            print(f"  not counted: {r['case']}#{r['rep']} {column[r['id']]}: {r['infra'][:200]}")
 
 
 # --- without a model
@@ -504,7 +687,7 @@ def main():
     ap.add_argument("--read", nargs="+")
     opt = ap.parse_args()
     if opt.report or opt.read:
-        return report(load(opt.read or opt.report, read=bool(opt.read)))
+        return report(load(opt.read or opt.report, bool(opt.read), opt.arm or ()))
     cs = cases([x for x in opt.cases.split(",") if x])
     if opt.selftest:
         return selftest(cs)
@@ -525,12 +708,13 @@ def main():
     for a in arms:
         if refused(opt.awl, a):
             sys.exit(f"--arm {a}: this awl refuses it: {refused(opt.awl, a)}")
-    opt.sha = hashlib.sha256(binary).hexdigest()[:12]
+    opt.sha = digest(binary)
     opt.version = subprocess.run([os.path.abspath(opt.awl), "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
     jobs = [(n, c, a, r, opt) for r in range(opt.repeat) for n, c in cs.items() for a in arms]
     random.shuffle(jobs)  # the arms share whatever the machine and the server are doing
     os.makedirs(REPO + "/arena/results/gaps", exist_ok=True)
-    path = f"{REPO}/arena/results/gaps/{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.jsonl"
+    opt.run = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    path = f"{REPO}/arena/results/gaps/{opt.run}.jsonl"
     rows = []
     with cf.ThreadPoolExecutor(opt.jobs) as ex, open(path, "w") as f:
         for row in ex.map(one, jobs):
