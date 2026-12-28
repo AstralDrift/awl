@@ -3812,11 +3812,14 @@ pub fn sayLeader(fd: i32, pid: i32) void {
     sayPids(fd, seen_by_awl ++ "{d} ", .{pid});
 }
 
+fn leavesLead(cmd: [*:0]const u8) bool {
+    const text = std.mem.span(cmd);
+    return std.mem.indexOf(u8, text, "setsid") != null and std.mem.indexOf(u8, text, "-$$") == null;
+}
+
 pub fn leaderEnds(pid_fd: i32, cmd: [*:0]const u8) void {
     const leader = linux.getpid();
-    const text = std.mem.span(cmd);
-    const stays = std.mem.indexOf(u8, text, "setsid") == null or std.mem.indexOf(u8, text, "-$$") != null;
-    const pid_rc = if (stays) null else linux.syscall5(.clone, linux.CLONE.PARENT | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
+    const pid_rc = if (!leavesLead(cmd)) null else linux.syscall5(.clone, linux.CLONE.PARENT | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
     if (pid_rc != 0) {
         const cloned = pid_rc != null and linux.errno(pid_rc.?) == .SUCCESS;
         sayPids(pid_fd, "{d},{d} ", .{ leader, if (cloned) @as(i32, @intCast(pid_rc.?)) else leader });
@@ -3867,7 +3870,7 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         for (0..1024) |fd| sys.close(@intCast(fd)); // a kernel before 5.9
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
-    if (pid_fd >= 0) while (linux.errno(linux.wait4(-1, &status, 0, null)) == .INTR) {};
+    if (pid_fd >= 0 and leavesLead(argv[2].?)) while (linux.errno(linux.wait4(-1, &status, 0, null)) == .INTR) {};
     linux.exit_group(@intCast(if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f)));
 }
 
