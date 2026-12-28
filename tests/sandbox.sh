@@ -2303,6 +2303,23 @@ done
 rm -f "$P/fdsec" "$P/fdgo"
 [ -z "$missed" ] && ok "a hidden file replaced while a command runs ends the sandbox, with 32 to 1024 descriptors allowed" || bad "a hidden file replaced, ulimit -n$missed" "$why"
 
+# A second name of awl's settings in a subfolder is found where the file system gives no file types (needs a mount)
+UT=$W/untyped
+mkdir "$UT"
+root=()
+[ "$(id -u)" = 0 ] || root=(sudo -n)
+if truncate -s 16M "$UT.img" && mkfs.ext2 -q -O ^filetype "$UT.img" 2>/dev/null && "${root[@]}" mount -o loop "$UT.img" "$UT" 2>/dev/null; then
+  "${root[@]}" chown "$(id -u)" "$UT"
+  mkdir -p "$UT/p/sub" && git -C "$UT/p" init -q && echo '{"mcpServers":{}}' >"$UT/p/mcp.json"
+  alone=$(tool_run "$UT/p" "$(bash_call 'echo INSIDE-ran')" HOME="$HH" XDG_STATE_HOME="$W/state-term" AWL_MCP="$UT/p/mcp.json")
+  ln "$UT/p/mcp.json" "$UT/p/sub/other"
+  got=$(tool_run "$UT/p" "$(bash_call 'echo ESCAPED >>sub/other')" HOME="$HH" XDG_STATE_HOME="$W/state-term" AWL_MCP="$UT/p/mcp.json")
+  grep -q INSIDE-ran <<<"$alone" && ! grep -q ESCAPED "$UT/p/mcp.json" && grep -q 'mcp.json has a second name (a hard link) where commands can write' "$W/terr" && ok "a second name of awl's settings in a subfolder stops awl, also on a file system without file types" || bad "second name without file types" "$alone; $got; $(cat "$UT/p/mcp.json" "$W/terr")"
+  "${root[@]}" umount "$UT"
+else
+  echo "n/a  a second name of awl's settings on a file system without file types: this user cannot mount one"
+fi
+
 # A socket that goes away while the sandbox starts (a display that closes) needs no mask: no command
 # is refused for it. One made and removed in a loop, in a folder commands see read-only.
 mkdir -p "$W/churn"
