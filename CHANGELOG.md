@@ -6,6 +6,43 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+## v0.10.0
+
+- `AWL_DOUBTS` is off by default; it was on in v0.9.0. On 21 benchmark tasks, one try each, awl solved as many without it (11)
+  as with it (11), and it took 41% more tokens. The answer no longer gets a `Not settled:` part by itself:
+  `AWL_DOUBTS=on` brings it back, and all that goes with it ([docs/using.md](docs/using.md#doubts)).
+- Full access pushes without asking, within limits: to branches of the project's own repository, and `gh pr create` there. The default branch, force
+  pushes, deleting a branch, tags, other repositories and changes of `.github/workflows` are refused. awl judges the push itself, so a hook or a
+  script gets no further ([docs/safety.md](docs/safety.md)). One line names each branch that was pushed, or
+  may have been when the host's answer did not arrive. With `/approve safe` on, what needs the login asks in Full access too.
+- The session record and `awl log` say whether a yes or Full access lent the git login.
+- `/approve safe`: a push names `HEAD` or a branch that is there or that the line makes; anything else asks (`git push origin pull/7/head` ran
+  unasked, a branch called `notes/today` asked). Started below the project's top folder, a push also asks while another part of the same pipe
+  or a background job can change files. `go build main.go` with the network no longer asks.
+- When a model had answered and only awl's notice about a job or agent came after that, the answer now also stands when the
+  deadline, the token budget or a server error comes right after the notice, and when a later reply was thinking alone and was cut
+  or, with `AWL_KEEP_REASONING=0`, quoted a tool call. The run failed (#328).
+- `awl --sub` prints an answer that stands. It printed nothing, or the error that came after it (#328).
+- Ctrl-C while awl summarizes a session that is not saved, other than for the final report, ends the run at once (exit 130). It
+  sent one more request, and could end with exit 0 or 1. After Ctrl-C in `/compact` the next prompt is no longer stopped (#328).
+- The summary of a session that is not saved is no longer the `response` of `--output-format json` when the next request fails, nor
+  what `/copy` takes after `/compact` (#328).
+- Where bubblewrap is not installed, a subagent's refused command says so and how to go on. It said that the sandbox was
+  switched off with `AWL_SANDBOX=off`, also when it was not.
+- While the model settles its doubts, finished work is to stay as it is unless words of the task or the project's own
+  code show that it is wrong, or it crashes or fails a test that was there before. awl tells the model once which
+  finished files are different, and keeps them in the session's `end` record (`changed_late`).
+- A doubt that the model closed with a command that failed or had not ended is told: in a note, in the session's `end` record
+  (`evidence`) and in `awl log SESSION --doubts`. It stays closed, as a test of a refusal fails as it should.
+  A command with a pipe (`make test | tail`) is `unknown` in the last two, whatever its exit code.
+- Doubts of a killed run are still there when the run that goes on from it is killed too, before awl gave them back.
+- `arena/atif.py` keeps every tool result of a reply. When a mode, job or other record stood between two results, it dropped the
+  later ones and listed them as missing.
+- `arena/tb_report.py` accounts for every trial of a Harbor job: below each score it says how all attempts ended, passes over all
+  of them, and how many planned trials are missing. Unfinished trials were left out without a word, and a cut-off
+  `result.json` stopped the report. The score itself is counted as before
+  ([docs/benchmarks.md](docs/benchmarks.md#reading-a-result)).
+
 ## v0.9.0
 
 - In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to

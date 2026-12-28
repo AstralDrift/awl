@@ -1,1 +1,0 @@
-- Doubts of a killed run are still there when the run that goes on from it is killed too, before awl gave them back.
