@@ -11621,6 +11621,33 @@ def text_brought_back():
     ended("... and text that was queued stays when the turn is stopped", ("queued", "\r", up), "queued", stop="\x03")
 
 
+def enter_before_a_report():
+    """Enter during a turn sends, whatever the terminal reports right behind it: only text there makes it a line of a paste."""
+    for name, report in (("the focus", "\x1b[I"), ("the cursor", "\x1b[9;1R")):
+        x = Tui([{"delay": 4, "content": "ANSWER1."}, {"content": "ANSWER2."}])
+        x.send("go\r")
+        ran = x.until("WORKING")
+        for n in range(8):  # awl looks for 8 ms: a report in the same read was always told apart
+            x.send("m%d" % n, 0.05)
+            x.send("\r", 0.003)
+            x.send(report, 0.05)
+        ran = "ANSWER1." not in x.plain() and ran
+        x.until("ANSWER2.")
+        got = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] == "user"]
+        check("Enter in a turn with a report of %s right behind it queues the message" % name, ran and got[-1] == "\n\n".join("m%d" % n for n in range(8)), got)
+        x.close()
+    x = Tui([{"delay": 1.5, "content": "ANSWER1."}, {"content": "ANSWER2."}])
+    x.send("go\r")
+    x.until("WORKING")
+    x.send("one\r", 0.003)
+    x.send("two", 0.1)
+    x.send("\r")
+    x.until("ANSWER2.")
+    got = x.reqs()[-1]["messages"][-1]["content"]
+    check("... and with text right behind it it is a new line, as in a paste without marks", got == "one\ntwo", got)
+    x.close()
+
+
 def notifications():
     """Desktop notifications only when something waits on the user: a long turn that ended while the
     terminal said it was not focused, an approval asked then, or a background agent's question or
@@ -13337,6 +13364,7 @@ name_lookup()
 key_drops_output()
 quit_signals()
 text_brought_back()
+enter_before_a_report()
 notifications()
 herdr_state()
 after_fg()

@@ -1125,7 +1125,7 @@ fn askUser() tools.Answer {
                     ta_rest = " "; // no Enter in here sends
                     key(c);
                 }
-                if (!inBurst("", 60)) break;
+                if (!terminal.wait(60)) break;
                 n = terminal.read(&b);
                 if (n > 0 and esc == .none and escHeld(&b, &n)) return .cancel;
             }
@@ -1173,7 +1173,7 @@ fn askUser() tools.Answer {
 
 fn escHeld(b: *[512]u8, n: *usize) bool {
     while (!ta_paste and std.mem.allEqual(u8, b[0..n.*], 27)) {
-        if (n.* > 2 or !inBurst("", 30)) return true;
+        if (n.* > 2 or !terminal.wait(30)) return true;
         const more = terminal.read(b[n.*..]);
         if (more == 0) return true;
         n.* += more;
@@ -1344,7 +1344,15 @@ fn closeBusyDash() void {
 const burst_ms = 8;
 fn inBurst(rest: []const u8, ms: i32) bool {
     if (rest.len > 0) return rest[0] != 27 or std.mem.startsWith(u8, rest, terminal.paste_end);
-    return terminal.wait(ms);
+    var b: [1024]u8 = undefined;
+    while (terminal.wait(ms)) {
+        const n = terminal.read(&b);
+        if (n == 0) return false;
+        if (n == 1 and b[0] == 0) continue;
+        terminal.putBack(b[0..n]);
+        return inBurst(b[0..n], 0);
+    }
+    return false;
 }
 
 /// Ctrl-V reaches awl as a key with no text: the terminal pastes on other keys (Omarchy's Super-V presses Ctrl-Shift-V).
@@ -3698,7 +3706,7 @@ const Editor = struct {
 
     /// See inBurst: more input is right behind the byte just read.
     fn burst(self: *Editor) bool {
-        while (self.in_i == self.in_n and inBurst("", burst_ms)) if (!self.fill()) return false;
+        while (self.in_i == self.in_n and terminal.wait(burst_ms)) if (!self.fill()) return false;
         while (self.in_i < self.in_n and self.in[self.in_i] == 0) self.in_i += 1;
         return self.in_i < self.in_n and inBurst(self.in[self.in_i..self.in_n], 0);
     }
