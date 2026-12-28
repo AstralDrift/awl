@@ -101,42 +101,6 @@ jobs:
       - name: Offline arena proxy test
         if: matrix.part == 'core'
         run: python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
-      - name: Offline arena statistics test
-        if: matrix.part == 'core'
-        run: python3 arena/test_stats.py
-      - name: Offline arena frontier score test
-        if: matrix.part == 'core'
-        run: python3 arena/test_frontier.py
-      - name: Offline arena gaps test (every case with scripted runs, the report, two arms through awl)
-        if: matrix.part == 'core'
-        run: python3 arena/test_gaps.py "$PWD/zig-out/bin/awl"
-      - name: Offline arena judge test (the cases, what a judge is shown, stand-in judges with known mistakes)
-        if: matrix.part == 'core'
-        run: python3 arena/test_judge.py
-      - name: Offline arena Harbor report test (every attempt, the leaderboard's scoring)
-        if: matrix.part == 'core'
-        run: python3 arena/test_tb_report.py
-      - name: Offline arena evolve test (the tokens objective, settings per state, --k)
-        if: matrix.part == 'core'
-        run: python3 arena/test_evolve.py
-      - name: Offline arena mine test (failure detectors on fixture sessions)
-        if: matrix.part == 'core'
-        run: python3 arena/test_mine.py
-      - name: Offline arena desire-path report test
-        if: matrix.part == 'core'
-        run: python3 arena/test_paths.py
-      - name: Offline arena guard test (evolve evidence scan, canary, isolation, trial egress overlay)
-        if: matrix.part == 'core'
-        run: python3 arena/test_guard.py
-      - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
-        if: matrix.part == 'core'
-        run: bash arena/test_night.sh
-      - name: Offline arena Terminal-Bench start test (tb.sh says what is missing, against stubs)
-        if: matrix.part == 'core'
-        run: bash arena/test_tb.sh
-      - name: Offline arena dogfood test (a run over its budget is stopped, and no other process)
-        if: matrix.part == 'core'
-        run: bash arena/test_dogfood.sh
 
   # `test (ubuntu-24.04)` is the name the ruleset for main requires, for all parts together. It runs whatever
   # happened to them (a skipped job would count as passed) and fails unless every one passed.

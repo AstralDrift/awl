@@ -29,7 +29,6 @@ STEPS = r"default_max_steps = (\d+);"
 # (doc, pattern, code, pattern, divisor): one group each, the same value
 VALUES = [
     (SETTINGS, row("AWL_MAX_STEPS"), AGENT, STEPS, 1),
-    ("docs/benchmarks.md", r"AWL_MAX_STEPS`?, (\d+) model calls", AGENT, STEPS, 1),
     (EMBED, r"`AWL_MAX_STEPS` \| [^|\n]*?\(default (\d+)", AGENT, STEPS, 1),
 ] + [
     (SETTINGS, row(n), MAIN, num(n), 1)
@@ -53,9 +52,6 @@ VALUES = [
     (PASTE, r"more than (\d+) ms before", "src/terminal.zig", r"esc_ms = (\d+);", 1),
     ("docs/agy.md", r"over (\d+) KB is refused", "src/agy.zig", r"max_prompt = ([\d *]+);", 1024),
     ("docs/agy.md", r"runs up to (\d+) minutes", TOOLS, r"sub_ms = ([\d *]+);", 60000),
-    ("docs/benchmarks.md", r"`TB_N` concurrent trials \(default (\d+)\)", "arena/tb.sh", r"\$\{TB_N:-(\d+)\}", 1),
-    ("docs/comparison.md", r"Defaults are ([\d.]+\d) and", "arena/tb.sh", r"\$\{TB_PI_VERSION:-([\d.]+)\}", 1),
-    ("docs/comparison.md", r"Defaults are [\d.]+ and ([\d.]+\d)", "arena/tb.sh", r"\$\{TB_OC_VERSION:-([\d.]+)\}", 1),
     (USING, r"holds it to a (\d+) ms start", "tests/check.sh", r"\$ms <= (\d+)", 1),
     (USING, r"ms start and (\d+) MB of memory", "tests/check.sh", r'"\$peak" -le (\d+)', 1024),
 ]

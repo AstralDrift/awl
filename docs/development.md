@@ -16,7 +16,7 @@ OpenAI-compatible server on a local port.
 
     zig build lint && zig build test    # what the pre-push hook runs
     tests/verify.sh                     # the suites for what your branch changed over main
-    tests/verify.sh --all               # every suite but tests/docker.sh and arena/test_night.sh, and the lint self-test
+    tests/verify.sh --all               # every suite but tests/docker.sh, and the lint self-test
 
 While you work, from the fastest:
 
