@@ -209,7 +209,7 @@ pub fn serve() u8 {
         @memcpy(id_b[0..n], file[0..n]);
         break :blk id_b[0..n];
     };
-    agent.steer = &betweenSteps;
+    agent.stop = &cancelCame;
     tools.ask = &ask;
     tools.ask_plan = &askPlan;
     tools.ask_question = &askQuestion;
@@ -270,18 +270,18 @@ fn other(a: Allocator, m: Message) void {
 var cancelled = false;
 var stopped_at_question = false;
 
-fn betweenSteps() ?marked.Text {
+fn cancelCame() bool {
     while (waiting(in.fd)) {
-        if (!in.more()) break;
+        if (!in.more()) return true;
         while (in.next()) |line| _ = during(line);
     }
-    return null;
+    return cancelled;
 }
 
 fn waiting(fd: sys.fd_t) bool {
     var p = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
     const n = sys.poll(&p, 1, 0);
-    return linux.errno(n) == .SUCCESS and n > 0 and p[0].revents & linux.POLL.IN != 0;
+    return linux.errno(n) == .SUCCESS and n > 0;
 }
 
 fn during(line: []const u8) ?Message {
@@ -491,6 +491,7 @@ const Call = struct {
     title: Buf = Buf.init(1 << 20),
     path: Buf = Buf.init(1 << 16),
     diff: Buf = Buf.init(16 << 20),
+    too_large: bool = false,
 };
 var call: Call = .{};
 
@@ -533,8 +534,12 @@ fn called(name: []const u8, text: []const u8) void {
     call.title.truncate(0);
     call.path.truncate(0);
     call.diff.truncate(0);
-    addTitle(&call.title, call.name, text);
-    conceal(&call.title);
+    call.too_large = false;
+    var title = Buf.init(text.len + 256);
+    defer title.free();
+    addTitle(&title, call.name, text);
+    conceal(&title);
+    ui.spell(&call.title, title.items());
     if (!eql(u8, name, "todo") and !takesPath(name)) announce();
 }
 
@@ -574,14 +579,15 @@ fn announce() void {
 
 const most_in_diff = 1 << 20;
 
-fn changed(path: []const u8, old: ?[]const u8, new: []const u8) void {
+fn changed(path: []const u8, old: ?[]const u8, new: []const u8, for_approval: bool) void {
     if (!call.open) return;
     call.diff.truncate(0);
-    if (new.len + (if (old) |o| o.len else 0) > most_in_diff) return;
+    call.too_large = new.len + (if (old) |o| o.len else 0) > most_in_diff;
+    if (call.too_large) return;
     var b: [4096]u8 = undefined;
     call.diff.add("{\"type\":\"diff\",\"path\":");
     bufm.str(&call.diff, sandbox.absolute(path, tools.workdir(), &b));
-    for ([_][]const u8{ ",\"oldText\":", ",\"newText\":" }, [_]?[]const u8{ old, new }) |key, text| {
+    for ([_][]const u8{ ",\"oldText\":", ",\"newText\":" }, [_]?[]const u8{ old, new }, [_]bool{ false, for_approval }) |key, text, as_it_is| {
         call.diff.add(key);
         var shown = Buf.init(most_in_diff);
         defer shown.free();
@@ -589,7 +595,7 @@ fn changed(path: []const u8, old: ?[]const u8, new: []const u8) void {
             call.diff.add("null");
             continue;
         });
-        conceal(&shown);
+        if (!as_it_is) conceal(&shown);
         bufm.str(&call.diff, shown.items());
     }
     call.diff.byte('}');
@@ -678,7 +684,7 @@ fn askClient(why: []const u8, text: []const u8, fenced: bool, options: []const O
     out_b.add("{\"jsonrpc\":\"2.0\",\"id\":");
     var want = Buf.init(4096);
     defer want.free();
-    want.print("\"{s}/{d}\"", .{ session_id, asked });
+    want.print("\"{s}/{d}-{d}\"", .{ session_id, linux.getpid(), asked });
     out_b.add(want.items());
     out_b.add(",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":");
     bufm.str(&out_b, session_id);
@@ -689,11 +695,15 @@ fn askClient(why: []const u8, text: []const u8, fenced: bool, options: []const O
         out_b.add(call.diff.items());
         out_b.byte(',');
     }
-    var body = Buf.init(text.len * 2 + why.len + 256);
+    var body = Buf.init((text.len + why.len) * 16 + 1024);
     defer body.free();
-    body.add(why);
+    var spelled = Buf.init(text.len * 8 + 256);
+    defer spelled.free();
+    ui.spell(&spelled, text);
+    ui.spell(&body, why);
+    if (call.too_large) body.add(" The change is too large to show here.");
     if (why.len > 0 and text.len > 0) body.add("\n\n");
-    if (fenced and text.len > 0) addFenced(&body, text, .typed) else body.add(text);
+    if (fenced and text.len > 0) addFenced(&body, spelled.items(), .typed) else body.add(spelled.items());
     out_b.add("{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":");
     bufm.str(&out_b, body.items());
     out_b.add("}}]},\"options\":[");
@@ -735,7 +745,8 @@ pub fn pickedIn(a: Allocator, result: ?[]const u8, options: []const Option) ?[]c
 }
 
 fn ask() tools.Answer {
-    const pre = if (tools.asking_once) "" else tools.sessionPrefix(tools.ask_command);
+    const first = if (tools.asking_once) "" else tools.sessionPrefix(tools.ask_command);
+    const pre = if (first.len <= 40 and ui.plainAscii(first)) first else "";
     var options: [4]Option = undefined;
     options[0] = .{ .id = "yes", .name = "Yes", .kind = .allow_once };
     var n: usize = 1;
@@ -749,7 +760,7 @@ fn ask() tools.Answer {
         n += 1;
     }
     options[n] = .{ .id = "no", .name = "No, go on without it", .kind = .reject_once };
-    const picked = askClient(tools.ask_why, if (call.diff.len > 0) "" else tools.ask_text, true, options[0 .. n + 1]) orelse return .cancel;
+    const picked = askClient(tools.ask_why, tools.ask_text, true, options[0 .. n + 1]) orelse return .cancel;
     if (eql(u8, picked, "no")) return .no;
     if (eql(u8, picked, "auto")) return .always;
     if (eql(u8, picked, "prefix") and !tools.allowPrefix(pre)) ui.note("no room to keep `{s}`: it asks again next time", .{pre});

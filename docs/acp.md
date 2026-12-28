@@ -55,15 +55,20 @@ In `~/.jetbrains/acp.json` (AI Chat's menu opens it with "Add Custom Agent"):
   They are saved like any other: `awl -r` finds them, and the editor can load or resume a session begun
   in a terminal. One session is open in one place at a time.
 - **Modes.** Supervised, Auto-accept edits, Auto, Full access and Plan are the editor's session modes.
-  A session starts in `AWL_MODE`.
+  A session starts in `AWL_MODE`. A mode picked while the model works counts from its next step.
 - **Questions.** What awl asks in a terminal, it asks in the editor: a command, a file change with its
   diff, a plan, a question of the model's. Cancel ends the turn. To answer a question in your own
-  words, pick "Stop: I will answer in a message" and write it as the next prompt.
+  words, pick "Stop: I will answer in a message" and write it as the next prompt. A question has the whole
+  command or the file's real path, with what cannot be seen written out, as in a terminal; the diff is drawn by
+  the editor, invisible characters included. A diff over 1 MiB is left out, and the question says so.
 - **Prompts** may hold text, files, links and images. A saved prompt or skill runs as `/name`.
 - **The editor's MCP servers**, if they run over stdio, are started with those in `mcp.json`, by the same
-  rules ([settings.md](settings.md#mcp-servers)): their calls ask, and one whose program or files the
-  model's commands can write is refused. A server with the name of one in `mcp.json` is skipped.
-  The editor chooses which servers it sends, so check whether it takes any from a project's own settings.
+  rules ([settings.md](settings.md#mcp-servers)): their calls ask, and one whose program the
+  model's commands can write does not start. The files its `args` name are not checked, so keep those out of
+  the project too. Of two servers with one name the first counts, `mcp.json`'s before the editor's. The editor
+  chooses which servers it sends, and awl trusts it in that: check whether it takes any from a project's own
+  settings. Commands cannot change Zed's (`.zed/settings.json`), but a repository can bring them. Why a server
+  did not start goes to stderr.
 - **The checklist, the context in use and thinking** go to the editor as its plan, usage and thoughts.
 
 The sandbox is the same as in a terminal ([safety.md](safety.md)), and so is trust: the editor cannot

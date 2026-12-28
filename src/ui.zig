@@ -614,7 +614,7 @@ pub const Sink = struct {
     thought: *const fn (text: []const u8) void,
     call: *const fn (name: []const u8, text: []const u8) void,
     input: *const fn (text: []const u8) void,
-    change: *const fn (path: []const u8, old: ?[]const u8, new: []const u8) void,
+    change: *const fn (path: []const u8, old: ?[]const u8, new: []const u8, for_approval: bool) void,
     result: *const fn (text: []const u8, ok: bool) void,
     note: *const fn (text: []const u8) void,
 };
@@ -2898,7 +2898,8 @@ fn maxDiff(new: bool, asked: bool) usize {
 
 pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) void {
     if (oneshot) return;
-    if (sink) |k| k.change(path, old, new);
+    const for_approval = asked and (@import("tools.zig").mode == .ask or @import("tools.zig").isGuarded(path));
+    if (sink) |k| k.change(path, old, new, for_approval);
     const was = old orelse "";
     const full = 1 << 20;
     var from: usize = 0;
@@ -2911,7 +2912,6 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
         if (ends > 0) ends = if (std.mem.indexOfScalar(u8, was[was.len - ends ..], '\n')) |i| ends - i - 1 else 0;
     }
     dropChange();
-    const for_approval = asked and (@import("tools.zig").mode == .ask or @import("tools.zig").isGuarded(path));
     change = .{
         .path = path,
         .old = Buf.init(was.len - from - ends + 16),

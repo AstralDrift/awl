@@ -2743,7 +2743,7 @@ fn cmdQuota(text: []const u8, _: marked.Text) bool {
 
 fn cmdMcp(_: []const u8, _: marked.Text) bool {
     const mcp = @import("mcp.zig");
-    mcp.ready();
+    _ = mcp.ready();
     var o = Buf.init(64 << 10);
     defer o.free();
     mcp.info(&o);

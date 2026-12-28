@@ -370,6 +370,13 @@ src/sandbox.zig | test "sandbox: /undo's git has no network | /undo's git has no
 src/undo.zig | test "a folder a command replaced with a file comes back whole | a folder a command replaced with a file or a link is not unreadable: its files come back
 src/undo.zig | test "refs/undo keeps what undo wrote back" | what /undo wrote back stays in the shadow repository for 7 days
 tests/tui.py | mcp: a call asks in Auto mode, y/n only | an MCP tool call asks y/n for that call in Auto mode, with no prefix and no "all", and shows the tool and its arguments
+tests/acp.py | an editor's server whose program the model's commands can write does not start | an MCP server an editor sends over awl acp is held to mcp.json's rules for its program
+tests/acp.py | =off starts no server of the editor's | AWL_MCP=off and AWL_NETWORK=off start no server an editor sends either
+tests/acp.py | the editor's MCP servers start, and their calls ask | a call to a server an editor sent asks, as any MCP call
+tests/acp.py | a question spells what cannot be seen | under awl acp a question has the whole command, with invisible characters and long gaps written out
+tests/acp.py | a guarded file is asked about by its real path | under awl acp a guarded file behind a link is asked about by the path it leads to
+tests/acp.py | a new line that is approved is not masked, and is once it is written | under awl acp the lines a change adds are not masked where they are approved
+tests/acp.py | a late answer to a question from before the session was loaded, or to none, allows nothing | under awl acp an answer counts for the one question it was given to
 tests/tui.py | mcp: declined, the server never got the call | a declined MCP call never reaches the server
 tests/e2e.sh | under -p starts no server | with no terminal, no MCP server starts in any mode but Full access (Plan included), so no call reaches one
 tests/e2e.sh | a call round-trips in Full access | Full access runs MCP calls unasked
@@ -516,9 +523,9 @@ tests/sandbox.sh | no inotify instance left: commands run | without inotify comm
 tests/sandbox.sh | every socket there is hidden but one AWL_SANDBOX_SOCKETS names | a project that is the home folder: other programs' sockets there are hidden
 tests/tui.py | does not answer it", asks | a key within half a second of a question being drawn, or typed on from one, answers nothing and awl says so; a later one answers
 tests/tui.py | y 20 ms after it appears in the agents view does not answer it | the agents view: y within half a second of a background agent's question appearing does not allow it
-tests/sandbox.sh | ESCAPED-starts | .claude/settings.json, .claude/settings.local.json, .mcp.json, .vscode/tasks.json, .envrc, .cursor/mcp.json, .cursor/hooks.json, .gemini/settings.json, .codex/config.toml, .codex/hooks.json, .devcontainer/devcontainer.json and .devcontainer.json are read-only to commands; commits and the files beside them go on
+tests/sandbox.sh | ESCAPED-starts | .claude/settings.json, .claude/settings.local.json, .mcp.json, .vscode/tasks.json, .zed/settings.json, .zed/tasks.json, .envrc, .cursor/mcp.json, .cursor/hooks.json, .gemini/settings.json, .codex/config.toml, .codex/hooks.json, .devcontainer/devcontainer.json and .devcontainer.json are read-only to commands; commits and the files beside them go on
 tests/sandbox.sh | a new file of another tool that starts programs is moved aside | such a file a command creates is moved to <name>.awl-refused
-src/sandbox.zig | ".vscode/tasks.json", ".envrc", ".cursor/mcp.json" | write/edit to them need the user's yes
+src/sandbox.zig | ".vscode/tasks.json", ".zed/settings.json", ".zed/tasks.json", ".envrc", ".cursor/mcp.json" | write/edit to them need the user's yes
 tests/tui.py | a pasted @file beside a typed one it starts with | only an @file you typed, picked or dropped attaches; a pasted one never does, also after a rewind, in a resumed session and beside a typed one
 tests/tui.py | a pasted !cmd, the text before it deleted | a pasted !command or /command is text wherever it ends up in the prompt, also after a rewind and in a resumed session
 tests/tui.py | from the history", t.enter(), want | the same for a pasted text cut down, opened with Tab, changed in the editor or brought back with the up arrow

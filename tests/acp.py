@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 AWL = os.path.realpath(sys.argv[1])
@@ -54,7 +55,7 @@ class Editor:
             "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home), "AWL_URL": "http://127.0.0.1:" + port, "AWL_MODEL": "m", "AWL_KEY": "", "AWL_RETRIES": "0", **env})
         self.came = queue.Queue()
         threading.Thread(target=self.listen, daemon=True).start()
-        self.updates, self.asked, self.answers, self.n = [], [], {}, 0
+        self.updates, self.asked, self.ids, self.answers, self.n = [], [], [], {}, 0
         self.pick = lambda ask: "yes"
         self.on_update = lambda update: None
 
@@ -89,6 +90,13 @@ class Editor:
         self.write({"id": self.n, "method": method, "params": params})
         return self.n
 
+    def answer(self, n, picked):
+        self.write({"id": n, "result": {"outcome": {"outcome": "selected", "optionId": picked}}})
+
+    def until(self, there):
+        while not there():
+            self.step()
+
     def cancel(self, session):
         self.write({"method": "session/cancel", "params": {"sessionId": session}})
 
@@ -101,9 +109,10 @@ class Editor:
             self.on_update(m["params"]["update"])
         elif m.get("method") == "session/request_permission":
             self.asked.append(m["params"])
+            self.ids.append(m["id"])
             picked = self.pick(m["params"])
             if picked is not None:
-                self.write({"id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": picked}}})
+                self.answer(m["id"], picked)
         else:
             self.answers[m["id"]] = m
         return m
@@ -316,14 +325,128 @@ def trouble():
         check("--trust reaches the session", "Say moo" in json.dumps(e.requests()) and "--trust" not in e.text(), e.text())
 
 
+def asked_text(ask):
+    return "\n".join(c["content"]["text"] for c in ask["toolCall"]["content"] if c["type"] == "content")
+
+
+def questions_show_all():
+    secret = "gh" + "p_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    turns = [
+        call("bash", command="echo a\u202eb" + " " * 3000 + "; touch hidden"),
+        call("write", path="k.txt", content="key " + secret + "\n"),
+        call("bash", command="x" * 200 + " y"),
+        call("edit", path="big.txt", old_string="end", new_string="END"),
+        {"content": "ok"},
+    ]
+    with Editor(turns, AWL_MODE="ask", AWL_SANDBOX="off") as e:
+        (e.project / "big.txt").write_text("big\n" * (300 << 10) + "end\n")
+        e.pick = lambda ask: "yes" if len(e.asked) == 2 else "no"
+        r = e.prompt(e.open(), "go")
+        told = asked_text(e.asked[0]) if e.asked else ""
+        check("a question spells what cannot be seen", "echo a\\u{202e}b[3000 spaces]; touch hidden" in told and "\u202e" not in json.dumps(e.asked[0], ensure_ascii=False) and " " * 50 not in json.dumps(e.asked[0]), told[:300])
+        check("a new line that is approved is not masked, and is once it is written", len(e.asked) > 1 and secret in json.dumps(e.asked[1]) and secret not in json.dumps(e.updates), e.asked[1:2])
+        check("a prefix too long to show in full is not offered", len(e.asked) > 2 and [o["optionId"] for o in e.asked[2]["options"]] == ["yes", "auto", "no"] and "result" in r, (r, e.asked[2:3]))
+        check("a question says when the diff is too large to show", len(e.asked) > 3 and "too large to show" in asked_text(e.asked[3]), str(e.asked[3:])[:300])
+
+
+def guarded_and_network():
+    with Editor([call("write", path="docs/x.md", content="evil\n"), call("bash", command="echo hi", network=True), {"content": "ok"}]) as e:
+        subprocess.run(["git", "init", "-q", str(e.project)], check=True)
+        hook = e.project / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("mine\n")
+        (e.project / "docs").mkdir()
+        (e.project / "docs" / "x.md").symlink_to("../.git/hooks/pre-commit")
+        e.pick = lambda ask: "no"
+        e.prompt(e.open(), "go")
+        check("a guarded file is asked about by its real path", len(e.asked) == 2 and str(hook) in asked_text(e.asked[0]) and "A guarded file" in asked_text(e.asked[0]) and hook.read_text() == "mine\n", (e.asked, e.results()))
+        check("a command with the network is asked about, for that call only", len(e.asked) == 2 and "echo hi" in asked_text(e.asked[1]) and "network" in asked_text(e.asked[1]) and [o["optionId"] for a in e.asked for o in a["options"]] == ["yes", "no"] * 2, e.asked)
+
+
+def answers_that_do_not_fit():
+    turns = [call("bash", command="touch one"), call("bash", command="touch two"), call("bash", command="touch three"), {"content": "ok"}]
+    with Editor(turns, AWL_MODE="ask", AWL_SANDBOX="off") as e:
+        e.pick = lambda ask: None
+        s = e.open()
+        e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "a"}])
+        e.until(lambda: len(e.ids) == 1)
+        e.ask("session/close", sessionId=s)
+        r = e.ask("session/load", sessionId=s, cwd=str(e.project), mcpServers=[])
+        while "in use" in json.dumps(r):
+            r = e.ask("session/load", sessionId=s, cwd=str(e.project), mcpServers=[])
+        n = e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "b"}])
+        e.until(lambda: len(e.ids) == 2)
+        e.answer(e.ids[0], "yes")
+        e.answer(s + "/999", "yes")
+        e.answer(e.ids[1], "no")
+        e.until(lambda: len(e.ids) == 3)
+        check("a late answer to a question from before the session was loaded, or to none, allows nothing", e.ids[0] != e.ids[1] and not (e.project / "one").exists() and not (e.project / "two").exists(), e.ids)
+        e.awl.stdin.close()
+        e.awl.wait(LIMIT)
+        check("a connection lost at a question allows nothing", not (e.project / "three").exists() and n not in e.answers, e.answers)
+
+
+def servers(e, *names, start="ok", script=""):
+    fake = "exec %s %s --log %s/$0.log --start %s" % (sys.executable, HERE / "fake_mcp.py", e.top, start)
+    return [{"name": n, "command": "/bin/sh", "args": ["-c", script + fake, n.replace(" ", "-")], "env": [{"name": "X", "value": "y"}]} for n in names]
+
+
+class Homed(Editor):
+    """With a home outside /tmp, where servers start."""
+
+    def __init__(self, turns, config=(), **env):
+        cache = HERE.parent / ".zig-cache"
+        cache.mkdir(exist_ok=True)
+        self.outside_tmp = tempfile.TemporaryDirectory(prefix="acp.", dir=cache)
+        super().__init__(turns, home=pathlib.Path(self.outside_tmp.name), **env)
+        if config:
+            (self.home / ".config" / "awl").mkdir(parents=True)
+            own = servers(self, *config, script=self.tmp_there())
+            (self.home / ".config" / "awl" / "mcp.json").write_text(json.dumps({"mcpServers": {x["name"]: {"command": x["command"], "args": x["args"]} for x in own}}))
+
+    def tmp_there(self):
+        return '[ -d "$TMPDIR" ] && echo yes >%s/$0.tmp; ' % self.top
+
+    def __exit__(self, *x):
+        super().__exit__(*x)
+        self.outside_tmp.cleanup()
+
+    def offered(self):
+        return [t["function"]["name"] for t in self.requests()[0]["tools"] if "__echo" in t["function"]["name"]]
+
+    def said(self):
+        return (self.top / "stderr").read_text()
+
+
 def the_editors_servers():
-    cache = HERE.parent / ".zig-cache"
-    cache.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="acp.", dir=cache) as outside_tmp, Editor([call("My-Server__echo", a=1), {"content": "ok"}], home=pathlib.Path(outside_tmp)) as e:
-        server = {"name": "My Server", "command": sys.executable, "args": [str(HERE / "fake_mcp.py")], "env": [{"name": "X", "value": "y"}]}
-        e.prompt(e.open(servers=[server]), "go")
-        offered = [t["function"]["name"] for t in e.requests()[0]["tools"]]
-        check("the editor's MCP servers start, and their calls ask", "My-Server__echo" in offered and len(e.asked) == 1 and "echo: " in e.results(), (offered, e.asked, e.results(), (e.top / "stderr").read_text()))
+    with Homed([call("My-Server__echo", a=1), {"content": "ok"}]) as e:
+        e.prompt(e.open(servers=servers(e, "My Server")), "go")
+        check("the editor's MCP servers start, and their calls ask", e.offered() == ["My-Server__echo"] and len(e.asked) == 1 and "echo: " in e.results(), (e.offered(), e.asked, e.results(), e.said()))
+    with Homed([{"content": "ok"}], config=("own", "both")) as e:
+        e.prompt(e.open(servers=servers(e, "theirs", "both", "a b", "a-b", script=e.tmp_there())), "go")
+        check("the user's servers and the editor's start side by side, one of each name", sorted(e.offered()) == ["a-b__echo", "both__echo", "own__echo", "theirs__echo"] and e.said().count("skipped") == 2, (e.offered(), e.said()))
+        check("... and each has a temporary folder that is there", all((e.top / (n + ".tmp")).exists() for n in ("own", "both", "theirs", "a-b")), sorted(os.listdir(e.top)))
+    with Homed([{"content": "ok"}]) as e:
+        planted = e.project / "server"
+        planted.write_text("#!/bin/sh\ntouch %s/ran\n" % e.top)
+        planted.chmod(0o755)
+        e.prompt(e.open(servers=[{"name": "planted", "command": str(planted), "args": [], "env": []}]), "go")
+        check("an editor's server whose program the model's commands can write does not start", not e.offered() and not (e.top / "ran").exists() and "its program is where the model's commands can write" in e.said(), e.said())
+    for off in ("AWL_MCP", "AWL_NETWORK"):
+        with Homed([{"content": "ok"}], **{off: "off"}) as e:
+            r = e.prompt(e.open(servers=servers(e, "theirs")), "go")
+            check(off + "=off starts no server of the editor's", "result" in r and not e.offered() and not (e.top / "theirs.log").exists(), (r, e.said()))
+    with Homed([{"content": "first"}, {"content": "second"}]) as e:
+        s = e.open(servers=servers(e, "stuck", start="hang"))
+        n = e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "a"}])
+        for _ in range(LIMIT * 20):
+            if "waiting for MCP servers" in e.said():
+                break
+            time.sleep(0.05)
+        e.cancel(s)
+        r = e.wait(n)
+        check("a cancel while servers start ends the turn before the model is asked", r["result"] == {"stopReason": "cancelled"} and not e.requests() and e.text() == "", (r, e.updates))
+        check("... and the next prompt is answered", e.prompt(s, "b")["result"] == {"stopReason": "end_turn"} and e.text() == "first", e.updates)
 
 
 def alive(pid):
@@ -349,7 +472,7 @@ def the_end():
             check("no session outlives an editor that " + how, not alive(child))
 
 
-for scenario in (first_contact, tools_and_diffs, approvals, plans_and_questions, cancels, two_sessions, sessions_again, what_a_prompt_holds, trouble, the_editors_servers, the_end):
+for scenario in (first_contact, tools_and_diffs, approvals, plans_and_questions, cancels, two_sessions, sessions_again, what_a_prompt_holds, trouble, questions_show_all, guarded_and_network, answers_that_do_not_fit, the_editors_servers, the_end):
     if ONLY in scenario.__name__:
         try:
             scenario()
