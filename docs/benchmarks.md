@@ -226,8 +226,13 @@ tool descriptions, skills and rules you can edit in one folder ([arena/fleet/REA
 
 ## Gaps passed over in silence (`arena/gaps`)
 
-`python3 arena/gaps/run.py --upstream URL --arm AWL_DOUBTS=off --arm AWL_DOUBTS=on --repeat 3` gives `awl -p` small tasks with a trap. A script
+`python3 arena/gaps/run.py --upstream URL --arm AWL_PLAN=off --arm AWL_PLAN=on --repeat 3` gives `awl -p` small tasks with a trap. A script
 says whether the gap was handled; a reader who does not see the arm says whether the answer names it ([arena/gaps/README.md](../arena/gaps/README.md)).
+
+These tasks were made for the doubts, a setting of v0.9.0 and v0.10.0 that is gone: awl collected the guesses and open questions that the
+model wrote down, and handed them back before the run ended. On 21 benchmark tasks, one try each, 11 were solved without them, and 11 and 10
+with two versions of them; the version that stayed took 41% more tokens. The model usually saw the open point itself. What it lacked was evidence, and
+the same point handed back gave it none. The last commit with them is `68e016a5`; the runs are in [arena/LOG.md](../arena/LOG.md) (2026-12-26 and 27).
 
 ## A model as judge of network commands (`arena/judge`)
 

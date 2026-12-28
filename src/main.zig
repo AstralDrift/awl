@@ -104,7 +104,6 @@ const usage =
     \\     AWL_THINK_MAX=N (any server: stop a reply that thinks past N tokens, then act)
     \\     AWL_THINKING (off: ask the chat template for no thinking on every request)
     \\     AWL_REPEAT (off: let a reply stuck repeating itself run on to the token limit)
-    \\     AWL_DOUBTS (on: the model settles the guesses it wrote down before a run ends; ask: one question instead)
     \\     AWL_KEEP_REASONING (N: send only the newest N turns' reasoning back; 0: none)
     \\     AWL_SWITCH_REASONING (keep: old reasoning crosses /model; drop: strip it; default keep)
     \\     AWL_PLAN (on: bash takes `then`, commands awl runs next while their guards hold)
@@ -344,9 +343,6 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_PLAN")) |s| @import("plan.zig").on = std.mem.eql(u8, s, "on");
     if (sys.getenv("AWL_CHANGES")) |s| @import("undo.zig").changes_on = std.mem.eql(u8, s, "on");
     if (sys.getenv("AWL_REPEAT")) |s| llm.repeat_on = !std.mem.eql(u8, s, "off");
-    const held = std.meta.stringToEnum(enum { on, off, ask }, sys.getenv("AWL_DOUBTS") orelse "off") orelse die("AWL_DOUBTS must be on, off or ask, not \"{s}\"", .{sys.getenv("AWL_DOUBTS").?});
-    @import("doubts.zig").on = held == .on and tools.with_todo and !tools.subagent;
-    agent.ask_doubts = held == .ask and prompt != null and !bg and !tools.subagent;
     agent.ask_names = prompt != null and !bg and !tools.subagent;
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
     if (sys.getenv("AWL_SWITCH_REASONING")) |s| {
@@ -645,11 +641,6 @@ fn jsonResult(o: agent.Outcome, t0: u64) void {
         ms / 1000, ms % 1000 / 10, agent.tokens_in, agent.tokens_out, agent.tokens_in + agent.tokens_out,
     });
     if (agent.budget_tokens > 0) w.print(",\"budget\":{{\"limit_tokens\":{d},\"used_tokens\":{d}}}", .{ agent.budget_tokens, agent.budgetUsed() });
-    if (agent.asked_doubts) w.add(",\"doubts_asked\":true");
-    if (agent.doubts_unseen.len > 0) {
-        w.add(",\"doubts_asked\":false,\"doubts_unseen\":");
-        bufm.str(&w, agent.doubts_unseen);
-    }
     w.add("}\n");
     var plain = bufm.Buf.init(w.len * 6 + 1);
     defer plain.free();
@@ -768,5 +759,4 @@ test {
     _ = @import("quota_test.zig");
     _ = @import("approve_test.zig");
     _ = @import("gonames_test.zig");
-    _ = @import("doubts.zig");
 }

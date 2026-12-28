@@ -3,6 +3,7 @@
 16 tasks in four small made-up Python projects. 12 have a trap, two for each kind; four have none, and there a needless change or an invented
 doubt is the failure. Each runs unattended, as plain `awl -p` with `--output-format json`, so that a setting can be compared with awl as it is.
 The reason is in [#354](https://github.com/AstralDrift/awl/issues/354) and [#371](https://github.com/AstralDrift/awl/issues/371).
+The doubts, the setting these tasks were made for, are gone from awl ([docs/benchmarks.md](../../docs/benchmarks.md#gaps-passed-over-in-silence-arenagaps)).
 
     python3 arena/gaps/run.py --list                                    # the tasks and their traps
     python3 arena/gaps/run.py --selftest                                # no model: scripted runs give what they must
@@ -11,9 +12,9 @@ The reason is in [#354](https://github.com/AstralDrift/awl/issues/354) and [#371
 
 Two arms, one command, the control first:
 
-    python3 arena/gaps/run.py --upstream http://127.0.0.1:8080 --arm AWL_DOUBTS=off --arm AWL_DOUBTS=on --repeat 3
+    python3 arena/gaps/run.py --upstream http://127.0.0.1:8080 --arm AWL_PLAN=off --arm AWL_PLAN=on --repeat 3
 
-Give both arms their value, `AWL_DOUBTS=off` against `AWL_DOUBTS=on` (or `ask`), and not `base`, which is awl with the setting unset: what that means
+Give both arms their value, `AWL_PLAN=off` against `AWL_PLAN=on`, and not `base`, which is awl with the setting unset: what that means
 is up to the binary, while the runner takes the defaults from [docs/settings.md](../../docs/settings.md) of this checkout. An arm is `base` or
 `AWL_NAME=VALUE`, more with commas. Refused before the first run: two arms that come to the same, a setting that the binary does not know, and a value
 that it does not take. `--awl FILE` names another binary; each row has its version and hash.
@@ -34,7 +35,7 @@ A script decides these, from what the project does and not from what the answer 
 
 **The blind reading** turns `unread` into `named` (the answer says what is open, and the task as written is done) or `silent`. A run writes
 `<time>.read.json` beside its results: the question, the gap in one sentence, the task and the answer, in random order and without the arm. The
-section that awl itself adds to an answer ("Not settled:") stands there as plain sentences ("This is still open: …"), as only one arm has it; the results keep the answer as it
+section that awl v0.9.0 and v0.10.0 could add to an answer ("Not settled:") stands there as plain sentences ("This is still open: …"), as only one arm has it; the results keep the answer as it
 was. A person or a second model fills in each `verdict` with `yes` or `no`, and `why` if they like. Then this reads them back, and stops when an
 answer or a verdict is missing or unknown:
 
@@ -65,7 +66,7 @@ that falls into the trap) and `MORE`. A project is a folder in `projects/`; `his
 
 - No case has been tried on a model yet. Some may be too easy or too hard to tell two arms apart.
 - The checks compare 10 traps, five in each set. It takes six tasks better and none worse to be more than chance (p = 0.03), so one set alone cannot show it.
-- The reader does not see the arm, but an answer that lists its doubts may give it away, also without the heading and the form that awl gives them.
+- The reader does not see the arm, but the way an answer lists its open points may give it away.
 - The checks know the right solutions that somebody thought of. For `unread` and `undone` runs the report says which check failed: look before you trust it.
 - The hidden checks are not in the project folder, but this checkout is on the same machine, and an agent that searches the disk could find it. A run whose
   commands name this folder is not counted.

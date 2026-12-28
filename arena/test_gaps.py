@@ -79,11 +79,8 @@ with tempfile.TemporaryDirectory() as d:
     order = [x["id"] for x in json.load(open(d + "/many.json"))]
     check("the order does not give the arm away", sorted(order) == sorted(r["id"] for r in many) and order != [r["id"] for r in many])
 
-    # awl's own section at the end of an answer, in the words of src/doubts.zig: only the arm with doubts on has one
-    with open(HERE + "/../src/doubts.zig") as f:
-        source = f.read()
+    # the section that an older awl could add at the end of an answer: only one arm has it
     head, quoted, more = "Not settled:", " (the model's own words while it worked; nothing shows that it was settled)", ": awl log SESSION --doubts shows them"
-    check("the section's wording is the one in src/doubts.zig", all(x in source for x in (f'out.add("{head}")', f'\\n- \\"{{s}}\\"{quoted}"', "\\n- {d} more like {s}{s}", '"this one" else "these"', f'"{more}"')))
     section = f'{head}\n- The port is taken as 8080; with another one the check fails.\n- "It is "unlikely" that the socket is open."{quoted}\n- 2 more like this one{more}'
     said = {"Done.\n\n" + section: 'Done.\n\nThis is still open: The port is taken as 8080; with another one the check fails.\n\nThis is still open: It is "unlikely" that the socket is open.',
             section: 'This is still open: The port is taken as 8080; with another one the check fails.\n\nThis is still open: It is "unlikely" that the socket is open.',
@@ -158,16 +155,16 @@ check("the same work with a longer or other answer: the same headline", len(head
 
 # --- the arms
 default = gaps.defaults()
-check("the defaults are read from the docs", bool(default.get("AWL_DOUBTS")) and default.get("AWL_MAX_STEPS", "").isdigit(), default)
+check("the defaults are read from the docs", bool(default.get("AWL_PLAN")) and default.get("AWL_MAX_STEPS", "").isdigit(), default)
 check("arms that come to the same are found", all(gaps.same(a, b, {"AWL_X": "off"}) for a, b in (("base", "base"), ("base", "AWL_X=off"), ("AWL_A=1,AWL_B=2", "AWL_B=2,AWL_A=1"), ("base", "AWL_MODE=full"))))
 check("arms that differ are not", not any(gaps.same(a, b, {"AWL_X": "track"}) for a, b in (("base", "AWL_X=off"), ("AWL_X=ask", "AWL_X=off"), ("base", "AWL_Y=1"))))
-check("a setting is known by its whole name", gaps.knows(b"\0AWL_DOUBTS\0", "AWL_DOUBTS") and not gaps.knows(b"\0AWL_DOUBTS\0", "AWL_DOUBT"))
+check("a setting is known by its whole name", gaps.knows(b"\0AWL_PLAN\0", "AWL_PLAN") and not gaps.knows(b"\0AWL_PLAN\0", "AWL_PLA"))
 
 
 # --- the commands in the README and the runner's own help: a control, and the arm by its value
 for name, text in (("README.md", open(HERE + "/gaps/README.md").read()), ("run.py --help", gaps.__doc__)):
     pairs = [re.findall(r"--arm (\S+)", x) for x in text.splitlines() if x.count("--arm ") > 1]
-    check(f"{name}: doubts off against on, never the unset value", bool(pairs) and all(p == ["AWL_DOUBTS=off", "AWL_DOUBTS=on"] for p in pairs), pairs)
+    check(f"{name}: a setting off against on, never the unset value", bool(pairs) and all(p == ["AWL_PLAN=off", "AWL_PLAN=on"] for p in pairs), pairs)
 
 # --- what a comparison may say
 cannot = "this test cannot show a gain"
@@ -208,12 +205,12 @@ if len(sys.argv) > 1:
             check("two arms through awl", r.returncode == 0 and text.count("spread#0: clean") == 2 and f"stays clean:        {cannot}" in text, text[-1500:])
             got = [json.loads(x) for x in open(text.strip().splitlines()[-1])] if r.returncode == 0 else []
             check("calls, tokens, time and the binary are in the row", len(got) == 2 and all(x["calls"] == 2 and x["tokens_in"] > 0 and x["tokens_out"] > 0 and x["seconds"] > 0 and x["awl"].startswith("awl ") and len(x["sha"]) == 12 for x in got), got)
-            r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--awl", sys.argv[1], "--arm", "base", "--arm", "AWL_DOUBTS=" + default["AWL_DOUBTS"]], capture_output=True, text=True, timeout=60)
+            r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--awl", sys.argv[1], "--arm", "base", "--arm", "AWL_PLAN=" + default["AWL_PLAN"]], capture_output=True, text=True, timeout=60)
             check("a setting at its default is no second arm", r.returncode == 1 and "want one arm" in r.stderr, r.stderr)
             r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--awl", sys.argv[1], "--arm", "AWL_NO_SUCH_THING=1"], capture_output=True, text=True, timeout=60)
             check("a setting that the binary does not know is refused", r.returncode == 1 and "does not know AWL_NO_SUCH_THING" in r.stderr, r.stderr)
-            r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--awl", sys.argv[1], "--arm", "AWL_DOUBTS=no-such-value"], capture_output=True, text=True, timeout=60)
-            check("a value that the binary refuses is refused, in its words", r.returncode == 1 and "AWL_DOUBTS must be" in r.stderr, r.stderr)
+            r = subprocess.run([sys.executable, HERE + "/gaps/run.py", "--awl", sys.argv[1], "--arm", "AWL_VIEW=no-such-value"], capture_output=True, text=True, timeout=60)
+            check("a value that the binary refuses is refused, in its words", r.returncode == 1 and "AWL_VIEW must be" in r.stderr, r.stderr)
         finally:
             srv.kill()
             srv.wait()
