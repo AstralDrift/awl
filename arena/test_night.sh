@@ -23,7 +23,7 @@ same() { [ "$1" = "$2" ] || { printf '     got:  %s\n     want: %s\n' "$1" "$2";
 A=$W/arena B=$W/bin H=$W/home
 JOBS=$A/results/tb/jobs PROXY=$A/results/tb/proxy DEPLOY=$H/.local/state/omarchy/local-ai/deploy
 mkdir -p "$A" "$B" "$JOBS" "$PROXY" "$DEPLOY" "$H/.config/omarchy/plugins/sero.local-ai/bin" "$W/sc"
-cp "$HERE/overnight.sh" "$HERE/sweep.sh" "$HERE/tb_report.py" "$HERE/stats.py" "$A/"
+cp "$HERE/overnight.sh" "$HERE/sweep.sh" "$HERE/tb_report.py" "$HERE/stats.py" "$HERE/ctx_mode.py" "$A/"
 sed -i 's/read -rt 60 /read -rt 0.05 /' "$A/overnight.sh" # the watchdog's pause, a builtin no stub can shorten
 for t in t1 t2; do mkdir -p "$A/results/tb/tb2/terminal-bench/$t"; done
 echo k >"$H/.local/state/omarchy/local-ai/gateway.key"
@@ -105,7 +105,7 @@ exit 0
 EOF
 chmod +x "$A/tb.sh"
 export W HOME=$H PATH=$B:$PATH LOCAL_AI=$LAI
-unset TB_UPSTREAM TB_REASONING ROUNDS HARNESSES MODELS TASKS STALL_MIN
+unset AWL_CTX_MODE AWL_LEAN_SRC TB_UPSTREAM TB_REASONING ROUNDS HARNESSES MODELS TASKS STALL_MIN
 reset() {
   rm -rf "$W/sc" "$W/n" "$W/tb" "$W/lai" "$W/killed" "$W/sleeps" "$W/curls" "$JOBS" "$PROXY" "$DEPLOY"
   mkdir -p "$W/sc" "$JOBS" "$PROXY" "$DEPLOY"
@@ -157,6 +157,16 @@ check "a refused start is not polled for and nothing is stopped" same \
   "$(cnt '^sleep 2' "$W/sleeps") $(cnt '^lai stop' "$W/lai")" "0 0"
 
 # --- overnight.sh: preflight
+mkdir -p "$W/zig-out/bin" "$W/old/zig-out/bin"
+echo AWL_RESET_AT >"$W/zig-out/bin/awl" # what a binary knows is the names in it
+echo AWL_RESET_AT AWL_CTX_MODE >"$W/old/zig-out/bin/awl"
+reset
+night env AWL_CTX_MODE=compact HARNESSES=awl MODELS=foo
+check "AWL_CTX_MODE set and awl does not know it: refused before anything starts" same \
+  "$(cnt '^preflight: AWL_CTX_MODE is set (compact)' "$W/out") $(lines "$W/lai") $(lines "$W/tb")" "1 0 0"
+reset
+night env AWL_CTX_MODE=compact ROUNDS=1 HARNESSES="awl-lean pi" AWL_LEAN_SRC="$W/old" MODELS=foo
+check "with an older awl that knows it, and for other harnesses, the night goes on" same "$(order)" "awl-lean pi "
 
 # --- overnight.sh: the watchdog
 reset
