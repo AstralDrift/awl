@@ -6793,7 +6793,7 @@ def shell_undo():
     time.sleep(0.3)
     out[0] = b""
     os.write(fd4, b"/undo\r")
-    check("shell undo: lists the paths", until("removed n/m/new.txt (created by that turn; a copy of what was there:") and until("restored del.txt") and until("restored edit.txt"), out[0][-400:])
+    check("shell undo: lists the paths", until("removed n/m/new.txt (created by that turn; a copy of what was there:") and until("restored del.txt") and until("restored edit.txt") and until("restored both.txt"), out[0][-400:])
     time.sleep(0.3)
     check("shell undo: edited, deleted and created file are as before the turn",
           (rd("edit.txt"), rd("del.txt"), os.path.exists(os.path.join(d, "n"))) == ("one\n", "keep me\n", False), (rd("edit.txt"), rd("del.txt"), os.listdir(d)))
