@@ -1713,42 +1713,45 @@ pub var started = false; // has this message printed any text yet
 pub var reply = Buf.init(4 << 20);
 pub var texts: usize = 0;
 
-const Kept = struct {
-    const Item = struct { no: usize, end: usize, styled: bool, answer: bool = false };
-    text: Buf = Buf.init(4 << 20),
-    at: [64]Item = undefined,
-    n: usize = 0,
+fn KeptUpTo(comptime most: usize) type {
+    return struct {
+        const Kept = @This();
+        const Item = struct { no: usize, end: usize, styled: bool, answer: bool = false };
+        text: Buf = Buf.init(4 << 20),
+        at: [most]Item = undefined,
+        n: usize = 0,
 
-    fn add(k: *Kept, s: []const u8, no: usize, styled: bool) void {
-        while (k.n > 0 and (k.n == k.at.len or k.text.len + s.len > k.text.cap)) {
-            const h = (k.n + 1) / 2;
-            const from = k.at[h - 1].end;
-            const all = k.text.items();
-            std.mem.copyForwards(u8, all[0 .. all.len - from], all[from..]);
-            k.text.truncate(all.len - from);
-            for (k.at[h..k.n], 0..) |x, i| k.at[i] = .{ .no = x.no, .end = x.end - from, .styled = x.styled, .answer = x.answer };
-            k.n -= h;
+        fn add(k: *Kept, s: []const u8, no: usize, styled: bool) void {
+            while (k.n > 0 and (k.n == k.at.len or k.text.len + s.len > k.text.cap)) {
+                const h = (k.n + 1) / 2;
+                const from = k.at[h - 1].end;
+                const all = k.text.items();
+                std.mem.copyForwards(u8, all[0 .. all.len - from], all[from..]);
+                k.text.truncate(all.len - from);
+                for (k.at[h..k.n], 0..) |x, i| k.at[i] = .{ .no = x.no, .end = x.end - from, .styled = x.styled, .answer = x.answer };
+                k.n -= h;
+            }
+            k.text.add(s);
+            k.at[k.n] = .{ .no = no, .end = k.text.len, .styled = styled };
+            k.n += 1;
         }
-        k.text.add(s);
-        k.at[k.n] = .{ .no = no, .end = k.text.len, .styled = styled };
-        k.n += 1;
-    }
 
-    fn find(k: *const Kept, no: usize) ?usize {
-        var i = k.n;
-        while (i > 0) {
-            i -= 1;
-            if (k.at[i].no == no) return i;
+        fn find(k: *const Kept, no: usize) ?usize {
+            var i = k.n;
+            while (i > 0) {
+                i -= 1;
+                if (k.at[i].no == no) return i;
+            }
+            return null;
         }
-        return null;
-    }
 
-    fn get(k: *const Kept, i: usize) []const u8 {
-        return k.text.items()[if (i == 0) 0 else k.at[i - 1].end..k.at[i].end];
-    }
-};
-var kept: Kept = .{};
-var long_prompts: Kept = .{};
+        fn get(k: *const Kept, i: usize) []const u8 {
+            return k.text.items()[if (i == 0) 0 else k.at[i - 1].end..k.at[i].end];
+        }
+    };
+}
+var kept: KeptUpTo(64) = .{};
+var long_prompts: KeptUpTo(screen.max_folds) = .{};
 var kept_no: usize = 0;
 
 pub fn keepOutput(text: []const u8, styled: bool, cut_: bool) usize {
@@ -3233,7 +3236,7 @@ pub fn lastCodeBlock(s: []const u8) ?[]const u8 {
 
 pub fn expand(no: usize) void {
     if (if (no > 0) long_prompts.find(no) else if (kept.n == 0 and long_prompts.n > 0) long_prompts.n - 1 else null) |i| return printPrompt(long_prompts.get(i), 0);
-    if (kept.n == 0) return note("no tool output yet", .{});
+    if (no == 0 and kept.n == 0) return note("no tool output yet", .{});
     const i = if (no == 0) kept.n - 1 else kept.find(no) orelse return note("no output {d}: it was not cut, or is too old", .{no});
     begin();
     const t = kept.get(i);
@@ -3651,7 +3654,11 @@ fn echo(typed: marked.Text, in_full: bool) void {
     const text = std.mem.trimEnd(u8, whole.items(), " \n");
     const first = std.mem.trimStart(u8, typed.bytes, " \n");
     const cmd = first.len > 0 and (first[0] == '/' or first[0] == '!') and std.mem.indexOfScalar(u8, text, '\n') == null;
-    if (cmd or !color) {
+    const word = first[0 .. std.mem.indexOfAny(u8, first, " \n") orelse first.len];
+    const path = cmd and first[0] == '/' and std.mem.indexOfScalar(u8, word[1..], '/') != null;
+    const long = color and sizeOfPrompt(text, promptWidth()).rows > rows_a_prompt_may_take;
+    const long_text = long and (path or first.ptr != typed.bytes.ptr);
+    if ((cmd and !long_text) or !color) {
         begin();
         openPrompt();
         print(" {s}›{s} ", .{ sty(.live), reset() });
@@ -3660,7 +3667,7 @@ fn echo(typed: marked.Text, in_full: bool) void {
         return flush();
     }
     var no: usize = 0;
-    if (!in_full and text.len < long_prompts.text.cap and sizeOfPrompt(text, promptWidth()).rows > rows_a_prompt_may_take) {
+    if (!in_full and text.len < long_prompts.text.cap and long) {
         kept_no += 1;
         no = kept_no;
         long_prompts.add(text, no, false);
@@ -3693,9 +3700,8 @@ pub fn toggleFold(no: usize) void {
 
 pub fn closeFolds() void {
     var last: usize = 0;
-    while (screen.anyOpen()) |no| {
-        if (no == last or long_prompts.find(no) == null) return;
-        toggleFold(no);
+    while (screen.openAfter(last)) |no| {
+        if (long_prompts.find(no) != null) toggleFold(no);
         last = no;
     }
 }

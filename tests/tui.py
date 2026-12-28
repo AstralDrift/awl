@@ -9813,6 +9813,8 @@ def prompt_folds():
         return t.enter(), told(t)[was:]
 
     t = Prompt()
+    t.type("/expand 9\r")
+    check("/expand with a number that is not kept says so, before any output too", t.until("no output 9: it was not cut, or is too old", 3), t.plain()[-300:])
     u, got = sent(t, pasted(text(8)))
     check("a prompt of 8 rows shows whole", u == text(8) and got == text(8).split("\n"), (u, got))
     u, got = sent(t, pasted(text(9)))
@@ -9826,8 +9828,12 @@ def prompt_folds():
     check("one long line folds by the rows it takes, between words", u == long_ + "end" and len(got) == 7 and re.fullmatch("\u2026 \\d+ more rows \u00b7 /expand 3", got[-1]) and long_.startswith(" ".join(got[:6])), got)
     got = after(t, "/expand 3\r")
     check("... and /expand has every word of it", " ".join(got) == long_ + "end", got)
+    path = "/home/user/x.txt " + "word " * 180 + "end"
+    for lead in ("", " "):
+        u, got = sent(t, lead + path)
+        check("a prompt that starts with %s folds: it is no command" % ("a space and a path" if lead else "a path"), u.strip() == path and len(got) == 7 and " more rows \u00b7 /expand " in got[-1], (u[:40], got))
     u, got = sent(t, pasted("\u4e16" * 990))
-    check("... in two-column characters too", u == "\u4e16" * 990 and len(got) == 7 and got[:6] == ["\u4e16" * 50] * 6 and got[6] == more(14, 4), got)
+    check("... in two-column characters too", u == "\u4e16" * 990 and len(got) == 7 and got[:6] == ["\u4e16" * 50] * 6 and got[6] == more(14, 6), got)
     u, got = sent(t, pasted("".join("log %d\n" % i for i in range(84))))
     check("a long paste stays one item, with nothing to fold", len(got) == 1 and got[0].startswith("[pasted text 1 "), got)
     out0 = len(t.out)
@@ -9895,6 +9901,12 @@ def prompt_folds():
     click(t, button, 4, 12)
     m = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", t.out[n:])
     check("... a drag over it copies, and opens nothing", m and base64.b64decode(m[-1]) == b"Show more" and has(rows(t), button), (m, rows(t)))
+    n = len(t.out)
+    y = next(i for i, x in enumerate(rows(t), 1) if button in x)
+    t.type("\x1b[<0;5;%dM" % y, "\x1b[<65;5;%dM" % y, "\x1b[<0;5;%dm" % y)
+    s = rows(t)
+    check("... the wheel turned with the button held selects, also from that row", b"\x1b]52;" in t.out[n:] and not has(s, "Show less") and not has(s, "line 07"), s)
+    t.type("\x1b[<64;5;5M")
     fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 50, 0, 0))
     os.kill(t.pid, signal.SIGWINCH)
     t.cols = 50

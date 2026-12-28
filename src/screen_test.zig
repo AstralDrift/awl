@@ -141,3 +141,17 @@ test "a folded prompt outlasts any number of outputs, and a mark the text itself
     try has("forged");
     try t.expect(!screen.isOpen(77));
 }
+
+test "of a hundred long prompts each still opens, and all fold again at once" {
+    const was = start();
+    defer end(was);
+    ui.userEcho(.{ .bytes = nine });
+    const first = try newestFold();
+    for (0..99) |_| ui.userEcho(.{ .bytes = nine });
+    for ([_]usize{ first, first + 50, first + 99 }) |no| {
+        ui.toggleFold(no);
+        try t.expect(screen.isOpen(no));
+    }
+    ui.closeFolds();
+    try t.expect(std.mem.indexOf(u8, transcriptWithoutColors(), "Show less") == null);
+}

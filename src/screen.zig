@@ -22,6 +22,7 @@ const Point = struct { l: usize, a: usize, b: usize }; // a cell: its line, and 
 var anchor: ?Point = null; // where the drag started
 var head: Point = undefined; // where the pointer is now
 var pressed_cell = [2]usize{ 0, 0 };
+var moved_by_hand = false;
 var unseen: usize = 0; // lines added while scrolled up
 /// Scrolled up: the text at the top of the last frame (line, byte), which stays there whatever is added
 /// below it or however the lines wrap now. `moved`: rows scrolled since that frame.
@@ -54,7 +55,8 @@ const prose_bit = 1 << 31;
 
 pub const fold_mark = "\x1b[={d};{d}f";
 const Fold = struct { no: usize, line: usize, above: usize, open: bool = false };
-var folds: [64]Fold = undefined;
+pub const max_folds = 1024;
+var folds: [max_folds]Fold = undefined;
 var folds_n: usize = 0;
 pub var line_that_moves_with_the_text: usize = 0;
 
@@ -132,8 +134,8 @@ pub fn isOpen(no: usize) bool {
     return false;
 }
 
-pub fn anyOpen() ?usize {
-    for (folds[0..folds_n]) |f| if (f.open) return f.no;
+pub fn openAfter(no: usize) ?usize {
+    for (folds[0..folds_n]) |f| if (f.open and f.no > no) return f.no;
     return null;
 }
 
@@ -350,6 +352,7 @@ pub fn all() []const u8 {
 }
 
 pub fn scrollBy(rows: isize) void {
+    moved_by_hand = true;
     if (hold != null) { // `scroll` is as old as the last frame: collect() moves from the text itself
         moved += rows;
         return;
@@ -744,11 +747,12 @@ fn escEnd(l: []const u8, i: usize) usize {
 pub fn press(x: usize, y: usize) void {
     anchor = at(x, y, false);
     pressed_cell = .{ x, y };
+    moved_by_hand = false;
     if (anchor) |p| head = p;
 }
 
 pub fn drag(x: usize, y: usize) void {
-    const a_click_whatever_moved_under_it = range() == null and x == pressed_cell[0] and y == pressed_cell[1];
+    const a_click_whatever_moved_under_it = !moved_by_hand and range() == null and x == pressed_cell[0] and y == pressed_cell[1];
     if (a_click_whatever_moved_under_it) return;
     if (anchor != null) head = at(x, y, true) orelse return;
 }
@@ -995,7 +999,15 @@ test "the kept row counts are those of wrapping again, whatever is added, cut or
         anyChange(prng.random());
         if (step % 100 == 99) reset();
         const w: usize = if (step % 9 < 5) 40 else 120;
+        if (step % 10 == 0) {
+            feed("\nshort\nshort\n");
+            markFold("7;2");
+            feed("more\n");
+        }
+        if (step % 10 == 5) setFold(7, "a long row " ** 9 ++ "\n" ++ "x\n" ** 4 ++ "less\n", .open);
+        if (step % 10 == 8) setFold(7, "short\nshort\nmore\n", .folded);
         for (0..lineCount()) |i| try tt.expectEqual(rowsOf(i, w, &wr).len, rowCountOf(i, w, &wr));
+        if (step % 10 == 9) while (folds_n > 0) dropFold(0);
     }
 }
 

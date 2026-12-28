@@ -67,7 +67,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits, in this conversation |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
-| `/expand [N]` | a tool output or a diff in full: the last one, or number N (a row that was cut names it); with N also a [long prompt](#the-screen) |
+| `/expand [N]` | a tool output or a diff in full: the last one, or number N (a row that was cut names it); with N also a [long prompt](#the-screen), and without it the last long prompt while there is no output yet |
 | `/view [NAME]` | how much of the work shows: `compact`, `normal`, `detailed` or `behind` ([Views](#views)) |
 | `/think [VIEW]` | how much of the model's reasoning shows: `off`, `peek` or `full`; `/think last` prints the last turn's thoughts in full |
 | `/context` | context use, the system prompt in use and files touched |
