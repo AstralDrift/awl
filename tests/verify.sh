@@ -2,7 +2,7 @@
 # The proof for a change: runs the suites the changed files call for, one at a time, and prints
 # one result line per suite plus the size / startup / RSS figures.
 # Usage: tests/verify.sh          the suites for what this branch changed over main (uncommitted too)
-#        tests/verify.sh --all    every suite, the lint self-test too (not CI's arena/test_night.sh)
+#        tests/verify.sh --all    every suite, the lint self-test too
 # One at a time on purpose: the end-to-end and TUI checks time Ctrl-C and startup, and two suites
 # on a busy machine fail checks that pass alone. Ends VERIFY PASS, or VERIFY FAIL and exit 1.
 set -u
@@ -64,7 +64,7 @@ fi
 if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh)'; then
   run e2e zig build e2e -Doptimize=ReleaseSmall
 fi
-if touched '^(tests/(push_check|push_check_test|attribution)\.sh|\.claude/settings\.json)'; then
+if touched '^(tests/(push_check|push_check_test|attribution)\.sh)'; then
   run hooks bash tests/push_check_test.sh
 fi
 # any src file: the suite takes seconds, and the session view, the skills and the background agents
@@ -76,26 +76,11 @@ if touched '^(src/|build\.zig|mise\.toml|arena/((proxy|test_proxy)\.py|awl-or\.s
   [ -e "$out/build.log" ] || run build zig build -Doptimize=ReleaseSmall
   run proxy python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
 fi
-if touched '^arena/(evolve|test_evolve|test_guard|canary|expected|run|report|tb_report|tb|test_tb|ctx_mode|ctx_ab)\.|^arena/(adapters|harbor|tasks)/'; then
-  run evolve python3 arena/test_evolve.py
-  run guard python3 arena/test_guard.py
-  run tbreport python3 arena/test_tb_report.py
-  run tbstart bash arena/test_tb.sh
-fi
-if touched '^arena/((dogfood|test_dogfood)\.sh|proxy\.py)'; then run dogfood bash arena/test_dogfood.sh; fi
-if touched '^arena/(gaps/|fleet/|(test_gaps|stats)\.py)'; then
-  [ -x zig-out/bin/awl ] || run build zig build -Doptimize=ReleaseSmall
-  run gaps python3 arena/test_gaps.py "$PWD/zig-out/bin/awl"
-fi
-if touched '^arena/(judge/|(test_judge|stats)\.py)'; then run judge python3 arena/test_judge.py; fi
 if touched '^(arena/(atif|test_atif)\.py|arena/harbor/awl_agent\.py|tests/e2e\.sh)'; then
   sess=""
   [ -f .zig-cache/atif-e2e-session.jsonl ] && sess=.zig-cache/atif-e2e-session.jsonl
   run atif python3 arena/test_atif.py $sess
 fi
-for t in stats frontier mine paths; do
-  if touched "^arena/($t|test_$t)\.py|^arena/fixtures/"; then run "$t" python3 "arena/test_$t.py"; fi
-done
 if [ $rc = 0 ]; then
   rm -rf "$out"
   echo "VERIFY PASS"

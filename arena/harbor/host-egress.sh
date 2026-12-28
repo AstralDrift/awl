@@ -1,11 +1,10 @@
 #!/bin/bash
 # Run a command with GitHub and Hugging Face mapped to loopback.
-# terminus-2 and arena harnesses run on the host, so the Harbor compose overlay does not cover them.
-# The host /etc/hosts is left alone: harbor dataset download, arena setup and check stay unchanged.
+# An agent that Harbor runs on the host, as terminus-2, is not covered by the compose overlay.
+# The host /etc/hosts is left alone: harbor dataset download stays unchanged.
 # The model proxy stays on 127.0.0.1. A request to the raw IP is not stopped by this map.
 #
 #   arena/harbor/host-egress.sh harbor run ...
-#   arena/harbor/host-egress.sh arena/adapters/pi.sh ...
 #
 # EGRESS_RECORD=FILE: append which of the names /etc/hosts really maps, as the command is about to see it, in one JSON
 # line: {"mapped": [...], "not_mapped": [...]}. If that cannot be written, the command runs all the same.

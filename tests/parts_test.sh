@@ -171,7 +171,7 @@ rejects "a TUI function nothing calls" tests/tui.py 's/^copy_on_select()$//' "no
 ci=.github/workflows/ci.yml
 rejects "no job for the embedder contract" $ci '/^  suite:/,/^  test:/{/embed\.sh/d}' "runs tests/embed.sh"
 rejects "no budgets" $ci 's/zig build check/true/' "runs zig build check"
-rejects "an arena test no job runs" $ci '/run: .*test_stats/d' "runs arena/test_stats.py"
+rejects "an arena test no job runs" $ci '/run: .*test_proxy/d' "runs arena/test_proxy.py"
 rejects "no lint" $ci 's/^        run: zig build lint/& --help/' "runs tests/lint_test.sh"
 rejects "a step in a part that does not exist" $ci "s/if: matrix.part == 'core'$/if: matrix.part == 'cor'/" "that no part runs"
 rejects "continue-on-error on a step" $ci 's/^        run: zig build lint/        continue-on-error: true\n&/' "a failure is let through"
