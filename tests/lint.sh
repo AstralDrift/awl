@@ -361,6 +361,7 @@ then ok "every unit test expects something"; else fail "a unit test that cannot 
 # The files a mistake in costs most: the sandbox, credential redaction, auth and TLS. A branch that
 # changes one also changes its proof: the suite that probes it, or a test or expectation in the
 # file itself. (A reviewer reads these diffs first; this puts a check beside each.)
+# Comments that only go, or move within the file, need none.
 if [ -z "$cbase" ]; then
   echo "skip high-risk files vs tests (no main ref)"
 else
@@ -368,6 +369,7 @@ else
   for pair in "src/sandbox.zig:tests/sandbox.sh tests/nosandbox.sh tests/claims.txt" "src/redact.zig:tests/e2e.sh" "src/auth.zig:tests/e2e.sh" "src/tls.zig:tests/e2e.sh"; do
     f=${pair%%:*}
     git diff --quiet "$cbase" -- "$f" && continue
+    python3 tests/newcode.py "$cbase" "$f" && continue
     # shellcheck disable=SC2086 # one path per word
     git diff --quiet "$cbase" -- ${pair#*:} || continue
     git diff "$cbase" -- "$f" | grep -qE '^\+(test "|.*\bexpect)' && continue
