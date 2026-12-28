@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""What a branch adds to src/ that the next agent would copy. Usage: newcode.py BASE-COMMIT
+"""What a branch adds to src/ that the next agent would copy. Usage: newcode.py BASE-COMMIT [FILE]
 
   comments  no new comment, and no reworded one: a comment is where a shortcut gets its excuse, and
             the next agent takes both. A name, a type or a test says it instead. A comment that BASE
             has may move or go.
-  ignored   no more `catch {}` and `else |_| {}` than BASE has: handle the error.
+  ignored   no more `catch {}` and `else |_| {}` than BASE has, over line ends and comments too: handle the error.
+
+With FILE it only says, by its exit status, whether FILE has lost or moved comments and is otherwise as in BASE.
 """
 import collections
 import glob
@@ -26,13 +28,24 @@ def split(line):
 def scan(files):
     comments, ignored = collections.Counter(), 0
     for name, text in files:
+        codes = []
         for n, line in enumerate(text.splitlines(), 1):
             code, c = split(line)
-            ignored += code.count("catch {}") + code.count("else |_| {}")
+            codes.append(code)
             if c.strip("/! "):
                 comments[c] += 1
                 where.setdefault(c, []).append(f"{name}:{n}")
+        ignored += len(re.findall(r"\bcatch\s*\{\s*\}|\belse\s*\|_\|\s*\{\s*\}", "\n".join(codes)))
     return comments, ignored
+
+
+def uncommented(text):
+    """The lines of a Zig file without its comments and empty lines, strings as they are"""
+    lines = []
+    for line in text.split("\n"):
+        code, c = split(line)
+        lines.append(line[:len(code)].rstrip() if c else line)
+    return [line for line in lines if line.strip()]
 
 
 def git(*a):
@@ -41,6 +54,10 @@ def git(*a):
 
 where = {}
 base = sys.argv[1]
+if len(sys.argv) > 2:
+    f = sys.argv[2]
+    was, now = git("show", f"{base}:{f}"), pathlib.Path(f).read_text("utf-8")
+    sys.exit(uncommented(was) != uncommented(now) or bool(scan([(f, now)])[0] - scan([(f, was)])[0]))
 names = [f for f in git("ls-tree", "-r", "--name-only", base, "src/").split() if f.endswith(".zig")]
 old, old_ignored = scan((f, git("show", f"{base}:{f}")) for f in names)
 where = {}
