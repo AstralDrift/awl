@@ -474,29 +474,128 @@ test "dns: strangers' replies, a silent server, a slow one that no other answers
     }
 }
 
-test "fuzz: parseAnswer stays safe on a hostile resolver's arbitrary bytes" {
+test "fuzz: parseAnswer reaches records and stays safe on hostile replies" {
     var prng = std.Random.DefaultPrng.init(0xD15EA5E);
     const rnd = prng.random();
     var pkt: [512]u8 = undefined;
     const qn = buildQuery(&pkt, .{ 0x12, 0x34 }, "api.example.com").?;
     var buf: [600]u8 = undefined;
-    var found: usize = 0;
+    var taken: usize = 0;
+    var refused: usize = 0;
     var i: usize = 0;
     while (i < 30_000) : (i += 1) {
-        const len = rnd.intRangeAtMost(usize, 0, buf.len);
-        rnd.bytes(buf[0..len]);
-        if (parseAnswer(buf[0..len], pkt[0..qn])) |_| {
-            found +%= 1;
-        }
-        if (len >= qn) {
-            @memcpy(buf[0..qn], pkt[0..qn]);
-            buf[2] = 0x81;
-            buf[3] = 0x80;
-            if (parseAnswer(buf[0..len], pkt[0..qn])) |_| {
-                found +%= 1;
-            }
+        switch (rnd.intRangeAtMost(u8, 0, 3)) {
+            0 => {
+                const len = rnd.intRangeAtMost(usize, 0, buf.len);
+                rnd.bytes(buf[0..len]);
+                if (parseAnswer(buf[0..len], pkt[0..qn])) |_| {
+                    taken +%= 1;
+                } else {
+                    refused +%= 1;
+                }
+            },
+            1 => {
+                @memcpy(buf[0..qn], pkt[0..qn]);
+                buf[2] = 0x81;
+                buf[3] = 0x80;
+                std.mem.writeInt(u16, buf[6..8], 1, .big);
+                buf[qn] = 0xc0;
+                buf[qn + 1] = 0x0c;
+                std.mem.writeInt(u16, buf[qn + 2 ..][0..2], 1, .big);
+                std.mem.writeInt(u16, buf[qn + 4 ..][0..2], 1, .big);
+                std.mem.writeInt(u32, buf[qn + 6 ..][0..4], 0, .big);
+                std.mem.writeInt(u16, buf[qn + 10 ..][0..2], 4, .big);
+                buf[qn + 12 ..][0..4].* = .{ 1, 2, 3, 4 };
+                const ip = parseAnswer(buf[0 .. qn + 16], pkt[0..qn]) orelse return error.TestExpectedAddress;
+                try std.testing.expectEqual([4]u8{ 1, 2, 3, 4 }, ip);
+                taken +%= 1;
+            },
+            2 => {
+                @memcpy(buf[0..qn], pkt[0..qn]);
+                buf[2] = 0x81;
+                buf[3] = 0x80;
+                std.mem.writeInt(u16, buf[6..8], rnd.intRangeAtMost(u16, 1, 8), .big);
+                buf[qn] = 0xc0;
+                buf[qn + 1] = 0x0c;
+                if (parseAnswer(buf[0 .. qn + 2], pkt[0..qn])) |_| {
+                    taken +%= 1;
+                } else {
+                    refused +%= 1;
+                }
+            },
+            else => {
+                @memcpy(buf[0..qn], pkt[0..qn]);
+                buf[2] = 0x81;
+                buf[3] = 0x80;
+                const ancount = rnd.intRangeAtMost(u16, 1, 6);
+                std.mem.writeInt(u16, buf[6..8], ancount, .big);
+                var w: usize = qn;
+                var rec: usize = 0;
+                while (rec < ancount and w + 14 <= buf.len) : (rec += 1) {
+                    switch (rnd.intRangeAtMost(u8, 0, 4)) {
+                        0 => {
+                            buf[w] = 0xc0;
+                            buf[w + 1] = 0x0c;
+                            w += 2;
+                        },
+                        1 => {
+                            std.mem.writeInt(u16, buf[w..][0..2], 0xc000 | @as(u16, @intCast(w)), .big);
+                            w += 2;
+                        },
+                        2 => {
+                            std.mem.writeInt(u16, buf[w..][0..2], 0xc000 | rnd.int(u16), .big);
+                            w += 2;
+                        },
+                        3 => {
+                            const room = @min(@as(usize, rnd.intRangeAtMost(u8, 1, 12)), buf.len - w - 1);
+                            buf[w] = @intCast(room);
+                            rnd.bytes(buf[w + 1 ..][0..room]);
+                            w += 1 + room;
+                            buf[w] = 0;
+                            w += 1;
+                        },
+                        else => {
+                            buf[w] = 0;
+                            w += 1;
+                        },
+                    }
+                    if (w + 10 > buf.len) break;
+                    const typ: u16 = switch (rnd.intRangeAtMost(u8, 0, 2)) {
+                        0 => 1,
+                        1 => 5,
+                        else => rnd.int(u16),
+                    };
+                    std.mem.writeInt(u16, buf[w..][0..2], typ, .big);
+                    std.mem.writeInt(u16, buf[w + 2 ..][0..2], if (rnd.boolean()) @as(u16, 1) else rnd.int(u16), .big);
+                    std.mem.writeInt(u32, buf[w + 4 ..][0..4], rnd.int(u32), .big);
+                    const rdlen: u16 = switch (rnd.intRangeAtMost(u8, 0, 3)) {
+                        0 => 4,
+                        1 => rnd.intRangeAtMost(u16, 0, 3),
+                        2 => rnd.intRangeAtMost(u16, 5, 16),
+                        else => rnd.intRangeAtMost(u16, 200, 900),
+                    };
+                    std.mem.writeInt(u16, buf[w + 8 ..][0..2], rdlen, .big);
+                    w += 10;
+                    const put = @min(@as(usize, rdlen), buf.len - w);
+                    rnd.bytes(buf[w..][0..put]);
+                    w += put;
+                }
+                const total = switch (rnd.intRangeAtMost(u8, 0, 2)) {
+                    0 => w,
+                    1 => rnd.intRangeAtMost(usize, qn, w),
+                    else => @min(w, qn + rnd.intRangeAtMost(usize, 0, 24)),
+                };
+                if (parseAnswer(buf[0..total], pkt[0..qn])) |_| {
+                    taken +%= 1;
+                } else {
+                    refused +%= 1;
+                }
+            },
         }
     }
-    std.mem.doNotOptimizeAway(found);
+    std.mem.doNotOptimizeAway(taken);
+    std.mem.doNotOptimizeAway(refused);
     try std.testing.expect(i == 30_000);
+    try std.testing.expect(taken > 1000);
+    try std.testing.expect(refused > 1000);
 }

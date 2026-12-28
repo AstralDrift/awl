@@ -752,24 +752,67 @@ fn deadConnections(startClosingIdle: *const fn (sys.fd_t, i32) sys.Error!linux.p
     }
 }
 
-test "fuzz: parseUrl and waitMs stay safe on arbitrary bytes" {
+test "fuzz: parseUrl and waitMs reach their branches and stay safe" {
     var prng = std.Random.DefaultPrng.init(0x12345678);
     const rnd = prng.random();
-    var buf: [300]u8 = undefined;
-    var acc: usize = 0;
+    const schemes = [_][]const u8{ "http://", "https://", "ftp://", "", "HTTP://", "//" };
+    const hosts = [_][]const u8{ "example.com", "a.b.c", "localhost", "127.0.0.1", "10.0.0.1", "-", "x_y", "", "h-h" };
+    const tails = [_][]const u8{ "", "/v1", "/openai", "/run/7", "/", ":443", ":0", ":99999", ":8x", ":65535/v1" };
+    var buf: [320]u8 = undefined;
+    var ok: usize = 0;
+    var bad: usize = 0;
+    var parsed: usize = 0;
+    var rejected: usize = 0;
     var i: usize = 0;
     while (i < 30_000) : (i += 1) {
-        const len = rnd.intRangeAtMost(usize, 0, buf.len);
-        rnd.bytes(buf[0..len]);
-        if (parseUrl(buf[0..len])) |_| {
-            acc +%= 1;
+        var len: usize = 0;
+        if (rnd.boolean()) {
+            len = rnd.intRangeAtMost(usize, 0, buf.len);
+            rnd.bytes(buf[0..len]);
+        } else {
+            const parts = [_][]const u8{
+                schemes[rnd.intRangeLessThan(usize, 0, schemes.len)],
+                hosts[rnd.intRangeLessThan(usize, 0, hosts.len)],
+                tails[rnd.intRangeLessThan(usize, 0, tails.len)],
+            };
+            for (parts) |p| {
+                const take = @min(p.len, buf.len - len);
+                @memcpy(buf[len..][0..take], p[0..take]);
+                len += take;
+                if (rnd.intRangeAtMost(u8, 0, 7) == 0 and len < buf.len) {
+                    buf[len] = rnd.int(u8);
+                    len += 1;
+                }
+            }
+        }
+        if (parseUrl(buf[0..len])) |u| {
+            try std.testing.expect(u.name.len > 0);
+            try std.testing.expect(u.base.len > 0);
+            ok +%= 1;
         } else |_| {
-            acc +%= 2;
+            bad +%= 1;
         }
         if (Response.waitMs(buf[0..@min(len, 40)], 1000)) |_| {
-            acc +%= 3;
+            parsed +%= 1;
+        } else {
+            rejected +%= 1;
+        }
+        if (rnd.intRangeAtMost(u8, 0, 3) == 0) {
+            var db: [12]u8 = undefined;
+            const dn = rnd.intRangeAtMost(usize, 1, db.len);
+            for (db[0..dn]) |*c| c.* = '0' + rnd.intRangeAtMost(u8, 0, 9);
+            if (Response.waitMs(db[0..dn], 1000)) |_| {
+                parsed +%= 1;
+            } else {
+                rejected +%= 1;
+            }
         }
     }
-    std.mem.doNotOptimizeAway(acc);
+    std.mem.doNotOptimizeAway(ok);
+    std.mem.doNotOptimizeAway(bad);
     try std.testing.expect(i == 30_000);
+    try std.testing.expect(ok > 1000);
+    try std.testing.expect(bad > 1000);
+    try std.testing.expect(parsed > 1000);
+    try std.testing.expect(rejected > 100);
 }
