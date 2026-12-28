@@ -122,6 +122,8 @@ if command -v openssl >/dev/null; then
     case "$out" in *TlsCertificateNotVerified*) [ $rc -eq 2 ] && ok "https: a self-signed server is refused against the system bundle" || bad "https self-signed: exit $rc" "$out" ;; *) bad "https self-signed not refused" "$out" ;; esac
   fi
   stop
+  # TLS 1.2 and 1.3, under awl -p and as fetches in the middle of one run
+  python3 "$HERE/bad_tls.py" "$AWL" >"$W/bad_tls" 2>&1 && ok "https: a damaged certificate or record ends its connection, not awl ($(grep -c '^ok' "$W/bad_tls") checks)" || bad "https: a damaged certificate or record" "$(grep FAIL "$W/bad_tls" || tail -n 15 "$W/bad_tls")"
 else
   skip "https (no openssl)"
 fi

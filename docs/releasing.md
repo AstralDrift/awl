@@ -53,6 +53,13 @@ line, `awl: panic: …`, and exit code 134; without the checks it would go on wi
 its own. The conversation is in its session file as far as it came: `awl -c` in the same
 folder goes on with it.
 
+A failed check inside the TLS client of Zig's standard library, which reads what a server sends before awl knows who the
+server is, ends that connection and not awl (`src/contain.zig`). During the handshake it is a TLS error, as a wrong
+certificate is: `awl -p` says so and ends, fetch fails and the session goes on. After the handshake the connection counts as closed by the
+server, and awl tries again as after any lost connection. A damaged certificate in a CA file is passed over. A check that
+fails in awl's own code while it waits for that server, or in a signal handler, still stops awl. Only failed checks are
+caught, not a crash of another kind.
+
 Measured on 2026-12-28 on one x86_64 machine, the same source built both ways:
 
 | | with the checks | without (ReleaseSmall) |
