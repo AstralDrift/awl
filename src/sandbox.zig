@@ -2647,7 +2647,25 @@ pub fn ready() ?[]const u8 {
         }
         if (!unstarted) return why;
         failed += 1;
-        if (failed == startsFor(why)) return why;
+        if (givesUp(failed, why)) return why;
+    }
+}
+
+fn givesUp(failed: u8, why: []const u8) bool {
+    return failed >= startsFor(why);
+}
+
+test "starts that fail in different ways end at the limit too, whatever failed last" {
+    const gone = "the sandbox did not start: bwrap: Can't create file at /srv/x/s: Read-only file system";
+    const other = "the sandbox did not start: bwrap: Creating new namespace failed: No space left on device";
+    for (0..8) |went_away| {
+        var failed: u8 = 0;
+        while (true) {
+            failed += 1;
+            if (givesUp(failed, if (failed <= went_away) gone else other)) break;
+            try t.expect(failed < 6);
+        }
+        try t.expectEqual(@min(6, @max(2, went_away + 1)), failed);
     }
 }
 
