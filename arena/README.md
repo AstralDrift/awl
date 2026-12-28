@@ -3,6 +3,8 @@
 `arena/` holds the task runner, reports, and the scripts that measure a change to awl.
 How to run a tier: [docs/benchmarks.md](../docs/benchmarks.md).
 
+`python3 arena/measure_spans.py [AWL]`: what the times in awl's session file cover, beside a clock outside awl. No model; run it on a quiet machine.
+
 ## Mining sessions (`arena/mine.py`)
 
     python3 arena/mine.py SESSIONS... [--by model,tier,task] [--results FILE]
