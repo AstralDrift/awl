@@ -918,7 +918,7 @@ fn draw() void {
             .message => " message › ",
             .rename => " rename › ",
             .confirm_delete => " delete this session? y/n ",
-            .confirm_stop => std.fmt.bufPrint(&ask_b, " stop background job {d} and the processes in its group? y/n ", .{stop_id}) catch "",
+            .confirm_stop => std.fmt.bufPrint(&ask_b, " stop background job {d} and the processes in its session? y/n ", .{stop_id}) catch "",
             .list => "",
         };
         if (flash_n > 0 and flash_bad) {
@@ -1278,7 +1278,7 @@ fn stopSelected() void {
     switch (tools.stopJob(stop_id)) {
         .stopped => flash(false, "job {d} stopped · the model is told with its next tool result or your next prompt", .{stop_id}),
         .ended => flash(true, "job {d} had already ended", .{stop_id}),
-        .left => flash(true, "job {d}: not all of it has ended yet; it may have started something in a process group of its own", .{stop_id}),
+        .left => flash(true, "job {d}: not all of it has ended yet; it may have started something in a session of its own", .{stop_id}),
     }
     jobs = tools.jobViews(&jobs_b);
     rebuild();

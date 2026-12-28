@@ -3138,7 +3138,7 @@ r = [json.loads(l) for l in open(sys.argv[1])]
 assert len(r) == 3, len(r)
 assert "you are told when it exits" in [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]["parameters"]["properties"]["background"]["description"]
 t0 = r[1]["messages"][-1]["content"]
-assert re.match(r"started background job 1 \(pid \d+\); output goes to /tmp/awl-\d+-job1\.log\. You are told when it exits: do not sleep or poll for it\. awl stops it on exit[^.]*\. Stop it with: kill -- -\d+", t0), t0
+assert re.match(r"started background job 1 \(pid \d+\); output goes to /tmp/awl-\d+-job1\.log\. You are told when it exits: do not sleep or poll for it\. awl stops it on exit[^.]*\. Stop it with: pkill -s \d+", t0), t0
 last = r[2]["messages"][-1]
 assert last["role"] == "user" and re.fullmatch(r"\[background job 1 \(sleep 1; echo JOBDONE\) exited with code 0; output in (/tmp/awl-\d+-job1\.log)\]", last["content"]), last
 assert r[2]["messages"][-2] == {"role": "assistant", "content": "waiting"}, r[2]["messages"][-2]
@@ -3218,8 +3218,8 @@ d = [t for t in r[0]["tools"] if t["function"]["name"] == "bash"][0]["function"]
 stops = "awl stops background jobs when it exits: detach what must keep running instead" in d and "Nothing started in the sandbox outlives awl" in d
 goes_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs" in d
 assert (stops, goes_on) == (sb == "on", sb == "off"), d
-want = {"on": "awl stops it on exit, like anything started in the sandbox; if it must keep running, report how to start it. Stop it with: kill",
-        "off": "awl stops it on exit only if this run fails, is stopped or runs out of steps or time; after a normal end it goes on. Stop it with: kill"}[sb]
+want = {"on": "awl stops it on exit, like anything started in the sandbox; if it must keep running, report how to start it. Stop it with: pkill -s ",
+        "off": "awl stops it on exit only if this run fails, is stopped or runs out of steps or time; after a normal end it goes on. Stop it with: pkill -s "}[sb]
 assert want in tools[0], tools[0]
 EOF2
   stop
@@ -4587,7 +4587,7 @@ stop
 mask() {
   sed -E -e "s#$W#W#g" -e 's/[0-9]{8}-[0-9]{6}-[0-9]+/SESSION/g' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2})?/DATE TIME/g' \
     -e 's/^([ ]*)[0-9]{2}:[0-9]{2}:[0-9]{2}  /\1HH:MM:SS  /' -e 's/[0-9]+(\.[0-9])?(ms|s)\b/DUR/g' -e 's/DUR +proj/DUR proj/' -e 's/ \(first (visible )?token DUR(, [0-9]+ tok\/s)?\)//' \
-    -e 's/127\.0\.0\.1:[0-9]+/127.0.0.1:PORT/' -e 's/\(pid [0-9]+\)/(pid P)/' -e 's#/tmp/awl-[0-9]+-[0-9a-z]+\.log#/tmp/awl-P-N.log#' -e 's/kill -- -[0-9]+/kill -- -P/' \
+    -e 's/127\.0\.0\.1:[0-9]+/127.0.0.1:PORT/' -e 's/\(pid [0-9]+\)/(pid P)/' -e 's#/tmp/awl-[0-9]+-[0-9a-z]+\.log#/tmp/awl-P-N.log#' -e 's/pkill -s [0-9]+/pkill -s P/' \
     -e 's/^(HH:MM:SS  awl) [0-9.]+ \(([0-9a-f]+|unknown)\)/\1 VERSION (COMMIT)/'
 }
 got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 2>&1 | mask)
@@ -4638,7 +4638,7 @@ HH:MM:SS  asked the user: run this command? yes · after DUR
 HH:MM:SS  bash echo begun; sleep 3 · TIMED OUT, continues as job 1 · DUR · allowed by the user
     begun
 
-    [still running after 1 s: it continues as background job 1 (pid P); its output goes on in /tmp/awl-P-N.log. Read or tail that file when you need the rest; stop it with: kill -- -P]
+    [still running after 1 s: it continues as background job 1 (pid P); its output goes on in /tmp/awl-P-N.log. Read or tail that file when you need the rest; stop it with: pkill -s P]
 
 HH:MM:SS  asked the user: change this file? yes, and all from now on · after DUR
 

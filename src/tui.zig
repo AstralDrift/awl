@@ -72,6 +72,7 @@ pub fn restore() void {
     settle(false);
     terminal.lend();
     sys.event = null;
+    reports = false;
     if (front) {
         _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
         out("\x1b[?2004l");
@@ -138,6 +139,41 @@ pub var start_full = false; // awl --full / AWL_FULL=1
 /// place that turns them on or off.
 const mouse_on = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const mouse_off = "\x1b[?1000l\x1b[?1002l\x1b[?1006l";
+
+var reports = false;
+var stop_pid: linux.pid_t = 0;
+
+fn catchStop() void {
+    var was: linux.Sigaction = undefined;
+    if (linux.errno(linux.sigaction(.TSTP, null, &was)) != .SUCCESS or was.handler.handler == linux.SIG.IGN) return;
+    reports = true;
+    stop_pid = linux.getpid();
+    setStop(.{ .handler = &stopping });
+}
+
+fn setStop(handler: @FieldType(linux.Sigaction, "handler")) void {
+    _ = linux.sigaction(.TSTP, &.{ .handler = handler, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART }, null);
+}
+
+fn stopping(_: linux.SIG) callconv(.c) void {
+    const ours = reports and linux.getpid() == stop_pid and terminal.inFront();
+    if (ours) tell("\x1b[?1004l\x1b[?2004l", mouse_off);
+    const stops = terminal.stops;
+    setStop(.{ .handler = linux.SIG.DFL });
+    _ = linux.kill(linux.getpid(), .TSTP);
+    var set = linux.sigemptyset();
+    linux.sigaddset(&set, .TSTP);
+    _ = linux.sigprocmask(linux.SIG.UNBLOCK, &set, null);
+    setStop(.{ .handler = &stopping });
+    if (ours and terminal.stops == stops) tell("\x1b[?1004h\x1b[?2004h", mouse_on);
+}
+
+fn tell(s: []const u8, mouse: []const u8) void {
+    var p = [1]linux.pollfd{.{ .fd = sys.stdout, .events = linux.POLL.OUT, .revents = 0 }};
+    if (sys.poll(&p, 1, 0) != 1) return;
+    _ = linux.write(sys.stdout, s.ptr, s.len);
+    if (screen.on) _ = linux.write(sys.stdout, mouse.ptr, mouse.len);
+}
 
 /// Full-screen mode on: the alternate screen, mouse reports with drags (SGR encoding), for the
 /// wheel and for copy on select.
@@ -362,6 +398,7 @@ pub fn repl() u8 {
     ui.row_log = null;
     if (agent.resumed) recap();
     out("\x1b[?1004h");
+    catchStop();
     sys.watchResize(&resized);
     var ed = Editor{ .text = text_mem };
     editor = &ed;
@@ -876,6 +913,7 @@ fn runAgent(ed: *Editor) void {
     ed.pasting = ta_paste;
     ed.in_n = 0;
     ed.in_i = 0;
+    if (ed.preset > 0) replay.truncate(replay.len - 3 * std.mem.replace(u8, replay.items(), "\x1b[A", "", replay.items()));
     if (!ed.pasting) terminal.putBack(replay.items()); // keys from before the paste would be read as part of it
     if (!ed.pasting) paste = .{};
     replay.reset();
@@ -1087,7 +1125,7 @@ fn askUser() tools.Answer {
                     ta_rest = " "; // no Enter in here sends
                     key(c);
                 }
-                if (!inBurst("", 60)) break;
+                if (!terminal.wait(60)) break;
                 n = terminal.read(&b);
                 if (n > 0 and esc == .none and escHeld(&b, &n)) return .cancel;
             }
@@ -1135,7 +1173,7 @@ fn askUser() tools.Answer {
 
 fn escHeld(b: *[512]u8, n: *usize) bool {
     while (!ta_paste and std.mem.allEqual(u8, b[0..n.*], 27)) {
-        if (n.* > 2 or !inBurst("", 30)) return true;
+        if (n.* > 2 or !terminal.wait(30)) return true;
         const more = terminal.read(b[n.*..]);
         if (more == 0) return true;
         n.* += more;
@@ -1306,7 +1344,15 @@ fn closeBusyDash() void {
 const burst_ms = 8;
 fn inBurst(rest: []const u8, ms: i32) bool {
     if (rest.len > 0) return rest[0] != 27 or std.mem.startsWith(u8, rest, terminal.paste_end);
-    return terminal.wait(ms);
+    var b: [1024]u8 = undefined;
+    while (terminal.wait(ms)) {
+        const n = terminal.read(&b);
+        if (n == 0) return false;
+        if (n == 1 and b[0] == 0) continue;
+        terminal.putBack(b[0..n]);
+        return inBurst(b[0..n], 0);
+    }
+    return false;
 }
 
 /// Ctrl-V reaches awl as a key with no text: the terminal pastes on other keys (Omarchy's Super-V presses Ctrl-Shift-V).
@@ -3558,6 +3604,8 @@ const Editor = struct {
     row: usize = 0, // terminal row of the cursor, relative to the prompt's first row
     hist: Buf = Buf.init(4 << 20), // entries separated by 0
     hpos: ?usize = null, // byte offset of the history entry being shown
+    changed: Buf = Buf.init(4 * input_cap),
+    found: bool = false,
     pasting: bool = false,
     last_cr: bool = false,
     ctrl_c: bool = false,
@@ -3658,7 +3706,7 @@ const Editor = struct {
 
     /// See inBurst: more input is right behind the byte just read.
     fn burst(self: *Editor) bool {
-        while (self.in_i == self.in_n and inBurst("", burst_ms)) if (!self.fill()) return false;
+        while (self.in_i == self.in_n and terminal.wait(burst_ms)) if (!self.fill()) return false;
         while (self.in_i < self.in_n and self.in[self.in_i] == 0) self.in_i += 1;
         return self.in_i < self.in_n and inBurst(self.in[self.in_i..self.in_n], 0);
     }
@@ -3689,6 +3737,8 @@ const Editor = struct {
         prompts.invalidateCache();
         self.row = 0;
         self.hpos = null;
+        self.changed.reset();
+        self.found = false;
         self.foot = true;
         ui.themeTick();
         branch = gitBranch(&branch_b);
@@ -3999,6 +4049,7 @@ const Editor = struct {
         defer _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
         self.aside();
         // the editor gets the terminal as we found it
+        reports = false;
         out("\x1b[?2004l\x1b[?1004l");
         if (screen.on) {
             out(vector.hide());
@@ -4021,6 +4072,7 @@ const Editor = struct {
         terminal.takeBack();
         out("\x1b[?1004h");
         if (screen.on) out("\x1b[?1049h" ++ mouse_on); // the editor may have left the alternate screen
+        reports = true;
         const code = (st >> 8) & 0xff;
         if (linux.errno(pid) != .SUCCESS) {
             ui.note("the editor could not be started; the prompt is unchanged", .{});
@@ -4488,15 +4540,13 @@ const Editor = struct {
         while (end > 0) {
             const stop = end - 1; // the 0 ending this entry
             const start = if (std.mem.lastIndexOfScalar(u8, h[0..stop], 0)) |i| i + 1 else 0;
-            const e = h[start..stop];
+            const e = self.textAt(start);
             end = start;
             shown.reset();
             (marked.Text{ .bytes = e }).addPlain(&shown);
             if (std.mem.indexOf(u8, shown.items(), q) != null and !std.mem.eql(u8, e, self.text[0..self.len])) {
-                @memcpy(self.text[0..e.len], e);
-                self.len = e.len;
-                self.cur = e.len;
-                self.hpos = start;
+                self.goTo(start);
+                self.found = true;
                 self.search_pos = start;
                 return;
             }
@@ -4508,28 +4558,47 @@ const Editor = struct {
     fn history(self: *Editor, dir: i2) void {
         self.offering = false;
         const h = self.hist.items();
-        if (h.len == 0) return;
-        var pos: usize = self.hpos orelse h.len;
+        const pos = self.hpos orelse h.len;
+        const back = self.found and dir > 0;
+        self.found = false;
         if (dir < 0) {
             if (pos == 0) return;
             const end = pos - 1; // the 0 terminating the previous entry
-            pos = if (std.mem.lastIndexOfScalar(u8, h[0..end], 0)) |i| i + 1 else 0;
-        } else {
-            if (self.hpos == null) return;
+            self.goTo(if (std.mem.lastIndexOfScalar(u8, h[0..end], 0)) |i| i + 1 else 0);
+        } else if (self.hpos != null) {
             const end = std.mem.indexOfScalarPos(u8, h, pos, 0).? + 1;
-            if (end >= h.len) {
-                self.hpos = null;
-                self.len = 0;
-                self.cur = 0;
-                return;
-            }
-            pos = end;
+            self.goTo(if (back or end >= h.len) being_written else end);
         }
-        self.hpos = pos;
-        const e = h[pos..std.mem.indexOfScalarPos(u8, h, pos, 0).?];
-        @memcpy(self.text[0..e.len], e);
-        self.len = e.len;
-        self.cur = e.len;
+    }
+
+    const being_written = std.math.maxInt(usize);
+
+    fn textAt(self: *const Editor, pos: usize) []const u8 {
+        const h = self.hist.items();
+        var t = if (pos == being_written) "" else h[pos..std.mem.indexOfScalarPos(u8, h, pos, 0).?];
+        var rest: []const u8 = self.changed.items();
+        while (rest.len > 0) {
+            const head = std.mem.bytesToValue([2]usize, rest[0..@sizeOf([2]usize)]);
+            const text = rest[@sizeOf([2]usize)..][0..head[1]];
+            if (head[0] == pos) t = text;
+            rest = rest[@sizeOf([2]usize) + text.len ..];
+        }
+        return t;
+    }
+
+    fn goTo(self: *Editor, pos: usize) void {
+        const from = self.hpos orelse being_written;
+        const old = self.text[0..self.len];
+        if (!std.mem.eql(u8, old, self.textAt(from)) and (old.len > 0 or from == being_written)) {
+            if (self.changed.cap - self.changed.len < @sizeOf([2]usize) + old.len) return out("\x07");
+            self.changed.add(std.mem.asBytes(&[2]usize{ from, old.len }));
+            self.changed.add(old);
+        }
+        const t = self.textAt(pos);
+        @memcpy(self.text[0..t.len], t);
+        self.len = t.len;
+        self.cur = t.len;
+        self.hpos = if (pos == being_written) null else pos;
     }
 
     /// Redraw the prompt in place and park the cursor. Input taller than the screen
