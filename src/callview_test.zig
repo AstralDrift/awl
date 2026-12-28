@@ -84,6 +84,68 @@ test "a call's window: the command whole, its output, and a button that copies e
         try tt.expectEqualStrings("", try clipped(&clip));
     }
     try tt.expect(std.mem.indexOf(u8, callview.compose(80, 24), "z\\u{200b}w") != null);
+    ui.tool("bash", "printf");
+    ui.toolOutput("a\x15b\u{202e}c\u{200b}d\x07e\u{9b}f\tg", true, 0);
+    try tt.expect(callview.show(callview.newest()));
+    try tt.expectEqualStrings("abcdef\tg", try clickOn("o copy", 80, 24, &clip));
+}
+
+test "text pasted into the window is no key of it" {
+    start();
+    defer stop();
+    ui.tool("bash", "ls");
+    ui.toolOutput("a", true, 0);
+    try tt.expect(callview.show(callview.newest()));
+    _ = callview.compose(80, 24);
+    said.truncate(0);
+    try key(.paste_start);
+    for ("cod q") |c| try key(.{ .char = c });
+    for ([_]@import("dash.zig").Key{ .enter, .esc, .{ .ctrl = 3 }, .{ .ctrl = 24 }, .paste_end }) |k| try key(k);
+    try tt.expectEqual(0, said.len);
+    try key(.{ .char = 'c' });
+    try tt.expect(said.len > 0 and callview.feed(.{ .char = 'q' }));
+}
+
+test "a long line of a diff is whole in the window at any width, and is one line in the copy" {
+    start();
+    defer stop();
+    ui.color = true;
+    defer ui.color = false;
+    const long = "x = '" ++ "0123456789" ** 30 ++ "'  ";
+    ui.tool("edit", "a.py");
+    ui.diff("a.py", "a = 1\nb = 2\n", "a = 1\n" ++ long ++ "\n", false);
+    ui.toolOutput("edited", true, 0);
+    var clip: [4096]u8 = undefined;
+    for ([_]usize{ 12, 40, 80, 400 }) |w| {
+        try tt.expect(callview.show(callview.newest()));
+        var all = Buf.init(1 << 16);
+        defer all.free();
+        for (3..60) |y| {
+            const r = rowOf(w, 60, y);
+            try tt.expect(fit.cols(r) < w + 1);
+            all.add(std.mem.trim(u8, r, " "));
+        }
+        try tt.expect(std.mem.indexOf(u8, all.items(), "0123456789" ** 30 ++ "'") != null);
+        try tt.expect(std.mem.indexOf(u8, all.items(), "…") == null);
+        if (w < 40) continue;
+        try tt.expectEqualStrings("      1   a = 1\n      2 - b = 2\n      2 + " ++ long ++ "\n", try clickOn("o copy", w, 60, &clip));
+    }
+}
+
+test "a finished background agent has the whole prompt of the call that started it" {
+    start();
+    defer stop();
+    const prompt = "look at every file\nof the project " ++ "and write a long report " ** 10;
+    ui.tool("agent", "&look");
+    ui.toolInput(prompt);
+    const id = ui.tool_id;
+    ui.toolOutput("started background agent 9", true, 0);
+    tools.addEnd(.{ .id = 9, .agent = true, .how = .done, .call = id }, "look");
+    ui.background("[background agent 9 (look) is done; its answer:]\nfound it\n");
+    var clip: [1024]u8 = undefined;
+    try tt.expect(callview.newest() != id and callview.show(callview.newest()));
+    try tt.expectEqualStrings(prompt, try clickOn("c copy", 80, 40, &clip));
+    try tt.expectEqualStrings("found it", try clickOn("o copy", 80, 40, &clip));
 }
 
 test "a long output: its heading and button stay over it, and the last row is reached" {

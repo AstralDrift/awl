@@ -42,6 +42,7 @@ var hits: [8]Hit = undefined;
 var n_hits: usize = 0;
 var copied: u8 = 0;
 var copied_until: u64 = 0;
+var pasting = false;
 
 const out = dash.out;
 
@@ -82,6 +83,7 @@ pub fn forget() void {
     for ([_]*Buf{ &texts, &rows, &ends, &frame, &last_frame }) |b| b.free();
     call = .{};
     running = false;
+    pasting = false;
     loaded = 0;
     n_sections = 0;
     n_hits = 0;
@@ -270,14 +272,56 @@ fn textRows(l: []const u8, w: usize, kind: Kind) void {
 }
 
 fn diffRows(l: []const u8, w: usize) void {
-    var r = l;
-    while (true) {
-        const k = ui.clipCells(r, w);
+    const text = std.mem.trimEnd(u8, l, " ");
+    const gutter = gutterOf(text, w);
+    var r = text;
+    const indented = std.mem.trimStart(u8, text, " ");
+    const base = lastStyle(indented[0..if (indented.len > 0) fit.escape(indented, 0) else 0]) orelse "";
+    var style = base;
+    var first = true;
+    while (true) : (first = false) {
+        if (!first) {
+            rows.add(base);
+            for (0..gutter) |_| rows.byte(' ');
+            rows.add(style);
+        }
+        const k = ui.clipCells(r, if (first) w else w - gutter);
         rows.add(r[0..k]);
-        endRow();
+        style = lastStyle(r[0..k]) orelse style;
         r = r[k..];
-        if (blank(r) or k == 0) return;
+        const done = k == 0 or blank(r);
+        if (!(first and done) and ui.color) rows.print("{s}\x1b[K\x1b[0m", .{base});
+        endRow();
+        if (done) return;
     }
+}
+
+fn gutterOf(l: []const u8, w: usize) usize {
+    var cols: usize = 0;
+    var digits: usize = 0;
+    var i: usize = 0;
+    while (i < l.len) {
+        const k = fit.escape(l, i);
+        if (k == 0) {
+            const digit = std.ascii.isDigit(l[i]);
+            if (!digit and (digits > 0 or l[i] != ' ')) break;
+            digits += @intFromBool(digit);
+            cols += 1;
+        }
+        i += @max(k, 1);
+    }
+    return if (digits > 0 and cols + 3 + 10 <= w) cols + 3 else 0;
+}
+
+fn lastStyle(s: []const u8) ?[]const u8 {
+    var last: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < s.len) {
+        const k = fit.escape(s, i);
+        if (k > 2 and s[i + k - 1] == 'm') last = s[i .. i + k];
+        i += @max(k, 1);
+    }
+    return last;
 }
 
 fn blank(s: []const u8) bool {
@@ -414,6 +458,11 @@ fn step(by: calls.Side) ?u32 {
 }
 
 pub fn feed(k: dash.Key) bool {
+    if (k == .paste_start or k == .paste_end) {
+        pasting = k == .paste_start;
+        return false;
+    }
+    if (pasting and k != .eof) return false;
     switch (k) {
         .none => {},
         .eof, .esc => return true,
@@ -456,22 +505,31 @@ fn act(a: Act) bool {
     return false;
 }
 
+fn asSeen(b: *Buf, s: []const u8) void {
+    var t = Buf.init(s.len + 64);
+    defer t.free();
+    t.add(s);
+    t.truncate(fit.plain(t.items()));
+    var rest: []const u8 = t.items();
+    while (rest.len > 0) {
+        const k = std.mem.indexOfAny(u8, rest, "\n\t") orelse rest.len;
+        _ = fit.add(b, rest[0..k], std.math.maxInt(usize));
+        if (k == rest.len) return;
+        b.byte(rest[k]);
+        rest = rest[k + 1 ..];
+    }
+}
+
 fn copy(s: *const Section) void {
-    var b = Buf.init(s.text.len + 64);
+    var b = Buf.init(4 * s.text.len + 64);
     defer b.free();
-    b.add(s.text);
-    if (s.kind != .input) b.truncate(fit.plain(b.items()));
-    if (s.kind == .diff) {
-        const t = b.items();
-        var n: usize = 0;
-        for (t) |c| {
-            if (c == '\n') while (n > 0 and t[n - 1] == ' ') {
-                n -= 1;
-            };
-            t[n] = c;
-            n += 1;
-        }
-        b.truncate(n);
+    switch (s.kind) {
+        .input => b.add(s.text),
+        .diff => {
+            b.add(s.text);
+            b.truncate(fit.plain(b.items()));
+        },
+        else => asSeen(&b, s.text),
     }
     ui.clipboard(b.items());
     copied = s.key;

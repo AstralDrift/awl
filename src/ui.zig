@@ -1746,7 +1746,7 @@ fn keepCall(r: ledger.Row, text: []const u8, body: []const u8, ok: bool, cut_: b
         .ms = r.ms orelse 0,
         .ok = ok,
         .answer = ok and !tool_mine and std.mem.eql(u8, tool_name[0..tool_name_n], "agent"),
-        .show_diff = cut_ and change != null,
+        .cut_diff = if (cut_) cut_diff.items() else "",
         .input = tool_input.items(),
         .diff = whole_diff.items(),
         .output = text,
@@ -2646,7 +2646,7 @@ var tool_name: [48]u8 = undefined;
 var tool_name_n: usize = 0;
 var tool_text = Buf.init(1 << 20);
 var tool_input = Buf.init(1 << 20);
-var tool_id: u32 = 0;
+pub var tool_id: u32 = 0;
 var row_id: u32 = 0;
 var tool_on = false;
 pub var backgrounded = false;
@@ -2730,7 +2730,7 @@ fn callRow(b: []u8) ledger.Row {
 
 const Change = struct {
     fn cutShort(c: *const Change) bool {
-        return c.facts.hidden > 0 and view != .compact and whole_diff.len < calls_kept.cap;
+        return c.facts.hidden > 0 and view != .compact and cut_diff.len < calls_kept.cap;
     }
 
     path: []const u8,
@@ -2745,7 +2745,7 @@ const Change = struct {
     facts: difft.Facts = .{},
     no: usize = 0,
 
-    fn draw(c: *const Change, to: *Buf, cols: usize, rows: usize, whole: bool) difft.Facts {
+    fn draw(c: *const Change, to: *Buf, cols: usize, rows: usize, whole: bool, fill: bool) difft.Facts {
         to.truncate(0);
         return difft.draw(to, c.old.items(), c.new_text.items(), .{
             .path = c.path,
@@ -2753,7 +2753,7 @@ const Change = struct {
             .rows = rows,
             .cols = cols,
             .whole = whole,
-            .fill = spacesFill(),
+            .fill = fill,
             .first = c.first,
             .color = color,
             .masked_file = if (redact.on) c.masked.items() else null,
@@ -2766,8 +2766,10 @@ fn dropChange() void {
     if (change) |*c| for ([_]*Buf{ &c.old, &c.new_text, &c.masked, &c.masked_new }) |x| x.free();
     change = null;
     whole_diff.truncate(0);
+    cut_diff.truncate(0);
 }
 var whole_diff = Buf.init(16 << 20);
+var cut_diff = Buf.init(16 << 20);
 const difft = @import("diff.zig");
 var change: ?Change = null;
 var change_rows = Buf.init(1 << 30);
@@ -2812,8 +2814,9 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
         m.truncate(redact.scan(m.items()).len);
     };
     if (for_approval) return;
-    c.facts = c.draw(&change_rows, width(), maxDiff(c.new, asked), inFull());
-    if (c.facts.hidden > 0) _ = c.draw(&whole_diff, width(), wide, inFull()) else whole_diff.add(change_rows.items());
+    c.facts = c.draw(&change_rows, width(), maxDiff(c.new, asked), inFull(), spacesFill());
+    if (c.facts.hidden > 0) _ = c.draw(&cut_diff, width(), wide, inFull(), spacesFill());
+    _ = c.draw(&whole_diff, one_row, wide, true, false);
 }
 
 fn printChange(c: *Change) void {
@@ -3120,13 +3123,17 @@ pub fn background(text: []const u8) void {
         });
         if (e.agent) {
             const text_ = std.mem.trim(u8, one[if (std.mem.indexOf(u8, one, "]\n")) |i| i + 2 else 0..], "\n");
-            _ = calls_kept.add(.{ .id = row_id, .name = .of("agent"), .verb = .of("agent"), .mark = .of(if (bad) "✗" else "✓"), .role = if (bad) .bad else .ok, .ms = e.ms, .ok = !bad, .answer = true, .input = if (e.line_n < e.line.len) e.line[0..e.line_n] else "", .output = text_, .own = .{ 0, text_.len } }, false);
+            var asked = Buf.init(calls_kept.cap);
+            defer asked.free();
+            if (calls_kept.index(e.call)) |i| asked.add(calls_kept.get(i).input);
+            _ = calls_kept.add(.{ .id = row_id, .name = .of("agent"), .verb = .of("agent"), .mark = .of(if (bad) "✗" else "✓"), .role = if (bad) .bad else .ok, .ms = e.ms, .ok = !bad, .answer = true, .input = asked.items(), .output = text_, .own = .{ 0, text_.len } }, false);
         }
         endRows();
     }
     flush();
 }
 
+const one_row = 1 << 30;
 const wide = std.math.maxInt(usize); // no cut: the terminal wraps it
 
 /// One line of a command's output as a row (good until the next call).
@@ -3276,7 +3283,8 @@ pub fn expand(no: usize) void {
     if (calls_kept.count() == 0) return note("no tool output yet", .{});
     const c = if (no == 0) calls_kept.get(calls_kept.count() - 1) else calls_kept.numbered(no) orelse return note("no output {d}: it was not cut, or is too old", .{no});
     begin();
-    const t = if (c.show_diff) c.diff else c.output;
+    const diff_ = if (no > 0 or c.ok) c.cut_diff else "";
+    const t = if (diff_.len > 0) diff_ else c.output;
     if (t.len == 0) return note("(no output)", .{});
     sep(.open);
     if (c.answer and color) {
@@ -3284,7 +3292,7 @@ pub fn expand(no: usize) void {
         remark = true;
         plainMd(t[0..note_at]);
         closeMessage();
-    } else if (c.show_diff) put(t) else {
+    } else if (diff_.len > 0) put(t) else {
         var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, t, "\n"), '\n');
         while (it.next()) |l| {
             put("     ");
@@ -3544,7 +3552,7 @@ fn askMake(q: *Question, w: usize) bool {
     var x = Buf.init(q.text.len * 24 + 4096);
     defer x.free();
     const text_rows = askRows(&x, q.text, inside);
-    if (change) |*c| c.facts = c.draw(&change_rows, inside + 1, if (q.whole) wide else maxDiff(c.new, true), q.whole or inFull());
+    if (change) |*c| c.facts = c.draw(&change_rows, inside + 1, if (q.whole) wide else maxDiff(c.new, true), q.whole or inFull(), spacesFill());
     const file = change != null or std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit");
     const new = change != null and change.?.new;
     const plain_path = std.mem.indexOfScalar(u8, q.text, '\n') == null and plainAscii(q.text);
@@ -4051,7 +4059,7 @@ test "a question shows what the call writes as it is, and a key the file has onl
     const key = "ghp_" ++ "a1B2c3D4e5" ** 3 ++ "f6G7h8";
     const theirs = "ghp_" ++ "z9Y8x7W6v5" ** 3 ++ "u4T3s2";
     diff("a.sh", "token=" ++ theirs ++ "; old\n", "token=" ++ theirs ++ "; old\nx=" ++ key ++ "; rm -r build\n", true);
-    _ = change.?.draw(&change_rows, 80, wide, false);
+    _ = change.?.draw(&change_rows, 80, wide, false, spacesFill());
     const rows = try stripSgr(change_rows.items());
     try tt.expectEqualStrings("      1   token=[REDACTED]; old\n      2 + x=" ++ key ++ "; rm -r build", std.mem.trimEnd(u8, rows, " \n"));
     try tt.expectEqualStrings("", try render(printChange, .{&change.?}));

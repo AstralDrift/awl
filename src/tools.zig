@@ -1535,7 +1535,7 @@ fn halt(s: *Sub) void {
 
 // Background agents (agent with background=true): the subagent runs while the model works on; its
 // answer is a notice like a background job's exit (reapJobs). They share the jobs' ids.
-const Bg = struct { sub: Sub = undefined, id: usize = 0, session: session.Place = .{}, what: [60]u8 = undefined, what_n: usize = 0 };
+const Bg = struct { sub: Sub = undefined, id: usize = 0, session: session.Place = .{}, what: [60]u8 = undefined, what_n: usize = 0, call: u32 = 0 };
 var bg: [8]Bg = [_]Bg{.{}} ** 8;
 
 fn keepBg(s: *Sub, prompt: []const u8, out: *Buf) bool {
@@ -1552,7 +1552,7 @@ fn keepBg(s: *Sub, prompt: []const u8, out: *Buf) bool {
     s.args = ""; // the call's arguments are freed after the call; takeSub must never match it
     verdict.job = job_seq;
     verdict.status = .background;
-    slot.* = .{ .sub = s.*, .id = job_seq, .session = session.here() };
+    slot.* = .{ .sub = s.*, .id = job_seq, .session = session.here(), .call = ui.tool_id };
     slot.what_n = startOf(prompt, &slot.what);
     for (slot.what[0..slot.what_n]) |*c| if (c.* == '\n') {
         c.* = ' ';
@@ -1595,7 +1595,7 @@ fn finishBg(b: *Bg, out: *Buf) void {
     out.add(done ++ "]\n");
     const ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch false;
     if (!ok and out.len >= at + failed.len) @memcpy(out.items()[at..][0..failed.len], failed);
-    addEnd(.{ .id = b.id, .agent = true, .how = if (ok) .done else .failed }, b.what[0..b.what_n]);
+    addEnd(.{ .id = b.id, .agent = true, .how = if (ok) .done else .failed, .call = b.call }, b.what[0..b.what_n]);
     endSub(&s, out);
     out.add("\n");
     jobEnded(b.id, &b.session, true, @intFromBool(!ok));
@@ -4231,6 +4231,7 @@ var past: [8]Job = [_]Job{.{}} ** 8; // the last ones the model was told about, 
 pub const End = struct {
     id: usize = 0,
     agent: bool = false,
+    call: u32 = 0,
     how: enum { exited, stopped, ended, done, failed } = .exited,
     code: u32 = 0,
     ms: u64 = 0,

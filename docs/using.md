@@ -125,7 +125,8 @@ arguments, the diff of an edit, and the output, each under a heading with a copy
   [full screen](#the-screen) a click on the call's row, or on any line of its output, opens that call. Inline the
   terminal has the mouse, so a click there is the terminal's own.
 - **Copy** with a click on a button, or its key: `c` the command, `o` the output or the diff. A command is copied as
-  the model gave it, byte for byte: with the project's path, which its row leaves out. An output is copied without colors. It goes
+  the model gave it, byte for byte: with the project's path, which its row leaves out. An output is copied without
+  colors and without the control and invisible characters in it; a long line of a diff stays one line. It goes
   through the terminal (OSC 52), as `/copy` does.
 - **Move** with ← and → to older and newer calls, with the wheel, ↑ ↓, PgUp, PgDn, Home and End in a long one. Esc closes the window;
   what you typed is still in the prompt.

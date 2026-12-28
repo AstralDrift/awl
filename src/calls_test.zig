@@ -37,11 +37,11 @@ test "calls: many small ones stay under the count, and what is too large for the
     const big = try tt.allocator.alloc(u8, calls.cap);
     defer tt.allocator.free(big);
     @memset(big, 'b');
-    _ = calls.add(.{ .id = calls.nextId(), .input = "in", .diff = big, .output = "out", .show_diff = true }, true);
+    _ = calls.add(.{ .id = calls.nextId(), .input = "in", .diff = big, .cut_diff = "cut", .output = "out" }, true);
     var c = calls.get(calls.count() - 1);
     try tt.expectEqualStrings("in", c.input);
     try tt.expectEqualStrings("out", c.output);
-    try tt.expect(c.diff.len == 0 and !c.show_diff);
+    try tt.expect(c.diff.len == 0 and std.mem.eql(u8, c.cut_diff, "cut") and std.mem.eql(u8, c.output, "out"));
     _ = calls.add(.{ .id = calls.nextId(), .input = "in", .output = big }, false);
     c = calls.get(calls.count() - 1);
     try tt.expect(c.input.len == 0 and c.output.len == big.len and calls.count() == 1);

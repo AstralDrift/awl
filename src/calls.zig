@@ -38,14 +38,14 @@ pub const Call = struct {
     ms: u64 = 0,
     ok: bool = true,
     answer: bool = false,
-    show_diff: bool = false,
+    cut_diff: []const u8 = "",
     input: []const u8 = "",
     diff: []const u8 = "",
     output: []const u8 = "",
     own: [2]usize = .{ 0, 0 },
 };
 
-const At = struct { from: usize, input: usize, diff: usize };
+const At = struct { from: usize, input: usize, diff: usize, cut_diff: usize };
 var bytes = Buf.init(cap);
 var list: [most]Call = undefined;
 var at: [most]At = undefined;
@@ -60,16 +60,16 @@ pub fn nextId() u32 {
 
 pub fn add(c: Call, cut: bool) usize {
     var x = c;
-    if (x.input.len + x.diff.len + x.output.len > cap) x.diff = "";
+    if (x.input.len + x.diff.len + x.cut_diff.len + x.output.len > cap) x.diff = "";
+    if (x.input.len + x.cut_diff.len + x.output.len > cap) x.cut_diff = "";
     if (x.input.len + x.output.len > cap) x.input = "";
     x.output = x.output[0..@min(x.output.len, cap)];
-    const size = x.input.len + x.diff.len + x.output.len;
+    const size = x.input.len + x.diff.len + x.cut_diff.len + x.output.len;
     while (n > 0 and (n == most or bytes.len + size > cap)) dropHalf();
-    at[n] = .{ .from = bytes.len, .input = x.input.len, .diff = x.diff.len };
-    for ([_][]const u8{ x.input, x.diff, x.output }) |s| bytes.add(s);
+    at[n] = .{ .from = bytes.len, .input = x.input.len, .diff = x.diff.len, .cut_diff = x.cut_diff.len };
+    for ([_][]const u8{ x.input, x.diff, x.cut_diff, x.output }) |s| bytes.add(s);
     if (cut) last_no += 1;
     x.no = if (cut) last_no else 0;
-    x.show_diff = x.show_diff and x.diff.len > 0;
     list[n] = x;
     n += 1;
     return last_no;
@@ -100,7 +100,8 @@ pub fn get(i: usize) Call {
     const s = bytes.items()[a.from..end];
     x.input = s[0..a.input];
     x.diff = s[a.input..][0..a.diff];
-    x.output = s[a.input + a.diff ..];
+    x.cut_diff = s[a.input + a.diff ..][0..a.cut_diff];
+    x.output = s[a.input + a.diff + a.cut_diff ..];
     return x;
 }
 
