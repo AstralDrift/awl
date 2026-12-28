@@ -6,6 +6,25 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+## v0.11.1
+
+- **awl works inside Zed, JetBrains IDEs and other editors that speak the Agent Client Protocol.** The editor starts `awl acp`, and
+  awl's answers, commands, diffs, plans and questions show in its agent panel; modes, cancel, images, saved sessions and the
+  editor's own stdio MCP servers work too ([docs/acp.md](docs/acp.md)).
+- **Commands cannot change a project's `.zed/settings.json` and `.zed/tasks.json`**, which name programs Zed starts, and `write` and
+  `edit` ask first, as with the same files of other editors.
+- With `/approve safe`, a web or git address asks when programs could read another host in it than awl does: a `?`, `#` or
+  second `@` before the first `/`, and in an ssh address also a `[` or `%`. The host awl looked up could be another than the
+  one the program connects to. `https://a.com?q=1` asks too now; `https://a.com/?q=1` runs as before.
+  A Go path with a `\` or with `..` after its host asks as well, and a package name that no registry has, such as `@a.com/b/c`
+  ([docs/safety.md](docs/safety.md#safe-commands-without-a-question)).
+- A descriptor that whoever starts awl left open (`awl 9<~`) no longer reaches the model's commands: through a folder's they
+  could open files outside the sandbox. Subagents, MCP servers, `AWL_KEY_CMD`, `AWL_ADVISOR_CMD` and the other programs awl
+  starts do not get it either: `AWL_CA_FILE=/dev/fd/9` no longer works for a subagent, a path does. awl itself keeps it
+  ([docs/embedding.md](docs/embedding.md)).
+- When awl itself fails (`awl: panic: …`, exit code 134), it puts the terminal back once, and the line says the first cause.
+- A security problem can be reported in private: [SECURITY.md](SECURITY.md) says how.
+
 ## v0.11.0
 
 - **`/plan TASK`: the model plans first, and asks before it changes a file.** It hands in its plan with a new tool,

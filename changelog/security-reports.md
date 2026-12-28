@@ -1,1 +1,0 @@
-- A security problem can be reported in private: [SECURITY.md](SECURITY.md) says how.
