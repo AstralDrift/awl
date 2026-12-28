@@ -1859,10 +1859,10 @@ fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, insi
     const text = if (std.mem.eql(u8, name, "bash")) cmd else "";
     var changed: ?named_files.Change = null;
     while (true) {
-        const was = askAbout(a, text, judged, inside, changed) catch return tooLong(out);
+        const was = askAbout(a, text, judged, inside, changed) catch return filesUnread(out);
         switch (askFor(f, "network", name, cmd)) {
             .yes, .always => {
-                const now = named_files.files(a, text, workdir(), sandbox.root, &reads.sign) catch return tooLong(out);
+                const now = named_files.files(a, text, workdir(), sandbox.root, &reads.sign) catch return filesUnread(out);
                 changed = named_files.changed(was, now) orelse return true;
             },
             .no => {
@@ -1895,7 +1895,7 @@ fn askAbout(a: std.mem.Allocator, cmd: []const u8, judged: ?approve.Decision, in
     return found;
 }
 
-fn tooLong(out: *Buf) bool {
+fn filesUnread(out: *Buf) bool {
     out.add("not run: the command is too long for awl to read which files it names");
     refuse(.awl);
     return false;
