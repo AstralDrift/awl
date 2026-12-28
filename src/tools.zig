@@ -3968,12 +3968,6 @@ fn tracked() bool {
     return !sandbox.on and @import("agent.zig").wait_jobs;
 }
 
-fn dropInherited() void {
-    if (linux.errno(linux.close_range(3, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = true })) != .SUCCESS) for (3..1024) |f| {
-        _ = linux.fcntl(@intCast(f), linux.F.SETFD, linux.FD_CLOEXEC);
-    };
-}
-
 fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     const slot = (if (jobsFull()) null else freeSlot()) orelse {
         out.add("too many background jobs (16); stop one with kill first");
@@ -4013,7 +4007,6 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
             const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", c.cmd };
             const e = sandbox.envp(sys.envp, &env);
             if (!sandbox.on) passOn(c.inner_pid, c.cmd);
-            if (jobs_outlive) dropInherited();
             if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), c.inner_pid);
             _ = linux.execve(av[0].?, &av, e);
             linux.exit_group(127);
@@ -5047,7 +5040,6 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             if (c.model) {
                 const e = gitlogin.env(sandbox.envp(sys.envp, &env), &env);
                 if (c.own_sandbox) sandbox.execOnce(c.argv, e, @ptrCast(workdir().ptr), c.host_net, ro_once);
-                if (jobs_outlive) dropInherited();
                 if (sandbox.on) sandbox.execIn(c.argv, e, @ptrCast(workdir().ptr), c.inner_pid);
                 _ = linux.execve(c.argv[0].?, c.argv, e);
             } else _ = linux.execve(c.argv[0].?, c.argv, sys.childEnvp(sys.envp, &env));

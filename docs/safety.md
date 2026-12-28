@@ -6,8 +6,8 @@
   things a build needs ([below](#your-home-folder)), awl's session files (all but this run's
   view, read-only), `/run/user` (D-Bus, Hyprland, keyring
   sockets), sockets under `/tmp` (two levels deep; one that no process holds any more, over ten seconds old, is left as it is: nothing can answer on it), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), every other socket outside `/tmp`, `/run` and the project that the kernel lists with a path (`/proc/net/unix`) and that you could connect to, at any depth (lxd's and incus's under `/var`, which give root to their group; not SSSD's name lookups in `/var/lib/sss/pipes`; the project's own sockets too where the project holds `~/.config`), other processes, and any environment variable not on
-  a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They cannot create user
-  namespaces, and cannot use the kernel keyring: `add_key`, `keyctl` and `request_key` fail with EPERM, for
+  a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They get none of the
+  descriptors that whoever started awl left open. They cannot create user namespaces, and cannot use the kernel keyring: `add_key`, `keyctl` and `request_key` fail with EPERM, for
   32-bit and x32 programs too (other 32-bit calls work), in every mode, in the sandbox's own long-lived processes
   as well, and `/proc/keys` and `/proc/key-users` are unreadable. The keyring is not namespaced, so a command could otherwise
   list the keys of your other login sessions, read and add keys in your session's keyring that outlive awl, and
