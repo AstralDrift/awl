@@ -18,6 +18,8 @@ const Session = struct {
     owed: Buf = Buf.init(1 << 16),
     in_turn: bool = false,
     closed: bool = false,
+    end_by: u64 = 0,
+    next: Buf = Buf.init(256 << 20),
     why: Buf = Buf.init(1 << 16),
 
     fn id(s: *const Session) []const u8 {
@@ -67,7 +69,7 @@ pub fn main(args: []const [*:0]const u8, version: []const u8) u8 {
         var whose: [most_sessions + 1]usize = undefined;
         fds[0] = .{ .fd = editor.fd, .events = linux.POLL.IN, .revents = 0 };
         const n = 1 + watch(fds[1..], whose[1..]);
-        _ = sys.poll(&fds, n, -1);
+        _ = sys.poll(&fds, n, if (endLate()) 200 else -1);
         for (fds[1..n], whose[1..n]) |f, i| if (f.revents != 0) relay(i);
         if (fds[0].revents == 0) continue;
         if (!editor.more()) break;
@@ -93,8 +95,20 @@ fn watch(fds: []linux.pollfd, whose: []usize) usize {
     return n;
 }
 
+fn endLate() bool {
+    var waited_for = false;
+    for (&sessions) |*slot| if (slot.*) |*s| if (s.next.len > 0) {
+        waited_for = true;
+        if (sys.nowNs() > s.end_by) _ = linux.kill(s.child.pid, .TERM);
+    };
+    return waited_for;
+}
+
 fn endAll() void {
-    for (&sessions) |*slot| if (slot.*) |*s| close(s);
+    for (&sessions) |*slot| if (slot.*) |*s| {
+        close(s);
+        s.next.reset();
+    };
     const until = sys.nowNs() + 5 * std.time.ns_per_s;
     while (sys.nowNs() < until) {
         var fds: [most_sessions]linux.pollfd = undefined;
@@ -112,6 +126,7 @@ fn endAll() void {
 fn close(s: *Session) void {
     if (s.closed) return;
     s.closed = true;
+    s.end_by = sys.nowNs() + 5 * std.time.ns_per_s;
     if (s.in_turn) _ = linux.kill(s.child.pid, .INT);
     sys.close(s.child.to);
 }
@@ -150,8 +165,13 @@ fn relay(i: usize) void {
     if (!s.closed) sys.close(s.child.to);
     sys.close(s.from.fd);
     agents.reap(s.child.pid);
+    var next = s.next;
+    defer next.free();
     for ([_]*Buf{ &s.from.text, &s.owed, &s.why }) |b| b.free();
     sessions[i] = null;
+    if (next.len == 0) return;
+    const a = scratch.fresh();
+    open(a, acp.Message.read(a, next.items()) orelse return, next.items());
 }
 
 fn handle(line: []const u8, version: []const u8) void {
@@ -213,6 +233,11 @@ fn open(a: Allocator, m: acp.Message, line: []const u8) void {
     if (cwd.len == 0 or cwd[0] != '/') return refuse(id, .params, "cwd must be an absolute path");
     const folder = sys.open(cwd, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return refuse(id, .params, "cwd is not a folder awl can open");
     defer sys.close(folder);
+    const wanted = mcp.str(a, mcp.get(a, m.params, "sessionId")) orelse "";
+    for (&sessions) |*x| if (x.*) |*s| if (s.closed and s.id_n > 0 and eql(u8, s.id(), wanted)) {
+        if (s.next.len > 0) return refuse(id, .request, "this session is being loaded already");
+        return s.next.add(line);
+    };
     const slot = for (&sessions) |*x| {
         if (x.* == null) break x;
     } else return refuse(id, .internal, "too many sessions are open");
