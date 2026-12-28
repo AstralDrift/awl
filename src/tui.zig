@@ -974,19 +974,6 @@ var ta_rest: []const u8 = ""; // what follows the byte key() is looking at, in t
 var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 
 fn askUser() tools.Answer {
-    asking = true;
-    defer asking = false;
-    // The agents view was up: take it down, so no key meant for it answers this. Keys are
-    // dropped (Esc too) until a second passes with none, and Enter does not answer here.
-    const took_over = dash_busy;
-    var quiet_until: u64 = 0;
-    var ready_at: u64 = 0;
-    if (took_over) {
-        closeBusyDash();
-        _ = dropKeys();
-        quiet_until = sys.nowNs() + quiet_ns;
-        ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.asIs(ui.yellow()), ui.asIs(ui.plain()) });
-    }
     const first = if (tools.asking_once) "" else tools.sessionPrefix(tools.ask_command);
     const pre = if (first.len <= 40 and ui.plainAscii(first)) first else "";
     var wider: [2]ui.Key = undefined;
@@ -1003,6 +990,38 @@ fn askUser() tools.Answer {
         wider_n += 1;
     }
     const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ .key = "y", .short = "yes", .long = "yes" }, .{ .key = "n", .short = "no", .long = "no, go on without it" }, .{ .key = "Esc", .short = "stop", .long = "stop the task" } }, .wider = wider[0..wider_n] };
+    var keys = [_]u8{ 'y', 'n', 0, 0 };
+    if (pre.len > 0) keys[2] = 'p';
+    if (offers_all) keys[3] = 'a';
+    switch (askKey(question, &keys, "allow?") orelse return .cancel) {
+        'y' => return .yes,
+        'n' => return .no,
+        'p' => {
+            const kept = tools.allowPrefix(pre);
+            if (kept) ui.note("`{s}` runs without asking from now on", .{pre}) else ui.note("allowed this once: no room to keep `{s}`, so it asks again next time", .{pre});
+            return .yes;
+        },
+        else => {
+            if (tools.mode == .ask or tools.mode == .edits) ui.note("mode is now Auto: nothing in the project asks from here on", .{});
+            return .always;
+        },
+    }
+}
+
+fn askKey(question: ui.Question, keys: []const u8, desktop_says: []const u8) ?u8 {
+    asking = true;
+    defer asking = false;
+    // The agents view was up: take it down, so no key meant for it answers this. Keys are
+    // dropped (Esc too) until a second passes with none, and Enter does not answer here.
+    const took_over = dash_busy;
+    var quiet_until: u64 = 0;
+    var ready_at: u64 = 0;
+    if (took_over) {
+        closeBusyDash();
+        _ = dropKeys();
+        quiet_until = sys.nowNs() + quiet_ns;
+        ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.asIs(ui.yellow()), ui.asIs(ui.plain()) });
+    }
     defer ui.answered();
     setTitle("?");
     herdr.report(.blocked);
@@ -1046,7 +1065,7 @@ fn askUser() tools.Answer {
             told = true;
             var lb: [300]u8 = undefined;
             var nb: [320]u8 = undefined;
-            agents.desktop("awl asks", std.fmt.bufPrint(&nb, "allow? {s}", .{agents.askLine(&lb)}) catch "allow?");
+            agents.desktop("awl asks", std.fmt.bufPrint(&nb, "{s} {s}", .{ desktop_says, agents.askLine(&lb) }) catch desktop_says);
         }
         var p = [3]linux.pollfd{
             .{ .fd = terminal.fd, .events = linux.POLL.IN, .revents = 0 },
@@ -1059,7 +1078,7 @@ fn askUser() tools.Answer {
         }
         if (p[1].revents != 0) {
             sys.drainSignals();
-            return .cancel;
+            return null;
         }
         if (p[2].revents != 0) {
             sys.drainResize();
@@ -1071,13 +1090,13 @@ fn askUser() tools.Answer {
         }
         var b: [512]u8 = undefined;
         var n = terminal.read(&b);
-        if (n == 0) return .cancel;
+        if (n == 0) return null;
         if (sys.nowNs() < quiet_until) { // still keys aimed at the view
             _ = dropKeys();
             quiet_until = sys.nowNs() + quiet_ns;
             continue;
         }
-        if (escHeld(&b, &n)) return .cancel;
+        if (escHeld(&b, &n)) return null;
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
         // an arrow): pasted text is type-ahead for the draft, and no letter or newline in it allows anything.
         if (n > 1 or b[0] == 27 or ta_paste or esc != .none) {
@@ -1089,7 +1108,7 @@ fn askUser() tools.Answer {
                 }
                 if (!inBurst("", 60)) break;
                 n = terminal.read(&b);
-                if (n > 0 and esc == .none and escHeld(&b, &n)) return .cancel;
+                if (n > 0 and esc == .none and escHeld(&b, &n)) return null;
             }
             if (draft_n > had) { // say where the text went: the draft is not drawn at a question
                 showDraft();
@@ -1106,30 +1125,11 @@ fn askUser() tools.Answer {
             continue;
         }
         if (!std.mem.eql(u16, &.{ sys.termRows(), sys.termCols() }, &size.?)) continue;
-        switch (b[0]) {
-            's', 'S' => {
-                ui.askWhole();
-                size = null;
-            },
-            'y', 'Y' => {
-                return .yes;
-            },
-            'n', 'N' => {
-                return .no;
-            },
-            'p', 'P' => if (pre.len > 0) {
-                const kept = tools.allowPrefix(pre);
-                ui.answered();
-                if (kept) ui.note("`{s}` runs without asking from now on", .{pre}) else ui.note("allowed this once: no room to keep `{s}`, so it asks again next time", .{pre});
-                return .yes;
-            },
-            'a', 'A' => if (offers_all) {
-                ui.answered();
-                if (tools.mode == .ask or tools.mode == .edits) ui.note("mode is now Auto: nothing in the project asks from here on", .{});
-                return .always;
-            },
-            else => {},
-        }
+        const pressed = std.ascii.toLower(b[0]);
+        if (pressed == 's') {
+            ui.askWhole();
+            size = null;
+        } else if (std.mem.indexOfScalar(u8, keys, pressed) != null) return pressed;
     }
 }
 
