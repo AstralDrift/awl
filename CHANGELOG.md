@@ -8,7 +8,6 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## v0.11.1
 
-- When awl itself fails (`awl: panic: …`, exit code 134), it puts the terminal back once, and the line says the first cause.
 - **awl works inside Zed, JetBrains IDEs and other editors that speak the Agent Client Protocol.** The editor starts `awl acp`, and
   awl's answers, commands, diffs, plans and questions show in its agent panel; modes, cancel, images, saved sessions and the
   editor's own stdio MCP servers work too ([docs/acp.md](docs/acp.md)).
@@ -23,6 +22,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   could open files outside the sandbox. Subagents, MCP servers, `AWL_KEY_CMD`, `AWL_ADVISOR_CMD` and the other programs awl
   starts do not get it either: `AWL_CA_FILE=/dev/fd/9` no longer works for a subagent, a path does. awl itself keeps it
   ([docs/embedding.md](docs/embedding.md)).
+- When awl itself fails (`awl: panic: …`, exit code 134), it puts the terminal back once, and the line says the first cause.
 - A security problem can be reported in private: [SECURITY.md](SECURITY.md) says how.
 
 ## v0.11.0
