@@ -587,7 +587,8 @@ without asking, with the network too. Only you can turn it on: nothing the model
   or, below the project's top folder, where another part of the line or a background job can change files (not seen: a process that a command left running with all of its output sent elsewhere); a push of anything but HEAD or a branch that is there or that the line makes; a forced push, one that deletes a branch, pushes a tag or goes to an address; `git reset`, `clean`, `checkout`, `rebase`; `npm publish`
   and its like; `gh` commands that change something; requests that send data or another method than GET; `rm`, `mv`, `cp`, and output sent to a file with `>`. So does
   **everything awl does not know or cannot read with certainty**: another program or option, `$`, backquotes, `sh -c`, a
-  script, a variable set before the command, `&`, an address on this machine or a private network. In a chain (`&&`, `|`, `;`) every part has to
+  script, a variable set before the command, `&`, an address on this machine or a private network, or one where programs could read
+  another host than awl does (`https://a.com?q=1`, with no `/` after the host; `https://a.com/?q=1` runs), an `ssh://` one with a `%` too, a Go path with a `\` or with `..` after its host, and a package name that a registry would not have (`@a.com/b/c`). In a chain (`&&`, `|`, `;`) every part has to
   pass. The question, or the refusal, says why.
 - *Your git login is lent only after a yes*, so what needs it asks, in Full access too, whatever else awl knows of it: a push over https or to `git@…`,
   a fetch, pull or clone of a private repository, `gh pr create` and `gh pr view`. awl has no login to lend for the other `gh` reads: they run unasked, and fail where gh wants one. Before a
@@ -602,7 +603,7 @@ without asking, with the network too. Only you can turn it on: nothing the model
   The names of the programs are taken as they are: where a folder of your `PATH` is one that commands can write (a project's `.venv/bin`), another program can stand there as `git`.
   `git pull` and `git switch` replace a file that `.gitignore` names (a `.env`) without a word when the other side has one of that name in the repository.
   `fetch` connects only to a public address, or asks. For `curl` and `git` awl looks the name up before they do: whoever controls the
-  name can still give them another address, or an IPv6 one. If that is too much, leave it off.
+  name can still give them another address, or an IPv6 one, and a server can send `git` or an installer on to such an address with a redirect, a repository with a submodule. If that is too much, leave it off.
 
 ## Your home folder
 

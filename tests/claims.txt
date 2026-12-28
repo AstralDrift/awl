@@ -29,6 +29,7 @@ tests/tui.py | /network on: a bash call reaches the host without asking | /netwo
 tests/tui.py | /network on: plan-mode commands stay offline, and run without asking | after /network on, plan-mode commands stay offline
 src/approve_test.zig | test "asks: a push that forces, deletes, tags or goes somewhere else, in every spelling" | AWL_APPROVE=safe: a push that is more than an ordinary one asks, however it is written
 src/approve_test.zig | test "asks: what changes something on GitHub or an API, writes a file or reaches this machine" | AWL_APPROVE=safe: a request that can write, and an address on this machine or a private network, asks
+src/approve_test.zig | test "with the network: an address whose host can be read in two ways asks" | AWL_APPROVE=safe: the host awl looks up is the one the program connects to; an address where that is not certain asks
 src/approve_test.zig | test "asks: what the shell would make of it, and commands that run others" | AWL_APPROVE=safe: what awl does not know or cannot read with certainty asks
 src/approve_test.zig | test "a push in the line that makes or fetches what it pushes is not judged by what is there before" | AWL_APPROVE=safe: a push in a line that clones first asks
 src/approve_test.zig | test "with the network: a git config that commands can write asks, git clone reads none" | AWL_APPROVE=safe: git with the network asks where commands can write its config

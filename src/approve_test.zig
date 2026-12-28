@@ -168,6 +168,9 @@ test "runs: reading the web, GitHub, files and the repository" {
         "gh auth status",
         "curl https://example.com",
         "curl -fsS -m 10 https://example.com/a?b=c",
+        "curl https://example.com/?a=b",
+        "curl 'https://example.com/@a/b'",
+        "curl https://example.com/a*",
         "curl -sS 'https://example.com/a?b=c&d=e' | jq '.[$x]'",
         "curl -X GET https://example.com",
         "curl -s -o /dev/null -w '%{http_code}' https://example.com",
@@ -644,7 +647,98 @@ test "with the network: every address in a command is looked at, wherever it sta
         try t.expect(!d.run);
     }
     try t.expectEqualStrings("its address is not known to be a public one", decide(.network, "npm i https://inside.example.com/x.tgz", repo).why);
-    try expectRunsWithNetwork(&.{ "npm i git+https://a.com/b.git", "npm i x@npm:y@1", "pip install -r https://a.com/r.txt", "go get github.com/a/b@v1", "go get ./...", "pip install git+https://a.com/b", "gh pr view 1 -R a/b", "gh pr view https://github.com/a/b/pull/1", "gh repo view https://github.com/a/b", "gh repo clone https://github.com/a/b" });
+    try expectRunsWithNetwork(&.{ "npm i git+https://a.com/b.git", "npm i x@npm:y@1", "pip install -r https://a.com/r.txt", "go get github.com/a/b@v1", "go get ./...", "go get ../x", "go vet ...", "go get a.com/b/...@v1", "npm i @a/b@^1.2 @d/e@npm:@f/g@~2", "npm i 'a@>=1 <2'", "uv add 'x[y]>=1'", "bun add x@latest @a/b", "pip install git+https://a.com/b", "gh pr view 1 -R a/b", "gh pr view https://github.com/a/b/pull/1", "gh repo view https://github.com/a/b", "gh repo clone https://github.com/a/b" });
+}
+
+test "with the network: an address whose host can be read in two ways asks" {
+    var ran: usize = 0;
+    for ([_][]const u8{
+        "curl 'https://inside.example.com?@a.com/'",
+        "curl 'https://inside.example.com#@a.com/'",
+        "curl 'https://inside.example.com:80?x@a.com/'",
+        "curl 'https://a.com?@inside.example.com/'",
+        "curl 'https://a.com#@127.0.0.1/'",
+        "curl https://a.com?10.0.0.1/",
+        "mkdir -p https:/a.com@10.0.0.1 && curl https://a.com?10.0.0.1",
+        "zig fetch 'https://inside.example.com?@a.com/x'",
+        "git clone 'https://inside.example.com?@a.com/b'",
+        "git clone 'ssh://git@a.com?@127.0.0.1/b'",
+        "git clone 'ssh://git@a.com#@localhost/b'",
+        "git clone 'ssh://git@a.com:22?@inside.example.com/b'",
+        "git clone 'ssh://git@a.com?%40localhost/b'",
+        "git fetch 'ssh://git@a.com?@10.0.0.1/b'",
+        "git fetch 'git@inside.example.com:x://a.com/'",
+        "pip install 'git+ssh://git@a.com?@10.0.0.1/b'",
+        "pip install -r 'https://inside.example.com?@a.com/r.txt'",
+        "pip install '--requirement=https://inside.example.com#@a.com/r'",
+        "npm i 'git+https://inside.example.com?@a.com/b'",
+        "npm i 'git@inside.example.com:x://a.com/'",
+        "git clone 'git@a.com:x@[inside.example.com]:b'",
+        "git clone 'ssh://git@a.com/x@[127.0.0.1]/b'",
+        "git clone ssh://git@a.com/x%40%5B127.0.0.1%5D/b",
+        "git clone ssh://a.com/x%40%5B127.0.0.1%5D/b",
+        "git ls-remote ssh://git@a.com/x%40%5B127.0.0.1%5D:2222/b",
+        "npm i git+ssh://git@a.com/x%40%5B127.0.0.1%5D/b",
+        "uv pip install -r https:/127.0.0.1/r.txt",
+        "uv add --requirements=http:/127.0.0.1/r.txt",
+        "go get a.com/../127.0.0.1/r",
+        "go get x/../127.0.0.1/r",
+        "go get x/..@v1/127.0.0.1/r",
+        "go get .a/../127.0.0.1/r",
+        "go get .../../127.0.0.1/r",
+        "go get a.com/b/../../10.0.0.1/r@v1",
+        "go build -mod=mod a.com/../127.0.0.1/r",
+        "go vet x/../inside.example.com/r",
+        "go get 'a.com/x\\..\\..\\127.0.0.1/r'",
+        "go install 'a.com/x\\..\\..\\127.0.0.1/r@latest'",
+        "go build -mod=mod 'x/y\\..\\..\\127.0.0.1/r'",
+        "go get 'cmd/x\\..\\../127.0.0.1/r'",
+        "go get 'x\\..\\127.0.0.1/r'",
+        "bun add @127.0.0.1/a/b",
+        "bun add @localhost/a/b.git",
+        "bun install @10.1.2.3/a/b",
+        "bun add '@a/b@@127.0.0.1/a/b'",
+        "bun add '@a/b@git@127.0.0.1/r'",
+        "bun add @inside.example.com/c-d_e~f@npm:y@1",
+        "bun add 'x@npm:y@git+git:localhost'",
+        "bun add 'inside.example.com?@npm:y'",
+        "bun add x@npm:y@npm:z",
+        "bun add x@npm:",
+        "uv add 'x@${HOME}'",
+    }) |c| {
+        if (!decide(.network, c, repo).run) continue;
+        std.debug.print("runs: {s}\n", .{c});
+        ran += 1;
+    }
+    try t.expectEqual(0, ran);
+}
+
+test "with the network: the host that is looked up is the one in the address" {
+    const Asked = struct {
+        var host: []const u8 = "";
+        var times: usize = 0;
+        fn public(h: []const u8) bool {
+            host = h;
+            times += 1;
+            return true;
+        }
+    };
+    var watched = repo;
+    watched.public = Asked.public;
+    for ([_][]const u8{
+        "curl 'https://a.com'",
+        "curl 'https://a.com:81/x@b.com'",
+        "curl 'https://a.com/?x@b.com#c://d.com'",
+        "git clone 'ssh://u@a.com:22/b@c'",
+        "git clone 'u@a.com:b/c@d%20e'",
+        "pip install 'git+https://a.com/b@v1'",
+        "go get a.com/b@v1",
+    }) |c| {
+        Asked.times = 0;
+        try t.expect(decide(.network, c, watched).run);
+        try t.expectEqual(1, Asked.times);
+        try t.expectEqualStrings("a.com", Asked.host);
+    }
 }
 
 test "a fetch that would cut the history short asks" {
@@ -654,7 +748,7 @@ test "a fetch that would cut the history short asks" {
 
 test "a repository's address: a public host by https or ssh" {
     try expectRuns(&.{ "git clone ssh://github.com/a/b", "git clone a_b-c@github.com:a/b", "git fetch git@github.com:a/b main" });
-    for ([_][]const u8{ "@github.com:a/b", "-a@github.com:a/b", "a.b@github.com:a/b", "git@github.com", "git@github.com::a", "git@localhost:a", "git@nas:a", "ssh://git@localhost/a", "ssh://localhost/a", "ssh://-oX@a.com/b", "github.com:a/b", "file:///a", "/a", "../a", "https://a.com@b/", "https://a.com/\x7f" }) |u| {
+    for ([_][]const u8{ "@github.com:a/b", "-a@github.com:a/b", "a.b@github.com:a/b", "git@github.com", "git@github.com::a", "git@localhost:a", "git@nas:a", "ssh://git@localhost/a", "ssh://localhost/a", "ssh://-oX@a.com/b", "github.com:a/b", "file:///a", "/a", "../a", "https://a.com@b/", "https://a.com/\x7f", "ssh://git@a.com?@localhost/b", "ssh://git@a.com#@10.0.0.1/b", "git@a.com:x://b.com/" }) |u| {
         var b: [80]u8 = undefined;
         const d = decide(.command, try std.fmt.bufPrint(&b, "git clone -- {s}", .{u}), repo);
         try t.expect(!d.run);
@@ -742,7 +836,7 @@ test "a tag is known by its whole name in packed-refs" {
 
 test "fetch: a public web address runs, one that can lead to this machine or a private network asks" {
     for ([_][]const u8{ "https://example.com", "http://example.com:8080/a?b=c#d", "https://xn--e1afmkfd.xn--p1ai/" }) |u| try t.expect(decide(.url, u, repo).run);
-    for ([_][]const u8{ "", "example.com", "ftp://example.com", "http://localhost/", "http://localhost.", "http://a.localhost", "http://10.0.0.1", "http://1.1", "http://a.com:x", "http://printer.local", "http://a.com:80@localhost/", "http://nas", "http://.com", "http://a.com /", "http://a.com/\\", "http://a.com/\x7f", "HTTP://a.com", "http://a.local", "http://a.internal", "http://a.intranet", "http://a.lan", "http://a.home", "http://a.corp", "http://a.private", "http://a.localdomain", "http://1.0.0.127.in-addr.arpa" }) |u| {
+    for ([_][]const u8{ "", "example.com", "ftp://example.com", "http://localhost/", "http://localhost.", "http://a.localhost", "http://10.0.0.1", "http://1.1", "http://a.com:x", "http://printer.local", "http://a.com:80@localhost/", "http://nas", "http://.com", "http://a.com /", "http://a.com/\\", "http://a.com/\x7f", "HTTP://a.com", "http://a.local", "http://a.internal", "http://a.intranet", "http://a.lan", "http://a.home", "http://a.corp", "http://a.private", "http://a.localdomain", "http://1.0.0.127.in-addr.arpa", "https://a.com?@b.com/", "https://a.com#@b.com/", "https://a.com?q=1" }) |u| {
         const d = decide(.url, u, repo);
         if (d.run) std.debug.print("runs: {s}\n", .{u});
         try t.expectEqualStrings(no_url, d.why);
