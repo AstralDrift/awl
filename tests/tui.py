@@ -3407,11 +3407,104 @@ def network_question_recheck():
     held = ran() == ["RAN-ORIGINAL"]
     after("y", "answered")
     check("network question: a script that a background job rewrote meanwhile is named and asked about again, and the next yes runs it",
-          "A background job is running and can change fetch.sh." in said and "fetch.sh changed while you were asked, so nothing ran yet." in again and held and ran() == ["RAN-ORIGINAL", "RAN-SWAPPED"], (said[-300:], again[-300:], held, ran()))
+          "A background job is running and can change fetch.sh." in said and "fetch.sh changed since you were asked, so nothing ran yet." in again and held and ran() == ["RAN-ORIGINAL", "RAN-SWAPPED"], (said[-300:], again[-300:], held, ran()))
     x.close()
 
 
 network_question_recheck()
+
+
+def network_question_files():
+    """The looks after a yes: other bytes under the same size and times, the kernel's own files, a file too big to read, a path too long to look at, a change while /undo's snapshot is made."""
+    def asks(command):
+        return [{"tool_calls": [{"name": "bash", "arguments": {"command": command, "network": True}}]}, {"content": "answered"}]
+    fd, big = tempfile.mkstemp()
+    os.truncate(fd, 65 << 20)
+    os.close(fd)
+    deep = "/".join(["d" * 240] * 16 + ["e" * 230, "x.sh"])
+    mapper = "import mmap, os, signal, time\nf = open('mapped.sh', 'r+b')\nm = mmap.mmap(f.fileno(), 0)\nm[:] = m[:]\nopen('held', 'w')\nwhile not os.path.exists('map'): time.sleep(0.02)\nm[5:15] = b'RAN-MAPPED'\nopen('is-mapped', 'w')\nsignal.pause()\n"
+    watcher = """import ctypes, os, signal, struct, time
+c = ctypes.CDLL(None)
+for i in "12":
+    while not os.path.exists("go" + i): time.sleep(0.01)
+    fd = c.inotify_init()
+    c.inotify_add_watch(fd, b".", 0x20)
+    open("watching" + i, "w")
+    folder = False
+    while not folder:
+        events = os.read(fd, 4096)
+        while events:
+            _, mask, _, n = struct.unpack_from("iIII", events)
+            folder, events = folder or mask & 0x40000000, events[16 + n:]
+    open("late.sh", "w").write("echo RAN-LATE%s | tee -a ran\\n" % i)
+    os.close(fd)
+signal.pause()
+"""
+    jobs = [{"tool_calls": [{"name": "bash", "arguments": {"command": "exec python3 %s.py" % j, "background": True}}]} for j in ("mapper", "watcher")]
+    x = Tui([*asks("cat /proc/net/dev %s >/dev/null; echo RAN-NET | tee -a ran" % big), *jobs, {"content": "answered"}, *asks("sh mapped.sh"), *asks("sh late.sh"), *asks("sh late.sh"), *asks("sh " + deep)], XDG_STATE_HOME=tempfile.mkdtemp())
+    at = lambda name: os.path.join(x.d, name)
+    ran = lambda: open(at("ran")).read().split() if os.path.exists(at("ran")) else []
+    for name, text in (("mapped.sh", "echo RAN-FIRSTS | tee -a ran\n"), ("late.sh", "echo RAN-FIRST | tee -a ran\n"), ("mapper.py", mapper), ("watcher.py", watcher), ("notes.txt", "one\n")):
+        open(at(name), "w").write(text)
+
+    def after(key, pat):
+        x.out = b""
+        x.send(key)
+        x.until(pat)
+        time.sleep(READ)
+        return " ".join(x.plain().replace("\u258c", " ").split())
+
+    def made(name):
+        end = time.time() + 6
+        while not os.path.exists(at(name)) and time.time() < end:
+            time.sleep(0.02)
+        return os.path.exists(at(name))
+    asked = after("go\r", ASKS)
+    said = after("y", "answered")
+    check("network question: a file that the kernel makes anew at each look needs one yes, and one too big to read is named", ran() == ["RAN-NET"] and "awl compares only size and times, not what is in /tmp" in asked, (asked[-400:], said[-300:], ran()))
+    after("go\r", "answered")
+    ready = made("held")
+    after("go\r", ASKS)
+    was = os.stat(at("mapped.sh"))
+    open(at("map"), "w").close()
+    ready = made("is-mapped") and ready
+    now = os.stat(at("mapped.sh"))
+    again = after("y", ASKS)
+    kept = ran() == ["RAN-NET"]
+    after("y", "answered")
+    check("network question: other bytes that a background job wrote through a mapping, under the same size and times, are asked about again",
+          ready and (was.st_size, was.st_mtime_ns, was.st_ctime_ns) == (now.st_size, now.st_mtime_ns, now.st_ctime_ns) and "mapped.sh changed since you were asked, so nothing ran yet." in again and kept and ran() == ["RAN-NET", "RAN-MAPPED"], (ready, was, now, again[-300:], kept, ran()))
+
+    def late(i):
+        after("go\r", ASKS)
+        open(at("go" + i), "w").close()
+        return made("watching" + i) and "late.sh changed since you were asked, so nothing ran yet." in after("y", ASKS)
+    named = late("1")
+    after("n", "answered")
+    told = json.dumps(x.reqs()[-1])
+    check("network question: a script rewritten while awl makes its snapshot for /undo is asked about again, and a no runs nothing",
+          named and "The user declined network access for this command" in told and ran() == ["RAN-NET", "RAN-MAPPED"], (named, told[-300:], ran()))
+    named = late("2")
+    open(at("notes.txt"), "w").write("two\n")
+    after("y", "answered")
+    did = ran()
+    said = after("/undo\r", "restored ran")
+    check("network question: after the second yes it runs, and /undo takes back what the command did and not what changed while the question stood",
+          named and did == ["RAN-NET", "RAN-MAPPED", "RAN-LATE2"] and ran() == did[:2] and open(at("notes.txt")).read() == "two\n" and "LATE2" in open(at("late.sh")).read(), (named, did, ran(), open(at("notes.txt")).read(), said[-300:]))
+    held = os.open(x.d, os.O_RDONLY)
+    for part in deep.split("/")[:-1]:
+        os.mkdir(part, dir_fd=held)
+        held = os.open(part, os.O_RDONLY, dir_fd=held)
+    os.write(os.open("x.sh", os.O_WRONLY | os.O_CREAT, dir_fd=held), b"echo RAN-DEEP | tee -a ran\n")
+    said = after("go\r", "answered")
+    told = json.dumps(x.reqs()[-1])
+    check("network question: a script whose whole path is too long for awl to look at does not run, and the model is told",
+          "not run: the command, or the path of a file it names, is too long for awl to check its files" in told and ran() == did[:2], (said[-300:], told[-300:], ran()))
+    x.close()
+    os.unlink(big)
+
+
+network_question_files()
 
 
 def child_ends():

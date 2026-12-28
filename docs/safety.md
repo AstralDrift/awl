@@ -137,17 +137,25 @@
   `/network off` (plan-mode commands stay offline); the sandbox restarts for it, ending background jobs in it. `AWL_NETWORK=off` refuses every
   such call without asking and overrides both (for sandboxes and CI where nobody should be asked).
   - **Your yes is for the files the command names, as they were when awl asked.** A background job, your editor or another program can
-    change `fetch.sh` while the question about `sh fetch.sh` stands. So when you press `y`, awl looks at these files once more (size, times, inode),
-    and at `package.json` for npm, pnpm, yarn and bun and the makefile for make. If one was changed, made or removed, nothing runs: awl names it
-    and asks again. While a background job that awl knows of runs, the question says which of these files it can change. A process that
+    change `fetch.sh` while the question about `sh fetch.sh` stands. So awl looks at these files when it asks and twice after your `y`: at once,
+    and again after its snapshot for `/undo`, as the last thing before it starts the command's sandbox. It looks at `package.json` for npm, pnpm, yarn
+    and bun and at the makefile for make too. It compares size, times, inode and what is in them. If one was changed, made or removed, nothing
+    runs: awl names it and asks again. While a background job that awl knows of runs, the question says which of these files it can change. A process that
     a command left behind with its output sent elsewhere (`cmd >log 2>&1 &`) is not known to awl: the question does not mention it, so a
-    question without that sentence does not mean that nothing runs. The look after your `y` still finds what it changed.
-  - Not covered: a file that the script itself loads, what a program finds by itself from a folder or a module name
+    question without that sentence does not mean that nothing runs. The looks after your `y` still find what it changed.
+    - awl reads up to 64 MB for one look. Of a file past that, or one it cannot read, it compares only size, times and inode. A program that has such a
+      file mapped can change it without a trace there. The question names these files when commands can write them.
+    - A file of the kernel's (`/proc`, `/sys`) does not count: it is made anew at each look, and no command can store a script there. awl goes by the file
+      system the file is on, so a link into `/proc` does not count either, and a file reached through `/proc/self/cwd` does.
+    - When the path of a named file, with its folder, is too long for awl (over 4095 bytes), the command does not run.
+  - **Not covered: a change after the last look**, before the shell reads the script or while it does. The command's sandbox still has to start then, which
+    takes some hundredths of a second, with Docker longer. A background job can see that moment coming (the project folder is opened, for example) and change the
+    file just then. The looks make this harder. They do not rule it out.
+  - Not covered either: a file that the script itself loads, what a program finds by itself from a folder or a module name
     (`node .`, `go run .`, `python3 -m pkg`, `just`), a file named by a pattern or a variable (`sh *.sh`, `sh $F`) or joined to other text in a
-    way awl does not take apart (`make -kfb.mk`, `a.sh,b.sh`; it does see `<a.sh>out`, `--file=a.sh` and `-fa.mk`), what changed before the
-    question, and a change after the check: while the command runs, and before it starts, when awl first takes its snapshot for `/undo`, which
-    can take a while in a big project. With `AWL_SANDBOX=docker` and a `/tmp` of its own (`AWL_SANDBOX_TMP`), awl looks at the host's `/tmp`, not at
-    the command's. Read a script before you say yes to it.
+    way awl does not take apart (`make -kfb.mk`, `a.sh,b.sh`; it does see `<a.sh>out`, `--file=a.sh` and `-fa.mk`), a named pipe, what changed before the
+    question, and a change while the command runs. With `AWL_SANDBOX=docker` and a `/tmp` of its own (`AWL_SANDBOX_TMP`), awl looks at the host's
+    `/tmp`, not at the command's. Read a script before you say yes to it.
 - **Your git login works for a command you said yes to, and no command can read it.** When the question is about
   `git push` (or `fetch`, `pull`, `clone`, `ls-remote`), awl asks git's credential helpers and `gh` for your login, outside
   the sandbox, and the question names the repository and the account. After a yes the command's git talks to a relay

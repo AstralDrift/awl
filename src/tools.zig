@@ -717,6 +717,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     own_at = out.len;
     notes.truncate(0);
     said_to = null;
+    agreed = null;
     const a = argAlloc();
     const eq = std.mem.eql;
     const tool = Tool.named(name);
@@ -847,7 +848,15 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         // AWL_CHANGES=on: list files this command created, changed or deleted. Skip plan-mode
         // commands and background jobs, as /undo does. Under -p, snapshot only when the setting is on.
         const note = undo.changes_on and !ro and !p.background;
-        if (track) undo.shellBefore() else if (note) undo.noteSnap();
+        while (true) {
+            if (track) undo.shellBefore() else if (note) undo.noteSnap();
+            const again = if (online) changedSince(p.command.v) catch {
+                _ = filesUnread(out);
+                return r;
+            } else false;
+            if (!again) break;
+            if (!try askNetwork(name, p.command.v, agreed.?.judged, out) or !sandboxReady(out)) return r;
+        }
         var before: [40]u8 = undefined;
         const have_before = note and undo.copyLast(&before);
         if (track or note) treeSeen(0);
@@ -1842,6 +1851,14 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
     return askNetwork(name, cmd, judged, out);
 }
 
+var agreed: ?struct { files: []const named_files.File, judged: ?approve.Decision, changed: ?named_files.Change = null } = null;
+
+fn changedSince(cmd: []const u8) named_files.Error!bool {
+    const x = if (agreed) |*x| x else return false;
+    x.changed = named_files.changed(x.files, try named_files.read(arg_fba.allocator(), cmd, workdir(), sandbox.root));
+    return x.changed != null;
+}
+
 fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out: *Buf) error{Cancel}!bool {
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
@@ -1857,13 +1874,16 @@ fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out:
     }
     const a = arg_fba.allocator();
     const text = if (std.mem.eql(u8, name, "bash")) cmd else "";
-    var changed: ?named_files.Change = null;
+    var changed = if (agreed) |x| x.changed else null;
     while (true) {
         const was = askAbout(a, text, judged, changed) catch return filesUnread(out);
         switch (askFor(f, "network", name, cmd)) {
             .yes, .always => {
-                const now = named_files.files(a, text, workdir(), sandbox.root, &reads.sign) catch return filesUnread(out);
-                changed = named_files.changed(was, now) orelse return true;
+                const now = named_files.read(a, text, workdir(), sandbox.root) catch return filesUnread(out);
+                changed = named_files.changed(was, now);
+                if (changed != null) continue;
+                agreed = .{ .files = was, .judged = judged };
+                return true;
             },
             .no => {
                 refuse(.user);
@@ -1878,12 +1898,13 @@ fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, out:
     }
 }
 
-fn askAbout(a: std.mem.Allocator, cmd: []const u8, judged: ?approve.Decision, changed: ?named_files.Change) std.mem.Allocator.Error![]const named_files.File {
+fn askAbout(a: std.mem.Allocator, cmd: []const u8, judged: ?approve.Decision, changed: ?named_files.Change) named_files.Error![]const named_files.File {
     const dir = workdir();
-    const found = try named_files.files(a, cmd, dir, sandbox.root, &reads.sign);
+    const found = try named_files.read(a, cmd, dir, sandbox.root);
+    const not_read = try named_files.reach(a, try named_files.unread(a, found), &sandbox.exposed);
     const in_reach = if (found.len > 0 and shellJobs() > 0) try named_files.reach(a, found, &sandbox.exposed) else &.{};
     askWhy(judged, if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.", if (gitlogin.asks.len > 0) gitlogin.asks else "use the network");
-    const note = try named_files.note(a, dir, changed, in_reach);
+    const note = try named_files.note(a, dir, changed, in_reach, not_read);
     if (note.len > 0) {
         ask_why = try std.fmt.allocPrint(a, "{s} {s}.", .{ ask_why, note });
         ask_reason = try std.fmt.allocPrint(a, "{s} ({s})", .{ ask_reason, note });
@@ -1892,7 +1913,7 @@ fn askAbout(a: std.mem.Allocator, cmd: []const u8, judged: ?approve.Decision, ch
 }
 
 fn filesUnread(out: *Buf) bool {
-    out.add("not run: the command is too long for awl to read which files it names");
+    out.add("not run: the command, or the path of a file it names, is too long for awl to check its files. Use shorter ones");
     refuse(.awl);
     return false;
 }
