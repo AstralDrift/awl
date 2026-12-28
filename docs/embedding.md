@@ -58,7 +58,7 @@ A log takes 64 MB at most. Of a longer output it keeps the first and the last 32
 this output is left out here; its last 32 MB follow]` between them. While such an output goes on, its last 32 MB are written
 round and round and put in order at the end; until then the last line of the file says before which byte the newest output
 is. What a full disk does not take is dropped: the job goes on, and the file (once it has room for a line) and the notice of
-the job's end say so. The log of a sandboxed `background: true` job is written by the job itself and has no such limit.
+the job's end say so.
 
 Without a sandbox awl knows such a process only by the output it was given, so these it neither stops nor names:
 
@@ -193,7 +193,7 @@ the run's own exit status stands. Without the variable nothing is written. Field
 | `status` | `done` (exit 0), `step_limit` (exit 1), `deadline` (exit 1), `budget` (exit 1), `error` (exit 1 or 2), `cancelled` (exit 130). |
 | `exit` | The exit status, as in the table above. |
 | `steps` | Model replies received. |
-| `tool_calls` | An object: tool name (as the model wrote it, unknown names included, cut at 32 bytes) to how many times it was called. Past 16 different names, the last entry counts all the others under the latest one's name. |
+| `tool_calls` | An object: tool name (as the model wrote it, unknown names included, cut at 32 bytes) to how many times it was called. |
 | `commands` | One object per `bash` call, in order: `command` (the command string, or `null` when the arguments were not valid) and exactly one outcome: `exit` (code), `timed_out: true`, `interrupted: true`, `background` (the job number: started as a job, or moved to one at its timeout), or `not_run` (the first line of the refusal the model got, at most 300 bytes; see [Tool results](#tool-results)). An `AWL_PLAN` step has `then` (its number, from 1) after `command`, and follows its call's entry; `tool_calls` counts it as a `bash` call. |
 | `files_written` | Paths `write` and `edit` changed, as the model wrote them (usually relative to the working directory), each once, in first-change order; at most 64, each at most 200 bytes. Files commands changed are not known. |
 | `session` | The session file's path. |
@@ -350,7 +350,7 @@ A call that did not run has one of these results instead. Each opening is stable
 
 | Result starts with | Cause |
 |---|---|
-| `not run: ` | Refused before it started. Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…` (with `AWL_SANDBOX=on`; unset, `-p` stops before its first request instead, see [Environment](#environment)). |
+| `not run: ` | Refused before it started, such as a command over 128 KB, which Linux does not start (`not run: this command is N bytes long…`). Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…` (with `AWL_SANDBOX=on`; unset, `-p` stops before its first request instead, see [Environment](#environment)). |
 | `[not run: ` | The reply was cut off by the token limit inside this call, or (`[not run: the run's deadline is near`) the run reached the point where its deadline stops its tools (`AWL_DEADLINE`). |
 | `[skipped: ` | An earlier call in the same reply was interrupted. |
 | `not read: ` | `read` of a path the sandbox hides from the model. |

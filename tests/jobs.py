@@ -4,12 +4,15 @@ Usage: tests/jobs.py [path/to/awl] [part of a check's name]"""
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AWL = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "zig-out/bin/awl")
@@ -340,10 +343,13 @@ def no_awl():
 
 BIG = "echo FIRST LINE; yes 0123456789abcdefghijklmnopqrstuvwxyz | head -c 93000000; echo; sleep 1; echo FINAL RESULT 42"
 CUT = b"\n[awl: the middle of this output is left out here; its last 32 MB follow]\n"
-for how, turn in (("background: true", bash(BIG, background=True)), ("left with &", bash(f"(sleep 0.5; {BIG}) & echo x")),
+SANDBOX = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-all", "true"], stderr=subprocess.DEVNULL).returncode == 0 if shutil.which("bwrap") else False
+if not SANDBOX:
+    print("skip jobs in the sandbox: bwrap does not start here")
+for how, turn in (("background: true", bash(BIG, background=True)), *[("background: true, sandboxed", bash(BIG, background=True))] * SANDBOX, ("left with &", bash(f"(sleep 0.5; {BIG}) & echo x")),
                   ("past its timeout", bash(BIG, timeout=1)), ("a command that ends", bash(BIG))):
     def big(turn=turn, how=how):
-        r = Run(turn, bash("sleep 4; echo x"), bash("true"), {"content": "done"}, env={"AWL_DEADLINE": "30"})
+        r = Run(turn, bash("sleep 4; echo x"), bash("true"), {"content": "done"}, env={"AWL_DEADLINE": "30", "AWL_SANDBOX": "on" if "sandboxed" in how else "off"})
         log = re.search(r"(/tmp/awl-\S+?\.log)", r.results()[0]).group(1)
         size = os.stat(log)
         with open(log, "rb") as f:
@@ -365,11 +371,57 @@ def growing():
     assert "until the job ends, its newest output is not here at the end" in said and "\nFINAL RESULT 42\n" in said, said
 
 
+if SANDBOX:
+    @check("a sandboxed job's end is told with its exit code; what it left running still writes to the log, and ends with awl")
+    def left_in_sandbox():
+        r = Run(bash("(sleep 1.5; echo LATE; exec sleep 60) & echo begun; sleep 0.5; exit 3", background=True), bash("sleep 0.9; echo waited"), bash("sleep 1.5"), {"content": "x"}, env={"AWL_SANDBOX": "on"})
+        said = r.results()
+        log = re.search(r"output goes to (\S+\.log)\.", said[0]).group(1)
+        assert "exited with code 3; output in" in said[2] and open(log).read() == "begun\nLATE\n", (said, open(log).read())
+        os.unlink(log)
+        end = time.time() + 2
+        while copiers(r.d) and time.time() < end:
+            time.sleep(0.02)
+        assert not copiers(r.d), "its log's copier is still there"
+
+
 @check("a job whose log was deleted goes on, and its end says so")
 def deleted():
     r = Run(bash(f"{S} own & sleep 2; seq 100000", background=True), up("own"), bash("rm /tmp/awl-$PPID-job1.log; sleep 2.5"), bash("true"), FAIL)
     assert any("exited with code 0; output in /tmp/" in x and "(deleted since: that output is lost)]" in x for x in r.results()), r.results()
     stopped(r, "own")
+
+
+class Page(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"the page\n")
+
+    def log_message(self, *a):
+        pass
+
+
+@check("with the first names of its logs taken, as in a container restarted with its /tmp, a job starts, a command past its timeout goes on and fetch saves its page; a link there is not followed")
+def taken():
+    web = HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    fetch = {"tool_calls": [{"name": "fetch", "arguments": {"url": f"http://127.0.0.1:{web.server_port}/"}}]}
+    names = ('for n in job1.log 1.log 1.txt; do ln -s "$PWD/bait" /tmp/awl-$$-$n; done; '
+             'for i in $(seq 2 60); do for n in job$i.log $i.log; do : >/tmp/awl-$$-$n; done; [ $i -gt 20 ] || : >/tmp/awl-$$-$i.txt; done; echo $$ >pid; exec "$@"')
+    r = Run(fetch, bash("echo from the job", background=True), bash("echo begun; sleep 1.5; echo went on", timeout=1), bash("sleep 1; cat /tmp/awl-$PPID-job61.log /tmp/awl-$PPID-61.log"),
+            {"content": "x"}, wrap=("sh", "-c", names, "sh"), env={"AWL_MODE": "full"})
+    web.shutdown()
+    web.server_close()
+    try:
+        said = r.results()
+        assert f"saved in /tmp/awl-{r.pid('pid')}-21.txt]\n1→the page" in said[0], said[0]
+        assert "started background job 61 " in said[1] and "still running after 1 s: it continues as background job 62" in said[2], said[1:3]
+        assert "from the job\nbegun\nwent on\n" in said[3] and not os.path.exists(f"{r.d}/bait"), said[3]
+    finally:
+        for n in os.listdir("/tmp"):
+            if n.startswith(f"awl-{r.pid('pid')}-"):
+                os.unlink(f"/tmp/{n}")
 
 
 # awl with a /tmp of its own of that size (a mount of the test's own, in a user namespace)
@@ -393,14 +445,15 @@ if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode
         assert seen and "(part of it is missing: the disk was full)]" in said and "[awl: the disk was full: some output is missing here]" in said, said
         stopped(r, "amp", "slow", "job")
 
-    for box in "off", "on":
-        def refilled(box=box):
-            r = Run(bash("cat /dev/zero >/tmp/fill 2>/dev/null; echo filled"), bash("seq 60000; touch full; until [ -e room ]; do sleep 0.05; done; echo AFTER", timeout=1),
+    for box, how in ("off", {"timeout": 1}), ("on", {"timeout": 1}), ("on", {"background": True}):
+        def refilled(box=box, how=how):
+            r = Run(bash("cat /dev/zero >/tmp/fill 2>/dev/null; echo filled"), bash("seq 60000; touch full; until [ -e room ]; do sleep 0.05; done; echo AFTER", **how),
                     bash("rm /tmp/fill; touch room; sleep 0.5"), bash("cat $(ls /tmp/awl-*.log | sort -V | head -n 2)"), FAIL, env={"AWL_SANDBOX": box}, wrap=SMALL)
             said = "\n".join(r.results())
             assert "exited with code 0; output in /tmp/" in said and "(part of it is missing: the disk was full)]" in said, said[-1500:]
             assert "[awl: the disk was full: some output is missing here]\nAFTER\n" in r.results()[3], r.results()[3]
-        checks.append((f"a command past its timeout whose log got nothing until /tmp had room again: the file and the notice say so (AWL_SANDBOX={box})", refilled))
+        what = "a background job" if "background" in how else "a command past its timeout"
+        checks.append((f"{what} whose log got nothing until /tmp had room again: the file and the notice say so (AWL_SANDBOX={box})", refilled))
     @check("the disk is full for a while: the result says which parts of the output are in the log, and they are")
     def refilled_parts():
         def lines(n):
