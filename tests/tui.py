@@ -6045,41 +6045,42 @@ def bash_calls(*commands):
     return {"tool_calls": [{"name": "bash", "arguments": c if isinstance(c, dict) else {"command": c}} for c in commands]}
 
 
+class Window(Drive):
+    def rows(self):
+        normal = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", self.out, flags=re.S)  # what comes back when the other screen goes
+        return [r.rstrip() for r in rows_of(normal.split(b"\x1b[?1049h")[-1], 24, 80)[-24:]]
+
+    def row(self, text):
+        return next((i for i, r in enumerate(self.rows(), 1) if text in r), 0)
+
+    def sees(self, *texts, t=6.0):
+        end = time.time() + t
+        while not all(self.row(x) for x in texts) and time.time() < end:
+            self.until("\0", 0.05)
+        return all(self.row(x) for x in texts)
+
+    def press(self, k, t=0.3):
+        os.write(self.fd, k)
+        self.until("\0", t)
+
+    def click(self, x, y):
+        self.press(b"\x1b[<0;%d;%dM\x1b[<0;%d;%dm" % (x, y, x, y))
+
+    def button(self, name):
+        """Click it; what that puts on the clipboard."""
+        at, y = len(self.out), self.row(name)
+        if not y:
+            return None
+        self.click(self.rows()[y - 1].index(name) + 1, y)
+        m = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", self.out[at:])
+        return base64.b64decode(m[-1]).decode() if m else None
+
+
 def call_window():
     """A tool call in a window: a click on its row in full screen, Ctrl-X in both modes, a copy button for each part."""
     long = "echo start\n" + "".join("echo 'part %d of a long command'\n" % i for i in range(5)) + "cat %s/f.txt; exit 3"
     slow = "for i in 1 2 3 4 5; do echo tick $i; sleep 0.6; done"
     secret = "ghp_" + "a1B2c3D4e5" * 3 + "f6G7h8"
-
-    class Window(Drive):
-        def rows(self):
-            normal = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", self.out, flags=re.S)  # what comes back when the other screen goes
-            return [r.rstrip() for r in rows_of(normal.split(b"\x1b[?1049h")[-1], 24, 80)[-24:]]
-
-        def row(self, text):
-            return next((i for i, r in enumerate(self.rows(), 1) if text in r), 0)
-
-        def sees(self, *texts, t=6.0):
-            end = time.time() + t
-            while not all(self.row(x) for x in texts) and time.time() < end:
-                self.until("\0", 0.05)
-            return all(self.row(x) for x in texts)
-
-        def press(self, k, t=0.3):
-            os.write(self.fd, k)
-            self.until("\0", t)
-
-        def click(self, x, y):
-            self.press(b"\x1b[<0;%d;%dM\x1b[<0;%d;%dm" % (x, y, x, y))
-
-        def button(self, name):
-            """Click it; what that puts on the clipboard."""
-            at, y = len(self.out), self.row(name)
-            if not y:
-                return None
-            self.click(self.rows()[y - 1].index(name) + 1, y)
-            m = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", self.out[at:])
-            return base64.b64decode(m[-1]).decode() if m else None
 
     on, off = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h", b"\x1b[?1000l\x1b[?1002l\x1b[?1006l"
     for full in (True, False):
@@ -6146,24 +6147,6 @@ def call_window():
     check("a call's window: a question closes it, and a y meant for it allows nothing", up and closed and asked and s.until("turn over") and not os.path.exists(os.path.join(s.d, "AGENTS.md")), s.rows())
     s.end()
 
-    write = {"tool_calls": [{"name": "write", "arguments": {"path": "AGENTS.md", "content": "x\n"}}]}
-    for how in ("Ctrl-X", "a click"):
-        s = Window([bash_calls("echo ran"), write, bash_calls("sleep 3; echo slept"), {"content": "turn over"}], AWL_FULL="1", AWL_MODE="auto")
-        os.write(s.fd, b"go\r")
-        asked = s.until("NEEDS YOU")
-        s.until("\0", 1.0)
-        if how == "Ctrl-X":
-            s.press(b"\x18\x18")  # held down: one alone is no answer and goes nowhere
-        else:
-            s.click(10, s.row("echo ran"))
-        still = s.sees("NEEDS YOU") and not s.row("Esc back")
-        s.press(b"n")
-        runs = s.sees("sleep 3")
-        s.press(b"z", 0.6)
-        check("a call's window: %s opens nothing while a question waits, nor at the next key of the turn" % how, asked and still and runs and s.sees("\u203a z") and not s.row("Esc back"), s.rows())
-        s.sees("turn over")
-        s.end()
-
     s = Drive([{"tool_calls": [{"name": "write", "arguments": {"path": "n.txt", "content": "".join("row %d\n" % i for i in range(40))}}]}, {"content": "planned"}], AWL_MODE="plan")
     s.say("go", "planned")
     s.until("\0", 0.3)
@@ -6178,6 +6161,44 @@ def call_window():
 
 
 call_window()
+
+
+def call_window_waits():
+    """Ctrl-X and a click open no call while awl waits for the user, whatever it asks, nor at the next key after the answer."""
+    write = {"tool_calls": [{"name": "write", "arguments": {"path": "AGENTS.md", "content": "x\n"}}]}
+    call = lambda name, **a: {"tool_calls": [{"name": name, "arguments": a}]}
+    store = call("question", question="Which store?", options=["SQLite", "a file"])
+    waits = [  # what waits, its call, the keys that lead there, what then shows, the keys that end it
+        ("an approval", write, (), "NEEDS YOU", (b"n",)),
+        ("e at an approval", write, (b"e",), " ask \u203a", (b"\x1b", b"n")),
+        ("a plan", call("propose_plan", plan="# Add it"), (), "Carry out this plan?", (b"y",)),
+        ("a question", store, (), "Which store?", (b"1",)),
+        ("an answer in one's own words", store, (b"t",), "type your answer", (b"mine", b"\r")),
+    ]
+    for what, asks, there, shows, ends in waits:
+        for how in ("Ctrl-X", "a click"):
+            s = Window([bash_calls("echo ran"), asks, bash_calls("sleep 3; echo slept"), {"content": "turn over"}], AWL_FULL="1", AWL_MODE="plan" if what == "a plan" else "auto")
+            os.write(s.fd, b"go\r")
+            s.sees("NEEDS YOU" if asks is write else shows if not there else "Which store?")
+            s.until("\0", 0.8)
+            for k in there:
+                s.press(k, 0.8)
+            up = s.sees(shows)
+            if how == "Ctrl-X":
+                s.press(b"\x18\x18")  # held down: one alone is no answer and goes nowhere
+            else:
+                s.click(10, s.row("echo ran"))
+            still = s.sees(shows) and not s.row("Esc back")
+            s.until("\0", 0.8)
+            for k in ends:
+                s.press(k, 0.8)
+            runs = s.sees("sleep 3")
+            s.press(b"z", 0.6)
+            check("a call's window: %s opens nothing while %s waits, nor at the next key of the turn" % (how, what), up and still and runs and s.sees("\u203a z") and not s.row("Esc back"), s.rows())
+            s.end("killed")
+
+
+call_window_waits()
 
 
 def plan_progress():
