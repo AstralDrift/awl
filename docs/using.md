@@ -25,7 +25,7 @@ model calls and leave the answer and exit status unchanged.
 |---|---|
 | Enter | send; while the model works, queue a message for its next step |
 | Alt-Enter, Ctrl-J | new line |
-| ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed |
+| ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed; ↓ past the newest, or after Ctrl-R, brings back what you were writing |
 | Tab | complete; after `/` or `@`, pick a command or a file; beside a [long paste](paste.md#a-long-paste-is-one-item), open it |
 | Shift-Tab | next mode: Supervised → Auto-accept edits → Auto → Plan → Supervised (never Full access: `/mode full`; from it, Supervised); works while the model works too (in a picker: the item above) |
 | Esc, Ctrl-C | stop the turn; what you typed or queued comes back |
@@ -521,7 +521,8 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   last eight that ended stay listed. The preview shows the end of the output (`space` for
   the full screen) under the same check as a running command's live lines, control codes left out. Of a log over
   64 KB it reads the last 64 KB and leaves out the first 16 KB of those: they may be the rest of a key (one longer than that could still show its end). `x` asks, then stops the job
-  with every process in its group: SIGTERM, and SIGKILL after half a second. The status line and the state line
+  with every process in its session (also what `timeout` runs there, and PROG when the command ends with a plain `setsid PROG`,
+  but nothing else that called `setsid`): SIGTERM, and SIGKILL after half a second. The status line and the state line
   count the jobs that run.
 - ← also opens the view while a turn runs (with nothing typed ahead). The turn keeps going behind
   it: this session shows as running, and its output is printed when you leave the view. `esc`

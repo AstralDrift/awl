@@ -1,0 +1,1 @@
+- `AWL_SUMMARY` counts every tool under its own name; past 16 names the calls of all others were counted under the latest one.

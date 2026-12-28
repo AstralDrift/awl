@@ -3724,7 +3724,7 @@ test "X4: a file that cannot be read is left alone, and what it was is kept" {
     var f = Fix{};
     try f.init("x4");
     defer f.deinit();
-    f.sh("echo v1 >a; echo v1 >b");
+    f.sh("echo v1 >a; echo v1 >b; chmod 644 a b");
     var out = Buf.init(8192);
     defer out.free();
     newTurn();
