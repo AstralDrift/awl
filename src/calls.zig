@@ -58,6 +58,11 @@ pub fn nextId() u32 {
     return last_id;
 }
 
+pub fn nextNo() usize {
+    last_no += 1;
+    return last_no;
+}
+
 pub fn add(c: Call, cut: bool) usize {
     var x = c;
     if (x.input.len + x.diff.len + x.cut_diff.len + x.output.len > cap) x.diff = "";
@@ -68,8 +73,7 @@ pub fn add(c: Call, cut: bool) usize {
     while (n > 0 and (n == most or bytes.len + size > cap)) dropHalf();
     at[n] = .{ .from = bytes.len, .input = x.input.len, .diff = x.diff.len, .cut_diff = x.cut_diff.len };
     for ([_][]const u8{ x.input, x.diff, x.cut_diff, x.output }) |s| bytes.add(s);
-    if (cut) last_no += 1;
-    x.no = if (cut) last_no else 0;
+    x.no = if (cut) nextNo() else 0;
     list[n] = x;
     n += 1;
     return last_no;

@@ -600,6 +600,8 @@ pub fn newTurn() void {
     turn_plus = 0;
     turn_minus = 0;
     turn_t0 = sys.nowNs();
+    plan_live = false;
+    plan_moved = false;
     over = false;
 }
 var turn_t0: u64 = 0;
@@ -750,7 +752,7 @@ fn thoughtRows(b: *Buf, w: usize) void {
         if (used + k > room and used > 0) break;
         used += @min(k, room);
     }
-    b.print(" {s}► {s}thinking ", .{ sty(.live), sty(.quiet) });
+    b.print(" {s}{s} {s}thinking ", .{ sty(.live), look.moving("►"), sty(.quiet) });
     var top = true;
     for (first..gist.said_n) |i| {
         const l = &gist.said[i % gist.said.len];
@@ -980,7 +982,7 @@ fn upBy(b: *Buf, up: usize) void {
     b.byte('\r');
 }
 
-fn inTmux() bool {
+pub fn inTmux() bool {
     return std.mem.eql(u8, sys.getenv("TERM_PROGRAM") orelse "", "tmux") or std.mem.startsWith(u8, sys.getenv("TERM") orelse "", "tmux");
 }
 
@@ -1155,12 +1157,20 @@ pub fn endTurn() void {
     flush();
     if (zoned()) frameNow();
     busy = false;
+    own_command = false;
     turn_t0 = 0;
     step_no = 0;
+}
+var own_command = false;
+pub fn startCommand() void {
+    own_command = true;
+    startTurn();
 }
 pub fn startTurn() void {
     busy = true;
     turn_t0 = sys.nowNs();
+    plan_live = false;
+    plan_moved = false;
     over = false;
     if (!screen.on) frame();
 }
@@ -1405,7 +1415,7 @@ fn stage(b: *Buf, w: usize) void {
         var mb: [32]u8 = undefined;
         var rb: [48]u8 = undefined;
         var r = callRow(&mb);
-        r.mark = "►";
+        r.mark = look.moving("►");
         r.role = .live;
         r.text_role = .strong;
         const ms = (sys.nowNs() -| tool_t0) / std.time.ns_per_ms;
@@ -1425,7 +1435,7 @@ fn stage(b: *Buf, w: usize) void {
         var rb: [32]u8 = undefined;
         const kb = (form_bytes + 512) / 1024;
         const name = form_name[0..form_n];
-        ledger.row(b, .{ .mark = "►", .role = .live, .verb = if (std.mem.eql(u8, name, "bash")) "run" else name, .text = "…", .text_role = .quiet, .result = if (kb > 0) &.{.{ .s = std.fmt.bufPrint(&rb, "{d} KB", .{kb}) catch "" }} else &.{} }, w + 1);
+        ledger.row(b, .{ .mark = look.moving("►"), .role = .live, .verb = if (std.mem.eql(u8, name, "bash")) "run" else name, .text = "…", .text_role = .quiet, .result = if (kb > 0) &.{.{ .s = std.fmt.bufPrint(&rb, "{d} KB", .{kb}) catch "" }} else &.{} }, w + 1);
         b.byte('\n');
     }
     const h: usize = sys.termRows();
@@ -1433,6 +1443,7 @@ fn stage(b: *Buf, w: usize) void {
     panel(b, w);
 }
 
+pub var words_wanted = false;
 fn stateLine(b: *Buf, w: usize) void {
     var l = Buf.init(4096);
     defer l.free();
@@ -1445,6 +1456,10 @@ fn stateLine(b: *Buf, w: usize) void {
         role = .you;
         since = q.t0;
         if (q.hint.len > 0) l.print(" · {s}", .{q.hint});
+    } else if (words_wanted) {
+        word = "NEEDS YOU";
+        role = .you;
+        l.add(" · type, then Enter");
     } else if (retry) |*r| {
         word = "RETRYING";
         role = .you;
@@ -1461,7 +1476,7 @@ fn stateLine(b: *Buf, w: usize) void {
         if (p.on and p.last > 0 and now -| p.last >= 10 * std.time.ns_per_s) l.print(" · last output {d}s ago", .{(now - p.last) / std.time.ns_per_s});
         if (tbl.len > 0) l.print(" · table, {d} rows", .{std.mem.count(u8, tbl.items(), "\n") -| 2});
     }
-    if (plan_hidden and plan_n > 0) {
+    if (plan_hidden and plan.len > 0 and !own_command) {
         const c = planCounts();
         if (c[0] < c[1]) l.print(" · ☰ {d}/{d}", .{ c[0], c[1] });
     }
@@ -1521,7 +1536,6 @@ pub fn retryOver(ok: ?bool) void {
 var said = Buf.init(1 << 20);
 var said_on = false;
 var said_end = false;
-var said_mark: usize = 0;
 var said_above: Entry = .blank;
 
 fn settleSaid(as: enum { answer, remark, dropped }) void {
@@ -1531,7 +1545,7 @@ fn settleSaid(as: enum { answer, remark, dropped }) void {
     const whole = said_end;
     said_end = false;
     if (as == .answer) return if (!screen.on) route(sys.stdout, said.items());
-    if (screen.on) screen.cutTo(said_mark);
+    if (screen.on) screen.cutTo(screen.line_that_moves_with_the_text);
     above = said_above;
     if (as == .dropped) return;
     sep(.open);
@@ -1585,20 +1599,28 @@ test "clipCells: a status row cut to the width, escapes kept whole, wide charact
 }
 
 // The model's checklist, from its latest todo call: one line per item, "[x] text".
-var plan_b: [4096]u8 = undefined;
-var plan_n: usize = 0;
+var plan = Buf.init(1 << 20);
 pub var plan_hidden = false; // Ctrl-T: the checklist folds into a count on the timer line
 
 /// Items finished (done or skipped) and in all.
 fn planCounts() [2]usize {
     var c = [2]usize{ 0, 0 };
-    var it = std.mem.splitScalar(u8, plan_b[0..plan_n], '\n');
-    while (it.next()) |l| {
-        if (l.len < 4) continue;
-        if (l[1] == 'x' or l[1] == '-') c[0] += 1;
-        c[1] += 1;
-    }
+    var it = std.mem.splitScalar(u8, plan.items(), '\n');
+    while (it.next()) |l| switch (progress.itemOf(l) orelse continue) {
+        .done, .skipped => for (&c) |*x| {
+            x.* += 1;
+        },
+        else => c[1] += 1,
+    };
     return c;
+}
+const progress = @import("progress.zig");
+
+var doing_since: u64 = 0;
+var plan_live = false;
+var plan_moved = false;
+fn doingItem() []const u8 {
+    return if (progress.current(plan.items())) |c| c.text else "";
 }
 
 /// The agent tool's subagents running now (the TUI counts their status files while a turn runs).
@@ -1625,7 +1647,7 @@ pub fn togglePlan() bool {
 
 /// The whole checklist, on request (Ctrl-T at the prompt). False when there is none.
 pub fn showPlan() bool {
-    if (plan_n == 0) return false;
+    if (plan.len == 0) return false;
     plan_asked = true;
     defer plan_asked = false;
     checklist();
@@ -1636,31 +1658,36 @@ var plan_asked = false;
 
 /// Forget the checklist (a new conversation).
 pub fn clearPlan() void {
-    plan_n = 0;
+    plan.reset();
+    plan_live = false;
+    plan_moved = false;
 }
 
 fn setPlan(text: []const u8) void {
-    const body = std.mem.trimStart(u8, text[@import("tools.zig").todo_marker.len..], "\n");
-    const end = std.mem.lastIndexOf(u8, body, "\n(") orelse body.len; // drop "(3/7 done)"
-    plan_n = @min(end, plan_b.len);
-    @memcpy(plan_b[0..plan_n], body[0..plan_n]);
+    var new = Buf.init(plan.cap);
+    defer new.free();
+    progress.list(&new, text[@import("tools.zig").todo_marker.len..]);
+    if (!plan_live or !progress.sameStep(plan.items(), new.items())) doing_since = sys.nowNs();
+    plan_live = true;
+    plan_moved = plan_moved or !std.mem.eql(u8, plan.items(), new.items());
+    plan.reset();
+    plan.add(new.items());
 }
 
 /// The whole checklist after a todo call: ✓ done, ▸ in progress, ○ to do, – skipped.
 fn checklist() void {
+    if (plan.len == 0) {
+        sep(.row);
+        printRow(.{ .verb = "plan", .text = "cleared", .text_role = .quiet });
+        return flush();
+    }
     const c = planCounts();
     var b: [48]u8 = undefined;
-    var doing: []const u8 = "";
-    var it = std.mem.splitScalar(u8, plan_b[0..plan_n], '\n');
-    while (it.next()) |l| if (l.len > 4 and l[1] == '>') {
-        doing = l[4..];
-        break;
-    };
     const whole = plan_asked or (inFull() and !plan_hidden);
     sep(if (whole) .open else .row);
-    printRow(.{ .mark = if (c[0] == c[1]) "✓" else "·", .role = if (c[0] == c[1]) .ok else .quiet, .verb = "plan", .text = doing, .result = &.{.{ .s = std.fmt.bufPrint(&b, "{d} of {d} done{s}", .{ c[0], c[1], if (plan_hidden and !whole) " · Ctrl-T" else "" }) catch "" }} });
+    printRow(.{ .mark = if (c[0] == c[1]) "✓" else "·", .role = if (c[0] == c[1]) .ok else .quiet, .verb = "plan", .text = doingItem(), .result = &.{.{ .s = std.fmt.bufPrint(&b, "{d} of {d} done{s}", .{ c[0], c[1], if (plan_hidden and !whole) " · Ctrl-T" else "" }) catch "" }} });
     if (!whole) return flush();
-    it = std.mem.splitScalar(u8, plan_b[0..plan_n], '\n');
+    var it = std.mem.splitScalar(u8, plan.items(), '\n');
     while (it.next()) |l| {
         if (l.len < 4) continue;
         const st: struct { look.Role, []const u8, look.Role } = switch (l[1]) {
@@ -1676,29 +1703,55 @@ fn checklist() void {
     flush();
 }
 
-/// The checklist as it stands, compact: finished items folded into one count, then
-/// the item in progress and the next few. Nothing once every item is finished.
 fn panel(b: *Buf, w: usize) void {
-    if (plan_n == 0 or !color or oneshot or plan_hidden) return;
+    if (plan.len == 0 or !color or oneshot or plan_hidden or own_command) return;
     const c = planCounts();
     const open = c[1] - c[0];
     if (open == 0) return;
     const h: usize = sys.termRows();
-    const max_open = @min(std.math.clamp(h / 6, 4, 10), h -| (8 + std.mem.count(u8, b.items(), "\n")));
+    const room = h -| (8 + std.mem.count(u8, b.items(), "\n"));
+    const max_open = @min(std.math.clamp(h / 6, 4, 10), room);
     if (max_open == 0) return;
-    if (c[0] > 0) b.print("     {s}✓ {s}{d} done{s}\n", .{ sty(.ok), sty(.quiet), c[0], reset() });
+    if (c[1] > 1 and room > @min(open, max_open)) planBar(b, c, w);
     var shown: usize = 0;
-    var it = std.mem.splitScalar(u8, plan_b[0..plan_n], '\n');
+    var timed = false;
+    var it = std.mem.splitScalar(u8, plan.items(), '\n');
     while (it.next()) |l| {
-        if (l.len < 4 or l[1] == 'x' or l[1] == '-') continue;
+        const i = progress.itemOf(l) orelse continue;
+        if (i == .done or i == .skipped) continue;
         if (shown == max_open) {
             b.print("       {s}… {d} more{s}\n", .{ sty(.quiet), open - shown, reset() });
             break;
         }
-        const doing = l[1] == '>';
-        b.print("     {s}{s} {s}{s}{s}\n", .{ sty(if (doing) .live else .quiet), if (doing) "►" else "○", sty(if (doing) .strong else .text), fit.row(l[4..], w -| 7), reset() });
+        var tb: [16]u8 = undefined;
+        const first_doing = i == .doing and !timed;
+        timed = timed or first_doing;
+        const time: ?[]const u8 = if (first_doing and plan_live) ledger.clock(&tb, (sys.nowNs() -| doing_since) / std.time.ns_per_s) else null;
+        progress.row(b, if (i != .doing) "○" else if (plan_live) look.moving("►") else "►", i, l[4..], time, w, true);
+        b.byte('\n');
         shown += 1;
     }
+}
+
+fn planBar(b: *Buf, c: [2]usize, w: usize) void {
+    var items: [64]progress.Item = undefined;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, plan.items(), '\n');
+    while (it.next()) |l| if (progress.itemOf(l)) |i| {
+        if (n == items.len) break;
+        items[n] = i;
+        n += 1;
+    };
+    var cb: [48]u8 = undefined;
+    const count = std.fmt.bufPrint(&cb, "{d} of {d} done", .{ c[0], c[1] }) catch "";
+    if (w < ledger.quote + count.len) return;
+    b.add("     ");
+    const cols = @min(w, ledger.near) -| (ledger.quote + 2 + count.len);
+    if (cols >= 8) {
+        progress.bar(b, items[0..n], cols, true);
+        b.add("  ");
+    }
+    b.print("{s}{s}{s}\n", .{ sty(.quiet), count, reset() });
 }
 
 fn endThinking() void {
@@ -1728,6 +1781,45 @@ pub var started = false; // has this message printed any text yet
 // The newest assistant text and tool output, kept for /copy and /expand.
 pub var reply = Buf.init(4 << 20);
 pub var texts: usize = 0;
+
+fn KeptUpTo(comptime most: usize) type {
+    return struct {
+        const Kept = @This();
+        const Item = struct { no: usize, end: usize };
+        text: Buf = Buf.init(4 << 20),
+        at: [most]Item = undefined,
+        n: usize = 0,
+
+        fn add(k: *Kept, s: []const u8, no: usize) void {
+            while (k.n > 0 and (k.n == k.at.len or k.text.len + s.len > k.text.cap)) {
+                const h = (k.n + 1) / 2;
+                const from = k.at[h - 1].end;
+                const all = k.text.items();
+                std.mem.copyForwards(u8, all[0 .. all.len - from], all[from..]);
+                k.text.truncate(all.len - from);
+                for (k.at[h..k.n], 0..) |x, i| k.at[i] = .{ .no = x.no, .end = x.end - from };
+                k.n -= h;
+            }
+            k.text.add(s);
+            k.at[k.n] = .{ .no = no, .end = k.text.len };
+            k.n += 1;
+        }
+
+        fn find(k: *const Kept, no: usize) ?usize {
+            var i = k.n;
+            while (i > 0) {
+                i -= 1;
+                if (k.at[i].no == no) return i;
+            }
+            return null;
+        }
+
+        fn get(k: *const Kept, i: usize) []const u8 {
+            return k.text.items()[if (i == 0) 0 else k.at[i - 1].end..k.at[i].end];
+        }
+    };
+}
+var long_prompts: KeptUpTo(screen.max_folds) = .{};
 
 const calls_kept = @import("calls.zig");
 
@@ -1797,7 +1889,7 @@ pub fn content(s0: []const u8) void {
             stash(sys.stdout);
             said_on = true;
             said.truncate(0);
-            said_mark = screen.lineCount() -| 1;
+            screen.line_that_moves_with_the_text = screen.lineCount() -| 1;
         }
         sep(.open);
         answer = true;
@@ -2723,6 +2815,10 @@ fn callRow(b: []u8) ledger.Row {
         r.text = name;
     } else if (std.mem.eql(u8, name, "todo")) {
         r.verb = "plan";
+    } else if (std.mem.eql(u8, name, "propose_plan")) {
+        r.verb = "propose";
+    } else if (std.mem.eql(u8, name, "question")) {
+        r.verb = "ask";
     } else if (std.mem.indexOf(u8, name, "__")) |i| r.verb = name[0..i];
     if (inBack()) r.text = r.text[1..];
     return r;
@@ -3050,6 +3146,8 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
     if (total == 0) return "";
     const tail = body[if (std.mem.lastIndexOfScalar(u8, body, '\n')) |i| i + 1 else 0..];
     if (std.mem.eql(u8, name, "agent")) if (subFacts(tail, b)) |s| return s;
+    if (std.mem.eql(u8, name, "question")) return std.fmt.bufPrint(b, "{s}", .{fit.row(answerIn(body), 40)}) catch "";
+    if (std.mem.eql(u8, name, "propose_plan")) return std.fmt.bufPrint(b, "approved, in {s}", .{@import("tools.zig").modeName(@import("tools.zig").mode)}) catch "";
     for ([_][]const u8{ "job", "agent" }) |k| {
         var hb: [32]u8 = undefined;
         const h = std.fmt.bufPrint(&hb, "started background {s} ", .{k}) catch continue;
@@ -3064,6 +3162,12 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
         if (std.mem.trim(u8, s, " ").len > 0 and cellsOf(s) <= 32 and !ledger.isSearch(ledger.firstLine(tool_text.items())[0])) return s;
     }
     return std.fmt.bufPrint(b, "{d} line{s}", .{ total, if (total == 1) "" else "s" }) catch "";
+}
+
+fn answerIn(body: []const u8) []const u8 {
+    const mark = @import("tools.zig").answer_mark;
+    const text = if (std.mem.startsWith(u8, body, mark)) body[mark.len..] else body;
+    return text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
 }
 
 fn subFacts(l: []const u8, b: []u8) ?[]const u8 {
@@ -3185,6 +3289,11 @@ pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
     const items = [_]usize{ calls, files };
     for (items, [_][]const u8{ "call", "file" }) |n, what| if (n > 0) b.print("{s}{d} {s}{s}", .{ if (b.len > 0) " · " else "", n, what, if (n == 1) "" else "s" });
     if (turn_plus + turn_minus > 0) b.print(" {s}+{d}{s} −{d}{s}", .{ sty(.ok), turn_plus, sty(.bad), turn_minus, sty(.quiet) });
+    if (plan_moved and plan.len > 0) {
+        const c = planCounts();
+        b.print("{s}plan {d} of {d}", .{ if (b.len > 0) " · " else "", c[0], c[1] });
+    }
+    plan_moved = false;
     if (view == .behind and extra.len > 0) b.print("{s}{s}", .{ if (b.len > 0) " · " else "", extra });
     var tb: [16]u8 = undefined;
     const time = if (secs < 9.95) ledger.secs(&tb, @intFromFloat(secs * 1000)) else ledger.clock(&tb, @intFromFloat(secs + 0.5));
@@ -3280,7 +3389,8 @@ pub fn lastCodeBlock(s: []const u8) ?[]const u8 {
 }
 
 pub fn expand(no: usize) void {
-    if (calls_kept.count() == 0) return note("no tool output yet", .{});
+    if (if (no > 0) long_prompts.find(no) else if (calls_kept.count() == 0 and long_prompts.n > 0) long_prompts.n - 1 else null) |i| return printPrompt(long_prompts.get(i), 0);
+    if (no == 0 and calls_kept.count() == 0) return note("no tool output yet", .{});
     const c = if (no == 0) calls_kept.get(calls_kept.count() - 1) else calls_kept.numbered(no) orelse return note("no output {d}: it was not cut, or is too old", .{no});
     begin();
     const diff_ = if (no > 0 or c.ok) c.cut_diff else "";
@@ -3457,6 +3567,8 @@ pub const Key = struct { key: []const u8, short: []const u8, long: []const u8 };
 const Form = enum { roomy, tight, least, none };
 pub const Question = struct {
     text: []const u8,
+    head: []const u8 = "",
+    listed: bool = false,
     why: []const u8 = "",
     once: []const Key = &.{},
     wider: []const Key = &.{},
@@ -3514,7 +3626,7 @@ pub fn offers(key: u8) bool {
     const q = question orelse return false;
     return switch (key) {
         'n' => true,
-        'y' => q.form != .none,
+        'y', 'm', 't', '1'...'9' => q.form != .none,
         's' => q.left_out and q.form != .none,
         else => q.form == .roomy or q.form == .tight,
     };
@@ -3560,7 +3672,7 @@ fn askMake(q: *Question, w: usize) bool {
     var hb = Buf.init(q.text.len + 256);
     defer hb.free();
     hb.add("? ");
-    if (in_title) hb.print("{s} {s}?", .{ if (new) "Make" else "Change", q.text }) else if (std.mem.eql(u8, name, "bash")) {
+    if (q.head.len > 0) hb.add(q.head) else if (in_title) hb.print("{s} {s}?", .{ if (new) "Make" else "Change", q.text }) else if (std.mem.eql(u8, name, "bash")) {
         const lines = std.mem.count(u8, std.mem.trim(u8, q.text, "\n"), "\n") + 1;
         if (lines == 1) hb.add("Run this command line?") else hb.print("Run this script of {d} lines?", .{lines});
     } else hb.add(if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?");
@@ -3574,7 +3686,7 @@ fn askMake(q: *Question, w: usize) bool {
         if (hb.len > named) askRow(b, hb.items()[named..], .strong, .ask_head, w);
     }
     askWords(b, "  ", q.why, .text, .ask_head, w);
-    if (!in_title) {
+    if (!in_title and q.text.len > 0) {
         var it = std.mem.splitScalar(u8, x.items()[0 .. x.len - 1], '\n');
         var y = Buf.init(4096);
         defer y.free();
@@ -3662,7 +3774,7 @@ fn keyRows(b: *Buf, q: *const Question, w: usize, form: Form) void {
     var nb: [64]u8 = undefined;
     if (q.tall) askWords(b, "↑ ", std.fmt.bufPrint(&nb, "{d} rows: scroll up{s} as far as they are kept", .{ q.above - 1, if (screen.on) " (PgUp)" else "" }) catch "", .you, .ask, w);
     if (roomy) askRow(b, "", .text, .ask, w);
-    keyGroup(b, q.once, roomy, true, w);
+    keyGroup(b, q.once, roomy, !q.listed, w);
     const rest = q.left_out or q.wider.len > 0 and form != .least;
     if (roomy and rest) askRow(b, "", .text, .ask, w);
     if (q.left_out) keyGroup(b, &.{.{ .key = "s", .short = "show the whole change", .long = "show the whole change" }}, roomy, true, w);
@@ -3678,10 +3790,18 @@ fn askBlock(b: *Buf, q: *const Question, w: usize) void {
     keyRows(b, q, w, q.form);
 }
 
+const rows_a_prompt_may_take = 8;
+const rows_of_a_longer_one = 6;
+
 pub fn userEcho(typed: marked.Text) void {
-    begin();
-    if (above != .blank) put("\n");
-    above = .open;
+    echo(typed, inFull());
+}
+
+pub fn userEchoOfBefore(typed: marked.Text) void {
+    echo(typed, false);
+}
+
+fn echo(typed: marked.Text, in_full: bool) void {
     var folded = Buf.init(8 * typed.bytes.len);
     defer folded.free();
     _ = typed.addFolded(typed.bytes.len, &folded);
@@ -3691,41 +3811,131 @@ pub fn userEcho(typed: marked.Text) void {
     const text = std.mem.trimEnd(u8, whole.items(), " \n");
     const first = std.mem.trimStart(u8, typed.bytes, " \n");
     const cmd = first.len > 0 and (first[0] == '/' or first[0] == '!') and std.mem.indexOfScalar(u8, text, '\n') == null;
-    if (cmd or !color) {
+    const word = first[0 .. std.mem.indexOfAny(u8, first, " \n") orelse first.len];
+    const path = cmd and first[0] == '/' and std.mem.indexOfScalar(u8, word[1..], '/') != null;
+    const long = color and sizeOfPrompt(text, promptWidth()).rows > rows_a_prompt_may_take;
+    const long_text = long and (path or first.ptr != typed.bytes.ptr);
+    if ((cmd and !long_text) or !color) {
+        begin();
+        openPrompt();
         print(" {s}›{s} ", .{ sty(.live), reset() });
         putSafe(text);
         put("\n");
         return flush();
     }
-    const w = @min(width() -| 4, 100);
-    var widest: usize = 0;
-    for ([_]bool{ false, true }) |draw| {
-        var it = std.mem.splitScalar(u8, text, '\n');
-        while (it.next()) |l0| {
-            var l = l0;
-            while (true) {
-                const p = wrapPiece(l, w);
-                const n = fit.cols(p);
-                widest = @max(widest, n);
-                if (draw) {
-                    put(look.on(.live, .user, .{}));
-                    put("▌");
-                    put(look.on(.strong, .user, .{ .bold = true }));
-                    put("  ");
-                    put(fit.row(p, w));
-                    const pad = widest + 2 - n;
-                    if (look.tinted(.user)) if (spacesFill()) {
-                        for (0..pad) |_| put(" ");
-                    } else print("\x1b[{d}X", .{pad});
-                    put(reset());
-                    put("\n");
-                }
-                l = std.mem.trimStart(u8, l[p.len..], " ");
-                if (l.len == 0) break;
-            }
-        }
+    var no: usize = 0;
+    if (!in_full and text.len < long_prompts.text.cap and long) {
+        no = calls_kept.nextNo();
+        long_prompts.add(text, no);
     }
+    printPrompt(text, no);
+}
+
+fn openPrompt() void {
+    if (above != .blank) put("\n");
+    above = .open;
+}
+
+fn printPrompt(text: []const u8, fold: usize) void {
+    begin();
+    openPrompt();
+    promptRows(null, text, fold, fold > 0);
     flush();
+}
+
+pub fn toggleFold(no: usize) void {
+    stash(sys.stdout);
+    const i = long_prompts.find(no) orelse return note("this prompt is too old to open", .{});
+    const text = long_prompts.get(i);
+    const open = !screen.isOpen(no);
+    var b = Buf.init(1 << 30);
+    defer b.free();
+    promptRows(&b, text, no, !open);
+    screen.setFold(no, b.items(), if (sizeOfPrompt(text, promptWidth()).rows <= rows_of_a_longer_one) .whole else if (open) .open else .folded);
+}
+
+pub fn closeFolds() void {
+    var last: usize = 0;
+    while (screen.openAfter(last)) |no| {
+        if (long_prompts.find(no) != null) toggleFold(no);
+        last = no;
+    }
+}
+
+fn promptWidth() usize {
+    return @min(width() -| 4, 100);
+}
+
+const PromptSize = struct { rows: usize = 0, widest: usize = 0 };
+
+fn sizeOfPrompt(text: []const u8, w: usize) PromptSize {
+    var size = PromptSize{};
+    var it = PromptRows{ .text = text, .w = w };
+    while (it.next()) |p| {
+        size.rows += 1;
+        size.widest = @max(size.widest, fit.cols(p));
+    }
+    return size;
+}
+
+const PromptRows = struct {
+    text: []const u8,
+    w: usize,
+    at: usize = 0,
+
+    fn next(x: *PromptRows) ?[]const u8 {
+        if (x.at > x.text.len) return null;
+        const end = std.mem.indexOfScalarPos(u8, x.text, x.at, '\n') orelse x.text.len;
+        const p = wrapPiece(x.text[x.at..end], x.w);
+        x.at += p.len;
+        while (x.at < end and x.text[x.at] == ' ') x.at += 1;
+        if (x.at == end) x.at += 1;
+        return p;
+    }
+};
+
+fn promptRows(to: ?*Buf, text: []const u8, no: usize, folded: bool) void {
+    var own = Buf.init(if (to == null) 1 << 20 else 1);
+    defer own.free();
+    const b = to orelse &own;
+    const S = struct {
+        fn printed(o: *Buf, whole: bool) void {
+            if (o.len < 64 << 10 and !whole) return;
+            put(o.items());
+            o.truncate(0);
+        }
+    };
+    defer if (to == null) S.printed(b, true);
+    const w = promptWidth();
+    const size = sizeOfPrompt(text, w);
+    const hidden = size.rows -| rows_of_a_longer_one;
+    const has_row = no > 0 and hidden > 0;
+    const shown = if (has_row and folded) rows_of_a_longer_one else size.rows;
+    var lb: [96]u8 = undefined;
+    const s = if (hidden == 1) "" else "s";
+    const more_ = if (screen.on) std.fmt.bufPrint(&lb, "Show more · {d} row{s} · /expand {d}", .{ hidden, s, no }) catch "" else std.fmt.bufPrint(&lb, "… {d} more row{s} · /expand {d}", .{ hidden, s, no }) catch "";
+    const says = if (folded) more_ else "Show less";
+    const clipped = says[0..clipCells(says, w)];
+    const block = @max(size.widest, if (has_row) @min(fit.cols(more_), w) else 0) + 2;
+    var it = PromptRows{ .text = text, .w = w };
+    for (0..shown) |_| {
+        const p = it.next().?;
+        b.print("{s}▌{s}  ", .{ look.on(.live, .user, .{}), look.on(.strong, .user, .{ .bold = true }) });
+        _ = fit.addRow(b, p, w);
+        endPromptRow(b, block - fit.cols(p));
+        if (to == null) S.printed(b, false);
+    }
+    if (!has_row) return;
+    b.print("{s}▌  ", .{look.on(.live, .user, .{})});
+    if (screen.on and to == null) b.print(screen.fold_mark, .{ no, shown });
+    const button = if (screen.on) @min("Show more".len, clipped.len) else 0;
+    b.print("{s}{s}{s}", .{ clipped[0..button], look.on(.quiet, .user, .{}), clipped[button..] });
+    endPromptRow(b, block - fit.cols(clipped));
+}
+
+fn endPromptRow(b: *Buf, n: usize) void {
+    if (look.tinted(.user)) tintRest(b, n);
+    b.print("{s}\n", .{reset()});
 }
 
 /// One line printed as given (it carries its own colors).
@@ -3966,6 +4176,8 @@ test "a call is one row with what came of it; a failure has the lines that say w
     defer color = false;
     defer above = .blank;
     calls_kept.clear();
+    long_prompts.n = 0;
+    long_prompts.text.truncate(0);
     forgetCalls();
     try calledIs(" · read     a.zig                                               10 lines\n", "read", "a.zig", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", true);
     @import("tools.zig").notes.add("[lines 2-3 of 4; use offset=4 to continue]\n");

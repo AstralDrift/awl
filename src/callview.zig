@@ -143,7 +143,8 @@ fn labels(name: []const u8) Names {
     if (eq(u8, name, "bash") or eq(u8, name, "!")) return .{ "command", "output" };
     if (eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit")) return .{ "path", if (eq(u8, name, "read")) "text" else "result" };
     if (eq(u8, name, "agent") or eq(u8, name, "agy")) return .{ "prompt", "answer" };
-    if (eq(u8, name, "advisor")) return .{ "question", "answer" };
+    if (eq(u8, name, "advisor") or eq(u8, name, "question")) return .{ "question", "answer" };
+    if (eq(u8, name, "propose_plan")) return .{ "plan", "answer" };
     if (eq(u8, name, "fetch")) return .{ "address", "text" };
     if (eq(u8, name, "todo")) return .{ "progress", "plan" };
     return .{ "arguments", "result" };

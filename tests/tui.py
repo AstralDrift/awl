@@ -207,7 +207,7 @@ port = srv.stdout.readline().decode().strip()
 # No check reads the user's real clipboard (Ctrl-V would find a screenshot there): no display at all;
 # images() sets WAYLAND_DISPLAY with its own fake wl-paste.
 env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "WAYLAND_DISPLAY", "DISPLAY")}
-env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ACCOUNTS="off")  # no quota tool, no calls to a real account
+env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ANIMATE="off", AWL_ACCOUNTS="off")  # marks stand still, no quota tool, no calls to a real account
 # No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
 # there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
 # lib.sh has made one already).
@@ -376,7 +376,7 @@ send("\x15")  # Ctrl-U
 send("x\r")
 check("continues after esc", read_until("final", 3), buf[-300:])
 
-# input taller than the screen (24 rows here): windowed while typing, sent and shown once
+# input taller than the screen (24 rows here): windowed while typing, sent whole; the conversation has its first rows (prompt_folds)
 rows = "".join(f"row-{i:03d}\n" for i in range(60))
 send(rows + "tail")  # as without paste marks: a marked paste this long is one item (paste_items)
 check("tall input is windowed", read_until("more lines · Ctrl-G shows all", 2), buf[-300:])
@@ -387,7 +387,7 @@ while time.time() < end and select.select([fd], [], [], 0.2)[0]:  # the last red
 buf = b""
 send("\r")
 check("tall input reply", read_until("pasted ok", 3), buf[-200:])
-check("tall input printed once on send", buf.count(b"row-") == 60, buf.count(b"row-"))
+check("tall input: its first six rows on send, and how to see the rest", re.findall(rb"row-\d+", buf) == [b"row-%03d" % i for i in range(6)] and "… 55 more rows · /expand ".encode() in buf, buf[:600])
 got = requests()[-1]["messages"][-1]["content"]
 check("tall input sent whole", got == rows + "tail", repr(got[:80]) + " ... " + repr(got[-40:]))
 
@@ -1013,12 +1013,9 @@ def mode_key_and_network():
     shift_tab("Plan")
     out[0] = b""
     os.write(f, b"plan\r")
-    until(ASKS)
-    time.sleep(READ)
-    os.write(f, b"y")
     until("plan ok")
     t = last_tool()
-    check("/network on: plan-mode commands stay offline", "REACHED-000" in t, t[:200])
+    check("/network on: plan-mode commands stay offline, and run without asking", "REACHED-000" in t and ASKS.encode() not in out[0], t[:200])
     time.sleep(0.3)
     shift_tab("Auto", 3)
     out[0] = b""
@@ -2866,7 +2863,7 @@ def todo_panel():
         s = Screen(24, 80)
         s.feed(out)
         return "\n".join(s.lines)
-    pinned = until(lambda: b"until [ -e seen ]" in out and all(x in on_screen() for x in ("1 done", "► fix tokenize", " WORKING ", "until [ -e seen ]")))
+    pinned = until(lambda: b"until [ -e seen ]" in out and all(x in on_screen() for x in ("1 of 3 done", "► fix tokenize", " WORKING ", "until [ -e seen ]")))
     shown = on_screen()
     open(os.path.join(d, "seen"), "w").close()
     until(lambda: b"panel done" in out)
@@ -3291,6 +3288,226 @@ class Tui:
         os.kill(self.pid, signal.SIGKILL)
         os.waitpid(self.pid, 0)
         self.srv.kill()
+
+
+def plan_commands():
+    """Plan mode: a command and a subagent run without a question while the sandbox lets them change nothing; what
+    reaches further asks. `n` answers every question."""
+    probe = 'curl -s --max-time 3 -o /dev/null -w REACHED-%{http_code} "http://127.0.0.1:$(cat port)/v1/models"'
+    look = "cat f.txt; echo x 2>/dev/null >>f.txt || echo KEPT; " + probe
+    calls = [("bash", {"command": look}), ("agent", {"prompt": "count"}), ("bash", {"command": probe, "network": True}), ("fetch", {"url": "http://127.0.0.1:1/"})]
+
+    def run(calls, **extra):
+        """(what was asked about, each call's result, f.txt)"""
+        turns = [{"tool_calls": [{"name": n, "arguments": a}]} for n, a in calls] + [{"content": "turn over"}]
+        if len(calls) > 1:
+            turns.insert(2, {"content": "SUB SAYS 3"})  # the subagent's own reply
+        x = Tui(turns, AWL_MODE="plan", **extra)
+        open(os.path.join(x.d, "port"), "w").write(x.url.rsplit(":", 1)[1])
+        open(os.path.join(x.d, "f.txt"), "w").write("INSIDE\n")
+        x.send("go\r")
+        end, answered = time.time() + 20, 0
+        while b"turn over" not in x.out and time.time() < end:
+            if x.out.count(ASKS.encode()) > answered:
+                answered = x.out.count(ASKS.encode())
+                time.sleep(READ)
+                x.send("n")
+            time.sleep(0.03)
+        recs = [json.loads(l) for f in glob.glob(os.path.join(x.sess, "*.jsonl")) for l in open(f) if l.startswith('{"awl":')]
+        asked = [r["for"] for r in recs if r["awl"] == "approval"]
+        got = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] == "tool"]
+        kept = open(os.path.join(x.d, "f.txt")).read()
+        x.close()
+        return asked, got, kept
+    asked, got, kept = run(calls)
+    check("plan: a command and a subagent run without asking; network: true and fetch ask", asked == ["network", "network"] and len(got) == 4 and "SUB SAYS 3" in got[1], (asked, got))
+    check("plan: the command that ran unasked read the project, could not write it and had no network", kept == "INSIDE\n" and got[0].startswith("INSIDE\nKEPT\n") and "REACHED-000" in got[0], (kept, got[:1]))
+    for name, extra in (("AWL_SANDBOX=off", {"AWL_SANDBOX": "off"}), ("AWL_SANDBOX_NET=on", {"AWL_SANDBOX_NET": "on"}), ("an AWL_SANDBOX_WRITE folder", {"AWL_SANDBOX_WRITE": "/var/tmp"})):
+        asked, got, kept = run(calls[:1], **extra)
+        check(f"plan: with {name} a command asks", asked == ["command"] and "declined" in got[0] and kept == "INSIDE\n", (asked, got))
+
+
+plan_commands()
+
+
+def nth_question(x, n=2, t=6.0):
+    """The nth question is on the screen, long enough for a key to count."""
+    end = time.time() + t
+    while x.out.count(ASKS.encode()) < n and time.time() < end:
+        time.sleep(0.03)
+    time.sleep(READ)
+    return x.out.count(ASKS.encode()) >= n
+
+
+def plan_approval():
+    """/plan TASK: the model hands in a plan, the user sends it back, edits it and approves it, and the same turn carries it out."""
+    plan = "# Add a flag\n\n1. write `made.txt`"
+    propose = lambda p: {"tool_calls": [{"name": "propose_plan", "arguments": {"plan": p}}]}
+    made = {"tool_calls": [{"name": "write", "arguments": {"path": "made.txt", "content": "made\n"}}]}
+    d = tempfile.mkdtemp()
+    ed = os.path.join(d, "ed.sh")
+    open(ed, "w").write('#!/bin/sh\nprintf "2. by hand\\n" >>"$1"\n')
+    os.chmod(ed, 0o755)
+
+    class Planned(Tui):
+        def results(self):
+            return [budget.strip(m["content"]) for m in self.reqs()[-1]["messages"] if m["role"] == "tool"]
+
+        def records(self, kind, field):
+            return [json.loads(l)[field] for f in glob.glob(os.path.join(self.sess, "*.jsonl")) for l in open(f) if l.startswith('{"awl":"%s"' % kind)]
+
+        def kept(self):
+            return [open(f).read() for f in glob.glob(os.path.join(self.sess, "*.plan.md"))]
+
+    x = Planned([made, propose(plan), propose(plan + "\n\nThe old flag stays."), made, {"content": "Carried out."}], EDITOR=ed, VISUAL="")
+    x.send("/plan add a flag\r")
+    first = nth_question(x, 1)
+    r = x.reqs()[0]
+    check("/plan TASK: Plan mode is on and the task goes to the model with it", first and r["messages"][-1]["content"].startswith("[Plan mode is on: ") and r["messages"][-1]["content"].endswith("]\n\nadd a flag"), r["messages"][-1])
+    check("propose_plan is offered in a terminal, and a refused write points at it", "propose_plan" in [t["function"]["name"] for t in r["tools"]] and "call propose_plan" in x.results()[0] and not os.path.exists(os.path.join(x.d, "made.txt")), x.results())
+    check("the plan is shown as Markdown above the question, and kept beside the session", re.search(r"● Add a flag\s+1\. write made\.txt\s.*▌\? Carry out this plan\?", x.plain(), re.S) and x.kept() == [plan + "\n"], (x.kept(), x.plain()[-900:]))
+    x.send("\x1b[200~y\n\x1b[201~", READ)
+    check("text pasted at the plan does not approve it", len(x.reqs()) == 2 and "carry out" not in x.plain().split("Carry out")[-1], len(x.reqs()))
+    x.send("n", 0.1)
+    x.until("say what to change in the plan", 3)
+    x.send("\x15", 0.1)
+    x.send("keep the old flag", 0.1)
+    x.send("\r")
+    nth_question(x, 2)
+    check("n: the words typed next go back with the plan, and Plan mode stays on", x.results()[-1].endswith("with the whole plan:\nkeep the old flag") and "Plan mode stays on" in x.results()[-1], x.results()[-1])
+    x.send("e")
+    nth_question(x, 3)
+    check("e: the plan edited in $EDITOR is shown again and asked about again", "2. by hand" in x.plain() and "this is what you approve now" in x.plain() and len(x.reqs()) == 3, x.plain()[-900:])
+    x.send("y")
+    x.until("Carried out.", 8)
+    got = x.results()
+    check("y: the model gets the approval and the edited plan, and writes at once", len(got) == 4 and got[2].startswith("The user approved the plan. Plan mode is off") and got[2].endswith("The old flag stays.\n2. by hand") and os.path.exists(os.path.join(x.d, "made.txt")), got)
+    check("the session records who answered and the mode it led to", x.records("approval", "for") == ["plan", "plan"] and x.records("approval", "answer") == ["no", "yes"] and x.records("mode", "mode")[-1] == "auto" and x.records("mode", "by")[-1] == "approval", (x.records("approval", "answer"), x.records("mode", "mode")))
+    time.sleep(READ)
+    modes = x.out.count(b"mode: Plan")
+    x.send("/plan\r", READ)
+    n = len(x.reqs())
+    seen = x.out.count(b"by hand")
+    on = x.out.count(b"mode: Plan") > modes
+    x.send("/plan\r", READ)
+    check("/plan turns Plan mode on; once more shows the plan and sends nothing", on and x.out.count(b"by hand") > seen and len(x.reqs()) == n, x.plain()[-400:])
+    x.close()
+
+    x = Planned([propose(plan), made, {"content": "Second try."}, propose(plan)], AWL_MODE="plan")
+    x.send("go\r")
+    x.until(ASKS)
+    x.send("m", 0.2)
+    early = x.until("too soon", 3) and len(x.reqs()) == 1
+    check("AWL_MODE=plan: the model is told with the first message, and a key pressed too early approves nothing", early and x.reqs()[0]["messages"][-1]["content"].startswith("[Plan mode is on: "), x.reqs()[0]["messages"][-1])
+    open(glob.glob(os.path.join(x.sess, "*.plan.md"))[0], "a").write("2. from another window\n")
+    time.sleep(READ)
+    x.send("m")
+    nth_question(x, 2)
+    check("a plan file changed since it was shown is shown before it can be approved", "from another window" in x.plain() and len(x.reqs()) == 1, x.plain()[-600:])
+    x.send("m")
+    again = nth_question(x, 3)
+    check("m: Supervised, so the first write asks", again and "each one asks the user" in x.results()[0] and "from another window" in x.results()[0] and not os.path.exists(os.path.join(x.d, "made.txt")), x.results())
+    x.send("n")
+    x.until("Second try.")
+    x.send("more\r")
+    x.until("turn over", 1.0)
+    check("propose_plan outside Plan mode asks nothing", "Plan mode is off, so there is nothing to approve" in x.results()[-1], x.results()[-1])
+    x.close()
+
+    x = Planned([propose(plan), {"content": "never"}], AWL_MODE="plan")
+    x.send("go\r")
+    nth_question(x, 1)
+    x.send("n", 0.1)
+    x.until("say what to change in the plan", 3)
+    x.send("half a word", 0.3)
+    x.send("\x1b")
+    stopped = x.until("STOPPED", 4)
+    check("Esc instead of the words stops the task, and what was typed is back at the prompt", stopped and len(x.reqs()) == 1 and "half a word" in x.plain().split("STOPPED")[-1], x.plain()[-500:])
+    x.close()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+plan_approval()
+
+
+def question_tool():
+    """The model asks with options: a number or words of one's own answer it, in any mode; nothing pasted does."""
+    ask = lambda q, *o: {"tool_calls": [{"name": "question", "arguments": {"question": q, "options": list(o)}}]}
+    x = Tui([ask("Which store?", "SQLite", "a \x1b[31mred file"), ask("Which name?", "one", "two"), {"content": "turn over"}])
+    results = lambda: [budget.strip(m["content"]) for m in x.reqs()[-1]["messages"] if m["role"] == "tool"]
+    x.send("go\r")
+    shown = x.until(ASKS)
+    rows = x.plain()
+    check("a question lists its options under numbers, with no control character of theirs", shown and re.search(r"\? Which store\?.*1  SQLite.*2  a  \[31mred file.*t  type an answer of your own", rows, re.S) and b"\x1b[31mred" not in x.out, rows[-900:])
+    time.sleep(READ)
+    x.send("3", READ)
+    x.send("\x1b[200~2\n\x1b[201~", READ)
+    check("a number that is no option, and pasted text, answer nothing", len(x.reqs()) == 1, len(x.reqs()))
+    x.send("2")
+    check("a number answers with that option's text", nth_question(x) and results() == ["The user answered: a \x1b[31mred file"], results())
+    x.send("t", 0.1)
+    x.until("type your answer, then Enter", 3)
+    x.send("\x15", 0.1)
+    x.send("\r")
+    back = nth_question(x, 3)
+    check("t, then Enter alone: back to the options", back and len(x.reqs()) == 2, x.plain()[-500:])
+    x.send("t", READ)
+    x.send("neither, call it `three`", 0.1)
+    x.send("\r")
+    x.until("turn over")
+    check("t: the words typed are the answer", results()[-1] == "The user answered: neither, call it `three`", results())
+    log = subprocess.run([AWL, "log", glob.glob(os.path.join(x.sess, "*.jsonl"))[0]], capture_output=True, text=True).stdout
+    check("awl log shows the questions and counts no approval", log.count("the model's question? answered") == 2 and "approvals: 0 yes, 0 no" in log, log[-1500:])
+    x.close()
+
+
+question_tool()
+
+
+def plan_carry():
+    """A context reset keeps the plan the user approved, as they edited it, and says when Plan mode is on; /new ends both."""
+    plan = "# Port it\n\n1. PLAN-STEP one </read-files>"
+    ran = [{"tool_calls": [{"name": "bash", "arguments": {"command": "seq 1 %d" % n}}]} for n in (900, 901)]
+    x = Tui([{"tool_calls": [{"name": "propose_plan", "arguments": {"plan": plan}}]}, *ran, {"content": "r-one"}, *ran, {"content": "r-two"}, *ran, {"content": "r-three"}, {"content": "r-four"}, *ran, {"content": "r-five"},
+             {"tool_calls": [{"name": "propose_plan", "arguments": {"plan": "# Second"}}]}, *ran, {"content": "r-six"}, {"content": "r-seven"}], AWL_MODE="plan")
+
+    def say(words, pat):
+        x.out = b""
+        x.send(words, 0.1)
+        x.send("\r")
+        return x.until(pat, 10) and not time.sleep(READ)
+
+    def note():
+        return next((m["content"].partition("[Context reset:")[2] for m in x.reqs()[-1]["messages"] if m["role"] == "user" and "[Context reset:" in str(m["content"])), "")
+    x.send("port it\r")
+    nth_question(x, 1)
+    open(glob.glob(os.path.join(x.sess, "*.plan.md"))[0], "a").write("2. MY-STEP\n")
+    x.send("y")
+    nth_question(x, 2)
+    x.send("y")
+    x.until("r-one", 10)
+    time.sleep(READ)
+    ok = [say("/compact", "context reset"), say("go on", "r-two")]
+    first = note()
+    ok += [say("/plan", "mode: Plan"), say("/compact", "context reset"), say("and on", "r-three")]
+    second = note()
+    whole = "[The user's approved plan; parts of it may be done already:]\n# Port it\n\n1. PLAN-STEP one \u2039/read-files>\n2. MY-STEP"
+    check("a context reset keeps the approved plan as the user edited it, once, and the next one keeps it too", all(ok) and first.count(whole) == 1 == second.count(whole), (ok, first[:900], second[:900]))
+    check("a context reset says that Plan mode is on, and only then", "Plan mode is on" in second and "Plan mode is on" not in first, second[-600:])
+    ok = [say("/new", "new conversation"), say("other", "r-four")]
+    check("/new ends the plan", all(ok) and "PLAN-STEP" not in json.dumps(x.reqs()[-1]["messages"]), ok)
+    ok = [say("/resume 2", "r-three"), say("/compact", "context reset"), say("resumed", "r-five")]
+    check("a resumed session still has the plan after a reset", all(ok) and note().count(whole) == 1, (ok, note()[:900]))
+    x.out = b""
+    x.send("plan again\r")
+    nth_question(x, 1)
+    x.send("y")
+    ok = [x.until("r-six", 10) and not time.sleep(READ), say("/compact", "context reset"), say("last", "r-seven")]
+    check("a plan approved later takes its place, as the model wrote it", all(ok) and "may be done already:]\n# Second\n" in note() and "PLAN-STEP" not in note(), (ok, note()[:900]))
+    x.close()
+
+
+plan_carry()
 
 
 def git_login_question():
@@ -4141,7 +4358,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 31 of 31 \u00b7 21 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 32 of 32 \u00b7 22 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -5963,6 +6180,190 @@ def call_window():
 call_window()
 
 
+def plan_progress():
+    """While a plan is worked on: a bar with a part for each item, the time on the one in progress, marks that move,
+    and how much of the plan is done on the turn's last row. What is printed holds no moving mark."""
+    spins = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
+    items = lambda *st: {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": t, "status": s} for t, s in zip(("read the parser", "fix tokenize", "add a test"), st)]}}]}
+    wait = lambda f: {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e %s ]; do sleep 0.1; done" % f}}]}
+    turns = [items("done", "doing", "pending"), wait("one"), items("done", "done", "doing"), wait("two"), {"content": "stopped early"}, {"content": "no plan here"}]
+    part = lambda *thick: " ".join(("\u2501" if t else "\u2500") * 12 for t in thick)
+    for how, marks in (("on", spins), ("off", "\u25ba")):
+        x = Tui(turns, rows=30, cols=80, AWL_ANIMATE=how)
+
+        def screen():
+            s = Screen(30, 80)
+            s.feed(x.out)
+            return [l.rstrip() for l in s.lines]
+
+        def until(*pats, t=8.0):
+            end = time.time() + t
+            while time.time() < end:
+                rows = screen()
+                if all(any(re.fullmatch(p, l) for l in rows) for p in pats):
+                    return True
+                time.sleep(0.05)
+            return False
+
+        x.send("go\r")
+        first = until("     %s  1 of 3 done" % part(1, 1, 0), " [%s] run +until \\[ -e one .*" % marks, "     [%s] fix tokenize +[3-9]s" % marks, "     \u25cb add a test")
+        rows = screen()
+        used = set()
+        end = time.time() + 5
+        while len(used) < 4 and time.time() < end:
+            used |= {l[1] for l in screen() if re.match(" . run +until", l)}
+            time.sleep(0.05)
+        check("plan in progress (marks %s): a bar with a part for each item, and the time on the current one" % how, first, rows)
+        check("plan in progress (marks %s): the mark of a running call %s" % (how, "moves" if how == "on" else "stands still"), len(used) >= 4 and used <= set(spins) if how == "on" else used == {"\u25ba"}, used)
+        open(os.path.join(x.d, "one"), "w").close()
+        second = until("     %s  2 of 3 done" % part(1, 1, 1), "     [%s] add a test( +1s)?" % marks)
+        check("plan in progress (marks %s): the bar goes on with the plan, and the clock starts again for the next item" % how, second, screen())
+        open(os.path.join(x.d, "two"), "w").close()
+        ended = until("   \u2500\u2500 done \u00b7 4 calls \u00b7 plan 2 of 3 \u2500.*")
+        prompts(x, 2)
+        rows = screen()
+        check("plan in progress (marks %s): the last row says how much is done, and no live mark or bar is left" % how, ended and not any(re.search("[%s\u25ba\u2501]" % spins, l) for l in rows), rows)
+        x.send("more\r")
+        x.until("no plan here")
+        prompts(x, 3)
+        last = [l for l in screen() if l.startswith("   \u2500\u2500 done")]
+        check("plan in progress (marks %s): a turn that did not touch the plan does not count it" % how, len(last) == 2 and "plan" not in last[-1], last)
+        x.close()
+
+
+plan_progress()
+
+
+class Shown(Tui):
+    """A Tui asked for the rows its window shows now."""
+
+    def lines(self):
+        s = Screen(self.rows, self.cols)
+        s.feed(self.out)
+        return [l.rstrip() for l in s.lines]
+
+    def has(self, *pats, t=8.0):
+        end = time.time() + t
+        while time.time() < end:
+            if all(any(re.fullmatch(p, l) for l in self.lines()) for p in pats):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def marks(self, row, n, t):
+        """The marks seen on the live row that `row` matches after its mark, until there are n of them or t seconds are over."""
+        seen, end = set(), time.time() + t
+        while len(seen) < n and time.time() < end:
+            seen |= {l[1] for l in self.lines() if re.match(" . " + row, l)}
+            time.sleep(0.05)
+        return seen
+
+    def go_on(self, f):
+        open(os.path.join(self.d, f), "w").close()
+
+
+def plan_panel():
+    """The pinned checklist in the cases that are easy to get wrong: long lists, odd text, no room, and work that is not the plan's."""
+    turning = "[\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f]"
+    todo = lambda *its: {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": t, "status": s} for t, s in its]}}]}
+    wait = lambda f: {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e %s ]; do sleep 0.1; done" % f}}]}
+
+    many = [("item %d %s" % (i, "x" * 100), "done" if i < 38 else "doing" if i == 38 else "pending") for i in range(50)]
+    x = Shown([todo(*many), wait("a"), {"content": "stopped"}], rows=40, cols=100)
+    x.send("go\r")
+    ok = x.has(".* 38 of 50 done", "     \u25ba item 38 x+.*")
+    x.go_on("a")
+    check("plan: 50 long items are all counted, in the bar and on the last row", ok and x.has("   \u2500\u2500 done .* plan 38 of 50 \u2500.*"), x.lines())
+    x.close()
+
+    x = Shown([todo(("one\na second line", "done"), ("two\n\nmore", "doing")), wait("a"), todo(), wait("b"), {"content": "cleared it"}], rows=30, cols=80)
+    x.send("go\r")
+    check("plan: an item of several lines is one item", x.has(".* 1 of 2 done", "     \u25ba two more( +\\ds)?"), x.lines())
+    x.go_on("a")
+    ok = x.has(" \u00b7 plan +cleared", " . run +until \\[ -e b .*") and not any("0 of" in l or "(0/0" in l or "\u25cb" in l for l in x.lines())
+    x.go_on("b")
+    check("plan: an empty list clears it", ok and x.has("   \u2500\u2500 done \u00b7 4 calls \u2500.*"), x.lines())
+    x.close()
+
+    long = "keep the line ends of a file whose lines end in CRLF when only some of its lines are changed"
+    x = Shown([todo((long, "doing"), ("b", "pending")), wait("a"), {"content": "left open"}, wait("c"), todo((long, "doing"), ("b", "pending")), wait("d"), {"content": "still open"}], rows=30, cols=80, AWL_ANIMATE="on")
+    x.send("go\r")
+    timed = x.has("     %s keep .*\u2026 +2s" % turning)
+    texts = {re.sub(" +\\ds$", "", l[7:]) for s in [Screen(30, 80)] for part in x.out.split(b"\x1b[?2026l") for l in [s.feed(part) or ""] + [r.rstrip() for r in s.lines] if re.match("     %s keep " % turning, l)}
+    check("plan: the item in progress is cut once, before and after its time shows", timed and len(texts) == 1, texts)
+    x.go_on("a")
+    prompts(x, 2)
+    x.send("! until [ -e b ]; do sleep 0.1; done\r")
+    ok = x.has(" %s you ran +until \\[ -e b .* 2s" % turning)
+    rows = x.lines()
+    below = rows[max([i for i, l in enumerate(rows) if " you ran " in l] or [0]):]
+    check("plan: it is not shown while a command of the user's runs", ok and not any("keep the line" in l or "of 2 done" in l for l in below), rows)
+    x.go_on("b")
+    prompts(x, 3)
+    x.send("something else\r")
+    ok = x.has(" %s run +until \\[ -e c .* 2s" % turning, "     \u25ba keep .*")
+    check("plan: in a new turn its item stands still and has no time until the model sends the list", ok and x.has("     \u25ba keep .*(?<! \\ds)", t=1), x.lines())
+    x.go_on("c")
+    ok = x.has("     %s keep .* 2s" % turning)
+    x.go_on("d")
+    check("plan: then it turns, and the same list sent again is not counted as a change", ok and x.has("   \u2500\u2500 done \u00b7 3 calls \u2500.*"), x.lines())
+    x.close()
+
+    x = Shown([todo(("run tests", "doing"), ("run tests", "pending")), wait("a"), todo(("run tests", "done"), ("run tests", "doing")), wait("b"), {"content": "ok"}], rows=30, cols=80)
+    x.send("go\r")
+    ok = x.has("     \u25ba run tests +3s")
+    x.go_on("a")
+    check("plan: the clock starts again for the next item, also when both have the same text", ok and x.has(".* 2 of 2 done|.* 1 of 2 done", "     \u25ba run tests( +1s)?"), x.lines())
+    x.go_on("b")
+    x.close()
+
+    three = [("read it", "done"), ("fix it", "doing"), ("test it", "pending"), ("say so", "pending")]
+    for rows, bar in ((13, True), (12, False)):
+        x = Shown([todo(*three), wait("a"), {"content": "ok"}], rows=rows, cols=80)
+        x.send("go\r")
+        ok = x.has(" . run +until .*", "     \u25ba fix it.*", "     \u25cb test it", "     \u25cb say so")
+        check("plan: %d rows %s" % (rows, "have room for the bar" if bar else "show the items and leave the bar out"), ok and any("1 of 4 done" in l and "\u2501" in l for l in x.lines()) == bar, x.lines())
+        x.close()
+
+
+plan_panel()
+
+
+def live_marks():
+    """The mark of what runs turns, or stands still with AWL_ANIMATE=off."""
+    turning = "[\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f]"
+    wait = lambda f: {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e %s ]; do sleep 0.1; done" % f}}]}
+    for how, mark in (("on", turning), ("off", "[\u25ba\u25c6]")):
+        x = Shown([{"tool_calls": [{"name": "agent", "arguments": {"prompt": "look around"}}]}, {"delay": 30}], rows=30, cols=100, AWL_ANIMATE=how)
+        x.send("go\r")
+        ok = x.has(" %s look around .*" % mark)
+        seen = x.marks("look around", 3, 2)
+        check("the mark of a running subagent %s (AWL_ANIMATE=%s)" % ("turns" if how == "on" else "stands still", how), ok and (len(seen) >= 3 if how == "on" else seen == {"\u25c6"}), seen)
+        x.close()
+        x = Shown([{"reasoning": "I think about this for a while. " * 40, "content": "ok", "pace": 0.1}], rows=30, cols=100, AWL_ANIMATE=how)
+        x.send("go\r")
+        x.has(" %s think.*" % mark)
+        seen = x.marks("think", 3, 2)
+        check("the mark of a thought %s (AWL_ANIMATE=%s)" % ("turns" if how == "on" else "stands still", how), len(seen) >= 3 if how == "on" else seen == {"\u25ba"}, (seen, x.lines()))
+        x.close()
+    turns = {}
+    for term in ("xterm", "tmux"):
+        x = Shown([wait("a"), {"content": "ok"}], rows=30, cols=100, AWL_ANIMATE="on", TERM_PROGRAM=term)
+        x.send("go\r")
+        x.has(" %s run +until .*" % turning)
+        seen = []
+        end = time.time() + 3
+        while time.time() < end:
+            seen += [l[1] for l in x.lines() if re.match(" %s run +until" % turning, l)]
+            time.sleep(0.03)
+        turns[term] = sum(a != b for a, b in zip(seen, seen[1:]))
+        x.close()
+    check("in tmux, where each frame sends every live row again, the marks turn less often", 2 <= turns["tmux"] <= turns["xterm"] / 2, turns)
+
+
+live_marks()
+
+
 def undo_then_quit():
     """/undo and a ! command with no later prompt are in the session file, and the review shows both records."""
     s = Drive([{"tool_calls": [{"name": "write", "arguments": {"path": "gone.txt", "content": "x"}}]}, {"content": "written"}])
@@ -7540,7 +7941,7 @@ def prompt_commands():
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
               b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
-              re.search(r"^  /resume \[N\] +open a saved conversation +/expand \[N\] +last output or prompt in full\r?$", plain, re.M), plain[-1500:])
+              re.search(r"^  /resume \[N\] +open a saved conversation +/copy code +copy its last code block\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
         sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
         check("/help: keys and commands in the text color, what they do muted",
@@ -10015,6 +10416,157 @@ def paste_items():
 
 
 paste_items()
+
+
+def prompt_folds():
+    """A long prompt shows its first rows in the conversation: /expand N prints it whole, and in full screen a click opens it in place."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    bar = "\u258c  "
+    text = lambda n, w="line": "\n".join("%s %02d" % (w, i) for i in range(1, n + 1))
+    more = lambda n, no: "\u2026 %d more rows \u00b7 /expand %d" % (n, no)
+
+    def told(t):  # the rows of prompts printed so far
+        return [r.rstrip()[len(bar):] for r in t.plain().replace("\r", "").split("\n") if r.startswith("\u258c")]
+
+    def after(t, *keys):  # ... those that these keys print
+        was = len(told(t))
+        t.type(*keys)
+        t.drawn()
+        return told(t)[was:]
+
+    def sent(t, body):
+        was = len(told(t))
+        t.type("\x03", body)
+        return t.enter(), told(t)[was:]
+
+    t = Prompt()
+    t.type("/expand 9\r")
+    check("/expand with a number that is not kept says so, before any output too", t.until("no output 9: it was not cut, or is too old", 3), t.plain()[-300:])
+    u, got = sent(t, pasted(text(8)))
+    check("a prompt of 8 rows shows whole", u == text(8) and got == text(8).split("\n"), (u, got))
+    u, got = sent(t, pasted(text(9)))
+    check("one of 9 its first 6 and how to see the rest; the model gets it whole", u == text(9) and got == text(6).split("\n") + [more(3, 1)], (u, got))
+    got = after(t, "/expand 1\r")
+    check("/expand N prints it whole", got == text(9).split("\n"), got)
+    u, got = sent(t, text(40, "typed"))
+    check("a typed one folds as a pasted one does", u == text(40, "typed") and got == text(6, "typed").split("\n") + [more(34, 2)], (u[:50], got))
+    long_ = "word%03d " * 140 % tuple(range(140))
+    u, got = sent(t, long_ + "end")
+    check("one long line folds by the rows it takes, between words", u == long_ + "end" and len(got) == 7 and re.fullmatch("\u2026 \\d+ more rows \u00b7 /expand 3", got[-1]) and long_.startswith(" ".join(got[:6])), got)
+    got = after(t, "/expand 3\r")
+    check("... and /expand has every word of it", " ".join(got) == long_ + "end", got)
+    path = "/home/user/x.txt " + "word " * 180 + "end"
+    for lead in ("", " "):
+        u, got = sent(t, lead + path)
+        check("a prompt that starts with %s folds: it is no command" % ("a space and a path" if lead else "a path"), u.strip() == path and len(got) == 7 and " more rows \u00b7 /expand " in got[-1], (u[:40], got))
+    u, got = sent(t, pasted("\u4e16" * 990))
+    check("... in two-column characters too", u == "\u4e16" * 990 and len(got) == 7 and got[:6] == ["\u4e16" * 50] * 6 and got[6] == more(14, 6), got)
+    u, got = sent(t, pasted("".join("log %d\n" % i for i in range(84))))
+    check("a long paste stays one item, with nothing to fold", len(got) == 1 and got[0].startswith("[pasted text 1 "), got)
+    out0 = len(t.out)
+    t.type("/view detailed\r")
+    u, got = sent(t, pasted(text(9, "all")))
+    check("the view `detailed` shows all of it", got == text(9, "all").split("\n") and b"more row" not in t.out[out0:], got)
+    t.close()
+
+    t = Prompt([{"tool_calls": [{"name": "bash", "arguments": {"command": "echo tool-out-1"}}]}, {"delay": 1.2, "content": "ONE"}, {"content": "TWO"}, {"content": "THREE"}])
+    t.type(pasted(text(9)), "\r", wait=0.3)
+    t.until("tool")
+    t.type(pasted(text(10, "queued")), "\r")
+    t.until("TWO", 10)
+    t.drawn()
+    got = told(t)
+    check("a prompt sent while awl works folds too", got == text(6).split("\n") + [more(3, 1)] + text(6, "queued").split("\n") + [more(4, 2)], got)
+    n = len(t.out)
+    t.type("/expand\r", wait=0.4)
+    check("/expand with no number is still the last output, not the prompt", b"tool-out-1" in t.out[n:] and b"line 09" not in t.out[n:], t.out[n:][-300:])
+    got = after(t, "/view detailed\r", "/new\r", "/resume 1\r")
+    check("/resume shows the last prompt folded, in `detailed` too", got == text(6, "queued").split("\n") + [more(4, 3)], got)
+    t.close()
+
+    t = Prompt(NO_COLOR="1")
+    t.type(pasted(text(9)))
+    n = len(t.out)
+    t.enter()
+    s = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", t.out[n:]).decode("utf-8", "replace").replace("\r", "")
+    check("NO_COLOR: the same rows", "\n".join(bar + x for x in text(6).split("\n") + [more(3, 1)]) + "\n" in s and "line 07" not in s, s[:400])
+    t.close()
+
+    reply = "\n".join("- reply %02d" % i for i in range(40))
+    F = lambda *turns, **more_: Prompt(list(turns) or [{"content": reply}], 20, 70, ("--full",), **more_)
+
+    def rows(t):
+        t.drawn()
+        return rows_of(t.out, t.rows, t.cols)[-t.rows:]
+
+    def click(t, what, col=5, to=None):
+        r = rows(t)
+        y = next((i for i, x in enumerate(r, 1) if what in x), 1)
+        t.type("\x1b[<0;%d;%dM" % (col, y))
+        if to:
+            t.type("\x1b[<32;%d;%dM" % (to, y))
+        t.type("\x1b[<0;%d;%dm" % (to or col, y))
+        return rows(t)
+
+    has = lambda r, x: any(x in y for y in r)
+    t = F()
+    t.type(text(30), "\r", wait=0.3)
+    t.until("reply 39")
+    t.type("\x1b[5~" * 9, wait=0.3)
+    first = rows(t)
+    button = "Show more \u00b7 24 rows \u00b7 /expand 1"
+    check("--full: the row to click", has(first, bar + button) and has(first, "line 06") and not has(first, "line 07"), first)
+    s = click(t, button)
+    at_ = next((i for i, x in enumerate(first) if "Show more" in x), 0)
+    check("... a click opens the prompt there, and the rows above it stay", s[1:at_] == first[1:at_] and has(s, "line 07") and not has(s, "Show more"), (first, s))
+    t.type("\x1b[<65;10;5M" * 7, wait=0.05)
+    s = rows(t)
+    check("... down to its end, then `Show less` and the reply", has(s, "line 30") and has(s, bar + "Show less") and has(s, "reply 00") and not has(s, "line 05"), s)
+    s = click(t, "Show less", 60)
+    check("... a click on that folds it: its row is at the top, the reply under it", "Show more \u00b7 24 rows" in s[0] and has(s, "reply 00") and not has(s, "line 30"), s)
+    n = len(t.out)
+    click(t, button, 4, 12)
+    m = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", t.out[n:])
+    check("... a drag over it copies, and opens nothing", m and base64.b64decode(m[-1]) == b"Show more" and has(rows(t), button), (m, rows(t)))
+    n = len(t.out)
+    y = next(i for i, x in enumerate(rows(t), 1) if button in x)
+    t.type("\x1b[<0;5;%dM" % y, "\x1b[<65;5;%dM" % y, "\x1b[<0;5;%dm" % y)
+    s = rows(t)
+    check("... the wheel turned with the button held selects, also from that row", b"\x1b]52;" in t.out[n:] and not has(s, "Show less") and not has(s, "line 07"), s)
+    t.type("\x1b[<64;5;5M")
+    fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 50, 0, 0))
+    os.kill(t.pid, signal.SIGWINCH)
+    t.cols = 50
+    t.drawn()
+    s = click(t, "Show more")
+    check("... also after the window became narrower", has(s, "line 07"), s)
+    n = len(t.out)
+    t.type("/full\r", wait=0.4)
+    left = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", t.out[n:].split(b"\x1b[?1049l", 1)[-1])
+    check("leaving full screen prints it folded, with the number for /expand", button.encode() in left and b"Show less" not in left and b"line 07" not in left and b"reply 39" in left, left[:900])
+    t.close()
+
+    t = F({"content": "\n".join("- slow %02d" % i for i in range(40)), "pace": 0.06})
+    t.type(text(9), "\r", wait=0)
+    t.until("slow 08")  # the view is full: each line moves it up
+    for _ in range(4):  # the row may move just before the press
+        y = next((i for i, x in enumerate(rows_of(t.out, t.rows, t.cols)[-t.rows:], 1) if "Show more" in x), 0)
+        if not y:
+            break
+        t.type("\x1b[<0;5;%dM" % y, wait=0.35)
+        t.type("\x1b[<0;5;%dm" % y, wait=0.2)
+        if b"Show less" in t.out:
+            break
+    check("--full: a click opens it while the reply still comes and moves it", b"line 09" in t.out and b"Show less" in t.out and "slow 39" not in t.plain(), t.plain()[-600:])
+    check("... and is not taken for a drag", b"\x1b]52;" not in t.out, t.plain()[-600:])
+    t.until("slow 39", 20)
+    t.type("\x1b[F", wait=0.3)
+    s = rows(t)
+    check("... and the reply is whole after it", has(s, "slow 39") and sum("slow 38" in x for x in s) == 1, s)
+    t.close()
+
+
+prompt_folds()
 
 
 def pasted_names():

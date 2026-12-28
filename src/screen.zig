@@ -28,6 +28,8 @@ pub var scroll: usize = 0; // rows the view is moved up from the bottom
 const Point = struct { l: usize, a: usize, b: usize }; // a cell: its line, and its bytes [a, b) in that line
 var anchor: ?Point = null; // where the drag started
 var head: Point = undefined; // where the pointer is now
+var pressed_cell = [2]usize{ 0, 0 };
+var moved_by_hand = false;
 var unseen: usize = 0; // lines added while scrolled up
 /// Scrolled up: the text at the top of the last frame (line, byte), which stays there whatever is added
 /// below it or however the lines wrap now. `moved`: rows scrolled since that frame.
@@ -59,6 +61,101 @@ pub const prose_mark = "\x1b[=p";
 const prose_bit = 1 << 31;
 pub const owner_mark = "\x1b[={d}o";
 
+pub const fold_mark = "\x1b[={d};{d}f";
+const Fold = struct { no: usize, line: usize, above: usize, open: bool = false };
+pub const max_folds = 1024;
+var folds: [max_folds]Fold = undefined;
+var folds_n: usize = 0;
+pub var line_that_moves_with_the_text: usize = 0;
+
+fn markFold(m: []const u8) void {
+    var it = std.mem.splitScalar(u8, m, ';');
+    const no = std.fmt.parseInt(usize, it.first(), 10) catch return;
+    const above = std.fmt.parseInt(usize, it.rest(), 10) catch return;
+    const l = lineCount() - 1;
+    if (above > l) return;
+    if (folds_n == folds.len) dropFold(0);
+    folds[folds_n] = .{ .no = no, .line = l, .above = above };
+    folds_n += 1;
+}
+
+fn dropFold(i: usize) void {
+    std.mem.copyForwards(Fold, folds[i .. folds_n - 1], folds[i + 1 .. folds_n]);
+    folds_n -= 1;
+}
+
+pub fn setFold(no: usize, rows: []const u8, as: enum { folded, open, whole }) void {
+    const i = for (folds[0..folds_n], 0..) |f, i| {
+        if (f.no == no) break i;
+    } else return;
+    const f = folds[i];
+    const first = f.line - f.above;
+    const after = f.line + 1;
+    const n = std.mem.count(u8, rows, "\n");
+    const more_lines = n -% (after - first);
+    if (n == 0 or after >= lineCount()) return;
+    const from = lineStart(first);
+    const to = lineStart(after);
+    const more_bytes = rows.len -% (to - from);
+    const full = text.len +% more_bytes > text.cap or starts.len + n * 4 > starts.cap;
+    if (full) return;
+    keepTopRow(after, first + n, more_lines);
+    if (line_that_moves_with_the_text >= after) line_that_moves_with_the_text +%= more_lines;
+    anchor = null;
+    splice(&text, from, to, rows);
+    var new = Buf.init(n * 4);
+    defer new.free();
+    var at_ = from;
+    while (at_ < from + rows.len) : (at_ = std.mem.indexOfScalarPos(u8, text.items(), at_, '\n').? + 1) {
+        std.mem.writeInt(u32, new.extend(4)[0..4], @intCast(at_), .little);
+    }
+    splice(&starts, first * 4, after * 4, new.items());
+    @memset(new.items(), 0);
+    splice(&owners, first * 4, after * 4, new.items());
+    for (first + n..lineCount()) |l| {
+        const s = starts.items()[l * 4 ..][0..4];
+        std.mem.writeInt(u32, s, std.mem.readInt(u32, s, .little) +% @as(u32, @truncate(more_bytes)), .little);
+    }
+    row_counts.truncate(@min(row_counts.len, first * 2));
+    for (folds[0..folds_n]) |*x| {
+        if (x.line >= after) x.line +%= more_lines;
+    }
+    if (as == .whole) return dropFold(i);
+    folds[i] = .{ .no = no, .line = first + n - 1, .above = n - 1, .open = as == .open };
+}
+
+fn keepTopRow(old_end: usize, new_end: usize, more_lines: usize) void {
+    if (hold == null and shown_fill > 0) hold = .{ shown[shown_fill - 1].l, shown[shown_fill - 1].r.a };
+    const top = if (hold) |*h| h else return;
+    if (top[0] >= old_end) top[0] +%= more_lines else if (top[0] >= new_end) top.* = .{ new_end - 1, 0 };
+}
+
+fn splice(b: *Buf, from: usize, to: usize, new: []const u8) void {
+    const old = b.len;
+    if (new.len > to - from) _ = b.extend(new.len - (to - from));
+    const all_ = b.items();
+    @memmove(all_[from + new.len ..][0 .. old - to], all_[to..old]);
+    @memcpy(all_[from..][0..new.len], new);
+    b.truncate(old - (to - from) + new.len);
+}
+
+pub fn isOpen(no: usize) bool {
+    for (folds[0..folds_n]) |f| if (f.no == no) return f.open;
+    return false;
+}
+
+pub fn openAfter(no: usize) ?usize {
+    for (folds[0..folds_n]) |f| if (f.open and f.no > no) return f.no;
+    return null;
+}
+
+pub fn clicked() ?usize {
+    const p = anchor orelse return null;
+    if (range() != null or head.l != p.l) return null;
+    for (folds[0..folds_n]) |f| if (f.line == p.l) return f.no;
+    return null;
+}
+
 fn lineStart(i: usize) usize {
     return std.mem.readInt(u32, starts.items()[i * 4 ..][0..4], .little) & (prose_bit - 1);
 }
@@ -89,7 +186,7 @@ fn markOwner(id: u32) void {
     @memcpy(owners.items()[owners.len - 4 ..], std.mem.asBytes(&owner));
 }
 
-fn ownerOf(i: usize) u32 {
+pub fn ownerOf(i: usize) u32 {
     return std.mem.bytesToValue(u32, owners.items()[i * 4 ..][0..4]);
 }
 
@@ -208,6 +305,7 @@ pub fn feed(s: []const u8) void {
                 },
                 'p' => if (seq_n == 2 and seq[0] == '=') markProse(),
                 'o' => if (seq_n > 2 and seq_n <= seq.len and seq[0] == '=') markOwner(std.fmt.parseInt(u32, seq[1 .. seq_n - 1], 10) catch 0),
+                'f' => if (seq_n <= seq.len and seq[0] == '=') markFold(seq[1 .. seq_n - 1]),
                 'K', 'J' => if (cr) {
                     clearLine();
                     cr = false;
@@ -232,6 +330,7 @@ pub fn cutTo(n: usize) void {
     starts.truncate(n * 4);
     owners.truncate(n * 4);
     row_counts.truncate(@min(row_counts.len, n * 2));
+    while (folds_n > 0 and folds[folds_n - 1].line >= n) folds_n -= 1;
     cr = false;
     if (n > 0) {
         text.truncate(text.len -| 1);
@@ -268,6 +367,7 @@ pub fn reset() void {
     anchor = null;
     shown_fill = 0;
     row_counts.reset();
+    folds_n = 0;
 }
 
 /// The whole transcript, for printing on the normal screen.
@@ -276,6 +376,7 @@ pub fn all() []const u8 {
 }
 
 pub fn scrollBy(rows: isize) void {
+    moved_by_hand = true;
     if (hold != null) { // `scroll` is as old as the last frame: collect() moves from the text itself
         moved += rows;
         return;
@@ -670,20 +771,22 @@ fn escEnd(l: []const u8, i: usize) usize {
 
 /// Mouse: a press starts a selection (and clears the last one), a drag moves its end.
 pub fn press(x: usize, y: usize) void {
-    pressed = .{ x, y };
     anchor = at(x, y, false);
+    pressed_cell = .{ x, y };
+    moved_by_hand = false;
     if (anchor) |p| head = p;
 }
 
 pub fn drag(x: usize, y: usize) void {
+    const a_click_whatever_moved_under_it = !moved_by_hand and range() == null and x == pressed_cell[0] and y == pressed_cell[1];
+    if (a_click_whatever_moved_under_it) return;
     if (anchor != null) head = at(x, y, true) orelse return;
 }
 
-var pressed = [2]usize{ 0, 0 };
 pub const Click = union(enum) { none, call: u32, foot: usize };
 
-pub fn clicked(x: usize, y: usize) Click {
-    if (pressed[0] != x or pressed[1] != y) return .none;
+pub fn clickedCall(x: usize, y: usize) Click {
+    if (pressed_cell[0] != x or pressed_cell[1] != y) return .none;
     if (y > shown_view) return .{ .foot = y - shown_view - 1 + foot_cut };
     const p = at(x, y, false) orelse return .none;
     const id = ownerOf(p.l);
@@ -920,7 +1023,7 @@ test "a click finds the call its line is of: also a wrapped, rewritten or cut li
             shown_fill = collect(shown_view, w, &rows);
             @memcpy(shown[0..shown_fill], rows[0..shown_fill]);
             press(2, y);
-            return clicked(2, y);
+            return clickedCall(2, y);
         }
     };
     const want = [_]u32{ 0, 7, 7, 0, 8, 8 };
@@ -932,7 +1035,7 @@ test "a click finds the call its line is of: also a wrapped, rewritten or cut li
     defer foot_cut = 0;
     try tt.expectEqual(Click{ .foot = 3 }, S.at_(14, 80));
     press(2, 8);
-    try tt.expectEqual(Click.none, clicked(3, 8));
+    try tt.expectEqual(Click.none, clickedCall(3, 8));
     cutTo(5);
     feed("new\n");
     try tt.expectEqual(Click.none, S.at_(12, 80));
@@ -964,7 +1067,15 @@ test "the kept row counts are those of wrapping again, whatever is added, cut or
         anyChange(prng.random());
         if (step % 100 == 99) reset();
         const w: usize = if (step % 9 < 5) 40 else 120;
+        if (step % 10 == 0) {
+            feed("\nshort\nshort\n");
+            markFold("7;2");
+            feed("more\n");
+        }
+        if (step % 10 == 5) setFold(7, "a long row " ** 9 ++ "\n" ++ "x\n" ** 4 ++ "less\n", .open);
+        if (step % 10 == 8) setFold(7, "short\nshort\nmore\n", .folded);
         for (0..lineCount()) |i| try tt.expectEqual(rowsOf(i, w, &wr).len, rowCountOf(i, w, &wr));
+        if (step % 10 == 9) while (folds_n > 0) dropFold(0);
     }
 }
 

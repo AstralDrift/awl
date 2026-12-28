@@ -51,6 +51,9 @@ answers with the keys that paste text. awl asks for
   this. The file stays until the system clears `/tmp`.
 - The agents view has a line of its own, and there a paste of any length is plain text.
 
+A shorter paste is text in the prompt. Once sent, the conversation shows the first 6 rows of a prompt that takes more than 8
+([using.md](using.md#the-screen)).
+
 ## A dropped file
 
 A terminal pastes the path of a file you drop on it. When the whole paste is the full path of a file that is there,
