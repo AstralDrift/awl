@@ -145,7 +145,7 @@ and OpenCode.
   [what a session records](docs/log.md)
 - **More than one model:** [ask a stronger one](docs/advisor.md), [hand tasks to Antigravity](docs/agy.md),
   [see your quota](docs/quota.md)
-- **Build on it:** [run awl from a program](docs/embedding.md), [develop awl](docs/development.md),
+- **Build on it:** [use awl in an editor](docs/acp.md), [run awl from a program](docs/embedding.md), [develop awl](docs/development.md),
   [benchmark a change](docs/benchmarks.md), [cut a release](docs/releasing.md)
 - **Follow it:** [changelog](CHANGELOG.md)
 - **Report a security problem:** [in private](SECURITY.md)

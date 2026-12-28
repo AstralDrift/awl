@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # nightly: aarch64 and the slow and network-heavy jobs (Ubuntu 26.04, every release build,
+    # nightly: the end-to-end suite on aarch64 and the slow and network-heavy jobs (Ubuntu 26.04, every release build,
     # containers) run here and by hand, not on each pull request, so mirror and registry outages do not block a merge
     - cron: "17 6 * * *"
   workflow_dispatch:
@@ -116,25 +116,30 @@ jobs:
       - name: Every part of the suite passed
         run: '[ "${{ needs.suite.result }}" = success ]'
 
-  # The same for aarch64, only where its parts run: elsewhere this shows as skipped, not as passed. The name is
-  # written out because a matrix job that is skipped does not fill in its own. No job may need this one: on main
-  # it would be skipped too.
+  # The same for aarch64, which the ruleset requires too. Its sandbox suites run on every event, its parts of the
+  # suite nightly and by hand. So it always runs, and passes only when the sandbox job on aarch64 reached its last
+  # step: one that failed, was skipped or is not in the matrix leaves that output empty.
   arm:
     name: test (ubuntu-24.04-arm)
-    needs: suite
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [suite, sandbox]
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - name: The sandbox suites passed on aarch64
+        run: '[ "${{ needs.sandbox.outputs.arm }}" = passed ]'
       - name: Every part of the suite passed
         run: '[ "${{ needs.suite.result }}" = success ]'
 
+  # The sandbox is where the two architectures differ most (system call numbers, seccomp), so both run on every change
   sandbox:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]' || '["ubuntu-24.04"]') }}
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.os }}
+    outputs:
+      arm: ${{ steps.arm.outputs.result }} # for the arm job: only the aarch64 job sets it, so the others cannot stand in for it
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,6 +167,10 @@ jobs:
         run: |
           docker pull -q ubuntu:24.04
           bash tests/docker.sh zig-out/bin/awl
+      - name: Every step above passed on aarch64 (keep this last)
+        id: arm
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: echo "result=passed" >>"$GITHUB_OUTPUT"
 
   # Ubuntu as people have it, its user namespace protection left on, with the profile
   # docs/ubuntu.md has them load.
