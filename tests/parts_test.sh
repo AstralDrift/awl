@@ -105,6 +105,22 @@ def ci():
     for w in wanted + ["bash tests/e2e.sh zig-out/bin/awl ${{ matrix.part }}\n"]:
         if w not in ran:
             bad.append("ci.yml: no job of a pull request runs " + w.strip())
+    # the sandbox checks of a pull request run whatever the event: a job or a step with a condition can be skipped
+    code = lambda j: "\n".join(line for line in job.get(j, "").split("\n") if not re.match(r"\s*(#|- name:)", line)) + "\n"
+    for j in "sandbox", "ubuntu":
+        for cond in re.findall(r"^ +(?:- )?if: (.*)$", code(j), re.M):
+            bad.append("ci.yml: job %s, or a step of it, can be skipped: if: %s" % (j, cond))
+    # and Ubuntu's protection stays on: first blocked, then with the profile of docs/ubuntu.md, never turned off
+    at, on_ = 0, '[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]\n'
+    for w in ("    runs-on: ubuntu-24.04\n", on_, "if bwrap --ro-bind / / true; then", "bash tests/nosandbox.sh zig-out/bin/awl blocked\n",
+              "docs/ubuntu.md | tee /dev/stderr | bash -e\n", "bash tests/sandbox.sh zig-out/bin/awl\n", "bash tests/nosandbox.sh zig-out/bin/awl\n", on_):
+        found = code("ubuntu").find(w, at)
+        if found < 0:
+            bad.append("ci.yml: the ubuntu job does not run, in its place: " + w.strip())
+            break
+        at = found + len(w)
+    if re.search(r"userns *=|sysctl", code("ubuntu")):
+        bad.append("ci.yml: the ubuntu job changes a kernel setting, so it does not test Ubuntu as people have it")
     for line in re.findall(r".*(?:continue-on-error|\|\| *true).*", text):
         bad.append("ci.yml: a failure is let through: " + line.strip())
     for cond in re.findall(r"^ +(?:- )?if: (.*?)(?: +#.*)?$", suite, re.M):
@@ -175,6 +191,11 @@ rejects "an arena test no job runs" $ci '/run: .*test_stats/d' "runs arena/test_
 rejects "no lint" $ci 's/^        run: zig build lint/& --help/' "runs tests/lint_test.sh"
 rejects "a step in a part that does not exist" $ci "s/if: matrix.part == 'core'$/if: matrix.part == 'cor'/" "that no part runs"
 rejects "continue-on-error on a step" $ci 's/^        run: zig build lint/        continue-on-error: true\n&/' "a failure is let through"
+rejects "Docker sandbox tests that run at night only" $ci "s/^      - name: Docker sandbox tests.*/&\n        if: github.event_name == 'schedule'/" "job sandbox, or a step of it, can be skipped"
+rejects "a pull request without Ubuntu's protection" $ci "s/^  ubuntu:$/&\n    if: github.event_name == 'schedule'/" "job ubuntu, or a step of it, can be skipped"
+rejects "Ubuntu's protection turned off for its own job" $ci '/^  ubuntu:/,/^  release:/s/^          bash tests.sandbox.sh.*/          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\n&/' "the ubuntu job changes a kernel setting"
+rejects "no check that awl refuses commands where Ubuntu blocks bubblewrap" $ci '/nosandbox.sh zig-out.bin.awl blocked$/d' "does not run, in its place: bash tests/nosandbox.sh"
+rejects "a sandbox suite that does not follow docs/ubuntu.md" $ci '/^  ubuntu:/,/^  release:/s/docs.ubuntu.md | tee/docs\/other.md | tee/' "does not run, in its place: docs/ubuntu.md"
 rejects "a sandbox suite that may fail" $ci 's/^        run: zig build sandbox/& || true/' "a failure is let through"
 rejects "a test job that is skipped when a part fails" .github/workflows/ci.yml '/^    if: always()/d' "job test does not fail when a part failed"
 rejects "an aarch64 check that passes whatever its parts did" $ci '/^  arm:/,/^  sandbox:/s/run: .*/run: true/' "job arm does not fail when a part failed"
