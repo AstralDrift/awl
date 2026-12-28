@@ -1537,7 +1537,7 @@ def switch_reasoning():
               model == "other-model" and "old plan" in rs, (model, rs))
         model, rs = once(True)
         check("drop: reasoning written before /model is gone on the next request",
-              model == "other-model" and all(x is None for x in rs), (model, rs))
+              model == "other-model" and rs and all(x is None for x in rs), (model, rs))
     finally:
         srv.kill()
 
@@ -2903,7 +2903,7 @@ def doubt_panel():
         {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": "D1: " + guess, "status": "skip"}, {"text": "look", "status": "done"}]}}]},
         {"content": "last answer"},
         {"reasoning": "That is unlikely to matter, I guess.", "content": "plain answer"},
-    ], rows=24, cols=100)
+    ], rows=24, cols=100, AWL_DOUBTS="on")
     x.send("go\r")
     x.until("until [ -e seen ]")
     pinned = lambda lines: any(l.strip().startswith("? D1 Are blanks kept?") for l in lines)
@@ -2927,7 +2927,7 @@ def doubt_panel():
 def doubt_dismissed():
     """Esc at awl's question, or a message in its place, ends it: the next question is answered as any other, and its failure is one."""
     work = {"reasoning": "Are blanks kept? They are unlikely to come up.", "tool_calls": [{"name": "write", "arguments": {"path": "f.py", "content": "1"}}]}
-    x = Tui([work, {"content": "first answer"}, {"content": "x", "delay": 30}, {"content": "It is 4."}, {"content": "never asked for"}], rows=24, cols=100)
+    x = Tui([work, {"content": "first answer"}, {"content": "x", "delay": 30}, {"content": "It is 4."}, {"content": "never asked for"}], rows=24, cols=100, AWL_DOUBTS="on")
     x.send("go\r")
     end = time.time() + 6
     while len(x.reqs()) < 3 and time.time() < end:
@@ -2939,7 +2939,7 @@ def doubt_dismissed():
     prompts(x, 3)
     check("Esc at awl's question ends it: the next question is not held up", len(x.reqs()) == 4 and "Not settled" not in x.plain(), (len(x.reqs()), x.plain()[-600:]))
     x.close()
-    x = Tui([work, {"content": "first answer is here for you", "pace": 0.4}, {"status": 400, "content": "boom"}], rows=24, cols=100, AWL_RETRIES="0")
+    x = Tui([work, {"content": "first answer is here for you", "pace": 0.4}, {"status": 400, "content": "boom"}], rows=24, cols=100, AWL_DOUBTS="on", AWL_RETRIES="0")
     x.send("go\r")
     x.until("first")
     x.send("also do Z\r")
@@ -3481,7 +3481,7 @@ def job_view():
     x.seen("\u2717 echo out; exit 3")
     v = "\n".join(x.view())
     check("\u2190 view: the jobs, running time, exit code", re.search(r"\u258c \S printf .* running \d+s", v) is not None and re.search(r"\u2717 echo out; exit 3 +exit 3 after 0s", v) is not None, v)
-    check("\u2190 view: a job's output, the credential withheld, no control codes", "ready   token=[REDACTED]" in v and "A1b2C3" not in v and "[32m" not in v.split("BACKGROUND JOBS")[1].split("log:")[1], v)
+    check("\u2190 view: a job's output, the credential withheld, no control codes", "ready   token=[REDACTED]" in v and "A1b2C3" not in v and b"\x1b[32mready" not in x.out, v)
     had = len(x.reqs())
     x.send("x", 0.3)
     asked = x.seen("stop background job 1 and the processes in its group")
@@ -5156,7 +5156,7 @@ def running_view():
     check("running command: a line count and its time on its row", first and re.fullmatch(r" ► run +bash slow.sh +40 lines so far +\ds", first[0]) and re.fullmatch(r"   WORKING  step 1 ─+ +\ds", first[-1]), first)
     text = raw.decode("utf-8", "replace")
     check("running command: a key printed in two halves never reaches the terminal", not any(key[i:i + 8] in text for i in range(4, len(key) - 8)) and "[REDACTED] loaded" in "\n".join(sum(seen, [])), [r for r in seen if "token" in "".join(r)])
-    check("running command: its escape codes never reach the terminal from the live area", all("evil" not in l and "\x1b" not in l for r in seen for l in r), seen[-3:])
+    check("running command: its escape codes never reach the terminal from the live area", any("     token: [REDACTED]" in l for r in seen for l in r) and not any(x in raw for x in (b"evil", b"\x1b]0;", b"\x1b[2J", b"\x1b[32mbuilt")), (seen[-3:], raw[-600:]))
     check("running command: the finished output takes the place of the live rows", not any("►" in l or "unit" in l or STATE.match(l) for l in scr.lines) and any(re.fullmatch(r" ✓ run +bash slow\.sh +finished +\d\.\ds", l) for l in scr.lines), scr.lines[-15:])
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
@@ -6061,8 +6061,9 @@ def shell_undo_reads_like_commands():
     os.makedirs(os.path.join(proj, "d"))
     open(os.path.join(proj, "d", "key"), "w").write("harmless\n")
     os.symlink(os.path.join(home, ".ssh"), os.path.join(proj, "dl"))
+    mark = "awl-swap-%d-" % os.getpid()
     swap = ("python3 -I -c 'import ctypes,platform;l=ctypes.CDLL(None);n=276 if platform.machine()==\"aarch64\" else 316\n"
-            "while 1: l.syscall(n,-100,b\"d\",-100,b\"dl\",2)'")
+            "while 1: l.syscall(n,-100,b\"d\",-100,b\"dl\",2) # %s'") % mark
     turns = [{"tool_calls": [{"name": "bash", "arguments": {"command": swap, "background": True}}]}, {"content": "swapping"}]
     for i in range(8):
         turns += [{"tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]}, {"content": "ran %d" % i}]
@@ -6095,7 +6096,7 @@ def shell_undo_reads_like_commands():
     os.kill(pid5, signal.SIGKILL)
     os.waitpid(pid5, 0)
     srv5.kill()
-    subprocess.run(["pkill", "-f", "l.syscall(n,-100,b.d."], capture_output=True)
+    subprocess.run(["pkill", "-f", mark], capture_output=True)
     repos = glob.glob(os.path.join(state, "awl", "sessions", "undo", "*"))
     leaked = []
     for r in repos:
@@ -10729,7 +10730,7 @@ def dropped_files():
     u = t.enter()
     check("dropped: another file attaches, AWL_SANDBOX=off", u == "@%s now" % at("plain.txt") + block("plain.txt", "alpha\n"), u)
     t.close()
-    if subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
+    if shutil.which("bwrap") and subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
         t = Prompt(AWL_SANDBOX="on")
         t.type(drop(at(".ssh", "id_x")), " now")
         u = t.enter()
@@ -10739,6 +10740,8 @@ def dropped_files():
         u = t.enter()
         check("dropped: a file of the home folder attaches with the sandbox on", u == "@%s now" % at("plain.txt") + block("plain.txt", "alpha\n"), u)
         t.close()
+    else:
+        print("skip dropped files with the sandbox on (no bubblewrap)")
     close()
 
 
@@ -10754,12 +10757,13 @@ def stop_at_once():
     tools = os.path.join(d, "tools")
     os.makedirs(tools)
     slow = os.path.join(d, "slow")
+    sleeper = shutil.which("sleep")
     for name in ("git", "wl-paste", "pdftotext", "pdftoppm", "pdfinfo"):
         real = "exec %s \"$@\"" % shutil.which(name) if name == "git" else "exit 1"
         with open(os.path.join(tools, name), "w") as f:
-            f.write(f"#!/bin/sh\n[ ! -e {slow} ] || exec {shutil.which("sleep")} {tag}\n{real}\n")
+            f.write(f"#!/bin/sh\n[ ! -e {slow} ] || exec {sleeper} {tag}\n{real}\n")
         os.chmod(os.path.join(tools, name), 0o755)
-    os.symlink(os.path.join(os.environ.get("AWL_TOOL_DIR", "/nonexistent"), "notify-send"), os.path.join(tools, "notify-send"))
+    os.symlink(os.path.join(env["AWL_TOOL_DIR"], "notify-send"), os.path.join(tools, "notify-send"))
     running = lambda: int(subprocess.run(["pgrep", "-fc", "/sleep %s$" % tag], capture_output=True, text=True).stdout)
 
     def until(cond, t=6.0):
@@ -11333,14 +11337,14 @@ def approvals():
     check("approve --full: the question is asked again at the window's new size", t.until(ASKS, 2) and t.shown().endswith(long), t.shown()[-200:])
     t.close()
 
-    t = Term([bash("touch early #" + "x" * 60000)])
+    t = Term([bash("touch early #" + " ".join(map(str, range(11000))))])
     t.out = b""
     os.write(t.f, b"go\r")
-    t.until("  touch early", 8)
+    shown = t.until("  touch early", 8)
     os.write(t.f, b"y")  # the rest of it, and the question, are not on the screen yet
-    t.until(ASKS, 8)
+    asked = t.until(ASKS, 8)
     t.send(b"", 0.5)
-    check("approve: a key pressed while the command is still being written does not allow it", not os.path.exists(os.path.join(t.d, "early")), t.out[-200:])
+    check("approve: a key pressed while the command is still being written does not allow it", shown and asked and not os.path.exists(os.path.join(t.d, "early")), (shown, asked, t.out[-200:]))
     t.close()
 
     # a background agent: its status file holds the whole question, and the agents view shows it
@@ -12148,11 +12152,15 @@ def questions():
     check("and y allows it", t.until("ok") and t.ran(), t.rows_())
     t.close()
 
-    t = Asked([bash("echo short"), {"content": "ok"}], 24, 80)
-    fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 3, 80, 0, 0))
+    # setsid: the terminal does not signal awl its new size, so the y is what awl hears of first
+    t = Asked([bash("echo short"), {"content": "went on"}], 24, 80, run=("setsid", "-w", AWL))
+    time.sleep(READ)
+    fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 40, 0, 0))
     os.write(t.f, b"y")
     t.wait(0.5)
-    check("a y that comes with a smaller window is not taken for one that saw it", not t.ran(), t.out[-300:])
+    early = t.ran()
+    t.key("y")
+    check("a y that comes with a smaller window is not taken for one that saw it, and the next one is", t.asked and not early and t.until("went on") and t.ran(), (t.asked, early, t.out[-300:]))
     t.close()
 
     say = lambda c: {"AWL_MODE": "ask", "AWL_SANDBOX": "off", "COLORTERM": "truecolor", **c}
@@ -12286,8 +12294,8 @@ def one_row():
     t.send("go\r")
     t.until("the end")
     time.sleep(0.3)
-    moves = [int(n) for n in re.findall(rb"\x1b\[(\d+)[A-H]", t.out)]
-    check("a reply in a window of one row moves the cursor by rows that exist", b"the end" in t.out and max(moves, default=0) <= 80, moves[-9:])
+    rows, cols = ([int(n) for n in re.findall(rb"\x1b\[(\d+)[%s]" % k, t.out)] for k in (b"ABEFH", b"CDG"))
+    check("a reply in a window of one row moves the cursor by rows that exist", b"the end" in t.out and max(rows, default=0) <= 1 and max(cols, default=0) <= 80, (rows[-9:], cols[-9:]))
     t.close()
 
 
@@ -12561,9 +12569,10 @@ def tmux_resizes():
         turns = [{"content": "EARLIER one\n\nEARLIER two"}, {"content": (para if kind == "words" else zh) + " the end", "pace": 0.003}]
         ok = run(turns, cols, rows, [] if held else [(c, rows) for c in sizes], (("PROMPT-A", "EARLIER two"), ("PROMPT-B", r"w01\d|01\d")), 0.6, late=late)[0]
         seen = re.sub(r"\s", "", ends[id(turns)])
-        lost = [w for w in ["PROMPT-A", "PROMPT-B", "EARLIERone", "EARLIERtwo"] + (words if kind == "words" else wide) if w not in seen]
-        twice = [w for w in words if seen.count(w) > 1]
-        one_copy = ok and not lost and "WORKING" not in seen and all(seen.count(w) <= 2 for w in words)
+        said = words if kind == "words" else [n + "\u6c49" for n in wide]
+        lost = [w for w in ["PROMPT-A", "PROMPT-B", "EARLIERone", "EARLIERtwo"] + said if w not in seen]
+        twice = [w for w in said if seen.count(w) > 1]
+        one_copy = ok and not lost and "WORKING" not in seen and all(seen.count(w) <= 2 for w in said)
         return at, one_copy and not twice, (lost[:9], twice[:9]), one_copy
 
     def unforced(at):

@@ -14,6 +14,7 @@ ZIG=$(realpath "${2:-$(dirname "$(realpath "$(command -v zig)")")}")
 exec docker run --rm --init --privileged --add-host awl-e2e.test:127.0.0.1 --tmpfs /tmp:exec,mode=1777 \
   -v /home -v "$HERE":/src:ro -v "$ZIG":/opt/zig:ro -e CI=true -e LANG=C.UTF-8 -e PART="$PART" archlinux:latest bash -euc '
   pkgs="bubblewrap python git ripgrep fd util-linux curl iproute2 procps-ng tmux diffutils openssl poppler"
+  [ "$PART" != core ] || pkgs="$pkgs npm" # npx, for an MCP check
   [ "$PART" != sandbox ] || pkgs="$pkgs rust go npm" # it builds with each, and with zig
   for try in 1 2 3; do
     pacman -Syu --noconfirm --needed $pkgs >/tmp/pacman.log 2>&1 && break

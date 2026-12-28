@@ -236,58 +236,63 @@ def convert_session(path, sessions_dir=None, embed_children=True):
         steps.append(step)
         return step
 
+    def take_record(at):
+        nonlocal version, commit, model, rewind_at, pending, end_rec
+        obj = lines[at]
+        kind = obj.get("awl")
+        if kind == "start":
+            starts.append({k: obj[k] for k in obj if k != "awl"})
+            if obj.get("version"):
+                version = obj["version"]
+            if obj.get("commit"):
+                commit = obj["commit"]
+            if obj.get("model"):
+                model = obj["model"]
+            if obj.get("how") == "rewind":
+                rewind_at = at
+            pending = None
+        elif kind == "prompt":
+            pending = obj
+        elif kind == "typed":
+            pass
+        elif kind == "request":
+            if obj.get("error"):
+                failed_requests.append({k: obj[k] for k in obj if k != "awl"})
+                pending = None
+            else:
+                pending = obj
+                for key, dest in (("in", "in"), ("out", "out"), ("cached", "cached"),
+                                  ("reasoning_tokens", "reasoning")):
+                    v = _int(obj.get(key))
+                    if v is not None:
+                        totals[dest] += v
+            if obj.get("model"):
+                model = obj["model"]
+        elif kind == "tool":
+            if obj.get(THEN_RECORD) is not None:
+                then_steps.append({k: obj[k] for k in obj if k != "awl"})
+            else:
+                pending = obj
+        elif kind == "approval":
+            pending_approvals.append({k: obj[k] for k in obj if k != "awl"})
+            approvals.append({k: obj[k] for k in obj if k != "awl"})
+        elif kind == "context":
+            context_events.append({k: obj[k] for k in obj if k != "awl"})
+        elif kind == "end":
+            end_rec = {k: obj[k] for k in obj if k != "awl"}
+        elif kind == "retry":
+            retries.append({k: obj[k] for k in obj if k != "awl"})
+        elif kind == "mode":
+            modes.append({k: obj[k] for k in obj if k != "awl"})
+        elif kind == "network":
+            networks.append({k: obj[k] for k in obj if k != "awl"})
+        else:
+            other_records.append({k: obj[k] for k in obj})
+
     while i < n:
         obj = lines[i]
         if _is_record(obj):
-            kind = obj.get("awl")
-            if kind == "start":
-                starts.append({k: obj[k] for k in obj if k != "awl"})
-                if obj.get("version"):
-                    version = obj["version"]
-                if obj.get("commit"):
-                    commit = obj["commit"]
-                if obj.get("model"):
-                    model = obj["model"]
-                if obj.get("how") == "rewind":
-                    rewind_at = i
-                pending = None
-            elif kind == "prompt":
-                pending = obj
-            elif kind == "typed":
-                pass
-            elif kind == "request":
-                if obj.get("error"):
-                    failed_requests.append({k: obj[k] for k in obj if k != "awl"})
-                    pending = None
-                else:
-                    pending = obj
-                    for key, dest in (("in", "in"), ("out", "out"), ("cached", "cached"),
-                                      ("reasoning_tokens", "reasoning")):
-                        v = _int(obj.get(key))
-                        if v is not None:
-                            totals[dest] += v
-                if obj.get("model"):
-                    model = obj["model"]
-            elif kind == "tool":
-                if obj.get(THEN_RECORD) is not None:
-                    then_steps.append({k: obj[k] for k in obj if k != "awl"})
-                else:
-                    pending = obj
-            elif kind == "approval":
-                pending_approvals.append({k: obj[k] for k in obj if k != "awl"})
-                approvals.append({k: obj[k] for k in obj if k != "awl"})
-            elif kind == "context":
-                context_events.append({k: obj[k] for k in obj if k != "awl"})
-            elif kind == "end":
-                end_rec = {k: obj[k] for k in obj if k != "awl"}
-            elif kind == "retry":
-                retries.append({k: obj[k] for k in obj if k != "awl"})
-            elif kind == "mode":
-                modes.append({k: obj[k] for k in obj if k != "awl"})
-            elif kind == "network":
-                networks.append({k: obj[k] for k in obj if k != "awl"})
-            else:
-                other_records.append({k: obj[k] for k in obj})
+            take_record(i)
             i += 1
             continue
 
@@ -311,35 +316,27 @@ def convert_session(path, sessions_dir=None, embed_children=True):
             rec = pending if pending and pending.get("awl") == "request" else None
             pending = None
             calls = _calls_of(obj)
-            # Collect tool results that follow this reply, with their records.
-            results = []
+            # Collect tool results that follow this reply, with their records. Any record can stand
+            # between two results; those after the last one belong to what comes next.
             j = i + 1
-            tool_recs_ahead = []
-            while j < n:
-                nxt = lines[j]
-                if _is_record(nxt):
-                    kind = nxt.get("awl")
-                    if kind == "tool" and nxt.get(THEN_RECORD) is None:
-                        tool_recs_ahead.append(nxt)
-                        j += 1
-                        continue
-                    if kind == "approval":
-                        pending_approvals.append({k: nxt[k] for k in nxt if k != "awl"})
-                        approvals.append({k: nxt[k] for k in nxt if k != "awl"})
-                        j += 1
-                        continue
-                    if kind == "tool" and nxt.get(THEN_RECORD) is not None:
-                        then_steps.append({k: nxt[k] for k in nxt if k != "awl"})
-                        j += 1
-                        continue
+            for k in range(i + 1, n):
+                if lines[k].get("role") in ("user", "assistant"):
                     break
-                if nxt.get("role") == "tool":
+                if lines[k].get("role") == "tool":
+                    j = k + 1
+            results = []
+            tool_recs_ahead = []
+            for k in range(i + 1, j):
+                nxt = lines[k]
+                if _is_record(nxt):
+                    if nxt.get("awl") == "tool" and nxt.get(THEN_RECORD) is None:
+                        tool_recs_ahead.append(nxt)
+                    else:
+                        take_record(k)
+                elif nxt.get("role") == "tool":
                     rec_t = tool_recs_ahead.pop(0) if tool_recs_ahead else None
                     results.append({"msg": nxt, "rec": rec_t, "approvals": list(pending_approvals)})
-                    pending_approvals = []
-                    j += 1
-                    continue
-                break
+                    pending_approvals.clear()
 
             paired, orphans = match_results(calls, results)
             tool_calls = []
@@ -412,7 +409,6 @@ def convert_session(path, sessions_dir=None, embed_children=True):
                 step["extra"] = step_extra
             add_step(step)
             i = j
-            pending = None
             continue
 
         # tool message with no open reply: keep it in extra via a user-like skip
