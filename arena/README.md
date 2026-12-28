@@ -21,6 +21,10 @@ The last month of arena sessions is not in this tree. Those tables belong under
 [#162](https://github.com/AstralDrift/awl/issues/162). A cloud run does not have
 the session files.
 
+## Measuring request writes
+
+`python3 arena/measure_http.py [AWL]`: does awl send its HTTP request in small writes, and would one write be faster (#422). No model.
+
 ## Rules for using a detector
 
 - A detector is a review candidate until its precision is checked on 10 samples.
