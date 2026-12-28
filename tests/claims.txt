@@ -291,6 +291,7 @@ tests/tui.py | a long command is shown to its end | an approval question shows t
 tests/tui.py | are spelled out | control and invisible characters, direction overrides and long blank runs are written out at a question
 tests/tui.py | def ask_about | asking the model about a request allows nothing: no tools, the call unchanged, keys meanwhile dropped; its answer stands outside the question as the model's words, unchecked
 tests/tui.py | def ask_about_ends | what the model says about a request has its control characters written out and its credentials masked, and a key right behind it is too early
+tests/tui.py | def ask_about_agent | agents view: asking a waiting agent's model allows nothing; y and d count while it is asked
 tests/tui.py | y on a question not shown whole opens it instead | agents view: y never allows a command that was not shown whole
 tests/sandbox.sh | a second yes to the last question | a background agent's question waits for an answer, and an earlier yes does not answer it
 tests/sandbox.sh | ESCAPED-agentread | commands of one agent cannot read another agent's session or view

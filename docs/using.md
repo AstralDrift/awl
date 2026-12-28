@@ -470,6 +470,8 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   saved session continues in the background with it.
 - `y` / `d` answer an agent's question (a command in Supervised mode, the network, a guarded file). The preview
   shows the whole command; one that does not fit is opened by the first `y` (or `space`), and a second allows it.
+- `e` asks a waiting agent's model about its request, as `e` does at awl's own questions: the answer comes under the question. `y`, `d` and `x`
+  count at once, also while the model is asked. An agent that an awl without `e` started cannot be asked.
 - One that failed or timed out shows why, and the path of its log, in the preview; the note at the prompt gives
   the reason too.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
@@ -499,6 +501,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 - How it works: every running awl (a subagent too, while it runs) keeps a small `<session>.live` status file and holds a lock
   on it, so a crashed agent never shows as running. A background agent reads messages from
   `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.
+  What its model said about the question that waits is in `<session>.why` until you answer.
   The agent wakes when `.answer` is written; the view wakes when a session file is created, moved,
   deleted, or a `.live` file is written. Without inotify both fall back to a timed poll (5 s for an
   answer, the old 250 ms / 2 s intervals in the view).
@@ -513,7 +516,7 @@ talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 | Where | What |
 |---|---|
 | `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation: the messages, and between them records of when each prompt, request and tool call happened, how it ended and who decided (`awl log` reads them back, [log.md](log.md)). Credentials in tool output are `[REDACTED]` ([safety.md](safety.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
-| next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions |
+| next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer`, `.why` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it, the answers to its questions, and what its model says about the one that waits |
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
 | `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days (of a link: its target as text, in `<name>.link-target`). What you put there yourself stays |

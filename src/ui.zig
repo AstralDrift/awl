@@ -3304,7 +3304,7 @@ pub fn askRows(out: *Buf, s: []const u8, w: usize) usize {
     return n;
 }
 
-fn spell(b: *Buf, s: []const u8) void {
+pub fn spell(b: *Buf, s: []const u8) void {
     var i: usize = 0;
     while (i < s.len) {
         const c = s[i];

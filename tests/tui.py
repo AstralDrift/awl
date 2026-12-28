@@ -12243,6 +12243,126 @@ def ask_about_ends():
     t.close()
 
 
+def ask_about_agent():
+    """e in the agents view asks the model of a waiting background agent; the agent answers under its question and goes on waiting."""
+    class Agent(Tui):
+        def __init__(self, turns, **extra):
+            super().__init__(turns, rows=40, cols=130, AWL_SANDBOX="off")
+            self.p = subprocess.Popen([AWL, "--bg", "-p", "bg task"], cwd=self.d, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      env=dict(env, AWL_URL=self.url, XDG_STATE_HOME=os.path.join(self.d, "state"), AWL_SANDBOX="off", AWL_MODE="ask", AWL_REASONING="off", AWL_NOTIFY="off", **extra))
+            self.base = ""
+            self.asked = self.state("waiting")
+            self.send("\x1b[D")
+            self.seen("wants to")
+            time.sleep(READ)
+
+        def live(self):
+            for n in glob.glob(os.path.join(self.sess, "*.live")):
+                try:
+                    j = json.load(open(n))
+                except (OSError, ValueError):
+                    continue
+                if j["kind"] == "bg":
+                    self.base = n[:-5]
+                    return j
+            return {}
+
+        def state(self, *want, t=6.0):
+            end = time.time() + t
+            while time.time() < end and self.live().get("state") not in want:
+                time.sleep(0.02)
+            return self.live().get("state") in want
+
+        def text(self):
+            return "\n".join(r.rstrip() for r in self.view())
+
+        def made(self, name, t=0.0):
+            end = time.time() + t
+            while time.time() < end and not os.path.exists(os.path.join(self.d, name)):
+                time.sleep(0.02)
+            return os.path.exists(os.path.join(self.d, name))
+
+        def close(self):
+            if self.p.poll() is None:
+                self.p.kill()
+            self.p.wait()
+            super().close()
+
+    tag = "e on a waiting agent: "
+    t = Agent([bash("touch made-it"), {"content": "It makes a file.\n\x1b[2Kkey " + "ghp" + "_" + "k3Y9" * 9}, {"content": "It is safe."}, {"content": "all-over"}])
+    check(tag + "the key is offered", t.asked and "e ask about it" in t.text() and t.live().get("explains") == 1, t.text())
+    t.send("e", 0.3)
+    check(tag + "a row to type in, that says Enter alone asks why", " ask \u203a" in t.text() and "asks why" in t.text(), t.text())
+    t.send("\r")
+    ok = t.seen("It makes a file")
+    rows = t.view()
+    at = lambda p: next((i for i, l in enumerate(rows) if p in l), -1)
+    check(tag + "the answer stands under the question, named as the model's", ok and 0 <= at("touch made-it") < at("you asked") < at("the model says (not checked by awl)") < at("It makes a file"), rows)
+    why = open(t.base + ".why").read()
+    check(tag + "no control character reaches the terminal, and no key the file or the screen", "ghp_k3Y9" not in why + t.plain() and "\\u{1b}[2K" in t.text(), (why, rows))
+    t.send("y", 0.3)
+    check(tag + "y right behind the answer allows nothing", not t.made("made-it") and t.live().get("state") == "waiting", t.text())
+    t.send("\x1b", 0.3)
+    t.send("eis it safe?\r")
+    ok = t.seen("It is safe")
+    check(tag + "a typed question, a second time", ok and "is it safe?" in t.text() and "It makes a file" not in t.text() and t.live().get("state") == "waiting" and not t.made("made-it"), t.text())
+    time.sleep(READ)
+    t.send("y")
+    r = t.reqs() if t.state("done") else []
+    check(tag + "y then runs the call as it was, and the file of the answer is gone", t.made("made-it") and len(r) == 4 and not os.path.exists(t.base + ".why"), (len(r), t.live()))
+    check(tag + "the model got both questions, and the conversation goes on without them", len(r) == 4 and r[1]["messages"][-1]["content"].endswith(standard) and r[2]["messages"][-1]["content"].endswith("is it safe?")
+          and not any(w in json.dumps(r[3]["messages"]) for w in ("not run yet", "It makes a file", "is it safe", standard)), r[-1:])
+    rec = [json.loads(x) for x in open(t.base + ".jsonl") if x.startswith('{"awl":"approval"')]
+    check(tag + "the record counts them", [x.get("asked") for x in rec] == [2], rec)
+    t.close()
+
+    for key_, tagged, runs in (("y", "y", True), ("d", "d", False)):
+        t = Agent([bash("touch made-it"), dict(says, delay=8.0), {"content": "went-on"}])
+        t.send("e\r")
+        ok = t.seen("asking the model")
+        time.sleep(READ)
+        t0 = time.time()
+        t.send(key_)
+        ended = t.state("done", t=5)
+        took = time.time() - t0
+        check(tag + tagged + " while the model is asked counts at once", ok and ended and took < 3 and t.made("made-it") == runs and len(t.reqs()) == 3 and not os.path.exists(t.base + ".why"), (took, t.live(), t.text()))
+        t.close()
+
+    t = Agent([bash("touch never"), dict(says, delay=8.0), {"content": "went-on"}])
+    t.send("e\r")
+    ok = t.seen("asking the model")
+    time.sleep(READ)
+    t.send("x")
+    try:
+        t.p.wait(3)
+    except subprocess.TimeoutExpired:
+        pass
+    check(tag + "x while the model is asked stops it", ok and t.p.poll() is not None and not t.made("never") and len(t.reqs()) == 2 and not os.path.exists(t.base + ".why"), (t.p.poll(), t.live(), t.text()))
+    t.close()
+
+    t = Agent([bash("touch made-it"), {"status": 400, "content": "no such thing"}, {"content": "over"}])
+    t.send("e\r")
+    ok = t.seen("no answer")
+    check(tag + "a request that fails says so, and the question stays", ok and t.live().get("state") == "waiting" and "the model says" not in t.text(), t.text())
+    time.sleep(READ)
+    t.send("y")
+    check(tag + "... and y still allows it", t.made("made-it", 3), t.live())
+    t.close()
+
+    t = Agent([bash("touch never"), {"content": "went-on"}])
+    t.p.send_signal(signal.SIGSTOP)
+    with open(t.base + ".live", "r+") as f:  # in place: the agent's lock is on this file
+        old = f.read().replace('"explains":1,', "")
+        f.seek(0)
+        f.write(old)
+        f.truncate()
+    ok = not t.seen("never.never", 0.5) and "e ask" not in t.text() and "y allow" in t.text()
+    t.send("e", 0.4)
+    check(tag + "an agent of an older awl, which would take it for a no, is not asked", ok and "older awl" in t.text() and " ask \u203a" not in t.text() and not os.path.exists(t.base + ".answer"), t.text())
+    t.p.send_signal(signal.SIGCONT)
+    t.close()
+
+
 def questions():
     """What a question allows is on the screen or said to be missing, whatever the window does: smaller, a paste, no room at all."""
     for rows, cols, r2, c2 in ((24, 100, 11, 100), (24, 100, 24, 40), (24, 100, 14, 40), (24, 100, 8, 30), (24, 100, 6, 40)):
@@ -13351,6 +13471,7 @@ plain_words()
 early_answers()
 ask_about()
 ask_about_ends()
+ask_about_agent()
 questions()
 question_texts()
 asked_once()

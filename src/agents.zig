@@ -150,7 +150,7 @@ fn write() void {
     wrote = sys.nowNs();
     var b = Buf.init(8192 + now_ask.len * 6); // an escaped byte is at most 6
     defer b.free();
-    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"at\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"doing\":", .{
+    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"at\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"explains\":1,\"doing\":", .{
         linux.getpid(),                                         @tagName(kind),        @tagName(state), cur_step, since,                                       sys.wallSec(),
         if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n, tok_in,          tok_out,  @intFromBool(focus == .in and kind == .tui),
     });
@@ -311,18 +311,91 @@ pub fn drainWatch(fd: sys.fd_t) bool {
     }
 }
 
-fn takeBgAnswer(ap: []const u8) ?tools.Answer {
-    var fb: [16]u8 = undefined;
-    const a = sys.readFile(ap, &fb) catch return null;
+const Reply = union(enum) { answer: tools.Answer, question: []const u8 };
+
+fn takeBgAnswer(ap: []const u8) ?Reply {
+    const S = struct {
+        var fb: [32 << 10]u8 = undefined;
+    };
+    const a = sys.readFile(ap, &S.fb) catch return null;
     var zb: [600]u8 = undefined;
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, ap), 0);
     const c = if (a.len > 0) a[0] else 'n';
+    if (c == 'e') return .{ .question = a[1..] };
     set(.running);
-    return switch (c) {
+    return .{ .answer = switch (c) {
         'y' => .yes,
         'a' => if (tools.asking_once) .yes else .always,
         else => .no,
-    };
+    } };
+}
+
+pub const Exchange = struct {
+    asked: []const u8,
+    said: []const u8 = "",
+    by: enum { nobody_yet, model, awl } = .nobody_yet,
+};
+
+fn writeExchange(x: Exchange) void {
+    var b = Buf.init((x.asked.len + x.said.len) * 6 + 256);
+    defer b.free();
+    b.print("{{\"by\":\"{s}\",\"asked\":", .{@tagName(x.by)});
+    for ([_][]const u8{ x.asked, x.said }, 0..) |s, i| {
+        if (i == 1) b.add(",\"said\":");
+        var m = Buf.init(s.len * 2 + 64);
+        defer m.free();
+        m.add(s);
+        if (redact.on) m.truncate(redact.scan(m.items()).len);
+        bufm.str(&b, m.items());
+    }
+    b.add("}\n");
+    if (!putSidecar(session.path, ".why", b.items())) _ = putSidecar(session.path, ".why", "");
+}
+
+pub fn readExchange(jsonl: []const u8, mem: *Buf) ?Exchange {
+    mem.reset();
+    var pb: [600]u8 = undefined;
+    const f = sys.open(sidecar(jsonl, ".why", &pb), .{ .CLOEXEC = true }, 0) catch return null;
+    defer sys.close(f);
+    var b = Buf.init(mem.cap / 2);
+    defer b.free();
+    while (true) {
+        const dst = b.extend(1 << 16);
+        const n = sys.read(f, dst) catch return null;
+        b.truncate(b.len - (dst.len - n));
+        if (n == 0) break;
+    }
+    var kb: [16]u8 = undefined;
+    const by = std.meta.stringToEnum(@FieldType(Exchange, "by"), field(b.items(), "by", &kb)) orelse return null;
+    const asked = field(b.items(), "asked", mem.extend(b.len));
+    return .{ .asked = asked, .said = field(b.items(), "said", mem.extend(b.len)), .by = by };
+}
+
+var answer_came = false;
+
+fn endExplanation() void {
+    var ab: [600]u8 = undefined;
+    if (answer_came or !sys.exists(sidecar(session.path, ".answer", &ab))) return;
+    answer_came = true;
+    _ = linux.kill(linux.getpid(), .INT);
+}
+
+fn bgExplain(question: []const u8) bool {
+    const agent = @import("agent.zig");
+    const q = if (question.len > 0) question else agent.standard_question;
+    var o = Buf.init(4 << 20);
+    defer o.free();
+    writeExchange(.{ .asked = q });
+    tools.questions_asked += 1;
+    answer_came = false;
+    const tick_was = sys.tick;
+    sys.tick = &endExplanation;
+    const got = agent.explain(q, &o);
+    sys.tick = tick_was;
+    if (answer_came and got != .cancelled) sys.drainSignals();
+    if (got == .cancelled) return answer_came;
+    writeExchange(.{ .asked = q, .said = o.items(), .by = if (got == .answered) .model else .awl });
+    return true;
 }
 
 /// --bg: an approval question. Waits for `<session>.answer` (written by the dashboard), or a stop.
@@ -331,6 +404,8 @@ fn takeBgAnswer(ap: []const u8) ?tools.Answer {
 /// the file every 5 s.
 pub fn bgAsk() tools.Answer {
     _ = putSidecar(session.path, ".answer", ""); // a second y to the last question is no answer to this one
+    _ = putSidecar(session.path, ".why", "");
+    defer _ = putSidecar(session.path, ".why", "");
     ask_mem.reset();
     ask_mem.print("{s}: {s} {s}", .{ tools.ask_reason, tools.ask_tool, tools.ask_text });
     now_ask = ask_mem.items();
@@ -343,8 +418,15 @@ pub fn bgAsk() tools.Answer {
     var db: [400]u8 = undefined;
     const ino = if (session.dirPath(&db)) |d| watchDir(d, linux.IN.CLOSE_WRITE | linux.IN.MOVED_TO | linux.IN.ONLYDIR | linux.IN.DONT_FOLLOW) else -1;
     defer if (ino >= 0) sys.close(ino);
-    if (takeBgAnswer(ap)) |ans| return ans; // written between the unlink and the watch
     while (true) {
+        if (takeBgAnswer(ap)) |r| switch (r) {
+            .answer => |a| return a,
+            .question => |q| {
+                if (bgExplain(q)) continue;
+                set(.running);
+                return .cancel;
+            },
+        };
         var p = [2]linux.pollfd{
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = ino, .events = linux.POLL.IN, .revents = 0 },
@@ -356,7 +438,6 @@ pub fn bgAsk() tools.Answer {
             return .cancel;
         }
         if (ino >= 0 and p[1].revents != 0) _ = drainWatch(ino);
-        if (takeBgAnswer(ap)) |ans| return ans;
     }
 }
 
@@ -552,6 +633,7 @@ pub const Info = struct {
     tin: u64 = 0, // tokens in and out so far
     tout: u64 = 0,
     focused: bool = false, // a TUI whose terminal has the focus
+    explains: bool = false,
     doing_b: [160]u8 = undefined,
     doing_n: usize = 0,
     ask_b: [400]u8 = undefined,
@@ -603,6 +685,7 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     out.tin = @intCast(@max(num(j, "tin"), 0));
     out.tout = @intCast(@max(num(j, "tout"), 0));
     out.focused = num(j, "focused") == 1;
+    out.explains = num(j, "explains") == 1;
     out.ask_n = field(j, "ask", &out.ask_b).len;
     out.doing_n = field(j, "doing", &out.doing_b).len;
     return true;
@@ -1354,7 +1437,7 @@ test "inbox: what a take left behind is read first, and a held lock is waited fo
 /// Remove a session and its sidecars.
 pub fn remove(jsonl: []const u8) void {
     var zb: [600]u8 = undefined;
-    for ([_][]const u8{ ".title", ".live", ".log", ".inbox", ".inbox.taking", ".answer" }) |ext| {
+    for ([_][]const u8{ ".title", ".live", ".log", ".inbox", ".inbox.taking", ".answer", ".why" }) |ext| {
         var pb: [600]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, sidecar(jsonl, ext, &pb)), 0);
     }
