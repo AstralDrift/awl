@@ -2658,7 +2658,7 @@ fn termWatch(ino: i32, d0: []const u8) void {
 
 /// Start the session sandbox unless it is running. null: ready; else why it failed.
 pub fn ready() ?[]const u8 {
-    var again = false;
+    var failed: u8 = 0;
     var moved: u8 = 0;
     while (true) {
         unstarted = false;
@@ -2668,10 +2668,44 @@ pub fn ready() ?[]const u8 {
             moved += 1;
             continue;
         }
-        // A socket or file to mask that went away after awl listed it needs no mask: listed again, once.
-        if (!unstarted or again) return why;
-        again = true;
+        if (!unstarted) return why;
+        failed += 1;
+        if (givesUp(failed, why)) return why;
     }
+}
+
+fn givesUp(failed: u8, why: []const u8) bool {
+    return failed >= startsFor(why);
+}
+
+test "starts that fail in different ways end at the limit too, whatever failed last" {
+    const gone = "the sandbox did not start: bwrap: Can't create file at /srv/x/s: Read-only file system";
+    const other = "the sandbox did not start: bwrap: Creating new namespace failed: No space left on device";
+    for (0..8) |went_away| {
+        var failed: u8 = 0;
+        while (true) {
+            failed += 1;
+            if (givesUp(failed, if (failed <= went_away) gone else other)) break;
+            try t.expect(failed < 6);
+        }
+        try t.expectEqual(@min(6, @max(2, went_away + 1)), failed);
+    }
+}
+
+fn startsFor(why: []const u8) u8 {
+    const a_listed_path_went_away = [_][]const u8{ "bwrap: Can't create file ", "bwrap: Can't mkdir ", "bwrap: Can't find source path ", ": Read-only file system", ": No such file or directory" };
+    for (a_listed_path_went_away) |x| if (std.mem.indexOf(u8, why, x) != null) return 6;
+    return 2;
+}
+
+test "a start that failed on a path that went away is tried six times, any other twice" {
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't create file at /srv/x/s: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't create file /srv/x/s: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Words of another version /srv/x/s: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't mkdir /srv/x/d: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't find source path /srv/x/f: No such file or directory"));
+    try t.expectEqual(2, startsFor("the sandbox did not start: bwrap: setting up uid map: Permission denied"));
+    try t.expectEqual(2, startsFor("the sandbox did not start: bwrap exited"));
 }
 
 const immune_to_signals_from_inside = "--as-pid-1";
