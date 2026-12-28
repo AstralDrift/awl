@@ -5,7 +5,7 @@ Run from the repository root (tests/lint.sh does). tests/textlint_test.sh feeds 
 must reject. Six rules, each one a failure agents and people met as stale prose:
 
   budget   AGENTS.md is at most CAP bytes. Every byte of it is in every agent's context on every
-           turn; an ablation (harness-lab's research/LOG.md, 2026-12-09) found no gain from more.
+           turn; an ablation (2026-12-09) found no gain from more.
            A rule a check can hold goes in tests/lint.sh, not here.
   paths    a repository path in backticks (alone or as a word of a command), or a relative
            markdown link, leads to a file, and a link's #part to a heading there.

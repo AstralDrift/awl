@@ -5,13 +5,7 @@ fewer tokens or less time, is measured in a repository of its own, [harness-lab]
 two builds on Terminal-Bench and DeepSWE tasks, other harnesses beside awl, and the rules for when a difference counts.
 Its [README](https://github.com/AstralDrift/harness-lab#readme) has the commands.
 
-Also there, under [research/](https://github.com/AstralDrift/harness-lab/tree/main/research):
-
-- the log of every experiment on awl up to 2026-12-28: hypothesis, change, result, decision. Read it before you try an idea again.
-- small test sets of how awl behaves: gaps that it notices and passes over, situations in which agents failed their person, and commands
-  that a model judges in the user's place.
-
-awl's own task runner and prompt tuner, which older changelog entries name, are gone. The last commit with them is
+awl's own task runner, prompt tuner and log of experiments, which older changelog entries name, are gone. The last commit with them is
 [`e405d31c`](https://github.com/AstralDrift/awl/tree/e405d31c2a71f22c435c35c8620d01e827c4ee41/arena).
 
 ## What stays in this repository
