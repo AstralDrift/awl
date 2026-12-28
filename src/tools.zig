@@ -101,6 +101,8 @@ pub const Answer = enum { yes, no, always, cancel };
 pub var ask: ?*const fn () Answer = null;
 pub const PlanAnswer = enum { yes_in_auto, yes_in_supervised, again, cancel };
 pub var ask_plan: ?*const fn (plan: *Buf, words: *Buf) PlanAnswer = null;
+pub const max_options = 4;
+pub var ask_question: ?*const fn (question: []const u8, options: []const []const u8, answer: *Buf) bool = null;
 pub var interactive = false;
 /// How a call ended and who decided it, for the session's `tool` record (agent.zig writes it).
 /// `status` is set here only where this file knows better than "ok or failed": a refusal, a
@@ -198,6 +200,34 @@ fn proposePlan(text: []const u8, out: *Buf) error{Cancel}!bool {
         },
     }
 }
+
+fn askQuestion(text: []const u8, options: []const []const u8, out: *Buf) error{Cancel}!bool {
+    const f = ask_question orelse {
+        out.add("not asked: there is no terminal to ask in. Decide yourself, and say what you chose in your reply.");
+        refuse(.no_terminal);
+        return false;
+    };
+    var answer = Buf.init(1 << 20);
+    defer answer.free();
+    ask_tool = "question";
+    ask_text = text;
+    ask_reason = "answer a question";
+    const at = sys.wallMs();
+    const t0 = sys.nowNs();
+    const answered = f(text, options, &answer);
+    verdict.by = .user;
+    recordAnswer(at, t0, "question", if (answered) "answered" else "stop", null);
+    if (!answered) {
+        verdict.status = .skipped;
+        out.add("[interrupted by user]");
+        return error.Cancel;
+    }
+    out.add(answer_mark);
+    out.add(answer.items());
+    return true;
+}
+
+pub const answer_mark = "The user answered: ";
 
 /// Change the mode, with a `mode` record saying who did (`by`: user for /mode, approval for the
 /// "all from now on" answer).
@@ -558,6 +588,7 @@ pub const Tool = enum {
     quota,
     advisor,
     propose_plan,
+    question,
 
     fn on(tool: Tool) bool {
         return switch (tool) {
@@ -567,7 +598,7 @@ pub const Tool = enum {
             .agy => !subagent and agy.path.len > 0,
             .quota => !subagent and !sandbox.no_net and quota.gcp != null,
             .advisor => advisorOn(),
-            .propose_plan => interactive and !subagent,
+            .propose_plan, .question => interactive and !subagent,
         };
     }
     fn text(tool: Tool) []const u8 {
@@ -583,6 +614,7 @@ pub const Tool = enum {
             .quota => schema_quota,
             .advisor => schema_advisor_a ++ schema_advisor_b,
             .propose_plan => schema_propose_plan,
+            .question => schema_question,
         };
     }
     fn required(tool: Tool) []const u8 {
@@ -636,6 +668,9 @@ const schema_advisor_b =
 pub var subagent = false;
 const schema_propose_plan =
     \\{"type":"function","function":{"name":"propose_plan","description":"Plan mode only: hand in your plan and ask the user to approve it. Call it once you have read the code involved and know what to change; not for a question that needs no change. If the user approves, you may change files at once and carry the plan out; if not, the result says what to change in it.","parameters":{"type":"object","properties":{"plan":{"type":"string","description":"the whole plan in Markdown, which the user reads on its own: a title, why, what changes in which files, the steps in order, and how the result is checked"}},"required":["plan"]}}}
+;
+const schema_question =
+    \\{"type":"function","function":{"name":"question","description":"Ask the user one question, only when the answer changes what you do and neither the request nor the code settles it, such as a choice between two designs. Never to ask for permission: awl does that. The user picks an option or types an answer of their own.","parameters":{"type":"object","properties":{"question":{"type":"string","description":"one or two sentences"},"options":{"type":"array","items":{"type":"string"},"description":"2 to 4 short answers, the one you recommend first"}},"required":["question","options"]}}}
 ;
 fn placeOf(comptime s: []const u8, comptime mark: []const u8) usize {
     @setEvalBranchQuota(100_000);
@@ -1106,6 +1141,22 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return r;
         }
         r.ok = try proposePlan(text, out);
+    } else if (tool == .question) {
+        const p = std.json.parseFromSliceLeaky(struct { question: Str, options: []const Str }, a, args, opts) catch return badArgs(out, name, args, &r);
+        const text = std.mem.trim(u8, p.question.v, " \t\r\n");
+        sum(&r, name, "{s}", .{fit.row(text, std.math.maxInt(usize))});
+        var options: [max_options][]const u8 = undefined;
+        var bad = text.len == 0 or text.len > 2000 or p.options.len < 2 or p.options.len > max_options;
+        if (!bad) for (p.options, options[0..p.options.len]) |o, *to| {
+            to.* = std.mem.trim(u8, o.v, " \t\r\n");
+            bad = bad or to.len == 0 or to.len > 400;
+        };
+        if (bad) {
+            out.add("not asked: a question takes at most 2000 bytes and 2 to 4 options of at most 400 bytes each, none of them empty");
+            verdict.status = .invalid;
+            return r;
+        }
+        r.ok = try askQuestion(text, options[0..p.options.len], out);
     } else if (tool == .quota) {
         // Reads the user's own accounts with their own login and changes nothing: no approval. Its result
         // (the project's name and usage) goes to the model's server like any tool result.
@@ -6031,6 +6082,44 @@ test "the agent tool says what a subagent may do: commands in the sandbox, readi
     }
 }
 
+test "question and propose_plan: what cannot be put to the user is said to the model, and nobody is asked" {
+    ui.quiet = true;
+    interactive = true;
+    defer {
+        interactive = false;
+        mode = .auto;
+    }
+    var out = Buf.init(256 << 10);
+    defer out.free();
+    for ([_][]const u8{
+        "{\"question\":\"which?\",\"options\":[\"a\"]}",
+        "{\"question\":\"which?\",\"options\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}",
+        "{\"question\":\"which?\",\"options\":[\"a\",\" \"]}",
+        "{\"question\":\"\",\"options\":[\"a\",\"b\"]}",
+    }) |args| {
+        out.reset();
+        verdict = .{};
+        try t.expect(!(try run("question", args, &out)).ok);
+        try t.expect(verdict.status == .invalid and std.mem.startsWith(u8, out.items(), "not asked: a question takes"));
+    }
+    out.reset();
+    verdict = .{};
+    try t.expect(!(try run("question", "{\"question\":\"which?\",\"options\":[\"a\",\"b\"]}", &out)).ok);
+    try t.expect(verdict.by == .no_terminal and std.mem.startsWith(u8, out.items(), "not asked: there is no terminal"));
+    mode = .plan;
+    var long = Buf.init(64 << 10);
+    defer long.free();
+    long.add("{\"plan\":\"");
+    for (0..propose.max_bytes + 1) |_| long.byte('x');
+    long.add("\"}");
+    for ([_][]const u8{ "{\"plan\":\" \\n\"}", long.items() }, [_][]const u8{ "is empty", "is over 32 KB" }) |args, says| {
+        out.reset();
+        verdict = .{};
+        try t.expect(!(try run("propose_plan", args, &out)).ok);
+        try t.expect(verdict.status == .invalid and std.mem.indexOf(u8, out.items(), says) != null);
+    }
+}
+
 test "every tool on offer is one isTool knows, the unknown tool's text lists and refused arguments describe" {
     const model, const path, const gcp = .{ advisor.model, agy.path, quota.gcp };
     defer {
@@ -6064,7 +6153,7 @@ test "every tool on offer is one isTool knows, the unknown tool's text lists and
             var tb: [32]u8 = undefined;
             try t.expect(std.mem.indexOf(u8, bad.items(), try std.fmt.bufPrint(&tb, ". {s} takes ", .{name})) != null);
         }
-        try t.expectEqual(@as(usize, if (as_sub) 5 else 10) + @intFromBool(with_todo), n);
+        try t.expectEqual(@as(usize, if (as_sub) 5 else 11) + @intFromBool(with_todo), n);
     }
 }
 

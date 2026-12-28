@@ -3330,6 +3330,15 @@ def plan_commands():
 plan_commands()
 
 
+def nth_question(x, n=2, t=6.0):
+    """The nth question is on the screen, long enough for a key to count."""
+    end = time.time() + t
+    while x.out.count(ASKS.encode()) < n and time.time() < end:
+        time.sleep(0.03)
+    time.sleep(READ)
+    return x.out.count(ASKS.encode()) >= n
+
+
 def plan_approval():
     """/plan TASK: the model hands in a plan, the user sends it back, edits it and approves it, and the same turn carries it out."""
     plan = "# Add a flag\n\n1. write `made.txt`"
@@ -3341,14 +3350,6 @@ def plan_approval():
     os.chmod(ed, 0o755)
 
     class Planned(Tui):
-        def asked(self, n, t=8.0):
-            """Question n is on the screen, long enough for a key to count."""
-            end = time.time() + t
-            while self.out.count(ASKS.encode()) < n and time.time() < end:
-                time.sleep(0.03)
-            time.sleep(READ)
-            return self.out.count(ASKS.encode()) >= n
-
         def results(self):
             return [budget.strip(m["content"]) for m in self.reqs()[-1]["messages"] if m["role"] == "tool"]
 
@@ -3360,7 +3361,7 @@ def plan_approval():
 
     x = Planned([made, propose(plan), propose(plan + "\n\nThe old flag stays."), made, {"content": "Carried out."}], EDITOR=ed, VISUAL="")
     x.send("/plan add a flag\r")
-    first = x.asked(1)
+    first = nth_question(x, 1)
     r = x.reqs()[0]
     check("/plan TASK: Plan mode is on and the task goes to the model with it", first and r["messages"][-1]["content"].startswith("[Plan mode is on: ") and r["messages"][-1]["content"].endswith("]\n\nadd a flag"), r["messages"][-1])
     check("propose_plan is offered in a terminal, and a refused write points at it", "propose_plan" in [t["function"]["name"] for t in r["tools"]] and "call propose_plan" in x.results()[0] and not os.path.exists(os.path.join(x.d, "made.txt")), x.results())
@@ -3372,10 +3373,10 @@ def plan_approval():
     x.send("\x15", 0.1)
     x.send("keep the old flag", 0.1)
     x.send("\r")
-    x.asked(2)
+    nth_question(x, 2)
     check("n: the words typed next go back with the plan, and Plan mode stays on", x.results()[-1].endswith("with the whole plan:\nkeep the old flag") and "Plan mode stays on" in x.results()[-1], x.results()[-1])
     x.send("e")
-    x.asked(3)
+    nth_question(x, 3)
     check("e: the plan edited in $EDITOR is shown again and asked about again", "2. by hand" in x.plain() and "this is what you approve now" in x.plain() and len(x.reqs()) == 3, x.plain()[-900:])
     x.send("y")
     x.until("Carried out.", 8)
@@ -3401,10 +3402,10 @@ def plan_approval():
     open(glob.glob(os.path.join(x.sess, "*.plan.md"))[0], "a").write("2. from another window\n")
     time.sleep(READ)
     x.send("m")
-    x.asked(2)
+    nth_question(x, 2)
     check("a plan file changed since it was shown is shown before it can be approved", "from another window" in x.plain() and len(x.reqs()) == 1, x.plain()[-600:])
     x.send("m")
-    again = x.asked(3)
+    again = nth_question(x, 3)
     check("m: Supervised, so the first write asks", again and "each one asks the user" in x.results()[0] and "from another window" in x.results()[0] and not os.path.exists(os.path.join(x.d, "made.txt")), x.results())
     x.send("n")
     x.until("Second try.")
@@ -3415,7 +3416,7 @@ def plan_approval():
 
     x = Planned([propose(plan), {"content": "never"}], AWL_MODE="plan")
     x.send("go\r")
-    x.asked(1)
+    nth_question(x, 1)
     x.send("n", 0.1)
     x.until("say what to change in the plan", 3)
     x.send("half a word", 0.3)
@@ -3427,6 +3428,40 @@ def plan_approval():
 
 
 plan_approval()
+
+
+def question_tool():
+    """The model asks with options: a number or words of one's own answer it, in any mode; nothing pasted does."""
+    ask = lambda q, *o: {"tool_calls": [{"name": "question", "arguments": {"question": q, "options": list(o)}}]}
+    x = Tui([ask("Which store?", "SQLite", "a \x1b[31mred file"), ask("Which name?", "one", "two"), {"content": "turn over"}])
+    results = lambda: [budget.strip(m["content"]) for m in x.reqs()[-1]["messages"] if m["role"] == "tool"]
+    x.send("go\r")
+    shown = x.until(ASKS)
+    rows = x.plain()
+    check("a question lists its options under numbers, with no control character of theirs", shown and re.search(r"\? Which store\?.*1  SQLite.*2  a  \[31mred file.*t  type an answer of your own", rows, re.S) and b"\x1b[31mred" not in x.out, rows[-900:])
+    time.sleep(READ)
+    x.send("3", READ)
+    x.send("\x1b[200~2\n\x1b[201~", READ)
+    check("a number that is no option, and pasted text, answer nothing", len(x.reqs()) == 1, len(x.reqs()))
+    x.send("2")
+    check("a number answers with that option's text", nth_question(x) and results() == ["The user answered: a \x1b[31mred file"], results())
+    x.send("t", 0.1)
+    x.until("type your answer, then Enter", 3)
+    x.send("\x15", 0.1)
+    x.send("\r")
+    back = nth_question(x, 3)
+    check("t, then Enter alone: back to the options", back and len(x.reqs()) == 2, x.plain()[-500:])
+    x.send("t", READ)
+    x.send("neither, call it `three`", 0.1)
+    x.send("\r")
+    x.until("turn over")
+    check("t: the words typed are the answer", results()[-1] == "The user answered: neither, call it `three`", results())
+    log = subprocess.run([AWL, "log", glob.glob(os.path.join(x.sess, "*.jsonl"))[0]], capture_output=True, text=True).stdout
+    check("awl log shows the questions and counts no approval", log.count("the model's question? answered") == 2 and "approvals: 0 yes, 0 no" in log, log[-1500:])
+    x.close()
+
+
+question_tool()
 
 
 def git_login_question():

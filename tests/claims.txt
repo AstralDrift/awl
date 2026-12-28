@@ -17,6 +17,7 @@ tests/tui.py | plan: with {name} a command asks | Plan asks before a command wit
 tests/tui.py | text pasted at the plan does not approve it | no pasted text approves a plan
 tests/tui.py | and a key pressed too early approves nothing | no key pressed too early approves a plan
 tests/tui.py | a plan file changed since it was shown is shown before it can be approved | the plan approved is the one that was shown
+tests/tui.py | a number that is no option, and pasted text, answer nothing | no pasted text answers the model's question
 tests/tui.py | m: Supervised, so the first write asks | an approved plan gives the mode chosen and no more
 src/tools.zig | test "plan mode refuses a guarded file before it asks" | Plan refuses a write or edit to a guarded file without asking
 tests/tui.py | def permission_modes | the four modes: which of an edit, a command, a network: true command and a write outside the project ask, run or are refused (the table in docs/safety.md); outside the project is refused in every mode, Full access too

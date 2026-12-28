@@ -827,6 +827,8 @@ fn runAgent(ed: *Editor) void {
     defer tools.ask = null;
     tools.ask_plan = &askPlan;
     defer tools.ask_plan = null;
+    tools.ask_question = &askQuestion;
+    defer tools.ask_question = null;
     sys.tick = &tick;
     sys.key_fd = terminal.fd;
     agent.steer = &takeQueued;
@@ -1082,6 +1084,39 @@ fn askPlan(plan: *Buf, words: *Buf) tools.PlanAnswer {
             'n' => return if (ownWords("say what to change in the plan, then Enter · Enter alone gives no reason", words)) .again else .cancel,
             else => |pressed| if (path == null or !editedPlan(plan)) return if (pressed == 'y') .yes_in_auto else .yes_in_supervised,
         }
+    }
+}
+
+fn askQuestion(text: []const u8, options: []const []const u8, answer: *Buf) bool {
+    var rows = Buf.init(64 << 10);
+    defer rows.free();
+    var at: [tools.max_options + 1]usize = undefined;
+    for (options, 0..) |o, i| {
+        at[i] = rows.len;
+        _ = fit.addRow(&rows, o, std.math.maxInt(usize));
+    }
+    at[options.len] = rows.len;
+    _ = fit.addRow(&rows, text, std.math.maxInt(usize));
+    const numbers = "1234";
+    var once: [tools.max_options + 2]ui.Key = undefined;
+    for (options, 0..) |_, i| {
+        const o = rows.items()[at[i]..at[i + 1]];
+        once[i] = .{ .key = numbers[i .. i + 1], .short = o, .long = o };
+    }
+    once[options.len] = .{ .key = "t", .short = "type an answer", .long = "type an answer of your own" };
+    once[options.len + 1] = .{ .key = "Esc", .short = "stop", .long = "stop the task" };
+    const question = ui.Question{ .text = "", .head = rows.items()[at[options.len]..], .listed = true, .once = once[0 .. options.len + 2] };
+    var keys: [tools.max_options + 1]u8 = undefined;
+    @memcpy(keys[0..options.len], numbers[0..options.len]);
+    keys[options.len] = 't';
+    while (true) {
+        const pressed = askKey(question, keys[0 .. options.len + 1], "a question") orelse return false;
+        if (pressed != 't') {
+            answer.add(options[pressed - '1']);
+            return true;
+        }
+        if (!ownWords("type your answer, then Enter · Enter alone goes back to the options", answer)) return false;
+        if (answer.len > 0) return true;
     }
 }
 
@@ -2615,7 +2650,7 @@ fn recap() void {
 }
 
 fn planNote() []const u8 {
-    return if (tools.interactive) "[Plan mode is on: files are read-only. First read the code the task touches. Then call propose_plan with the whole plan: the user approves it, edits it or says what to change, and once it is approved you carry it out. A question that needs no change is just answered.]" else "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]";
+    return if (tools.interactive) "[Plan mode is on: files are read-only. First read the code the task touches, and use the question tool when the user's answer would change the plan. Then call propose_plan with the whole plan: the user approves it, edits it or says what to change, and once it is approved you carry it out. A question that needs no change is just answered.]" else "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]";
 }
 
 /// The user picks the mode (/mode, Shift-Tab): the model hears of it with the next message.

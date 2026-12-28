@@ -2679,6 +2679,8 @@ fn callRow(b: []u8) ledger.Row {
         r.verb = "plan";
     } else if (std.mem.eql(u8, name, "propose_plan")) {
         r.verb = "propose";
+    } else if (std.mem.eql(u8, name, "question")) {
+        r.verb = "ask";
     } else if (std.mem.indexOf(u8, name, "__")) |i| r.verb = name[0..i];
     if (inBack()) r.text = r.text[1..];
     return r;
@@ -2995,6 +2997,7 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
     if (total == 0) return "";
     const tail = body[if (std.mem.lastIndexOfScalar(u8, body, '\n')) |i| i + 1 else 0..];
     if (std.mem.eql(u8, name, "agent")) if (subFacts(tail, b)) |s| return s;
+    if (std.mem.eql(u8, name, "question")) return std.fmt.bufPrint(b, "{s}", .{fit.row(answerIn(body), 40)}) catch "";
     if (std.mem.eql(u8, name, "propose_plan")) return std.fmt.bufPrint(b, "approved, in {s}", .{@import("tools.zig").modeName(@import("tools.zig").mode)}) catch "";
     for ([_][]const u8{ "job", "agent" }) |k| {
         var hb: [32]u8 = undefined;
@@ -3010,6 +3013,12 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
         if (std.mem.trim(u8, s, " ").len > 0 and cellsOf(s) <= 32 and !ledger.isSearch(ledger.firstLine(tool_text.items())[0])) return s;
     }
     return std.fmt.bufPrint(b, "{d} line{s}", .{ total, if (total == 1) "" else "s" }) catch "";
+}
+
+fn answerIn(body: []const u8) []const u8 {
+    const mark = @import("tools.zig").answer_mark;
+    const text = if (std.mem.startsWith(u8, body, mark)) body[mark.len..] else body;
+    return text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
 }
 
 fn subFacts(l: []const u8, b: []u8) ?[]const u8 {
@@ -3398,6 +3407,7 @@ const Form = enum { roomy, tight, least, none };
 pub const Question = struct {
     text: []const u8,
     head: []const u8 = "",
+    listed: bool = false,
     why: []const u8 = "",
     once: []const Key = &.{},
     wider: []const Key = &.{},
@@ -3455,7 +3465,7 @@ pub fn offers(key: u8) bool {
     const q = question orelse return false;
     return switch (key) {
         'n' => true,
-        'y', 'm' => q.form != .none,
+        'y', 'm', 't', '1'...'9' => q.form != .none,
         's' => q.left_out and q.form != .none,
         else => q.form == .roomy or q.form == .tight,
     };
@@ -3603,7 +3613,7 @@ fn keyRows(b: *Buf, q: *const Question, w: usize, form: Form) void {
     var nb: [64]u8 = undefined;
     if (q.tall) askWords(b, "↑ ", std.fmt.bufPrint(&nb, "{d} rows: scroll up{s} as far as they are kept", .{ q.above - 1, if (screen.on) " (PgUp)" else "" }) catch "", .you, .ask, w);
     if (roomy) askRow(b, "", .text, .ask, w);
-    keyGroup(b, q.once, roomy, true, w);
+    keyGroup(b, q.once, roomy, !q.listed, w);
     const rest = q.left_out or q.wider.len > 0 and form != .least;
     if (roomy and rest) askRow(b, "", .text, .ask, w);
     if (q.left_out) keyGroup(b, &.{.{ .key = "s", .short = "show the whole change", .long = "show the whole change" }}, roomy, true, w);

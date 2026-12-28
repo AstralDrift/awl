@@ -6,7 +6,7 @@ The model gets seven tools: read, write, edit (one change or an `edits` list, al
 bash (with background jobs; a command still running at its timeout becomes one instead of being
 killed), fetch (a URL as text, saved to a file under /tmp, as much of it as came in two minutes; the same network rules as bash), todo
 (a checklist that survives context trimming) and agent (a subagent, below). In the terminal UI it also gets
-propose_plan (to ask you to approve a plan; [Plan mode](#plan-mode)). Some set-ups add more: agy when
+propose_plan (to ask you to approve a plan; [Plan mode](#plan-mode)) and question (to let you choose; [Questions](#questions)). Some set-ups add more: agy when
 Antigravity's agy CLI is installed ([agy.md](agy.md)), quota when a model account is set up ([quota.md](quota.md)), advisor
 when you name one ([advisor.md](advisor.md)), and the tools of your MCP servers ([settings.md](settings.md#mcp-servers)). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
@@ -366,6 +366,20 @@ without a question while the sandbox holds them ([Safety](safety.md)). When the 
 A model may write its plan as an ordinary reply instead; the turn then ends, and you can tell it to call `propose_plan`. The tool
 is there only in the terminal UI: `awl -p`, background agents and subagents do not have it, nor does awl with piped input. There, in
 Plan mode, the model's reply is the plan.
+
+### Questions
+
+In the terminal UI the model can ask you something with its `question` tool, in every mode, when your answer changes what it does
+and neither your request nor the code settles it:
+
+    ? Where should the cache live?
+      1  in SQLite (recommended)
+      2  in a JSON file
+      t  type an answer of your own
+      Esc  stop the task
+
+A number picks that option. After `t`, type your answer and press Enter; Enter alone goes back to the options. There are 2 to 4
+options, and one question at a time. An answer allows nothing: a command, an edit or the network still asks as the mode says.
 
 ## Planned steps (AWL_PLAN)
 

@@ -66,7 +66,7 @@ pub fn sayApproved(out: *Buf, asks_each_time: bool, edited: ?[]const u8) void {
 pub fn sayAgain(out: *Buf, plan_mode_on: bool, words: []const u8) void {
     out.add("The user did not approve the plan.");
     if (plan_mode_on) out.add(" Plan mode stays on.");
-    if (words.len == 0) return out.add(" They did not say why: ask what to change, or look further, then call propose_plan again.");
+    if (words.len == 0) return out.add(" They did not say why: ask with the question tool what to change, or look further, then call propose_plan again.");
     out.add(" They want this changed; work it in and call propose_plan again with the whole plan:\n");
     out.add(words);
 }
