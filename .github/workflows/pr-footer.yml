@@ -41,7 +41,7 @@ jobs:
           if [ -n "$REVIEW" ]; then TEXT=$TEXT/reviews/$REVIEW method=PUT; fi
           # shellcheck disable=SC2016 # $footer is jq's
           gh api "$TEXT" --jq '
-            "((^|\\s*\\n)\\s*(---\\s*\\n\\s*)?(_?(🤖 ?)?Generated (by|with) \\[[^\\]\\n]*\\]\\([^)\\s]*\\)_?|https://[^\\s/]+/\\S*session_\\w+)[ \\t\\r]*(?=\\n|\\z))+\\s*\\z" as $footer
+            "((^|\\s*\\n)\\s*(---\\s*\\n\\s*)?(_?(🤖 ?)?Generated (by|with) \\[[^\\]\\n]*\\]\\([^)\\s]*\\)_?|https://[^\\s/]+/\\S*session_\\w+))+\\s*$" as $footer
             | (.body // "") | select(test($footer)) | {body: sub($footer; "")}' >edit.json
           if [ -s edit.json ]; then
             gh api -X "$method" "$TEXT" --input edit.json --silent
