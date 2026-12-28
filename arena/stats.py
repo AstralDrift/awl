@@ -13,6 +13,7 @@
                       the leaderboard ranks them
   reliability(b, k)   share of tasks solved on all of their first k attempts, and on at least one,
                       and how many tasks had fewer than k and were left out
+  egress(records, unit)  what the records of the hosts-file check say, in words
 
 An infra failure says nothing about the harness under test (the run stalled before or without
 a model request, or never reached the model), so the reports leave it out of the pass rate and
@@ -172,3 +173,29 @@ def reliability(bench, k=3):
     if not alls:
         return None, None, left
     return sum(alls) / len(alls), sum(anys) / len(anys), left
+
+
+def egress(records, unit, unseen="unknown"):
+    """What the records of the hosts-file check say, in words, each state with its own count. records: (run, record)
+    pairs; a record is {"mapped": [names], "not_mapped": [names]}, as arena/harbor/host-egress.sh and awl_agent.py
+    write it. A run without one is `unseen`."""
+    n, ok, bad = 0, 0, []
+    for run, r in records:
+        n += 1
+        yes, no = (r.get("mapped"), r.get("not_mapped")) if isinstance(r, dict) else (None, None)
+        if not (isinstance(yes, list) and isinstance(no, list)):
+            continue
+        if no:
+            bad.append(f"{run}: {len(no)} of {len(no) + len(yes)} names not mapped")
+        elif yes:
+            ok += 1
+    if not (ok or bad):
+        return unseen
+    left = n - ok - len(bad)
+    return "; ".join([f"verified for {ok} of {n} {unit}"] * (ok > 0)
+                     + [f"failed for {len(bad)} of {n} {unit} ({', '.join(sorted(bad))})"] * (len(bad) > 0)
+                     + [f"{unseen} for {left} of {n} {unit}"] * (left > 0))
+
+
+# goes with any answer but "unknown"
+EGRESS_NOTE = "(the map: GitHub and Hugging Face hosts at 127.0.0.1 in /etc/hosts; a raw IP is not blocked)"

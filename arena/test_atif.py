@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,9 @@ def adapter_instruction(W):
 
         def __init_subclass__(cls, **kw):
             pass
+
+        async def setup(self, environment):
+            environment.installed = True
 
         async def exec_as_agent(self, environment, command, env=None):
             environment.env = env
@@ -136,6 +140,33 @@ def adapter_instruction(W):
               env.env["AWL_SYSTEM"] == "/installed-agent/system" and copy.read_bytes() == prompt.read_bytes()
               and copy.stat().st_mode & 0o777 == 0o644, env.env)
         check("Harbor adapter: AWL_PLAN reaches awl as other settings do", env.env.get("AWL_PLAN") == "on", env.env)
+
+        names = re.findall(r'"([^":]+):127', (HERE / "harbor/gateway-net.yaml.in").read_text())
+        mapped = "127.0.0.1\tlocalhost\n" + "".join(f"127.0.0.1\t{n}\n" for n in names)
+
+        def seen(cls, hosts):
+            """egress.json as this agent's setup leaves it for a container with this /etc/hosts (None: it cannot be read)."""
+            class Container:
+                async def exec(self, command, user=None, timeout_sec=None):
+                    if hosts is None:
+                        raise RuntimeError("Command timed out")
+                    return types.SimpleNamespace(stdout=hosts, stderr="", return_code=0)
+
+            agent, env = cls(), Container()
+            agent.logs_dir = Path(tempfile.mkdtemp(dir=W)) / "agent"
+            asyncio.run(agent.setup(env))
+            f = agent.logs_dir.parent / "egress.json"
+            return env.installed, json.loads(f.read_text()) if f.exists() else None
+
+        for cls in (awl_agent.Awl, awl_agent.MiniSweAgentFixed, awl_agent.HermesFixed, awl_agent.PiFixed, awl_agent.OpenCodeLocal):
+            got = seen(cls, mapped)
+            check(f"Harbor adapter: {cls.__name__} records the hosts its container maps",
+                  "github.com" in names and got == (True, {"mapped": names, "not_mapped": []}), got)
+        got = seen(awl_agent.Awl, mapped.replace("127.0.0.1\thf.co\n", "# 127.0.0.1 hf.co\n") + "140.82.112.3 x github.com\n")
+        check("Harbor adapter: a name with no address or a second one is recorded as not mapped, and the setup goes on",
+              got[0] and got[1]["not_mapped"] == ["github.com", "hf.co"] and len(got[1]["mapped"]) == len(names) - 2, got)
+        logging.getLogger("awl").setLevel(logging.CRITICAL)
+        check("Harbor adapter: a container that cannot be read leaves no record, and the setup goes on", seen(awl_agent.Awl, None) == (True, None))
     finally:
         sys.path.remove(str(HERE / "harbor"))
         os.environ.clear()

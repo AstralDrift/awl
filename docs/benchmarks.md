@@ -87,6 +87,11 @@ no model.
 - Work happens in `/tmp/awl-arena/<timestamp>/`, outside the repository, so no harness reads this
   repo's `AGENTS.md`. Results go to `arena/results/` (not tracked). Session files stay in each
   run's own home, `/tmp/awl-arena/<timestamp>/<run>.home/.local/state/awl-arena/`, not in the repository.
+- The first line of a results file has awl's context strategy (`context`: fresh or compact, `AWL_ELIDE`, `AWL_RESET_AT`);
+  `tb.sh` writes it to `arena/results/tb/egress/JOB.jsonl`. `run.py`, `tb.sh` and `overnight.sh` do not start when
+  the retired context mode ([settings.md](settings.md), beside `AWL_RESET_AT`) is set and the awl they would run does
+  not know it, as every awl after v0.8.0: both arms of such an A/B would be the same. `arena/ctx_ab.py`, the table for
+  that A/B, is kept for results of awl up to v0.8.0.
 - `arena/paths.py SESSIONS` reads those session files and reports desire paths: bash that
   redoes `read`, `edit`, `fetch` or a background job; the same command shape in several
   runs; a sandbox, mode or `no_terminal` refusal followed by a different command that
@@ -95,7 +100,9 @@ no model.
   `python3 arena/test_paths.py` checks the detectors on fixtures.
 - Each harness process maps GitHub and Hugging Face hosts to `127.0.0.1` for that run.
   Task setup and the check stay outside that map. The model proxy stays on `127.0.0.1`.
-  A request to the raw IP is not stopped by the hosts-file map.
+  A request to the raw IP is not stopped by the hosts-file map. What the map held as the harness
+  started is kept in the run's row (`egress`), and `report.py`'s `arena egress` line counts the runs it was
+  verified and failed for. Runs without a record, such as those of older results files, are `unknown`.
 - Every task prompt, checker and expected file carries the canary in `arena/canary.txt`. Adapters
   strip it before the harness sees the prompt.
 
@@ -128,7 +135,14 @@ Needs [Harbor](https://github.com/harbor-framework/harbor) and Docker.
   `127.0.0.1`, so a trial cannot fetch public tests. terminus-2 runs on the host:
   `arena/harbor/host-egress.sh` maps those names to `127.0.0.1` for that `harbor run` only.
   `harbor dataset download` is unchanged. The model proxy stays on `127.0.0.1`.
-  `tb_report.py` prints that restriction. Arena harnesses use the same hosts-file map for each run.
+  Arena harnesses use the same hosts-file map for each run. `tb_report.py` states the map per job, on its
+  `trial egress` line, only as far as there is a record of it:
+  - `configured`: the hosts `tb.sh` set, written before the run to `arena/results/tb/egress/JOB.jsonl`.
+  - `verified` or `failed`: what each task container's `/etc/hosts` held as the agent was about to start, from
+    `egress.json` in the trial's folder. A failed check names the trial and does not change its result.
+  - terminus-2 has no adapter here, so its containers are `configured, not observed`. The host side, where it
+    runs, is checked by `host-egress.sh` and reported apart, from the second line of `JOB.jsonl`.
+  - `unknown`: no record, as for jobs from before these records and jobs that `tb.sh` did not start.
 - Settings (environment): `TB_N` concurrent trials (default 1), `TB_TASKS` the task directory
   (another set, such as Terminal-Bench 2.1), `TB_UPSTREAM=openrouter` for OpenRouter in place of
   Local AI, with `TB_MODEL` (the model id), `TB_PROVIDER` (pin one provider) and `TB_BUDGET`
@@ -232,7 +246,7 @@ says whether the gap was handled; a reader who does not see the arm says whether
 These tasks were made for the doubts, a setting of v0.9.0 and v0.10.0 that is gone: awl collected the guesses and open questions that the
 model wrote down, and handed them back before the run ended. On 21 benchmark tasks, one try each, 11 were solved without them, and 11 and 10
 with two versions of them; the version that stayed took 41% more tokens. The model usually saw the open point itself. What it lacked was evidence, and
-the same point handed back gave it none. The last commit with them is `68e016a5`; the runs are in [arena/LOG.md](../arena/LOG.md) (2026-12-26 and 27).
+the same point handed back gave it none. The last commit with them is `bca08a39`; the runs are in [arena/LOG.md](../arena/LOG.md) (2026-12-26 and 27).
 
 ## A model as judge of network commands (`arena/judge`)
 

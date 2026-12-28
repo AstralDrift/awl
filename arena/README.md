@@ -3,6 +3,8 @@
 `arena/` holds the task runner, reports, and the scripts that measure a change to awl.
 How to run a tier: [docs/benchmarks.md](../docs/benchmarks.md).
 
+`python3 arena/measure_spans.py [AWL]`: what the times in awl's session file cover, beside a clock outside awl. No model; run it on a quiet machine.
+
 ## Mining sessions (`arena/mine.py`)
 
     python3 arena/mine.py SESSIONS... [--by model,tier,task] [--results FILE]
@@ -18,6 +20,10 @@ The last month of arena sessions is not in this tree. Those tables belong under
 `arena/notes/` and are tracked in
 [#162](https://github.com/AstralDrift/awl/issues/162). A cloud run does not have
 the session files.
+
+## Measuring request writes
+
+`python3 arena/measure_http.py [AWL]`: does awl send its HTTP request in small writes, and would one write be faster (#422). No model.
 
 ## Rules for using a detector
 
@@ -44,3 +50,7 @@ to `trajectory.json`. Offline:
 Scan one finished arena job (needs a live model run first; CI does not run this):
 
     uvx atif-scan@latest arena/results/tb/jobs/JOB
+
+## Measuring `/undo`
+
+`python3 arena/measure_undo.py` measures what the snapshots for `/undo` add to a command in trees of 100, 10k and 100k files (no model; run it on a quiet machine).

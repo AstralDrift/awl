@@ -57,6 +57,14 @@ expect fail "a setting src/ does not read is rejected" "docs/guide.md names AWL_
 
 tree
 # shellcheck disable=SC2016
+echo '`AWL_CTX_MODE` has no effect.' >docs/settings.md
+expect pass "docs/settings.md may say what became of a removed setting"
+# shellcheck disable=SC2016
+echo 'Set `AWL_CTX_MODE`.' >>docs/guide.md
+expect fail "and no other file may name it" "docs/guide.md names AWL_CTX_MODE, which src/ does not read"
+
+tree
+# shellcheck disable=SC2016
 echo 'Run `zig build bench` first.' >>README.md
 expect fail "a build step that does not exist is rejected" 'README.md names `zig build bench`, which build.zig does not define'
 
