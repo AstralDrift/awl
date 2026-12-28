@@ -46,3 +46,7 @@ to `trajectory.json`. Offline:
 Scan one finished arena job (needs a live model run first; CI does not run this):
 
     uvx atif-scan@latest arena/results/tb/jobs/JOB
+
+## Measuring `/undo`
+
+`python3 arena/measure_undo.py` measures what the snapshots for `/undo` add to a command in trees of 100, 10k and 100k files (no model; run it on a quiet machine).
