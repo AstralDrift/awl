@@ -28,6 +28,9 @@ import prompt_text
 
 AWL = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Capitals only in the names of temporary folders: awl shows its folder in the window's title, and a check that waits
+# for "r1" or "ok" on the screen must not find it in "tmpr1lpdldb" there, before the reply it waits for.
+tempfile._RandomNameSequence.characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 W = tempfile.mkdtemp()
 fails = 0
 os.environ["XDG_RUNTIME_DIR"] = W  # awl writes nothing to the real /run/user/UID
