@@ -4669,7 +4669,7 @@ stop
 mask() {
   sed -E -e "s#$W#W#g" -e 's/[0-9]{8}-[0-9]{6}-[0-9]+/SESSION/g' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2})?/DATE TIME/g' \
     -e 's/^([ ]*)[0-9]{2}:[0-9]{2}:[0-9]{2}  /\1HH:MM:SS  /' -e 's/[0-9]+(\.[0-9])?(ms|s)\b/DUR/g' -e 's/DUR +proj/DUR proj/' -e 's/ \(first (visible )?token DUR(, [0-9]+ tok\/s)?\)//' \
-    -e 's/127\.0\.0\.1:[0-9]+/127.0.0.1:PORT/' -e 's/\(pid [0-9]+\)/(pid P)/' -e 's#/tmp/awl-[0-9]+-[0-9a-z]+\.log#/tmp/awl-P-N.log#' -e 's/pkill -s [0-9,]+/pkill -s P/' \
+    -e 's/127\.0\.0\.1:[0-9]+/127.0.0.1:PORT/' -e 's/\(pid [0-9]+\)/(pid P)/' -e 's#/tmp/awl-[0-9]+-[0-9a-z]+\.log#/tmp/awl-P-N.log#' -e 's/pkill -s [0-9]+/pkill -s P/' \
     -e 's/^(HH:MM:SS  awl) [0-9.]+ \(([0-9a-f]+|unknown)\)/\1 VERSION (COMMIT)/'
 }
 got=$(XDG_STATE_HOME=$W/lg/state TZ=UTC NO_COLOR=1 "$AWL" log 2>&1 | mask)

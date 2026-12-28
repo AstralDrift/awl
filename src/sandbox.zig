@@ -3814,8 +3814,9 @@ pub fn sayLeader(fd: i32, pid: i32) void {
 
 pub fn leaderEnds(pid_fd: i32, cmd: [*:0]const u8) void {
     const leader = linux.getpid();
-    const stops_own_group = std.mem.indexOf(u8, std.mem.span(cmd), "-$$") != null;
-    const pid_rc = if (stops_own_group) null else linux.syscall5(.clone, linux.CLONE.PARENT | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
+    const text = std.mem.span(cmd);
+    const stays = std.mem.indexOf(u8, text, "setsid") == null or std.mem.indexOf(u8, text, "-$$") != null;
+    const pid_rc = if (stays) null else linux.syscall5(.clone, linux.CLONE.PARENT | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
     if (pid_rc != 0) {
         const cloned = pid_rc != null and linux.errno(pid_rc.?) == .SUCCESS;
         sayPids(pid_fd, "{d},{d} ", .{ leader, if (cloned) @as(i32, @intCast(pid_rc.?)) else leader });

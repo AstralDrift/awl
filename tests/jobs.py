@@ -205,7 +205,7 @@ for box in "off", "on":
                 said = r.results()
                 assert not last or "beats 0\n" in said[2], (k, said[0], said[2])
                 assert not beating(r) and os.path.exists(f"{r.d}/clean"), (k, "the end of the run", bool(last), os.path.exists(f"{r.d}/clean"))
-                assert r.rc == 1 and re.search(r"top it with: pkill -s \d+,\d+", said[0]), (k, r.rc, said[0])
+                assert r.rc == 1 and re.search(r"top it with: pkill -s \d+$", budget.strip(said[0]).rstrip("]")), (k, r.rc, said[0])
         seen = []
         r = Run(bash(BEATS), {"content": "x"}, interrupt="up", during=lambda r, pid: seen.extend(beating(r)), env={"AWL_SANDBOX": box})
         assert r.rc == 130 and seen and not beating(r), (r.rc, seen, "goes on after Ctrl-C")
@@ -248,10 +248,11 @@ def no_pkill():
     os.mkdir(f"{W}/busy")
     shutil.copy("/bin/true", f"{W}/busy/busybox")
     os.symlink("busybox", f"{W}/busy/pkill")
-    for box, path in ("off", "/nonexistent"), ("off", f"{W}/busy"), ("on", "/nonexistent"):
-        r = Run(bash("/bin/sleep 5", background=True), bash("/bin/sleep 5", timeout=1), FAIL, env={"AWL_SANDBOX": box, "PATH": path})
-        for x in r.results():
-            assert re.search(r"top it with: kill -- -\d+ -\d+", x) or box == "on" and x.startswith("not run: "), (box, x)
+    for box, path, stop in ("off", "/nonexistent", "kill -- -"), ("on", "/nonexistent", "kill -- -"), ("off", f"{W}/busy", "pkill -s "):
+        env = {"AWL_SANDBOX": box, "PATH": path}
+        r = Run(bash("/bin/sleep 5", background=True), bash("/bin/sleep 5", timeout=1), bash("/usr/bin/setsid /bin/sleep 5", background=True), FAIL, env=env)
+        for x, how in zip(r.results(), (stop + r"\d+\b(?! -)", stop + r"\d+\b(?! -)", r"kill -- -\d+ -\d+")):
+            assert re.search("top it with: " + how, x) or box == "on" and x.startswith("not run: "), (box, path, x)
 
 
 @check("a run that fails stops what a background command left in a session of its own when it ended")
@@ -376,7 +377,7 @@ def full():
     stopped(r, "slow")
 
 
-GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: pkill -s \d+,\d+\]"
+GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: pkill -s \d+\]"
 
 
 @check("a command past its timeout that sent its output elsewhere: the result says so, nothing copies it, and it is a job like any other")

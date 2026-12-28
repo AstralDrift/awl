@@ -3702,7 +3702,9 @@ const Said = struct {
     fn stopWith(said: *const Said, b: *[64]u8, kill_it: []const u8, shown: linux.pid_t) []const u8 {
         if (sandbox.on and sandbox.backend == .docker) return std.fmt.bufPrint(b, "{s}{d}", .{ kill_it, shown }) catch unreachable;
         const sid = said.session orelse shown;
-        if (inPath("pkill", sys.getenv("PATH") orelse "")) return std.fmt.bufPrint(b, "pkill -s {d},{d}", .{ sid, shown }) catch unreachable;
+        const pkill = inPath("pkill", sys.getenv("PATH") orelse "");
+        if (sid == shown) return std.fmt.bufPrint(b, "{s}{d}", .{ if (pkill != .none) "pkill -s " else "kill -- -", shown }) catch unreachable;
+        if (pkill == .full) return std.fmt.bufPrint(b, "pkill -s {d},{d}", .{ sid, shown }) catch unreachable;
         return std.fmt.bufPrint(b, "kill -- -{d} -{d}", .{ sid, shown }) catch unreachable;
     }
 };
@@ -3735,7 +3737,7 @@ fn passOn(pid_fd: i32, cmd: [*:0]const u8) void {
     sandbox.leaderEnds(pid_fd, cmd);
 }
 
-fn inPath(name: []const u8, path: []const u8) bool {
+fn inPath(name: []const u8, path: []const u8) enum { none, busybox, full } {
     var dirs = std.mem.splitScalar(u8, path, ':');
     while (dirs.next()) |d| {
         var b: [linux.PATH_MAX]u8 = undefined;
@@ -3743,9 +3745,9 @@ fn inPath(name: []const u8, path: []const u8) bool {
         if (d.len == 0 or linux.errno(linux.access(p, linux.X_OK)) != .SUCCESS) continue;
         var to: [linux.PATH_MAX]u8 = undefined;
         const n = sys.check(linux.readlink(p, &to, to.len)) catch 0;
-        return !std.mem.endsWith(u8, to[0..n], "busybox");
+        return if (std.mem.endsWith(u8, to[0..n], "busybox")) .busybox else .full;
     }
-    return false;
+    return .none;
 }
 
 /// Take over a command that is still running at its timeout as a background job: a drainer process keeps copying
@@ -6185,10 +6187,10 @@ test "background jobs: waitJobs returns the exit notice, or nothing at its limit
 }
 
 test "inPath: a file that can run, in any folder of the list" {
-    try t.expect(inPath("sh", "/nonexistent::/bin"));
-    try t.expect(!inPath("passwd", "/etc"));
-    try t.expect(!inPath("sh", "/nonexistent"));
-    try t.expect(!inPath("sh", ""));
+    try t.expect(inPath("sh", "/nonexistent::/bin") != .none);
+    try t.expect(inPath("passwd", "/etc") == .none);
+    try t.expect(inPath("sh", "/nonexistent") == .none);
+    try t.expect(inPath("sh", "") == .none);
 }
 
 test "agent stop: an id that is not running" {
