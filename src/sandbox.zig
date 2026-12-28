@@ -4248,7 +4248,7 @@ pub fn guardedPath(abs: []const u8) bool {
     for (guarded) |g| {
         const at = guardedAt(&pb, g) orelse continue;
         if (std.mem.eql(u8, g, "/HEAD")) continue;
-        if (under(p, at) or under(p, resolve(at, &lb))) return true; // (AGENTS.md can be a link to CLAUDE.md)
+        if (under(p, at) or under(p, resolve(at, &lb))) return true;
     }
     // a nested AGENTS.md (or GEMINI.md) is loaded by every session started in or below its folder
     return under(p, root) and (std.mem.endsWith(u8, p, "/AGENTS.md") or std.mem.endsWith(u8, p, "/GEMINI.md"));

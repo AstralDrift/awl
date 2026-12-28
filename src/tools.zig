@@ -2555,9 +2555,6 @@ const Keys = struct {
     }
 };
 
-/// Argument names that other harnesses' tools use (Claude Code's file_path, old_str, cmd …): read, write, edit and
-/// bash run the call as if it had used awl's own, in every object of it (edits' items too), unless that object also
-/// has awl's name, or an earlier key of it was already renamed to it. The session keeps the call as the model wrote it.
 const arg_aliases = [_][2][]const u8{
     .{ "file_path", "path" },      .{ "filePath", "path" },       .{ "absolute_path", "path" },      .{ "filename", "path" },
     .{ "file", "path" },           .{ "cmd", "command" },         .{ "script", "command" },          .{ "old_str", "old_string" },

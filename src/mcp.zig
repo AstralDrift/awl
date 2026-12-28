@@ -5,7 +5,6 @@
 //! a command with the network is (tools.zig: mcpApproved), why AWL_NETWORK=off starts none, and
 //! why awl reads configs and finds programs only where the model's commands cannot write.
 //!
-//! Config, the shape Claude Desktop, Cursor and others use:
 //!   {"mcpServers": {"NAME": {"command": "npx", "args": ["-y", "pkg"], "env": {"K": "V"}}}}
 //! from AWL_MCP (a file, or off), else $XDG_CONFIG_HOME/awl/mcp.json (~/.config/awl/mcp.json). A
 //! project's .agents/mcp.json is not read: its servers would run the project's code (a script, its
