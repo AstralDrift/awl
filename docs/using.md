@@ -5,7 +5,8 @@ Everything the TUI does. `/help` inside awl shows the keys and commands.
 The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
 killed), fetch (a URL as text, saved to a file under /tmp, as much of it as came in two minutes; the same network rules as bash), todo
-(a checklist that survives context trimming) and agent (a subagent, below). Some set-ups add more: agy when
+(a checklist that survives context trimming) and agent (a subagent, below). In the terminal UI it also gets
+propose_plan (to ask you to approve a plan; [Plan mode](#plan-mode)) and question (to let you choose; [Questions](#questions)). Some set-ups add more: agy when
 Antigravity's agy CLI is installed ([agy.md](agy.md)), quota when a model account is set up ([quota.md](quota.md)), advisor
 when you name one ([advisor.md](advisor.md)), and the tools of your MCP servers ([settings.md](settings.md#mcp-servers)). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
@@ -63,6 +64,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/effort [LEVEL]` | reasoning effort for this session, from the next request on (`off` sends none; `default` returns to `--effort`, `AWL_REASONING` and the profile; no argument shows the current one, and says when the server refused it). A level typed while awl works counts after that turn, for what you typed behind it too. It lasts through `/new`, `/resume`, `/rewind` and `/fork` until awl exits; `awl -c` and `awl -r` start without it |
 | `/advisor [NAME]` | the advisor and the calls left for this prompt; NAME changes its model, `on` and `off` allow or refuse calls ([advisor.md](advisor.md)) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
+| `/plan [TASK]` | turn Plan mode on, and send TASK: the model plans first and asks before it changes a file ([Plan mode](#plan-mode)); in Plan mode without TASK, show the plan |
 | `/approve [safe\|off]` | `safe`: commands that awl knows to destroy nothing run without asking, with the network too: fetches, installs, reads, an ordinary `git push` that needs no login. The others ask, and the question says why. Shows it with no argument. It lasts through `/new` and `/resume` until awl exits; `AWL_APPROVE=safe` has it on from the start ([Safety](safety.md#safe-commands-without-a-question)) |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits, in this conversation |
@@ -342,6 +344,48 @@ of a conversation that is not open here, send the whole conversation again, sinc
   (its parent continues it), a session file over 1 GB, and one that could not be saved whole. When the copy does
   not fit on the disk, nothing of it is left and you stay where you were.
 
+## Plan mode
+
+`/plan TASK` lets the model look around first and change nothing until you agreed to its plan. (`/plan` alone,
+`/mode plan`, Shift-Tab and `AWL_MODE=plan` turn the mode on too.) Files are read-only, and commands and subagents run
+without a question while the sandbox holds them ([Safety](safety.md)). When the model knows what to do, it calls its
+`propose_plan` tool: the plan is shown, and awl asks:
+
+    ? Carry out this plan?
+      y  yes, in Auto
+      m  yes, in Supervised: each change and command asks
+      n  keep planning, and say what to change
+      Esc  stop the task
+
+      e  edit the plan in your editor
+
+- After `y` or `m` the mode changes and the model carries the plan out in the same turn.
+- After `n`, type what should change and press Enter; Enter alone gives no reason. The model works it in and asks again.
+- `e` opens the plan in `$VISUAL` or `$EDITOR`. The edited plan is shown, and awl asks again. The model gets your version.
+- The plan is kept beside the session as `<time>.plan.md` and deleted with it. `/plan` in Plan mode shows it. When the
+  file has changed by the time you press `y` or `m`, awl first shows what it says now and asks again. When awl cannot save the
+  session there is no file and no `e`.
+- The approved plan stays with the model through a [context reset](#long-sessions). A new plan you approve takes its place, `/new` ends it.
+- A plan is at most 32 KB.
+
+A model may write its plan as an ordinary reply instead; the turn then ends, and you can tell it to call `propose_plan`. The tool
+is there only in the terminal UI: `awl -p`, background agents and subagents do not have it, nor does awl with piped input. There, in
+Plan mode, the model's reply is the plan.
+
+### Questions
+
+In the terminal UI the model can ask you something with its `question` tool, in every mode, when your answer changes what it does
+and neither your request nor the code settles it:
+
+    ? Where should the cache live?
+      1  in SQLite (recommended)
+      2  in a JSON file
+      t  type an answer of your own
+      Esc  stop the task
+
+A number picks that option. After `t`, type your answer and press Enter; Enter alone goes back to the options. There are 2 to 4
+options, and one question at a time. An answer allows nothing: a command, an edit or the network still asks as the mode says.
+
 ## Planned steps (AWL_PLAN)
 
 With `AWL_PLAN=on` the bash tool takes `then`: up to 8 commands the model already knows it will run
@@ -415,8 +459,8 @@ under it), the build caches and `AWL_SANDBOX_WRITE` stay writable. Its commands 
 the tool result (replies with no text, an answer left in the reasoning, are asked for again like any empty
 reply, and the third comes back as its error, `no answer was received`, not an earlier reply's text), so the files it read cost the main conversation nothing. Agent calls next to each other
 in one reply run at once (three of 1 s take about 1 s), after every call before them and before any
-after them, so they see the reply's earlier writes; not when each needs a yes: in ask and plan mode awl
-asks before it starts one, one call at a time. A last line gives its requests, its tokens and its
+after them, so they see the reply's earlier writes; not when each needs a yes: in ask mode, and in plan mode where commands ask too
+([Safety](safety.md)), awl asks before it starts one, one call at a time. A last line gives its requests, its tokens and its
 session file; the model passes that file as `session` to ask a follow-up, also for the part of an
 answer over 64 KB that was cut. Only a subagent of the current conversation can be continued (its session file, however `-r`
 named it, or one it was rewound from), and one
@@ -515,7 +559,7 @@ talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 | Where | What |
 |---|---|
 | `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation: the messages, and between them records of when each prompt, request and tool call happened, how it ended and who decided (`awl log` reads them back, [log.md](log.md)). Credentials in tool output are `[REDACTED]` ([safety.md](safety.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
-| next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions |
+| next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer`, `.plan.md` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions; the latest plan the model proposed, credentials `[REDACTED]` as in the session ([Plan mode](#plan-mode)) |
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
 | `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days (of a link: its target as text, in `<name>.link-target`). What you put there yourself stays |
@@ -662,7 +706,7 @@ the subject. awl also asks for the final answer again, in full, since the new on
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
   limit=…)`), every tool result ends with the run's time and the context used (the server's last count and an estimate of what came since, this result included; before any count, bytes / 4), and at 85% (`AWL_RESET_AT`; or when
   the server says the request is too long: a 413, or a 400, a 422 or an error event in the stream that says so;
-  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task (whole, or its start and end when it is long, as below) and in the same message one note naming the view, the checklist, the files
+  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task (whole, or its start and end when it is long, as below) and in the same message one note naming the view, the [plan](#plan-mode) you approved last (at most an eighth of the window), the checklist, the files
   read and changed, the user's messages since the task that would be dropped (the newest of them whole, or when awl estimates it at over a third of the window by its start and end, with the lines of the view that hold all of it: the estimate is by words, so by the server's count the limit falls between a quarter and a half of the window; the earlier ones in 16 KB together, less
   in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session starts from the server's last
   count in its file (with none, from bytes / 4); one that is already over the reset point does this before its first request.
@@ -696,7 +740,7 @@ the subject. awl also asks for the final answer again, in full, since the new on
   one a command wrote with its old time stamp kept (`cp -p`, `tar x`, `rsync -a`). The model's newest words
   among the dropped messages (its text, or its reasoning when it wrote none) come last in `<last-progress>`,
   introduced as quoted words, not instructions, up to 400 bytes, cut at the front, with the note's own markers in them defused. The lists hold up to 64 files each.
-- In a session that is not saved there is no view: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist, the user's messages since the task and the newest
+- In a session that is not saved there is no view: at the same points the model instead summarizes the work and awl continues from the task, the summary, the plan you approved last, the checklist, the user's messages since the task and the newest
   messages.
 - Transient model errors (connection loss, a reply that ends without a `finish_reason`, `[DONE]` or its token usage after the last piece, or whose `finish_reason` is `error`, `abort` or `insufficient_system_resource`, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). A reply cut off mid-stream (the connection lost, an error event) is retried too, whole: nothing of it is kept or run, and the note says the text shown so far is dropped. `awl -p` that has printed some of its text (not with `--output-format json`) fails instead, as stdout cannot take it back. No tool call of a reply that failed runs, even one that came whole: the server says the reply is broken, so more calls may be missing. A `finish_reason` of `content_filter` is not retried: the run fails and says so; any other value ends the reply. After a failed connect the server's name is looked up again. Ctrl-C stops a wait, that lookup's too.
 - A reply with no text and no tool call (an empty one, or one whose answer stayed in its reasoning; a tool call

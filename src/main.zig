@@ -409,6 +409,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
     if (ctx_override > 0) agent.setWindow(ctx_override);
     tools.jobs_outlive = prompt != null and !bg and !tools.subagent and !@import("sandbox.zig").on;
+    tools.interactive = prompt == null and sys.isatty(sys.stdin) and sys.isatty(sys.stdout);
     agent.init(cwd);
     defer tools.killJobs();
     ui.cwd = cwd; // main's buffer lives as long as the program
@@ -708,6 +709,7 @@ pub fn gatewayKey(buf: []u8) ?[]const u8 {
 
 test {
     _ = @import("plan.zig");
+    _ = @import("propose_test.zig");
     _ = @import("wrap.zig");
     _ = @import("lex.zig");
     _ = @import("look.zig");
