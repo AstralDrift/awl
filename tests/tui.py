@@ -1582,12 +1582,13 @@ def reset_carry():
         ran = [say("TASK-ONE", "r-one"), say("TASK-TWO", "r-two"), say("TASK-THREE", "r-three"), say("/model other-model", "model: other-model"),
                say("TASK-FOUR", "r-four"), say("/new", "new conversation\x1b"), say("TASK-FIVE", "r-five")]
         reqs = [json.loads(l)["messages"] for l in log_lines(log)]
-        notes = [b[2]["content"] for a, b in zip(reqs, reqs[1:]) if 2 < len(b) < len(a)]  # each reset's first request
+        note = lambda m: m[1]["content"].partition("\n\n")[2]
+        notes = [note(b) for a, b in zip(reqs, reqs[1:]) if len(b) < len(a) and note(b)]  # each reset's first request
         said = [(n.startswith("[Context reset:"), n.count("TASK-TWO"), n.count("TASK-THREE"), n.count("port the parser")) for n in notes]
         check("each reset keeps the prompts no longer in the conversation and the checklist once; /new ends both",
               all(ran) and said == [(True, 1, 0, 1), (True, 1, 0, 1), (True, 1, 1, 1), (True, 1, 1, 1), (True, 0, 0, 0)], (ran, said))
         last = [m for m in reqs if m[-1]["content"] == "TASK-FOUR"]
-        check("a reset's note stays through /model", len(last) == 1 and "TASK-THREE" in last[0][2]["content"], len(last))
+        check("a reset's note stays through /model", len(last) == 1 and "TASK-THREE" in note(last[0]), len(last))
     finally:
         os.kill(p, signal.SIGKILL)
         os.waitpid(p, 0)
@@ -1685,7 +1686,7 @@ def smaller_window():
         back_at_prompt(f, out, d)
         ran = [say("one", "a-one"), say("/model small", "model: small"), say("two", "b-one")]
         reqs = [json.loads(l) for l in log_lines(log)]
-        got = [(q["model"], any(str(m["content"]).startswith("[Context reset:") for m in q["messages"])) for q in reqs]
+        got = [(q["model"], any("\n\n[Context reset:" in str(m["content"]) for m in q["messages"])) for q in reqs]
         check("/model to a window the last count fills (61k of 64k): a fresh context before the first request",
               all(ran) and got == [("fake-model", False)] * 4 + [("small", True)], (ran, got))
     finally:

@@ -3443,7 +3443,7 @@ for at in "" 80; do
   got=$(python3 -c "
 import json, sys
 reqs = [json.loads(l)['messages'] for l in open('$LOG')]
-print(next((i for i, r in enumerate(reqs) if any(m['role'] == 'user' and m['content'].startswith('[Context reset:') for m in r)), -1))")
+print(next((i for i, r in enumerate(reqs) if any(m['role'] == 'user' and '[Context reset:' in m['content'] for m in r)), -1))")
   [ "$got" = "$want" ] && ok "AWL_RESET_AT=${at:-unset}: the reset comes before request $want" || bad "AWL_RESET_AT=${at:-unset}" "reset before request $got, want $want; $(tail -3 "$W/o")"
   stop
 done
@@ -3476,11 +3476,11 @@ assert "exceed the context window" in t and "## Goal" in t and "<conversation>" 
 assert "[User]: go port it" in t and "[Assistant tool calls]: read(" in t, t[-600:]
 assert "earlier messages omitted" in t or "[Assistant tool calls]: todo(" in t, t[-600:]  # all of it, or the newest that fit
 m = last["messages"]
-assert m[1] == {"role": "user", "content": "go port it"}, m[1]
-s = m[2]["content"]
+assert m[1]["role"] == "user" and m[1]["content"].startswith("go port it\n\n"), m[1]
+s = m[1]["content"].split("\n\n", 1)[1]
 assert s.startswith("[Earlier work, summarized") and "SUMMARY: goal is X" in s and "Checklist (current):\n[>] port the parser" in s, s
 assert "<read-files>\nbig.txt\n</read-files>" in s, s
-assert len(m) == 3 or m[3]["role"] == "assistant", [x["role"] for x in m]
+assert len(m) == 2 or m[2]["role"] == "assistant", [x["role"] for x in m]
 assert len(m) < len(reqs[-3]["messages"]), (len(m), len(reqs[-3]["messages"]))
 ids = {c["id"] for x in m if x["role"] == "assistant" for c in x.get("tool_calls") or []}
 assert all(x["tool_call_id"] in ids for x in m if x["role"] == "tool"), "orphan tool result"
@@ -3503,7 +3503,8 @@ import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
 m = reqs[-1]["messages"]
 roles = [x["role"] for x in m]
-assert roles[:3] == ["system", "user", "user"] and len(m) > 3 and roles[3] == "assistant", roles
+assert roles[:3] == ["system", "user", "assistant"], roles
+assert m[1]["content"].startswith("loop\n\n[Earlier work, summarized"), m[1]["content"][:80]
 ids = {c["id"] for x in m if x["role"] == "assistant" for c in x.get("tool_calls") or []}
 assert ids and all(x["tool_call_id"] in ids for x in m if x["role"] == "tool"), "orphan tool result"
 for i, x in enumerate(m):  # every assistant tool call is answered
@@ -4039,14 +4040,14 @@ reqs = [json.loads(l) for l in open(sys.argv[1])]
 assert len(reqs) == 6, len(reqs)  # one per script turn: nothing extra
 assert all("tool_choice" not in r for r in reqs), [r.get("tool_choice") for r in reqs]
 m = reqs[-1]["messages"]
-assert m[1] == {"role": "user", "content": "go port it"}, m[1]
-s = m[2]["content"]
+assert m[1]["role"] == "user" and m[1]["content"].startswith("go port it\n\n"), m[1]
+s = m[1]["content"].split("\n\n", 1)[1]
 assert s.startswith("[Context reset:"), s[:100]
 assert re.search(r"/view-\d+\.txt", s), s
 assert "grep" in s and "summar" not in s.split("]")[0].replace("not summarized", ""), s
 assert "Checklist (current):\n[>] port the parser" in s, s
 assert "<read-files>\nbig.txt\n</read-files>" in s, s
-assert len(m) == 3 or m[3]["role"] == "assistant", [x["role"] for x in m]
+assert len(m) == 2 or m[2]["role"] == "assistant", [x["role"] for x in m]
 assert len(m) < len(reqs[-2]["messages"]), (len(m), len(reqs[-2]["messages"]))
 ids = {c["id"] for x in m if x["role"] == "assistant" for c in x.get("tool_calls") or []}
 assert all(x["tool_call_id"] in ids for x in m if x["role"] == "tool"), "orphan tool result"
@@ -4069,8 +4070,8 @@ reqs = [json.loads(l) for l in open(sys.argv[1])]
 assert len(reqs) == 8, len(reqs)
 m = reqs[-1]["messages"]
 roles = [x["role"] for x in m]
-assert roles[:3] == ["system", "user", "user"] and len(m) > 3 and roles[3] == "assistant", roles
-assert m[2]["content"].startswith("[Context reset:"), m[2]["content"][:80]
+assert roles[:3] == ["system", "user", "assistant"], roles
+assert m[1]["content"].startswith("loop\n\n[Context reset:"), m[1]["content"][:80]
 ids = {c["id"] for x in m if x["role"] == "assistant" for c in x.get("tool_calls") or []}
 assert ids and all(x["tool_call_id"] in ids for x in m if x["role"] == "tool"), "orphan tool result"
 for i, x in enumerate(m):
@@ -4097,7 +4098,7 @@ EOF
 resets() { # requests that start a fresh context: smaller than the one before, a reset note first
   python3 -c 'import json, sys
 r = [json.loads(l)["messages"] for l in open(sys.argv[1])]
-print(sum(len(json.dumps(b)) < len(json.dumps(a)) and str(b[2]["content"]).startswith("[Context reset:") for a, b in zip(r, r[1:])))' "$LOG"
+print(sum(len(json.dumps(b)) < len(json.dumps(a)) and str(b[1]["content"]).startswith("go\n\n[Context reset:") for a, b in zip(r, r[1:])))' "$LOG"
 }
 toolong() { # script, requests, resets, check name
   serve "$W/$1.json"
@@ -4146,10 +4147,9 @@ reqs = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "second ok", sys.argv[2]
 assert len(reqs) == 1, len(reqs)
 m = reqs[0]["messages"]
-assert m[1] == {"role": "user", "content": "first task"}, m[1]
-assert m[-1]["role"] == "user", [x["role"] for x in m]
-s = m[2]["content"]
-assert s.startswith("[Context reset:") and "second task: yyyy" in s, s[:200]
+assert [x["role"] for x in m[:3]] in (["system", "user"], ["system", "user", "assistant"]) and m[-1]["role"] == "user", [x["role"] for x in m]
+s = m[1]["content"]
+assert s.startswith("first task\n\n[Context reset:") and "second task: yyyy" in s, s[:200]
 assert len(json.dumps(m)) < 12000, len(json.dumps(m))
 EOF
 stop
@@ -4173,7 +4173,7 @@ EOF
 forged() {
   python3 - "$LOG" <<'EOF'
 import json, sys
-notes = [m["content"] for l in open(sys.argv[1]) for m in json.loads(l)["messages"] if m["role"] == "user" and m["content"].startswith("[Context reset:")]
+notes = [m["content"] for l in open(sys.argv[1]) for m in json.loads(l)["messages"] if m["role"] == "user" and "\n\n[Context reset:" in m["content"]]
 assert notes, "no reset"
 assert "Checklist (current):\n[>] port the parser" in notes[0], notes[0][-600:]
 assert "[>] PLANTED" not in notes[0] and "\nPLANTED" not in notes[0], notes[0][-600:]
@@ -4226,7 +4226,7 @@ serve "$W/pg.json" --ctx 20000
 python3 - "$LOG" "$W" <<'EOF' && ok "reset note: a heredoc's file, the last progress text (capped, defused)" || bad "reset note progress" "$(tail -3 "$W/o")"
 import json, re, sys
 W = sys.argv[2]
-notes = [m["content"] for l in open(sys.argv[1]) for m in json.loads(l)["messages"] if m["role"] == "user" and m["content"].startswith("[Context reset:")]
+notes = [m["content"] for l in open(sys.argv[1]) for m in json.loads(l)["messages"] if m["role"] == "user" and "\n\n[Context reset:" in m["content"]]
 assert notes, "no reset"
 s = notes[0]
 assert open(W + "/pg/state/awl/sessions/own.txt").read() == "1\n2\n" and open(W + "/outside.txt").read() == "1\n2\n", "the command did not run"
@@ -4272,11 +4272,12 @@ for l in open(sys.argv[1]):
         continue  # the summary request
     m = r["messages"]
     users = [x["content"] for x in m if x["role"] == "user"]
-    assert users[0] == ("first task" if second else "go port it"), users[0]
+    task, at, note = users[0].partition("\n\n" + start)
+    assert task == ("first task" if second else "go port it"), users[0]
     if second:
         assert sum(u.count(second) for u in users) == 1, f"request with the second task {sum(u.count(second) for u in users)} times"
-    if len(m) > 2 and m[2]["role"] == "user" and m[2]["content"].startswith(start) and len(m) < size:  # a reset: shorter than the request before
-        notes.append(m[2]["content"])
+    if at and len(m) < size:  # a reset: shorter than the request before
+        notes.append(start + note)
     size = len(m)
 assert len(notes) == 4, f"{len(notes)} notes"
 old, new = "Checklist (current):\n[>] port the parser\n[ ] run tests\n(0/2 done)", "Checklist (current):\n[x] port the parser\n[>] run tests\n(1/2 done)"
@@ -4345,8 +4346,8 @@ python3 - "$LOG" "$second" 2>"$W/pe" <<'EOF' && ok "a resumed file's note from a
 import json, sys
 m = json.loads(open(sys.argv[1]).readline())["messages"]
 assert m[-1] == {"role": "user", "content": "third task"}, m[-1]
-n = m[2]["content"]
-assert n.startswith("[Context reset:") and n.endswith("[The user's newest message, from before the reset:]\n" + sys.argv[2]), n[-300:]
+n = m[1]["content"]
+assert n.startswith("first task\n\n[Context reset:") and n.endswith("[The user's newest message, from before the reset:]\n" + sys.argv[2]), n[-300:]
 EOF
 stop
 
@@ -4368,9 +4369,10 @@ serve "$W/again-fresh.json" --ctx 20000
 python3 - "$LOG" 2>"$W/pe" <<'EOF' && ok "fresh: four resets keep the main request behind a short follow-up" || bad "fresh: main request behind a follow-up" "$(tail -1 "$W/pe") $(tail -2 "$W/o")"
 import json, sys
 reqs = [r["messages"] for r in map(json.loads, open(sys.argv[1])) if r.get("tool_choice") != "none"]
-notes = [b[2]["content"] for a, b in zip(reqs, reqs[1:]) if len(b) < len(a)]
-if len(reqs[0]) > 2 and reqs[0][2]["content"][:15] in ("[Context reset:", "[Earlier work, "):
-    notes.insert(0, reqs[0][2]["content"])  # the resumed session was over the window already
+note = lambda m: m[1]["content"].partition("first task\n\n")[2]
+notes = [note(b) for a, b in zip(reqs, reqs[1:]) if len(b) < len(a)]
+if note(reqs[0]):
+    notes.insert(0, note(reqs[0]))  # the resumed session was over the window already
 assert len(notes) >= 4, len(notes)
 for i, n in enumerate(notes):
     at = [n.find(x) for x in ("MAIN REQUEST: port the parser. ", "bytes left out", "END OF MAIN", "also update the docs", "[The user's newest message, from before the reset:]\nyes")]
