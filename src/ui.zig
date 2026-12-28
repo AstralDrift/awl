@@ -1506,7 +1506,6 @@ pub fn retryOver(ok: ?bool) void {
 var said = Buf.init(1 << 20);
 var said_on = false;
 var said_end = false;
-var said_mark: usize = 0;
 var said_above: Entry = .blank;
 
 fn settleSaid(as: enum { answer, remark, dropped }) void {
@@ -1516,7 +1515,7 @@ fn settleSaid(as: enum { answer, remark, dropped }) void {
     const whole = said_end;
     said_end = false;
     if (as == .answer) return if (!screen.on) route(sys.stdout, said.items());
-    if (screen.on) screen.cutTo(said_mark);
+    if (screen.on) screen.cutTo(screen.line_that_moves_with_the_text);
     above = said_above;
     if (as == .dropped) return;
     sep(.open);
@@ -1714,26 +1713,50 @@ pub var started = false; // has this message printed any text yet
 pub var reply = Buf.init(4 << 20);
 pub var texts: usize = 0;
 
-const Kept = struct { no: usize, end: usize, styled: bool, answer: bool = false };
-var kept = Buf.init(4 << 20);
-var kept_at: [64]Kept = undefined;
-var kept_n: usize = 0;
+fn KeptUpTo(comptime most: usize) type {
+    return struct {
+        const Kept = @This();
+        const Item = struct { no: usize, end: usize, styled: bool, answer: bool = false };
+        text: Buf = Buf.init(4 << 20),
+        at: [most]Item = undefined,
+        n: usize = 0,
+
+        fn add(k: *Kept, s: []const u8, no: usize, styled: bool) void {
+            while (k.n > 0 and (k.n == k.at.len or k.text.len + s.len > k.text.cap)) {
+                const h = (k.n + 1) / 2;
+                const from = k.at[h - 1].end;
+                const all = k.text.items();
+                std.mem.copyForwards(u8, all[0 .. all.len - from], all[from..]);
+                k.text.truncate(all.len - from);
+                for (k.at[h..k.n], 0..) |x, i| k.at[i] = .{ .no = x.no, .end = x.end - from, .styled = x.styled, .answer = x.answer };
+                k.n -= h;
+            }
+            k.text.add(s);
+            k.at[k.n] = .{ .no = no, .end = k.text.len, .styled = styled };
+            k.n += 1;
+        }
+
+        fn find(k: *const Kept, no: usize) ?usize {
+            var i = k.n;
+            while (i > 0) {
+                i -= 1;
+                if (k.at[i].no == no) return i;
+            }
+            return null;
+        }
+
+        fn get(k: *const Kept, i: usize) []const u8 {
+            return k.text.items()[if (i == 0) 0 else k.at[i - 1].end..k.at[i].end];
+        }
+    };
+}
+var kept: KeptUpTo(64) = .{};
+var long_prompts: KeptUpTo(screen.max_folds) = .{};
 var kept_no: usize = 0;
 
 pub fn keepOutput(text: []const u8, styled: bool, cut_: bool) usize {
-    while (kept_n > 0 and (kept_n == kept_at.len or kept.len + text.len > kept.cap)) {
-        const h = (kept_n + 1) / 2;
-        const from = kept_at[h - 1].end;
-        const all = kept.items();
-        std.mem.copyForwards(u8, all[0 .. all.len - from], all[from..]);
-        kept.truncate(all.len - from);
-        for (kept_at[h..kept_n], 0..) |k, i| kept_at[i] = .{ .no = k.no, .end = k.end - from, .styled = k.styled, .answer = k.answer };
-        kept_n -= h;
-    }
-    kept.add(text);
     if (cut_) kept_no += 1;
-    kept_at[kept_n] = .{ .no = if (cut_) kept_no else 0, .end = kept.len, .styled = styled };
-    kept_n += 1;
+    kept.add(text, if (cut_) kept_no else 0, styled);
     return kept_no;
 }
 
@@ -1758,7 +1781,7 @@ pub fn content(s0: []const u8) void {
             stash(sys.stdout);
             said_on = true;
             said.truncate(0);
-            said_mark = screen.lineCount() -| 1;
+            screen.line_that_moves_with_the_text = screen.lineCount() -| 1;
         }
         sep(.open);
         answer = true;
@@ -2760,7 +2783,7 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
         var whole = Buf.init(16 << 20);
         defer whole.free();
         _ = c.draw(&whole, width(), wide, inFull());
-        if (whole.len < kept.cap) c.no = keepOutput(whole.items(), true, true);
+        if (whole.len < kept.text.cap) c.no = keepOutput(whole.items(), true, true);
     }
 }
 
@@ -2909,7 +2932,7 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     };
     if (none or !open) {
         _ = keepOutput(text, false, false);
-        kept_at[kept_n - 1].answer = ok and std.mem.eql(u8, name, "agent");
+        kept.at[kept.n - 1].answer = ok and std.mem.eql(u8, name, "agent");
         return;
     }
     if (inFull()) {
@@ -3060,7 +3083,7 @@ pub fn background(text: []const u8) void {
         });
         if (e.agent) {
             _ = keepOutput(std.mem.trim(u8, one[if (std.mem.indexOf(u8, one, "]\n")) |i| i + 2 else 0..], "\n"), false, false);
-            kept_at[kept_n - 1].answer = true;
+            kept.at[kept.n - 1].answer = true;
         }
     }
     flush();
@@ -3212,19 +3235,19 @@ pub fn lastCodeBlock(s: []const u8) ?[]const u8 {
 }
 
 pub fn expand(no: usize) void {
-    if (kept_n == 0) return note("no tool output yet", .{});
-    var i = kept_n - 1;
-    if (no > 0) while (kept_at[i].no != no) : (i -= 1) if (i == 0) return note("no output {d}: it was not cut, or is too old", .{no});
+    if (if (no > 0) long_prompts.find(no) else if (kept.n == 0 and long_prompts.n > 0) long_prompts.n - 1 else null) |i| return printPrompt(long_prompts.get(i), 0);
+    if (no == 0 and kept.n == 0) return note("no tool output yet", .{});
+    const i = if (no == 0) kept.n - 1 else kept.find(no) orelse return note("no output {d}: it was not cut, or is too old", .{no});
     begin();
-    const t = kept.items()[if (i == 0) 0 else kept_at[i - 1].end..kept_at[i].end];
+    const t = kept.get(i);
     if (t.len == 0) return note("(no output)", .{});
     sep(.open);
-    if (kept_at[i].answer and color) {
+    if (kept.at[i].answer and color) {
         const note_at = std.mem.lastIndexOf(u8, t, "\n[subagent: ") orelse t.len;
         remark = true;
         plainMd(t[0..note_at]);
         closeMessage();
-    } else if (kept_at[i].styled) put(t) else {
+    } else if (kept.at[i].styled) put(t) else {
         var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, t, "\n"), '\n');
         while (it.next()) |l| {
             put("     ");
@@ -3610,10 +3633,18 @@ fn askBlock(b: *Buf, q: *const Question, w: usize) void {
     keyRows(b, q, w, q.form);
 }
 
+const rows_a_prompt_may_take = 8;
+const rows_of_a_longer_one = 6;
+
 pub fn userEcho(typed: marked.Text) void {
-    begin();
-    if (above != .blank) put("\n");
-    above = .open;
+    echo(typed, inFull());
+}
+
+pub fn userEchoOfBefore(typed: marked.Text) void {
+    echo(typed, false);
+}
+
+fn echo(typed: marked.Text, in_full: bool) void {
     var folded = Buf.init(8 * typed.bytes.len);
     defer folded.free();
     _ = typed.addFolded(typed.bytes.len, &folded);
@@ -3623,41 +3654,132 @@ pub fn userEcho(typed: marked.Text) void {
     const text = std.mem.trimEnd(u8, whole.items(), " \n");
     const first = std.mem.trimStart(u8, typed.bytes, " \n");
     const cmd = first.len > 0 and (first[0] == '/' or first[0] == '!') and std.mem.indexOfScalar(u8, text, '\n') == null;
-    if (cmd or !color) {
+    const word = first[0 .. std.mem.indexOfAny(u8, first, " \n") orelse first.len];
+    const path = cmd and first[0] == '/' and std.mem.indexOfScalar(u8, word[1..], '/') != null;
+    const long = color and sizeOfPrompt(text, promptWidth()).rows > rows_a_prompt_may_take;
+    const long_text = long and (path or first.ptr != typed.bytes.ptr);
+    if ((cmd and !long_text) or !color) {
+        begin();
+        openPrompt();
         print(" {s}›{s} ", .{ sty(.live), reset() });
         putSafe(text);
         put("\n");
         return flush();
     }
-    const w = @min(width() -| 4, 100);
-    var widest: usize = 0;
-    for ([_]bool{ false, true }) |draw| {
-        var it = std.mem.splitScalar(u8, text, '\n');
-        while (it.next()) |l0| {
-            var l = l0;
-            while (true) {
-                const p = wrapPiece(l, w);
-                const n = fit.cols(p);
-                widest = @max(widest, n);
-                if (draw) {
-                    put(look.on(.live, .user, .{}));
-                    put("▌");
-                    put(look.on(.strong, .user, .{ .bold = true }));
-                    put("  ");
-                    put(fit.row(p, w));
-                    const pad = widest + 2 - n;
-                    if (look.tinted(.user)) if (spacesFill()) {
-                        for (0..pad) |_| put(" ");
-                    } else print("\x1b[{d}X", .{pad});
-                    put(reset());
-                    put("\n");
-                }
-                l = std.mem.trimStart(u8, l[p.len..], " ");
-                if (l.len == 0) break;
-            }
-        }
+    var no: usize = 0;
+    if (!in_full and text.len < long_prompts.text.cap and long) {
+        kept_no += 1;
+        no = kept_no;
+        long_prompts.add(text, no, false);
     }
+    printPrompt(text, no);
+}
+
+fn openPrompt() void {
+    if (above != .blank) put("\n");
+    above = .open;
+}
+
+fn printPrompt(text: []const u8, fold: usize) void {
+    begin();
+    openPrompt();
+    promptRows(null, text, fold, fold > 0);
     flush();
+}
+
+pub fn toggleFold(no: usize) void {
+    stash(sys.stdout);
+    const i = long_prompts.find(no) orelse return note("this prompt is too old to open", .{});
+    const text = long_prompts.get(i);
+    const open = !screen.isOpen(no);
+    var b = Buf.init(1 << 30);
+    defer b.free();
+    promptRows(&b, text, no, !open);
+    screen.setFold(no, b.items(), if (sizeOfPrompt(text, promptWidth()).rows <= rows_of_a_longer_one) .whole else if (open) .open else .folded);
+}
+
+pub fn closeFolds() void {
+    var last: usize = 0;
+    while (screen.openAfter(last)) |no| {
+        if (long_prompts.find(no) != null) toggleFold(no);
+        last = no;
+    }
+}
+
+fn promptWidth() usize {
+    return @min(width() -| 4, 100);
+}
+
+const PromptSize = struct { rows: usize = 0, widest: usize = 0 };
+
+fn sizeOfPrompt(text: []const u8, w: usize) PromptSize {
+    var size = PromptSize{};
+    var it = PromptRows{ .text = text, .w = w };
+    while (it.next()) |p| {
+        size.rows += 1;
+        size.widest = @max(size.widest, fit.cols(p));
+    }
+    return size;
+}
+
+const PromptRows = struct {
+    text: []const u8,
+    w: usize,
+    at: usize = 0,
+
+    fn next(x: *PromptRows) ?[]const u8 {
+        if (x.at > x.text.len) return null;
+        const end = std.mem.indexOfScalarPos(u8, x.text, x.at, '\n') orelse x.text.len;
+        const p = wrapPiece(x.text[x.at..end], x.w);
+        x.at += p.len;
+        while (x.at < end and x.text[x.at] == ' ') x.at += 1;
+        if (x.at == end) x.at += 1;
+        return p;
+    }
+};
+
+fn promptRows(to: ?*Buf, text: []const u8, no: usize, folded: bool) void {
+    var own = Buf.init(if (to == null) 1 << 20 else 1);
+    defer own.free();
+    const b = to orelse &own;
+    const S = struct {
+        fn printed(o: *Buf, whole: bool) void {
+            if (o.len < 64 << 10 and !whole) return;
+            put(o.items());
+            o.truncate(0);
+        }
+    };
+    defer if (to == null) S.printed(b, true);
+    const w = promptWidth();
+    const size = sizeOfPrompt(text, w);
+    const hidden = size.rows -| rows_of_a_longer_one;
+    const has_row = no > 0 and hidden > 0;
+    const shown = if (has_row and folded) rows_of_a_longer_one else size.rows;
+    var lb: [96]u8 = undefined;
+    const s = if (hidden == 1) "" else "s";
+    const more_ = if (screen.on) std.fmt.bufPrint(&lb, "Show more · {d} row{s} · /expand {d}", .{ hidden, s, no }) catch "" else std.fmt.bufPrint(&lb, "… {d} more row{s} · /expand {d}", .{ hidden, s, no }) catch "";
+    const says = if (folded) more_ else "Show less";
+    const clipped = says[0..clipCells(says, w)];
+    const block = @max(size.widest, if (has_row) @min(fit.cols(more_), w) else 0) + 2;
+    var it = PromptRows{ .text = text, .w = w };
+    for (0..shown) |_| {
+        const p = it.next().?;
+        b.print("{s}▌{s}  ", .{ look.on(.live, .user, .{}), look.on(.strong, .user, .{ .bold = true }) });
+        _ = fit.addRow(b, p, w);
+        endPromptRow(b, block - fit.cols(p));
+        if (to == null) S.printed(b, false);
+    }
+    if (!has_row) return;
+    b.print("{s}▌  ", .{look.on(.live, .user, .{})});
+    if (screen.on and to == null) b.print(screen.fold_mark, .{ no, shown });
+    const button = if (screen.on) @min("Show more".len, clipped.len) else 0;
+    b.print("{s}{s}{s}", .{ clipped[0..button], look.on(.quiet, .user, .{}), clipped[button..] });
+    endPromptRow(b, block - fit.cols(clipped));
+}
+
+fn endPromptRow(b: *Buf, n: usize) void {
+    if (look.tinted(.user)) tintRest(b, n);
+    b.print("{s}\n", .{reset()});
 }
 
 /// One line printed as given (it carries its own colors).
@@ -3898,6 +4020,8 @@ test "a call is one row with what came of it; a failure has the lines that say w
     defer color = false;
     defer above = .blank;
     kept_no = 0;
+    long_prompts.n = 0;
+    long_prompts.text.truncate(0);
     forgetCalls();
     try calledIs(" · read     a.zig                                               10 lines\n", "read", "a.zig", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", true);
     @import("tools.zig").notes.add("[lines 2-3 of 4; use offset=4 to continue]\n");
@@ -3928,9 +4052,9 @@ test "a call is one row with what came of it; a failure has the lines that say w
             background("[background agent 2 (look at it) is done; its answer:]\n## Summary\n- two files\n[background job 990 (make) exited with code 0; output in /tmp/x]\n");
         }
     }.f, .{})));
-    try tt.expectEqualStrings("## Summary\n- two files\n[background job 990 (make) exited with code 0; output in /tmp/x]", kept.items()[kept_at[kept_n - 2].end..]);
-    kept_n -= 1;
-    kept.truncate(kept_at[kept_n - 1].end);
+    try tt.expectEqualStrings("## Summary\n- two files\n[background job 990 (make) exited with code 0; output in /tmp/x]", kept.text.items()[kept.at[kept.n - 2].end..]);
+    kept.n -= 1;
+    kept.text.truncate(kept.at[kept.n - 1].end);
     try tt.expectEqualStrings("     a\n     b: error: x\n     c\n     done\n     [exit 2]\n", try stripSgr(try render(struct {
         fn f() void {
             above = .blank;

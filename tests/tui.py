@@ -376,7 +376,7 @@ send("\x15")  # Ctrl-U
 send("x\r")
 check("continues after esc", read_until("final", 3), buf[-300:])
 
-# input taller than the screen (24 rows here): windowed while typing, sent and shown once
+# input taller than the screen (24 rows here): windowed while typing, sent whole; the conversation has its first rows (prompt_folds)
 rows = "".join(f"row-{i:03d}\n" for i in range(60))
 send(rows + "tail")  # as without paste marks: a marked paste this long is one item (paste_items)
 check("tall input is windowed", read_until("more lines · Ctrl-G shows all", 2), buf[-300:])
@@ -387,7 +387,7 @@ while time.time() < end and select.select([fd], [], [], 0.2)[0]:  # the last red
 buf = b""
 send("\r")
 check("tall input reply", read_until("pasted ok", 3), buf[-200:])
-check("tall input printed once on send", buf.count(b"row-") == 60, buf.count(b"row-"))
+check("tall input: its first six rows on send, and how to see the rest", re.findall(rb"row-\d+", buf) == [b"row-%03d" % i for i in range(6)] and "… 55 more rows · /expand ".encode() in buf, buf[:600])
 got = requests()[-1]["messages"][-1]["content"]
 check("tall input sent whole", got == rows + "tail", repr(got[:80]) + " ... " + repr(got[-40:]))
 
@@ -9880,6 +9880,157 @@ def paste_items():
 
 
 paste_items()
+
+
+def prompt_folds():
+    """A long prompt shows its first rows in the conversation: /expand N prints it whole, and in full screen a click opens it in place."""
+    Prompt, pasted, edits, at, kit, close = prompt_kit()
+    bar = "\u258c  "
+    text = lambda n, w="line": "\n".join("%s %02d" % (w, i) for i in range(1, n + 1))
+    more = lambda n, no: "\u2026 %d more rows \u00b7 /expand %d" % (n, no)
+
+    def told(t):  # the rows of prompts printed so far
+        return [r.rstrip()[len(bar):] for r in t.plain().replace("\r", "").split("\n") if r.startswith("\u258c")]
+
+    def after(t, *keys):  # ... those that these keys print
+        was = len(told(t))
+        t.type(*keys)
+        t.drawn()
+        return told(t)[was:]
+
+    def sent(t, body):
+        was = len(told(t))
+        t.type("\x03", body)
+        return t.enter(), told(t)[was:]
+
+    t = Prompt()
+    t.type("/expand 9\r")
+    check("/expand with a number that is not kept says so, before any output too", t.until("no output 9: it was not cut, or is too old", 3), t.plain()[-300:])
+    u, got = sent(t, pasted(text(8)))
+    check("a prompt of 8 rows shows whole", u == text(8) and got == text(8).split("\n"), (u, got))
+    u, got = sent(t, pasted(text(9)))
+    check("one of 9 its first 6 and how to see the rest; the model gets it whole", u == text(9) and got == text(6).split("\n") + [more(3, 1)], (u, got))
+    got = after(t, "/expand 1\r")
+    check("/expand N prints it whole", got == text(9).split("\n"), got)
+    u, got = sent(t, text(40, "typed"))
+    check("a typed one folds as a pasted one does", u == text(40, "typed") and got == text(6, "typed").split("\n") + [more(34, 2)], (u[:50], got))
+    long_ = "word%03d " * 140 % tuple(range(140))
+    u, got = sent(t, long_ + "end")
+    check("one long line folds by the rows it takes, between words", u == long_ + "end" and len(got) == 7 and re.fullmatch("\u2026 \\d+ more rows \u00b7 /expand 3", got[-1]) and long_.startswith(" ".join(got[:6])), got)
+    got = after(t, "/expand 3\r")
+    check("... and /expand has every word of it", " ".join(got) == long_ + "end", got)
+    path = "/home/user/x.txt " + "word " * 180 + "end"
+    for lead in ("", " "):
+        u, got = sent(t, lead + path)
+        check("a prompt that starts with %s folds: it is no command" % ("a space and a path" if lead else "a path"), u.strip() == path and len(got) == 7 and " more rows \u00b7 /expand " in got[-1], (u[:40], got))
+    u, got = sent(t, pasted("\u4e16" * 990))
+    check("... in two-column characters too", u == "\u4e16" * 990 and len(got) == 7 and got[:6] == ["\u4e16" * 50] * 6 and got[6] == more(14, 6), got)
+    u, got = sent(t, pasted("".join("log %d\n" % i for i in range(84))))
+    check("a long paste stays one item, with nothing to fold", len(got) == 1 and got[0].startswith("[pasted text 1 "), got)
+    out0 = len(t.out)
+    t.type("/view detailed\r")
+    u, got = sent(t, pasted(text(9, "all")))
+    check("the view `detailed` shows all of it", got == text(9, "all").split("\n") and b"more row" not in t.out[out0:], got)
+    t.close()
+
+    t = Prompt([{"tool_calls": [{"name": "bash", "arguments": {"command": "echo tool-out-1"}}]}, {"delay": 1.2, "content": "ONE"}, {"content": "TWO"}, {"content": "THREE"}])
+    t.type(pasted(text(9)), "\r", wait=0.3)
+    t.until("tool")
+    t.type(pasted(text(10, "queued")), "\r")
+    t.until("TWO", 10)
+    t.drawn()
+    got = told(t)
+    check("a prompt sent while awl works folds too", got == text(6).split("\n") + [more(3, 1)] + text(6, "queued").split("\n") + [more(4, 2)], got)
+    n = len(t.out)
+    t.type("/expand\r", wait=0.4)
+    check("/expand with no number is still the last output, not the prompt", b"tool-out-1" in t.out[n:] and b"line 09" not in t.out[n:], t.out[n:][-300:])
+    got = after(t, "/view detailed\r", "/new\r", "/resume 1\r")
+    check("/resume shows the last prompt folded, in `detailed` too", got == text(6, "queued").split("\n") + [more(4, 3)], got)
+    t.close()
+
+    t = Prompt(NO_COLOR="1")
+    t.type(pasted(text(9)))
+    n = len(t.out)
+    t.enter()
+    s = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", t.out[n:]).decode("utf-8", "replace").replace("\r", "")
+    check("NO_COLOR: the same rows", "\n".join(bar + x for x in text(6).split("\n") + [more(3, 1)]) + "\n" in s and "line 07" not in s, s[:400])
+    t.close()
+
+    reply = "\n".join("- reply %02d" % i for i in range(40))
+    F = lambda *turns, **more_: Prompt(list(turns) or [{"content": reply}], 20, 70, ("--full",), **more_)
+
+    def rows(t):
+        t.drawn()
+        return rows_of(t.out, t.rows, t.cols)[-t.rows:]
+
+    def click(t, what, col=5, to=None):
+        r = rows(t)
+        y = next((i for i, x in enumerate(r, 1) if what in x), 1)
+        t.type("\x1b[<0;%d;%dM" % (col, y))
+        if to:
+            t.type("\x1b[<32;%d;%dM" % (to, y))
+        t.type("\x1b[<0;%d;%dm" % (to or col, y))
+        return rows(t)
+
+    has = lambda r, x: any(x in y for y in r)
+    t = F()
+    t.type(text(30), "\r", wait=0.3)
+    t.until("reply 39")
+    t.type("\x1b[5~" * 9, wait=0.3)
+    first = rows(t)
+    button = "Show more \u00b7 24 rows \u00b7 /expand 1"
+    check("--full: the row to click", has(first, bar + button) and has(first, "line 06") and not has(first, "line 07"), first)
+    s = click(t, button)
+    at_ = next((i for i, x in enumerate(first) if "Show more" in x), 0)
+    check("... a click opens the prompt there, and the rows above it stay", s[1:at_] == first[1:at_] and has(s, "line 07") and not has(s, "Show more"), (first, s))
+    t.type("\x1b[<65;10;5M" * 7, wait=0.05)
+    s = rows(t)
+    check("... down to its end, then `Show less` and the reply", has(s, "line 30") and has(s, bar + "Show less") and has(s, "reply 00") and not has(s, "line 05"), s)
+    s = click(t, "Show less", 60)
+    check("... a click on that folds it: its row is at the top, the reply under it", "Show more \u00b7 24 rows" in s[0] and has(s, "reply 00") and not has(s, "line 30"), s)
+    n = len(t.out)
+    click(t, button, 4, 12)
+    m = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", t.out[n:])
+    check("... a drag over it copies, and opens nothing", m and base64.b64decode(m[-1]) == b"Show more" and has(rows(t), button), (m, rows(t)))
+    n = len(t.out)
+    y = next(i for i, x in enumerate(rows(t), 1) if button in x)
+    t.type("\x1b[<0;5;%dM" % y, "\x1b[<65;5;%dM" % y, "\x1b[<0;5;%dm" % y)
+    s = rows(t)
+    check("... the wheel turned with the button held selects, also from that row", b"\x1b]52;" in t.out[n:] and not has(s, "Show less") and not has(s, "line 07"), s)
+    t.type("\x1b[<64;5;5M")
+    fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 50, 0, 0))
+    os.kill(t.pid, signal.SIGWINCH)
+    t.cols = 50
+    t.drawn()
+    s = click(t, "Show more")
+    check("... also after the window became narrower", has(s, "line 07"), s)
+    n = len(t.out)
+    t.type("/full\r", wait=0.4)
+    left = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", t.out[n:].split(b"\x1b[?1049l", 1)[-1])
+    check("leaving full screen prints it folded, with the number for /expand", button.encode() in left and b"Show less" not in left and b"line 07" not in left and b"reply 39" in left, left[:900])
+    t.close()
+
+    t = F({"content": "\n".join("- slow %02d" % i for i in range(40)), "pace": 0.06})
+    t.type(text(9), "\r", wait=0)
+    t.until("slow 08")  # the view is full: each line moves it up
+    for _ in range(4):  # the row may move just before the press
+        y = next((i for i, x in enumerate(rows_of(t.out, t.rows, t.cols)[-t.rows:], 1) if "Show more" in x), 0)
+        if not y:
+            break
+        t.type("\x1b[<0;5;%dM" % y, wait=0.35)
+        t.type("\x1b[<0;5;%dm" % y, wait=0.2)
+        if b"Show less" in t.out:
+            break
+    check("--full: a click opens it while the reply still comes and moves it", b"line 09" in t.out and b"Show less" in t.out and "slow 39" not in t.plain(), t.plain()[-600:])
+    check("... and is not taken for a drag", b"\x1b]52;" not in t.out, t.plain()[-600:])
+    t.until("slow 39", 20)
+    t.type("\x1b[F", wait=0.3)
+    s = rows(t)
+    check("... and the reply is whole after it", has(s, "slow 39") and sum("slow 38" in x for x in s) == 1, s)
+    t.close()
+
+
+prompt_folds()
 
 
 def pasted_names():
