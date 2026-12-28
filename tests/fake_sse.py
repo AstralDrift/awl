@@ -40,6 +40,8 @@ tokens out), and --strict 1 also refuses a request whose tokens and max_tokens t
 --refuse TEXT: what a refusal says; {window}, {n} the prompt's tokens, {m} max_tokens, {cut} where a server that counts no further than it must stops.
 --shrink K,M: after K requests the window is M (a server started again with less).
 With --log each request then has "_tokens" and "_refused".
+--alternate 1 refuses, with HTTP 400 and no turn used, what the chat templates of Mistral-Nemo and Ministral-3 (as llama.cpp has them) raise on: user messages and
+replies without tool calls that do not take turns, from a user message on ("alternate").
 """
 import json
 import os
@@ -56,7 +58,7 @@ named = [t for t in script if "for" in t]
 script = [t for t in script if "for" not in t]
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
        "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": "",
-       "--window": "0", "--bpt": "0", "--words": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--shrink": "", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
+       "--window": "0", "--bpt": "0", "--words": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--alternate": "0", "--shrink": "", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
@@ -133,6 +135,13 @@ def count(body):
                 + sum((len(x) + 15) // 16 for x in re.findall(r"[^A-Za-z0-9 \n]+", t)))
     dense = len(re.findall(rb"[0-9A-Z]", b))
     return int(dense * float(opt["--digit"])) + (len(b) - dense) * 2 // 7 + images * int(opt["--image"])
+
+
+def alternate(messages):
+    """Whether the roles take turns as those templates count them: tool results, replies with calls and a first system message are left out."""
+    m = messages[messages[0]["role"] == "system":]
+    roles = [x["role"] for x in m if x["role"] == "user" or x["role"] == "assistant" and not x.get("tool_calls")]
+    return all((r == "user") == (i % 2 == 0) for i, r in enumerate(roles))
 
 
 def fill(turn, body):
@@ -233,7 +242,11 @@ def handle(conn, cid=0):
                 asked_for = req.get("max_tokens") or 0
                 over = n + asked_for * int(opt["--strict"]) > window
                 extra = {"_tokens": n, "_refused": over}
-            if window and over:  # refused: no turn used
+            if opt["--alternate"] == "1" and not alternate(req["messages"]):
+                turn = {"status": 400, "content": "After the optional system message, conversation roles must alternate user/assistant/user/assistant/..."}
+                if mine:
+                    named.append(mine)
+            elif window and over:  # refused: no turn used
                 turn = {"status": 400, "content": opt["--refuse"].format(window=window, n=n, m=asked_for, cut=min(n, window - asked_for + 1))}
                 if mine:
                     named.append(mine)

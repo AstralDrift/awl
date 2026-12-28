@@ -590,7 +590,7 @@ def stands_reset():
     r = Run(used(bash("sleep 1.5", background=True), 3000), used(bash("seq 9000"), 3200), used(bash("seq 9000 18000"), 9000), used(DONE, 16900), EMPTY, env={**SUM, "AWL_CTX": "20000"}, **JSON)
     kept(r, "All done.")
     a = r.asked()
-    assert len(a) == 7 and "exited with code 0" in a[4][-1]["content"] and a[4][2]["content"].startswith("[Context reset"), [(m["role"], m["content"][:300]) for m in a[-1][1:]]
+    assert len(a) == 7 and "exited with code 0" in a[4][-1]["content"] and "\n\n[Context reset" in a[4][1]["content"], [(m["role"], m["content"][:300]) for m in a[-1][1:]]
 
 
 @check("an answer, a job's end, then the stop point, the budget or an error at once: the answer stands")
@@ -651,7 +651,7 @@ def summary_stop():
         assert len(asks) == 4 + len(turns) and asks[-1].get("tool_choice") == "none", (turns, len(asks))
     r = Run(first, *fill, used(bash("true"), 16900), summary, FAIL, env=env, **JSON)
     j = json.loads(r.out)
-    assert r.rc == 1 and j["status"] == "ERROR" and "SUMMARY" not in j["response"] and "SUMMARY" in r.asked()[-1][2]["content"], (r.rc, j, r.err[-500:])
+    assert r.rc == 1 and j["status"] == "ERROR" and "SUMMARY" not in j["response"] and "SUMMARY" in r.asked()[-1][1]["content"], (r.rc, j, r.err[-500:])
 
 
 def one(c):
