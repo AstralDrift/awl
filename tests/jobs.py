@@ -14,6 +14,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import budget
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 AWL = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "zig-out/bin/awl")
 ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -180,7 +182,7 @@ for how, k in ("background: true", {"background": True}), ("past its timeout", {
 
 # `timeout` makes a process group of its own; with a command after it bash stays its parent
 BEATS = "cd . && timeout 600 bash -c 'trap \"touch clean; exit\" TERM; touch up; while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}; echo end"
-STOP = r"""eval "$(grep -o 'top it with: [a-z]* -[-s] -*[0-9][0-9]*\|top it with: kill [0-9][0-9]*' log | tail -1 | cut -d: -f2)"; sleep 0.5; a=$(wc -c <beats); sleep 0.5; echo "beats $(($(wc -c <beats) - a))" """
+STOP = r"""eval "$(grep -o 'top it with: [a-z]* -[-s] -*[0-9][0-9, -]*\|top it with: kill [0-9][0-9]*' log | tail -1 | cut -d: -f2)"; sleep 0.5; a=$(wc -c <beats); sleep 0.5; echo "beats $(($(wc -c <beats) - a))" """
 
 
 def beating(r):
@@ -203,19 +205,54 @@ for box in "off", "on":
                 said = r.results()
                 assert not last or "beats 0\n" in said[2], (k, said[0], said[2])
                 assert not beating(r) and os.path.exists(f"{r.d}/clean"), (k, "the end of the run", bool(last), os.path.exists(f"{r.d}/clean"))
-                assert r.rc == 1 and re.search(r"top it with: pkill -s \d+", said[0]), (k, r.rc, said[0])
+                assert r.rc == 1 and re.search(r"top it with: pkill -s \d+$", budget.strip(said[0]).rstrip("]")), (k, r.rc, said[0])
         seen = []
         r = Run(bash(BEATS), {"content": "x"}, interrupt="up", during=lambda r, pid: seen.extend(beating(r)), env={"AWL_SANDBOX": box})
         assert r.rc == 130 and seen and not beating(r), (r.rc, seen, "goes on after Ctrl-C")
     checks.append((f"a command with `timeout` in it is stopped whole: by the command awl names, the run's end and Ctrl-C (sandbox {box})", whole))
 
 
-@check("where the commands have no pkill, awl names kill")
+for box in "off", "on":
+    def ends_in_setsid(box=box):
+        env = {"AWL_SANDBOX": box}
+        ends = "setsid bash -c 'sleep 0.3; echo late; exit 7'", "true; setsid bash -c 'sleep 0.3; echo late; exit 7' # why", "setsid bash -c 'kill -SEGV $$'", f"{sys.executable} -c 'import os; os.setsid(); print(5)'"
+        said = Run(*[bash(c) for c in ends], {"content": "x"}, env=env).results()
+        said = [budget.strip(x) for x in said]
+        if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", said[0]):
+            print("skip setsid PROG in the sandbox: bwrap does not start here")
+            return
+        r = Run(bash("sleep 50 & trap 'kill -- -$$' EXIT; echo hi # no setsid"), {"content": "x"}, env=env)
+        assert r.results()[0].startswith("hi\n\n[exit 143]"), (r.results(), "a command that stops its own group")
+        assert said == ["late\n\n[exit 7]"] * 2 + ["\n[exit 139]", "5"], said
+        beats = BEATS.replace("timeout 600", "setsid").replace("; echo end", "")
+        for k in {"background": True}, {"timeout": 1}:
+            for last in [bash(STOP)], []:
+                r = Run(bash(beats, **k), up("up"), *last, FAIL, env=env)
+                said = r.results()
+                assert not last or "beats 0\n" in said[2] and "[exit" not in said[2], (k, said[0], said[2])
+                assert r.rc == 1 and not beating(r) and os.path.exists(f"{r.d}/clean"), (k, "the end of the run", bool(last), r.rc, os.path.exists(f"{r.d}/clean"))
+        seen = []
+        r = Run(bash(beats), {"content": "x"}, interrupt="up", during=lambda r, pid: seen.extend(beating(r)), env=env)
+        assert r.rc == 130 and seen and not beating(r), (r.rc, seen, "goes on after Ctrl-C")
+        r = Run(bash(f"{beats} >/dev/null 2>&1 & sleep 90", background=True), up("up"), bash(STOP), FAIL, env=env)
+        try:
+            assert re.search(r"beats [1-9]", r.results()[2]) and bool(beating(r)) == (box == "off"), (r.results(), "setsid PROG & got away")
+        finally:
+            for pid in beating(r):
+                os.kill(int(pid), signal.SIGKILL)
+    checks.append((f"a command that ends with setsid PROG: awl waits for PROG, gives its exit code and stops it; with & it gets away (sandbox {box})", ends_in_setsid))
+
+
+@check("where the commands have no pkill, or busybox's, which takes one session, awl names kill")
 def no_pkill():
-    for box in "off", "on":
-        r = Run(bash("/bin/sleep 5", background=True), bash("/bin/sleep 5", timeout=1), FAIL, env={"AWL_SANDBOX": box, "PATH": "/nonexistent"})
-        for x in r.results():
-            assert re.search(r"top it with: kill -- -\d+", x) or box == "on" and x.startswith("not run: "), (box, x)
+    os.mkdir(f"{W}/busy")
+    shutil.copy("/bin/true", f"{W}/busy/busybox")
+    os.symlink("busybox", f"{W}/busy/pkill")
+    for box, path, stop in ("off", "/nonexistent", "kill -- -"), ("on", "/nonexistent", "kill -- -"), ("off", f"{W}/busy", "pkill -s "):
+        env = {"AWL_SANDBOX": box, "PATH": path}
+        r = Run(bash("/bin/sleep 5", background=True), bash("/bin/sleep 5", timeout=1), bash("/usr/bin/setsid /bin/sleep 5", background=True), FAIL, env=env)
+        for x, how in zip(r.results(), (stop + r"\d+\b(?! -)", stop + r"\d+\b(?! -)", r"kill -- -\d+ -\d+")):
+            assert re.search("top it with: " + how, x) or box == "on" and x.startswith("not run: "), (box, path, x)
 
 
 @check("a run that fails stops what a background command left in a session of its own when it ended")

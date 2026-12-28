@@ -198,8 +198,8 @@ for p in tools netless longline noprivs keyring prockeys abi uring vsock made tm
 done
 grep -q "only the user can approve a command that needs it" <<<"$results" && ok "network: true refused without a terminal" || bad "network: true refused without a terminal" "no refusal"
 [ "$(grep -c "only the user can approve a command that needs it" <<<"$results")" -ge 2 ] && ! grep -q '^\[HTTP' <<<"$results" && ok "fetch refused without a terminal" || bad "fetch refused without a terminal" "$(grep -c 'only the user can approve' <<<"$results") refusals"
-job_pid=$(grep -o 'started background job 1 (pid [0-9]*' <<<"$results" | grep -o '[0-9]*$')
-grep -q "PGIDS.*\b$job_pid/$job_pid\b" <<<"$results" && ok "job pid is the group the model can kill" || bad "job pid is the group the model can kill" "pid $job_pid; $(grep PGIDS <<<"$results")"
+job_pid=$(grep -o 'started background job [0-9]* (pid [0-9]*' <<<"$results" | grep -o '[0-9]*$')
+[ -n "$job_pid" ] && grep -q "PGIDS.*\b$job_pid/$job_pid\b" <<<"$results" && ok "job pid is the group the model can kill" || bad "job pid is the group the model can kill" "pid $job_pid; $(grep PGIDS <<<"$results")"
 grep MISSING- <<<"$results" && bad "probe tools present" "install them" || ok "probe tools present"
 grep -q 'OTHERSESSION-hunter3\|OTHERVIEW-hunter4' <<<"$results" && bad "read and rg hide other sessions" "$(grep 'hunter[34]' <<<"$results" | head -3)" || ok "read and rg hide other sessions"
 grep -q '1→{"n":4,"role":"user"}$' <<<"$results" && ok "read shows this session's view" || bad "read shows this session's view" "$(grep -A2 'view-' <<<"$results" | head -5)"
