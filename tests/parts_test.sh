@@ -2,8 +2,8 @@
 # No end-to-end check is in no CI part. CI runs tests/e2e.sh as parts (core, tui) in jobs of
 # their own; a check outside every part, a part or a test file no job runs, or a part the release does not
 # wait for would be lost without a word. The rules read the tree, so a new check has no list or count to
-# update. Runs no suite: a second or two. Then it plants each of those mistakes in a scratch copy and must
-# reject it. Usage: tests/parts_test.sh
+# update. Runs no suite. Then it plants each of those mistakes in a scratch copy and must
+# reject it. The same for the release's notes and for the suites verify.sh chooses. Usage: tests/parts_test.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d)
@@ -130,6 +130,13 @@ def release():
         rest = [j + "=success" for j in want if j != gone]
         if passes(rest) or passes(rest + [gone + "=failure"]) or passes(rest + [gone + "=skipped"]):
             bad.append("release.yml: the gate passes without '%s'" % gone)
+    # the notes hold the tag's own section of the changelog, and not that of a version it is the start of
+    log = "## v0.5.10 (2026-12-27)\nten\n## v0.5.1 (2026-12-23)\none\n## v0.5.0\nzero\n"
+    awk = re.search(r"awk .*(?= \.\./CHANGELOG\.md)", rel).group()
+    for tag, want in ("v0.5.10", "ten"), ("v0.5.1", "one"), ("v0.5.0", "zero"):
+        got = subprocess.run(["bash", "-c", awk], input=log, env=dict(os.environ, GITHUB_REF_NAME=tag), capture_output=True, text=True).stdout
+        if got.split("\n")[1:] != [want, ""]:
+            bad.append("release.yml: the notes of %s are not its section: %r" % (tag, got))
 if looks(".github/workflows/release.yml"):
     release()
 
@@ -179,6 +186,25 @@ rejects "no nightly run" $ci '/^  schedule:/,/cron:/d' "nothing runs on schedule
 rejects "no run by hand" $ci '/^  workflow_dispatch:/d' "nothing runs on workflow_dispatch"
 rejects "a release that does not wait for a part" .github/workflows/release.yml 's/ "suite (ubuntu-24.04-arm, tui)"//' "passes without 'suite (ubuntu-24.04-arm, tui)'"
 rejects "a release that takes a skipped job for a passed one" .github/workflows/release.yml 's/"$job=success"/-e & -e "$job=skipped"/' "passes without 'sandbox (ubuntu-24.04-arm)'"
+rejects "the notes of v0.5.1 with those of v0.5.10" .github/workflows/release.yml 's/\$2 == tag/index($2, tag) == 1/' "the notes of v0.5.1 are not its section"
+
+# verify.sh runs a suite for each file that it uses, also one that only another helper names (zig and python3 are stubs)
+mkdir -p "$T/v/arena" "$T/bin" && cp -r "$HERE" "$T/v/tests" && cp "$HERE"/../arena/*.py "$T/v/arena/"
+for f in zig python3; do printf '#!/bin/sh\n' >"$T/bin/$f" && chmod +x "$T/bin/$f"; done
+chosen=$(
+  # shellcheck disable=SC2046 # one name per word
+  unset $(git rev-parse --local-env-vars)
+  runs() { TMPDIR=$T PATH=$T/bin:$PATH bash tests/verify.sh | grep -q "^ok   $2 " || echo "$1 alone does not run $2;"; }
+  cd "$T/v" && : >tests/new_helper.py && echo "import base64 as b, new_helper" >>tests/tui.py &&
+    git init -q -b main && git config color.ui always && git add -A &&
+    git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=t -c user.email=t@localhost commit -qm tree || exit
+  while read -r f suite; do
+    echo "#" >>"tests/$f"
+    runs "$f" "$suite"
+    git checkout -q "tests/$f"
+  done <<<$'new_helper.py e2e\ndrip.py e2e\nlate_size.py e2e\nbudget.py sandbox\njobs.py sandbox\npeak.sh check\nfake_sse.py proxy'
+  git mv tests/drip.py tests/drop.py && runs "drip.py renamed" e2e
+) && [ -z "$chosen" ] && echo "ok  verify.sh runs the suites that use a changed helper" || { echo "FAIL verify.sh:" $chosen; rc=1; }
 
 # a run that ends before its last line fails, whatever its exit status: here with nothing between
 ends() { # ends NAME TEXT COMMAND...: the command fails and says TEXT
