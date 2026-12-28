@@ -1,0 +1,1 @@
+- `awl setup` turns off the terminal's echo before it asks for the key, not just after: a key pasted the moment the question showed could appear on the screen.

@@ -459,7 +459,7 @@ fn typed(buf: []u8) Stopped![]const u8 {
     }
 }
 
-fn typedHidden(buf: []u8) Stopped![]const u8 {
+fn typedHidden(buf: []u8, comptime question: []const u8, a: anytype) Stopped![]const u8 {
     if (linux.errno(linux.tcgetattr(sys.stdin, &before_hidden)) != .SUCCESS) return error.Stopped;
     const signals = [_]linux.SIG{ .INT, .TERM, .HUP, .QUIT };
     var were: [signals.len]linux.Sigaction = undefined;
@@ -472,6 +472,7 @@ fn typedHidden(buf: []u8) Stopped![]const u8 {
     if (linux.errno(linux.tcsetattr(sys.stdin, .NOW, &hidden)) != .SUCCESS) return error.Stopped;
     defer _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
     defer put("\n");
+    say(question, a);
     return typed(buf);
 }
 
@@ -507,8 +508,7 @@ fn askAll(server_ok: bool) Stopped!bool {
         r = reach(url, key);
         if (r.state == .up and !r.keyed and !r.here) put("It lists its models without a key. Most hosted servers want one for the rest.\n");
         while (r.state == .wants_key or r.state == .refuses_key or r.state == .up and !r.keyed and !r.here) {
-            say("{s}Its key (it does not show; Enter: {s}) › ", .{ if (r.state == .refuses_key) "It refuses that key. " else if (r.state == .wants_key) "It wants a key. " else "", if (r.state == .up) "none" else "another address" });
-            const k = try typedHidden(&key_b);
+            const k = try typedHidden(&key_b, "{s}Its key (it does not show; Enter: {s}) › ", .{ if (r.state == .refuses_key) "It refuses that key. " else if (r.state == .wants_key) "It wants a key. " else "", if (r.state == .up) "none" else "another address" });
             if (k.len == 0) break;
             key = .{ .typed = k };
             r = reach(url, key);
