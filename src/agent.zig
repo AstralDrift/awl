@@ -5404,13 +5404,6 @@ const ToolEv = struct {
         }
     }
 
-    fn started(e: *const ToolEv) bool {
-        return switch (e.status) {
-            .ok, .failed, .timeout, .background, .interrupted => true,
-            .refused, .declined, .invalid, .unknown, .skipped, .cut => false,
-        };
-    }
-
     fn write(e: ToolEv, name: []const u8, id: []const u8) void {
         const w = session.event(.tool, e.t) orelse return;
         w.print(",\"ms\":{d},\"tool\":", .{e.ms});

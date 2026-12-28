@@ -90,6 +90,7 @@ def asked_once():
     """A run that adds x_test.go gets the message, word for word, once; the answer after it is the only one on stdout."""
     r = Run(ADD, FIRST, RENAME, LAST, NEVER)
     same(r.sent[2][-2:], [{"role": "assistant", "content": "first answer"}, {"role": "user", "content": ASK + "\n- x_test.go: TestXStops, gate" + END}])
+    same((r.sent[2][:-2], r.sent[3][:len(r.sent[2])]), (r.sent[1], r.sent[2]))
     same((r.out, r.rc, len(r.sent), len(r.asks())), ("last answer\n", 0, 4, 1))
     assert "first answer" in r.err, r.err
     r = Run(ADD, FIRST, LAST, NEVER)
@@ -262,14 +263,20 @@ def in_time():
 
 
 def interrupted():
-    """Ctrl-C at the message: the answer from before is printed."""
-    def stop(r):
-        end = time.time() + 20
-        while sum(1 for _ in open(r.log)) < 3 and time.time() < end:
-            time.sleep(0.02)
-        r.awl.send_signal(signal.SIGINT)
-    r = Run(ADD, FIRST, {"content": "x", "delay": 30}, during=stop)
+    """Ctrl-C at the message: the answer from before is printed. A run stopped or failed before its first answer is not asked."""
+    def stop(n):
+        def during(r):
+            end = time.time() + 20
+            while sum(1 for _ in open(r.log)) < n and time.time() < end:
+                time.sleep(0.02)
+            r.awl.send_signal(signal.SIGINT)
+        return during
+    r = Run(ADD, FIRST, {"content": "x", "delay": 30}, during=stop(3))
     same((r.rc, r.out), (130, "first answer\n"))
+    r = Run(ADD, {"content": "x", "delay": 30}, NEVER, during=stop(2))
+    same((r.rc, r.out, len(r.sent), r.asks()), (130, "", 2, []))
+    r = Run(ADD, {"status": 400, "content": "boom"}, NEVER)
+    same((r.rc, r.out, len(r.sent), r.asks()), (1, "", 2, []))
 
 
 def reset_after():
