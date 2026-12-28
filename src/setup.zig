@@ -443,10 +443,26 @@ pub fn checkGitHub(program: ?[]const u8) void {
 
 const Stopped = error{Stopped};
 var before_hidden: linux.termios = undefined;
+var hidden: linux.termios = undefined;
 
 fn showTyping(_: linux.SIG) callconv(.c) void {
     _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
     sys.exit(130);
+}
+
+fn onStop(handler: @FieldType(linux.Sigaction, "handler")) void {
+    _ = linux.sigaction(.TSTP, &.{ .handler = handler, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART }, null);
+}
+
+fn stopShown(_: linux.SIG) callconv(.c) void {
+    _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
+    onStop(.{ .handler = linux.SIG.DFL });
+    _ = linux.kill(linux.getpid(), .TSTP);
+    var set = linux.sigemptyset();
+    linux.sigaddset(&set, .TSTP);
+    _ = linux.sigprocmask(linux.SIG.UNBLOCK, &set, null);
+    onStop(.{ .handler = &stopShown });
+    if (linux.errno(linux.tcsetattr(sys.stdin, .NOW, &hidden)) != .SUCCESS) showTyping(.TSTP);
 }
 
 fn typed(buf: []u8) Stopped![]const u8 {
@@ -467,10 +483,14 @@ fn typedHidden(buf: []u8, comptime question: []const u8, a: anytype) Stopped![]c
     defer for (signals, &were) |g, *was| {
         _ = linux.sigaction(g, was, null);
     };
-    var hidden = before_hidden;
+    hidden = before_hidden;
     hidden.lflag.ECHO = false;
     if (linux.errno(linux.tcsetattr(sys.stdin, .NOW, &hidden)) != .SUCCESS) return error.Stopped;
     defer _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
+    var stop: linux.Sigaction = undefined;
+    const stops = linux.errno(linux.sigaction(.TSTP, null, &stop)) == .SUCCESS and stop.handler.handler != linux.SIG.IGN;
+    if (stops) onStop(.{ .handler = &stopShown });
+    defer if (stops) onStop(.{ .handler = linux.SIG.DFL });
     defer put("\n");
     say(question, a);
     return typed(buf);
