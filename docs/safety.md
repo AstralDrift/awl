@@ -300,8 +300,11 @@
   (`awl -p`) nobody can approve, so what a mode would ask about is refused: Supervised refuses every
   command and file change, Auto-accept edits every command, Supervised, Auto-accept edits and Auto
   every command with `network: true` and every `fetch`, and each of the four, like Plan, a guarded file.
-- **Plan** (`plan`) stands outside the ladder: files are read-only, guarded ones too, with no question; commands ask and run with the project
-  mounted read-only, so the model investigates and proposes. With no terminal its commands run (read-only)
+- **Plan** (`plan`) stands outside the ladder: files are read-only, guarded ones too, with no question; commands run with the project
+  mounted read-only, so the model investigates and proposes. A command, and a subagent, run without asking while
+  that sandbox is all they get: no network, nothing of yours to write but `/tmp` and the build caches. With
+  `AWL_SANDBOX=off`, with `AWL_SANDBOX_NET=on`, or with an `AWL_SANDBOX_WRITE` folder, which stays writable, each asks.
+  `network: true`, `fetch`, MCP calls and agy always ask. With no terminal (`awl -p`) its commands run (read-only)
   without asking. Shift-Tab goes Supervised → Auto-accept edits → Auto → Plan → Supervised.
 - **A key too early for you to have read the question does not answer it.** Until half a second after a question is
   drawn (first, at a new window size, or whole after `s`), a key is ignored and the question says so; each such key, and any

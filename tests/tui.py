@@ -1013,12 +1013,9 @@ def mode_key_and_network():
     shift_tab("Plan")
     out[0] = b""
     os.write(f, b"plan\r")
-    until(ASKS)
-    time.sleep(READ)
-    os.write(f, b"y")
     until("plan ok")
     t = last_tool()
-    check("/network on: plan-mode commands stay offline", "REACHED-000" in t, t[:200])
+    check("/network on: plan-mode commands stay offline, and run without asking", "REACHED-000" in t and ASKS.encode() not in out[0], t[:200])
     time.sleep(0.3)
     shift_tab("Auto", 3)
     out[0] = b""
@@ -3291,6 +3288,46 @@ class Tui:
         os.kill(self.pid, signal.SIGKILL)
         os.waitpid(self.pid, 0)
         self.srv.kill()
+
+
+def plan_commands():
+    """Plan mode: a command and a subagent run without a question while the sandbox lets them change nothing; what
+    reaches further asks. `n` answers every question."""
+    probe = 'curl -s --max-time 3 -o /dev/null -w REACHED-%{http_code} "http://127.0.0.1:$(cat port)/v1/models"'
+    look = "cat f.txt; echo x 2>/dev/null >>f.txt || echo KEPT; " + probe
+    calls = [("bash", {"command": look}), ("agent", {"prompt": "count"}), ("bash", {"command": probe, "network": True}), ("fetch", {"url": "http://127.0.0.1:1/"})]
+
+    def run(calls, **extra):
+        """(what was asked about, each call's result, f.txt)"""
+        turns = [{"tool_calls": [{"name": n, "arguments": a}]} for n, a in calls] + [{"content": "turn over"}]
+        if len(calls) > 1:
+            turns.insert(2, {"content": "SUB SAYS 3"})  # the subagent's own reply
+        x = Tui(turns, AWL_MODE="plan", **extra)
+        open(os.path.join(x.d, "port"), "w").write(x.url.rsplit(":", 1)[1])
+        open(os.path.join(x.d, "f.txt"), "w").write("INSIDE\n")
+        x.send("go\r")
+        end, answered = time.time() + 20, 0
+        while b"turn over" not in x.out and time.time() < end:
+            if x.out.count(ASKS.encode()) > answered:
+                answered = x.out.count(ASKS.encode())
+                time.sleep(READ)
+                x.send("n")
+            time.sleep(0.03)
+        recs = [json.loads(l) for f in glob.glob(os.path.join(x.sess, "*.jsonl")) for l in open(f) if l.startswith('{"awl":')]
+        asked = [r["for"] for r in recs if r["awl"] == "approval"]
+        got = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] == "tool"]
+        kept = open(os.path.join(x.d, "f.txt")).read()
+        x.close()
+        return asked, got, kept
+    asked, got, kept = run(calls)
+    check("plan: a command and a subagent run without asking; network: true and fetch ask", asked == ["network", "network"] and len(got) == 4 and "SUB SAYS 3" in got[1], (asked, got))
+    check("plan: the command that ran unasked read the project, could not write it and had no network", kept == "INSIDE\n" and got[0].startswith("INSIDE\nKEPT\n") and "REACHED-000" in got[0], (kept, got[:1]))
+    for name, extra in (("AWL_SANDBOX=off", {"AWL_SANDBOX": "off"}), ("AWL_SANDBOX_NET=on", {"AWL_SANDBOX_NET": "on"}), ("an AWL_SANDBOX_WRITE folder", {"AWL_SANDBOX_WRITE": "/var/tmp"})):
+        asked, got, kept = run(calls[:1], **extra)
+        check(f"plan: with {name} a command asks", asked == ["command"] and "declined" in got[0] and kept == "INSIDE\n", (asked, got))
+
+
+plan_commands()
 
 
 def git_login_question():

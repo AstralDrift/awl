@@ -28,7 +28,6 @@ fn opt(x: ?Str) ?[]const u8 {
 /// auto: commands and file changes run (in the sandbox); the network and guarded files ask.
 /// full: the network runs without asking too (fetch and network: true reach what the host can);
 /// guarded files still ask; the sandbox still confines files. Shift-Tab never enters it.
-/// plan: files are read-only and commands need approval (look, then propose).
 pub const Mode = enum { ask, edits, auto, full, plan };
 pub var mode: Mode = .auto;
 
@@ -48,7 +47,7 @@ pub fn modeDesc(m: Mode) []const u8 {
         .edits => "Auto-approve edits, ask before other actions.",
         .auto => "Commands and edits run in the sandbox without asking; the network and guarded files still ask.",
         .full => "Commands, edits and the network run without asking, including fetch and localhost; the sandbox still confines files, and guarded files still ask.",
-        .plan => "Files are read-only; commands ask and run with the project read-only.",
+        .plan => "Files are read-only; commands run with the project read-only, and the network still asks.",
     };
 }
 
@@ -89,6 +88,13 @@ fn modeAsks(changes_files: bool) bool {
         .auto, .full => false,
     };
 }
+
+fn planSandboxChangesNothing() bool {
+    const plan_commands_offline = !sandbox.net or net_by_user;
+    const other_folders_writable = if (sys.getenv("AWL_SANDBOX_WRITE")) |dirs| dirs.len > 0 else false;
+    return mode == .plan and sandbox.on and plan_commands_offline and !other_folders_writable;
+}
+
 pub const Answer = enum { yes, no, always, cancel };
 /// Set by the TUI. Without it (one-shot, pipes) what a mode would ask about is refused.
 pub var ask: ?*const fn () Answer = null;
@@ -350,6 +356,8 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
         return false;
     }
     if (!modeAsks(changes_files) or (changes_files and guard_ok)) return true;
+    const runs_in_sandbox = std.mem.eql(u8, name, "bash") or std.mem.eql(u8, name, "agent");
+    if (runs_in_sandbox and planSandboxChangesNothing()) return true;
     const judged = if (changes_files) null else approved(name, text, sandbox.net);
     if (judged) |d| if (d.run) {
         verdict.by = .safe;
@@ -1475,8 +1483,7 @@ pub fn agentRun(calls: anytype) usize {
 pub fn startAgents(rest: anytype) void {
     if (subagent) return;
     const calls = rest[0..agentRun(rest)];
-    // gate() lets an agent call pass without a question: auto and full, or plan with nobody to ask
-    if (calls.len < 2 or (modeAsks(false) and !(mode == .plan and ask == null))) return;
+    if (calls.len < 2 or (modeAsks(false) and !planSandboxChangesNothing() and !(mode == .plan and ask == null))) return;
     var scratch = Buf.init(64 << 10);
     defer scratch.free();
     for (calls, 0..) |*c, i| {
