@@ -112,3 +112,5 @@ These live on GitHub, not in the repo:
   may ever be skipped. `sandbox (ubuntu-24.04)` and `ubuntu` are not required for a merge, so look at
   them before one; the Release workflow's gate does require `sandbox`, on both architectures.
 - Ruleset for tags `v*`: block deletion and updates, so a published tag cannot move.
+- Private vulnerability reporting: on. [SECURITY.md](../SECURITY.md) sends people there.
+- Secret scanning and push protection: on.
