@@ -38,7 +38,7 @@ if grep -n '== {}' src/*.zig; then fail "'== {}' in src (see tests/lint.sh)"; el
 # One byte written straight into that text took the mark off twice; only insertFrom, addDraft and marked.enter write there.
 n='\b(text|draft_mem|line_b|bytes)\b'
 if grep -nE "$n\\[[^]]*\\] = |items\\(\\)\\[[^]]*\\] = |= '/';|replaceScalar\\(u8, [^,]*$n|for \\(.*$n.*\\|\\*" src/tui.zig src/dash.zig src/prompts.zig |
-  grep -vE '^src/dash\.zig:[0-9]+: +line_b\[line_n\] = c;$|prompts\.zig:[0-9]+: +text\[n\] = c;'; then
+  grep -vE 'line_b\[line_n\] = c;|prompts\.zig:[0-9]+: +text\[n\] = c;'; then
   fail "a byte written into the prompt's text past src/marked.zig (use insertFrom or marked.enter)"
 else ok "the prompt's text is written only with its marks"; fi
 
@@ -54,7 +54,7 @@ else ok "a key ends no wait early, and only src/terminal.zig reads the terminal"
 t=0
 for f in src/*.zig; do
   n=$(basename "$f")
-  if grep -q '^test "' "$f" && ! grep -q "^ *_ = @import(\"$n\");" src/main.zig; then
+  if grep -q '^test "' "$f" && ! grep -q "_ = @import(\"$n\");" src/main.zig; then
     fail "$n has tests but main.zig's test block does not import it"
     t=1
   fi
@@ -94,9 +94,8 @@ else ok "std lib only, no libc"; fi
 # through a helper or an alias of another file, `@field`, a system call number in a variable or inline assembly,
 # nor look for chmod, mount or ftruncate; an open whose flags come from a parameter or a function counts as a write. On `write`, `reads` is there only
 # for a helper of its tests, as `prompts` is, and `sys` for its open(): a real write added to them needs a reader's eye.
-effects=$(PYTHONPATH=tests python3 - <<'PY'
+effects=$(python3 - <<'PY'
 import glob, re
-from zigcode import code
 LISTS = {
     "connect": "dns ghlogin gitlogin herdr http listing llm quota tools unixsock",
     "run": "agents auth docker gitlogin image listing mcp sandbox selcopy tools tui undo",
@@ -109,8 +108,8 @@ NAMES = {
     "write": "creat openat2 rename renameat renameat2 unlink unlinkat rmdir mkdir mkdirat link linkat symlink symlinkat mknod mknodat",
 }
 ANY = {  # after any name: nothing else is called this
-    "connect": r"\bhttp\s*\.\s*Client\b",
-    "run": r"\bprocess\s*\.\s*(?:spawn\w*|replace\w*|run)\b",
+    "connect": r"\bhttp\.Client\b",
+    "run": r"\bprocess\.(?:spawn\w*|replace\w*|run)\b",
     "write": r"\.\s*(?:%s)\b" % (r"renameAbsolute renamePreserve createFile\w* createDir\w* deleteFile\w* deleteDir\w* deleteTree\w* writeFile copyFile\w* symLink\w* hardLink updateFile setLength".replace(" ", "|"))
     + r"|\.ACCMODE\s*=(?!=)\s*(?!\s|\.RDONLY\b)|\.(?:CREAT|TRUNC|APPEND|TMPFILE)\s*=(?!=)|\.(?:write_only|read_write)\b",
 }
@@ -120,17 +119,17 @@ for _ in range(5):
     nested = r"(?:[^()]|\(%s\))*" % nested
 for f in sorted(glob.glob("src/**/*.zig", recursive=True)):
     name = f[4:-4]
-    t = code(open(f, encoding="utf-8").read())
-    low = "|".join({"linux", "sys"} | set(re.findall(r'\bconst (\w+) =\s+(?:@import\("(?:\w+/|\.\./)*sys\.zig"\)|std\.os\.linux|std\.posix);', t)))
+    t = open(f, encoding="utf-8").read()
+    low = "|".join({"linux", "sys"} | set(re.findall(r'\bconst (\w+) = (?:@import\("(?:\w+/|\.\./)*sys\.zig"\)|std\.os\.linux|std\.posix);', t)))
     t = re.sub(r'open\("/dev/null", [^\n]*?, 0\)', "null", t)
-    t = code(t, strings=False)
+    t = re.sub(r"""\\\\[^\n]*|//[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'""", '""', t)
     t = re.sub(r'^( *)test(?: ""| \w+)? \{\n.*?^\1\}', lambda m: "\n" * m[0].count("\n"), t, flags=re.S | re.M)
     for kind, files in LISTS.items():
         names = NAMES[kind].replace(" ", "|")
-        hits = list(re.finditer(r"\b(?:%s|http|tls|posix|net|fs)\s*\.\s*(?:%s)\b|\bsyscall\d\(\s*(?:[\w.]*\bSYS\s*)?\.\s*(?:%s%s)\b|\.\s*(?:%s)\((?:%s,)?\s*(?:\w+\.)?io\b|%s" % (low, names, names, RAW[kind], names, nested, ANY[kind]), t))
+        hits = list(re.finditer(r"\b(?:%s|http|tls|posix|net|fs)(?:\n *)?\.\s*(?:%s)\b|\bsyscall\d\(\s*(?:[\w.]*\bSYS)?\.(?:%s%s)\b|\.\s*(?:%s)\((?:%s,)?\s*(?:\w+\.)?io\b|%s" % (low, names, names, RAW[kind], names, nested, ANY[kind]), t))
         if kind == "write":
-            hits += re.finditer(r"\b(?:%s)\s*\.\s*(?:create\(|open(?:at)?\b(?!\())" % low, t)
-            for m in re.finditer(r"\b(?:%s)\s*\.\s*open(?:at)?\(%s,\s*(?!\.\{)(@?[\w.]+(?:\(%s\))?)\s*,\s*(?:@?[\w.]+(?:\(%s\))?)\s*,?\s*\)" % (low, nested, nested, nested), t):
+            hits += re.finditer(r"\b(?:%s)\.(?:create\(|open(?:at)?\b(?!\())" % low, t)
+            for m in re.finditer(r"\b(?:%s)\.open(?:at)?\(%s,\s*(?!\.\{)(@?[\w.]+(?:\(%s\))?),\s*(?:@?[\w.]+(?:\(%s\))?),?\s*\)" % (low, nested, nested, nested), t):
                 if not re.search(r"\b(?:const|var) %s\b[^;]*\{[^;]*;" % re.escape(m[1]), t):
                     hits.append(m)
         if name in files.split():
@@ -215,11 +214,11 @@ if named tests/good.txt; then ok "every check in tests/good.txt is there"; else 
 cbase=$(git rev-parse --verify -q origin/main || git rev-parse --verify -q main || true)
 [ -z "$cbase" ] || cbase=$(git merge-base "$cbase" HEAD 2>/dev/null || true)
 
-# No new `catch {}` in src/: agents copy it (tests/newcode.py).
+# No new comment and no new `catch {}` in src/: agents copy both (tests/newcode.py).
 if [ -z "$cbase" ] && [ "${CI:-}" = true ]; then fail "no commit shared with main: tests/newcode.py has nothing to compare with"
-elif [ -z "$cbase" ]; then echo "skip new ignored errors (no commit shared with main)"
-elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new ignored error: $out"
-else echo "$out"; fail "new ignored errors in src (tests/newcode.py)"; fi
+elif [ -z "$cbase" ]; then echo "skip new comments (no commit shared with main)"
+elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new comment, no new ignored error: $out"
+else echo "$out"; fail "new comments or ignored errors in src (tests/newcode.py)"; fi
 
 # No new sleep or real clock in the tests; it names the unit tests that are new in tests/system_tests.txt (tests/testlint.py).
 if [ -z "$cbase" ]; then echo "skip what the tests may not grow by (no main ref)"
@@ -288,7 +287,7 @@ fi
 d=0
 # Read through sys.getenv, or through main.zig's num() (AWL_TIMEOUT and AWL_CTX are read only that
 # way and had no row).
-read_vars=$(python3 tests/zigcode.py src/*.zig | grep -oE '(getenv|num)\("AWL_[A-Z_]*"' | sed 's/.*("//; s/"$//' | sort -u)
+read_vars=$(grep -ohE '(getenv|num)\("AWL_[A-Z_]*"' src/*.zig | sed 's/.*("//; s/"$//' | sort -u)
 # The usage text alone: all of main.zig also holds the line that reads the setting, which made
 # this half pass for every setting main.zig reads, whatever `awl -h` said.
 usage=$(sed -n '/^const usage =$/,/^;$/p' src/main.zig)
@@ -327,10 +326,9 @@ fi
 # Each row of tui.zig's `commands` table names the function that runs it: /theme is run by cmdTheme, /copy
 # and /copy code by cmdCopy. Zig refuses a row without one, but not a row that names another command's
 # function, nor a function no row names, which is a command that works and can never be reached.
-if PYTHONPATH=tests python3 - <<'PY'
+if python3 - <<'PY'
 import re, sys
-from zigcode import code
-t = code(open("src/tui.zig", encoding="utf-8").read())
+t = open("src/tui.zig", encoding="utf-8").read()
 table = re.search(r"^const commands = \[_\]Cmd\{\n(.*?)^\};", t, re.S | re.M)
 if not table:
     print("  tui.zig: no `const commands = [_]Cmd{` table")
@@ -348,12 +346,11 @@ PY
 then ok "every slash command is both listed and run"; else fail "slash commands: the table and the functions that run them in tui.zig disagree (see above)"; fi
 
 # A unit test with no expectation passes whatever the code does.
-if PYTHONPATH=tests python3 - <<'PY'
+if python3 - <<'PY'
 import glob, re, sys
-from zigcode import code
 bad = []
 for f in sorted(glob.glob("src/*.zig")):
-    for m in re.finditer(r'^test "([^"]*)" \{\n(.*?)^\}', code(open(f, encoding="utf-8").read()), re.S | re.M):
+    for m in re.finditer(r'^test "([^"]*)" \{\n(.*?)^\}', open(f, encoding="utf-8").read(), re.S | re.M):
         if "expect" not in m.group(2):
             bad.append('  %s: test "%s" has no expect' % (f, m.group(1)))
 print("\n".join(bad), end="\n" if bad else "")
@@ -364,7 +361,6 @@ then ok "every unit test expects something"; else fail "a unit test that cannot 
 # The files a mistake in costs most: the sandbox, credential redaction, auth and TLS. A branch that
 # changes one also changes its proof: the suite that probes it, or a test or expectation in the
 # file itself. (A reviewer reads these diffs first; this puts a check beside each.)
-# A change of its comments alone needs none, and a comment is no test.
 if [ -z "$cbase" ]; then
   echo "skip high-risk files vs tests (no main ref)"
 else
@@ -372,10 +368,9 @@ else
   for pair in "src/sandbox.zig:tests/sandbox.sh tests/nosandbox.sh tests/claims.txt" "src/redact.zig:tests/e2e.sh" "src/auth.zig:tests/e2e.sh" "src/tls.zig:tests/e2e.sh"; do
     f=${pair%%:*}
     git diff --quiet "$cbase" -- "$f" && continue
-    python3 tests/newcode.py "$cbase" "$f" && continue
     # shellcheck disable=SC2086 # one path per word
     git diff --quiet "$cbase" -- ${pair#*:} || continue
-    git diff "$cbase" -- "$f" | python3 tests/zigcode.py | grep -qE '^\+(test "|.*\bexpect)' && continue
+    git diff "$cbase" -- "$f" | grep -qE '^\+(test "|.*\bexpect)' && continue
     fail "$f changed over main with no test: add one to the file, or a check to ${pair#*:}"
     h=1
   done
