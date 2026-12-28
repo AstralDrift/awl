@@ -20,6 +20,8 @@
 #   public tests. terminus-2 runs on the host, so harbor/host-egress.sh maps those names
 #   to 127.0.0.1 for that harbor run only. harbor dataset download is host-side setup
 #   and is not restricted. The model proxy stays on 127.0.0.1.
+#   results/tb/egress/JOB.jsonl keeps the hosts this run configured and, for terminus-2, what host-egress.sh then
+#   saw on the host; harbor/awl_agent.py writes what it saw in a task container to the trial's egress.json.
 # - TB_N: concurrent trials (default 1: the server answers one request at a time, so a second trial only makes
 #   both wait and makes times noisy). Keep the total across agents run at once
 #   under ~25: each trial gets its own Docker network and the default address pools run out
@@ -112,7 +114,8 @@ sed "s/@NET@/$NET/" "$HERE/harbor/gateway-net.yaml.in" >"$OVERLAY"
 CBASE=http://$PIP:$PORT/run/$RUN # as seen from task containers
 HBASE=http://127.0.0.1:$PORT/run/$RUN # as seen from the host
 export OPENAI_API_KEY=local
-ARGS=(-p "${TB_TASKS:-$TB/tb2/terminal-bench}" -o "$TB/jobs" --job-name "$RUN-$(date +%m%d-%H%M%S)" -n "${TB_N:-1}" -y
+JOB=$RUN-$(date +%m%d-%H%M%S)
+ARGS=(-p "${TB_TASKS:-$TB/tb2/terminal-bench}" -o "$TB/jobs" --job-name "$JOB" -n "${TB_N:-1}" -y
   --extra-docker-compose "$OVERLAY")
 Z=$(cd "$REPO" && mise where zig) && export PATH="$Z:$PATH"
 case $AGENT in
@@ -144,9 +147,13 @@ hermes)
   ARGS+=(-a arena.harbor.awl_agent:HermesFixed -m "openai/$MODEL") ;;
 *) echo "tb: unknown agent $AGENT"; exit 2 ;;
 esac
+# Not in the job's folder: Harbor takes one that is there for a job to resume. No record only means that the report says unknown.
+EGRESS=$TB/egress/$JOB.jsonl
+{ mkdir -p "$TB/egress" && printf '{"agent":"%s","configured":[%s]}\n' "$AGENT" \
+  "$(sed -n 's/^ *- \("[^":]*\):127\.0\.0\.1"$/\1"/p' "$OVERLAY" | paste -sd,)" >"$EGRESS"; } || true
 rc=0
 if [ "$AGENT" = terminus-2 ]; then
-  "$HERE/harbor/host-egress.sh" harbor run "${ARGS[@]}" "$@" </dev/null || rc=$?
+  EGRESS_RECORD=$EGRESS "$HERE/harbor/host-egress.sh" harbor run "${ARGS[@]}" "$@" </dev/null || rc=$?
 else
   harbor run "${ARGS[@]}" "$@" </dev/null || rc=$?
 fi

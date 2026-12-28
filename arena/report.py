@@ -33,7 +33,8 @@ meta = metas[0] if metas else {}
 if len({(m.get("tier"), m.get("model"), m.get("recipe", "")) for m in metas}) > 1:
     sys.exit("report: these files ran different tiers or models; report them one at a time")
 color = sys.stdout.isatty()
-print("arena egress: host harnesses map github.com, raw.githubusercontent.com, huggingface.co, hf.co (and related hosts) to 127.0.0.1; a raw IP is not blocked")
+seen = stats.egress([(f"{r['harness']}-{r['task']}-{r.get('rep', 0)}", r.get("egress")) for r in rows], "runs")
+print(f"arena egress: {seen}" + (f" {stats.EGRESS_NOTE}" if seen != "unknown" else ""))
 
 # metric, label, format, lower-is-better
 METRICS = [
