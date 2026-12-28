@@ -996,6 +996,7 @@ fn startAbout() void {
     clearAbout();
     about = .typing;
     ui.typing_question = true;
+    ui.keys_rest = true;
     ui.askHint(about_hint);
     ui.tick();
 }
@@ -1011,6 +1012,7 @@ fn endAbout() void {
     if (about == .no) return;
     about = .no;
     ui.typing_question = false;
+    ui.keys_rest = false;
     esc = .none;
     replay.truncate(replay_was);
     draft_n = set_aside.len;
@@ -1053,9 +1055,11 @@ fn askAbout() enum { back, stop } {
     if (about_back and got != .cancelled) _ = stopWaits();
     _ = dropKeys();
     if (got == .cancelled and !about_back) return .stop;
-    ui.askHint(if (got == .answered) "the model's own words, not checked by awl" else "");
-    if (got != .cancelled) ui.exchange(q.items(), o.items(), if (got == .answered) .model else .awl);
-    ui.askAgain();
+    ui.askHint(if (got == .answered) "above: the model's own words, not checked by awl" else "");
+    if (got != .cancelled) {
+        ui.exchange(q.items(), o.items(), if (got == .answered) .model else .awl);
+        ui.askBelow();
+    }
     return .back;
 }
 
@@ -1069,6 +1073,7 @@ fn askUser() tools.Answer {
     const took_over = dash_busy;
     var quiet_until: u64 = 0;
     var ready_at: u64 = 0;
+    var stops_from: u64 = 0;
     if (took_over) {
         closeBusyDash();
         _ = dropKeys();
@@ -1168,10 +1173,15 @@ fn askUser() tools.Answer {
             continue;
         }
         if (escHeld(&b, &n)) {
-            if (about != .typing) return .cancel;
+            if (about != .typing) {
+                if (sys.nowNs() >= stops_from) return .cancel;
+                ui.askHint("too soon, ignored · Esc again stops the task");
+                continue;
+            }
             endAbout();
             ui.askHint("");
             ready_at = sys.nowNs() + read_ns;
+            stops_from = ready_at;
             continue;
         }
         if (about == .typing) {
@@ -1181,6 +1191,7 @@ fn askUser() tools.Answer {
             endAbout();
             if (next == .stop) return .cancel;
             size = null;
+            stops_from = sys.nowNs() + read_ns;
             continue;
         }
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
@@ -1226,6 +1237,7 @@ fn askUser() tools.Answer {
                 endAbout();
                 if (next == .stop) return .cancel;
                 size = null;
+                stops_from = sys.nowNs() + read_ns;
             },
             'n', 'N' => {
                 return .no;
@@ -1471,7 +1483,7 @@ fn key(c: u8) void {
                 } else if (std.mem.eql(u8, s, "201~")) {
                     ta_paste = false;
                 } else if (std.mem.eql(u8, s, "Z")) {
-                    cycleMode(); // Shift-Tab: the next tool call follows it
+                    if (about == .no) cycleMode(); // Shift-Tab: the next tool call follows it
                 } else if (scrollKey(s) or s[0] == '<') {
                     // scrolled (or a mouse click): not for the editor
                 } else if (std.mem.eql(u8, s, "D") and draft_n == 0 and !asking and editor != null) {

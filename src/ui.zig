@@ -3403,6 +3403,8 @@ pub const Question = struct {
     left_out: bool = false,
     tall: bool = false,
     printed: bool = false,
+    answer_below: bool = false,
+    just_answered: bool = false,
     above: usize = 0,
     hint: []const u8 = "",
     t0: u64 = 0,
@@ -3418,7 +3420,8 @@ pub fn ask(q: Question) void {
         next_ask.t0 = was.t0;
         next_ask.hint = was.hint;
         next_ask.whole = was.whole;
-        next_ask.printed = was.printed and !screen.on;
+        next_ask.printed = was.printed and (!screen.on or was.just_answered);
+        next_ask.answer_below = next_ask.printed and was.answer_below;
     }
     const x = &next_ask;
     const print_ = askMake(x, width());
@@ -3443,8 +3446,16 @@ pub fn askHint(s: []const u8) void {
 pub var typing_question = false;
 pub var has_prompt = false;
 
-pub fn askAgain() void {
-    if (question) |*q| q.printed = false;
+pub var keys_rest = false;
+
+pub fn askBelow() void {
+    const q = if (question) |*x| x else return;
+    if (!q.tall) {
+        q.printed = false;
+        return;
+    }
+    q.answer_below = true;
+    q.just_answered = true;
 }
 
 pub fn exchange(asked: []const u8, reply_: []const u8, whose: enum { model, awl }) void {
@@ -3621,27 +3632,29 @@ fn keyRowCount(q: *const Question, w: usize, form: Form) usize {
 fn keyGroup(b: *Buf, keys: []const Key, long: bool, join: bool, w: usize) void {
     var l = Buf.init(4096);
     defer l.free();
+    const role: look.Role = if (keys_rest) .quiet else .text;
     const S = struct {
-        fn cap(o: *Buf, k: Key) void {
-            o.print("{s}{s} {s} {s} ", .{ if (o.len == 0) "  " else "   ", look.on(.strong, .cap, .{ .bold = true }), k.key, look.on(.text, .ask, .{}) });
+        fn cap(o: *Buf, k: Key, role_: look.Role) void {
+            const cap_ = if (keys_rest) look.on(.quiet, .ask, .{}) else look.on(.strong, .cap, .{ .bold = true });
+            o.print("{s}{s} {s} {s} ", .{ if (o.len == 0) "  " else "   ", cap_, k.key, look.on(role_, .ask, .{}) });
         }
     };
     if (join) for (keys) |k| {
-        S.cap(&l, k);
+        S.cap(&l, k, role);
         l.add(if (long) k.long else k.short);
     };
-    if (join and cellsOf(l.items()) < ledger.measure(w + 1)) return askRow(b, l.items(), .text, .ask, w);
+    if (join and cellsOf(l.items()) < ledger.measure(w + 1)) return askRow(b, l.items(), role, .ask, w);
     for (keys) |k| {
         l.truncate(0);
-        S.cap(&l, k);
-        askWords(b, l.items(), if (long) k.long else k.short, .text, .ask, w);
+        S.cap(&l, k, role);
+        askWords(b, l.items(), if (long) k.long else k.short, role, .ask, w);
     }
 }
 
 fn keyRows(b: *Buf, q: *const Question, w: usize, form: Form) void {
     const roomy = form == .roomy;
-    var nb: [64]u8 = undefined;
-    if (q.tall) askWords(b, "↑ ", std.fmt.bufPrint(&nb, "{d} rows: scroll up{s} as far as they are kept", .{ q.above - 1, if (screen.on) " (PgUp)" else "" }) catch "", .you, .ask, w);
+    var nb: [96]u8 = undefined;
+    if (q.tall) askWords(b, "↑ ", std.fmt.bufPrint(&nb, "{d} rows{s}: scroll up{s} as far as they are kept", .{ q.above - 1, if (q.answer_below) " above the answer" else "", if (screen.on) " (PgUp)" else "" }) catch "", .you, .ask, w);
     if (roomy) askRow(b, "", .text, .ask, w);
     if (form == .tight) {
         var row: [8]Key = undefined;

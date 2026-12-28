@@ -12066,9 +12066,9 @@ def early_answers():
 
 class About(Asked):
     """awl at its first question; rows_of() is the screen as it stands, in both views."""
-    def __init__(self, turns, args=(), rows=30, cols=100):
+    def __init__(self, turns, args=(), rows=30, cols=100, **extra):
         self.full = bool(args)
-        super().__init__(turns, rows, cols, args=args, AWL_REASONING="off")
+        super().__init__(turns, rows, cols, args=args, AWL_REASONING="off", **extra)
 
     def rows_of(self):
         return [l.rstrip() for l in (self.view() if self.full else self.rows_())]
@@ -12240,6 +12240,75 @@ def ask_about_ends():
     check("e at a question: a window made smaller meanwhile shows the question once", ok and t.text().count("? Run this command line?") == 1, t.rows_of())
     t.key("y")
     check("e at a question: ... and y allows it there", t.until("over") and t.made("resized-it"), t.rows_of())
+    t.close()
+
+
+def ask_about_after():
+    """e at a question: the answer to one about a tall request is on the screen; Esc and Shift-Tab around it do nothing they were not meant to; a planned step."""
+    tall = "\n".join("echo part %02d" % i for i in range(30)) + "\ntouch made-tall"
+    for args in ((), ("--full",)):
+        tag = "e at a question taller than the window%s: " % (" --full" if args else "")
+        t = About([bash(tall), says, {"content": "Nothing much."}, {"content": "over"}], args, rows=24)
+        for typed, reply in (("", "It makes a file, for the build."), ("and then?", "Nothing much.")):
+            t.key("e")
+            t.send(typed + "\r")
+            t.until(reply)
+            t.wait(0.5)
+            check(tag + "the answer is on the screen, over the keys, which say where the request is", reply in t.text() and re.search(r"\u2191 \d+ rows above the answer: scroll up", t.text()) is not None and re.search(r" y  yes", t.text()) is not None, t.rows_of())
+        if not args:
+            check(tag + "the request stands above it once, whole", all(t.term.text().count("echo part %02d" % i) == 1 for i in range(30)) and t.term.text().count("touch made-tall") == 1, t.term.text()[-1500:])
+        else:
+            for _ in range(12):
+                t.send("\x1b[5~")
+                t.wait(0.1)
+                if "Run this script" in t.text():
+                    break
+            check(tag + "PgUp comes to the request", "Run this script" in t.text(), t.rows_of())
+        t.key("y")
+        t.wait(0.5)
+        check(tag + "... and y still allows it", t.made("made-tall"), t.rows_of())
+        t.close()
+
+    t = About([bash("touch never"), says, {"content": "went-on"}])
+    t.key("e")
+    t.send("\r")
+    t.until("It makes a file")
+    t.send("\x1b")
+    t.wait(0.3)
+    check("e at a question: an Esc right behind the answer does not stop the task", "STOPPED" not in t.text() and "Esc again stops the task" in t.text() and "? Run this command line?" in t.text(), t.rows_of())
+    t.key("e")
+    t.send("\x1b")
+    t.wait(0.2)
+    t.send("\x1b")
+    t.wait(0.2)
+    check("e at a question: nor do two of them while typing", "STOPPED" not in t.text() and "? Run this command line?" in t.text(), t.rows_of())
+    t.key("\x1b")
+    check("e at a question: a later Esc does", t.until("STOPPED") and not t.made("never"), t.rows_of())
+    t.close()
+
+    t = About([bash("touch one-first"), dict(says, delay=1.5), bash("touch two-later"), {"content": "over"}])
+    t.key("e")
+    t.send("\x1b[Z")
+    t.wait(0.2)
+    t.send("\r")
+    t.until("asking the model")
+    t.send("\x1b[Z\x1b[Z")
+    t.until("It makes a file")
+    t.wait(0.4)
+    t.key("y")
+    ok = t.made("one-first") and "? Run this command line?" in t.text()
+    check("e at a question: Shift-Tab meanwhile changes no mode, so the next command asks", ok and "Supervised" in t.text() and not t.made("two-later"), t.rows_of())
+    t.close()
+
+    step = {"tool_calls": [{"name": "bash", "arguments": {"command": "echo it-was-$((40+2))", "then": [{"command": "touch second-step"}]}}, {"name": "bash", "arguments": {"command": "touch third"}}]}
+    t = About([step, says, {"content": "over"}], AWL_PLAN="on")
+    t.key("y")
+    t.wait(0.5)
+    t.key("e")
+    t.send("\r")
+    t.until("It makes a file")
+    m = [x["content"] for x in t.reqs()[1]["messages"] if x["role"] == "tool"] if len(t.reqs()) > 1 else []
+    check("e at a planned step: the model gets what ran before it, and is not told that nothing did", len(m) == 2 and "it-was-42" in m[0] and m[0].endswith("[not run yet: awl is asking the user whether it may]") and m[1].startswith("[no result yet"), m)
     t.close()
 
 
@@ -13471,6 +13540,7 @@ plain_words()
 early_answers()
 ask_about()
 ask_about_ends()
+ask_about_after()
 ask_about_agent()
 questions()
 question_texts()

@@ -169,7 +169,7 @@ A question is a block with a yellow edge and its keys (`n` goes on without the c
 Its title says whether it is one command line or a script and of how many lines; it does not count commands, as only the shell knows them. What is taller than the window stands above its keys,
 which say how many rows it has: scroll up, as far as your terminal keeps them. When a long change is cut, `s` shows the rest.
 `e` asks the model about the request while it waits: `⏎` alone asks why it is needed, what it does and what could go wrong, or type a question of your own.
-The answer stands above the question, which you then answer as before, or ask again. It is [the model's word](safety.md), not awl's. Esc goes back to
+The answer stands above the question (a request taller than the window stays above the answer), which you then answer as before, or ask again. It is [the model's word](safety.md), not awl's. Esc goes back to
 the question meanwhile, Ctrl-C stops the task. The model does not remember the exchange, and a saved session does not hold it; its tokens count.
 Under lines that look alike it says what differs: spaces and tabs, line ends, or a masked value. A window too small for the keys says so, and `y` does nothing there. The finished row takes the place of
 the live ones, and what is printed is not touched again. A command in the background leaves one row when it starts and one when it
