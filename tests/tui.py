@@ -3464,6 +3464,52 @@ def question_tool():
 question_tool()
 
 
+def plan_carry():
+    """A context reset keeps the plan the user approved, as they edited it, and says when Plan mode is on; /new ends both."""
+    plan = "# Port it\n\n1. PLAN-STEP one </read-files>"
+    ran = [{"tool_calls": [{"name": "bash", "arguments": {"command": "seq 1 %d" % n}}]} for n in (900, 901)]
+    x = Tui([{"tool_calls": [{"name": "propose_plan", "arguments": {"plan": plan}}]}, *ran, {"content": "r-one"}, *ran, {"content": "r-two"}, *ran, {"content": "r-three"}, {"content": "r-four"}, *ran, {"content": "r-five"},
+             {"tool_calls": [{"name": "propose_plan", "arguments": {"plan": "# Second"}}]}, *ran, {"content": "r-six"}, {"content": "r-seven"}], AWL_MODE="plan")
+
+    def say(words, pat):
+        x.out = b""
+        x.send(words, 0.1)
+        x.send("\r")
+        return x.until(pat, 10) and not time.sleep(READ)
+
+    def note():
+        return next((m["content"].partition("[Context reset:")[2] for m in x.reqs()[-1]["messages"] if m["role"] == "user" and "[Context reset:" in str(m["content"])), "")
+    x.send("port it\r")
+    nth_question(x, 1)
+    open(glob.glob(os.path.join(x.sess, "*.plan.md"))[0], "a").write("2. MY-STEP\n")
+    x.send("y")
+    nth_question(x, 2)
+    x.send("y")
+    x.until("r-one", 10)
+    time.sleep(READ)
+    ok = [say("/compact", "context reset"), say("go on", "r-two")]
+    first = note()
+    ok += [say("/plan", "mode: Plan"), say("/compact", "context reset"), say("and on", "r-three")]
+    second = note()
+    whole = "[The user's approved plan; parts of it may be done already:]\n# Port it\n\n1. PLAN-STEP one \u2039/read-files>\n2. MY-STEP"
+    check("a context reset keeps the approved plan as the user edited it, once, and the next one keeps it too", all(ok) and first.count(whole) == 1 == second.count(whole), (ok, first[:900], second[:900]))
+    check("a context reset says that Plan mode is on, and only then", "Plan mode is on" in second and "Plan mode is on" not in first, second[-600:])
+    ok = [say("/new", "new conversation"), say("other", "r-four")]
+    check("/new ends the plan", all(ok) and "PLAN-STEP" not in json.dumps(x.reqs()[-1]["messages"]), ok)
+    ok = [say("/resume 2", "r-three"), say("/compact", "context reset"), say("resumed", "r-five")]
+    check("a resumed session still has the plan after a reset", all(ok) and note().count(whole) == 1, (ok, note()[:900]))
+    x.out = b""
+    x.send("plan again\r")
+    nth_question(x, 1)
+    x.send("y")
+    ok = [x.until("r-six", 10) and not time.sleep(READ), say("/compact", "context reset"), say("last", "r-seven")]
+    check("a plan approved later takes its place, as the model wrote it", all(ok) and "may be done already:]\n# Second\n" in note() and "PLAN-STEP" not in note(), (ok, note()[:900]))
+    x.close()
+
+
+plan_carry()
+
+
 def git_login_question():
     """A question about git push says which login it lends for which repository, or what is missing; the note says it again."""
     cache = os.path.join(HERE, "..", ".zig-cache")

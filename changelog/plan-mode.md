@@ -3,6 +3,8 @@
   change, `e` opens it in your editor. The plan is kept beside the session as `.plan.md`; `/plan` shows it. The tool is only in the
   terminal UI: `awl -p`, background agents and subagents send the requests they sent before. A saved prompt or a skill of your own named `plan` now
   needs another name (a skill also runs as `/skill:plan`).
+- **The approved plan survives a context reset.** The fresh context has it next to the checklist, up to an eighth of the window, and says
+  when Plan mode is still on.
 - **The model can ask you a question with 2 to 4 options.** A number picks one, `t` takes an answer of your own. It does so with a
   new tool, `question`, in every mode of the terminal UI.
 - **Plan mode looks around without asking.** A command, and a subagent, run without a question in Plan mode while the

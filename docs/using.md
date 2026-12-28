@@ -361,6 +361,7 @@ without a question while the sandbox holds them ([Safety](safety.md)). When the 
 - The plan is kept beside the session as `<time>.plan.md` and deleted with it. `/plan` in Plan mode shows it. When the
   file has changed by the time you press `y` or `m`, awl first shows what it says now and asks again. When awl cannot save the
   session there is no file and no `e`.
+- The approved plan stays with the model through a [context reset](#long-sessions). A new plan you approve takes its place, `/new` ends it.
 - A plan is at most 32 KB.
 
 A model may write its plan as an ordinary reply instead; the turn then ends, and you can tell it to call `propose_plan`. The tool
@@ -700,7 +701,7 @@ the subject. awl also asks for the final answer again, in full, since the new on
   removed on exit). Trimmed outputs say where they are in the view (`read it there (offset=…,
   limit=…)`), every tool result ends with the run's time and the context used (the server's last count and an estimate of what came since, this result included; before any count, bytes / 4), and at 85% (`AWL_RESET_AT`; or when
   the server says the request is too long: a 413, or a 400, a 422 or an error event in the stream that says so;
-  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task (whole, or its start and end when it is long, as below) and in the same message one note naming the view, the checklist, the files
+  again on the next such answer, while each reset shrank the context, up to 3 in a row) awl starts a fresh context with no model request: the task (whole, or its start and end when it is long, as below) and in the same message one note naming the view, the [plan](#plan-mode) you approved last (at most an eighth of the window), the checklist, the files
   read and changed, the user's messages since the task that would be dropped (the newest of them whole, or when awl estimates it at over a third of the window by its start and end, with the lines of the view that hold all of it: the estimate is by words, so by the server's count the limit falls between a quarter and a half of the window; the earlier ones in 16 KB together, less
   in a window under 32K tokens: a long one by its start and end, the oldest dropped first), and the newest messages. A resumed session starts from the server's last
   count in its file (with none, from bytes / 4); one that is already over the reset point does this before its first request.
@@ -734,7 +735,7 @@ the subject. awl also asks for the final answer again, in full, since the new on
   one a command wrote with its old time stamp kept (`cp -p`, `tar x`, `rsync -a`). The model's newest words
   among the dropped messages (its text, or its reasoning when it wrote none) come last in `<last-progress>`,
   introduced as quoted words, not instructions, up to 400 bytes, cut at the front, with the note's own markers in them defused. The lists hold up to 64 files each.
-- In a session that is not saved there is no view: at the same points the model instead summarizes the work and awl continues from the task, the summary, the checklist, the user's messages since the task and the newest
+- In a session that is not saved there is no view: at the same points the model instead summarizes the work and awl continues from the task, the summary, the plan you approved last, the checklist, the user's messages since the task and the newest
   messages.
 - Transient model errors (connection loss, a reply that ends without a `finish_reason`, `[DONE]` or its token usage after the last piece, or whose `finish_reason` is `error`, `abort` or `insufficient_system_resource`, 408, 425, 429, and every 5xx but 501 and 505, so 529 overloaded too) are retried with backoff (1, 2, 4, 8, 16 s), or after the wait the server names in `Retry-After` / `retry-after-ms` or in the error's text (`try again in 1.5s`), when that is longer (up to 600 s; a longer one fails at once). An error whose code says the quota or credit is spent (`insufficient_quota`) is not retried. Nor is a 500 from a chat template's exception (llama.cpp's `Jinja Exception`): the same request raises it again. One on a request without thinking that carried `reasoning_effort` is sent once more without the effort (`AWL_REASONING`). A reply cut off mid-stream (the connection lost, an error event) is retried too, whole: nothing of it is kept or run, and the note says the text shown so far is dropped. `awl -p` that has printed some of its text (not with `--output-format json`) fails instead, as stdout cannot take it back. No tool call of a reply that failed runs, even one that came whole: the server says the reply is broken, so more calls may be missing. A `finish_reason` of `content_filter` is not retried: the run fails and says so; any other value ends the reply. After a failed connect the server's name is looked up again. Ctrl-C stops a wait, that lookup's too.
 - A reply with no text and no tool call (an empty one, or one whose answer stayed in its reasoning; a tool call

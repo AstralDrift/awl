@@ -63,6 +63,25 @@ pub fn sayApproved(out: *Buf, asks_each_time: bool, edited: ?[]const u8) void {
     out.add(plan);
 }
 
+pub fn wasApproved(result: []const u8) bool {
+    return std.mem.startsWith(u8, result, approved_mark);
+}
+
+pub fn editedIn(result: []const u8) ?[]const u8 {
+    const at = (std.mem.indexOf(u8, result, edited_mark) orelse return null) + edited_mark.len;
+    const plan = result[at..];
+    const last = std.mem.lastIndexOfScalar(u8, plan, '\n') orelse return plan;
+    return if (std.mem.startsWith(u8, plan[last + 1 ..], "[time ")) plan[0..last] else plan;
+}
+
+pub fn head(plan: []const u8, most: usize) []const u8 {
+    if (plan.len <= most) return plan;
+    if (std.mem.lastIndexOfScalar(u8, plan[0..most], '\n')) |line_end| if (line_end > most / 2) return plan[0..line_end];
+    var n = most;
+    while (n > 0 and (plan[n] & 0xC0) == 0x80) n -= 1;
+    return plan[0..n];
+}
+
 pub fn sayAgain(out: *Buf, plan_mode_on: bool, words: []const u8) void {
     out.add("The user did not approve the plan.");
     if (plan_mode_on) out.add(" Plan mode stays on.");
