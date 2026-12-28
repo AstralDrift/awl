@@ -5,7 +5,7 @@ Run from the repository root (tests/lint.sh does). tests/textlint_test.sh feeds 
 must reject. Six rules, each one a failure agents and people met as stale prose:
 
   budget   AGENTS.md is at most CAP bytes. Every byte of it is in every agent's context on every
-           turn; an ablation (arena/LOG.md 2026-12-09) found no gain from more.
+           turn; an ablation (2026-12-09) found no gain from more.
            A rule a check can hold goes in tests/lint.sh, not here.
   paths    a repository path in backticks (alone or as a word of a command), or a relative
            markdown link, leads to a file, and a link's #part to a heading there.
@@ -28,11 +28,10 @@ import re
 import sys
 
 CAP = 400
-# Text that tells an agent or a maintainer what to do. History (CHANGELOG.md, arena/LOG.md,
-# arena/notes/) names things that are gone on purpose and is not checked.
-FILES = ["AGENTS.md", "README.md", "arena/README.md", "arena/adapters/README.md"] + sorted(glob.glob("docs/*.md") + glob.glob(".agents/skills/*/SKILL.md"))
+# Text that tells an agent or a maintainer what to do. History (CHANGELOG.md, arena/notes/) names things that are gone on purpose and is not checked.
+FILES = ["AGENTS.md", "README.md", "arena/README.md"] + sorted(glob.glob("docs/*.md") + glob.glob(".agents/skills/*/SKILL.md"))
 ROOTS = ("src/", "tests/", "scripts/", "arena/", "docs/", ".github/")
-OUTPUT = ("arena/results", "arena/recordings")  # written by runs, named in .gitignore
+OUTPUT = ("arena/results",)  # written by runs, named in .gitignore
 # Named in a design that is not built: the file says so itself.
 PROPOSED = {"AWL_EXEC"}  # docs/nested-sandbox.md, option C
 RETIRED = {("docs/settings.md", "AWL_CTX_MODE")}  # the one place that says what became of a removed setting

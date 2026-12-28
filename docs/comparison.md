@@ -11,7 +11,7 @@
   [second](#awl-pi-and-opencode-on-terminal-bench-20) OpenCode solved 29 of 40, Pi 27 and awl 26.
 - [Size, start, memory and CPU time beside Pi](#awl-beside-pi-size-start-memory-and-cpu-time), measured without a model.
 
-The Terminal-Bench numbers here are from before `arena/tb_report.py` counted unfinished trials, and have not been recomputed
+The Terminal-Bench numbers here are from before awl's [report script](https://github.com/AstralDrift/awl/blob/e405d31c2a71f22c435c35c8620d01e827c4ee41/arena/tb_report.py) counted unfinished trials, and have not been recomputed
 from the raw jobs.
 
 ## All of Terminal-Bench 2.1 beside Pi's published result
@@ -165,7 +165,7 @@ One night, 2026-12-12 to 2026-12-13: the setup, every task, and what the traces 
 
 ## Setup
 
-- **Tasks.** 20 of the 89 Terminal-Bench 2.0 tasks (`arena/tb.sh --subset`), each run twice.
+- **Tasks.** 20 of the 89 Terminal-Bench 2.0 tasks ([the subset](https://github.com/AstralDrift/awl/blob/e405d31c2a71f22c435c35c8620d01e827c4ee41/arena/tb.sh)), each run twice.
   The subset was fixed in October, before any of the runs below.
 - **Model.** Inkling 2 Mini (Thinking Machines), served by llama.cpp on one RTX 4090 with a
   131,072-token context and one request at a time.
@@ -186,7 +186,7 @@ One night, 2026-12-12 to 2026-12-13: the setup, every task, and what the traces 
   awl-lean, pi, opencode; round 2 ran awl-lean, pi, opencode, awl.
 - **Time** is the agent's run inside the task container. Installing the harness is not counted.
 
-The harness wrappers are in `arena/harbor/awl_agent.py` and the run script is `arena/tb.sh`.
+The harness wrappers are in `arena/harbor/awl_agent.py` and the run script was [tb.sh](https://github.com/AstralDrift/awl/blob/e405d31c2a71f22c435c35c8620d01e827c4ee41/arena/tb.sh).
 
 ## Totals
 
@@ -255,13 +255,13 @@ Passes out of 2, then the median time of the passing runs.
 
 - One model, one GPU, one night. With 40 trials each, a difference of one to three passes is
   noise.
-- awl's author ran it, with awl's own harness code in `arena/`. Every trace and request log was
+- awl's author ran it, with awl's own harness code. Every trace and request log was
   kept so the numbers can be checked.
 - Timing depends on this card's speed, about 100 output tokens a second here.
 
 ## Rerunning it
 
-With the model served by Omarchy Local AI, from the repository root, once per task:
+With the model served by Omarchy Local AI, in a checkout of awl `e405d31c`, the last commit with the scripts, once per task:
 
     TB_REASONING=medium TB_CTX=131072 TB_N=1 \
       TB_SET=temperature=1.0,top_p=1.0,top_k=0,min_p=0.0 \
@@ -269,7 +269,7 @@ With the model served by Omarchy Local AI, from the repository root, once per ta
 
 Replace `awl` with `pi` or `opencode` for the others. `TB_PI_VERSION` and `TB_OC_VERSION` pin
 their versions. Defaults are 1.10.0 and 1.19.6. The night ran two rounds with
-`arena/overnight.sh` (`ROUNDS=2`). See [benchmarks.md](benchmarks.md) for the rest.
+[overnight.sh](https://github.com/AstralDrift/awl/blob/e405d31c2a71f22c435c35c8620d01e827c4ee41/arena/overnight.sh) (`ROUNDS=2`).
 
 # awl beside Pi: size, start, memory and CPU time
 

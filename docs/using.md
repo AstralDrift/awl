@@ -610,7 +610,7 @@ gone when awl exits.
 - A per-model profile (`AWL_PROFILE`): a system prompt of its own or text added to the end, tool
   descriptions replaced, and a default effort, for models whose id contains a name in awl's built-in
   table (the longest match wins). The table has one entry, [Muse Glimmer 1.5](#muse-glimmer-15).
-  `AWL_PROFILE=FILE` adds that file's text instead (an `arena/evolve.py profile` result), `off` uses no
+  `AWL_PROFILE=FILE` adds that file's text instead, `off` uses no
   profile. `/model` and Ctrl-P change to the new model's profile; `/context` names the one in use.
 - `AGENTS.md`: your own `~/.config/awl/AGENTS.md` (or `$XDG_CONFIG_HOME/awl/`), then the git root
   down to the working directory, outermost first so the nearest wins (24 KB cap). Nothing above the
