@@ -1265,6 +1265,62 @@ fn add(json: []const u8, rec: session.Rec) void {
     n_msgs += 1;
 }
 
+fn joinStart(o: *Buf) usize {
+    if (!note_said.there) return 0;
+    const lead = "{\"role\":\"user\",\"content\":";
+    var n: usize = 0;
+    var parts = false;
+    while (std.mem.startsWith(u8, message(n), lead)) : (n += 1) parts = parts or message(n)[lead.len] == '[';
+    if (n < 2) return 0;
+    o.add("," ++ lead);
+    o.byte(if (parts) '[' else '"');
+    for (0..n) |i| {
+        if (i > 0) {
+            if (parts) o.add(",{\"type\":\"text\",\"text\":\"");
+            o.add("\\n\\n");
+            if (i > 1 and !recs[i].awl) o.add("[The user's new message:]\\n");
+            if (parts) o.add("\"},");
+        }
+        const v = message(i)[lead.len .. message(i).len - 1];
+        const own = v[0] == '"' and parts;
+        if (own) o.add("{\"type\":\"text\",\"text\":");
+        o.add(if (own) v else v[1 .. v.len - 1]);
+        if (own) o.byte('}');
+    }
+    o.add(if (parts) "]}" else "\"}");
+    return if (n < n_msgs) offs[n] else msgs.len;
+}
+
+test "a reset's note goes in one message with the first, whose text or parts come first and unchanged; the prompt after it too" {
+    const t = std.testing;
+    defer clear();
+    const user_ = "{\"role\":\"user\",\"content\":";
+    const note = user_ ++ "\"[Context reset: \\\"x\\\"]\"}";
+    const picture = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QQ==\"}}";
+    const gap = ",{\"type\":\"text\",\"text\":\"\\n\\n\"},";
+    const reply = "{\"role\":\"assistant\",\"content\":\"a\"}";
+    const task = user_ ++ "\"port it\\n\"}";
+    const shown = user_ ++ "[{\"type\":\"text\",\"text\":\"port it\"}," ++ picture ++ "]}";
+    for ([_]struct { msgs: []const []const u8, there: bool = true, awl: bool = false, sent: []const u8, rest: usize }{
+        .{ .msgs = &.{ task, note, reply, task }, .sent = "," ++ user_ ++ "\"port it\\n\\n\\n[Context reset: \\\"x\\\"]\"}", .rest = 2 },
+        .{ .msgs = &.{ task, note, task }, .sent = "," ++ user_ ++ "\"port it\\n\\n\\n[Context reset: \\\"x\\\"]\\n\\n[The user's new message:]\\nport it\\n\"}", .rest = 3 },
+        .{ .msgs = &.{ task, note, task }, .awl = true, .sent = "," ++ user_ ++ "\"port it\\n\\n\\n[Context reset: \\\"x\\\"]\\n\\nport it\\n\"}", .rest = 3 },
+        .{ .msgs = &.{ shown, note, reply }, .sent = "," ++ shown[0 .. shown.len - 2] ++ gap ++ "{\"type\":\"text\",\"text\":\"[Context reset: \\\"x\\\"]\"}]}", .rest = 2 },
+        .{ .msgs = &.{ task, note, shown }, .sent = "," ++ user_ ++ "[{\"type\":\"text\",\"text\":\"port it\\n\"}" ++ gap ++ "{\"type\":\"text\",\"text\":\"[Context reset: \\\"x\\\"]\"},{\"type\":\"text\",\"text\":\"\\n\\n[The user's new message:]\\n\"},{\"type\":\"text\",\"text\":\"port it\"}," ++ picture ++ "]}", .rest = 3 },
+        .{ .msgs = &.{ task, task, reply }, .there = false, .sent = "", .rest = 0 },
+        .{ .msgs = &.{task}, .sent = "", .rest = 0 },
+    }) |c| {
+        clear();
+        note_said.there = c.there;
+        for (c.msgs, 0..) |m, i| add(m, .{ .awl = i == 1 or c.awl });
+        var o = Buf.init(4096);
+        defer o.free();
+        const at = joinStart(&o);
+        try t.expectEqualStrings(c.sent, o.items());
+        try t.expectEqual(if (c.rest < n_msgs) offs[c.rest] else msgs.len, at);
+    }
+}
+
 pub fn clear() void {
     session.forgetPrompts();
     msgs.reset();
@@ -2904,12 +2960,27 @@ const repeats = struct {
     var count: [n_slots]u8 = .{0} ** n_slots;
     var next: usize = 0;
 
+    fn withoutLogNames(text: []const u8) u64 {
+        var b: [32]u8 = undefined;
+        const log = std.fmt.bufPrint(&b, "/tmp/awl-{d}-", .{std.os.linux.getpid()}) catch unreachable;
+        var h = std.hash.Wyhash.init(2);
+        var rest = text;
+        while (std.mem.indexOf(u8, rest, log)) |i| {
+            const n = i + log.len;
+            const end = std.mem.indexOfNonePos(u8, rest, n, "0123456789") orelse rest.len;
+            h.update(rest[0..if (std.mem.startsWith(u8, rest[end..], ".log")) n else end]);
+            rest = rest[end..];
+        }
+        h.update(rest);
+        return h.final();
+    }
+
     fn note(name: []const u8, args: []const u8, o: *Buf) void {
         var h = std.hash.Wyhash.init(1);
         h.update(name);
         h.update(args);
         const ch = h.final() | 1; // 0 marks an empty slot
-        const oh = std.hash.Wyhash.hash(2, o.items());
+        const oh = withoutLogNames(o.items());
         const i = for (call_h, 0..) |x, j| {
             if (x == ch) break j;
         } else blk: {
@@ -2930,6 +3001,33 @@ const repeats = struct {
         if (count[j] >= 3) o.print("\n[awl: you have made this exact call {d} times and got the same result each time. Use the result above, or try a different approach.]", .{count[j]});
     }
 };
+
+test "repeats: a cut output's log name is no difference, any other is" {
+    const t = std.testing;
+    var res = Buf.init(1 << 12);
+    defer res.free();
+    const pid = std.os.linux.getpid();
+    const cut = "a\n[… the full output is in /tmp/awl-{d}-{d}.log. Search it with grep -n PATTERN /tmp/awl-{d}-{d}.log …]\n{s}\n";
+    for ([_]struct { seq: usize, end: []const u8, told: bool }{
+        .{ .seq = 8, .end = "z", .told = false },
+        .{ .seq = 9, .end = "z", .told = false },
+        .{ .seq = 10, .end = "z", .told = true },
+        .{ .seq = 11, .end = "y", .told = false },
+        .{ .seq = 12, .end = "y", .told = false },
+        .{ .seq = 13, .end = "y", .told = true },
+    }) |c| {
+        res.reset();
+        res.print(cut, .{ pid, c.seq, pid, c.seq, c.end });
+        repeats.note("bash", "{\"command\":\"repeats test\"}", &res);
+        try t.expectEqual(c.told, std.mem.indexOf(u8, res.items(), "exact call 3 times") != null);
+    }
+    for (0..4) |i| {
+        res.reset();
+        res.print("output goes to /tmp/awl-{d}-job{d}.log", .{ pid, i });
+        repeats.note("bash", "{\"command\":\"repeats test 2\"}", &res);
+        try t.expect(std.mem.indexOf(u8, res.items(), "exact call") == null);
+    }
+}
 
 fn putOffAnswer(note: []const u8) void {
     if (ui.freeText(.stderr)) shown_at = null else if (!still_stands) shown_at = ui.texts;
@@ -3328,7 +3426,10 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         const with_effort = field.len > 0;
         llm.no_later = if (still_stands) stop_at else 0;
         llm.late_by = if (end_at == 0 or late_ms < 0) 0 else @max(end_at, t0) + @as(u64, @intCast(late_ms)) * std.time.ns_per_ms;
-        llm.stream(cfg, &.{ h[0..from], field.items(), h[to..], if (with_msgs) msgs.items() else "", tail }, &turn) catch |e| {
+        var start = Buf.init(msgs.len * 4 + 64);
+        defer start.free();
+        const later = if (with_msgs) msgs.items()[joinStart(&start)..] else "";
+        llm.stream(cfg, &.{ h[0..from], field.items(), h[to..], start.items(), later, tail }, &turn) catch |e| {
             // a reply that streamed something was generated (and billed) even though it failed
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
@@ -4321,6 +4422,7 @@ const Said = struct {
     ends: [64]usize = undefined,
     n: usize = 0,
     left: usize = 0,
+    there: bool = false,
 
     fn at(w: *const Said, i: usize) []const u8 {
         return w.b.items()[if (i == 0) 0 else w.ends[i - 1]..w.ends[i]];
@@ -4341,6 +4443,7 @@ const Said = struct {
     fn clear(w: *Said) void {
         w.b.reset();
         w.n = 0;
+        w.there = false;
     }
 };
 const said_open = "<user-message>\n";
@@ -4650,7 +4753,7 @@ fn compact(most: u64) bool {
     // The user's messages among the dropped ones, then those the last note held: the model must still know what
     // it is doing, and the newest alone may be a "yes". A summary gets them too: it is written from the newest
     // half of the window, which may start after them.
-    var said = Said{ .left = if (ctx_limit > 0) @intCast(@min(said_max, ctx_limit / 2)) else said_max }; // tokens / 2 as bytes: about an eighth of the window
+    var said = Said{ .there = true, .left = if (ctx_limit > 0) @intCast(@min(said_max, ctx_limit / 2)) else said_max }; // tokens / 2 as bytes: about an eighth of the window
     var u = k;
     while (u > 1) {
         u -= 1;

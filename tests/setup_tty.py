@@ -193,6 +193,33 @@ def _():
     check("Ctrl-C at the key: the terminal shows typing again, nothing written", rc == 130 and shown and text() == was, (rc, shown))
 
 
+@case("Ctrl-Z")
+def _():
+    was = text()
+    for sh in ("bash", "sh"):
+        s = Setup((sh, "-ic", '"$0" "$@"; echo STOPPED; read x; fg; echo OVER; read x'))
+        s.answer("Change the server", "y")
+        s.answer("Its address", FAR)
+        s.until("It wants a key")
+        s.until("› ")
+        os.write(s.fd, b"\x1a")
+        s.until("STOPPED")
+        shown = s.echoes()
+        os.write(s.fd, b"\n")
+        end = time.time() + 3
+        while time.time() < end and s.echoes():
+            time.sleep(0.02)
+        os.write(s.fd, b"wrong-key-77\n")
+        s.until("It refuses that key")
+        s.until("› ")
+        os.write(s.fd, b"\x03")
+        s.until("OVER")
+        after = s.echoes()
+        os.write(s.fd, b"\n")
+        s.end()
+        check("Ctrl-Z at the key, from %s: the shell shows typing, and after fg the key does not show" % sh, shown and after and "wrong-key" not in s.out and text() == was, (shown, after, s.out[-400:]))
+
+
 @case("the shell names another server")
 def _():
     with open(FILE, "w") as f:

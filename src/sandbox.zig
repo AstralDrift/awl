@@ -996,11 +996,7 @@ fn gitKnows() []const u8 {
     var uw: std.Io.Writer = .fixed(&ub);
     var names = std.mem.splitScalar(u8, ob[0..got], 0);
     while (names.next()) |x| if (x.len > 2) {
-        const w = if (x[0] == '?') &uw else &tw;
-        if (!put(w, &.{ if (w.end > 0) ", " else "", x[2..] })) {
-            w.end = w.buffer.len - 4;
-            w.writeAll(", ...") catch {};
-        }
+        addName(if (x[0] == '?') &uw else &tw, x[2..]);
     };
     if (tw.end + uw.end == 0) return "";
     var hw: std.Io.Writer = .fixed(&hide_mem.git);
@@ -1009,6 +1005,37 @@ fn gitKnows() []const u8 {
     if (uw.end > 0) _ = put(&hw, &.{ uw.buffered(), if (std.mem.indexOf(u8, uw.buffered(), ", ") == null) " is" else " are", " not in .gitignore. " });
     hw.writeAll("git add -A, commit -a, stash and reset --hard fail on a hidden path in the sandbox: list it in .gitignore") catch {};
     return hw.buffered();
+}
+
+fn addName(w: *std.Io.Writer, name: []const u8) void {
+    const more = ", ...";
+    if (w.end == w.buffer.len and std.mem.endsWith(u8, w.buffered(), more)) return;
+    const whole_names = w.end;
+    if (put(w, &.{ if (w.end > 0) ", " else "", name })) return;
+    var room = w.buffer.len - more.len;
+    while (room > 0 and w.buffer[room] & 0xc0 == 0x80) room -= 1;
+    const fits = whole_names > 0 and whole_names <= room;
+    w.end = if (fits) whole_names else std.mem.lastIndexOf(u8, w.buffer[0..room], ", ") orelse room;
+    w.writeAll(more) catch {};
+    w.buffer = w.buffer[0..w.end];
+}
+
+test "a list of names too long for its room ends with ', ...' after a whole name, and takes no more" {
+    var b: [20]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&b);
+    for ([_][]const u8{ "one", "two", "three-does-not-fit", "4", "five" }) |x| addName(&w, x);
+    try t.expectEqualStrings("one, two, ...", w.buffered());
+    w = .fixed(&b);
+    for ([_][]const u8{ "one", "sixteen-in-all" }) |x| addName(&w, x);
+    try t.expectEqualStrings("one, sixteen-in-all", w.buffered());
+    addName(&w, "x");
+    try t.expectEqualStrings("one, ...", w.buffered());
+    w = .fixed(&b);
+    addName(&w, "a-name-longer-than-the-room");
+    try t.expectEqualStrings("a-name-longer-t, ...", w.buffered());
+    w = .fixed(&b);
+    addName(&w, "fourteen-bytes\u{e4}\u{e4}\u{e4}\u{e4}");
+    try t.expectEqualStrings("fourteen-bytes, ...", w.buffered());
 }
 
 /// How many paths AWL_SANDBOX_HIDE hides (the welcome note, the system prompt), and which.
@@ -1172,7 +1199,7 @@ pub fn whyHidden(abs: []const u8, buf: []u8) []const u8 {
 /// mise's configs: their hooks and [env] run in the user's shell at every prompt once the path is trusted.
 /// SYSTEM.md and APPEND_SYSTEM.md only where the project is awl's config folder (in_config): elsewhere they are
 /// a project's own files, and the user's are locked (lockPrompts).
-pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/.claude/settings.json", "/.claude/settings.local.json", "/.mcp.json", "/.vscode/tasks.json", "/.envrc", "/.cursor/mcp.json", "/.cursor/hooks.json", "/SYSTEM.md", "/APPEND_SYSTEM.md" };
+pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/.claude/settings.json", "/.claude/settings.local.json", "/.mcp.json", "/.vscode/tasks.json", "/.envrc", "/.cursor/mcp.json", "/.cursor/hooks.json", "/.gemini/settings.json", "/.codex/config.toml", "/.codex/hooks.json", "/.devcontainer/devcontainer.json", "/.devcontainer.json", "/SYSTEM.md", "/APPEND_SYSTEM.md" };
 /// The project is awl's config folder: this run's, that of a run without XDG_CONFIG_HOME.
 var in_config: [2]bool = .{ false, false };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
@@ -2056,7 +2083,10 @@ fn guardedMount(g: []const u8, pb: []u8, lb: []u8) ?[]const u8 {
     if (std.mem.eql(u8, g, "/HEAD")) return null;
     const p = guardedAt(pb, g) orelse return null;
     const real = resolve(p, lb);
-    if (std.mem.eql(u8, real, p)) return p;
+    if (std.mem.eql(u8, real, p)) {
+        if (secret(p)) for (secrets_at) |s| if (under(p, s) and under(s, root)) return null;
+        return p;
+    }
     return if (!writable(real) or under(root, real)) null else real;
 }
 
@@ -3867,11 +3897,35 @@ test "a process that a plain fork of forkCommand made starts no thread" {
     try std.testing.expectEqual(@as(u32, 0), st);
 }
 
+pub const seen_by_awl = "outside:";
+
+fn sayPids(fd: i32, comptime text: []const u8, pids: anytype) void {
+    var b: [32]u8 = undefined;
+    sys.writeAll(fd, std.fmt.bufPrint(&b, text, pids) catch "") catch {};
+}
+
+pub fn sayLeader(fd: i32, pid: i32) void {
+    sayPids(fd, seen_by_awl ++ "{d} ", .{pid});
+}
+
+fn leavesLead(cmd: [*:0]const u8) bool {
+    const text = std.mem.span(cmd);
+    return std.mem.indexOf(u8, text, "setsid") != null and std.mem.indexOf(u8, text, "-$$") == null;
+}
+
+pub fn leaderEnds(pid_fd: i32, cmd: [*:0]const u8) void {
+    const leader = linux.getpid();
+    const pid_rc = if (!leavesLead(cmd)) null else linux.syscall5(.clone, linux.CLONE.PARENT | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
+    if (pid_rc != 0) {
+        const cloned = pid_rc != null and linux.errno(pid_rc.?) == .SUCCESS;
+        sayPids(pid_fd, "{d},{d} ", .{ leader, if (cloned) @as(i32, @intCast(pid_rc.?)) else leader });
+        if (cloned) linux.exit_group(0);
+    }
+    sys.close(pid_fd);
+}
+
 /// In a forked child: run argv inside the session sandbox (after ready()). Never returns.
-/// The child stays outside as the waiter, so the caller's process group and timeouts work;
-/// the command runs as its grandchild. With `pid_fd`, the command leads its own process
-/// group and writes its pid as seen inside the sandbox there (for `kill -- -PID`).
-pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, pid_fd: i32, own_group: bool) noreturn {
+pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, pid_fd: i32) noreturn {
     if (backend == .docker) docker.execClient(argv, env, cwd, pid_fd, cname.s(), own_holder);
     _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0); // nothing in the sandbox may ptrace us while we hold its capabilities
     const e = linux.errno(linux.setns(pidfd, joinNs()));
@@ -3883,11 +3937,9 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) linux.exit_group(126);
     if (pid_rc == 0) {
-        if (own_group) _ = linux.setpgid(0, 0); // a job the model stops with kill -- -pid from inside the sandbox
         if (pid_fd >= 0) {
-            var nb: [16]u8 = undefined;
-            sys.writeAll(pid_fd, std.fmt.bufPrint(&nb, "{d}", .{linux.getpid()}) catch "") catch {};
-            sys.close(pid_fd);
+            _ = linux.setsid();
+            leaderEnds(pid_fd, argv[2].?);
         }
         _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
         // no setuid binary may hand the command privileges back: without this, nothing runs
@@ -3907,12 +3959,14 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         _ = linux.execve(argv[0].?, argv, env);
         linux.exit_group(127);
     }
+    if (pid_fd >= 0) sayLeader(pid_fd, @intCast(pid_rc));
     // The waiter never execs, so close-on-exec does not apply: it lives as long as the command, past awl if
     // awl is killed (execOnce), and must not hold awl's files: the session's lock would keep a resume refused.
     if (linux.errno(linux.close_range(0, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS)
         for (0..1024) |fd| sys.close(@intCast(fd)); // a kernel before 5.9
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
+    if (pid_fd >= 0 and leavesLead(argv[2].?)) while (linux.errno(linux.wait4(-1, &status, 0, null)) == .INTR) {};
     linux.exit_group(@intCast(if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f)));
 }
 
@@ -3939,7 +3993,7 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
         linux.exit_group(126);
     }
     own_holder = holder_in; // Docker: the container ends when this waiter does
-    execIn(argv, env, cwd, -1, false); // bwrap's --die-with-parent ends the sandbox when we exit
+    execIn(argv, env, cwd, -1); // bwrap's --die-with-parent ends the sandbox when we exit
 }
 var own_holder: i32 = -1;
 
@@ -3993,7 +4047,7 @@ pub fn execGit(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]cons
     pidfd = git_pidfd;
     cname = git_name;
     net = false;
-    execIn(argv, env, cwd, -1, false);
+    execIn(argv, env, cwd, -1);
 }
 
 fn root_z() [*:0]const u8 {
@@ -4334,12 +4388,12 @@ test "sandbox: write rule and path normalization" {
     try t.expect(!guardedPath("/home/u/proj/src/AGENTS.md.bak"));
     try t.expect(guardedPath("/home/u/proj/GEMINI.md"));
     try t.expect(guardedPath("/home/u/proj/src/GEMINI.md"));
-    for ([_][]const u8{ "mise.toml", ".mise.toml", "mise.local.toml", ".mise/config.toml", ".config/mise/conf.d/a.toml", ".config/mise.toml", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".vscode/tasks.json", ".envrc", ".cursor/mcp.json", ".cursor/hooks.json" }) |g| {
+    for ([_][]const u8{ "mise.toml", ".mise.toml", "mise.local.toml", ".mise/config.toml", ".config/mise/conf.d/a.toml", ".config/mise.toml", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".vscode/tasks.json", ".envrc", ".cursor/mcp.json", ".cursor/hooks.json", ".gemini/settings.json", ".codex/config.toml", ".codex/hooks.json", ".devcontainer/devcontainer.json", ".devcontainer.json" }) |g| {
         var gb: [64]u8 = undefined;
         try t.expect(guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
     }
     try t.expect(!guardedPath("/home/u/proj/mise.lock"));
-    for ([_][]const u8{ ".vscode/settings.json", ".cursor/rules/a.mdc", ".claude/commands/a.md", ".envrc.example" }) |g| {
+    for ([_][]const u8{ ".vscode/settings.json", ".cursor/rules/a.mdc", ".claude/commands/a.md", ".envrc.example", ".gemini/other.json", ".devcontainer/Dockerfile" }) |g| {
         var gb: [64]u8 = undefined;
         try t.expect(!guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
     }
@@ -4390,6 +4444,12 @@ test "sandbox: write rule and path normalization" {
     try t.expect(hidden("/home/u/.netrc"));
     try t.expect(!writable("/home/u/.ssh/authorized_keys"));
     try t.expect(!writable("/home/u/.local/state/awl/sessions/x.answer"));
+    var gb: [64]u8 = undefined;
+    var lb: [4096]u8 = undefined;
+    try t.expectEqualStrings("/home/u/.codex/config.toml", guardedMount("/.codex/config.toml", &gb, &lb).?);
+    try t.expect(guardedMount("/.gemini/settings.json", &gb, &lb) == null);
+    testHome("/home/u", "/home/u/.docker/foo", &.{});
+    for ([_][]const u8{ "/AGENTS.md", "/.gemini/settings.json" }) |g| try t.expect(guardedMount(g, &gb, &lb) != null);
     testHome("/home/u", "/home/u/proj", &.{"AWL_SANDBOX_WRITE=/home/u"});
     try t.expect(writable("/home/u/notes.txt"));
     try t.expect(!writable("/home/u/.aws/credentials"));

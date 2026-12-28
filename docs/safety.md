@@ -22,8 +22,12 @@
   since git runs hooks and fsmonitor outside the sandbox, the next session reads those instructions, and mise
   runs a trusted config's hooks and `[env]` in your shell at every prompt.
   So are the files in which other tools name programs to start: Claude Code's `.claude/settings.json` and `.claude/settings.local.json`
-  (hooks), `.mcp.json`, VS Code's `.vscode/tasks.json`, direnv's `.envrc`, and Cursor's `.cursor/mcp.json` and `.cursor/hooks.json`; what
-  lies beside them, and the scripts they name, is not guarded.
+  (hooks), `.mcp.json`, VS Code's `.vscode/tasks.json`, direnv's `.envrc`, Cursor's `.cursor/mcp.json` and `.cursor/hooks.json`,
+  Gemini CLI's `.gemini/settings.json`, Codex's `.codex/config.toml` and `.codex/hooks.json`, and Dev Containers'
+  `.devcontainer/devcontainer.json` and `.devcontainer.json` (`initializeCommand` runs on your machine, not in the container); what
+  lies beside them, and the scripts they name, is not guarded. Nor is `.vscode/settings.json`, a file people
+  often change: in a folder VS Code trusts it can name the program that a terminal or an extension starts, so look at it
+  before you open the project there.
   `AGENTS.md` or `.git/hooks` may be a symbolic link: then the file it names is read-only.
 - **Your home folder** is empty to the model, commands and `read` alike, except for the project and what
   is listed under [Your home folder](#your-home-folder). `AWL_SANDBOX_HOME=path:path` shows more.
@@ -71,7 +75,10 @@
     is in place for your git in another terminal, and stays if awl is killed. If `git status` reports a
     rebase you did not start, read `.git/rebase-merge/git-rebase-todo` or use `git rebase --abort`.
   - *Files your own config points at inside the project* (`core.hooksPath = .husky`, an `include`) are
-    ordinary project files, like a Makefile.
+    ordinary project files, like a Makefile. So are the files of the git hook managers, which are often edited on purpose:
+    `.pre-commit-config.yaml`, lefthook's (`lefthook.yml` and its other names) and the scripts in `.husky`. A command can
+    change them without a question, and if you installed that tool's hook, your next `git commit` runs what they say. Look
+    at them in `git diff` before you commit.
   - A linked worktree you add while awl is running is guarded from the next start of awl. In a folder with no `.git`, a repository the model
     creates with `git init` is its own, hooks and config included.
 - **The host's abstract Unix sockets** (names that start with a zero byte: an X server's `@/tmp/.X11-unix/X0`, a
@@ -737,7 +744,9 @@ TERM, then KILL half a second later. What runs there is a copy of awl made when 
 `.awl-docker` in its state folder (removed by the next awl once this one has ended), so rebuilding or
 upgrading awl's file while it runs does not stop the sandbox. `read`'s PDF tools (poppler) run in the
 container too: the image needs `poppler-utils` for `read` to open a PDF; their input goes in on the
-same pipe, kept in the container until they read it, so they too end when awl's side goes. When a
+same pipe, kept in the container until they read it (at most 256 MB unread: a tool that leaves more is ended, and
+`read` says that it could not read the PDF), so they too end when awl's side goes. awl never makes the input wait for the tool: Docker
+passes on the end of awl's side only after all that came before it. When a
 hidden path changes, awl kills the container's first process, so the container ends at once, as the
 bubblewrap sandbox does (where the daemon's process IDs are not the host's, as with Docker Desktop,
 awl kills its `docker run` instead and the daemon ends the container). The container ends when awl does: its first process waits on a pipe
