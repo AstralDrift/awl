@@ -128,7 +128,7 @@ tests/nosandbox.sh | stopped "sandbox cannot start" | with AWL_SANDBOX unset, aw
 tests/nosandbox.sh | AWL_MODE=edits: the run goes on | Supervised and Auto-accept edits refuse every command under -p, so they do not stop for the sandbox
 tests/nosandbox.sh | read/write still follow the path rules | without a working sandbox read/write keep their rules
 tests/nosandbox.sh | AWL_SANDBOX=off: the environment allowlist still applies | AWL_SANDBOX=off turns the sandbox off but not the environment allowlist
-tests/sandbox.sh | job pid is the group the model can kill | the model can stop its own background job
+tests/sandbox.sh | job stops by the group the model is told | the model can stop its own background job
 tests/sandbox.sh | taking the refused names first | a command cannot keep a new guarded file by occupying the names awl moves it to
 tests/sandbox.sh | no repository at the start: git init | in a folder with no repository the model can create one
 tests/sandbox.sh | plan mode with AWL_SANDBOX_NET=on | AWL_SANDBOX_NET=on gives every command the network, in plan mode too
