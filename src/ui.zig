@@ -597,8 +597,10 @@ pub fn newTurn() void {
 var turn_t0: u64 = 0;
 var over = false;
 
+pub var aside = false;
+
 pub fn reasoning(s0: []const u8) void {
-    if (oneshot) return;
+    if (oneshot or aside) return;
     const s = if (thought_open) s0 else std.mem.trimStart(u8, s0, " \t\r\n");
     if (s.len == 0) return;
     if (!thought_open) {
@@ -1345,8 +1347,9 @@ fn frameNow() void {
         if (cur[1] > 0) o.print("\x1b[{d}C", .{@min(cur[1], w)});
         floor = rows;
     } else o.add(zone.items());
-    if (cursor_hidden != (question != null)) {
-        cursor_hidden = question != null;
+    const hide = question != null and !typing_question;
+    if (cursor_hidden != hide) {
+        cursor_hidden = hide;
         o.add(if (cursor_hidden) "\x1b[?25l" else "\x1b[?25h");
     }
     o.add("\x1b[?2026l");
@@ -1369,6 +1372,7 @@ pub fn region(b: *Buf, w: usize, open: bool, rows: usize) [2]usize {
     if (!over) stateLine(&foot, w);
     var col: usize = 0;
     const prompted = prompt_rows != null and (question == null or have + 3 <= h);
+    has_prompt = prompted;
     if (prompted) {
         foot.byte('\n');
         col = prompt_rows.?(&foot, w);
@@ -1815,6 +1819,7 @@ pub fn keepOutput(text: []const u8, styled: bool, cut_: bool) usize {
 }
 
 pub fn content(s0: []const u8) void {
+    if (aside) return;
     // Models often open with blank lines; drop them so replies start flush.
     const s = if (started) s0 else std.mem.trimStart(u8, s0, " \t\r\n");
     if (s.len == 0) return;
@@ -2621,7 +2626,7 @@ fn endLine() void {
 }
 
 pub fn forming(name: []const u8, bytes: usize) void {
-    if (!color or oneshot) return;
+    if (!color or oneshot or aside) return;
     retryOver(true);
     if (thinking) endThinking();
     if (said_on) {
@@ -3393,7 +3398,7 @@ pub fn askRows(out: *Buf, s: []const u8, w: usize) usize {
     return n;
 }
 
-fn spell(b: *Buf, s: []const u8) void {
+pub fn spell(b: *Buf, s: []const u8) void {
     var i: usize = 0;
     while (i < s.len) {
         const c = s[i];
@@ -3487,12 +3492,15 @@ pub const Question = struct {
     listed: bool = false,
     why: []const u8 = "",
     once: []const Key = &.{},
+    about: []const Key = &.{},
     wider: []const Key = &.{},
     form: Form = .roomy,
     whole: bool = false,
     left_out: bool = false,
     tall: bool = false,
     printed: bool = false,
+    answer_below: bool = false,
+    just_answered: bool = false,
     above: usize = 0,
     hint: []const u8 = "",
     t0: u64 = 0,
@@ -3508,7 +3516,8 @@ pub fn ask(q: Question) void {
         next_ask.t0 = was.t0;
         next_ask.hint = was.hint;
         next_ask.whole = was.whole;
-        next_ask.printed = was.printed and !screen.on;
+        next_ask.printed = was.printed and (!screen.on or was.just_answered);
+        next_ask.answer_below = next_ask.printed and was.answer_below;
     }
     const x = &next_ask;
     const print_ = askMake(x, width());
@@ -3530,6 +3539,57 @@ pub fn askHint(s: []const u8) void {
     if (question) |*q| q.hint = s;
     flush();
 }
+pub var typing_question = false;
+pub var has_prompt = false;
+
+pub var keys_rest = false;
+
+pub fn askBelow() void {
+    const q = if (question) |*x| x else return;
+    if (!q.tall) {
+        q.printed = false;
+        return;
+    }
+    q.answer_below = true;
+    q.just_answered = true;
+}
+
+pub fn exchange(asked: []const u8, reply_: []const u8, whose: enum { model, awl }) void {
+    begin();
+    sep(.open);
+    const w = @min(width() -| 6, 100);
+    var b = Buf.init(4 * (asked.len + reply_.len) + 64);
+    defer b.free();
+    for ([_][]const u8{ asked, reply_ }, [_][]const u8{ "you asked", if (whose == .model) "the model says" else "no answer" }, [_]look.Role{ .live, .you }, 0..) |s, who, role, i| {
+        b.truncate(0);
+        b.add(s);
+        if (redact.on) b.truncate(redact.scan(b.items()).len);
+        if (i == 1 and whose == .awl) {
+            print("   {s}{s}: ", .{ sty(role), who });
+            putSafe(b.items());
+            print("{s}\n", .{reset()});
+            break;
+        }
+        print("   {s}{s}{s}\n", .{ sty(role), who, reset() });
+        var spelled = Buf.init(b.len * 16 + 64);
+        defer spelled.free();
+        spell(&spelled, b.items());
+        var it = std.mem.splitScalar(u8, spelled.items(), '\n');
+        while (it.next()) |line| {
+            var l = line;
+            while (true) {
+                const k = rowEnd(l, @max(w, 1));
+                print("   {s}│{s} ", .{ sty(.quiet), reset() });
+                put(l[0..k]);
+                put("\n");
+                l = std.mem.trimStart(u8, l[k..], " ");
+                if (l.len == 0) break;
+            }
+        }
+    }
+    flush();
+}
+
 pub fn askWhole() void {
     const q = if (question) |*x| x else return;
     q.whole = true;
@@ -3668,29 +3728,38 @@ fn keyRowCount(q: *const Question, w: usize, form: Form) usize {
 fn keyGroup(b: *Buf, keys: []const Key, long: bool, join: bool, w: usize) void {
     var l = Buf.init(4096);
     defer l.free();
+    const role: look.Role = if (keys_rest) .quiet else .text;
     const S = struct {
-        fn cap(o: *Buf, k: Key) void {
-            o.print("{s}{s} {s} {s} ", .{ if (o.len == 0) "  " else "   ", look.on(.strong, .cap, .{ .bold = true }), k.key, look.on(.text, .ask, .{}) });
+        fn cap(o: *Buf, k: Key, role_: look.Role) void {
+            const cap_ = if (keys_rest) look.on(.quiet, .ask, .{}) else look.on(.strong, .cap, .{ .bold = true });
+            o.print("{s}{s} {s} {s} ", .{ if (o.len == 0) "  " else "   ", cap_, k.key, look.on(role_, .ask, .{}) });
         }
     };
     if (join) for (keys) |k| {
-        S.cap(&l, k);
+        S.cap(&l, k, role);
         l.add(if (long) k.long else k.short);
     };
-    if (join and cellsOf(l.items()) < ledger.measure(w + 1)) return askRow(b, l.items(), .text, .ask, w);
+    if (join and cellsOf(l.items()) < ledger.measure(w + 1)) return askRow(b, l.items(), role, .ask, w);
     for (keys) |k| {
         l.truncate(0);
-        S.cap(&l, k);
-        askWords(b, l.items(), if (long) k.long else k.short, .text, .ask, w);
+        S.cap(&l, k, role);
+        askWords(b, l.items(), if (long) k.long else k.short, role, .ask, w);
     }
 }
 
 fn keyRows(b: *Buf, q: *const Question, w: usize, form: Form) void {
     const roomy = form == .roomy;
-    var nb: [64]u8 = undefined;
-    if (q.tall) askWords(b, "↑ ", std.fmt.bufPrint(&nb, "{d} rows: scroll up{s} as far as they are kept", .{ q.above - 1, if (screen.on) " (PgUp)" else "" }) catch "", .you, .ask, w);
+    var nb: [96]u8 = undefined;
+    if (q.tall) askWords(b, "↑ ", std.fmt.bufPrint(&nb, "{d} rows{s}: scroll up{s} as far as they are kept", .{ q.above - 1, if (q.answer_below) " above the answer" else "", if (screen.on) " (PgUp)" else "" }) catch "", .you, .ask, w);
     if (roomy) askRow(b, "", .text, .ask, w);
-    keyGroup(b, q.once, roomy, !q.listed, w);
+    if (form == .tight and q.about.len > 0) {
+        var row: [8]Key = undefined;
+        const n = q.once.len + q.about.len;
+        @memcpy(row[0..q.once.len], q.once);
+        @memcpy(row[q.once.len..n], q.about);
+        keyGroup(b, row[0..n], false, true, w);
+    } else keyGroup(b, q.once, roomy, !q.listed, w);
+    if (roomy and q.about.len > 0) keyGroup(b, q.about, true, true, w);
     const rest = q.left_out or q.wider.len > 0 and form != .least;
     if (roomy and rest) askRow(b, "", .text, .ask, w);
     if (q.left_out) keyGroup(b, &.{.{ .key = "s", .short = "show the whole change", .long = "show the whole change" }}, roomy, true, w);

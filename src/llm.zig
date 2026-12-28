@@ -83,6 +83,13 @@ pub const Turn = struct {
     last_ns: u64 = 0, // when the last one arrived: the end of generating, before the usage event and the body's end
     reasoning_tokens: u64 = 0, // of completion_tokens, the server's count of reasoning (0 when it does not say)
 
+    pub fn free(self: *Turn) void {
+        self.content.free();
+        self.reasoning.free();
+        for (&self.calls) |*c| for ([_]*Buf{ &c.args, &c.sig, &c.id.m, &c.name.m }) |b| b.free();
+        self.* = .{};
+    }
+
     pub fn reset(self: *Turn) void {
         self.content.reset();
         self.reasoning.reset();
