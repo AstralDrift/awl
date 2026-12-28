@@ -812,6 +812,21 @@ fn textIn(a: Allocator, content: ?[]const u8) []const u8 {
     return mcp.str(a, mcp.get(a, parts.item(), "text")) orelse "";
 }
 
+pub fn aboutCall(a: Allocator, name: []const u8, args: []const u8) []const u8 {
+    const shown = [_][2][]const u8{
+        .{ "read", "path" },         .{ "write", "path" },       .{ "edit", "path" },
+        .{ "bash", "command" },      .{ "fetch", "url" },        .{ "agent", "prompt" },
+        .{ "agy", "prompt" },        .{ "advisor", "question" }, .{ "question", "question" },
+        .{ "propose_plan", "plan" },
+    };
+    const key = for (shown) |s| (if (eql(u8, s[0], name)) break s[1]) else return args;
+    const text = mcp.str(a, mcp.get(a, args, key)) orelse return args;
+    if (eql(u8, name, "propose_plan")) return @import("propose.zig").title(text);
+    if (eql(u8, name, "question")) return fit.row(text, std.math.maxInt(usize));
+    const back = mcp.get(a, args, "background") orelse return text;
+    return if (eql(u8, back, "true")) std.mem.concat(a, u8, &.{ "&", text }) catch text else text;
+}
+
 fn replayCall(a: Allocator, calls: []const u8, wanted: []const u8, text: []const u8) void {
     var j = mcp.J.open(a, calls, true) orelse return;
     while (j.item()) |c| {
@@ -819,9 +834,7 @@ fn replayCall(a: Allocator, calls: []const u8, wanted: []const u8, text: []const
         const f = mcp.get(a, c, "function");
         const name = mcp.str(a, mcp.get(a, f, "name")) orelse return;
         const args = mcp.str(a, mcp.get(a, f, "arguments")) orelse "";
-        const about = for ([_][]const u8{ "command", "path", "url" }) |k| {
-            if (mcp.str(a, mcp.get(a, args, k))) |v| break v;
-        } else args;
+        const about = aboutCall(a, name, args);
         called(name, about);
         input(about);
         return resulted(text, true);

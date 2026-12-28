@@ -69,6 +69,20 @@ test "a call's title says what it does" {
     }
 }
 
+test "a call shown again is about what it was about at first" {
+    var region = acp.Scratch{};
+    defer region.region.free();
+    for ([_][3][]const u8{
+        .{ "question", "{\"question\":\"Which name?\",\"options\":[\"a\",\"b\"]}", "Which name?" },
+        .{ "propose_plan", "{\"plan\":\"# Rename\\n\\n1. do it\"}", "Rename" },
+        .{ "advisor", "{\"question\":\"Is it safe?\"}", "Is it safe?" },
+        .{ "agent", "{\"prompt\":\"look\",\"background\":true}", "&look" },
+        .{ "bash", "{\"command\":\"make\",\"background\":false}", "make" },
+        .{ "bash", "{\"cmd\":\"make\"}", "{\"cmd\":\"make\"}" },
+        .{ "srv__find", "{\"path\":\"/a\",\"deep\":true}", "{\"path\":\"/a\",\"deep\":true}" },
+    }) |c| try tt.expectEqualStrings(c[2], acp.aboutCall(region.fresh(), c[0], c[1]));
+}
+
 test "text from a file in a prompt is pasted: no word of it is a command" {
     var region = acp.Scratch{};
     defer region.region.free();

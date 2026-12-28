@@ -212,6 +212,11 @@ def plans_and_questions():
         check("a question offers its options", [o["name"] for o in e.asked[1]["options"]][:2] == ["red", "blue"], e.asked)
         check("the model gets the option picked", "The user answered: blue" in e.results(), e.results())
         check("a question the user wants to answer in words ends the turn", r["result"] == {"stopReason": "end_turn"}, r)
+        live = [u["title"] for u in e.of("tool_call")]
+        e.ask("session/close", sessionId=s)
+        e.updates.clear()
+        e.ask("session/load", sessionId=s, cwd=str(e.project), mcpServers=[])
+        check("a plan and a question have the same titles when the session is loaded", live == [u["title"] for u in e.of("tool_call")] == ["propose_plan Rename", "question Which?", "question And?"], (live, e.updates))
 
 
 def cancels():

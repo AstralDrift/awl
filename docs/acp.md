@@ -25,6 +25,9 @@ In `settings.json`:
 Then start a new thread with awl in the agent panel. `dev: open acp logs` in the command palette shows
 the messages.
 
+On Linux, Zed's key for "Yes" (Alt-Shift-A) toggles a comment while the cursor is in the message box, so
+it does not answer. Click the answer, or bind `agent::AllowOnce` to another key.
+
 ## JetBrains IDEs
 
 In `~/.jetbrains/acp.json` (AI Chat's menu opens it with "Add Custom Agent"):
