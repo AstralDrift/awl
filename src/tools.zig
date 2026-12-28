@@ -674,6 +674,7 @@ fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
         c.* = ' ';
     };
     ui.tool(name, short);
+    ui.toolInput(full.items());
 }
 
 /// Run tool `name` with JSON `args`. Output text goes to `out` (bounded), then the files the model read
@@ -730,6 +731,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const path = p.path.v;
         const content = p.content.v;
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
+        ui.toolInput(path);
         if (cannotBePath(path, out) or outside(path, out)) return r;
         const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
         defer if (was) |m| m.deinit();
@@ -777,10 +779,12 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (all and n > 1) {
             out.print("replace_all takes one old_string per call, and this call has {d}. No changes were made. Send each old_string to replace everywhere in a call of its own.", .{n});
             sum(&r, name, "{s} ({d} changes)", .{ path, n });
+            ui.toolInput(path);
             return r;
         }
         if (all) {
             sum(&r, name, "{s} (all)", .{path});
+            ui.toolInput(path);
             if (showsBefore(path) and !preview(path, pairs[0..1], true, out)) return r;
             if (try guarded(name, path, out)) return r;
             if (!try gate(name, true, path, out)) return r;
@@ -790,6 +794,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return r;
         }
         if (n == 1) sum(&r, name, "{s}", .{path}) else sum(&r, name, "{s} ({d} changes)", .{ path, n });
+        ui.toolInput(path);
         if (showsBefore(path) and !preview(path, pairs[0..n], false, out)) return r;
         if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
@@ -813,6 +818,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         }
         ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
+        ui.toolInput(p.command.v);
         if (p.network and sandbox.no_net) {
             out.add("not run: AWL_NETWORK=off: commands cannot use the network in this session, and nobody can approve it. Do without it: use what is installed and in the project.");
             refuse(.env);
@@ -921,6 +927,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const prompt = if (p.prompt) |x| x.v else "";
         ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{prompt}) else sum(&r, name, "{s}", .{prompt});
+        ui.toolInput(prompt);
         const sp: ?[]const u8 = if (p.session) |x| x.v else null;
         if (agentInvalid(prompt, sp, out)) {
             verdict.status = .invalid;
@@ -2255,7 +2262,10 @@ fn sandboxReady(out: *Buf) bool {
 
 fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     r.ok = false;
-    if (r.summary_n == 0) ui.tool(name, "");
+    if (r.summary_n == 0) {
+        ui.tool(name, "");
+        ui.toolInput(args);
+    }
     verdict.status = .invalid;
     const eql = std.mem.eql;
     if (!(std.json.validate(std.heap.page_allocator, args) catch false)) {

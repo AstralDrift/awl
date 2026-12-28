@@ -33,6 +33,7 @@ model calls and leave the answer and exit status unchanged.
 | ← | at an empty prompt, or while a turn runs with nothing typed: agents and sessions |
 | Ctrl-P | switch model |
 | Ctrl-O | next [view](#views): compact, normal, detailed, behind the scenes; at the prompt or while the model works. The status line names it for 3 seconds |
+| Ctrl-X | the running or last tool call [in a window](#a-tool-call-in-a-window): all of it, with copy buttons; at the prompt or while the model works |
 | Ctrl-T | show or hide the task checklist |
 | Ctrl-F | beside a [long paste](paste.md#a-long-paste-is-one-item): keep it as a file the model reads in parts |
 | Ctrl-G | write the prompt in `$VISUAL` / `$EDITOR` (vi when neither is set) |
@@ -115,6 +116,25 @@ change applies to what is printed from then on: rows already printed belong to t
 they are, and so does the conversation in full-screen mode. `/expand` prints the last tool output whole in
 any view, `/expand N` an earlier one by its number. A view is a display choice only: the model is sent the same bytes in all of them. `awl -p` ignores it.
 
+### A tool call in a window
+
+A row shows a line of a command, and `/expand` its output. The window shows the call whole: the command, path or
+arguments, the diff of an edit, and the output, each under a heading with a copy button.
+
+- **Open it** with Ctrl-X, at the prompt or while the model works: the call that runs, else the last one. In
+  [full screen](#the-screen) a click on the call's row, or on any line of its output, opens that call. Inline the
+  terminal has the mouse, so a click there is the terminal's own.
+- **Copy** with a click on a button, or its key: `c` the command, `o` the output or the diff. A command is copied as
+  the model gave it, byte for byte: with the project's path, which its row leaves out. An output is copied without colors. It goes
+  through the terminal (OSC 52), as `/copy` does.
+- **Move** with ← and → to older and newer calls, with the wheel, ↑ ↓, PgUp, PgDn, Home and End in a long one. Esc closes the window;
+  what you typed is still in the prompt.
+- A command that still runs shows its newest output, up to 32 KB, and goes on in the window. The turn goes on too. When it needs an
+  answer from you, the window closes first, and no key meant for it answers.
+- The window has what awl kept: the last 512 calls at most, 4 MB in all, until awl exits. Of a long output that is
+  what the model got, its start and its end; the notes under it name the file with the rest. A withheld key is
+  withheld here and in what you copy.
+
 ## Thinking
 
 While the model reasons, awl shows one of three views. `peek` (the default) shows whole sentences
@@ -196,7 +216,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   count stays on the state line) and shows it again.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
-  far up you are, what you read stays in place while output arrives, and End returns to the newest). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
+  far up you are, what you read stays in place while output arrives, and End returns to the newest). A click on a tool
+  call opens it [in a window](#a-tool-call-in-a-window). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
   is the terminal's own selection. In a wide window replies and thinking wrap at 100 columns, while code,
   tables and tool output use the full width. Leaving it prints the conversation on the normal screen, so
   it stays in the scrollback.
