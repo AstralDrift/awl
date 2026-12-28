@@ -152,7 +152,7 @@ appears when it is whole; until then the state line counts its rows. Each call i
 | `✓` | a command that worked |
 | `·` | something read or looked up |
 | `±` `+` | a file changed, a file made |
-| `►` | running now |
+| `►` | running now; on a terminal it turns (`⠹`) for as long as awl works, unless `AWL_ANIMATE=off` |
 | `&` | runs in the background, started there or still going at its time limit; its own row says how it ends |
 | `✗` | failed: the lines of its output that say why follow (`/expand` shows all) |
 | `■` | not run: you said no, the mode refused it, or it was stopped |
@@ -188,13 +188,15 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 - A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
   the context reset), the mode, “approve safe” beside it after `/approve safe`, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one row: done, stopped or failed, the number of calls, the files and lines
-  changed, and the time (in `behind` also the context and tokens). A turn of 15 s or more that ends after the terminal reported it lost the focus rings
+  changed, how much of the checklist is done (`plan 3 of 5`) when the turn changed it, and the time (in `behind` also the context and tokens). A turn of 15 s or more that ends after the terminal reported it lost the focus rings
   the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
   does an approval question asked then ("awl asks: allow? …"). A terminal that sends no focus
   reports (tmux without `focus-events on`) never counts as away; there an approval left 30 s
   unanswered is notified. `AWL_NOTIFY` sets the length or turns them off.
 - When the model keeps a checklist, it stays pinned over the state line while the model works:
-  finished items fold into a count, the one in progress is highlighted. Ctrl-T hides it (a `☰ 2/5`
+  a bar with a part for each item (thick when it is done or in progress) and how many are done, then the
+  item in progress with the time since it became the current one, and the next few. In a new turn that item stands still and has
+  no time until the model sends the list again. Ctrl-T hides it (a `☰ 2/5`
   count stays on the state line) and shows it again.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
@@ -471,7 +473,7 @@ session: `-c` and `/resume` skip it, ← lists it under its parent (`└ agent: 
 `awl log` lists it marked `[sub]`.
 
 While subagents or background agents of this folder run during a turn, each has a row over the state line: its task, step,
-what it does now, and how long it has run (`◆ list the tests  step 3 · bash make test · 1m 56s · quiet 1m 15s`).
+what it does now, and how long it has run (`◆ list the tests  step 3 · bash make test · 1m 56s · quiet 1m 15s`; while it runs, the `◆` turns as `►` does).
 `quiet` appears after 10 s with nothing new from its model or its command, in yellow after a minute: a slow one
 goes on without it, a stuck one does not. One that ended meanwhile says how. The rows take at most a quarter
 of the window, and the last says how many more there are. The state line counts them: `◆ 2 subagents running · ←`. ← (with

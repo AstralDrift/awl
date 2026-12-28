@@ -6,8 +6,8 @@ const look = @import("look.zig");
 pub const margin = 3;
 pub const quote = 5;
 const object = 12;
-const time_cols = 7;
-const near = 80;
+pub const time_cols = 7;
+pub const near = 80;
 
 pub fn measure(w: usize) usize {
     return @min(w -| 1, 103);

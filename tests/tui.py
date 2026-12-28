@@ -207,7 +207,7 @@ port = srv.stdout.readline().decode().strip()
 # No check reads the user's real clipboard (Ctrl-V would find a screenshot there): no display at all;
 # images() sets WAYLAND_DISPLAY with its own fake wl-paste.
 env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "WAYLAND_DISPLAY", "DISPLAY")}
-env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ACCOUNTS="off")  # no quota tool, no calls to a real account
+env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ANIMATE="off", AWL_ACCOUNTS="off")  # marks stand still, no quota tool, no calls to a real account
 # No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
 # there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
 # lib.sh has made one already).
@@ -2863,7 +2863,7 @@ def todo_panel():
         s = Screen(24, 80)
         s.feed(out)
         return "\n".join(s.lines)
-    pinned = until(lambda: b"until [ -e seen ]" in out and all(x in on_screen() for x in ("1 done", "► fix tokenize", " WORKING ", "until [ -e seen ]")))
+    pinned = until(lambda: b"until [ -e seen ]" in out and all(x in on_screen() for x in ("1 of 3 done", "► fix tokenize", " WORKING ", "until [ -e seen ]")))
     shown = on_screen()
     open(os.path.join(d, "seen"), "w").close()
     until(lambda: b"panel done" in out)
@@ -6043,6 +6043,190 @@ class Drive:
 
 def bash_calls(*commands):
     return {"tool_calls": [{"name": "bash", "arguments": c if isinstance(c, dict) else {"command": c}} for c in commands]}
+
+
+def plan_progress():
+    """While a plan is worked on: a bar with a part for each item, the time on the one in progress, marks that move,
+    and how much of the plan is done on the turn's last row. What is printed holds no moving mark."""
+    spins = "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f"
+    items = lambda *st: {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": t, "status": s} for t, s in zip(("read the parser", "fix tokenize", "add a test"), st)]}}]}
+    wait = lambda f: {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e %s ]; do sleep 0.1; done" % f}}]}
+    turns = [items("done", "doing", "pending"), wait("one"), items("done", "done", "doing"), wait("two"), {"content": "stopped early"}, {"content": "no plan here"}]
+    part = lambda *thick: " ".join(("\u2501" if t else "\u2500") * 12 for t in thick)
+    for how, marks in (("on", spins), ("off", "\u25ba")):
+        x = Tui(turns, rows=30, cols=80, AWL_ANIMATE=how)
+
+        def screen():
+            s = Screen(30, 80)
+            s.feed(x.out)
+            return [l.rstrip() for l in s.lines]
+
+        def until(*pats, t=8.0):
+            end = time.time() + t
+            while time.time() < end:
+                rows = screen()
+                if all(any(re.fullmatch(p, l) for l in rows) for p in pats):
+                    return True
+                time.sleep(0.05)
+            return False
+
+        x.send("go\r")
+        first = until("     %s  1 of 3 done" % part(1, 1, 0), " [%s] run +until \\[ -e one .*" % marks, "     [%s] fix tokenize +[3-9]s" % marks, "     \u25cb add a test")
+        rows = screen()
+        used = set()
+        end = time.time() + 5
+        while len(used) < 4 and time.time() < end:
+            used |= {l[1] for l in screen() if re.match(" . run +until", l)}
+            time.sleep(0.05)
+        check("plan in progress (marks %s): a bar with a part for each item, and the time on the current one" % how, first, rows)
+        check("plan in progress (marks %s): the mark of a running call %s" % (how, "moves" if how == "on" else "stands still"), len(used) >= 4 and used <= set(spins) if how == "on" else used == {"\u25ba"}, used)
+        open(os.path.join(x.d, "one"), "w").close()
+        second = until("     %s  2 of 3 done" % part(1, 1, 1), "     [%s] add a test( +1s)?" % marks)
+        check("plan in progress (marks %s): the bar goes on with the plan, and the clock starts again for the next item" % how, second, screen())
+        open(os.path.join(x.d, "two"), "w").close()
+        ended = until("   \u2500\u2500 done \u00b7 4 calls \u00b7 plan 2 of 3 \u2500.*")
+        prompts(x, 2)
+        rows = screen()
+        check("plan in progress (marks %s): the last row says how much is done, and no live mark or bar is left" % how, ended and not any(re.search("[%s\u25ba\u2501]" % spins, l) for l in rows), rows)
+        x.send("more\r")
+        x.until("no plan here")
+        prompts(x, 3)
+        last = [l for l in screen() if l.startswith("   \u2500\u2500 done")]
+        check("plan in progress (marks %s): a turn that did not touch the plan does not count it" % how, len(last) == 2 and "plan" not in last[-1], last)
+        x.close()
+
+
+plan_progress()
+
+
+class Shown(Tui):
+    """A Tui asked for the rows its window shows now."""
+
+    def lines(self):
+        s = Screen(self.rows, self.cols)
+        s.feed(self.out)
+        return [l.rstrip() for l in s.lines]
+
+    def has(self, *pats, t=8.0):
+        end = time.time() + t
+        while time.time() < end:
+            if all(any(re.fullmatch(p, l) for l in self.lines()) for p in pats):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def marks(self, row, n, t):
+        """The marks seen on the live row that `row` matches after its mark, until there are n of them or t seconds are over."""
+        seen, end = set(), time.time() + t
+        while len(seen) < n and time.time() < end:
+            seen |= {l[1] for l in self.lines() if re.match(" . " + row, l)}
+            time.sleep(0.05)
+        return seen
+
+    def go_on(self, f):
+        open(os.path.join(self.d, f), "w").close()
+
+
+def plan_panel():
+    """The pinned checklist in the cases that are easy to get wrong: long lists, odd text, no room, and work that is not the plan's."""
+    turning = "[\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f]"
+    todo = lambda *its: {"tool_calls": [{"name": "todo", "arguments": {"items": [{"text": t, "status": s} for t, s in its]}}]}
+    wait = lambda f: {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e %s ]; do sleep 0.1; done" % f}}]}
+
+    many = [("item %d %s" % (i, "x" * 100), "done" if i < 38 else "doing" if i == 38 else "pending") for i in range(50)]
+    x = Shown([todo(*many), wait("a"), {"content": "stopped"}], rows=40, cols=100)
+    x.send("go\r")
+    ok = x.has(".* 38 of 50 done", "     \u25ba item 38 x+.*")
+    x.go_on("a")
+    check("plan: 50 long items are all counted, in the bar and on the last row", ok and x.has("   \u2500\u2500 done .* plan 38 of 50 \u2500.*"), x.lines())
+    x.close()
+
+    x = Shown([todo(("one\na second line", "done"), ("two\n\nmore", "doing")), wait("a"), todo(), wait("b"), {"content": "cleared it"}], rows=30, cols=80)
+    x.send("go\r")
+    check("plan: an item of several lines is one item", x.has(".* 1 of 2 done", "     \u25ba two more( +\\ds)?"), x.lines())
+    x.go_on("a")
+    ok = x.has(" \u00b7 plan +cleared", " . run +until \\[ -e b .*") and not any("0 of" in l or "(0/0" in l or "\u25cb" in l for l in x.lines())
+    x.go_on("b")
+    check("plan: an empty list clears it", ok and x.has("   \u2500\u2500 done \u00b7 4 calls \u2500.*"), x.lines())
+    x.close()
+
+    long = "keep the line ends of a file whose lines end in CRLF when only some of its lines are changed"
+    x = Shown([todo((long, "doing"), ("b", "pending")), wait("a"), {"content": "left open"}, wait("c"), todo((long, "doing"), ("b", "pending")), wait("d"), {"content": "still open"}], rows=30, cols=80, AWL_ANIMATE="on")
+    x.send("go\r")
+    timed = x.has("     %s keep .*\u2026 +2s" % turning)
+    texts = {re.sub(" +\\ds$", "", l[7:]) for s in [Screen(30, 80)] for part in x.out.split(b"\x1b[?2026l") for l in [s.feed(part) or ""] + [r.rstrip() for r in s.lines] if re.match("     %s keep " % turning, l)}
+    check("plan: the item in progress is cut once, before and after its time shows", timed and len(texts) == 1, texts)
+    x.go_on("a")
+    prompts(x, 2)
+    x.send("! until [ -e b ]; do sleep 0.1; done\r")
+    ok = x.has(" %s you ran +until \\[ -e b .* 2s" % turning)
+    rows = x.lines()
+    below = rows[max([i for i, l in enumerate(rows) if " you ran " in l] or [0]):]
+    check("plan: it is not shown while a command of the user's runs", ok and not any("keep the line" in l or "of 2 done" in l for l in below), rows)
+    x.go_on("b")
+    prompts(x, 3)
+    x.send("something else\r")
+    ok = x.has(" %s run +until \\[ -e c .* 2s" % turning, "     \u25ba keep .*")
+    check("plan: in a new turn its item stands still and has no time until the model sends the list", ok and x.has("     \u25ba keep .*(?<! \\ds)", t=1), x.lines())
+    x.go_on("c")
+    ok = x.has("     %s keep .* 2s" % turning)
+    x.go_on("d")
+    check("plan: then it turns, and the same list sent again is not counted as a change", ok and x.has("   \u2500\u2500 done \u00b7 3 calls \u2500.*"), x.lines())
+    x.close()
+
+    x = Shown([todo(("run tests", "doing"), ("run tests", "pending")), wait("a"), todo(("run tests", "done"), ("run tests", "doing")), wait("b"), {"content": "ok"}], rows=30, cols=80)
+    x.send("go\r")
+    ok = x.has("     \u25ba run tests +3s")
+    x.go_on("a")
+    check("plan: the clock starts again for the next item, also when both have the same text", ok and x.has(".* 2 of 2 done|.* 1 of 2 done", "     \u25ba run tests( +1s)?"), x.lines())
+    x.go_on("b")
+    x.close()
+
+    three = [("read it", "done"), ("fix it", "doing"), ("test it", "pending"), ("say so", "pending")]
+    for rows, bar in ((13, True), (12, False)):
+        x = Shown([todo(*three), wait("a"), {"content": "ok"}], rows=rows, cols=80)
+        x.send("go\r")
+        ok = x.has(" . run +until .*", "     \u25ba fix it.*", "     \u25cb test it", "     \u25cb say so")
+        check("plan: %d rows %s" % (rows, "have room for the bar" if bar else "show the items and leave the bar out"), ok and any("1 of 4 done" in l and "\u2501" in l for l in x.lines()) == bar, x.lines())
+        x.close()
+
+
+plan_panel()
+
+
+def live_marks():
+    """The mark of what runs turns, or stands still with AWL_ANIMATE=off."""
+    turning = "[\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f]"
+    wait = lambda f: {"tool_calls": [{"name": "bash", "arguments": {"command": "until [ -e %s ]; do sleep 0.1; done" % f}}]}
+    for how, mark in (("on", turning), ("off", "[\u25ba\u25c6]")):
+        x = Shown([{"tool_calls": [{"name": "agent", "arguments": {"prompt": "look around"}}]}, {"delay": 30}], rows=30, cols=100, AWL_ANIMATE=how)
+        x.send("go\r")
+        ok = x.has(" %s look around .*" % mark)
+        seen = x.marks("look around", 3, 2)
+        check("the mark of a running subagent %s (AWL_ANIMATE=%s)" % ("turns" if how == "on" else "stands still", how), ok and (len(seen) >= 3 if how == "on" else seen == {"\u25c6"}), seen)
+        x.close()
+        x = Shown([{"reasoning": "I think about this for a while. " * 40, "content": "ok", "pace": 0.1}], rows=30, cols=100, AWL_ANIMATE=how)
+        x.send("go\r")
+        x.has(" %s think.*" % mark)
+        seen = x.marks("think", 3, 2)
+        check("the mark of a thought %s (AWL_ANIMATE=%s)" % ("turns" if how == "on" else "stands still", how), len(seen) >= 3 if how == "on" else seen == {"\u25ba"}, (seen, x.lines()))
+        x.close()
+    turns = {}
+    for term in ("xterm", "tmux"):
+        x = Shown([wait("a"), {"content": "ok"}], rows=30, cols=100, AWL_ANIMATE="on", TERM_PROGRAM=term)
+        x.send("go\r")
+        x.has(" %s run +until .*" % turning)
+        seen = []
+        end = time.time() + 3
+        while time.time() < end:
+            seen += [l[1] for l in x.lines() if re.match(" %s run +until" % turning, l)]
+            time.sleep(0.03)
+        turns[term] = sum(a != b for a, b in zip(seen, seen[1:]))
+        x.close()
+    check("in tmux, where each frame sends every live row again, the marks turn less often", 2 <= turns["tmux"] <= turns["xterm"] / 2, turns)
+
+
+live_marks()
 
 
 def undo_then_quit():
