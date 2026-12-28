@@ -778,6 +778,17 @@ pub fn publicIp(ip: [4]u8) bool {
     };
 }
 
+pub fn whereIp(ip: [4]u8) []const u8 {
+    return switch (ip[0]) {
+        0, 127 => "this computer",
+        10, 172 => "the local network",
+        100 => "a VPN's or a provider's own network",
+        169 => "link-local, where a cloud machine's metadata is too",
+        192 => if (ip[1] == 168) "the local network" else "not a public address",
+        else => "not a public address",
+    };
+}
+
 fn leadsToPublic(host: []const u8) bool {
     const ip = @import("dns.zig").resolve(host) catch return false;
     return publicIp(ip orelse return false);
