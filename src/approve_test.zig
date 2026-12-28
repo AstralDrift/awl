@@ -460,59 +460,71 @@ test "asks: what the shell would make of it, and commands that run others" {
 
 test "runs: each other command on the list, in its plain form" {
     try expectRuns(&.{
-        "date -u || true",                                                                   "diff -u a b",                                                           "sort -rn a | uniq -c",
-        "file a",                                                                            "tree -L 2",                                                             "mkdir -p a/b",
-        "touch a",                                                                           "git show HEAD:a",                                                       "git shortlog -sn",
-        "git blame -L 1,5 a",                                                                "git grep -n x",                                                         "git ls-files -o --exclude-standard",
-        "git ls-tree -r HEAD",                                                               "git rev-parse --show-toplevel",                                         "git rev-list --count HEAD",
-        "git merge-base main HEAD",                                                          "git describe --tags --always",                                          "git cat-file -p HEAD",
-        "git check-ignore -v a",                                                             "git show-ref --heads",                                                  "git reflog -5",
-        "git branch -a",                                                                     "git tag -l",                                                            "git remote -v",
-        "git remote show origin",                                                            "git remote get-url origin",                                             "git stash list",
-        "git stash show -p",                                                                 "git worktree list",                                                     "git submodule status",
-        "git checkout -b x",                                                                 "git checkout -b x origin/main",                                         "git switch -",
-        "gh pr status",                                                                      "gh pr diff 1",                                                          "gh pr checks 1 --watch",
-        "gh issue view 1",                                                                   "gh issue list -l bug",                                                  "gh issue status",
-        "gh repo view a/b",                                                                  "gh repo list a",                                                        "gh repo clone a/b c",
-        "gh run list -w ci.yml",                                                             "gh run watch 1",                                                        "gh workflow list",
-        "gh workflow view ci.yml -y",                                                        "gh release list",                                                       "gh release view v1",
-        "gh label list",                                                                     "gh search code x",                                                      "gh search commits x",
-        "gh search issues x",                                                                "gh search prs x",                                                       "gh search repos x",
-        "gh api -X GET x -f a=@b",                                                           "npm add x",                                                             "npm view x",
-        "npm ls",                                                                            "npm outdated",                                                          "npm audit",
-        "pnpm i && pnpm test",                                                               "pnpm install && pnpm run lint",                                         "yarn install && yarn test",
-        "yarn run build",                                                                    "bun add x",                                                             "bun test",
-        "bun run build",                                                                     "pip list",                                                              "pip show x",
-        "pip freeze",                                                                        "uv lock",                                                               "uv tree",
-        "uv pip install x",                                                                  "uv pip list",                                                           "poetry install",
-        "pytest -q tests",                                                                   "cargo check",                                                           "cargo clippy",
-        "cargo doc --no-deps",                                                               "cargo test x",                                                          "cargo update",
-        "cargo install x",                                                                   "cargo tree",                                                            "cargo metadata",
-        "cargo search x",                                                                    "go mod tidy",                                                           "go install x@latest",
-        "go build ./...",                                                                    "go vet -json ./...",                                                    "go list -m all",
-        "go version",                                                                        "zig fetch https://a.com/a.tar.gz",                                      "zig version",
-        "gem install x",                                                                     "composer install",                                                      "mix deps.get",
-        "dotnet restore",                                                                    "dotnet build",                                                          "dotnet test",
-        "mise install",                                                                      "node --version",                                                        "cd . && git push",
-        "gh api x -H 'accept-language: en' -H 'User-Agent: x' -H 'X-GitHub-Api-Version: 1'", "curl -H 'Cache-Control: no-cache' -H 'range: bytes=0-9' https://a.com",
+        "date -u || true",            "diff -u a b",                                                                       "sort -rn a | uniq -c",
+        "file a",                     "tree -L 2",                                                                         "mkdir -p a/b",
+        "touch a",                    "git show HEAD:a",                                                                   "git shortlog -sn",
+        "git blame -L 1,5 a",         "git grep -n x",                                                                     "git ls-files -o --exclude-standard",
+        "git ls-tree -r HEAD",        "git rev-parse --show-toplevel",                                                     "git rev-list --count HEAD",
+        "git merge-base main HEAD",   "git describe --tags --always",                                                      "git cat-file -p HEAD",
+        "git check-ignore -v a",      "git show-ref --heads",                                                              "git reflog -5",
+        "git branch -a",              "git tag -l",                                                                        "git remote -v",
+        "git remote show origin",     "git remote get-url origin",                                                         "git stash list",
+        "git stash show -p",          "git worktree list",                                                                 "git submodule status",
+        "git checkout -b x",          "git checkout -b x origin/main",                                                     "git switch -",
+        "gh pr status",               "gh pr diff 1",                                                                      "gh pr checks 1 --watch",
+        "gh issue view 1",            "gh issue list -l bug",                                                              "gh issue status",
+        "gh repo view a/b",           "gh repo list a",                                                                    "gh repo clone a/b c",
+        "gh run list -w ci.yml",      "gh run watch 1",                                                                    "gh workflow list",
+        "gh workflow view ci.yml -y", "gh release list",                                                                   "gh release view v1",
+        "gh label list",              "gh search code x",                                                                  "gh search commits x",
+        "gh search issues x",         "gh search prs x",                                                                   "gh search repos x",
+        "gh api -X GET x -f a=@b",    "npm add x",                                                                         "npm view x",
+        "npm ls",                     "npm outdated",                                                                      "npm ls",
+        "npm audit",                  "pnpm i && pnpm test",                                                               "pnpm install && pnpm run lint",
+        "yarn install && yarn test",  "yarn run build",                                                                    "bun add x",
+        "bun test",                   "bun run build",                                                                     "pip list",
+        "pip show x",                 "pip freeze",                                                                        "uv lock",
+        "uv tree",                    "uv pip install x",                                                                  "uv pip list",
+        "poetry install",             "pytest -q tests",                                                                   "cargo check",
+        "cargo clippy",               "cargo doc --no-deps",                                                               "cargo test x",
+        "cargo update",               "cargo install x",                                                                   "cargo tree",
+        "cargo metadata",             "cargo search x",                                                                    "go mod tidy",
+        "go install x@latest",        "go build ./...",                                                                    "go vet -json ./...",
+        "go list -m all",             "go version",                                                                        "zig fetch https://a.com/a.tar.gz",
+        "zig version",                "gem install x",                                                                     "composer install",
+        "mix deps.get",               "dotnet restore",                                                                    "dotnet build",
+        "dotnet test",                "mise install",                                                                      "node --version",
+        "cd . && git push",           "gh api x -H 'accept-language: en' -H 'User-Agent: x' -H 'X-GitHub-Api-Version: 1'", "curl -H 'Cache-Control: no-cache' -H 'range: bytes=0-9' https://a.com",
     });
 }
 
 test "with the network: what runs the project's own code asks, offline it runs" {
-    const code = "it runs the project's own code with the network";
+    const code = "it can run the project's own code with the network";
+    var wrong: usize = 0;
     for ([_][]const u8{
-        "make",           "make test",                "npm test",       "npm run build",   "pnpm test",         "pnpm run lint",
-        "yarn test",      "yarn run lint",            "bun test",       "bun run build",   "pytest -q",         "cargo build",
-        "cargo check",    "cargo clippy",             "cargo doc",      "cargo test",      "cargo fetch",       "cargo update",
-        "cargo tree",     "cargo metadata",           "cargo add x",    "cargo install x", "go test ./...",     "zig build test",
-        "dotnet build",   "dotnet test",              "dotnet restore", "npm install ./a", "pip install .",     "pip install -e .",
-        "pip install a/", "pip install --editable=a", "npm i a.tgz",    "npm i file:a",    "uv pip install /a", "pip install file:///a",
-        "npm ci && make", "python3 -m pip install x", "bundle install", "mix deps.get",
+        "make",            "make test",                "npm test",                "npm run build",                 "pnpm test",                       "pnpm run lint",
+        "yarn test",       "yarn run lint",            "bun test",                "bun run build",                 "pytest -q",                       "cargo build",
+        "cargo check",     "cargo clippy",             "cargo doc",               "cargo test",                    "cargo fetch",                     "cargo update",
+        "cargo tree",      "cargo metadata",           "cargo add x",             "cargo install x",               "go test ./...",                   "zig build test",
+        "dotnet build",    "dotnet test",              "dotnet restore",          "npm install ./a",               "pip install .",                   "pip install -e .",
+        "pip install a/",  "pip install --editable=a", "npm i a.tgz",             "npm i file:a",                  "uv pip install /a",               "pip install file:///a",
+        "npm ci && make",  "python3 -m pip install x", "bundle install",          "mix deps.get",                  "npm install",                     "npm i x",
+        "npm add x",       "npm ci --ignore-scripts",  "npm view",                "npm view x",                    "npm view @a/b@c/d",               "npm outdated",
+        "npm audit",       "pnpm install",             "pnpm i --ignore-scripts", "pnpm add x",                    "yarn",                            "yarn install",
+        "yarn add x",      "bun install",              "bun add x",               "pip install x",                 "pip install -r requirements.txt", "pip install x.tar.bz2",
+        "pip3 install x",  "uv sync",                  "uv add x",                "uv lock",                       "uv tree",                         "uv pip install x",
+        "uv pip list",     "poetry install --no-root", "gem install x.gem",       "composer install --no-scripts", "mise install",                    "cargo search x",
+        "go build ./...",  "go install x@latest",      "go list -m all",          "yarn --version",                "pnpm --version",                  "cargo --version",
+        "rustc --version",
     }) |c| {
         try t.expect(decide(.command, c, repo).run);
-        try t.expectEqualStrings(code, decide(.network, c, repo).why);
+        const d = decide(.network, c, repo);
+        if (std.mem.eql(u8, code, d.why)) continue;
+        std.debug.print("{s}: {s}\n", .{ if (d.run) "runs" else d.why, c });
+        wrong += 1;
     }
-    try expectRunsWithNetwork(&.{ "npm install", "npm i @types/node x@1", "pip install -r requirements.txt", "uv sync", "go build ./...", "npm i https://a.com/a.tgz" });
+    try t.expectEqual(0, wrong);
+    try expectRunsWithNetwork(&.{ "go mod download", "go mod tidy", "go get x.com/y", "go vet ./...", "pip list", "pip show x", "node --version", "npm --version" });
 }
 
 test "with the network: a name that leads inside asks, a redirect cannot be followed there" {
@@ -555,7 +567,7 @@ test "with the network: a git config that commands can write asks, git clone rea
         try t.expectEqualStrings(why, decide(.network, c, own).why);
     }
     for ([_][]const u8{ "git -C sub fetch", "cd sub && git status", "git clone https://a.com/b .git && git fetch" }) |c| try t.expectEqualStrings(why, decide(.network, c, repo).why);
-    try t.expect(decide(.network, "git clone https://a.com/b && cd b && npm ci", own).run);
+    try t.expect(decide(.network, "git clone https://a.com/b && cd b && go mod download", own).run);
 }
 
 test "started below the project's top folder: after a part that can change files, that folder can be a repository" {
@@ -627,7 +639,7 @@ test "a branch counts as made only when the push cannot run without the switch t
 }
 
 test "with the network: a Go file is no host" {
-    try expectRunsWithNetwork(&.{ "go build main.go", "go vet main.go util.go", "go build cmd/a/main.go" });
+    try expectRunsWithNetwork(&.{ "go vet main.go", "go vet main.go util.go", "go vet cmd/a/main.go" });
 }
 
 test "a push of anything but a branch, or a second push in the line, asks" {
@@ -641,13 +653,10 @@ test "a push of anything but a branch, or a second push in the line, asks" {
 }
 
 test "with the network: every address in a command is looked at, wherever it stands" {
-    for ([_][]const u8{ "npm i http://10.0.0.1/x.tgz", "pip install http://127.0.0.1:8080/a", "pip install x@http://10.0.0.1/a", "npm i git@nas:a", "npm i git+http://localhost/a", "pip install -r http://127.0.0.1:1/x", "pip install -chttp://10.0.0.1/x", "pip install --constraint=http://nas/x", "uv pip install -r http://127.0.0.1/x", "uv add -r http://127.0.0.1/x", "go get 10.0.0.1/x", "go install nas.local/x@latest", "go get 10.0.0.1/x.go", "go get inside.example.com/x.go", "go get inside.example.com/x", "gh repo clone https://nas/a/b", "gh repo clone 127.0.0.1/a/b", "gh repo view 127.0.0.1/a/b", "gh pr view 1 -R 127.0.0.1/a/b", "gh pr view 1 --repo=inside.example.com/a/b", "gh pr view https://127.0.0.1/a/b/pull/1", "gh auth status --hostname a.com" }) |c| {
-        const d = decide(.network, c, repo);
-        if (d.run) std.debug.print("runs: {s}\n", .{c});
-        try t.expect(!d.run);
-    }
-    try t.expectEqualStrings("its address is not known to be a public one", decide(.network, "npm i https://inside.example.com/x.tgz", repo).why);
-    try expectRunsWithNetwork(&.{ "npm i git+https://a.com/b.git", "npm i x@npm:y@1", "pip install -r https://a.com/r.txt", "go get github.com/a/b@v1", "go get ./...", "go get ../x", "go vet ...", "go get a.com/b/...@v1", "npm i @a/b@^1.2 @d/e@npm:@f/g@~2", "npm i 'a@>=1 <2'", "uv add 'x[y]>=1'", "bun add x@latest @a/b", "pip install git+https://a.com/b", "gh pr view 1 -R a/b", "gh pr view https://github.com/a/b/pull/1", "gh repo view https://github.com/a/b", "gh repo clone https://github.com/a/b" });
+    for ([_][]const u8{ "go get 10.0.0.1/x", "go get nas.local/x@latest", "go get 10.0.0.1/x.go", "go get inside.example.com/x.go", "go get a.com/x inside.example.com/x" }) |c| try t.expectEqualStrings("its address is not known to be a public one", decide(.network, c, repo).why);
+    for ([_][]const u8{ "gh repo clone https://nas/a/b", "gh repo clone 127.0.0.1/a/b", "gh repo view 127.0.0.1/a/b", "gh pr view 1 -R 127.0.0.1/a/b", "gh pr view 1 --repo=inside.example.com/a/b", "gh pr view https://127.0.0.1/a/b/pull/1" }) |c| try t.expectEqualStrings("a host other than github.com", decide(.network, c, repo).why);
+    try t.expectEqualStrings(no_option, decide(.network, "gh auth status --hostname a.com", repo).why);
+    try expectRunsWithNetwork(&.{ "go get github.com/a/b@v1", "go get ./...", "go get ../x", "go vet ...", "go get a.com/b/...@v1", "gh pr view 1 -R a/b", "gh pr view https://github.com/a/b/pull/1", "gh repo view https://github.com/a/b", "gh repo clone https://github.com/a/b" });
 }
 
 test "with the network: an address whose host can be read in two ways asks" {
@@ -668,43 +677,21 @@ test "with the network: an address whose host can be read in two ways asks" {
         "git clone 'ssh://git@a.com?%40localhost/b'",
         "git fetch 'ssh://git@a.com?@10.0.0.1/b'",
         "git fetch 'git@inside.example.com:x://a.com/'",
-        "pip install 'git+ssh://git@a.com?@10.0.0.1/b'",
-        "pip install -r 'https://inside.example.com?@a.com/r.txt'",
-        "pip install '--requirement=https://inside.example.com#@a.com/r'",
-        "npm i 'git+https://inside.example.com?@a.com/b'",
-        "npm i 'git@inside.example.com:x://a.com/'",
         "git clone 'git@a.com:x@[inside.example.com]:b'",
         "git clone 'ssh://git@a.com/x@[127.0.0.1]/b'",
         "git clone ssh://git@a.com/x%40%5B127.0.0.1%5D/b",
         "git clone ssh://a.com/x%40%5B127.0.0.1%5D/b",
         "git ls-remote ssh://git@a.com/x%40%5B127.0.0.1%5D:2222/b",
-        "npm i git+ssh://git@a.com/x%40%5B127.0.0.1%5D/b",
-        "uv pip install -r https:/127.0.0.1/r.txt",
-        "uv add --requirements=http:/127.0.0.1/r.txt",
         "go get a.com/../127.0.0.1/r",
         "go get x/../127.0.0.1/r",
         "go get x/..@v1/127.0.0.1/r",
         "go get .a/../127.0.0.1/r",
         "go get .../../127.0.0.1/r",
         "go get a.com/b/../../10.0.0.1/r@v1",
-        "go build -mod=mod a.com/../127.0.0.1/r",
         "go vet x/../inside.example.com/r",
         "go get 'a.com/x\\..\\..\\127.0.0.1/r'",
-        "go install 'a.com/x\\..\\..\\127.0.0.1/r@latest'",
-        "go build -mod=mod 'x/y\\..\\..\\127.0.0.1/r'",
         "go get 'cmd/x\\..\\../127.0.0.1/r'",
         "go get 'x\\..\\127.0.0.1/r'",
-        "bun add @127.0.0.1/a/b",
-        "bun add @localhost/a/b.git",
-        "bun install @10.1.2.3/a/b",
-        "bun add '@a/b@@127.0.0.1/a/b'",
-        "bun add '@a/b@git@127.0.0.1/r'",
-        "bun add @inside.example.com/c-d_e~f@npm:y@1",
-        "bun add 'x@npm:y@git+git:localhost'",
-        "bun add 'inside.example.com?@npm:y'",
-        "bun add x@npm:y@npm:z",
-        "bun add x@npm:",
-        "uv add 'x@${HOME}'",
     }) |c| {
         if (!decide(.network, c, repo).run) continue;
         std.debug.print("runs: {s}\n", .{c});
@@ -731,7 +718,6 @@ test "with the network: the host that is looked up is the one in the address" {
         "curl 'https://a.com/?x@b.com#c://d.com'",
         "git clone 'ssh://u@a.com:22/b@c'",
         "git clone 'u@a.com:b/c@d%20e'",
-        "pip install 'git+https://a.com/b@v1'",
         "go get a.com/b@v1",
     }) |c| {
         Asked.times = 0;

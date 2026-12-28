@@ -587,16 +587,17 @@
 without asking, with the network too. Only you can turn it on: nothing the model writes and no file of the project does.
 
 - *Runs:* git's reads, `git fetch`, `pull` and `clone`, `git add` and `commit`; **an ordinary `git push`**, of branches to a remote
-  that the project's git config names; installs with npm, pnpm, yarn, bun, pip, uv, poetry, go, gem and composer;
+  that the project's git config names; `go get`, `go vet`, `go mod download` and `go mod tidy`;
   reads with `gh` (`gh pr view`, `gh api` with GET); `curl` that only reads a public web address, and `fetch` of one; `ls`, `cat`,
-  `rg` and other reads; build and test tools, for targets and scripts with names like `build`, `test` and `lint`, as long as they do not ask for the network.
-- *Asks:* **what runs the project's own code with the network** (`make`, `npm test`, every `cargo` command but `search`, `pip install .`, `bundle install`, `mix deps.get`: its files can hold anything), also while `/network on` gives it to every command;
+  `rg` and other reads; build and test tools, for targets and scripts with names like `build`, `test` and `lint`, and installs, as long as they do not ask for the network.
+- *Asks:* **what can run the project's own code with the network** (`make`, `npm test`, `go build`, every `cargo` command, and every install: npm, pnpm, yarn, bun, pip, uv, poetry, gem, composer, bundle, mix, mise, `go install`; also what else these tools read the project for, such as `npm view`, `npm audit`, `uv lock` and `go list`, and `--version` of yarn, pnpm, cargo and rustc.
+  The project's files say what these run and where packages come from: scripts in `package.json`, `yarnPath` in `.yarnrc.yml`, `.pnpmfile.cjs`, `-e .` in a `requirements.txt`, the registry and `git` in `.npmrc`), also while `/network on` gives it to every command;
   git with the network where commands can write its config: another folder than the one awl started in, or a repository made since; a push in a line that clones or pushes first,
   or, below the project's top folder, where another part of the line or a background job can change files (not seen: a process that a command left running with all of its output sent elsewhere); a push of anything but HEAD or a branch that is there or that the line makes; a forced push, one that deletes a branch, pushes a tag or goes to an address; `git reset`, `clean`, `checkout`, `rebase`; `npm publish`
   and its like; `gh` commands that change something; requests that send data or another method than GET; `rm`, `mv`, `cp`, and output sent to a file with `>`. So does
   **everything awl does not know or cannot read with certainty**: another program or option, `$`, backquotes, `sh -c`, a
   script, a variable set before the command, `&`, an address on this machine or a private network, or one where programs could read
-  another host than awl does (`https://a.com?q=1`, with no `/` after the host; `https://a.com/?q=1` runs), an `ssh://` one with a `%` too, a Go path with a `\` or with `..` after its host, and a package name that a registry would not have (`@a.com/b/c`). In a chain (`&&`, `|`, `;`) every part has to
+  another host than awl does (`https://a.com?q=1`, with no `/` after the host; `https://a.com/?q=1` runs), an `ssh://` one with a `%` too, and a Go path with a `\` or with `..` after its host. In a chain (`&&`, `|`, `;`) every part has to
   pass. The question, or the refusal, says why.
 - *Your git login is lent only after a yes*, so what needs it asks, in Full access too, whatever else awl knows of it: a push over https or to `git@…`,
   a fetch, pull or clone of a private repository, `gh pr create` and `gh pr view`. awl has no login to lend for the other `gh` reads: they run unasked, and fail where gh wants one. Before a
@@ -605,13 +606,13 @@ without asking, with the network too. Only you can turn it on: nothing the model
   the sandbox (`AWL_SANDBOX=off`) it does nothing.
 - *With no terminal* (`awl -p`): what awl knows runs, also in Supervised and Auto-accept edits; the rest is refused, as without it.
 - *You see it:* the command's row says `ran as safe`, the session's record `"by":"safe"`, never a yes of yours, `awl log` counts them apart, the status line `approve safe`.
-- **The limit: awl reads the command, not what the command starts.** An install script (of a package, or of the project's own `package.json` or `composer.json`), the build of the project itself, which `uv sync`, `uv add` and `poetry install` can start, a git hook
+- **The limit: awl reads the command, not what the command starts.** A git hook
   or a program that your git config names runs with the network and can send anywhere what the sandbox lets it read, the project first of all, and can
   do there what your credentials in its reach allow, as with `/network on`. A plain read can carry data out too, in its address.
   The names of the programs are taken as they are: where a folder of your `PATH` is one that commands can write (a project's `.venv/bin`), another program can stand there as `git`.
   `git pull` and `git switch` replace a file that `.gitignore` names (a `.env`) without a word when the other side has one of that name in the repository.
   `fetch` connects only to a public address, or asks. For `curl` and `git` awl looks the name up before they do: whoever controls the
-  name can still give them another address, or an IPv6 one, and a server can send `git` or an installer on to such an address with a redirect, a repository with a submodule. If that is too much, leave it off.
+  name can still give them another address, or an IPv6 one, and a server can send `git` or `zig fetch` on to such an address with a redirect, a repository with a submodule. `go get`, `go vet`, `go mod download` and `go mod tidy` take addresses from `go.mod`, which awl does not read. If that is too much, leave it off.
 
 ## Your home folder
 
