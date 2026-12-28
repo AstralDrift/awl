@@ -1553,6 +1553,8 @@ def reset_carry():
     todo = call("todo", {"items": [{"text": "port the parser", "status": "doing"}]})
     turns = [[todo, done("r-one")], fill + fill + [done("r-two")], fill + fill + [done("r-three")],
              [done("r-four")], fill + [done("r-five")]]
+    long = lambda t: {"content": t + "".join(f" word {i}" for i in range(2500)), "usage": {"prompt_tokens": 4000, "completion_tokens": 9000}}  # over a quarter of the window: /compact keeps no reply
+    turns += [[long("r-six")], [long("r-seven")], [done("r-eight")]]
     json.dump(sum(turns, []), open(sp, "w"))
     srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log, "--ctx", "20000"], stdout=subprocess.PIPE)
     port = srv.stdout.readline().decode().strip()
@@ -1580,14 +1582,20 @@ def reset_carry():
     try:
         back_at_prompt(f, out, d)
         ran = [say("TASK-ONE", "r-one"), say("TASK-TWO", "r-two"), say("TASK-THREE", "r-three"), say("/model other-model", "model: other-model"),
-               say("TASK-FOUR", "r-four"), say("/new", "new conversation\x1b"), say("TASK-FIVE", "r-five")]
+               say("TASK-FOUR", "r-four"), say("/new", "new conversation\x1b"), say("TASK-FIVE", "r-five"),
+               say("TASK-SIX", "r-six"), say("/compact", "fresh context"), say("TASK-SEVEN", "r-seven"), say("/compact", "fresh context"), say("TASK-EIGHT", "r-eight")]
         reqs = [json.loads(l)["messages"] for l in log_lines(log)]
-        notes = [b[2]["content"] for a, b in zip(reqs, reqs[1:]) if 2 < len(b) < len(a)]  # each reset's first request
+        note = lambda m: m[1]["content"].partition("\n\n")[2]
+        notes = [note(b) for a, b in zip(reqs, reqs[1:]) if len(b) < len(a) and note(b)]  # each reset's first request
         said = [(n.startswith("[Context reset:"), n.count("TASK-TWO"), n.count("TASK-THREE"), n.count("port the parser")) for n in notes]
         check("each reset keeps the prompts no longer in the conversation and the checklist once; /new ends both",
-              all(ran) and said == [(True, 1, 0, 1), (True, 1, 0, 1), (True, 1, 1, 1), (True, 1, 1, 1), (True, 0, 0, 0)], (ran, said))
+              all(ran) and said == [(True, 1, 0, 1), (True, 1, 0, 1), (True, 1, 1, 1), (True, 1, 1, 1)] + [(True, 0, 0, 0)] * 2, (ran, said))
+        ends = [reqs[i][-1]["content"].partition("[The user's newest message, from before the reset:]\n")[2] for i in (-2, -1)]
+        saved = "".join(open(x).read() for x in glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")))
+        check("a prompt right after a reset that kept no reply is marked as the new one, only in what is sent",
+              ends == ["TASK-SIX\n\n[The user's new message:]\nTASK-SEVEN", "TASK-SEVEN\n\n[The user's new message:]\nTASK-EIGHT"] and "TASK-EIGHT" in saved and "new message:]" not in saved, ends)
         last = [m for m in reqs if m[-1]["content"] == "TASK-FOUR"]
-        check("a reset's note stays through /model", len(last) == 1 and "TASK-THREE" in last[0][2]["content"], len(last))
+        check("a reset's note stays through /model", len(last) == 1 and "TASK-THREE" in note(last[0]), len(last))
     finally:
         os.kill(p, signal.SIGKILL)
         os.waitpid(p, 0)
@@ -1685,7 +1693,7 @@ def smaller_window():
         back_at_prompt(f, out, d)
         ran = [say("one", "a-one"), say("/model small", "model: small"), say("two", "b-one")]
         reqs = [json.loads(l) for l in log_lines(log)]
-        got = [(q["model"], any(str(m["content"]).startswith("[Context reset:") for m in q["messages"])) for q in reqs]
+        got = [(q["model"], any("\n\n[Context reset:" in str(m["content"]) for m in q["messages"])) for q in reqs]
         check("/model to a window the last count fills (61k of 64k): a fresh context before the first request",
               all(ran) and got == [("fake-model", False)] * 4 + [("small", True)], (ran, got))
     finally:
@@ -3395,12 +3403,13 @@ def job_procs(awl):
 
 def job_view():
     """Background shell jobs in the \u2190 view: what they print (credentials withheld, control codes out), how they ended, and
-    x to stop one: its whole process group and nothing else, no request for it, and the model told who stopped it."""
+    x to stop one: its whole session and nothing else, no request for it, and the model told who stopped it."""
     n = os.getpid()
     procs = lambda k: subprocess.run(["pgrep", "-fc", "^sleep %d%d[.]25$" % (k, n)], capture_output=True, text=True).stdout.strip()
     key = "sk-" + "proj-" + "A1b2C3d4E5f6G7h8J9k0" * 2  # built from pieces: the lint looks for keys
-    # the job's own process is the last sleep; the loop beside it, which ignores SIGTERM, is a child in its group
-    noisy = "printf '\\033[32mready\\033[0m\\t%%s\\n' 'token=%s'; (trap '' TERM; while :; do sleep 4%d.25; done) & sleep 5%d.25" % (key, n, n)
+    # the job's own process is the last sleep; the loop beside it, which ignores SIGTERM, is a child in its session,
+    # and `timeout` puts each of its sleeps in a group of its own
+    noisy = "printf '\\033[32mready\\033[0m\\t%%s\\n' 'token=%s'; (trap '' TERM; while :; do timeout 600 sleep 4%d.25; done) & sleep 5%d.25" % (key, n, n)
 
     def bash(c, **k):
         return {"tool_calls": [{"name": "bash", "arguments": {"command": c, **k}}]}
@@ -3430,13 +3439,13 @@ def job_view():
     check("\u2190 view: a job's output, the credential withheld, no control codes", "ready   token=[REDACTED]" in v and "A1b2C3" not in v and b"\x1b[32mready" not in x.out, v)
     had = len(x.reqs())
     x.send("x", 0.3)
-    asked = x.seen("stop background job 1 and the processes in its group")
+    asked = x.seen("stop background job 1 and the processes in its session")
     x.send("n", 0.5)
     check("x asks first; any other key lets it run", asked and x.seen(r"\u258c \S printf .* running") and (procs(4), procs(5)) == ("1", "1"), "\n".join(x.view()))
     x.send("x", 0.3)
     x.send("y")
     check("x, y: the job is stopped and says by whom", x.seen(r"\u258c \u25a0 printf .* you stopped it after"), "\n".join(x.view()))
-    check("\u2026its whole process group is gone, the other job runs on", (procs(4), procs(5), procs(6)) == ("0", "0", "1"), (procs(4), procs(5), procs(6)))
+    check("\u2026its whole session is gone, the other job runs on", (procs(4), procs(5), procs(6)) == ("0", "0", "1"), (procs(4), procs(5), procs(6)))
     x.send("\x1b", 1.0)
     check("a stopped job starts no turn of its own", len(x.reqs()) == had, (had, len(x.reqs())))
     n0 = len(x.reqs())
@@ -3472,7 +3481,7 @@ def job_view():
         x.send("\x1b[D", 0.5)
         x.send("\x1b[A", 0.4)
         x.send("x", 0.3)
-        asked = x.seen("stop background job 44 and the processes in its group")
+        asked = x.seen("stop background job 44 and the processes in its session")
         x.send("y")
         check("44 jobs: the newest is in the list, and x stops it", asked and x.seen(r"\u25a0 sleep 7%d43.* you stopped it after" % n)
               and subprocess.run(["pgrep", "-fc", "^sleep 7%d[0-9][0-9][.]25$" % n], capture_output=True, text=True).stdout.strip() == "43", "\n".join(x.view()))
@@ -3500,6 +3509,88 @@ def job_view():
 
 
 job_view()
+
+
+def stopped_whole():
+    """x reaches a process whose first thread has ended while another runs (/proc shows it as a zombie), and Ctrl-C all of a
+    command with `timeout` in it, while awl lives on."""
+    code = """import ctypes, os, platform, signal, threading
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+signal.alarm(60)
+def rest():
+    signal.sigwait([signal.SIGTERM])
+    open("clean", "w").close()
+    os._exit(0)
+threading.Thread(target=rest).start()
+open("up", "w").close()
+ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)
+"""
+    beats = "cd . && timeout 60 bash -c 'while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}; echo end"
+    for box in "off", "on":
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "exec %s threads.py" % sys.executable, "background": True}}]},
+                 {"tool_calls": [{"name": "bash", "arguments": {"command": beats}}]}, {"content": "turn over"}], AWL_SANDBOX=box)
+        at = lambda name: os.path.join(x.d, name)
+        beating = lambda: subprocess.run(["pgrep", "-f", ">>beats; .* %s$" % os.path.basename(x.d)], capture_output=True, text=True).stdout.split()
+        open(at("threads.py"), "w").write(code)
+        x.send("go\r")
+        end = time.time() + 8
+        while not (os.path.exists(at("beats")) and os.path.exists(at("up"))) and time.time() < end:
+            time.sleep(0.05)
+        began = beating()
+        x.send("\x03")
+        end = time.time() + 3
+        while (left := beating()) and time.time() < end:
+            time.sleep(0.05)
+        check("Ctrl-C ends what `timeout` runs in a command, awl lives on (sandbox %s)" % box, began and not left and os.waitpid(x.pid, os.WNOHANG) == (0, 0), (began, left, x.plain()[-300:]))
+        x.send("\x1b[D", 0.5)
+        x.send("\x1b[A", 0.4)
+        x.send("x", 0.3)
+        x.send("y")
+        check("x: a job whose first thread has ended gets SIGTERM (sandbox %s)" % box, x.seen(r"\u25a0 exec .* you stopped it after") and os.path.exists(at("clean")), "\n".join(x.view()))
+        x.close()
+
+
+stopped_whole()
+
+
+def stopped_setsid():
+    """x and Ctrl-C reach PROG of a command that ends with setsid PROG, which is in a session of its own."""
+    beats = "cd . && setsid bash -c 'while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}"
+    for box in "off", "on":
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": beats, "background": True}}]}, {"content": "it runs"},
+                 {"tool_calls": [{"name": "bash", "arguments": {"command": beats}}]}, {"content": "turn over"}], AWL_SANDBOX=box)
+
+        def beating(n):
+            end = time.time() + 5
+            while len(left := subprocess.run(["pgrep", "-f", ">>beats; .* %s$" % os.path.basename(x.d)], capture_output=True, text=True).stdout.split()) != n and time.time() < end:
+                time.sleep(0.05)
+            return left
+        x.send("go\r")
+        began = beating(1)
+        x.seen("it runs")
+        x.send("\x1b[D", 0.5)
+        x.send("\x1b[A", 0.4)
+        x.send("x", 0.3)
+        x.send("y")
+        check("x stops a job that is setsid PROG (sandbox %s)" % box, x.seen(r"\u25a0 cd .* you stopped it after") and len(began) == 1 and not beating(0), (began, "\n".join(x.view())))
+        x.send("\x1b", 0.5)
+        x.send("again\r")
+        began = beating(1)
+        x.send("\x03")
+        ended = len(began) == 1 and not beating(0) and os.waitpid(x.pid, os.WNOHANG) == (0, 0)
+        x.send("!%s >/dev/null 2>&1 & touch away; sleep 60\r" % beats)
+        end = time.time() + 5
+        while not (os.path.exists(os.path.join(x.d, "away")) and beating(1)) and time.time() < end:
+            time.sleep(0.05)
+        x.send("\x03", 1)
+        left = beating(1)
+        check("Ctrl-C ends a command that is setsid PROG, awl lives on, and what setsid PROG & detached too (sandbox %s)" % box, ended and len(left) == 1, (began, left, x.plain()[-300:]))
+        for pid in left:
+            os.kill(int(pid), 9)
+        x.close()
+
+
+stopped_setsid()
 
 
 def saved_session(x, name, lines, meta=None, **sidecars):
@@ -11608,6 +11699,93 @@ def view_while_busy():
         t.close()
 
 
+def text_brought_back():
+    """What was being written is not lost to the prompts before it: Down, or a turn's end, has it."""
+    up, down, find = "\x1b[A", "\x1b[B", "\x12"
+
+    def last(x, n):
+        end = time.time() + 6
+        while len(x.reqs()) < n and time.time() < end:
+            time.sleep(0.03)
+        r = x.reqs()
+        return r[-1]["messages"][-1]["content"] if len(r) == n else "%d requests, not %d" % (len(r), n)
+
+    def idle(x):
+        """The title awl gives the terminal at its prompt: the folder with no mark of a turn before it."""
+        return "\x1b]2;" + os.path.basename(x.d)
+
+    x = Tui([{"content": "ANSWER%d." % n} for n in range(1, 9)])
+    for n, t in enumerate(("first one", "second one"), 1):
+        x.out = b""
+        x.send(t + "\r")
+        x.until("ANSWER%d." % n)
+        x.until(idle(x))
+    n = 2
+    for name, keys, want in (
+            ("Up twice and Down twice bring back the text being written", ("half a", up, up, down, down, " prompt", "\r"), "half a prompt"),
+            ("Ctrl-R, then Down, brings back what was typed", ("first", find, down, " and more", "\r"), "first and more"),
+            ("... also after a second Ctrl-R", ("one", find, find, down, " two", "\r"), "one two"),
+            ("Down stops at the text being written", ("kept", up, down, down, down, "\r"), "kept"),
+            ("an earlier prompt that was changed is there again after Up and Down", (up, " changed", up, down, "\r"), "kept changed"),
+            ("... and beside it the text that was written first", ("mine", up, " changed", up, down, down, "\r"), "mine")):
+        x.out = b""
+        for k in keys:
+            x.send(k, 0.12)
+        n += 1
+        got = last(x, n)
+        check("prompt: " + name, got == want, got)
+        x.until("ANSWER%d." % n)
+        x.until(idle(x))
+    x.close()
+
+    def ended(name, keys, want, stop=""):
+        x = Tui([{"delay": 1.5, "content": "ANSWER1."}, {"content": "ANSWER2."}, {"content": "ANSWER3."}])
+        x.send("go\r")
+        x.until("WORKING")
+        x.out = b""
+        for k in keys:
+            x.send(k, 0.1)
+        ran = "ANSWER1." not in x.plain()
+        if stop:
+            x.send(stop)
+        ran = x.until("STOPPED" if stop else "ANSWER1.") and x.until(idle(x)) and ran
+        x.send("\r")
+        got = last(x, 2)
+        check("prompt: " + name, ran and got == want, got)
+        x.close()
+    ended("Up during a turn leaves the text being written when the turn ends", ("half a prompt", up), "half a prompt")
+    ended("... pressed before it was written too", (up, "half a prompt"), "half a prompt")
+    ended("... and with no text it is the prompt before, as at the prompt", (up,), "go")
+    ended("... and text that was queued stays when the turn is stopped", ("queued", "\r", up), "queued", stop="\x03")
+
+
+def enter_before_a_report():
+    """Enter during a turn sends, whatever the terminal reports right behind it: only text there makes it a line of a paste."""
+    for name, report in (("the focus", "\x1b[I"), ("the cursor", "\x1b[9;1R")):
+        x = Tui([{"delay": 4, "content": "ANSWER1."}, {"content": "ANSWER2."}])
+        x.send("go\r")
+        ran = x.until("WORKING")
+        for n in range(8):  # awl looks for 8 ms: a report in the same read was always told apart
+            x.send("m%d" % n, 0.05)
+            x.send("\r", 0.003)
+            x.send(report, 0.05)
+        ran = "ANSWER1." not in x.plain() and ran
+        x.until("ANSWER2.")
+        got = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] == "user"]
+        check("Enter in a turn with a report of %s right behind it queues the message" % name, ran and got[-1] == "\n\n".join("m%d" % n for n in range(8)), got)
+        x.close()
+    x = Tui([{"delay": 1.5, "content": "ANSWER1."}, {"content": "ANSWER2."}])
+    x.send("go\r")
+    x.until("WORKING")
+    x.send("one\r", 0.003)
+    x.send("two", 0.1)
+    x.send("\r")
+    x.until("ANSWER2.")
+    got = x.reqs()[-1]["messages"][-1]["content"]
+    check("... and with text right behind it it is a new line, as in a paste without marks", got == "one\ntwo", got)
+    x.close()
+
+
 def notifications():
     """Desktop notifications only when something waits on the user: a long turn that ended while the
     terminal said it was not focused, an approval asked then, or a background agent's question or
@@ -13077,6 +13255,47 @@ def after_fg():
         end(t)
         return got
 
+    def reports_off(full):
+        """What awl asked the terminal to report is not left on for the shell."""
+        got, how = [], " --full" if full else ""
+        modes = [b"1004", b"2004"] + ([b"1000", b"1002", b"1006"] if full else [])
+        t = shell([slow], "--full" if full else "")
+        t.send("go\r")
+        up = t.until("WORKING")
+        for n, key in ((1, True), (2, False)):
+            up = stop(t, key) and up
+            before = t.out[:t.out.find(b"Stopped")]
+            left = [m for m in modes if b"\x1b[?%sl" % m not in before or before.rfind(b"\x1b[?%sh" % m) > before.rfind(b"\x1b[?%sl" % m)]
+            got.append(("Ctrl-Z%s: awl turns its focus, paste%s reports off for the shell, time %d" % (how, " and mouse" if full else "", n), up and not left, (left, before[-300:])))
+            up = fg(t) and up
+            got.append(("fg%s: ... and on again, time %d" % (how, n), up and all(t.out.rfind(b"\x1b[?%sh" % m) > t.out.rfind(b"\x1b[?%sl" % m) for m in modes), t.out[-300:]))
+        end(t)
+        # no shell to go back to: the kernel stops nothing, and the turn goes on with its reports
+        t = Tui([slow], args=("--full",) if full else ())
+        t.send("go\r")
+        up = t.until("WORKING")
+        t.send("\x1a", 0.5)
+        on = [m for m in modes if t.out.rfind(b"\x1b[?%sh" % m) > t.out.rfind(b"\x1b[?%sl" % m)]
+        got.append(("Ctrl-Z%s with no shell behind awl: it goes on, with its reports" % how, up and on == modes and open("/proc/%d/stat" % t.pid).read().rsplit(") ", 1)[1][0] in "SR", on))
+        t.close()
+        return got
+
+    def asked_after_fg(full):
+        """The turn is stopped before it asks; focus reports reach the shell meanwhile."""
+        got, how = [], " --full" if full else ""
+        t = shell([{"delay": 2, **bash("touch ran")}, {"content": "over"}], "--full" if full else "", AWL_MODE="ask")
+        t.send("go\r")
+        up = t.until("WORKING")
+        up = stop(t) and up
+        t.send("\x1b[O\x1b[I", 0.2)
+        up = fg(t) and up
+        up = t.until(ASKS) and up
+        t.send("\x1b[O\x1b[I", READ)
+        t.send("y")
+        got.append(("fg%s: a question asked after it is answered with one key" % how, t.until("over", 3) and up and os.path.exists(os.path.join(t.d, "ran")), t.out[-300:]))
+        end(t)
+        return got
+
     def asked_in_background():
         got = []
         h = Herdr()
@@ -13257,7 +13476,7 @@ def after_fg():
         end(t)
         return got
 
-    jobs = [lambda: turn(False), lambda: turn(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: picker(False), lambda: picker(True), lambda: background(False), lambda: background(True)]
+    jobs = [lambda: turn(False), lambda: turn(True), lambda: reports_off(False), lambda: reports_off(True), lambda: asked_after_fg(False), lambda: asked_after_fg(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: picker(False), lambda: picker(True), lambda: background(False), lambda: background(True)]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for got in pool.map(lambda job: job(), jobs):
             for name, good, why in got:
@@ -13282,6 +13501,8 @@ stop_at_once()
 name_lookup()
 key_drops_output()
 quit_signals()
+text_brought_back()
+enter_before_a_report()
 notifications()
 herdr_state()
 after_fg()
