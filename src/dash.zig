@@ -19,7 +19,8 @@ const marked = @import("marked.zig");
 const Buf = @import("buf.zig").Buf;
 const Row = agents.Row;
 
-pub const Key = union(enum) { none, eof, char: u8, ctrl: u8, up, down, left, right, enter, esc, back, del, tab, pgup, pgdn, home, end, paste_start, paste_end };
+pub const Mouse = struct { button: u8, x: usize, y: usize, up: bool };
+pub const Key = union(enum) { none, mouse: Mouse, eof, char: u8, ctrl: u8, up, down, left, right, enter, esc, back, del, tab, pgup, pgdn, home, end, paste_start, paste_end };
 pub const Action = union(enum) { close, open: []const u8, forked: []const u8, forked_here: []const u8 };
 /// Reads the next key, or .none after `ms` with no input.
 pub const Next = *const fn (ms: i32) Key;
@@ -66,7 +67,7 @@ var pending_until: u64 = 0;
 var open_b: [600]u8 = undefined;
 var this_name: []const u8 = "";
 
-fn out(s: []const u8) void {
+pub fn out(s: []const u8) void {
     sys.writeAll(sys.stdout, s) catch {};
 }
 

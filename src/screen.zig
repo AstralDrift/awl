@@ -10,8 +10,15 @@ const Buf = @import("buf.zig").Buf;
 
 pub var on = false;
 
+/// Full-screen mouse reports: buttons, drags (copy on select), SGR encoding. One list for every
+/// place that turns them on or off.
+pub const mouse_on = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+pub const mouse_off = "\x1b[?1000l\x1b[?1002l\x1b[?1006l";
+
 var text = Buf.init(1 << 30); // the transcript: lines separated by '\n', SGR codes kept
 var starts = Buf.init(64 << 20); // u32 offset of each line's start
+var owners = Buf.init(64 << 20);
+var owner: u32 = 0;
 var esc: enum { none, esc, csi, osc } = .none;
 var seq: [96]u8 = undefined;
 var seq_n: usize = 0;
@@ -52,6 +59,7 @@ pub fn lineCount() usize {
 pub const prose_cols = 103;
 pub const prose_mark = "\x1b[=p";
 const prose_bit = 1 << 31;
+pub const owner_mark = "\x1b[={d}o";
 
 pub const fold_mark = "\x1b[={d};{d}f";
 const Fold = struct { no: usize, line: usize, above: usize, open: bool = false };
@@ -102,6 +110,8 @@ pub fn setFold(no: usize, rows: []const u8, as: enum { folded, open, whole }) vo
         std.mem.writeInt(u32, new.extend(4)[0..4], @intCast(at_), .little);
     }
     splice(&starts, first * 4, after * 4, new.items());
+    @memset(new.items(), 0);
+    splice(&owners, first * 4, after * 4, new.items());
     for (first + n..lineCount()) |l| {
         const s = starts.items()[l * 4 ..][0..4];
         std.mem.writeInt(u32, s, std.mem.readInt(u32, s, .little) +% @as(u32, @truncate(more_bytes)), .little);
@@ -161,6 +171,7 @@ fn newLine() void {
     var b: [4]u8 = undefined;
     std.mem.writeInt(u32, &b, @intCast(text.len), .little);
     starts.add(&b);
+    owners.add(std.mem.asBytes(&owner));
     text.add(color[0..color_n]);
     if (scroll > 0) unseen += 1;
 }
@@ -168,6 +179,15 @@ fn newLine() void {
 fn markProse() void {
     const at_ = starts.items()[starts.len - 4 ..][0..4];
     std.mem.writeInt(u32, at_, std.mem.readInt(u32, at_, .little) | prose_bit, .little);
+}
+
+fn markOwner(id: u32) void {
+    owner = id;
+    @memcpy(owners.items()[owners.len - 4 ..], std.mem.asBytes(&owner));
+}
+
+pub fn ownerOf(i: usize) u32 {
+    return std.mem.bytesToValue(u32, owners.items()[i * 4 ..][0..4]);
 }
 
 /// The rows of line `i` in a window `w` wide.
@@ -284,6 +304,7 @@ pub fn feed(s: []const u8) void {
                     if (seq_n <= seq.len) setColor(seq[0..seq_n]);
                 },
                 'p' => if (seq_n == 2 and seq[0] == '=') markProse(),
+                'o' => if (seq_n > 2 and seq_n <= seq.len and seq[0] == '=') markOwner(std.fmt.parseInt(u32, seq[1 .. seq_n - 1], 10) catch 0),
                 'f' => if (seq_n <= seq.len and seq[0] == '=') markFold(seq[1 .. seq_n - 1]),
                 'K', 'J' => if (cr) {
                     clearLine();
@@ -307,6 +328,7 @@ pub fn cutTo(n: usize) void {
     };
     text.truncate(lineStart(n));
     starts.truncate(n * 4);
+    owners.truncate(n * 4);
     row_counts.truncate(@min(row_counts.len, n * 2));
     while (folds_n > 0 and folds[folds_n - 1].line >= n) folds_n -= 1;
     cr = false;
@@ -335,6 +357,8 @@ fn lineCols(l: []const u8) usize {
 pub fn reset() void {
     text.reset();
     starts.reset();
+    owners.reset();
+    owner = 0;
     for (&frames) |*f| f.clear();
     toEnd();
     cr = false;
@@ -477,6 +501,7 @@ const Slot = struct { l: usize, r: Row };
 var shown: [512]Slot = undefined; // the last frame's view rows, bottom first
 var shown_fill: usize = 0;
 var shown_view: usize = 0;
+var foot_cut: usize = 0;
 
 /// The rows the view shows, bottom first (at most `view`). A scroll past the top is
 /// pulled back so the first page shows.
@@ -659,6 +684,7 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
     const fill = collect(view, w, &shown);
     shown_fill = fill;
     shown_view = view;
+    foot_cut = bottom.len - foot;
     const rows = &shown;
     // fill the view top-down: blank rows first when the transcript is short
     var r: usize = 0;
@@ -755,6 +781,16 @@ pub fn drag(x: usize, y: usize) void {
     const a_click_whatever_moved_under_it = !moved_by_hand and range() == null and x == pressed_cell[0] and y == pressed_cell[1];
     if (a_click_whatever_moved_under_it) return;
     if (anchor != null) head = at(x, y, true) orelse return;
+}
+
+pub const Click = union(enum) { none, call: u32, foot: usize };
+
+pub fn clickedCall(x: usize, y: usize) Click {
+    if (pressed_cell[0] != x or pressed_cell[1] != y) return .none;
+    if (y > shown_view) return .{ .foot = y - shown_view - 1 + foot_cut };
+    const p = at(x, y, false) orelse return .none;
+    const id = ownerOf(p.l);
+    return if (id == 0) .none else .{ .call = id };
 }
 
 /// The selection as [start, end) positions (line, byte), or null.
@@ -965,6 +1001,7 @@ test "lines cut away since the last frame: a press or a drag over them selects n
     @memcpy(shown[0..shown_fill], rows[0..shown_fill]);
     shown_view = 4;
     starts.reset();
+    owners.reset();
     text.reset();
     feed("e\n");
     press(1, 4);
@@ -972,6 +1009,37 @@ test "lines cut away since the last frame: a press or a drag over them selects n
     press(1, 1);
     drag(2, 4);
     try tt.expectEqual(@as(usize, 0), head.l);
+}
+
+test "a click finds the call its line is of: also a wrapped, rewritten or cut line, and none on others" {
+    reset();
+    defer reset();
+    feed("said\n\x1b[=7o ✓ run make\n     out words of it\n\x1b[=0oafter\n");
+    feed("\x1b[=8o ✓ run ls\n     progress\r\x1b[Kdone\n\x1b[=0o");
+    const S = struct {
+        fn at_(y: usize, w: usize) Click {
+            var rows: [16]Slot = undefined;
+            shown_view = 12;
+            shown_fill = collect(shown_view, w, &rows);
+            @memcpy(shown[0..shown_fill], rows[0..shown_fill]);
+            press(2, y);
+            return clickedCall(2, y);
+        }
+    };
+    const want = [_]u32{ 0, 7, 7, 0, 8, 8 };
+    for (want, 7..) |id, y| try tt.expectEqual(if (id == 0) Click.none else Click{ .call = id }, S.at_(y, 80));
+    try tt.expectEqual(Click{ .call = 7 }, S.at_(9, 15));
+    try tt.expectEqual(Click{ .call = 7 }, S.at_(8, 15));
+    try tt.expectEqual(Click.none, S.at_(1, 80));
+    foot_cut = 2;
+    defer foot_cut = 0;
+    try tt.expectEqual(Click{ .foot = 3 }, S.at_(14, 80));
+    press(2, 8);
+    try tt.expectEqual(Click.none, clickedCall(3, 8));
+    cutTo(5);
+    feed("new\n");
+    try tt.expectEqual(Click.none, S.at_(12, 80));
+    try tt.expectEqual(starts.len, owners.len);
 }
 
 /// The text at the top of a view of `view` rows, `w` columns wide.

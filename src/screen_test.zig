@@ -132,7 +132,7 @@ test "a folded prompt outlasts any number of outputs, and a mark the text itself
     defer end(was);
     ui.userEcho(.{ .bytes = nine });
     const no = try newestFold();
-    for (0..200) |_| _ = ui.keepOutput("out", false, true);
+    for (0..200) |_| _ = @import("calls.zig").add(.{ .output = "out" }, true);
     ui.toggleFold(no);
     try has("r9");
     screen.feed("x\n");
@@ -154,4 +154,20 @@ test "of a hundred long prompts each still opens, and all fold again at once" {
     }
     ui.closeFolds();
     try t.expect(std.mem.indexOf(u8, transcriptWithoutColors(), "Show less") == null);
+}
+
+test "each line keeps its call when a long prompt over it opens and folds" {
+    const was = start();
+    defer end(was);
+    screen.feed("\x1b[=6o ✓ run a\n\x1b[=0o");
+    ui.userEcho(.{ .bytes = nine });
+    const no = try newestFold();
+    screen.feed("\x1b[=7o ✓ run b\n     out of b\n\x1b[=0oreply\n");
+    for (0..5) |i| {
+        const n = screen.lineCount();
+        try t.expectEqual(6, screen.ownerOf(0));
+        try t.expectEqual(0, screen.ownerOf(1));
+        for ([_]u32{ 0, 7, 7, 0, 0 }, n - 5..) |id, l| try t.expectEqual(id, screen.ownerOf(l));
+        if (i < 4) ui.toggleFold(no);
+    }
 }

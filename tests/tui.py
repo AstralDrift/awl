@@ -5984,14 +5984,14 @@ bg_answer_latency()
 
 
 class Drive:
-    """awl's TUI in a folder of its own, against a fake model that answers with `turns`."""
+    """awl's TUI in a folder of its own, against a fake model that answers with `turns` (or what it returns for the folder)."""
 
     def __init__(self, turns, setup="", **more):
         self.d = os.path.join(tempfile.mkdtemp(), "proj")
         os.mkdir(self.d)
         subprocess.run(["bash", "-c", setup], cwd=self.d, check=True, capture_output=True)
         sp = self.d + ".json"
-        json.dump(turns, open(sp, "w"))
+        json.dump(turns(self.d) if callable(turns) else turns, open(sp, "w"))
         self.log = self.d + ".req"
         self.srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", self.log], stdout=subprocess.PIPE)
         self.env = dict(env, AWL_URL=f"http://127.0.0.1:{self.srv.stdout.readline().decode().strip()}", XDG_STATE_HOME=self.d + ".state", **more)
@@ -6043,6 +6043,162 @@ class Drive:
 
 def bash_calls(*commands):
     return {"tool_calls": [{"name": "bash", "arguments": c if isinstance(c, dict) else {"command": c}} for c in commands]}
+
+
+class Window(Drive):
+    def rows(self):
+        normal = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", self.out, flags=re.S)  # what comes back when the other screen goes
+        return [r.rstrip() for r in rows_of(normal.split(b"\x1b[?1049h")[-1], 24, 80)[-24:]]
+
+    def row(self, text):
+        return next((i for i, r in enumerate(self.rows(), 1) if text in r), 0)
+
+    def sees(self, *texts, t=6.0):
+        end = time.time() + t
+        while not all(self.row(x) for x in texts) and time.time() < end:
+            self.until("\0", 0.05)
+        return all(self.row(x) for x in texts)
+
+    def press(self, k, t=0.3):
+        os.write(self.fd, k)
+        self.until("\0", t)
+
+    def click(self, x, y):
+        self.press(b"\x1b[<0;%d;%dM\x1b[<0;%d;%dm" % (x, y, x, y))
+
+    def button(self, name):
+        """Click it; what that puts on the clipboard."""
+        at, y = len(self.out), self.row(name)
+        if not y:
+            return None
+        self.click(self.rows()[y - 1].index(name) + 1, y)
+        m = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", self.out[at:])
+        return base64.b64decode(m[-1]).decode() if m else None
+
+
+def call_window():
+    """A tool call in a window: a click on its row in full screen, Ctrl-X in both modes, a copy button for each part."""
+    long = "echo start\n" + "".join("echo 'part %d of a long command'\n" % i for i in range(5)) + "cat %s/f.txt; exit 3"
+    slow = "for i in 1 2 3 4 5; do echo tick $i; sleep 0.6; done"
+    secret = "ghp_" + "a1B2c3D4e5" * 3 + "f6G7h8"
+
+    on, off = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h", b"\x1b[?1000l\x1b[?1002l\x1b[?1006l"
+    for full in (True, False):
+        name = "--full" if full else "inline"
+        s = Window(lambda d: [bash_calls(long % d), {"tool_calls": [{"name": "edit", "arguments": {"path": "f.txt", "old_string": "alpha", "new_string": "beta"}}]},
+                              bash_calls(slow), {"content": "turn over"}], setup="printf 'alpha\\ntoken=%s\\n' > f.txt" % secret, AWL_FULL=str(int(full)), AWL_MODE="auto")
+        cmd = long % s.d
+        os.write(s.fd, b"go\r")
+        s.sees("tick 1")
+        if full:
+            s.click(10, s.row("tick 1"))  # the running call's own output, under its row
+        else:
+            s.press(b"\x18")
+        first = s.sees("call 3 of 3", "newest output")
+        check("a call's window, %s: it opens on the running command, and its output goes on in it" % name, first and s.sees("tick 3"), s.rows())
+        s.press(b"\x1b[D")
+        check("a call's window, %s: \u2190 goes to the edit, with its diff" % name, s.sees("call 2 of 3", "- alpha", "+ beta") and s.button("c copy") == "f.txt" and "+ beta" in (s.button("o copy") or ""), s.rows())
+        s.press(b"\x1b[D")
+        whole = s.sees("call 1 of 3", "part 0 of", "part 4 of", "exit 3")
+        got = s.button("c copy")
+        check("a call's window, %s: the button copies the command as the model gave it, its project path too" % name, whole and got == cmd, (got, s.rows()))
+        got = s.button("o copy")
+        check("a call's window, %s: the button copies the output, a key in it withheld" % name, got is not None and got.startswith("start\npart 0 of") and "token=" in got and secret not in got, got)
+        s.press(b"\x1b[C\x1b[C")
+        check("a call's window, %s: the running command shows as ended when it is" % name, s.sees("call 3 of 3", "output \u00b7 5 lines"), s.rows())
+        if full:
+            s.click(4, 24)  # "Esc back"
+        else:
+            s.press(b"\x1b")
+        check("a call's window, %s: closed, the turn's rows are all there" % name, s.sees("turn over", "tick 5", "edit     f.txt"), s.rows())
+        check("a call's window, %s: a key is nowhere on the screen or the clipboard" % name, secret.encode() not in s.out and not any(secret.encode() in base64.b64decode(x) for x in re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x07", s.out)))
+        s.press(b"half a draft")
+        if full:
+            s.click(10, s.row("echo start"))
+            check("a call's window: a click on an older row opens that call", s.sees("call 1 of 3"), s.rows())
+            s.press(b"\x1b")
+            s.click(10, s.row("turn over"))
+            check("a call's window: a click on a reply opens nothing", s.sees("half a draft") and not s.row("Esc back"), s.rows())
+        else:
+            check("a call's window, inline: the mouse is the terminal's again once it is closed", s.out.count(on) == s.out.count(off) == 1 and s.out.rindex(off) > s.out.rindex(on), (s.out.count(on), s.out.count(off)))
+            s.press(b"\x18")
+            opened = s.sees("call 3 of 3")
+            at = len(s.out)
+            s.press(b"\x1b[200~code, docs\nquit\x1b[201~")
+            check("a call's window: pasted text copies nothing and does not close it", opened and s.sees("call 3 of 3") and b"\x1b]52" not in s.out[at:] and off not in s.out[at:], s.rows())
+            s.press(b"\x18")
+            check("a call's window, inline: at the prompt Ctrl-X opens the last call and closes it, and the draft stays", opened and s.sees("\u203a half a draft"), s.rows())
+            s.press(b"\x18")
+            s.press(b"\x03")
+        s.press(b"\x03")
+        s.end()
+        check("a call's window, %s: the mouse is off after awl ends" % name, s.out.rindex(off) > s.out.rindex(on))
+
+    s = Window([bash_calls("sleep 2; echo slept"), {"tool_calls": [{"name": "write", "arguments": {"path": "AGENTS.md", "content": "x\n"}}]}, {"content": "turn over"}], AWL_MODE="auto")
+    os.write(s.fd, b"go\r")
+    s.sees("sleep 2")
+    s.press(b"\x18")
+    up = s.sees("Esc back")
+    closed = s.until("the call's window closed")
+    s.press(b"y", 0.5)
+    s.until("\0", 1.5)
+    asked = s.until("NEEDS YOU") and not os.path.exists(os.path.join(s.d, "AGENTS.md"))
+    s.press(b"n")
+    check("a call's window: a question closes it, and a y meant for it allows nothing", up and closed and asked and s.until("turn over") and not os.path.exists(os.path.join(s.d, "AGENTS.md")), s.rows())
+    s.end()
+
+    s = Drive([{"tool_calls": [{"name": "write", "arguments": {"path": "n.txt", "content": "".join("row %d\n" % i for i in range(40))}}]}, {"content": "planned"}], AWL_MODE="plan")
+    s.say("go", "planned")
+    s.until("\0", 0.3)
+    said = []
+    for line in (b"/expand\r", b"/expand 1\r"):
+        at = len(s.out)
+        os.write(s.fd, line)
+        s.until("\0", 1.0)
+        said.append(s.out[at:])
+    check("/expand after a change that plan mode refused: the reason; /expand 1: its diff", b"plan" in said[0].lower() and b"row 39" not in said[0] and b"row 39" in said[1], said)
+    s.end()
+
+
+call_window()
+
+
+def call_window_waits():
+    """Ctrl-X and a click open no call while awl waits for the user, whatever it asks, nor at the next key after the answer."""
+    write = {"tool_calls": [{"name": "write", "arguments": {"path": "AGENTS.md", "content": "x\n"}}]}
+    call = lambda name, **a: {"tool_calls": [{"name": name, "arguments": a}]}
+    store = call("question", question="Which store?", options=["SQLite", "a file"])
+    waits = [  # what waits, its call, the keys that lead there, what then shows, the keys that end it
+        ("an approval", write, (), "NEEDS YOU", (b"n",)),
+        ("e at an approval", write, (b"e",), " ask \u203a", (b"\x1b", b"n")),
+        ("a plan", call("propose_plan", plan="# Add it"), (), "Carry out this plan?", (b"y",)),
+        ("a question", store, (), "Which store?", (b"1",)),
+        ("an answer in one's own words", store, (b"t",), "type your answer", (b"mine", b"\r")),
+    ]
+    for what, asks, there, shows, ends in waits:
+        for how in ("Ctrl-X", "a click"):
+            s = Window([bash_calls("echo ran"), asks, bash_calls("sleep 3; echo slept"), {"content": "turn over"}], AWL_FULL="1", AWL_MODE="plan" if what == "a plan" else "auto")
+            os.write(s.fd, b"go\r")
+            s.sees("NEEDS YOU" if asks is write else shows if not there else "Which store?")
+            s.until("\0", 0.8)
+            for k in there:
+                s.press(k, 0.8)
+            up = s.sees(shows)
+            if how == "Ctrl-X":
+                s.press(b"\x18\x18")  # held down: one alone is no answer and goes nowhere
+            else:
+                s.click(10, s.row("echo ran"))
+            still = s.sees(shows) and not s.row("Esc back")
+            s.until("\0", 0.8)
+            for k in ends:
+                s.press(k, 0.8)
+            runs = s.sees("sleep 3")
+            s.press(b"z", 0.6)
+            check("a call's window: %s opens nothing while %s waits, nor at the next key of the turn" % (how, what), up and still and runs and s.sees("\u203a z") and not s.row("Esc back"), s.rows())
+            s.end("killed")
+
+
+call_window_waits()
 
 
 def plan_progress():

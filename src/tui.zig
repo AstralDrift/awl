@@ -67,6 +67,7 @@ pub fn restore() void {
         _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
     }
     if (dash.on) dash.close(); // the agents view's alternate screen
+    if (callview.on) callview.close();
     leaveFull();
     selcopy.stop();
     ui.sceneEnd();
@@ -83,6 +84,7 @@ pub fn restore() void {
 }
 
 const listing = @import("listing.zig");
+const callview = @import("callview.zig");
 const herdr = @import("herdr.zig");
 const look = @import("look.zig");
 const vector = @import("vector.zig");
@@ -136,11 +138,6 @@ fn out(s: []const u8) void {
 
 pub var start_full = false; // awl --full / AWL_FULL=1
 
-/// Full-screen mouse reports: buttons, drags (copy on select), SGR encoding. One list for every
-/// place that turns them on or off.
-const mouse_on = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
-const mouse_off = "\x1b[?1000l\x1b[?1002l\x1b[?1006l";
-
 var reports = false;
 var stop_pid: linux.pid_t = 0;
 
@@ -158,7 +155,7 @@ fn setStop(handler: @FieldType(linux.Sigaction, "handler")) void {
 
 fn stopping(_: linux.SIG) callconv(.c) void {
     const ours = reports and linux.getpid() == stop_pid and terminal.inFront();
-    if (ours) tell("\x1b[?1004l\x1b[?2004l", mouse_off);
+    if (ours) tell("\x1b[?1004l\x1b[?2004l", screen.mouse_off);
     const stops = terminal.stops;
     setStop(.{ .handler = linux.SIG.DFL });
     _ = linux.kill(linux.getpid(), .TSTP);
@@ -166,21 +163,21 @@ fn stopping(_: linux.SIG) callconv(.c) void {
     linux.sigaddset(&set, .TSTP);
     _ = linux.sigprocmask(linux.SIG.UNBLOCK, &set, null);
     setStop(.{ .handler = &stopping });
-    if (ours and terminal.stops == stops) tell("\x1b[?1004h\x1b[?2004h", mouse_on);
+    if (ours and terminal.stops == stops) tell("\x1b[?1004h\x1b[?2004h", screen.mouse_on);
 }
 
 fn tell(s: []const u8, mouse: []const u8) void {
     var p = [1]linux.pollfd{.{ .fd = sys.stdout, .events = linux.POLL.OUT, .revents = 0 }};
     if (sys.poll(&p, 1, 0) != 1) return;
     _ = linux.write(sys.stdout, s.ptr, s.len);
-    if (screen.on) _ = linux.write(sys.stdout, mouse.ptr, mouse.len);
+    if (screen.on or callview.on) _ = linux.write(sys.stdout, mouse.ptr, mouse.len);
 }
 
 /// Full-screen mode on: the alternate screen, mouse reports with drags (SGR encoding), for the
 /// wheel and for copy on select.
 fn enterFull() void {
     if (screen.on) return;
-    out("\x1b[?1049h" ++ mouse_on ++ "\x1b[H\x1b[2J");
+    out("\x1b[?1049h" ++ screen.mouse_on ++ "\x1b[H\x1b[2J");
     screen.on = true;
     ui.redraw = &fullDraw;
 }
@@ -192,7 +189,7 @@ fn leaveFull() void {
     screen.on = false;
     ui.redraw = null;
     out(vector.hide());
-    out(mouse_off ++ "\x1b[r\x1b[?25h\x1b[?1049l");
+    out(screen.mouse_off ++ "\x1b[r\x1b[?25h\x1b[?1049l");
     const t = screen.all();
     out(t);
     if (t.len > 0 and t[t.len - 1] != '\n') out("\r\n");
@@ -315,21 +312,24 @@ fn scrollKey(s: []const u8) bool {
         screen.scrollBy(-page);
     } else if (screen.scroll > 0 and (std.mem.eql(u8, s, "F") or std.mem.eql(u8, s, "4~"))) { // End
         screen.toEnd();
-    } else if (s.len > 0 and s[0] == '<') { // mouse "<button;x;y" M (press, drag) or m (release)
-        var it = std.mem.splitScalar(u8, s[1 .. s.len - 1], ';');
-        const btn = std.fmt.parseInt(u8, it.next() orelse "", 10) catch 255;
-        const x = std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0;
-        const y = std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0;
-        const release = s[s.len - 1] == 'm';
-        switch (btn) {
+    } else if (mouseOf(s)) |m| {
+        const x = m.x;
+        const y = m.y;
+        switch (m.button) {
             64 => screen.scrollBy(3), // wheel
             65 => screen.scrollBy(-3),
-            0 => if (release) { // left button: press, drag, release copies what was selected
+            0 => if (m.up) { // left button: press, drag, release copies what was selected
                 screen.drag(x, y);
                 var b = Buf.init(64 << 20); // reserved, not used: pages come as the text needs them
                 defer b.free();
                 screen.selection(&b);
-                if (b.len > 0) copy(b.items()) else if (screen.clicked()) |no| ui.toggleFold(no);
+                if (b.len > 0) copy(b.items()) else if (screen.clicked()) |no| ui.toggleFold(no) else if (!asking) switch (screen.clickedCall(x, y)) {
+                    .none => {},
+                    .call => |id| want_call = id,
+                    .foot => |row| if (ui.busy and row >= ui.call_rows[0] and row < ui.call_rows[1]) {
+                        want_call = callview.newest();
+                    },
+                };
             } else screen.press(x, y),
             32 => screen.drag(x, y),
             else => {},
@@ -417,7 +417,7 @@ pub fn repl() u8 {
     if (tools.mode == .plan) agent.mode_note = planNote();
     while (true) {
         setMode(false);
-        if (dash_busy) ed.resumeDash(); // ← was pressed during the turn: the view stays up
+        if (dash_busy) ed.resumeDash();
         if (takeQueued()) |t| {
             setMode(true);
             ed.putBack();
@@ -715,7 +715,7 @@ fn resized() void {
     sys.screen_lost.store(true, .monotonic);
     resizes +%= 1;
     ui.redrawAll();
-    if (screen.on or ui.busy or modal or dash.on) return;
+    if (screen.on or ui.busy or modal or dash.on or callview.on) return;
     ui.sceneEnd();
     if (editor) |e| if (e.up) e.render();
 }
@@ -947,7 +947,7 @@ fn runEditor(path: [:0]const u8, what: []const u8, in_turn: bool) bool {
     out("\x1b[?2004l\x1b[?1004l");
     if (screen.on) {
         out(vector.hide());
-        out(mouse_off);
+        out(screen.mouse_off);
     }
     settle(true);
     terminal.lend();
@@ -966,7 +966,7 @@ fn runEditor(path: [:0]const u8, what: []const u8, in_turn: bool) bool {
     setMode(in_turn);
     terminal.takeBack();
     out("\x1b[?1004h");
-    if (screen.on) out("\x1b[?1049h" ++ mouse_on); // the editor may have left the alternate screen
+    if (screen.on) out("\x1b[?1049h" ++ screen.mouse_on); // the editor may have left the alternate screen
     reports = true;
     const code = (st >> 8) & 0xff;
     if (linux.errno(pid) != .SUCCESS) {
@@ -1331,10 +1331,11 @@ fn askKey(question: ui.Question, keys: []const u8, desktop_says: []const u8) ?u8
     var ready_at: u64 = 0;
     var stops_from: u64 = 0;
     if (took_over) {
+        const what = if (callview.on) "call's window" else "agents view";
         closeBusyDash();
         _ = dropKeys();
         quiet_until = sys.nowNs() + quiet_ns;
-        ui.note("{s}the agents view closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.asIs(ui.yellow()), ui.asIs(ui.plain()) });
+        ui.note("{s}the {s} closed: this session needs an answer · keys paused, press y/n when ready{s}", .{ ui.asIs(ui.yellow()), what, ui.asIs(ui.plain()) });
     }
     defer ui.answered();
     setTitle("?");
@@ -1594,7 +1595,7 @@ fn feedKeys(b: []const u8) void {
     for (b, 1..) |c, i| {
         ta_rest = b[i..];
         key(c);
-        if (want_dash) return openBusyDash(b[i..]);
+        if (want_dash or want_call != 0) return openBusyDash(b[i..]);
     }
 }
 
@@ -1602,14 +1603,18 @@ fn feedKeys(b: []const u8) void {
 // reads its keys and redraws it; the turn's output is held until it closes. Opening another
 // session waits for the turn to end (the view says so); the view stays up when it ends.
 var want_dash = false;
+var want_call: u32 = 0;
 var dash_busy = false;
 var asking = false; // askUser is reading keys: ← is not the view's
 var dash_closed_at: u64 = 0;
 var esc_at: u64 = 0;
 
 fn openBusyDash(rest: []const u8) void {
+    const id = want_call;
     want_dash = false;
+    want_call = 0;
     const ed = editor orelse return;
+    if (id != 0 and !callview.show(id)) return ui.note(call_gone, .{});
     @memcpy(ed.in[0..rest.len], rest); // what followed ← in the same read is for the view
     ed.in_n = rest.len;
     ed.in_i = 0;
@@ -1617,17 +1622,24 @@ fn openBusyDash(rest: []const u8) void {
     ui.hold(true);
     modal = true;
     dash.busy = true;
-    dash.open();
+    if (id != 0) callview.open() else dash.open();
     dash_busy = true;
+}
+
+const call_gone = "that call is too old: awl no longer has its text";
+
+fn wantNewest() void {
+    want_call = callview.newest();
+    if (want_call == 0) ui.note("no tool call yet", .{});
 }
 
 fn busyDash() void {
     while (true) {
         const k = dashKey(0);
         if (k == .none) break;
-        if (dash.feed(k) != null) return closeThenType(); // only .close: opening waits for the turn
+        if (if (callview.on) callview.feed(k) else dash.feed(k) != null) return closeThenType(); // only .close: opening waits for the turn
     }
-    dash.tick();
+    if (callview.on) callview.tick() else dash.tick();
 }
 
 fn closeThenType() void {
@@ -1641,7 +1653,7 @@ fn closeThenType() void {
 }
 
 fn closeBusyDash() void {
-    dash.close();
+    if (callview.on) callview.close() else dash.close();
     dash.busy = false;
     dash_busy = false;
     modal = false;
@@ -1750,6 +1762,7 @@ fn key(c: u8) void {
         6 => keepAsFile(draftLine()),
         20 => _ = ui.togglePlan(), // Ctrl-T
         15 => ui.cycleView(), // Ctrl-O: how much of the work shows
+        24 => if (!asking) wantNewest(),
         22 => { // Ctrl-V: an image on the clipboard goes with the queued message
             var mb: [16]u8 = undefined;
             if (pasteImage(&mb, false)) |m| {
@@ -2237,7 +2250,7 @@ fn promptCommand(marked_text: marked.Text, dst: *Buf) bool {
     var lb: [32]u8 = undefined;
     const n = if (lines > 1) std.fmt.bufPrint(&lb, " · {d} lines", .{lines}) catch "" else "";
     ui.note("/{s} · {s}{s} · /expand shows the prompt", .{ name, desc.items(), n });
-    _ = ui.keepOutput(dst.items(), false, false);
+    ui.keepPrompt(dst.items());
     return true;
 }
 
@@ -2763,7 +2776,7 @@ fn cmdBg(_: []const u8, marked_text: marked.Text) bool {
 fn cmdFull(_: []const u8, _: marked.Text) bool {
     if (screen.on) leaveFull() else {
         enterFull();
-        ui.note("full screen · PgUp/PgDn or the wheel scroll · drag copies, Shift-drag selects · /full again to leave", .{});
+        ui.note("full screen · PgUp/PgDn or the wheel scroll · a click opens a tool call · drag copies, Shift-drag selects · /full again to leave", .{});
     }
     return false;
 }
@@ -3018,13 +3031,13 @@ fn takeUp(lent: bool) void {
     if (lent) takenOver();
     setMode(mode_signals);
     if (editor != null) out("\x1b[?1004h");
-    if (screen.on or dash.on) out("\x1b[?1049h");
-    if (screen.on) out(mouse_on);
+    if (screen.on or dash.on or callview.on) out("\x1b[?1049h");
+    if (screen.on or callview.on) out(screen.mouse_on);
     out(vector.hide());
     if (lent) out("\x1b[?25h");
     setTitle(title_mark);
     if (!dash_busy) ui.hold(false);
-    if (dash.on) dash.again() else ui.tick();
+    if (dash.on) dash.again() else if (callview.on) callview.again() else ui.tick();
 }
 
 fn shellTick() void {
@@ -3141,6 +3154,7 @@ fn dashKey(ms: i32) dash.Key {
             }
             const sq = seq[0..@min(k, seq.len)];
             const eq = std.mem.eql;
+            if (mouseOf(sq)) |m| return .{ .mouse = m };
             if (eq(u8, sq, "A")) return .up;
             if (eq(u8, sq, "B")) return .down;
             if (eq(u8, sq, "C")) return .right;
@@ -3162,6 +3176,17 @@ fn dashKey(ms: i32) dash.Key {
         127, 8 => return .back,
         else => return if (c < 32) .{ .ctrl = c } else .{ .char = c },
     }
+}
+
+fn mouseOf(s: []const u8) ?dash.Mouse {
+    if (s.len < 2 or s[0] != '<') return null;
+    var it = std.mem.splitScalar(u8, s[1 .. s.len - 1], ';');
+    return .{
+        .button = std.fmt.parseInt(u8, it.next() orelse "", 10) catch 255,
+        .x = std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0,
+        .y = std.fmt.parseInt(usize, it.next() orelse "", 10) catch 0,
+        .up = s[s.len - 1] == 'm',
+    };
 }
 
 fn pastedKey() dash.Key {
@@ -3705,7 +3730,7 @@ const help_keys = [_][2][]const u8{
     .{ "←", "empty prompt, or while it works: agents & sessions" },
     .{ "Ctrl-P", "switch model" },
     .{ "Ctrl-O", "next view: compact, normal, detailed, behind the scenes" },
-    .{ "Ctrl-T", "show or hide the task checklist" },
+    .{ "Ctrl-X, Ctrl-T", "Ctrl-X: the last tool call, whole; Ctrl-T: the checklist" },
     .{ "Ctrl-G, Ctrl-L", "Ctrl-G: the prompt in $EDITOR; Ctrl-L clears the screen" },
     .{ "@file", "attach a file or an image (Ctrl-V: the clipboard's)" },
     .{ "!ls", "runs ls in the shell (any command after !); the model sees its output" },
@@ -4197,6 +4222,11 @@ const Editor = struct {
                 },
                 '\t' => if (self.burst()) self.insert("\t") else self.complete(),
                 15 => ui.cycleView(), // Ctrl-O: how much of the work shows, now and in later turns (the status line names it)
+                24 => {
+                    if (callview.newest() == 0) self.aside();
+                    wantNewest();
+                    self.openCall();
+                },
                 12 => { // Ctrl-L
                     out(vector.hide());
                     out("\x1b[H\x1b[2J");
@@ -4254,7 +4284,7 @@ const Editor = struct {
         }
         const s = seq[0..@min(n, seq.len)];
         const eq = std.mem.eql;
-        if (scrollKey(s)) return;
+        if (scrollKey(s)) return self.openCall();
         if (eq(u8, s, "200~")) {
             self.pasting = true;
             self.dropped = 0;
@@ -4450,10 +4480,31 @@ const Editor = struct {
         if (screen.on) fullDraw();
     }
 
+    fn openCall(self: *Editor) void {
+        const id = want_call;
+        want_call = 0;
+        if (id == 0) return;
+        self.aside();
+        if (!callview.show(id)) return ui.note(call_gone, .{});
+        modal = true;
+        callview.open();
+        callview.loop(&dashKey);
+        callview.close();
+        modal = false;
+        self.row = 0;
+        if (screen.on) fullDraw();
+    }
+
     /// The view opened during a turn is still up after it: keys now come the usual way.
     fn resumeDash(self: *Editor) void {
-        const a = dash.loop(&dashKey);
-        dash.close();
+        const a: dash.Action = if (callview.on) blk: {
+            callview.loop(&dashKey);
+            callview.close();
+            break :blk .close;
+        } else blk: {
+            defer dash.close();
+            break :blk dash.loop(&dashKey);
+        };
         dash_busy = false;
         modal = false;
         ui.hold(false);
