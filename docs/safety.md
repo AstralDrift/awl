@@ -22,7 +22,7 @@
   since git runs hooks and fsmonitor outside the sandbox, the next session reads those instructions, and mise
   runs a trusted config's hooks and `[env]` in your shell at every prompt.
   So are the files in which other tools name programs to start: Claude Code's `.claude/settings.json` and `.claude/settings.local.json`
-  (hooks), `.mcp.json`, VS Code's `.vscode/tasks.json`, direnv's `.envrc`, Cursor's `.cursor/mcp.json` and `.cursor/hooks.json`,
+  (hooks), `.mcp.json`, VS Code's `.vscode/tasks.json`, Zed's `.zed/settings.json` (MCP servers, agents) and `.zed/tasks.json`, direnv's `.envrc`, Cursor's `.cursor/mcp.json` and `.cursor/hooks.json`,
   Gemini CLI's `.gemini/settings.json`, Codex's `.codex/config.toml` and `.codex/hooks.json`, and Dev Containers'
   `.devcontainer/devcontainer.json` and `.devcontainer.json` (`initializeCommand` runs on your machine, not in the container); what
   lies beside them, and the scripts they name, is not guarded. Nor is `.vscode/settings.json`, a file people
@@ -368,6 +368,8 @@
   are not shown, a background agent's question only the path
   (`awl log 1 --full` in another terminal shows the newest session's calls). Right-to-left letters are shown as they are; a
   terminal that reorders them can show a command's words out of order.
+  Under `awl acp` the editor draws the question ([acp.md](acp.md)): awl sends the whole command or the file's real path, spelled out
+  and unmasked as above, and the diff as it is. An answer counts for the one question it was given to.
 - **Background agents** each run in a sandbox of their own. One gets the settings and the current mode
   (`auto` after `a`) of the awl that starts or continues it, but no allowed prefix and no network yes; no
   prompt or message changes its mode. Its questions wait until you answer. Commands of one agent cannot
@@ -393,7 +395,8 @@
     unasked**, as it runs the network.
   - *`AWL_NETWORK=off` starts no server* and offers no MCP tool (nor does `AWL_MCP=off`, nor a
     subagent).
-  - *What starts is what you wrote where the model cannot*: your own config only, read only if
+  - *What starts is what you wrote where the model cannot*: your own config, and under `awl acp` the servers the
+    editor sends (next point). The config is read only if
     commands can neither write it nor put another in its place: a config in the project, `/tmp` or
     `AWL_SANDBOX_WRITE`, or in a folder inside one (a project that is the home holds
     `~/.config/awl`), or behind a link in one, is refused with a note. Its servers run in the folder
@@ -415,6 +418,11 @@
     to, does not start; nor does a script whose `#!` interpreter is there (a `#!/usr/bin/env X`
     looks on the server's `PATH`, below; a `#!/usr/bin/env /path/X` runs that path, held to the
     same rule).
+  - *An editor is a second source* ([acp.md](acp.md)): `awl acp` starts the stdio servers the editor names for a
+    session, outside the sandbox like yours and by the same rules for their program, environment and calls;
+    they run in `/`. awl does not know where the editor has them from. Zed's project settings are guarded,
+    so a command cannot add one there, but a repository you open can bring its own: whether they
+    count is up to the editor and the trust you give the folder in it. `AWL_MCP=off` and `AWL_NETWORK=off` start none.
   - *The config is a secret*: `~/.config/awl/mcp.json` (`$XDG_CONFIG_HOME/awl/mcp.json`) and
     `AWL_MCP`'s file are hidden from commands and from `read` like `~/.ssh`, even where the home is
     shown (`AWL_SANDBOX_HOME`, a project that is the home), and whether or not servers start (`-p`,
@@ -856,17 +864,17 @@ missing, and says it once when the sandbox does not start at the first command.
 ## Where the sandbox is tested
 
 Each row is a CI job or step (`.github/workflows/ci.yml`), with no check allowed to skip. Ubuntu 24.04
-on x86_64 and Arch Linux run on every change; aarch64 and the other rows run nightly and by hand (Actions > CI > Run workflow), so a
-mirror or registry outage does not block a merge.
+on x86_64 (its protection off, on with the profile, and on without it), the sandbox on aarch64, Docker and Arch Linux run on every change;
+the rest of aarch64 and the other rows run nightly and by hand (Actions > CI > Run workflow), as they are slow or need a mirror or registry.
 
 | Where | What is checked |
 |---|---|
-| Ubuntu 24.04, x86_64 (every change) and aarch64 (nightly, and before a release) | every suite, for the host build; on `main` (x86_64) and nightly (both), the end-to-end, embedding and sandbox suites on the release binary |
+| Ubuntu 24.04, x86_64 (every change) and aarch64 (the sandbox suites on every change, the others nightly and before a release) | every suite, for the host build; on `main` (x86_64) and nightly (both), the end-to-end, embedding and sandbox suites on the release binary |
 | Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with Ubuntu's own bubblewrap profile, but for the checks that put awl inside a second bubblewrap, which that profile forbids |
 | Ubuntu 26.04, x86_64 | every suite; and the sandbox suite with its protection on and no set-up |
 | Arch Linux, x86_64 | every suite, for the host build |
 | root in a container | the sandbox suite: no capability survives into a command |
-| Stock Ubuntu 24.04 | commands are refused with the reason and the page that says what to do; see below |
+| Stock Ubuntu 24.04 | `awl setup` says that the sandbox cannot start; `awl -p` stops before its first request; with `AWL_SANDBOX=on` commands are refused with the reason and the page that says what to do; see below |
 | A container without privileges, a host without bubblewrap | `awl -p` stops before its first request (exit 2) with the reason; with `AWL_SANDBOX=on` commands are refused with the reason and read/write keep their rules |
 | `AWL_SANDBOX=off` | commands run; the environment allowlist still applies |
 | `AWL_SANDBOX=docker` (Ubuntu 24.04, Docker's `ubuntu:24.04`) | `tests/docker.sh`: the mounts, limits, settings, network, the container ending with awl, refusals |

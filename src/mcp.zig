@@ -197,6 +197,50 @@ pub noinline fn load(root: []const u8) void {
     if (user.len > 0 and sys.exists(user)) readFile(arena().dupe(u8, user) catch return); // (no arena for no config)
 }
 
+pub fn addFromEditor(wanted: []const u8) void {
+    if (off_why.len > 0) return;
+    const a = arena();
+    var list_of = J.open(a, wanted, true) orelse return;
+    while (list_of.item()) |s| {
+        const name = nameFor(a, str(a, get(a, s, "name")) orelse continue) orelse continue;
+        var text = Buf.init(2 * s.len + 1024);
+        defer text.free();
+        text.add("{\"mcpServers\":{");
+        bufm.str(&text, name);
+        text.add(":{");
+        for ([_][]const u8{ "command", "args", "type" }, [_][]const u8{ "null", "[]", "\"stdio\"" }) |key, default| {
+            bufm.str(&text, key);
+            text.byte(':');
+            text.add(get(a, s, key) orelse default);
+            text.byte(',');
+        }
+        text.add("\"env\":{");
+        var vars = J.open(a, get(a, s, "env") orelse "[]", true);
+        var k: usize = 0;
+        while (if (vars) |*x| x.item() else null) |v| : (k += 1) {
+            if (k > 0) text.byte(',');
+            text.add(get(a, v, "name") orelse "\"\"");
+            text.byte(':');
+            text.add(get(a, v, "value") orelse "\"\"");
+        }
+        text.add("}}}}");
+        parse(a, "/the editor", a.dupe(u8, text.items()) catch return);
+    }
+    for (servers[0..n_servers]) |s| if (s.state == .failed) note("{s} does not start: {s}", .{ s.name, s.why });
+}
+
+fn nameFor(a: std.mem.Allocator, given: []const u8) ?[]const u8 {
+    const name = a.dupe(u8, given[0..@min(given.len, 32)]) catch return null;
+    for (name) |*c| if (!std.ascii.isAlphanumeric(c.*) and c.* != '-' and c.* != '_') {
+        c.* = '-';
+    };
+    for (servers[0..n_servers]) |s| if (std.mem.eql(u8, s.name, name)) {
+        note("server {s} of the editor skipped: there is one of that name", .{name});
+        return null;
+    };
+    return name;
+}
+
 fn userPath(b: []u8) []const u8 {
     return sys.configPath(b, "awl/mcp.json");
 }
@@ -273,7 +317,7 @@ fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8) void {
     // where its servers run: not awl's working directory (python -m, npx, node_modules/.bin look there)
     var rb: [4096]u8 = undefined;
     const cwd = a.dupeZ(u8, std.fs.path.dirname(sandbox.resolve(path, &rb)) orelse "/") catch return;
-    tmp_sub = std.fmt.bufPrint(&tmp_b, "/mcp-tmp-{d}-{x}", .{ linux.getpid(), sys.nowNs() & 0xffffff }) catch tmp_sub;
+    if (tmp_sub.ptr != &tmp_b) tmp_sub = std.fmt.bufPrint(&tmp_b, "/mcp-tmp-{d}-{x}", .{ linux.getpid(), sys.nowNs() & 0xffffff }) catch tmp_sub;
     while (o.entry()) |e| {
         const c = e.v;
         if (std.mem.eql(u8, get(a, c, "disabled") orelse "", "true")) continue;
@@ -799,7 +843,8 @@ fn cancelled(s: *Server) void {
 /// Wait for every server started to answer initialize, then ask each for its tools. Once; a server
 /// that fails is stopped, and why is noted (once, through ui.note, and in /mcp). The servers boot
 /// together, so each step's time limit is one for all; a server that answered meanwhile counts.
-pub fn ready() void {
+pub fn ready() bool {
+    const was_pending = pending;
     if (pending) {
         pending = false;
         defer scratchFree();
@@ -820,6 +865,7 @@ pub fn ready() void {
         ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, notes.items()[notes_shown..], "\n"))});
         notes_shown = notes.len;
     }
+    return !was_pending or !interrupted;
 }
 
 /// Has every server starting written something (its answer, or its end), within `ms`?
@@ -1653,7 +1699,7 @@ test "a real server: start, list, call, a crash reported; stop leaves no process
     parse(fb.allocator(), "t.json", "{\"mcpServers\":{\"t\":{\"command\":\"sh\",\"args\":[\"-c\"," ++ "\"" ++ comptime jsonEsc(script) ++ "\"]}}}");
     start();
     try tst.expect(pending);
-    ready();
+    _ = ready();
     try tst.expect(servers[0].state == .ready);
     try tst.expectEqual(@as(?usize, 0), tool("t__echo"));
     var o = Buf.init(1 << 20);

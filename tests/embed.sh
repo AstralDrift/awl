@@ -305,5 +305,13 @@ run AWL_SUMMARY=/nonexistent/dir/sum.json -- "hi"
 [ $RC -eq 0 ] && [ "$OUT" = ok ] && ok "AWL_SUMMARY in a missing directory: the run still exits 0" || bad "unwritable AWL_SUMMARY" "rc=$RC out=$OUT"
 stop
 
+# 8. awl acp: an editor over the Agent Client Protocol (docs/acp.md)
+python3 "$HERE/acp.py" "$AWL" >"$W/acp.out" 2>&1
+acp_rc=$?
+cat "$W/acp.out"
+pass=$((pass + $(grep -c "^ok " "$W/acp.out")))
+fail=$((fail + $(grep -c "^FAIL " "$W/acp.out")))
+[ "$acp_rc" -eq 0 ] || grep -q "^FAIL " "$W/acp.out" || bad "acp.py" "exit $acp_rc"
+
 echo "embed: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
