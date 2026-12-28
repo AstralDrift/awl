@@ -54,7 +54,7 @@ const File = struct {
 var files: [64]File = [_]File{.{}} ** 64;
 var clock: u64 = 0;
 var cur: ?*File = null; // the file this call read, wrote or edited
-const hash_max = 64 << 20;
+pub const hash_max = 64 << 20;
 const listed_max = 20; // paths in one note; the rest are counted
 
 pub fn clear() void {
@@ -84,22 +84,33 @@ fn hashOf(b: []const u8) ?u64 {
 /// hashOf a file on disk, read in pieces: another program may cut it short meanwhile, and a mapped page
 /// past its end would be a SIGBUS.
 fn hashFile(path: []const u8) ?u64 {
+    var h = std.hash.Wyhash.init(0);
+    return if (feed(path, &h)) h.final() else null;
+}
+
+const Sha256 = std.crypto.hash.sha2.Sha256;
+pub const Digest = [Sha256.digest_length]u8;
+pub fn digest(path: []const u8) ?Digest {
+    var h = Sha256.init(.{});
+    return if (feed(path, &h)) h.finalResult() else null;
+}
+
+fn feed(path: []const u8, h: anytype) bool {
     const S = struct {
         var b: [64 << 10]u8 = undefined;
     };
-    const fd = sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch return null;
+    const fd = sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch return false;
     defer sys.close(fd);
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISREG(st.mode)) return null;
-    var h = std.hash.Wyhash.init(0);
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISREG(st.mode)) return false;
     var total: usize = 0;
     while (total <= hash_max) {
-        const n = sys.read(fd, &S.b) catch return null;
-        if (n == 0) return h.final();
+        const n = sys.read(fd, &S.b) catch return false;
+        if (n == 0) return true;
         h.update(S.b[0..n]);
         total += n;
     }
-    return null;
+    return false;
 }
 
 fn find(real: []const u8) ?*File {

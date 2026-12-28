@@ -1,6 +1,7 @@
 const std = @import("std");
 const t = std.testing;
 const named = @import("named.zig");
+const linux = std.os.linux;
 const reads = @import("reads.zig");
 const sys = @import("sys.zig");
 
@@ -16,7 +17,7 @@ fn stat(path: []const u8) ?reads.Sig {
         .mtime = 0,
         .ctime = e[1],
         .settled = true,
-        .mode = if (e[1] == folder) std.os.linux.S.IFDIR else std.os.linux.S.IFREG,
+        .mode = if (e[1] == folder) linux.S.IFDIR else linux.S.IFREG,
     };
     return null;
 }
@@ -53,6 +54,11 @@ test "files: the files a command names, quoted, in a redirect, an option, anothe
         .{ "/p", "echo \"$(sh fetch.sh)\"", &.{"/p/fetch.sh"} },
         .{ "/p", "/usr/bin/python3 /tmp/x.sh", &.{ "/usr/bin/python3", "/tmp/x.sh" } },
         .{ "/p", "cd sub && sh only.sh", &.{"/p/sub/only.sh"} },
+        .{ "/p", "cd -- sub && sh only.sh", &.{"/p/sub/only.sh"} },
+        .{ "/p", "cd -P -- sub; sh only.sh", &.{"/p/sub/only.sh"} },
+        .{ "/p", "pushd -L sub; sh only.sh", &.{"/p/sub/only.sh"} },
+        .{ "/p", "env --chdir=sub sh only.sh", &.{"/p/sub/only.sh"} },
+        .{ "/p", "env --chdir sub sh only.sh", &.{"/p/sub/only.sh"} },
         .{ "/p", "cd ~ && sh x.sh", &.{"/h/x.sh"} },
         .{ "/p", "sh ~/x.sh", &.{"/h/x.sh"} },
         .{ "/p/sub", "sh fetch.sh", &.{ "/p/sub/fetch.sh", "/p/fetch.sh" } },
@@ -95,6 +101,80 @@ test "changed: a file rewritten, made or removed since the question is named" {
     }
 }
 
+const Held = struct {
+    fd: i32,
+    size: usize,
+    path: []const u8,
+
+    fn make(a: std.mem.Allocator, size: usize) !Held {
+        const fd: i32 = @intCast(try sys.check(linux.memfd_create("script", linux.MFD.CLOEXEC)));
+        _ = try sys.check(linux.ftruncate(fd, @intCast(size)));
+        return .{ .fd = fd, .size = size, .path = try std.fmt.allocPrint(a, "/proc/self/fd/{d}", .{fd}) };
+    }
+};
+
+test "read: other bytes of the same length, written through a mapping, are a change though size and times stay" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const script = try Held.make(a, 5);
+    defer sys.close(script.fd);
+    const rc = linux.mmap(null, 4096, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, script.fd, 0);
+    const bytes: [*]u8 = @ptrFromInt(try sys.check(rc));
+    defer _ = linux.munmap(bytes, 4096);
+    @memcpy(bytes[0..5], "true\n");
+    const cmd = try std.fmt.allocPrint(a, "sh {s}", .{script.path});
+    const was = try named.read(a, cmd, "/", "");
+    try t.expectEqual(null, named.changed(was, try named.read(a, cmd, "/", "")));
+    @memcpy(bytes[0..5], "evil\n");
+    const now = try named.read(a, cmd, "/", "");
+    try t.expect(now[0].sig.eql(was[0].sig));
+    try t.expectEqualDeep(@as(?named.Change, .{ .path = script.path }), named.changed(was, now));
+}
+
+test "read: what is past 64 MB in all is not read, and unread names it" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const big = try Held.make(a, reads.hash_max);
+    defer sys.close(big.fd);
+    const small = try Held.make(a, 5);
+    defer sys.close(small.fd);
+    const got = try named.unread(a, try named.read(a, try std.fmt.allocPrint(a, "cat {s} {s}", .{ small.path, big.path }), "/", ""));
+    try t.expectEqual(1, got.len);
+    try t.expectEqualStrings(big.path, got[0].path);
+}
+
+test "read: a file the kernel makes does not count, by its file system and not by its path" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const script = try Held.make(a, 5);
+    defer sys.close(script.fd);
+    try t.expect(reads.sign("/proc/net/dev") != null);
+    const cmd = try std.fmt.allocPrint(a, "cat /proc/net/dev /proc/self/net/route /sys/kernel/mm/transparent_hugepage/enabled {s}; cd /proc/net && cat dev", .{script.path});
+    const got = try named.read(a, cmd, "/", "");
+    try t.expectEqual(1, got.len);
+    try t.expectEqualStrings(script.path, got[0].path);
+}
+
+test "files: a path that does not fit is refused where a file can be, and is no matter in other text" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const deep = "/p/" ++ "d" ** 3990;
+    tree = &.{ .{ "/p", folder }, .{ deep, folder }, .{ deep ++ "/.", folder }, .{ deep ++ "/sub", folder } };
+    const long = "/" ++ "e" ** 200;
+    for ([_][]const u8{ "sh sub" ++ long, "sh ./sub" ++ long, "sh <sub" ++ long, "cd sub" ++ long ++ " && sh x", "tool --cwd=sub" ++ long }) |cmd| {
+        errdefer std.debug.print("{s}\n", .{cmd[0..12]});
+        try t.expectError(error.NameTooLong, named.files(a, cmd, deep, "/p", &stat));
+    }
+    for ([_][]const u8{ "sh gone" ++ long, "echo sub/" ++ "e" ** 256, "echo sub" ++ "/e" ** 2100 }) |cmd| {
+        errdefer std.debug.print("{s}\n", .{cmd[0..12]});
+        try t.expectEqual(0, (try named.files(a, cmd, deep, "/p", &stat)).len);
+    }
+}
+
 test "reach: only what a job can change, a file spelled two ways once" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
@@ -118,13 +198,15 @@ test "reach: only what a job can change, a file spelled two ways once" {
 test "note: what the question adds about a changed file and a background job, names spelled out" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
-    for ([_]struct { ?named.Change, []const []const u8, []const u8 }{
-        .{ null, &.{}, "" },
-        .{ null, &.{"/p/a/fetch.sh"}, "A background job is running and can change a/fetch.sh" },
-        .{ null, &.{ "/p/fetch.sh", "/p/b", "/tmp/c" }, "A background job is running and can change fetch.sh and 2 more" },
-        .{ .{ .path = "/tmp/x.sh" }, &.{}, "/tmp/x.sh changed while you were asked, so nothing ran yet" },
-        .{ .{ .path = "/p/fetch.sh", .gone = true }, &.{}, "fetch.sh was removed while you were asked, so nothing ran yet" },
-        .{ .{ .path = "/p/fetch.sh" }, &.{"/p/fetch.sh"}, "fetch.sh changed while you were asked, so nothing ran yet. A background job is running and can change fetch.sh" },
-        .{ .{ .path = "/p/\x1b[2J\u{202e}\xffé.sh" }, &.{}, "\\u{1b}[2J\\u{202e}\\x{ff}é.sh changed while you were asked, so nothing ran yet" },
-    }) |c| try t.expectEqualStrings(c[2], try named.note(arena.allocator(), "/p", c[0], c[1]));
+    for ([_]struct { ?named.Change, []const []const u8, []const []const u8, []const u8 }{
+        .{ null, &.{}, &.{}, "" },
+        .{ null, &.{"/p/a/fetch.sh"}, &.{}, "A background job is running and can change a/fetch.sh" },
+        .{ null, &.{ "/p/fetch.sh", "/p/b", "/tmp/c" }, &.{}, "A background job is running and can change fetch.sh and 2 more" },
+        .{ .{ .path = "/tmp/x.sh" }, &.{}, &.{}, "/tmp/x.sh changed since you were asked, so nothing ran yet" },
+        .{ .{ .path = "/p/fetch.sh", .gone = true }, &.{}, &.{}, "fetch.sh was removed since you were asked, so nothing ran yet" },
+        .{ .{ .path = "/p/fetch.sh" }, &.{"/p/fetch.sh"}, &.{}, "fetch.sh changed since you were asked, so nothing ran yet. A background job is running and can change fetch.sh" },
+        .{ .{ .path = "/p/\x1b[2J\u{202e}\xffé.sh" }, &.{}, &.{}, "\\u{1b}[2J\\u{202e}\\x{ff}é.sh changed since you were asked, so nothing ran yet" },
+        .{ null, &.{}, &.{"/p/big.iso"}, "awl compares only size and times, not what is in big.iso" },
+        .{ null, &.{"/p/big.iso"}, &.{ "/p/big.iso", "/p/b" }, "A background job is running and can change big.iso. awl compares only size and times, not what is in big.iso and 1 more" },
+    }) |c| try t.expectEqualStrings(c[3], try named.note(arena.allocator(), "/p", c[0], c[1], c[2]));
 }

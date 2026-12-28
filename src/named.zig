@@ -5,17 +5,43 @@ const sandbox = @import("sandbox.zig");
 const sys = @import("sys.zig");
 const Words = @import("gitlogin.zig").Words;
 const Allocator = std.mem.Allocator;
+const linux = std.os.linux;
 const eql = std.mem.eql;
 
-pub const File = struct { path: []const u8, sig: reads.Sig };
+pub const File = struct { path: []const u8, sig: reads.Sig, digest: ?reads.Digest = null };
 pub const Change = struct { path: []const u8, gone: bool = false };
 pub const Stat = *const fn (path: []const u8) ?reads.Sig;
+pub const Error = Allocator.Error || error{NameTooLong};
 
 const npm = [_][]const u8{ "npm", "pnpm", "yarn", "bun" };
 const makefiles = [_][]const u8{ "GNUmakefile", "makefile", "Makefile" };
-const enters = [_][]const u8{ "cd", "pushd", "-C", "--directory", "--prefix", "--cwd", "--dir" };
+const enters = [_][]const u8{ "cd", "pushd", "-C", "--directory", "--prefix", "--cwd", "--dir", "--chdir" };
 
-pub fn files(a: Allocator, cmd: []const u8, dir: []const u8, root: []const u8, stat: Stat) Allocator.Error![]const File {
+const KernelMade = enum(u64) { proc = 0x9fa0, sysfs = 0x62656572, cgroup = 0x27e0eb, cgroup2 = 0x63677270, debugfs = 0x64626720, tracefs = 0x74726163, _ };
+
+pub fn sign(path: []const u8) ?reads.Sig {
+    const s = reads.sign(path) orelse return null;
+    if (!s.isFile()) return s;
+    var b: [4096]u8 = undefined;
+    var st: [32]u64 = undefined;
+    if (linux.errno(linux.syscall2(.statfs, @intFromPtr(sys.z(&b, path).ptr), @intFromPtr(&st))) != .SUCCESS) return s;
+    return switch (@as(KernelMade, @enumFromInt(st[0]))) {
+        _ => s,
+        else => null,
+    };
+}
+
+pub fn read(a: Allocator, cmd: []const u8, dir: []const u8, root: []const u8) Error![]const File {
+    const found = try files(a, cmd, dir, root, &sign);
+    var left: u64 = reads.hash_max;
+    for (found) |*f| if (f.sig.size <= left) {
+        left -= f.sig.size;
+        f.digest = reads.digest(f.path);
+    };
+    return found;
+}
+
+pub fn files(a: Allocator, cmd: []const u8, dir: []const u8, root: []const u8, stat: Stat) Error![]File {
     var words: std.ArrayList([]const u8) = .empty;
     try split(a, cmd, &words);
     var dirs: std.ArrayList([]const u8) = .empty;
@@ -26,17 +52,16 @@ pub fn files(a: Allocator, cmd: []const u8, dir: []const u8, root: []const u8, s
     var entered = dir;
     for (words.items) |w| {
         const to = if (isOne(&enters, before)) w else folderOption(w);
-        before = w;
+        if (w[0] != '-' or !isOne(enters[0..2], before)) before = w;
         const cut = redirect(to, 0);
         for ([_][]const u8{ to, if (cut < to.len) to[0..cut] else "" }) |name| {
             if (name.len == 0) continue;
             for ([_][]const u8{ dir, root, entered }) |from| {
                 var b: [4095]u8 = undefined;
-                const path = join(&b, from, name);
-                const s = stat(path) orelse continue;
-                if (!s.isDir()) continue;
-                entered = try a.dupe(u8, path);
-                if (!isOne(dirs.items, path)) try dirs.append(a, entered);
+                const at = try place(&b, from, name, stat) orelse continue;
+                if (!at.sig.isDir()) continue;
+                entered = try a.dupe(u8, at.path);
+                if (!isOne(dirs.items, at.path)) try dirs.append(a, entered);
             }
         }
     }
@@ -100,13 +125,24 @@ fn join(b: *[4095]u8, dir: []const u8, name: []const u8) []const u8 {
     return sandbox.absolute(if (home) rest[2..] else rest, if (home) sys.getenv("HOME") orelse "" else dir, b);
 }
 
-fn look(a: Allocator, name: []const u8, dir: []const u8, stat: Stat, found: *std.ArrayList(File)) Allocator.Error!bool {
+fn place(b: *[4095]u8, dir: []const u8, name: []const u8, stat: Stat) error{NameTooLong}!?File {
+    const path = join(b, dir, name);
+    if (path.len > 0) return .{ .path = path, .sig = stat(path) orelse return null };
+    if (name.len > b.len) return null;
+    var parts = std.mem.splitScalar(u8, name, '/');
+    const top = join(b, dir, parts.first());
+    if (top.len > 0 and stat(top) == null) return null;
+    parts.reset();
+    while (parts.next()) |p| if (p.len > 255) return null;
+    return error.NameTooLong;
+}
+
+fn look(a: Allocator, name: []const u8, dir: []const u8, stat: Stat, found: *std.ArrayList(File)) Error!bool {
     if (name.len == 0) return false;
     var b: [4095]u8 = undefined;
-    const path = join(&b, dir, name);
-    const s = stat(path) orelse return false;
-    if (s.isFile() and find(found.items, path) == null) try found.append(a, .{ .path = try a.dupe(u8, path), .sig = s });
-    return s.isFile();
+    const at = try place(&b, dir, name, stat) orelse return false;
+    if (at.sig.isFile() and find(found.items, at.path) == null) try found.append(a, .{ .path = try a.dupe(u8, at.path), .sig = at.sig });
+    return at.sig.isFile();
 }
 
 fn find(list: []const File, path: []const u8) ?File {
@@ -117,7 +153,7 @@ fn find(list: []const File, path: []const u8) ?File {
 pub fn changed(was: []const File, now: []const File) ?Change {
     for (now) |f| {
         const old = find(was, f.path) orelse return .{ .path = f.path };
-        if (!f.sig.eql(old.sig)) return .{ .path = f.path };
+        if (!f.sig.eql(old.sig) or !std.meta.eql(f.digest, old.digest)) return .{ .path = f.path };
     }
     for (was) |f| if (find(now, f.path) == null) return .{ .path = f.path, .gone = true };
     return null;
@@ -133,19 +169,35 @@ pub fn reach(a: Allocator, list: []const File, canChange: *const fn (path: []con
     return out.items;
 }
 
-pub fn note(a: Allocator, dir: []const u8, moved: ?Change, in_reach: []const []const u8) Allocator.Error![]const u8 {
+pub fn unread(a: Allocator, list: []const File) Allocator.Error![]const File {
+    var out: std.ArrayList(File) = .empty;
+    for (list) |f| if (f.digest == null) try out.append(a, f);
+    return out.items;
+}
+
+pub fn note(a: Allocator, dir: []const u8, moved: ?Change, in_reach: []const []const u8, not_read: []const []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     if (moved) |m| {
         try show(a, &out, dir, m.path);
         try out.appendSlice(a, if (m.gone) " was removed" else " changed");
-        try out.appendSlice(a, " while you were asked, so nothing ran yet");
+        try out.appendSlice(a, " since you were asked, so nothing ran yet");
     }
     if (in_reach.len > 0) {
-        try out.appendSlice(a, if (moved != null) ". A background job is running and can change " else "A background job is running and can change ");
-        try show(a, &out, dir, in_reach[0]);
-        if (in_reach.len > 1) try out.print(a, " and {d} more", .{in_reach.len - 1});
+        if (out.items.len > 0) try out.appendSlice(a, ". ");
+        try out.appendSlice(a, "A background job is running and can change ");
+        try showAll(a, &out, dir, in_reach);
+    }
+    if (not_read.len > 0) {
+        if (out.items.len > 0) try out.appendSlice(a, ". ");
+        try out.appendSlice(a, "awl compares only size and times, not what is in ");
+        try showAll(a, &out, dir, not_read);
     }
     return out.items;
+}
+
+fn showAll(a: Allocator, out: *std.ArrayList(u8), dir: []const u8, paths: []const []const u8) Allocator.Error!void {
+    try show(a, out, dir, paths[0]);
+    if (paths.len > 1) try out.print(a, " and {d} more", .{paths.len - 1});
 }
 
 fn show(a: Allocator, out: *std.ArrayList(u8), dir: []const u8, path: []const u8) Allocator.Error!void {
