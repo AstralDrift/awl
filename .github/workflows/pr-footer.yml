@@ -4,7 +4,8 @@ name: Signature footer
 # end of everything they save, whatever their settings say, so it is taken out here: also the "Generated with" form and
 # a bare link to the session. Only at the very end of a text; one quoted before that stays.
 # Only the owner's own texts are edited. No code of a pull request is checked out or run, and an edit made with this
-# token starts no other run.
+# token starts no other run. An edit of an old pull request starts none either: run by hand, this goes over every
+# pull request, issue and comment.
 on:
   pull_request:
     types: [opened, reopened, edited]
@@ -16,6 +17,7 @@ on:
     types: [created, edited]
   pull_request_review:
     types: [submitted, edited]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -23,15 +25,16 @@ jobs:
   footer:
     # a fork's token cannot edit
     if: >-
-      (github.event.comment.user.login || github.event.review.user.login || github.event.issue.user.login || github.event.pull_request.user.login) == github.repository_owner
+      github.event_name == 'workflow_dispatch' || (github.event.comment.user.login || github.event.review.user.login || github.event.issue.user.login || github.event.pull_request.user.login) == github.repository_owner
       && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
     permissions:
       issues: write
       pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
+      OWNER: ${{ github.repository_owner }}
       REVIEW: ${{ github.event.review.id }}
       TEXT: ${{ github.event.comment.url || github.event.issue.url || github.event.pull_request.url }}
     steps:
@@ -39,13 +42,22 @@ jobs:
         run: |
           method=PATCH
           if [ -n "$REVIEW" ]; then TEXT=$TEXT/reviews/$REVIEW method=PUT; fi
-          # shellcheck disable=SC2016 # $footer is jq's
-          gh api "$TEXT" --jq '
-            "((^|\\s*\\n)\\s*(---\\s*\\n\\s*)?(_?(🤖 ?)?Generated (by|with) \\[[^\\]\\n]*\\]\\([^)\\s]*\\)_?|https://[^\\s/]+/\\S*session_\\w+))+\\s*$" as $footer
-            | (.body // "") | select(test($footer)) | {body: sub($footer; "")}' >edit.json
-          if [ -s edit.json ]; then
-            gh api -X "$method" "$TEXT" --input edit.json --silent
-            echo "footer taken out"
-          else
-            echo "no footer"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            TEXT=$(for list in 'issues?state=all&' 'issues/comments?' 'pulls/comments?'; do # pull requests are among the issues
+              gh api --paginate "repos/$GITHUB_REPOSITORY/${list}per_page=100" --jq '
+                .[] | select(.user.login == env.OWNER and (.body // "" | test("Generated (by|with) \\[|session_"))) | .url'
+            done)
           fi
+          for t in $TEXT; do
+            # shellcheck disable=SC2016 # $footer is jq's
+            gh api "$t" --jq '
+              "((^|\\s*\\n)\\s*(---\\s*\\n\\s*)?(_?(🤖 ?)?Generated (by|with) \\[[^\\]\\n]*\\]\\([^)\\s]*\\)_?|https://[^\\s/]+/\\S*session_\\w+))+\\s*$" as $footer
+              | (.body // "") | select(test($footer)) | {body: sub($footer; "")}' >edit.json
+            if [ -s edit.json ]; then
+              gh api -X "$method" "$t" --input edit.json --silent
+              echo "footer taken out: $t"
+              sleep 1 # GitHub allows 80 edits a minute
+            else
+              echo "no footer: $t"
+            fi
+          done
