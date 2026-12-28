@@ -336,6 +336,21 @@ test "models: the biggest first, equal ones as they came, a row that is not one 
     try t.expect(std.mem.indexOf(u8, out, "  d                   3        0        0        7\n") != null);
 }
 
+test "a count too large in two rows and in two points: the sums and the shares are still numbers" {
+    const huge = "18446744073709551615";
+    const rows = usage(row("d", "m", .{ huge, huge, huge, huge }) ++ "," ++ row("d", "m", .{ huge, huge, huge, huge }));
+    const points = times(series("gemini-3-pro", &.{ huge, huge }));
+    var g = Google{ .query = .{ .body = rows }, .tokens_in = .{ .body = points }, .calls = .{ .body = points }, .refused_day = .{ .body = points } };
+    defer g.end();
+    g.start(account);
+    try g.expectSays(.{ .json = true }, "\"tokens\":{\"requests\":2199023255552,\"input\":2199023255552,\"output\":2199023255552,\"thinking\":0,\"total\":2199023255552}");
+    try g.expectSays(.{ .json = true }, "\"limit\":600,\"peak\":1099511627776}");
+    try g.expectSays(.{ .json = true }, "\"24h\":2199023255552");
+    g.out.reset();
+    try quota.brief(&g.out);
+    try t.expectEqualStrings("project proj-1 (us-east4): busiest limit requests per minute for gemini-3-pro, peak 1099511M of 600 (183251937962%) in the last 24h; throttled (HTTP 429) 2199023255552 times in 24h, 17 in 7d\n", g.out.items());
+}
+
 test "limits: the smallest of a kind binds; other regions, other units, other metrics and unlimited ones are left out" {
     const other_units = "{\"unit\":\"1/d/{project}\",\"quotaBuckets\":[" ++ comptime bucket("3", "us-east4", "daily") ++ "]},{\"unit\":\"" ++ minute ++ "\"},";
     const buckets = comptime bucket("-1", "us-east4", "free") ++ "," ++ bucket("0", "us-east4", "zero") ++ "," ++ bucket("1", "asia-east1", "far") ++ "," ++

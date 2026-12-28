@@ -272,7 +272,7 @@ pub fn report(r: ?Result, model: []const u8, stdout: []const u8, stderr: []const
         out.add(model);
     }
     if (res.num_turns) |n| out.print(": {d} turns", .{n.v});
-    if (res.usage) |u| out.print("{s}{d} tokens in, {d} out", .{ if (res.num_turns != null) ", " else ": ", if (u.input_tokens) |x| x.v else 0, (if (u.output_tokens) |x| x.v else 0) + (if (u.thinking_tokens) |x| x.v else 0) });
+    if (res.usage) |u| out.print("{s}{d} tokens in, {d} out", .{ if (res.num_turns != null) ", " else ": ", if (u.input_tokens) |x| x.v else 0, (if (u.output_tokens) |x| x.v else 0) +| (if (u.thinking_tokens) |x| x.v else 0) });
     if (sv(res.conversation_id).len > 0) out.print("; conversation (pass it as conversation for a follow-up): {s}", .{sv(res.conversation_id)});
     out.add("]");
     return ok;
@@ -304,6 +304,10 @@ test "parse: agy's JSON result, after any line before it" {
     defer o.free();
     try t.expect(report(r, "", "", "", 0, &o));
     try t.expectEqualStrings("done: 3 files\n[agy: 2 turns, 120 tokens in, 35 out; conversation (pass it as conversation for a follow-up): c-1]", o.items());
+    o.reset();
+    const many = std.math.maxInt(u64);
+    try t.expect(report(.{ .status = .{ .v = "SUCCESS" }, .response = .{ .v = "ok" }, .usage = .{ .output_tokens = .{ .v = many }, .thinking_tokens = .{ .v = many } } }, "", "", "", 0, &o));
+    try t.expectEqualStrings("ok\n[agy: 0 tokens in, 18446744073709551615 out]", o.items());
 }
 
 test "report: signed out, quota, and a failed run say what to do" {

@@ -595,6 +595,35 @@ test "a response reads the same wherever the network splits it" {
     }
 }
 
+test "a damaged response is read or refused, and its body is never longer than what was sent" {
+    const line = "data: {\"a\":1}\n\n";
+    const head = "HTTP/1.1 200 OK\r\n";
+    const wires = [_][]const u8{
+        head ++ "Transfer-Encoding: chunked\r\n\r\n" ++ ("f\r\n" ++ line ++ "\r\n") ** 20 ++ "0\r\n\r\n",
+        head ++ "Content-Length: 300\r\n\r\n" ++ line ** 20,
+    };
+    var got = Buf.init(4096);
+    defer got.free();
+    for (wires) |wire| {
+        try std.testing.expectEqual(200, try linesOf(&.{wire}, &got));
+        try std.testing.expectEqualStrings(line ** 20, got.items());
+        var prng = std.Random.DefaultPrng.init(4);
+        var read: usize = 0;
+        const tries = 200;
+        for (0..tries) |_| {
+            var b: [512]u8 = undefined;
+            const sent = fake.damage(prng.random(), wire, &b);
+            got.reset();
+            if (linesOf(&.{sent}, &got)) |_| {
+                try std.testing.expect(sent.len + "0\r\n\r\n".len > wire.len);
+                read += 1;
+            } else |e| try std.testing.expect(e == error.Http or e == error.Closed);
+            try std.testing.expect(got.len <= sent.len);
+        }
+        try std.testing.expect(read > 0 and read < tries);
+    }
+}
+
 test "Retry-After and retry-after-ms: the wait a refused request asks for" {
     const cases = [_]struct { head: []const u8, ms: ?u64 }{
         .{ .head = "Retry-After: 30\r\n", .ms = 30_000 },

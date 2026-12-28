@@ -136,6 +136,13 @@ fn left() ?[]const u8 {
     return "a fake switched on (defer fake.off())";
 }
 
+pub fn damage(r: std.Random, good: []const u8, out: []u8) []const u8 {
+    @memcpy(out[0..good.len], good);
+    if (r.uintLessThan(u8, 4) == 0) return out[0..r.uintLessThan(usize, good.len)];
+    for (0..r.intRangeAtMost(u8, 1, 8)) |_| out[r.uintLessThan(usize, good.len)] = r.int(u8);
+    return out[0..good.len];
+}
+
 pub const Shell = struct {
     ctx: *anyopaque,
     run: *const fn (*anyopaque, []const u8) Ran,

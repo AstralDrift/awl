@@ -1,0 +1,1 @@
+- When awl itself fails (`awl: panic: …`, exit code 134), it puts the terminal back once, and the line says the first cause.

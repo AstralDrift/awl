@@ -12,6 +12,7 @@ agents.test.a scan reads a session of another folder once, and again when its fi
 agents.test.a session is found by its folder however long the path is
 agents.test.a session's title: the first prompt, found behind the start and prompt records
 agents.test.a status file read while its owner writes it is whole
+agents.test.a status file with numbers of any size is read, and its times can be told
 agents.test.a subagent's session: listed with its parent's name, live only while it runs
 agents.test.finalOf: a key in a run's error is withheld, also where the shown part ends
 agents.test.finalOf: a run's end record is its state; none is a killed one
@@ -41,10 +42,12 @@ docker.test.docker: prepare refuses the other architecture's image that `docker 
 herdr.test.herdr: a state is sent once, a lost report again a second later, and release ends it
 http.test.Retry-After and retry-after-ms: the wait a refused request asks for
 http.test.a connection that died without a word is given up only when the server takes a new one
+http.test.a damaged response is read or refused, and its body is never longer than what was sent
 http.test.a response reads the same wherever the network splits it
 image.test.capture: Ctrl-C stops a poppler run (int), never a clipboard read
 image.test.capture: a tool that closes its output and goes on ends at the time limit
 listing.test.a descriptor passed to another process's end is the same open file; none is none; none from an end that is gone
+main.test.a panic puts the terminal back once, in awl's own process alone, and says the first cause
 mcp.test.a real server: start, list, call, a crash reported; stop leaves no process
 mcp.test.call: an error message of any length is cut at the size cap
 mcp.test.config: servers run in the folder of the file a linked config resolves to
