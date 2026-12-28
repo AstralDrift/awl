@@ -69,9 +69,9 @@ Without a sandbox awl knows such a process only by the output it was given, so t
   ends normally it says that the job goes on, with its log and no pid;
 - what runs as another user (`sudo`), whose descriptors awl cannot read.
 
-With `AWL_SANDBOX=off` the commands of `awl -p` get descriptors 0, 1 and 2 and no other, so in `awl -p 9<file` a command cannot
-read 9: give it the file's path. That holds for a command that ends in time too: awl cannot know which one will go on (at
-its timeout, or with `&`), nor take a descriptor back from it later.
+awl keeps a descriptor above 2 that you give it, such as a lock, but no program it starts gets it, with or without a sandbox: in
+`awl -p 9<file` a command cannot read 9. Give the file's path instead, also in a setting: a subagent reads `AWL_CA_FILE` too, and
+cannot open `/dev/fd/9`.
 
 ## Environment
 

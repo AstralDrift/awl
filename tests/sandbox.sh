@@ -2308,6 +2308,20 @@ done
 rm -f "$P/fdsec" "$P/fdgo"
 [ -z "$missed" ] && ok "a hidden file replaced while a command runs ends the sandbox, with 32 to 1024 descriptors allowed" || bad "a hidden file replaced, ulimit -n$missed" "$why"
 
+# A folder that awl's caller left open (awl 9<"$HOME"): no command gets it, nor finds it in the sandbox's first process
+given='for p in self 1; do grep -qs SECRETKEY /proc/$p/fd/9/.ssh/id_probe && echo OPEN-$p; done; echo x 2>/dev/null >/proc/self/fd/9/fd-planted && echo OPEN-write; echo INSIDE-ran'
+calls=$(python3 -c 'import json, sys
+g = sys.argv[1]
+print(",".join(json.dumps({"name": "bash", "arguments": a}) for a in [
+    {"command": g}, {"command": g, "network": True},
+    {"command": "{ " + g + "; } >fd.tmp; mv fd.tmp fd.txt", "background": True},
+    {"command": "for i in $(seq 100); do [ -e fd.txt ] && break; sleep 0.05; done; cat fd.txt"}]))' "$given")
+outside=$(bash -c "$given" 9<"$HOME")
+rm -f "$HOME/fd-planted" "$W/proj2/fd.txt"
+got=$(tool_run "$W/proj2" "$calls" AWL_MODE=full 9<"$HOME")
+grep -q '^OPEN-self' <<<"$outside" && grep -q '^OPEN-write' <<<"$outside" && [ "$(grep -c '^INSIDE-ran' <<<"$got")" = 3 ] && ! grep -q '^OPEN-' <<<"$got" && [ ! -e "$HOME/fd-planted" ] && ok "a folder awl's caller left open reaches no command: in the sandbox, with the network, in the background" || bad "a descriptor of awl's caller" "outside: $outside; $got"
+rm -f "$HOME/fd-planted" "$W/proj2/fd.txt"
+
 # A second name of awl's settings in a subfolder is found where the file system gives no file types (needs a mount)
 UT=$W/untyped
 mkdir "$UT"

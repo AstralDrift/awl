@@ -172,6 +172,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 }
 
 fn run(init: std.process.Init.Minimal) u8 {
+    sys.keepInherited();
     tui.bigBuffersLazy();
     sys.envp = @ptrCast(init.environ.block.slice);
     const argv = init.args.vector;

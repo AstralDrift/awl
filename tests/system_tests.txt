@@ -89,6 +89,7 @@ session.test.lockPid: the pid that holds a flock on a real file, on this filesys
 session.test.newChild: without a first line to copy no file is made
 session.test.newFile: the process number in a name has seven digits, so names of one second sort by it
 session.test.usageSince: a count too large for any model adds up to more, never to less
+sys.test.a descriptor of the caller's is kept and marked, with close_range and without, whatever its number
 sys.test.poll and nap take as long as asked, whatever signals arrive meanwhile
 terminal.test.terminal: an ESC held at the end of a full read is given with what comes next
 tls.test.tls: a CA file that holds only expired roots is no bundle

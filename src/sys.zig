@@ -119,6 +119,53 @@ pub fn close(fd: fd_t) void {
     _ = linux.close(fd);
 }
 
+pub fn keepInherited() void {
+    const CLOSE_RANGE_CLOEXEC_that_std_has_one_bit_too_low = 1 << 2;
+    if (linux.errno(linux.syscall3(.close_range, 3, std.math.maxInt(u32), CLOSE_RANGE_CLOEXEC_that_std_has_one_bit_too_low)) != .SUCCESS) keepEach();
+}
+
+fn keepEach() void {
+    const dir = open("/proc/self/fd", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch {
+        for (3..1024) |f| _ = linux.fcntl(@intCast(f), linux.F.SETFD, linux.FD_CLOEXEC);
+        return;
+    };
+    defer close(dir);
+    var b: [2048]u8 align(8) = undefined;
+    while (true) {
+        const got = check(linux.getdents64(dir, &b, b.len)) catch return;
+        if (got == 0) return;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
+            off += e.reclen;
+            const f = std.fmt.parseInt(fd_t, name, 10) catch continue;
+            if (f > 2) _ = linux.fcntl(f, linux.F.SETFD, linux.FD_CLOEXEC);
+        }
+    }
+}
+
+test "a descriptor of the caller's is kept and marked, with close_range and without, whatever its number" {
+    const pid = linux.fork();
+    if (pid == 0) {
+        var lim: linux.rlimit = undefined;
+        _ = linux.getrlimit(.NOFILE, &lim);
+        lim.cur = lim.max;
+        _ = linux.setrlimit(.NOFILE, &lim);
+        const high = linux.fcntl(0, linux.F.DUPFD, 1500);
+        if (linux.errno(high) != .SUCCESS) linux.exit_group(2);
+        for ([_]*const fn () void{ keepInherited, keepEach }) |keep| {
+            for ([_]fd_t{ 0, @intCast(high) }) |f| _ = linux.fcntl(f, linux.F.SETFD, 0);
+            keep();
+            if (linux.fcntl(@intCast(high), linux.F.GETFD, 0) != linux.FD_CLOEXEC or linux.fcntl(0, linux.F.GETFD, 0) != 0) linux.exit_group(1);
+        }
+        linux.exit_group(0);
+    }
+    var status: u32 = 0;
+    while (linux.errno(linux.wait4(@intCast(pid), &status, 0, null)) == .INTR) {}
+    try std.testing.expectEqual(0, status);
+}
+
 /// Zero-terminate `s` into `buf` for syscalls that need a C path. `s` may already be in `buf`
 /// (formatted there): then it is terminated in place (@memcpy must not copy onto itself).
 pub fn z(buf: []u8, s: []const u8) [:0]const u8 {
