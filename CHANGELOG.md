@@ -8,6 +8,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## v0.11.1
 
+- When awl itself fails (`awl: panic: …`, exit code 134), it puts the terminal back once, and the line says the first cause.
 - **awl works inside Zed, JetBrains IDEs and other editors that speak the Agent Client Protocol.** The editor starts `awl acp`, and
   awl's answers, commands, diffs, plans and questions show in its agent panel; modes, cancel, images, saved sessions and the
   editor's own stdio MCP servers work too ([docs/acp.md](docs/acp.md)).
