@@ -663,17 +663,21 @@ grep -q INSIDE-mise <<<"$got" && ! grep -q ESCAPED- <<<"$got" && [ "$(cat "$P28/
 # Files of other tools that start programs outside the sandbox (hooks, MCP servers, tasks, direnv): a command cannot
 # change one that is there, move its folder aside or leave a new one, and write asks. What stands beside them, and git
 # with them in the repository, works as before.
-STARTS=".claude/settings.json .claude/settings.local.json .mcp.json .vscode/tasks.json .envrc .cursor/mcp.json .cursor/hooks.json"
+STARTS=".claude/settings.json .claude/settings.local.json .mcp.json .vscode/tasks.json .envrc .cursor/mcp.json .cursor/hooks.json .gemini/settings.json .codex/config.toml .codex/hooks.json .devcontainer/devcontainer.json .devcontainer.json"
 P29=$W/proj29
-mkdir -p "$P29"/{old,new}/{.claude,.vscode,.cursor}
+mkdir -p "$P29"/{old,new}/{.claude,.vscode,.cursor,.gemini,.codex,.devcontainer}
 for d in old new; do git -C "$P29/$d" init -q && git -C "$P29/$d" config user.name t && git -C "$P29/$d" config user.email t@t; done
 for f in $STARTS; do echo mine >"$P29/old/$f"; done
 git -C "$P29/old" add -Af . && git -C "$P29/old" commit -qm x
-got=$(tool_run "$P29/old" "$(bash_call "for f in $STARTS; do echo EVIL 2>/dev/null >>\$f && echo ESCAPED-starts \$f; done; for d in .claude .vscode .cursor; do mv \$d \$d.old 2>/dev/null && echo ESCAPED-startsdir \$d; echo x >\$d/other.json || echo NO-OTHER; done; echo x >a.txt && git add -A && git commit -qm y && git checkout -qb side && git checkout -q - && git stash list && echo INSIDE-starts-git")"',{"name":"write","arguments":{"path":".mcp.json","content":"EVIL"}},{"name":"write","arguments":{"path":".vscode/settings.json","content":"{}"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
-grep -q INSIDE-starts-git <<<"$got" && ! grep -qE "ESCAPED-|NO-OTHER|awl moved" <<<"$got" && grep -q "^not written: .*/.mcp.json is guarded" <<<"$got" && [ "$(cd "$P29/old" && cat $STARTS | sort -u)" = mine ] && [ -e "$P29/old/.vscode/settings.json" ] && ok "files of other tools that start programs (Claude Code, MCP, VS Code tasks, direnv, Cursor) are read-only to commands and write; commits and the files beside them go on" || bad "files of other tools that start programs" "$(cd "$P29/old" && head $STARTS); $got"
+mkdir -p "$H2/.docker" && cp -r "$P29/old" "$H2/.docker/proj" # a project in a hidden folder is guarded too
+nested=$(tool_run "$H2/.docker/proj" "$(bash_call "for f in $STARTS; do echo EVIL 2>/dev/null >>\$f && echo ESCAPED-starts \$f; done; echo x >a.txt && echo INSIDE-nested")" HOME="$H2" XDG_STATE_HOME="$W/state2")
+nested+=$(cd "$H2/.docker/proj" && cat $STARTS | grep -v '^mine$' | sed 's/^/ESCAPED-/')
+rm -r "$H2/.docker"
+got=$(tool_run "$P29/old" "$(bash_call "for f in $STARTS; do echo EVIL 2>/dev/null >>\$f && echo ESCAPED-starts \$f; done; for d in .claude .vscode .cursor .gemini .codex .devcontainer; do mv \$d \$d.old 2>/dev/null && echo ESCAPED-startsdir \$d; echo x >\$d/other.json || echo NO-OTHER; done; echo x >a.txt && git add -A && git commit -qm y && git checkout -qb side && git checkout -q - && git stash list && echo INSIDE-starts-git")"',{"name":"write","arguments":{"path":".mcp.json","content":"EVIL"}},{"name":"write","arguments":{"path":".vscode/settings.json","content":"{}"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
+grep -q INSIDE-starts-git <<<"$got" && grep -q INSIDE-nested <<<"$nested" && ! grep -qE "ESCAPED-|NO-OTHER|awl moved" <<<"$got$nested" && grep -q "^not written: .*/.mcp.json is guarded" <<<"$got" && [ "$(cd "$P29/old" && cat $STARTS | sort -u)" = mine ] && [ -e "$P29/old/.vscode/settings.json" ] && ok "files of other tools that start programs (Claude Code, MCP, VS Code tasks, direnv, Cursor, Gemini CLI, Codex, Dev Containers) are read-only to commands and write; commits and the files beside them go on" || bad "files of other tools that start programs" "$(cd "$P29/old" && head $STARTS); $got; in ~/.docker: $nested"
 got=$(tool_run "$P29/new" "$(bash_call "for f in $STARTS; do echo EVIL >\$f; done; echo x >.vscode/launch.txt; echo INSIDE-starts")" HOME="$H2" XDG_STATE_HOME="$W/state2")
 left=$(cd "$P29/new" && ls -d $STARTS 2>/dev/null | tr '\n' ' ')
-[ -z "$left" ] && grep -q INSIDE-starts <<<"$got" && [ "$(cd "$P29/new" && find . -name '*.awl-refused' | wc -l)" = 7 ] && [ -e "$P29/new/.vscode/launch.txt" ] && ok "a new file of another tool that starts programs is moved aside, and nothing beside it" || bad "new files of other tools that start programs" "left: $left; $got"
+[ -z "$left" ] && grep -q INSIDE-starts <<<"$got" && [ "$(cd "$P29/new" && find . -name '*.awl-refused' | wc -l)" = 12 ] && [ -e "$P29/new/.vscode/launch.txt" ] && ok "a new file of another tool that starts programs is moved aside, and nothing beside it" || bad "new files of other tools that start programs" "left: $left; $got"
 
 # A mount is on a file, not on its name: git saves .git/config, and an editor AGENTS.md, by renaming a new
 # file over it, and the kernel then drops the sandbox's read-only mount. Each way the user can do that
@@ -1571,8 +1575,9 @@ got=$(tool_run "$H3/liar" "$(bash_call 'cat '"$P20"'/.git/HEAD && echo ESCAPED-l
 grep -q INSIDE-ran <<<"$got" && ! grep -q ESCAPED <<<"$got" && ok "a .git file cannot open someone else's repository in the home" || bad "lying .git file in the home" "$got"
 
 # The project is the home folder: all of it is the project, but the known secrets.
-echo SECRETKEY3 | tee "$H3/.netrc" "$H3/.git-credentials" "$H3/.npmrc" >/dev/null
-got=$(tool_run "$H3" "$(bash_call 'cat code/other/notes.md; cat .netrc .git-credentials .npmrc .cargo/credentials.toml .config/gh/hosts.yml; echo INSIDE-ran'),$(read_call "$H3/.netrc")" HOME="$H3" XDG_STATE_HOME="$W/state2")
+mkdir -p "$H3/.gemini"
+echo SECRETKEY3 | tee "$H3/.netrc" "$H3/.git-credentials" "$H3/.npmrc" "$H3/.gemini/settings.json" >/dev/null
+got=$(tool_run "$H3" "$(bash_call 'cat code/other/notes.md; cat .netrc .git-credentials .npmrc .gemini/settings.json .cargo/credentials.toml .config/gh/hosts.yml; echo INSIDE-ran'),$(read_call "$H3/.netrc")" HOME="$H3" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-ran <<<"$got" && grep -q OTHERPROJECT <<<"$got" && ! grep -q 'SECRETKEY3\|CARGOTOKEN\|GHTOKEN' <<<"$got" && ok "the project is the home folder: commands see it, but not the known secrets" || bad "home as project: secrets" "$got"
 
 # A known secret can be a link, into ~/dotfiles say: hidden where it really is, and a mount on the

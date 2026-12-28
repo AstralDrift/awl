@@ -1199,7 +1199,7 @@ pub fn whyHidden(abs: []const u8, buf: []u8) []const u8 {
 /// mise's configs: their hooks and [env] run in the user's shell at every prompt once the path is trusted.
 /// SYSTEM.md and APPEND_SYSTEM.md only where the project is awl's config folder (in_config): elsewhere they are
 /// a project's own files, and the user's are locked (lockPrompts).
-pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/.claude/settings.json", "/.claude/settings.local.json", "/.mcp.json", "/.vscode/tasks.json", "/.envrc", "/.cursor/mcp.json", "/.cursor/hooks.json", "/SYSTEM.md", "/APPEND_SYSTEM.md" };
+pub const guarded = [_][]const u8{ "/.git", "/.git/config", "/.git/config.worktree", "/.git/hooks", "/.git/commondir", "/HEAD", "/AGENTS.md", "/GEMINI.md", "/.agents", "/mise.toml", "/.mise.toml", "/mise.local.toml", "/.mise.local.toml", "/.mise", "/.config/mise", "/.config/mise.toml", "/.config/mise.local.toml", "/.claude/settings.json", "/.claude/settings.local.json", "/.mcp.json", "/.vscode/tasks.json", "/.envrc", "/.cursor/mcp.json", "/.cursor/hooks.json", "/.gemini/settings.json", "/.codex/config.toml", "/.codex/hooks.json", "/.devcontainer/devcontainer.json", "/.devcontainer.json", "/SYSTEM.md", "/APPEND_SYSTEM.md" };
 /// The project is awl's config folder: this run's, that of a run without XDG_CONFIG_HOME.
 var in_config: [2]bool = .{ false, false };
 /// Guarded paths that did not exist when awl started. Nothing can be mounted over a path that
@@ -2083,7 +2083,10 @@ fn guardedMount(g: []const u8, pb: []u8, lb: []u8) ?[]const u8 {
     if (std.mem.eql(u8, g, "/HEAD")) return null;
     const p = guardedAt(pb, g) orelse return null;
     const real = resolve(p, lb);
-    if (std.mem.eql(u8, real, p)) return p;
+    if (std.mem.eql(u8, real, p)) {
+        if (secret(p)) for (secrets_at) |s| if (under(p, s) and under(s, root)) return null;
+        return p;
+    }
     return if (!writable(real) or under(root, real)) null else real;
 }
 
@@ -4361,12 +4364,12 @@ test "sandbox: write rule and path normalization" {
     try t.expect(!guardedPath("/home/u/proj/src/AGENTS.md.bak"));
     try t.expect(guardedPath("/home/u/proj/GEMINI.md"));
     try t.expect(guardedPath("/home/u/proj/src/GEMINI.md"));
-    for ([_][]const u8{ "mise.toml", ".mise.toml", "mise.local.toml", ".mise/config.toml", ".config/mise/conf.d/a.toml", ".config/mise.toml", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".vscode/tasks.json", ".envrc", ".cursor/mcp.json", ".cursor/hooks.json" }) |g| {
+    for ([_][]const u8{ "mise.toml", ".mise.toml", "mise.local.toml", ".mise/config.toml", ".config/mise/conf.d/a.toml", ".config/mise.toml", ".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".vscode/tasks.json", ".envrc", ".cursor/mcp.json", ".cursor/hooks.json", ".gemini/settings.json", ".codex/config.toml", ".codex/hooks.json", ".devcontainer/devcontainer.json", ".devcontainer.json" }) |g| {
         var gb: [64]u8 = undefined;
         try t.expect(guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
     }
     try t.expect(!guardedPath("/home/u/proj/mise.lock"));
-    for ([_][]const u8{ ".vscode/settings.json", ".cursor/rules/a.mdc", ".claude/commands/a.md", ".envrc.example" }) |g| {
+    for ([_][]const u8{ ".vscode/settings.json", ".cursor/rules/a.mdc", ".claude/commands/a.md", ".envrc.example", ".gemini/other.json", ".devcontainer/Dockerfile" }) |g| {
         var gb: [64]u8 = undefined;
         try t.expect(!guardedPath(try std.fmt.bufPrint(&gb, "/home/u/proj/{s}", .{g})));
     }
@@ -4417,6 +4420,12 @@ test "sandbox: write rule and path normalization" {
     try t.expect(hidden("/home/u/.netrc"));
     try t.expect(!writable("/home/u/.ssh/authorized_keys"));
     try t.expect(!writable("/home/u/.local/state/awl/sessions/x.answer"));
+    var gb: [64]u8 = undefined;
+    var lb: [4096]u8 = undefined;
+    try t.expectEqualStrings("/home/u/.codex/config.toml", guardedMount("/.codex/config.toml", &gb, &lb).?);
+    try t.expect(guardedMount("/.gemini/settings.json", &gb, &lb) == null);
+    testHome("/home/u", "/home/u/.docker/foo", &.{});
+    for ([_][]const u8{ "/AGENTS.md", "/.gemini/settings.json" }) |g| try t.expect(guardedMount(g, &gb, &lb) != null);
     testHome("/home/u", "/home/u/proj", &.{"AWL_SANDBOX_WRITE=/home/u"});
     try t.expect(writable("/home/u/notes.txt"));
     try t.expect(!writable("/home/u/.aws/credentials"));
