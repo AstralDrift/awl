@@ -22,7 +22,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   an `AWL_SANDBOX_WRITE` folder they ask as before; `network: true`, `fetch`, MCP calls and agy always ask.
 - `e` at an approval question asks the model about the request before you answer it: `⏎` alone asks why it is needed, what it does and what
   could go wrong, or type your own question. The answer stands above the question as the model's words, which awl does not check, and
-  the request waits unchanged. The exchange is not part of the conversation; its tokens count ([docs/using.md](docs/using.md#the-screen)).
+  the request waits unchanged. The exchange is not part of the conversation; its tokens count. At a plan `e` opens your editor instead, and a
+  question of the model's own has no `e` ([docs/using.md](docs/using.md#the-screen)).
 - `e` in the agents view (←) asks the same of a background agent that waits for your yes: its model's answer comes under the question, and
   the agent goes on waiting. `y`, `d` and `x` count at once, also meanwhile ([docs/using.md](docs/using.md#background-agents-)).
 - A tool call opens in a window: the whole command, its output or its diff, and a copy button for each. Ctrl-X opens the
@@ -43,14 +44,17 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - The warning about hidden files that git tracks ends a shortened list with `, ...` after a whole name.
 - The doubts are gone: `AWL_DOUBTS` (`on` and `ask`), the status `doubt` of `todo`, the `Not settled:` part of an answer and
   `awl log SESSION --doubts`. They were off by default and led to no more solved tasks: of 21 benchmark tasks 11 were solved without
-  them, and 11 with them, for 41% more tokens ([docs/benchmarks.md](docs/benchmarks.md#gaps-passed-over-in-silence-arenagaps)). A set
-  `AWL_DOUBTS` is ignored, and a session file that has records of doubts opens as before.
+  them, and 11 with them, for 41% more tokens ([docs/benchmarks.md](docs/benchmarks.md#gaps-passed-over-in-silence-arenagaps)).
+  **Remove a line with `AWL_DOUBTS` from `~/.config/awl/settings`: awl does not start with it.** In the environment it is ignored.
+  The JSON output no longer has `doubts_asked` and `doubts_unseen`, nor a session's `end` record its `doubts_*` keys. A session file that
+  has records of doubts opens as before.
 - `arena/tb_report.py` and `arena/report.py` say that GitHub and Hugging Face were mapped to `127.0.0.1` only for runs with
   a record of it. They printed it for every result, imported ones too. Each run now records what `/etc/hosts` held as the
   agent started; the reports count verified, failed and unknown runs apart ([docs/benchmarks.md](docs/benchmarks.md)).
 - `fetch` asks a second time when a host name leads to this computer, the local network or another address that is not public, and
   names it: `docs.example.com is 127.0.0.1: this computer`. The name is looked up only after your first yes, and awl connects to the
-  address it named. Full access still asks nothing ([docs/safety.md](docs/safety.md)).
+  address it named. Where `fetch` runs without asking (Full access, or Auto with `/network on` or without the sandbox) there is no second
+  question either ([docs/safety.md](docs/safety.md)).
 - `awl -p`: when the run added a Go test file (`_test.go`), the model is asked once, before the run ends, to give its tests and helpers names that
   another change is unlikely to add too (`TestSubject_Case`, `subjectHelper`). Two such names in one package break the build of all its tests
   ([docs/using.md](docs/using.md#names-in-new-go-tests)).
