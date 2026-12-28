@@ -41,6 +41,12 @@ def text(m):
     return c if isinstance(c, str) else "\n".join(p.get("text") or "" for p in c or [])
 
 
+def apart(m):
+    """The messages with the reset's note, which goes at the end of the first one, as a message of its own."""
+    task, at, note = text(m[0]).partition("\n\n[Context reset:")
+    return [{"role": "user", "content": task}, {"role": "user", "content": at[2:] + note}, *m[1:]] if at else m
+
+
 class Run:
     """One awl -p run in a folder of its own, against a server of its own."""
 
@@ -75,8 +81,9 @@ class Run:
             srv.kill()
         self.rc, self.out, self.err = r.returncode, r.stdout.strip(), r.stderr
         self.reqs = [json.loads(x) for x in open(log)] if os.path.exists(log) else []
+        self.raw = [dict(q) for q in self.reqs]
         for q in self.reqs:
-            q["messages"] = q["messages"][1:]
+            q["messages"] = apart(q["messages"][1:])
         self.refused = sum(q["_refused"] for q in self.reqs)
         self.fresh = [i for i, q in enumerate(self.reqs) if len(q["messages"]) > 1 and text(q["messages"][1]).startswith("[Context reset:")
                       and (i == 0 or q["messages"][1:2] != self.reqs[i - 1]["messages"][1:2])]
@@ -771,6 +778,54 @@ def little_left():
                 last = r.reqs[-1]
                 assert not r.fresh and 0 < last["max_tokens"] == w - last["_tokens"] - 64 < least, (last["_tokens"], last["max_tokens"])
                 assert len(r.reqs) == 2 or len(turns) == 2 and len(r.reqs) <= 5, [(q["_tokens"], q["max_tokens"], q["_refused"]) for q in r.reqs]
+
+
+def one_opening(r):
+    """The run ends well where roles must take turns, and each request starts as the first one did: the system prompt, the tools and the task's text."""
+    assert (r.rc, r.out.split("\n")[-1]) == (0, "all done"), "outcome"
+    r.answered()
+    for raw in r.raw:
+        m = raw["messages"]
+        assert raw["tools"] == r.raw[0]["tools"] and m[0] == r.raw[0]["messages"][0], "the start changed"
+        assert m[1]["content"].startswith(TASK) and [x["role"] for x in m[1:3]] != ["user", "user"], [x["role"] for x in m[:4]]
+
+
+ALTERNATE = ("--alternate", "1")
+SUMMARY = {"content": "SUMMARY: the parser is half done, go on with the rest."}
+
+
+@check("a template whose roles must take turns: three fresh contexts in a run, and one in a resumed session")
+def alternating():
+    w = 32768
+    r = Run(START + (fill(w, 0.8) + [reads(7)]) * 3 + END, w, server=ALTERNATE)
+    yield r
+    one_opening(r)
+    held(r)
+    kept(r)
+    assert r.err.count("fresh context:") >= 3 and all(text(r.reqs[i]["messages"][0]) == TASK for i in r.fresh), "outcome"
+    a = Run([reads(4)] * 3 + [{"content": "first done"}], 131072, server=ALTERNATE)
+    yield a
+    r = Run([{"content": "all done"}], w, args=["-c"], prompt="second task", d=a.d, server=ALTERNATE)
+    yield r
+    one_opening(r)
+    assert r.fresh == [0] and "second task" in json.dumps(r.reqs[0]["messages"]), "no fresh context"
+
+
+@check("a template whose roles must take turns: a summary, and a fresh context that keeps no reply before the final report")
+def alternating_alone():
+    w = 32768
+    for state in {}, {"XDG_STATE_HOME": "/dev/null"}:
+        more = [SUMMARY] if state else []
+        if state:
+            r = Run(START + fill(w, 0.8) + [reads(7)] + more + END, w, server=ALTERNATE, env=state)
+            yield r
+            assert (r.rc, r.out) == (0, "all done") and "[Earlier work, summarized" in r.raw[-1]["messages"][1]["content"], "outcome"
+        r = Run([{"tool_calls": [call("bash", command="echo hi")]}, {"tool_calls": [call("write", path="big.txt", content=lines("w", 60000))], "usage": {"prompt_tokens": w, "completion_tokens": 9}}] + more + [{"content": "all done"}], w, server=ALTERNATE, env={**state, "AWL_MAX_STEPS": "2"})
+        yield r
+        last = r.raw[-1]["messages"]
+        assert "all done" in r.out and [x["role"] for x in last] == ["system", "user"], [x["role"] for x in last]
+        said = [last[1]["content"].find(x) for x in (TASK, SUMMARY["content"] if state else "[Context reset:", "[awl: the step limit is reached")]
+        assert said[0] == 0 < said[1] < said[2], said
 
 
 @check("no usage and no window listed: one refusal of max_tokens does not raise the estimate")
