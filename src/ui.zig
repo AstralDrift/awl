@@ -590,7 +590,7 @@ pub fn newTurn() void {
     turn_plus = 0;
     turn_minus = 0;
     turn_t0 = sys.nowNs();
-    doing_since = turn_t0;
+    plan_live = false;
     plan_moved = false;
     over = false;
 }
@@ -1147,13 +1147,19 @@ pub fn endTurn() void {
     flush();
     if (zoned()) frameNow();
     busy = false;
+    own_command = false;
     turn_t0 = 0;
     step_no = 0;
+}
+var own_command = false;
+pub fn startCommand() void {
+    own_command = true;
+    startTurn();
 }
 pub fn startTurn() void {
     busy = true;
     turn_t0 = sys.nowNs();
-    doing_since = turn_t0;
+    plan_live = false;
     plan_moved = false;
     over = false;
     if (!screen.on) frame();
@@ -1450,7 +1456,7 @@ fn stateLine(b: *Buf, w: usize) void {
         if (p.on and p.last > 0 and now -| p.last >= 10 * std.time.ns_per_s) l.print(" · last output {d}s ago", .{(now - p.last) / std.time.ns_per_s});
         if (tbl.len > 0) l.print(" · table, {d} rows", .{std.mem.count(u8, tbl.items(), "\n") -| 2});
     }
-    if (plan_hidden and plan_n > 0) {
+    if (plan_hidden and plan.len > 0 and !own_command) {
         const c = planCounts();
         if (c[0] < c[1]) l.print(" · ☰ {d}/{d}", .{ c[0], c[1] });
     }
@@ -1574,14 +1580,13 @@ test "clipCells: a status row cut to the width, escapes kept whole, wide charact
 }
 
 // The model's checklist, from its latest todo call: one line per item, "[x] text".
-var plan_b: [4096]u8 = undefined;
-var plan_n: usize = 0;
+var plan = Buf.init(1 << 20);
 pub var plan_hidden = false; // Ctrl-T: the checklist folds into a count on the timer line
 
 /// Items finished (done or skipped) and in all.
 fn planCounts() [2]usize {
     var c = [2]usize{ 0, 0 };
-    var it = std.mem.splitScalar(u8, plan_b[0..plan_n], '\n');
+    var it = std.mem.splitScalar(u8, plan.items(), '\n');
     while (it.next()) |l| switch (progress.itemOf(l) orelse continue) {
         .done, .skipped => for (&c) |*x| {
             x.* += 1;
@@ -1593,11 +1598,10 @@ fn planCounts() [2]usize {
 const progress = @import("progress.zig");
 
 var doing_since: u64 = 0;
+var plan_live = false;
 var plan_moved = false;
 fn doingItem() []const u8 {
-    var it = std.mem.splitScalar(u8, plan_b[0..plan_n], '\n');
-    while (it.next()) |l| if (progress.itemOf(l) == .doing) return l[4..];
-    return "";
+    return if (progress.current(plan.items())) |c| c.text else "";
 }
 
 /// The agent tool's subagents running now (the TUI counts their status files while a turn runs).
@@ -1624,7 +1628,7 @@ pub fn togglePlan() bool {
 
 /// The whole checklist, on request (Ctrl-T at the prompt). False when there is none.
 pub fn showPlan() bool {
-    if (plan_n == 0) return false;
+    if (plan.len == 0) return false;
     plan_asked = true;
     defer plan_asked = false;
     checklist();
@@ -1635,31 +1639,36 @@ var plan_asked = false;
 
 /// Forget the checklist (a new conversation).
 pub fn clearPlan() void {
-    plan_n = 0;
+    plan.reset();
+    plan_live = false;
     plan_moved = false;
 }
 
 fn setPlan(text: []const u8) void {
-    const body = std.mem.trimStart(u8, text[@import("tools.zig").todo_marker.len..], "\n");
-    const end = std.mem.lastIndexOf(u8, body, "\n(") orelse body.len; // drop "(3/7 done)"
-    var was_b: [plan_b.len]u8 = undefined;
-    const was = doingItem();
-    @memcpy(was_b[0..was.len], was);
-    plan_n = @min(end, plan_b.len);
-    @memcpy(plan_b[0..plan_n], body[0..plan_n]);
-    if (!std.mem.eql(u8, was_b[0..was.len], doingItem())) doing_since = sys.nowNs();
-    plan_moved = true;
+    var new = Buf.init(plan.cap);
+    defer new.free();
+    progress.list(&new, text[@import("tools.zig").todo_marker.len..]);
+    if (!plan_live or !progress.sameStep(plan.items(), new.items())) doing_since = sys.nowNs();
+    plan_live = true;
+    plan_moved = plan_moved or !std.mem.eql(u8, plan.items(), new.items());
+    plan.reset();
+    plan.add(new.items());
 }
 
 /// The whole checklist after a todo call: ✓ done, ▸ in progress, ○ to do, – skipped.
 fn checklist() void {
+    if (plan.len == 0) {
+        sep(.row);
+        printRow(.{ .verb = "plan", .text = "cleared", .text_role = .quiet });
+        return flush();
+    }
     const c = planCounts();
     var b: [48]u8 = undefined;
     const whole = plan_asked or (inFull() and !plan_hidden);
     sep(if (whole) .open else .row);
     printRow(.{ .mark = if (c[0] == c[1]) "✓" else "·", .role = if (c[0] == c[1]) .ok else .quiet, .verb = "plan", .text = doingItem(), .result = &.{.{ .s = std.fmt.bufPrint(&b, "{d} of {d} done{s}", .{ c[0], c[1], if (plan_hidden and !whole) " · Ctrl-T" else "" }) catch "" }} });
     if (!whole) return flush();
-    var it = std.mem.splitScalar(u8, plan_b[0..plan_n], '\n');
+    var it = std.mem.splitScalar(u8, plan.items(), '\n');
     while (it.next()) |l| {
         if (l.len < 4) continue;
         const st: struct { look.Role, []const u8, look.Role } = switch (l[1]) {
@@ -1676,7 +1685,7 @@ fn checklist() void {
 }
 
 fn panel(b: *Buf, w: usize) void {
-    if (plan_n == 0 or !color or oneshot or plan_hidden) return;
+    if (plan.len == 0 or !color or oneshot or plan_hidden or own_command) return;
     const c = planCounts();
     const open = c[1] - c[0];
     if (open == 0) return;
@@ -1687,7 +1696,7 @@ fn panel(b: *Buf, w: usize) void {
     if (c[1] > 1 and room > @min(open, max_open)) planBar(b, c, w);
     var shown: usize = 0;
     var timed = false;
-    var it = std.mem.splitScalar(u8, plan_b[0..plan_n], '\n');
+    var it = std.mem.splitScalar(u8, plan.items(), '\n');
     while (it.next()) |l| {
         const i = progress.itemOf(l) orelse continue;
         if (i == .done or i == .skipped) continue;
@@ -1698,23 +1707,25 @@ fn panel(b: *Buf, w: usize) void {
         var tb: [16]u8 = undefined;
         const first_doing = i == .doing and !timed;
         timed = timed or first_doing;
-        const time = if (first_doing) ledger.clock(&tb, (sys.nowNs() -| doing_since) / std.time.ns_per_s) else "";
-        progress.row(b, if (i == .doing) look.moving("►") else "○", i, l[4..], time, w, true);
+        const time: ?[]const u8 = if (first_doing and plan_live) ledger.clock(&tb, (sys.nowNs() -| doing_since) / std.time.ns_per_s) else null;
+        progress.row(b, if (i != .doing) "○" else if (plan_live) look.moving("►") else "►", i, l[4..], time, w, true);
         b.byte('\n');
         shown += 1;
     }
 }
 
 fn planBar(b: *Buf, c: [2]usize, w: usize) void {
-    var items: [plan_b.len / 4]progress.Item = undefined;
+    var items: [64]progress.Item = undefined;
     var n: usize = 0;
-    var it = std.mem.splitScalar(u8, plan_b[0..plan_n], '\n');
+    var it = std.mem.splitScalar(u8, plan.items(), '\n');
     while (it.next()) |l| if (progress.itemOf(l)) |i| {
+        if (n == items.len) break;
         items[n] = i;
         n += 1;
     };
     var cb: [48]u8 = undefined;
     const count = std.fmt.bufPrint(&cb, "{d} of {d} done", .{ c[0], c[1] }) catch "";
+    if (w < ledger.quote + count.len) return;
     b.add("     ");
     const cols = @min(w, ledger.near) -| (ledger.quote + 2 + count.len);
     if (cols >= 8) {
@@ -3155,7 +3166,7 @@ pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
     const items = [_]usize{ calls, files };
     for (items, [_][]const u8{ "call", "file" }) |n, what| if (n > 0) b.print("{s}{d} {s}{s}", .{ if (b.len > 0) " · " else "", n, what, if (n == 1) "" else "s" });
     if (turn_plus + turn_minus > 0) b.print(" {s}+{d}{s} −{d}{s}", .{ sty(.ok), turn_plus, sty(.bad), turn_minus, sty(.quiet) });
-    if (plan_moved and plan_n > 0) {
+    if (plan_moved and plan.len > 0) {
         const c = planCounts();
         b.print("{s}plan {d} of {d}", .{ if (b.len > 0) " · " else "", c[0], c[1] });
     }

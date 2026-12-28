@@ -193,7 +193,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   unanswered is notified. `AWL_NOTIFY` sets the length or turns them off.
 - When the model keeps a checklist, it stays pinned over the state line while the model works:
   a bar with a part for each item (thick when it is done or in progress) and how many are done, then the
-  item in progress with the time spent on it, and the next few. Ctrl-T hides it (a `☰ 2/5`
+  item in progress with the time since it became the current one, and the next few. In a new turn that item stands still and has
+  no time until the model sends the list again. Ctrl-T hides it (a `☰ 2/5`
   count stays on the state line) and shows it again.
 - Full-screen mode (`awl --full`, `AWL_FULL=1` or `/full`): the conversation scrolls above a
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
@@ -424,7 +425,7 @@ session: `-c` and `/resume` skip it, ← lists it under its parent (`└ agent: 
 `awl log` lists it marked `[sub]`.
 
 While subagents or background agents of this folder run during a turn, each has a row over the state line: its task, step,
-what it does now, and how long it has run (`◆ list the tests  step 3 · bash make test · 1m 56s · quiet 1m 15s`).
+what it does now, and how long it has run (`◆ list the tests  step 3 · bash make test · 1m 56s · quiet 1m 15s`; while it runs, the `◆` turns as `►` does).
 `quiet` appears after 10 s with nothing new from its model or its command, in yellow after a minute: a slow one
 goes on without it, a stuck one does not. One that ended meanwhile says how. The rows take at most a quarter
 of the window, and the last says how many more there are. The state line counts them: `◆ 2 subagents running · ←`. ← (with

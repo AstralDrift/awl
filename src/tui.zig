@@ -1934,7 +1934,7 @@ fn shell(cmd: []const u8) void {
     defer o.free();
     const t = sys.wallMs();
     const t0 = sys.nowNs();
-    ui.startTurn();
+    ui.startCommand();
     sys.tick = &shellTick;
     defer {
         sys.tick = null;

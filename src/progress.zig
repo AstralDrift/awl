@@ -8,13 +8,39 @@ pub const Item = enum { done, skipped, doing, open };
 pub const widest_part = 12;
 
 pub fn itemOf(line: []const u8) ?Item {
-    if (line.len < 4) return null;
+    if (line.len < 4 or line[0] != '[' or line[2] != ']' or line[3] != ' ') return null;
     return switch (line[1]) {
         'x' => .done,
         '-' => .skipped,
         '>' => .doing,
-        else => .open,
+        ' ' => .open,
+        else => null,
     };
+}
+
+pub fn list(b: *Buf, result: []const u8) void {
+    const end = std.mem.lastIndexOf(u8, result, "\n(") orelse result.len;
+    var it = std.mem.splitScalar(u8, result[0..end], '\n');
+    while (it.next()) |l| {
+        if (itemOf(l) != null) {
+            if (b.len > 0) b.byte('\n');
+        } else if (b.len > 0 and l.len > 0) b.byte(' ') else continue;
+        b.add(l);
+    }
+}
+
+pub const Step = struct { at: usize, text: []const u8 };
+pub fn current(items: []const u8) ?Step {
+    var it = std.mem.splitScalar(u8, items, '\n');
+    var at: usize = 0;
+    while (it.next()) |l| : (at += 1) if (itemOf(l) == .doing) return .{ .at = at, .text = l[4..] };
+    return null;
+}
+
+pub fn sameStep(before: []const u8, now: []const u8) bool {
+    const a = current(before) orelse return false;
+    const b = current(now) orelse return false;
+    return a.at == b.at and std.mem.eql(u8, a.text, b.text);
 }
 
 const Paint = struct {
@@ -65,17 +91,17 @@ pub fn bar(b: *Buf, items: []const Item, cols: usize, color: bool) void {
     if (color) b.add("\x1b[0m");
 }
 
-pub fn row(b: *Buf, mark: []const u8, i: Item, text: []const u8, time: []const u8, w: usize, color: bool) void {
+pub fn row(b: *Buf, mark: []const u8, i: Item, text: []const u8, clock: ?[]const u8, w: usize, color: bool) void {
     const indent = ledger.quote + 2;
-    const whole = indent + fit.cols(text) + 1 + ledger.time_cols;
-    const m = if (whole <= ledger.near) @min(w, ledger.near) else ledger.measure(w + 1);
-    const timed = time.len > 0 and m >= indent + 20 + ledger.time_cols;
+    const m = @min(w, @max(ledger.near, indent + fit.cols(text) + 1 + ledger.time_cols));
+    const timed = clock != null and m >= indent + 20 + ledger.time_cols;
     const doing = i == .doing;
     const on = if (color) look.on(if (doing) .live else .quiet, .none, .{}) else "";
     const said = if (color) look.on(if (doing) .strong else .text, .none, .{}) else "";
     b.print("     {s}{s} {s}", .{ on, mark, said });
     var col = indent + fit.addRow(b, text, (if (timed) m - ledger.time_cols - 1 else w) -| indent);
-    if (timed) {
+    const time = clock orelse "";
+    if (timed and time.len > 0) {
         if (color) b.add(look.on(.quiet, .none, .{}));
         while (col + time.len < m) : (col += 1) b.byte(' ');
         b.add(time);
