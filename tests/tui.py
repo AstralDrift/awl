@@ -1553,6 +1553,8 @@ def reset_carry():
     todo = call("todo", {"items": [{"text": "port the parser", "status": "doing"}]})
     turns = [[todo, done("r-one")], fill + fill + [done("r-two")], fill + fill + [done("r-three")],
              [done("r-four")], fill + [done("r-five")]]
+    long = lambda t: {"content": t + "".join(f" word {i}" for i in range(2500)), "usage": {"prompt_tokens": 4000, "completion_tokens": 9000}}  # over a quarter of the window: /compact keeps no reply
+    turns += [[long("r-six")], [long("r-seven")], [done("r-eight")]]
     json.dump(sum(turns, []), open(sp, "w"))
     srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp, "--log", log, "--ctx", "20000"], stdout=subprocess.PIPE)
     port = srv.stdout.readline().decode().strip()
@@ -1580,13 +1582,18 @@ def reset_carry():
     try:
         back_at_prompt(f, out, d)
         ran = [say("TASK-ONE", "r-one"), say("TASK-TWO", "r-two"), say("TASK-THREE", "r-three"), say("/model other-model", "model: other-model"),
-               say("TASK-FOUR", "r-four"), say("/new", "new conversation\x1b"), say("TASK-FIVE", "r-five")]
+               say("TASK-FOUR", "r-four"), say("/new", "new conversation\x1b"), say("TASK-FIVE", "r-five"),
+               say("TASK-SIX", "r-six"), say("/compact", "fresh context"), say("TASK-SEVEN", "r-seven"), say("/compact", "fresh context"), say("TASK-EIGHT", "r-eight")]
         reqs = [json.loads(l)["messages"] for l in log_lines(log)]
         note = lambda m: m[1]["content"].partition("\n\n")[2]
         notes = [note(b) for a, b in zip(reqs, reqs[1:]) if len(b) < len(a) and note(b)]  # each reset's first request
         said = [(n.startswith("[Context reset:"), n.count("TASK-TWO"), n.count("TASK-THREE"), n.count("port the parser")) for n in notes]
         check("each reset keeps the prompts no longer in the conversation and the checklist once; /new ends both",
-              all(ran) and said == [(True, 1, 0, 1), (True, 1, 0, 1), (True, 1, 1, 1), (True, 1, 1, 1), (True, 0, 0, 0)], (ran, said))
+              all(ran) and said == [(True, 1, 0, 1), (True, 1, 0, 1), (True, 1, 1, 1), (True, 1, 1, 1)] + [(True, 0, 0, 0)] * 2, (ran, said))
+        ends = [reqs[i][-1]["content"].partition("[The user's newest message, from before the reset:]\n")[2] for i in (-2, -1)]
+        saved = "".join(open(x).read() for x in glob.glob(os.path.join(d, "state", "awl", "sessions", "*.jsonl")))
+        check("a prompt right after a reset that kept no reply is marked as the new one, only in what is sent",
+              ends == ["TASK-SIX\n\n[The user's new message:]\nTASK-SEVEN", "TASK-SEVEN\n\n[The user's new message:]\nTASK-EIGHT"] and "TASK-EIGHT" in saved and "new message:]" not in saved, ends)
         last = [m for m in reqs if m[-1]["content"] == "TASK-FOUR"]
         check("a reset's note stays through /model", len(last) == 1 and "TASK-THREE" in note(last[0]), len(last))
     finally:

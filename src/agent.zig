@@ -1275,7 +1275,12 @@ fn joinStart(o: *Buf) usize {
     o.add("," ++ lead);
     o.byte(if (parts) '[' else '"');
     for (0..n) |i| {
-        if (i > 0) o.add(if (parts) ",{\"type\":\"text\",\"text\":\"\\n\\n\"}," else "\\n\\n");
+        if (i > 0) {
+            if (parts) o.add(",{\"type\":\"text\",\"text\":\"");
+            o.add("\\n\\n");
+            if (i > 1 and !recs[i].awl) o.add("[The user's new message:]\\n");
+            if (parts) o.add("\"},");
+        }
         const v = message(i)[lead.len .. message(i).len - 1];
         const own = v[0] == '"' and parts;
         if (own) o.add("{\"type\":\"text\",\"text\":");
@@ -1296,17 +1301,18 @@ test "a reset's note goes in one message with the first, whose text or parts com
     const reply = "{\"role\":\"assistant\",\"content\":\"a\"}";
     const task = user_ ++ "\"port it\\n\"}";
     const shown = user_ ++ "[{\"type\":\"text\",\"text\":\"port it\"}," ++ picture ++ "]}";
-    for ([_]struct { msgs: []const []const u8, there: bool = true, sent: []const u8, rest: usize }{
+    for ([_]struct { msgs: []const []const u8, there: bool = true, awl: bool = false, sent: []const u8, rest: usize }{
         .{ .msgs = &.{ task, note, reply, task }, .sent = "," ++ user_ ++ "\"port it\\n\\n\\n[Context reset: \\\"x\\\"]\"}", .rest = 2 },
-        .{ .msgs = &.{ task, note, task }, .sent = "," ++ user_ ++ "\"port it\\n\\n\\n[Context reset: \\\"x\\\"]\\n\\nport it\\n\"}", .rest = 3 },
+        .{ .msgs = &.{ task, note, task }, .sent = "," ++ user_ ++ "\"port it\\n\\n\\n[Context reset: \\\"x\\\"]\\n\\n[The user's new message:]\\nport it\\n\"}", .rest = 3 },
+        .{ .msgs = &.{ task, note, task }, .awl = true, .sent = "," ++ user_ ++ "\"port it\\n\\n\\n[Context reset: \\\"x\\\"]\\n\\nport it\\n\"}", .rest = 3 },
         .{ .msgs = &.{ shown, note, reply }, .sent = "," ++ shown[0 .. shown.len - 2] ++ gap ++ "{\"type\":\"text\",\"text\":\"[Context reset: \\\"x\\\"]\"}]}", .rest = 2 },
-        .{ .msgs = &.{ task, note, shown }, .sent = "," ++ user_ ++ "[{\"type\":\"text\",\"text\":\"port it\\n\"}" ++ gap ++ "{\"type\":\"text\",\"text\":\"[Context reset: \\\"x\\\"]\"}" ++ gap ++ "{\"type\":\"text\",\"text\":\"port it\"}," ++ picture ++ "]}", .rest = 3 },
+        .{ .msgs = &.{ task, note, shown }, .sent = "," ++ user_ ++ "[{\"type\":\"text\",\"text\":\"port it\\n\"}" ++ gap ++ "{\"type\":\"text\",\"text\":\"[Context reset: \\\"x\\\"]\"},{\"type\":\"text\",\"text\":\"\\n\\n[The user's new message:]\\n\"},{\"type\":\"text\",\"text\":\"port it\"}," ++ picture ++ "]}", .rest = 3 },
         .{ .msgs = &.{ task, task, reply }, .there = false, .sent = "", .rest = 0 },
         .{ .msgs = &.{task}, .sent = "", .rest = 0 },
     }) |c| {
         clear();
         note_said.there = c.there;
-        for (c.msgs) |m| add(m, .{});
+        for (c.msgs, 0..) |m, i| add(m, .{ .awl = i == 1 or c.awl });
         var o = Buf.init(4096);
         defer o.free();
         const at = joinStart(&o);
