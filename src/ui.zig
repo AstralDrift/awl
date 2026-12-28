@@ -609,6 +609,17 @@ var over = false;
 
 pub var aside = false;
 
+pub const Sink = struct {
+    text: *const fn (text: []const u8, first: bool) void,
+    thought: *const fn (text: []const u8) void,
+    call: *const fn (name: []const u8, text: []const u8) void,
+    input: *const fn (text: []const u8) void,
+    change: *const fn (path: []const u8, old: ?[]const u8, new: []const u8) void,
+    result: *const fn (text: []const u8, ok: bool) void,
+    note: *const fn (text: []const u8) void,
+};
+pub var sink: ?*const Sink = null;
+
 pub fn reasoning(s0: []const u8) void {
     if (oneshot or aside) return;
     const s = if (thought_open) s0 else std.mem.trimStart(u8, s0, " \t\r\n");
@@ -620,6 +631,7 @@ pub fn reasoning(s0: []const u8) void {
         thought_t0 = sys.nowNs();
     }
     thoughts.add(s);
+    if (sink) |k| k.thought(s);
     if (!color) return;
     retryOver(true);
     if (!thinking) {
@@ -1878,6 +1890,7 @@ pub fn content(s0: []const u8) void {
     const s = if (started) s0 else std.mem.trimStart(u8, s0, " \t\r\n");
     if (s.len == 0) return;
     const first = !started;
+    if (sink) |k| k.text(s, first);
     if (first) {
         texts += 1;
         reply.reset();
@@ -2778,6 +2791,7 @@ pub fn tool(name: []const u8, text: []const u8) void {
         put("\n");
         return flush();
     }
+    if (sink) |k| k.call(name, text);
     tool_name_n = @min(name.len, tool_name.len);
     @memcpy(tool_name[0..tool_name_n], name[0..tool_name_n]);
     tool_text.truncate(0);
@@ -2795,6 +2809,7 @@ const redact = @import("redact.zig");
 
 pub fn toolInput(text: []const u8) void {
     if (oneshot) return;
+    if (sink) |k| k.input(text);
     tool_input.truncate(0);
     tool_input.add(text);
     if (redact.on) tool_input.truncate(redact.scan(tool_input.items()).len);
@@ -2883,6 +2898,7 @@ fn maxDiff(new: bool, asked: bool) usize {
 
 pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) void {
     if (oneshot) return;
+    if (sink) |k| k.change(path, old, new);
     const was = old orelse "";
     const full = 1 << 20;
     var from: usize = 0;
@@ -2928,6 +2944,7 @@ fn printChange(c: *Change) void {
 
 pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     if (oneshot) return;
+    if (sink) |k| k.result(text, ok);
     begin();
     calls += 1;
     tool_on = false;
@@ -4089,6 +4106,7 @@ pub fn noteAs(short: bool, comptime f: []const u8, a: anytype) void {
     if (!oneshot) sep(.row) else put(muted());
     print_buf.truncate(0);
     print_buf.print(f, shownArgs(a));
+    if (sink) |k| k.note(print_buf.items());
     var sb = Buf.init(print_buf.len + 16);
     defer sb.free();
     putLines(if (short) shorten(print_buf.items(), sb.extend(print_buf.len)) else print_buf.items(), .quiet, null);
@@ -4104,6 +4122,7 @@ pub fn warn(comptime f: []const u8, a: anytype) void {
     sep(.row);
     print_buf.truncate(0);
     print_buf.print(f, shownArgs(a));
+    if (sink) |k| k.note(print_buf.items());
     putLines(print_buf.items(), .you, "!");
     put(reset());
     put("\n");

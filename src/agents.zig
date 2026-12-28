@@ -275,6 +275,51 @@ pub fn spawn(prompt: marked.Text, resume_path: ?[]const u8, model: []const u8, m
     linux.exit(127);
 }
 
+pub const Child = struct { pid: linux.pid_t, to: sys.fd_t, from: sys.fd_t };
+
+pub fn startSession(folder: sys.fd_t, options: []const [*:0]const u8) ?Child {
+    var argv: [66:null]?[*:0]const u8 = @splat(null);
+    if (options.len + 2 > argv.len) return null;
+    argv[0] = "awl";
+    argv[1] = "--acp-session";
+    for (options, 2..) |o, i| argv[i] = o;
+    var env = Buf.init((sys.envp.len + 1) * @sizeOf(?[*:0]const u8));
+    defer env.free();
+    const vars = std.mem.bytesAsSlice(?[*:0]const u8, env.extend((sys.envp.len + 1) * @sizeOf(?[*:0]const u8)));
+    for (sys.envp, vars[0..sys.envp.len]) |e, *v| v.* = e;
+    vars[sys.envp.len] = null;
+    var down: [2]i32 = undefined;
+    var up: [2]i32 = undefined;
+    if (linux.errno(linux.pipe2(&down, .{ .CLOEXEC = true })) != .SUCCESS) return null;
+    if (linux.errno(linux.pipe2(&up, .{ .CLOEXEC = true })) != .SUCCESS) {
+        for (down) |fd| sys.close(fd);
+        return null;
+    }
+    const parent = linux.getpid();
+    const pid = linux.fork();
+    if (linux.errno(pid) == .SUCCESS and pid == 0) {
+        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.TERM), 0, 0, 0);
+        if (linux.getppid() != parent) linux.exit(1);
+        if (linux.errno(linux.fchdir(folder)) != .SUCCESS) linux.exit(1);
+        _ = linux.dup2(down[0], 0);
+        _ = linux.dup2(up[1], 1);
+        sys.unblockAll();
+        _ = linux.execve("/proc/self/exe", &argv, @ptrCast(@alignCast(vars.ptr)));
+        linux.exit(127);
+    }
+    sys.close(down[0]);
+    sys.close(up[1]);
+    if (linux.errno(pid) == .SUCCESS) return .{ .pid = @intCast(pid), .to = down[1], .from = up[0] };
+    sys.close(down[1]);
+    sys.close(up[0]);
+    return null;
+}
+
+pub fn reap(pid: linux.pid_t) void {
+    var status: u32 = 0;
+    _ = linux.wait4(pid, &status, 0, null);
+}
+
 /// Watch `dir` for `mask`. -1 when inotify is not available (then the caller polls).
 pub fn watchDir(dir: []const u8, mask: u32) sys.fd_t {
     const rc = linux.inotify_init1(linux.IN.CLOEXEC | linux.IN.NONBLOCK);

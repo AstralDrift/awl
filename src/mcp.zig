@@ -197,6 +197,52 @@ pub noinline fn load(root: []const u8) void {
     if (user.len > 0 and sys.exists(user)) readFile(arena().dupe(u8, user) catch return); // (no arena for no config)
 }
 
+pub fn addFromEditor(wanted: []const u8) void {
+    if (off_why.len > 0) return;
+    const a = arena();
+    var text = Buf.init(2 * wanted.len + 1024);
+    defer text.free();
+    var j = J.open(a, wanted, true) orelse return;
+    text.add("{\"mcpServers\":{");
+    var n: usize = 0;
+    while (j.item()) |s| {
+        const name = nameFor(a, str(a, get(a, s, "name")) orelse continue) orelse continue;
+        if (n > 0) text.byte(',');
+        n += 1;
+        bufm.str(&text, name);
+        for ([_][]const u8{ "command", "args", "type" }, [_][]const u8{ ":{", ",", "," }, [_][]const u8{ "null", "[]", "\"stdio\"" }) |key, before, default| {
+            text.add(before);
+            bufm.str(&text, key);
+            text.byte(':');
+            text.add(get(a, s, key) orelse default);
+        }
+        text.add(",\"env\":{");
+        var vars = J.open(a, get(a, s, "env") orelse "[]", true);
+        var k: usize = 0;
+        while (if (vars) |*x| x.item() else null) |v| : (k += 1) {
+            if (k > 0) text.byte(',');
+            text.add(get(a, v, "name") orelse "\"\"");
+            text.byte(':');
+            text.add(get(a, v, "value") orelse "\"\"");
+        }
+        text.add("}}");
+    }
+    text.add("}}");
+    if (n > 0) parse(a, "/the editor", a.dupe(u8, text.items()) catch return);
+}
+
+fn nameFor(a: std.mem.Allocator, given: []const u8) ?[]const u8 {
+    const name = a.dupe(u8, given[0..@min(given.len, 32)]) catch return null;
+    for (name) |*c| if (!std.ascii.isAlphanumeric(c.*) and c.* != '-' and c.* != '_') {
+        c.* = '-';
+    };
+    for (servers[0..n_servers]) |s| if (std.mem.eql(u8, s.name, name)) {
+        note("server {s} of the editor skipped: mcp.json has one of that name", .{name});
+        return null;
+    };
+    return name;
+}
+
 fn userPath(b: []u8) []const u8 {
     return sys.configPath(b, "awl/mcp.json");
 }

@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""awl acp as an editor sees it (docs/acp.md): a client over stdin and stdout, against tests/fake_sse.py.
+
+Usage: tests/acp.py path/to/awl [TEXT]   (tests/embed.sh runs it; TEXT: only the checks with it in their function's name)
+AWL_ACP_LOG=FILE keeps every message awl sent, one a line.
+"""
+import base64
+import json
+import os
+import pathlib
+import queue
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+
+HERE = pathlib.Path(__file__).resolve().parent
+AWL = os.path.realpath(sys.argv[1])
+ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
+LIMIT = 30
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+failed = 0
+
+
+def check(name, good, detail=""):
+    global failed
+    failed += not good
+    print("ok   acp: " + name if good else "FAIL acp: %s: %s" % (name, str(detail)[:1500]), flush=True)
+
+
+def call(name, **args):
+    return {"tool_calls": [{"name": name, "arguments": args}]}
+
+
+class Editor:
+    """One awl acp and its model server, in a folder of its own."""
+
+    def __init__(self, turns, *options, home=None, **env):
+        self.top = pathlib.Path(tempfile.mkdtemp(prefix="acp."))
+        self.project = self.top / "project"
+        self.project.mkdir()
+        self.home = home or self.top / "home"
+        self.home.mkdir(exist_ok=True)
+        (self.top / "script").write_text(json.dumps(turns))
+        self.log = self.top / "log"
+        self.log.touch()
+        self.model = subprocess.Popen([sys.executable, HERE / "fake_sse.py", self.top / "script", "--log", self.log, "--ctx", "32000"], stdout=subprocess.PIPE, text=True)
+        port = self.model.stdout.readline().strip()
+        self.stderr = open(self.top / "stderr", "w+")
+        self.awl = subprocess.Popen([AWL, "acp", *options], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr, env={
+            "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home), "AWL_URL": "http://127.0.0.1:" + port, "AWL_MODEL": "m", "AWL_KEY": "", "AWL_RETRIES": "0", **env})
+        self.came = queue.Queue()
+        threading.Thread(target=self.listen, daemon=True).start()
+        self.updates, self.asked, self.answers, self.n = [], [], {}, 0
+        self.pick = lambda ask: "yes"
+        self.on_update = lambda update: None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.awl.stdin.close()
+        try:
+            self.awl.wait(LIMIT)
+        except subprocess.TimeoutExpired:
+            self.awl.kill()
+        self.model.kill()
+        self.model.wait()
+        self.stderr.close()
+        shutil.rmtree(self.top, ignore_errors=True)
+
+    def listen(self):
+        for line in self.awl.stdout:
+            if os.environ.get("AWL_ACP_LOG"):
+                with open(os.environ["AWL_ACP_LOG"], "ab") as f:
+                    f.write(line)
+            self.came.put(json.loads(line))
+        self.came.put(None)
+
+    def write(self, message):
+        self.awl.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+        self.awl.stdin.flush()
+
+    def send(self, method, **params):
+        self.n += 1
+        self.write({"id": self.n, "method": method, "params": params})
+        return self.n
+
+    def cancel(self, session):
+        self.write({"method": "session/cancel", "params": {"sessionId": session}})
+
+    def step(self):
+        m = self.came.get(timeout=LIMIT)
+        if m is None:
+            raise EOFError("awl ended: " + (self.top / "stderr").read_text())
+        if m.get("method") == "session/update":
+            self.updates.append({"session": m["params"]["sessionId"], **m["params"]["update"]})
+            self.on_update(m["params"]["update"])
+        elif m.get("method") == "session/request_permission":
+            self.asked.append(m["params"])
+            picked = self.pick(m["params"])
+            if picked is not None:
+                self.write({"id": m["id"], "result": {"outcome": {"outcome": "selected", "optionId": picked}}})
+        else:
+            self.answers[m["id"]] = m
+        return m
+
+    def wait(self, n):
+        while n not in self.answers:
+            self.step()
+        return self.answers[n]
+
+    def ask(self, method, **params):
+        return self.wait(self.send(method, **params))
+
+    def open(self, cwd=None, servers=()):
+        r = self.ask("session/new", cwd=str(cwd or self.project), mcpServers=list(servers))
+        return r["result"]["sessionId"] if "result" in r else r
+
+    def prompt(self, session, *blocks):
+        return self.ask("session/prompt", sessionId=session, prompt=[{"type": "text", "text": b} if isinstance(b, str) else b for b in blocks])
+
+    def text(self, kind="agent_message_chunk", session=None):
+        return "".join(u["content"]["text"] for u in self.updates if u["sessionUpdate"] == kind and session in (None, u["session"]))
+
+    def of(self, kind):
+        return [u for u in self.updates if u["sessionUpdate"] == kind]
+
+    def requests(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def last_user(self):
+        return [m for m in self.requests()[-1]["messages"] if m["role"] == "user"][-1]["content"]
+
+    def results(self):
+        return "\n".join(m["content"] for m in self.requests()[-1]["messages"] if m["role"] == "tool")
+
+
+def first_contact():
+    with Editor([{"reasoning": "hmm", "content": "Hello there"}]) as e:
+        r = e.ask("initialize", protocolVersion=1, clientCapabilities={})["result"]
+        check("initialize names version 1, awl and what it can do", r["protocolVersion"] == 1 and r["agentInfo"]["name"] == "awl" and r["agentCapabilities"]["loadSession"] and r["authMethods"] == [], r)
+        n = e.send("session/new", cwd=str(e.project), mcpServers=[])
+        new = e.wait(n)["result"]
+        check("a new session has awl's modes, Auto first in use", new["modes"]["currentModeId"] == "auto" and {m["id"] for m in new["modes"]["availableModes"]} == {"ask", "edits", "auto", "full", "plan"}, new)
+        r = e.prompt(new["sessionId"], "hi")
+        check("a prompt is answered in chunks, then ends the turn", r["result"] == {"stopReason": "end_turn"} and e.text() == "Hello there", (r, e.updates))
+        check("reasoning comes as thought", e.text("agent_thought_chunk") == "hmm", e.updates)
+        used = e.of("usage_update")
+        check("the context in use is told", used and 0 < used[-1]["used"] < used[-1]["size"] == 32000, used)
+        check("the model gets the prompt", e.last_user() == "hi", e.requests())
+        r = [e.ask("session/fork", sessionId=new["sessionId"]), e.ask("nonsense"), e.ask("session/prompt", sessionId="other", prompt=[])]
+        check("an unknown method or session is refused by the code for it", [x["error"]["code"] for x in r] == [-32601, -32601, -32602], r)
+        e.awl.stdin.write(b"{not json\n")
+        e.awl.stdin.flush()
+        check("a line that is not JSON is refused, and awl goes on", e.wait(None)["error"]["code"] == -32700 and "result" in e.prompt(new["sessionId"], "again"), e.answers)
+        r = e.ask("session/new", cwd="relative", mcpServers=[])
+        check("a relative cwd is refused", r["error"]["code"] == -32602, r)
+
+
+def tools_and_diffs():
+    turns = [
+        {"content": "Looking.", **call("read", path="a.txt")},
+        call("edit", path="a.txt", old_string="one", new_string="two"),
+        call("bash", command="echo '```' && pwd"),
+        call("read", path="gone.txt"),
+        call("todo", items=[{"text": "first", "status": "done"}, {"text": "second", "status": "doing"}]),
+        {"content": "Done."},
+    ]
+    with Editor(turns, AWL_SANDBOX="off") as e:
+        (e.project / "a.txt").write_text("one\n")
+        e.prompt(e.open(), "go")
+        begun, ended = e.of("tool_call"), {u["toolCallId"]: u for u in e.of("tool_call_update")}
+        check("each call is announced once and ends", [(b["kind"], b["title"], ended[b["toolCallId"]]["status"]) for b in begun] == [
+            ("read", "Read a.txt", "completed"), ("edit", "Edit a.txt", "completed"), ("execute", "echo '```' && pwd", "completed"), ("read", "Read gone.txt", "failed")], e.updates)
+        path = str(e.project / "a.txt")
+        check("a file call says where, by absolute path", begun[0]["locations"] == begun[1]["locations"] == [{"path": path}], begun)
+        check("an edit comes as a diff", ended[begun[1]["toolCallId"]]["content"] == [{"type": "diff", "path": path, "oldText": "one\n", "newText": "two\n"}] and (e.project / "a.txt").read_text() == "two\n", ended)
+        shown = ended[begun[2]["toolCallId"]]["content"][0]["content"]["text"]
+        check("output with a fence in it is fenced by a longer one, and ran in cwd", shown.startswith("````\n```\n" + str(e.project)) and shown.endswith("````"), shown)
+        check("the checklist comes as the plan", e.of("plan")[-1]["entries"] == [{"content": "first", "priority": "medium", "status": "completed"}, {"content": "second", "priority": "medium", "status": "in_progress"}], e.of("plan"))
+        check("text after a call is a message of its own", e.text() == "Looking.Done.", e.text())
+
+
+def approvals():
+    turns = [call("write", path="a.txt", content="new\n"), call("bash", command="touch ran"), call("write", path="b.txt", content="b\n"), {"content": "ok"}]
+    with Editor(turns, AWL_MODE="ask", AWL_SANDBOX="off") as e:
+        s = e.open()
+        e.pick = lambda ask: ["yes", "no", "auto"][len(e.asked) - 1]
+        e.prompt(s, "go")
+        check("a file change is asked about with its diff", e.asked[0]["toolCall"]["content"][0] == {"type": "diff", "path": str(e.project / "a.txt"), "oldText": None, "newText": "new\n"} and (e.project / "a.txt").exists(), e.asked)
+        check("a question belongs to the call it is about", all(a["toolCall"]["toolCallId"] == c["toolCallId"] for a, c in zip(e.asked, e.of("tool_call"))), (e.asked, e.updates))
+        check("a no keeps the command from running", not (e.project / "ran").exists() and "declined" in e.results(), e.results())
+        check("yes to everything turns Auto on, and the editor hears of it", e.of("current_mode_update")[-1]["currentModeId"] == "auto" and (e.project / "b.txt").exists() and len(e.asked) == 3, e.updates)
+        r = e.ask("session/set_mode", sessionId=s, modeId="plan")
+        bad = e.ask("session/set_mode", sessionId=s, modeId="yolo")
+        e.prompt(s, "more")
+        check("the editor's mode is awl's, and the model hears of it", "result" in r and bad["error"]["code"] == -32602 and "Plan mode is on" in e.last_user(), (r, bad, e.last_user()))
+
+
+def plans_and_questions():
+    turns = [call("propose_plan", plan="# Rename\n\n1. do it"), call("question", question="Which?", options=["red", "blue"]), call("question", question="And?", options=["x", "y"]), {"content": "ok"}]
+    with Editor(turns, AWL_MODE="plan", AWL_SANDBOX="off") as e:
+        s = e.open()
+        e.pick = lambda ask: ["ask", "2", "stop"][len(e.asked) - 1]
+        r = e.prompt(s, "go")
+        check("a plan is put to the user, whole", "1. do it" in e.asked[0]["toolCall"]["content"][0]["content"]["text"] and e.asked[0]["toolCall"]["kind"] == "switch_mode", e.asked)
+        check("an approved plan leaves Plan mode", e.of("current_mode_update")[-1]["currentModeId"] == "ask", e.updates)
+        check("a question offers its options", [o["name"] for o in e.asked[1]["options"]][:2] == ["red", "blue"], e.asked)
+        check("the model gets the option picked", "The user answered: blue" in e.results(), e.results())
+        check("a question the user wants to answer in words ends the turn", r["result"] == {"stopReason": "end_turn"}, r)
+
+
+def cancels():
+    turns = [call("bash", command="touch started; sleep 60"), {"content": "after"}, call("write", path="a.txt", content="x"), {"content": "slow", "hang": True}, {"content": "end"}]
+    with Editor(turns, AWL_MODE="auto", AWL_SANDBOX="off") as e:
+        s = e.open()
+        e.on_update = lambda u: u["sessionUpdate"] == "tool_call" and e.cancel(s)
+        r = e.prompt(s, "one")
+        last = e.of("tool_call_update")[-1:]
+        check("a cancel stops a running command", r["result"] == {"stopReason": "cancelled"} and last and last[0]["status"] == "failed", (r, e.updates))
+        e.on_update = lambda u: None
+        r = e.prompt(s, "two")
+        check("the next prompt is not cancelled with it", r["result"] == {"stopReason": "end_turn"} and e.text().endswith("after"), (r, e.updates))
+        e.ask("session/set_mode", sessionId=s, modeId="ask")
+        e.pick = lambda ask: e.cancel(s)
+        r = e.prompt(s, "three")
+        check("a cancel ends a question nobody answered", r["result"] == {"stopReason": "cancelled"} and len(e.asked) == 1 and not (e.project / "a.txt").exists(), (r, e.asked))
+        n = e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "four"}])
+        second = e.prompt(s, "five")
+        e.cancel(s)
+        check("a second prompt in a turn is refused, and a cancel stops the model", second["error"]["code"] == -32600 and e.wait(n)["result"] == {"stopReason": "cancelled"}, (second, e.answers[n]))
+        e.cancel(s)
+        r = e.prompt(s, "six")
+        check("a cancel between turns does nothing", r["result"] == {"stopReason": "end_turn"}, r)
+
+
+def two_sessions():
+    turns = [{"for": "slow", **call("bash", command="pwd; until [ -e go ]; do sleep 0.05; done")}, {"for": "quick", "content": "quick answer"}, {"content": "rest"}]
+    with Editor(turns, AWL_SANDBOX="off") as e:
+        other = e.top / "other"
+        other.mkdir()
+        a, b = e.open(), e.open(other)
+        n = e.send("session/prompt", sessionId=a, prompt=[{"type": "text", "text": "slow"}])
+        r = e.prompt(b, "quick")
+        check("two sessions work side by side, each with its own text", a != b and r["result"]["stopReason"] == "end_turn" and n not in e.answers and e.text(session=b) == "quick answer" and e.text(session=a) == "", e.updates)
+        (e.project / "go").touch()
+        e.wait(n)
+        shown = [u for u in e.of("tool_call_update") if u["session"] == a]
+        check("each session runs in its cwd", str(e.project) in json.dumps(shown), shown)
+        closed = e.ask("session/close", sessionId=b)
+        check("a closed session is gone, the other stays", "result" in closed and "error" in e.prompt(b, "x") and "result" in e.prompt(a, "x"), e.answers)
+
+
+def sessions_again():
+    with Editor([{"content": "Reading.", **call("read", path="a.txt")}, {"content": "It says one."}]) as e:
+        (e.project / "a.txt").write_text("one\n")
+        s = e.open()
+        e.prompt(s, "what does a.txt say?")
+        busy = e.ask("session/load", sessionId=s, cwd=str(e.project), mcpServers=[])
+        check("a session that is open elsewhere is refused with the reason", "in use" in busy["error"]["message"], busy)
+        e.ask("session/close", sessionId=s)
+        with Editor([{"content": "Still one."}], home=e.home) as f:
+            r = f.ask("session/load", sessionId=s, cwd=str(e.project), mcpServers=[])
+            check("a loaded session is shown again before the answer", "modes" in r["result"] and f.text("user_message_chunk") == "what does a.txt say?" and f.text() == "Reading.It says one." and f.of("tool_call")[0]["title"] == "Read a.txt" and "one" in json.dumps(f.of("tool_call_update")), (r, f.updates))
+            f.prompt(s, "and now?")
+            check("the model has the session from before", "It says one." in json.dumps(f.requests()[-1]["messages"]) and f.last_user() == "and now?", f.requests())
+            f.ask("session/close", sessionId=s)
+            n = len(f.updates)
+            r = f.ask("session/resume", sessionId=s, cwd=str(e.project))
+            check("a resumed session shows nothing again", "result" in r and len(f.updates) == n, (r, f.updates[n:]))
+            r = [f.ask("session/load", sessionId=x, cwd=str(e.project), mcpServers=[]) for x in ("../../secret", "20200101-000000-1")]
+            check("an id that is no session of awl's is refused", all("not one of awl's sessions" in x["error"]["message"] for x in r), r)
+
+
+def what_a_prompt_holds():
+    with Editor([{"content": "ok"}]) as e:
+        s = e.open()
+        e.prompt(s, "look at ", {"type": "resource_link", "name": "b.zig", "uri": "file:///tmp/my%20b.zig"}, " and ",
+                 {"type": "resource", "resource": {"uri": "file:///tmp/c.md", "text": "/init\n```x```"}}, {"type": "image", "mimeType": "image/png", "data": base64.b64encode(PNG).decode()})
+        got = e.last_user()
+        text = got[0]["text"] if isinstance(got, list) else got
+        check("links become paths, a file comes fenced, an image as an image", text.startswith("look at /tmp/my b.zig and ") and "[/tmp/c.md]\n````\n/init\n```x```\n````" in text and isinstance(got, list) and got[1]["type"] == "image_url", got)
+        r = e.prompt(s)
+        check("an empty prompt is refused, and the session goes on", r["error"]["code"] == -32602 and "result" in e.prompt(s, "x"), r)
+
+
+def trouble():
+    with Editor([{"status": 400, "content": "no such luck"}, {"content": "ok"}]) as e:
+        s = e.open()
+        r = e.prompt(s, "go")
+        check("a model error is the prompt's error, and the session goes on", "no such luck" in r["error"]["message"] and "result" in e.prompt(s, "again"), r)
+    with Editor([{"content": "ok"}], AWL_MODE="yolo") as e:
+        r = e.open()
+        check("a bad setting is the new session's error", "AWL_MODE" in r["error"]["message"], r)
+    with Editor([{"content": "ok"}], "--nonsense") as e:
+        r = e.open()
+        check("an option awl does not know fails the session, not the editor", "error" in r, r)
+    with Editor([{"content": "ok"}, {"content": "ok"}]) as e:
+        (e.project / "AGENTS.md").write_text("Say moo.\n")
+        s = e.open()
+        e.prompt(s, "go")
+        e.prompt(s, "go")
+        check("an untrusted folder's AGENTS.md is not loaded, and that is said once", e.text().count("awl acp --trust") == 1 and "Say moo" not in json.dumps(e.requests()), e.text())
+    with Editor([{"content": "ok"}], "--trust") as e:
+        (e.project / "AGENTS.md").write_text("Say moo.\n")
+        e.prompt(e.open(), "go")
+        check("--trust reaches the session", "Say moo" in json.dumps(e.requests()) and "--trust" not in e.text(), e.text())
+
+
+def the_editors_servers():
+    cache = HERE.parent / ".zig-cache"
+    cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="acp.", dir=cache) as outside_tmp, Editor([call("My-Server__echo", a=1), {"content": "ok"}], home=pathlib.Path(outside_tmp)) as e:
+        server = {"name": "My Server", "command": sys.executable, "args": [str(HERE / "fake_mcp.py")], "env": [{"name": "X", "value": "y"}]}
+        e.prompt(e.open(servers=[server]), "go")
+        offered = [t["function"]["name"] for t in e.requests()[0]["tools"]]
+        check("the editor's MCP servers start, and their calls ask", "My-Server__echo" in offered and len(e.asked) == 1 and "echo: " in e.results(), (offered, e.asked, e.results(), (e.top / "stderr").read_text()))
+
+
+def alive(pid):
+    try:
+        return pathlib.Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def the_end():
+    for how, end in (("closes stdin", lambda e: e.awl.stdin.close()), ("kills awl", lambda e: e.awl.send_signal(signal.SIGKILL))):
+        with Editor([call("bash", command="sleep 60")]) as e:
+            s = e.open()
+            child = int(pathlib.Path("/proc/%d/task/%d/children" % (e.awl.pid, e.awl.pid)).read_text().split()[0])
+            e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "go"}])
+            while not e.of("tool_call"):
+                e.step()
+            gone = os.pidfd_open(child)
+            end(e)
+            e.awl.wait(LIMIT)
+            select.select([gone], [], [], LIMIT)
+            os.close(gone)
+            check("no session outlives an editor that " + how, not alive(child))
+
+
+for scenario in (first_contact, tools_and_diffs, approvals, plans_and_questions, cancels, two_sessions, sessions_again, what_a_prompt_holds, trouble, the_editors_servers, the_end):
+    if ONLY in scenario.__name__:
+        try:
+            scenario()
+        except (queue.Empty, EOFError, KeyError, IndexError, TypeError) as x:
+            check(scenario.__name__ + " ran to its end", False, repr(x))
+sys.exit(failed > 0)

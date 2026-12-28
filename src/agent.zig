@@ -1690,6 +1690,10 @@ pub fn promptOf(i: usize) marked.Text {
     return if (i < n_msgs and i < max_index) .{ .bytes = recs[i].prompt } else no_prompt;
 }
 
+pub fn byAwl(i: usize) bool {
+    return i < max_index and recs[i].awl;
+}
+
 fn promptRecord(by: []const u8, note_lines: usize) void {
     const w = session.event(.prompt, sys.wallMs()) orelse return;
     w.print(",\"note_lines\":{d},\"by\":\"{s}\"", .{ note_lines, if (tools.subagent and std.mem.eql(u8, by, "user")) "parent" else by });
