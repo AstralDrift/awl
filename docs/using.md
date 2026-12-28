@@ -67,7 +67,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits, in this conversation |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
-| `/expand [N]` | a tool output or a diff in full: the last one, or number N (a row that was cut names it) |
+| `/expand [N]` | a tool output or a diff in full: the last one, or number N (a row that was cut names it); with N also a [long prompt](#the-screen), and without it the last long prompt while there is no output yet |
 | `/view [NAME]` | how much of the work shows: `compact`, `normal`, `detailed` or `behind` ([Views](#views)) |
 | `/think [VIEW]` | how much of the model's reasoning shows: `off`, `peek` or `full`; `/think last` prints the last turn's thoughts in full |
 | `/context` | context use, the system prompt in use and files touched |
@@ -113,7 +113,7 @@ and `AWL_VIEW` sets the one awl starts with.
 Context resets, retries and withheld credentials are noted in every view. awl draws inline, so a
 change applies to what is printed from then on: rows already printed belong to the terminal and stay as
 they are, and so does the conversation in full-screen mode. `/expand` prints the last tool output whole in
-any view, `/expand N` an earlier one by its number. A view is a display choice only: the model is sent the same bytes in all of them. `awl -p` ignores it.
+any view, `/expand N` an earlier one by its number. A long prompt of yours shows whole in `detailed` and `behind`. A view is a display choice only: the model is sent the same bytes in all of them. `awl -p` ignores it.
 
 ## Thinking
 
@@ -200,7 +200,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   fixed input and status line (PgUp/PgDn or the mouse wheel; an arrow at the top right says how
   far up you are, what you read stays in place while output arrives, and End returns to the newest). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
   is the terminal's own selection. In a wide window replies and thinking wrap at 100 columns, while code,
-  tables and tool output use the full width. Leaving it prints the conversation on the normal screen, so
+  tables and tool output use the full width. A click on `Show more` under a long prompt opens it in place, and one on `Show less` folds it
+  again. Leaving it prints the conversation on the normal screen, so
   it stays in the scrollback.
 - Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
   scrollback and its selection works as always, and text you highlight in awl's terminal also
@@ -222,7 +223,10 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 - Pasted text is only ever text: no key, command or answer in it runs, and only Enter sends
   (what holds when the terminal does not mark its pastes, and all limits: [docs/paste.md](paste.md)). A long
   paste is one item in the prompt. Typed text or dictation taller than the screen is shown as a window around the cursor; Ctrl-G opens all
-  of it in `$EDITOR`, and sending prints it once.
+  of it in `$EDITOR`.
+- A prompt that takes more than 8 rows shows its first 6 once it is sent, and a row that says how many more there are and which
+  `/expand N` prints it whole. In full-screen mode you can click that row. The model always gets the whole prompt. The last prompt of a conversation you go on
+  with is shown the same way, in every view.
 - `/copy` goes through the terminal (OSC 52), so it works in kitty, foot, ghostty and alacritty,
   and over ssh.
 - Colors follow the active Omarchy theme and change with it (from the next prompt). `NO_COLOR`

@@ -187,6 +187,7 @@ fn enterFull() void {
 /// Back to the normal screen, and print there what was shown, so it stays in the scrollback.
 fn leaveFull() void {
     if (!screen.on) return;
+    ui.closeFolds();
     screen.on = false;
     ui.redraw = null;
     out(vector.hide());
@@ -321,7 +322,7 @@ fn scrollKey(s: []const u8) bool {
                 var b = Buf.init(64 << 20); // reserved, not used: pages come as the text needs them
                 defer b.free();
                 screen.selection(&b);
-                if (b.len > 0) copy(b.items());
+                if (b.len > 0) copy(b.items()) else if (screen.clicked()) |no| ui.toggleFold(no);
             } else screen.press(x, y),
             32 => screen.drag(x, y),
             else => {},
@@ -2480,12 +2481,7 @@ fn recap() void {
     defer reply.free();
     agent.lastExchange(&prompt_, &reply);
     const t = std.mem.trim(u8, promptText(prompt_.items()), " \n");
-    if (t.len > 0) {
-        var end: usize = 0;
-        for (0..10) |_| end = std.mem.indexOfScalarPos(u8, t, @min(end + 1, t.len), '\n') orelse t.len;
-        ui.userEcho(.{ .bytes = t[0..end] });
-        if (end < t.len) ui.note("  … {d} more lines", .{std.mem.count(u8, t[end + 1 ..], "\n") + 1});
-    }
+    if (t.len > 0) ui.userEchoOfBefore(.{ .bytes = t });
     if (reply.len > 0) ui.content(reply.items());
     ui.endMessage();
 }

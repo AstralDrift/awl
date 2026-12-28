@@ -763,4 +763,5 @@ test {
     _ = @import("quota_test.zig");
     _ = @import("approve_test.zig");
     _ = @import("gonames_test.zig");
+    _ = @import("screen_test.zig");
 }
