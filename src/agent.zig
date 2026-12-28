@@ -1690,6 +1690,10 @@ pub fn promptOf(i: usize) marked.Text {
     return if (i < n_msgs and i < max_index) .{ .bytes = recs[i].prompt } else no_prompt;
 }
 
+pub fn byAwl(i: usize) bool {
+    return i < max_index and recs[i].awl;
+}
+
 fn promptRecord(by: []const u8, note_lines: usize) void {
     const w = session.event(.prompt, sys.wallMs()) orelse return;
     w.print(",\"note_lines\":{d},\"by\":\"{s}\"", .{ note_lines, if (tools.subagent and std.mem.eql(u8, by, "user")) "parent" else by });
@@ -1885,6 +1889,7 @@ fn wrapBudget(o: *Buf) void {
 
 /// Messages the user typed while the agent worked; taken before each later step.
 pub var steer: ?*const fn () ?marked.Text = null;
+pub var stop: ?*const fn () bool = null;
 
 /// The last run, for the summary line and notifications.
 pub var run_secs: f64 = 0;
@@ -1894,10 +1899,10 @@ pub fn run() Outcome {
     const t0 = sys.nowNs();
     const stopped = cancelled_before_start;
     cancelled_before_start = false;
-    if (!stopped) addMcpTools();
+    const halted = stopped or (!addMcpTools() and stop != null) or (if (stop) |f| f() else false);
     const files0 = tools.files_changed.n;
     const used0 = token_use;
-    var o = if (stopped) notStarted() else runSteps();
+    var o = if (halted) notStarted() else runSteps();
     if (o == .failed and answerKept(false)) o = answerStands(@import("summary.zig").lastError());
     const printed = put_off and ui.oneshot;
     if (printed) {
@@ -1942,16 +1947,17 @@ fn notStarted() Outcome {
 /// and have had the time since to boot (mcp.ready waits for the rest). Once; the request's tool
 /// list stays the same from then on, so the server's cached prefix holds.
 var mcp_added = false;
-fn addMcpTools() void {
-    if (mcp_added) return;
+fn addMcpTools() bool {
+    if (mcp_added) return true;
     mcp_added = true;
     const mcp = @import("mcp.zig");
-    mcp.ready();
-    if (mcp.count() == 0) return;
+    const waited = mcp.ready();
+    if (mcp.count() == 0) return waited;
     var t = Buf.init(1 << 20);
     defer t.free();
     mcp.schema(&t);
     setPart(.mcp, t.items());
+    return waited;
 }
 
 fn answerKept(empty_came: bool) bool {
@@ -2034,6 +2040,10 @@ fn runSteps() Outcome {
             why = .deadline;
             break;
         }
+        if (step > 0) if (stop) |f| if (f()) {
+            ui.interrupted();
+            return .cancelled;
+        };
         if (step > 0) if (steer) |f| if (f()) |text| {
             ui.userEcho(text);
             say(text, "steer");
