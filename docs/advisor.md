@@ -51,8 +51,7 @@ When `AWL_ADVISOR_URL` names another server, awl's own `AWL_KEY`, `AWL_KEY_CMD` 
 
 ## A headless command
 
-    export AWL_ADVISOR_CMD='gemini -p'               # or: agy -p --model gemini-3.8-pro-high, claude -p
-    export AWL_ADVISOR_CMD='claude -p --model opus'
+    export AWL_ADVISOR_CMD='gemini -p'               # or: agy -p --model gemini-3.8-pro-high
 
 The command is yours, so it runs as you would run it: through `/bin/sh -c`, outside the sandbox,
 with your environment minus awl's `AWL_*` settings. The model's text reaches it only on stdin and

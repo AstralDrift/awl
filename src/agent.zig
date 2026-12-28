@@ -2230,8 +2230,6 @@ fn runSteps() Outcome {
                 answer.add(ui.reply.items());
                 noAnswerWaits();
             }
-            // A background job or agent that finished is told now, and the model goes on (as Claude
-            // Code does). With nobody to come back (-p, --bg, --sub), awl waits for the next one.
             tools.reapJobs(&out, false);
             if (out.len == 0 and wait_jobs and !waited_out and tools.jobsRunning() > 0) {
                 const most = workWait();

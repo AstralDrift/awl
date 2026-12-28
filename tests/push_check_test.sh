@@ -71,7 +71,7 @@ own=$(who)
 git config --global user.email noreply@anthropic.com
 says "the project's identity, set by hand over an agent's, is unsigned too" pass "unsigned, and not as the agent" tests/push_check.sh --install
 git config --unset commit.gpgsign
-git config --unset user.email && git config user.name Claude
+git config --unset user.email && git config user.name Agent
 says "an agent's identity gives way to the project's" pass "this clone commits as AstralDrift" tests/push_check.sh --install
 if [ "$(who)" = "$(git config user.name; git config user.email; echo false)" ] && [ "$(head -n 2 <<<"$own")" = "$(who | head -n 2)" ]; then yes "for this clone, and nothing is signed with its key"; else no "for this clone, and nothing is signed with its key" "$(who)"; fi
 git config --unset commit.gpgsign

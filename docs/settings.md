@@ -80,7 +80,7 @@ Each setting is an environment variable, or a line in `~/.config/awl/settings`. 
 | `AWL_ADVISOR_URL` | awl's server | the advisor's server, in `AWL_URL`'s form; awl's own key does not go there |
 | `AWL_ADVISOR_KEY` | unset | the advisor's bearer token |
 | `AWL_ADVISOR_KEY_CMD` | unset | a command that prints the advisor's token |
-| `AWL_ADVISOR_CMD` | unset | a headless command used as the advisor instead (`gemini -p`, `claude -p`): the prompt on stdin, the answer on stdout |
+| `AWL_ADVISOR_CMD` | unset | a headless command used as the advisor instead (`gemini -p`): the prompt on stdin, the answer on stdout |
 | `AWL_ADVISOR_MAX` | `3` | advisor calls per prompt |
 | `AWL_MODELS` | unset | comma-separated models that Ctrl-P cycles through |
 | `AWL_THINK_BUDGET` | unset | `N`: send `custom_params: {thinking_budget: N}` (SGLang started with `--enable-strict-thinking` ends reasoning after N tokens) |
@@ -110,7 +110,7 @@ a whole number means 15.
 ## MCP servers
 
 awl can use the tools of [Model Context Protocol](https://modelcontextprotocol.io) servers that run
-on this machine (stdio). Their config is the `mcpServers` shape that Claude Desktop, Cursor and
+on this machine (stdio). Their config is the `mcpServers` shape that Cursor and
 others use, so an existing one can be pasted as it is:
 
     {
