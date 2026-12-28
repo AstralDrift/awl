@@ -569,8 +569,16 @@ fn placeOf(comptime s: []const u8, comptime mark: []const u8) usize {
 }
 const jobs_end = "awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it";
 const jobs_go_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs";
+const sub_runs = "reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files.";
+const sub_reads = "can only read files (commands run only in the OS sandbox, and there is none here), and returns only its final answer, so its reading costs your context nothing. For reading many files: it cannot search, so name them.";
 fn addSchema(tool: Tool, out: *Buf) void {
     switch (tool) {
+        .agent => if (sandbox.on) out.add(schema_agent) else {
+            const at = comptime placeOf(schema_agent, sub_runs);
+            out.add(schema_agent[0..at]);
+            out.add(sub_reads);
+            out.add(schema_agent[at + sub_runs.len ..]);
+        },
         .bash => {
             const jobs_at = comptime placeOf(schema_bash, jobs_end);
             const after_last_property = comptime schema_bash.len - "},\"required\":[\"command\"]}}}".len;
@@ -734,7 +742,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
     } else if (tool == .edit) {
-        const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
+        const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: ?std.json.Value = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         if (cannotBePath(path, out) or outside(path, out)) {
@@ -757,7 +765,21 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             n += 1;
         }
         if (n == 0) return badArgs(out, name, args, &r);
-        if (p.replace_all and n == 1) {
+        var all = p.replace_all;
+        for (p.edits orelse &.{}) |e| switch (e.replace_all orelse .null) {
+            .null => {},
+            .bool => |b| all = all or b,
+            .string => |x| if (std.mem.eql(u8, x, "true")) {
+                all = true;
+            } else if (!std.mem.eql(u8, x, "false")) return badArgs(out, name, args, &r),
+            else => return badArgs(out, name, args, &r),
+        };
+        if (all and n > 1) {
+            out.print("replace_all takes one old_string per call, and this call has {d}. No changes were made. Send each old_string to replace everywhere in a call of its own.", .{n});
+            sum(&r, name, "{s} ({d} changes)", .{ path, n });
+            return r;
+        }
+        if (all) {
             sum(&r, name, "{s} (all)", .{path});
             if (showsBefore(path) and !preview(path, pairs[0..1], true, out)) return r;
             if (try guarded(name, path, out)) return r;
@@ -3417,6 +3439,30 @@ pub fn isGuarded(path: []const u8) bool {
 }
 var dry = false;
 
+fn sayPlaces(bytes: []const u8, old: []const u8, path: []const u8, out: *Buf) void {
+    var named: [5]usize = undefined;
+    var places: usize = 0;
+    var lines: usize = 0;
+    var line: usize = 1;
+    var last: usize = 0;
+    var seen: usize = 0;
+    var pos: usize = 0;
+    const step = if (std.mem.count(u8, bytes, old) > 1) old.len else 1;
+    while (std.mem.indexOfPos(u8, bytes, pos, old)) |i| : (pos = i + step) {
+        line += std.mem.count(u8, bytes[seen..i], "\n");
+        seen = i;
+        places += 1;
+        if (line != last) {
+            if (lines < named.len) named[lines] = line;
+            lines += 1;
+            last = line;
+        }
+    }
+    out.print("old_string matches {d} places in {s}, on line{s} ", .{ places, path, if (lines == 1) "" else "s" });
+    for (named[0..@min(lines, named.len)], 0..) |n, k| out.print("{s}{d}", .{ if (k == 0) "" else ", ", n });
+    if (lines > named.len) out.print(" and {d} more", .{lines - named.len});
+}
+
 fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool, out: *Buf) bool {
     var at: [max_edits]usize = undefined; // match offset per pair
     for (pairs, 0..) |p, k| {
@@ -3430,8 +3476,9 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
         };
         if (std.mem.indexOfPos(u8, bytes, i + 1, p.old) != null) {
             editLabel(k, pairs.len, out);
-            out.print("old_string matches {d} places in {s}. Add surrounding lines to make it unique.", .{ std.mem.count(u8, bytes, p.old), path });
-            if (pairs.len > 1) out.add(" No changes were made.");
+            sayPlaces(bytes, p.old, path, out);
+            out.add(". Add surrounding lines to make it unique, or change them all with replace_all: true");
+            out.add(if (pairs.len > 1) " in a call of its own. No changes were made." else ".");
             return false;
         }
         at[k] = i;
@@ -5715,7 +5762,8 @@ test "edit: several changes in one call, all or nothing" {
     // ambiguous old_string names the edit
     out.reset();
     try t.expect(!editFile(f, &.{ .{ .old = "c = 3", .new = "C" }, .{ .old = " = ", .new = "=" } }, &out));
-    try t.expect(std.mem.startsWith(u8, out.items(), "edit 2 of 2: old_string matches 5 places"));
+    var want: [400]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&want, "edit 2 of 2: old_string matches 5 places in {s}, on lines 1, 2, 3, 4, 5. Add surrounding lines to make it unique, or change them all with replace_all: true in a call of its own. No changes were made.", .{f}), out.items());
     try t.expectEqualStrings("a = 10\na2 = 11\nb = 2\nc = 3\nd = 40\n", try sys.readFile(f, &fb));
 }
 
@@ -5884,6 +5932,22 @@ test "the tools sent to the model are read, write, edit, bash, fetch, todo, agen
     }
 }
 
+test "the agent tool says what a subagent may do: commands in the sandbox, reading alone without it" {
+    const was = sandbox.on;
+    defer sandbox.on = was;
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    for ([_]bool{ true, false }) |on| {
+        sandbox.on = on;
+        out.reset();
+        addSchema(.agent, &out);
+        try t.expectEqual(on, std.mem.indexOf(u8, out.items(), "reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files.") != null);
+        try t.expectEqual(!on, std.mem.indexOf(u8, out.items(), "can only read files (commands run only in the OS sandbox, and there is none here), and returns only its final answer, so its reading costs your context nothing. For reading many files: it cannot search, so name them.") != null);
+        const v = try std.json.parseFromSlice(std.json.Value, t.allocator, out.items(), .{});
+        v.deinit();
+    }
+}
+
 test "every tool on offer is one isTool knows, the unknown tool's text lists and refused arguments describe" {
     const model, const path, const gcp = .{ advisor.model, agy.path, quota.gcp };
     defer {
@@ -5953,6 +6017,55 @@ test "edit replace_all" {
     out.reset();
     try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"q\",\"new_string\":\"Q\",\"replace_all\":true}}", .{f}), &out)).ok);
     try t.expect(std.mem.indexOf(u8, out.items(), "replaced 5 occurrences in ") != null and std.mem.indexOf(u8, out.items(), " (the first 3 shown):\n1→Q\n\n3→\nQ\n\n6→\nQ\n\n") != null);
+    var want: [400]u8 = undefined;
+    for ([_][3][]const u8{
+        .{ "x\nq q\nq\n", "3 places", "lines 2, 3" },
+        .{ "x\nq q\n", "2 places", "line 2" },
+        .{ "q\n" ** 8, "8 places", "lines 1, 2, 3, 4, 5 and 3 more" },
+    }) |c| {
+        out.reset();
+        try t.expect(write(f, &.{c[0]}, &out));
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"q\",\"new_string\":\"Q\"}}", .{f}), &out)).ok);
+        try t.expectEqualStrings(try std.fmt.bufPrint(&want, "old_string matches {s} in {s}, on {s}. Add surrounding lines to make it unique, or change them all with replace_all: true.", .{ c[1], f, c[2] }), out.items());
+    }
+    for ([_][3][]const u8{
+        .{ "a\n\n\n\n\nb\n\nc", "\n\n", "3 places in f, on lines 1, 3, 6" },
+        .{ "x\n        y\n", "    ", "2 places in f, on line 2" },
+        .{ "x\naaa", "aa", "2 places in f, on line 2" },
+    }) |c| {
+        out.reset();
+        sayPlaces(c[0], c[1], "f", &out);
+        try t.expectEqualStrings(c[2], out.items()["old_string matches ".len..]);
+    }
+    out.reset();
+    try t.expect(write(f, &.{"q\nq\nz\n"}, &out));
+    const q = "{\"old_string\":\"q\",\"new_string\":\"Q\"";
+    const z = "{\"old_string\":\"z\",\"new_string\":\"Z\"}";
+    for ([_][2][]const u8{ .{ "\"replace_all\":true,", q ++ "}," ++ z }, .{ "", q ++ ",\"replace_all\":true}," ++ z }, .{ "\"replaceAll\":true,", z ++ "," ++ z } }) |c| {
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",{s}\"edits\":[{s}]}}", .{ f, c[0], c[1] }), &out)).ok);
+        try t.expectEqualStrings("replace_all takes one old_string per call, and this call has 2. No changes were made. Send each old_string to replace everywhere in a call of its own.", out.items());
+        try t.expectEqualStrings("q\nq\nz\n", try sys.readFile(f, &fb));
+    }
+    for ([_][]const u8{ "null", "false", "\"false\"" }) |no| {
+        out.reset();
+        try t.expect(write(f, &.{"q\nz\n"}, &out));
+        try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":{s}}},{s}]}}", .{ f, q, no, z }), &out)).ok);
+        try t.expectEqualStrings("Q\nZ\n", try sys.readFile(f, &fb));
+    }
+    for ([_][]const u8{ "0", "\"False\"", "[]" }) |odd| {
+        out.reset();
+        try t.expect(write(f, &.{"q\nq\n"}, &out));
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":{s}}}]}}", .{ f, q, odd }), &out)).ok);
+        try t.expect(std.mem.startsWith(u8, out.items(), "invalid arguments for edit: a field has the wrong type"));
+        try t.expectEqualStrings("q\nq\n", try sys.readFile(f, &fb));
+    }
+    out.reset();
+    try t.expect(write(f, &.{"q\nq\nz\n"}, &out));
+    try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":true}}]}}", .{ f, q }), &out)).ok);
+    try t.expectEqualStrings("Q\nQ\nz\n", try sys.readFile(f, &fb));
 }
 
 test "an edit's result shows the changed lines as the file now reads" {
