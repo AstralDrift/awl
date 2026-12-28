@@ -25,10 +25,17 @@ pub const version_line = version ++ " (" ++ build_options.commit[0..@min(7, buil
 // Release builds drop std's stack-trace machinery (DWARF, ELF, Io): it was most of the binary.
 pub const panic = if (@import("builtin").mode == .Debug) std.debug.FullPanic(std.debug.defaultPanic) else std.debug.FullPanic(shortPanic);
 pub const std_options: std.Options = .{ .enable_segfault_handler = false, .signal_stack_size = null };
+var own_pid: linux.pid_t = 0;
+var first_panic: ?[]const u8 = null;
+var put_back: *const fn () void = &tui.restore;
 fn shortPanic(msg: []const u8, _: ?usize) noreturn {
-    tui.restore();
+    const cause = first_panic orelse msg;
+    if (first_panic == null) {
+        first_panic = msg;
+        if (linux.getpid() == own_pid) put_back();
+    }
     sys.writeAll(sys.stderr, "awl: panic: ") catch {};
-    sys.writeAll(sys.stderr, msg) catch {};
+    sys.writeAll(sys.stderr, cause) catch {};
     sys.writeAll(sys.stderr, "\n") catch {};
     sys.exit(134);
 }
@@ -171,6 +178,7 @@ fn takeArg(arg: [*:0]const u8) []const u8 {
 }
 
 pub fn main(init: std.process.Init.Minimal) u8 {
+    own_pid = linux.getpid();
     sys.exit(run(init));
 }
 
@@ -331,7 +339,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (!auth.init(agent.cfg.url, &agent.cfg.key, gatewayKey(&key_b))) die("no token for {s}: {s}", .{ agent.cfg.url.name, auth.detail });
     // Numeric settings: a value that is not a whole number is a mistake, not a default (exit 2,
     // like a bad AWL_MODE), so an embedder's typo cannot run 10000 steps or 65536 tokens unnoticed.
-    llm.think_max = 4 * num("AWL_THINK_MAX", usize, 0);
+    llm.think_max = 4 *| num("AWL_THINK_MAX", usize, 0);
     agent.max_steps = num("AWL_MAX_STEPS", usize, agent.default_max_steps);
     if (agent.max_steps == 0) die("AWL_MAX_STEPS must be at least 1", .{});
     agent.max_retries = num("AWL_RETRIES", u32, 5);
@@ -727,7 +735,35 @@ pub fn gatewayKey(buf: []u8) ?[]const u8 {
     return if (k.len > 0) k else null;
 }
 
+fn panicsToo() void {
+    sys.writeAll(sys.stderr, "restored\n") catch unreachable;
+    shortPanic("second", null);
+}
+
+test "a panic puts the terminal back once, in awl's own process alone, and says the first cause" {
+    for ([_]bool{ true, false }) |own| {
+        var p: [2]i32 = undefined;
+        _ = try sys.check(linux.pipe2(&p, .{ .CLOEXEC = true }));
+        defer sys.close(p[0]);
+        const pid = linux.fork();
+        if (pid == 0) {
+            _ = linux.dup2(p[1], sys.stderr);
+            own_pid = if (own) linux.getpid() else linux.getppid();
+            put_back = &panicsToo;
+            shortPanic("first", null);
+        }
+        sys.close(p[1]);
+        var b: [64]u8 = undefined;
+        const said = b[0..try sys.fill(p[0], &b)];
+        var status: u32 = 0;
+        _ = try sys.check(linux.wait4(@intCast(pid), &status, 0, null));
+        try std.testing.expectEqualStrings(if (own) "restored\nawl: panic: first\n" else "awl: panic: first\n", said);
+        try std.testing.expectEqual(134, linux.W.EXITSTATUS(status));
+    }
+}
+
 test {
+    _ = @import("main.zig");
     _ = @import("plan.zig");
     _ = @import("propose_test.zig");
     _ = @import("wrap.zig");
