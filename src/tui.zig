@@ -72,6 +72,7 @@ pub fn restore() void {
     settle(false);
     terminal.lend();
     sys.event = null;
+    reports = false;
     if (front) {
         _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
         out("\x1b[?2004l");
@@ -138,6 +139,41 @@ pub var start_full = false; // awl --full / AWL_FULL=1
 /// place that turns them on or off.
 const mouse_on = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const mouse_off = "\x1b[?1000l\x1b[?1002l\x1b[?1006l";
+
+var reports = false;
+var stop_pid: linux.pid_t = 0;
+
+fn catchStop() void {
+    var was: linux.Sigaction = undefined;
+    if (linux.errno(linux.sigaction(.TSTP, null, &was)) != .SUCCESS or was.handler.handler == linux.SIG.IGN) return;
+    reports = true;
+    stop_pid = linux.getpid();
+    setStop(.{ .handler = &stopping });
+}
+
+fn setStop(handler: @FieldType(linux.Sigaction, "handler")) void {
+    _ = linux.sigaction(.TSTP, &.{ .handler = handler, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART }, null);
+}
+
+fn stopping(_: linux.SIG) callconv(.c) void {
+    const ours = reports and linux.getpid() == stop_pid and terminal.inFront();
+    if (ours) tell("\x1b[?1004l\x1b[?2004l", mouse_off);
+    const stops = terminal.stops;
+    setStop(.{ .handler = linux.SIG.DFL });
+    _ = linux.kill(linux.getpid(), .TSTP);
+    var set = linux.sigemptyset();
+    linux.sigaddset(&set, .TSTP);
+    _ = linux.sigprocmask(linux.SIG.UNBLOCK, &set, null);
+    setStop(.{ .handler = &stopping });
+    if (ours and terminal.stops == stops) tell("\x1b[?1004h\x1b[?2004h", mouse_on);
+}
+
+fn tell(s: []const u8, mouse: []const u8) void {
+    var p = [1]linux.pollfd{.{ .fd = sys.stdout, .events = linux.POLL.OUT, .revents = 0 }};
+    if (sys.poll(&p, 1, 0) != 1) return;
+    _ = linux.write(sys.stdout, s.ptr, s.len);
+    if (screen.on) _ = linux.write(sys.stdout, mouse.ptr, mouse.len);
+}
 
 /// Full-screen mode on: the alternate screen, mouse reports with drags (SGR encoding), for the
 /// wheel and for copy on select.
@@ -362,6 +398,7 @@ pub fn repl() u8 {
     ui.row_log = null;
     if (agent.resumed) recap();
     out("\x1b[?1004h");
+    catchStop();
     sys.watchResize(&resized);
     var ed = Editor{ .text = text_mem };
     editor = &ed;
@@ -4004,6 +4041,7 @@ const Editor = struct {
         defer _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
         self.aside();
         // the editor gets the terminal as we found it
+        reports = false;
         out("\x1b[?2004l\x1b[?1004l");
         if (screen.on) {
             out(vector.hide());
@@ -4026,6 +4064,7 @@ const Editor = struct {
         terminal.takeBack();
         out("\x1b[?1004h");
         if (screen.on) out("\x1b[?1049h" ++ mouse_on); // the editor may have left the alternate screen
+        reports = true;
         const code = (st >> 8) & 0xff;
         if (linux.errno(pid) != .SUCCESS) {
             ui.note("the editor could not be started; the prompt is unchanged", .{});

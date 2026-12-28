@@ -13090,6 +13090,47 @@ def after_fg():
         end(t)
         return got
 
+    def reports_off(full):
+        """What awl asked the terminal to report is not left on for the shell."""
+        got, how = [], " --full" if full else ""
+        modes = [b"1004", b"2004"] + ([b"1000", b"1002", b"1006"] if full else [])
+        t = shell([slow], "--full" if full else "")
+        t.send("go\r")
+        up = t.until("WORKING")
+        for n, key in ((1, True), (2, False)):
+            up = stop(t, key) and up
+            before = t.out[:t.out.find(b"Stopped")]
+            left = [m for m in modes if b"\x1b[?%sl" % m not in before or before.rfind(b"\x1b[?%sh" % m) > before.rfind(b"\x1b[?%sl" % m)]
+            got.append(("Ctrl-Z%s: awl turns its focus, paste%s reports off for the shell, time %d" % (how, " and mouse" if full else "", n), up and not left, (left, before[-300:])))
+            up = fg(t) and up
+            got.append(("fg%s: ... and on again, time %d" % (how, n), up and all(t.out.rfind(b"\x1b[?%sh" % m) > t.out.rfind(b"\x1b[?%sl" % m) for m in modes), t.out[-300:]))
+        end(t)
+        # no shell to go back to: the kernel stops nothing, and the turn goes on with its reports
+        t = Tui([slow], args=("--full",) if full else ())
+        t.send("go\r")
+        up = t.until("WORKING")
+        t.send("\x1a", 0.5)
+        on = [m for m in modes if t.out.rfind(b"\x1b[?%sh" % m) > t.out.rfind(b"\x1b[?%sl" % m)]
+        got.append(("Ctrl-Z%s with no shell behind awl: it goes on, with its reports" % how, up and on == modes and open("/proc/%d/stat" % t.pid).read().rsplit(") ", 1)[1][0] in "SR", on))
+        t.close()
+        return got
+
+    def asked_after_fg(full):
+        """The turn is stopped before it asks; focus reports reach the shell meanwhile."""
+        got, how = [], " --full" if full else ""
+        t = shell([{"delay": 2, **bash("touch ran")}, {"content": "over"}], "--full" if full else "", AWL_MODE="ask")
+        t.send("go\r")
+        up = t.until("WORKING")
+        up = stop(t) and up
+        t.send("\x1b[O\x1b[I", 0.2)
+        up = fg(t) and up
+        up = t.until(ASKS) and up
+        t.send("\x1b[O\x1b[I", READ)
+        t.send("y")
+        got.append(("fg%s: a question asked after it is answered with one key" % how, t.until("over", 3) and up and os.path.exists(os.path.join(t.d, "ran")), t.out[-300:]))
+        end(t)
+        return got
+
     def asked_in_background():
         got = []
         h = Herdr()
@@ -13270,7 +13311,7 @@ def after_fg():
         end(t)
         return got
 
-    jobs = [lambda: turn(False), lambda: turn(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: picker(False), lambda: picker(True), lambda: background(False), lambda: background(True)]
+    jobs = [lambda: turn(False), lambda: turn(True), lambda: reports_off(False), lambda: reports_off(True), lambda: asked_after_fg(False), lambda: asked_after_fg(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: picker(False), lambda: picker(True), lambda: background(False), lambda: background(True)]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for got in pool.map(lambda job: job(), jobs):
             for name, good, why in got:
