@@ -14,6 +14,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import budget
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 AWL = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "zig-out/bin/awl")
 ONLY = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -215,7 +217,7 @@ for box in "off", "on":
         env = {"AWL_SANDBOX": box}
         ends = "setsid bash -c 'sleep 0.3; echo late; exit 7'", "true; setsid bash -c 'sleep 0.3; echo late; exit 7' # why", "setsid bash -c 'kill -SEGV $$'", f"{sys.executable} -c 'import os; os.setsid(); print(5)'"
         said = Run(*[bash(c) for c in ends], {"content": "x"}, env=env).results()
-        said = [re.sub(r"\n\[time \d+s of \d+s\]$", "", x) for x in said]
+        said = [budget.strip(x) for x in said]
         if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", said[0]):
             print("skip setsid PROG in the sandbox: bwrap does not start here")
             return
