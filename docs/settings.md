@@ -19,6 +19,7 @@ Each setting is an environment variable, or a line in `~/.config/awl/settings`. 
 - **The value** is the rest of the line, as it is: no `$NAME` and no `~`. Quotes around all of it are taken off, and
   `export` before the name is allowed. A comment has a line of its own.
 - **A line that is no setting** stops awl with its number (exit 2); so does a setting that is there twice.
+  `AWL_DOUBTS` is no setting any more since v0.11.0: remove its line.
 - **Where.** `$XDG_CONFIG_HOME/awl/settings`, else `~/.config/awl/settings`; up to 16 KB. The model's commands can neither
   read nor write it, and a file they could have written is not used ([safety.md](safety.md)): one in `/tmp`, in the
   project you start awl in (your home folder is fine), or behind a link in a folder of yours. awl then says so.
