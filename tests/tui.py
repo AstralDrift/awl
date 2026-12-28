@@ -11561,6 +11561,66 @@ def view_while_busy():
         t.close()
 
 
+def text_brought_back():
+    """What was being written is not lost to the prompts before it: Down, or a turn's end, has it."""
+    up, down, find = "\x1b[A", "\x1b[B", "\x12"
+
+    def last(x, n):
+        end = time.time() + 6
+        while len(x.reqs()) < n and time.time() < end:
+            time.sleep(0.03)
+        r = x.reqs()
+        return r[-1]["messages"][-1]["content"] if len(r) == n else "%d requests, not %d" % (len(r), n)
+
+    def idle(x):
+        """The title awl gives the terminal at its prompt: the folder with no mark of a turn before it."""
+        return "\x1b]2;" + os.path.basename(x.d)
+
+    x = Tui([{"content": "ANSWER%d." % n} for n in range(1, 9)])
+    for n, t in enumerate(("first one", "second one"), 1):
+        x.out = b""
+        x.send(t + "\r")
+        x.until("ANSWER%d." % n)
+        x.until(idle(x))
+    n = 2
+    for name, keys, want in (
+            ("Up twice and Down twice bring back the text being written", ("half a", up, up, down, down, " prompt", "\r"), "half a prompt"),
+            ("Ctrl-R, then Down, brings back what was typed", ("first", find, down, " and more", "\r"), "first and more"),
+            ("... also after a second Ctrl-R", ("one", find, find, down, " two", "\r"), "one two"),
+            ("Down stops at the text being written", ("kept", up, down, down, down, "\r"), "kept"),
+            ("an earlier prompt that was changed is there again after Up and Down", (up, " changed", up, down, "\r"), "kept changed"),
+            ("... and beside it the text that was written first", ("mine", up, " changed", up, down, down, "\r"), "mine")):
+        x.out = b""
+        for k in keys:
+            x.send(k, 0.12)
+        n += 1
+        got = last(x, n)
+        check("prompt: " + name, got == want, got)
+        x.until("ANSWER%d." % n)
+        x.until(idle(x))
+    x.close()
+
+    def ended(name, keys, want, stop=""):
+        x = Tui([{"delay": 1.5, "content": "ANSWER1."}, {"content": "ANSWER2."}, {"content": "ANSWER3."}])
+        x.send("go\r")
+        x.until("WORKING")
+        x.out = b""
+        for k in keys:
+            x.send(k, 0.1)
+        ran = "ANSWER1." not in x.plain()
+        if stop:
+            x.send(stop)
+        ran = x.until("STOPPED" if stop else "ANSWER1.") and x.until(idle(x)) and ran
+        x.send("\r")
+        got = last(x, 2)
+        check("prompt: " + name, ran and got == want, got)
+        x.close()
+    ended("Up during a turn leaves the text being written when the turn ends", ("half a prompt", up), "half a prompt")
+    ended("... pressed before it was written too", (up, "half a prompt"), "half a prompt")
+    ended("... and with no text it is the prompt before, as at the prompt", (up,), "go")
+    ended("... and text that was queued stays when the turn is stopped", ("queued", "\r", up), "queued", stop="\x03")
+
+
 def notifications():
     """Desktop notifications only when something waits on the user: a long turn that ended while the
     terminal said it was not focused, an approval asked then, or a background agent's question or
@@ -13235,6 +13295,7 @@ stop_at_once()
 name_lookup()
 key_drops_output()
 quit_signals()
+text_brought_back()
 notifications()
 herdr_state()
 after_fg()
