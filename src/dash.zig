@@ -434,7 +434,7 @@ fn spinning() bool {
 }
 
 fn spinFrame() []const u8 {
-    return spinner[@intCast((sys.nowNs() / (100 * std.time.ns_per_ms)) % spinner.len)];
+    return @import("look.zig").spin(100);
 }
 
 // ---- keys ----
@@ -758,8 +758,6 @@ pub fn fork(src: []const u8, buf: []u8) session.NoFork![]const u8 {
     agents.nameCopy(p, src, agents.fork_mark);
     return p;
 }
-
-const spinner = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
 
 fn bold() []const u8 {
     return if (ui.color) "\x1b[1m" else "";
@@ -1453,7 +1451,7 @@ fn kidRow(o: *Out, k: *const Kid, w: usize, title_w: usize) void {
         .done => .{ ui.sty(.ok), "✓" },
         .failed, .timed_out => .{ ui.sty(.bad), "✗" },
         .stopped => .{ ui.sty(.you), "■" },
-        else => .{ ui.sty(.live), "◆" },
+        else => .{ ui.sty(.live), @import("look.zig").moving("◆") },
     };
     o.text(" ", 1);
     o.sgr(icon[0]);

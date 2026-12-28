@@ -12,6 +12,7 @@ const sandbox = @import("sandbox.zig");
 const ui = @import("ui.zig");
 const redact = @import("redact.zig");
 const session = @import("session.zig");
+const propose = @import("propose.zig");
 const image = @import("image.zig");
 const skills = @import("skills.zig");
 const undo = @import("undo.zig");
@@ -1331,6 +1332,7 @@ pub fn clear() void {
     tight_said = false;
     note_said.clear();
     note_todo.reset();
+    note_plan.reset();
     reads.clear();
 }
 
@@ -1398,7 +1400,7 @@ fn elide() void {
         const m = items[start + 1 .. end];
         new_offs[i] = nb.len;
         const est = used - used * saved / before;
-        if (i + 8 < n_msgs and est > target and m.len > 400 and !isChecklist(i, m) and std.mem.startsWith(u8, m, tool_prefix)) {
+        if (i + 8 < n_msgs and est > target and m.len > 400 and !isChecklist(i, m) and !recs[i].plan and std.mem.startsWith(u8, m, tool_prefix)) {
             const rest = m[tool_prefix.len..];
             if (stringEnd(rest)) |q| {
                 const before_len = nb.len;
@@ -1632,6 +1634,7 @@ pub fn rewind(i: usize) void {
     if (i <= 1) { // a reset's note is message 1: it goes, and what it held with it
         note_said.clear();
         note_todo.reset();
+        note_plan.reset();
     }
     if (seen.len > 0) add(seen.items(), .{});
     recountImages();
@@ -4414,6 +4417,47 @@ var changed_now = tools.PathSet{};
 /// ones and the checklist. The next reset drops that note, and keeps these unless newer ones push them out.
 var note_said = Said{};
 var note_todo = Buf.init(1 << 20);
+var note_plan = Buf.init(4 * propose.max_bytes);
+
+fn holdPlan(kept_from: usize, a: std.mem.Allocator) void {
+    var i = n_msgs;
+    while (i > 1) {
+        i -= 1;
+        if (!recs[i].plan) continue;
+        const result = std.json.parseFromSliceLeaky(session.Json, a, message(i), .{ .ignore_unknown_fields = true }) catch continue;
+        const says = if (result.content) |c| c.v else "";
+        if (!propose.wasApproved(says)) continue;
+        if (i >= kept_from) return note_plan.reset();
+        const text = propose.editedIn(says) orelse plannedIn(i, if (result.tool_call_id) |id| id.v else "", a) orelse continue;
+        return hold(&note_plan, text);
+    }
+}
+
+fn plannedIn(result_at: usize, id: []const u8, a: std.mem.Allocator) ?[]const u8 {
+    var i = result_at;
+    while (i > 0) {
+        i -= 1;
+        if (!std.mem.startsWith(u8, message(i), "{\"role\":\"assistant\"")) continue;
+        const asked = std.json.parseFromSliceLeaky(session.Json, a, message(i), .{ .ignore_unknown_fields = true }) catch return null;
+        for (asked.tool_calls orelse return null) |c| if (std.mem.eql(u8, c.id.v, id)) {
+            const args = std.json.parseFromSliceLeaky(struct { plan: @import("jint.zig").Str }, a, c.function.arguments.v, .{ .ignore_unknown_fields = true }) catch return null;
+            return std.mem.trim(u8, args.plan.v, " \t\r\n");
+        };
+        return null;
+    }
+    return null;
+}
+
+fn carryPlan(text: *Buf, in_log: bool) void {
+    const whole = note_plan.items();
+    if (whole.len > 0) {
+        const shown = propose.head(whole, if (ctx_limit > 0) @intCast(@min(propose.max_bytes, ctx_limit / 2)) else propose.max_bytes);
+        text.add("\n\n[The user's approved plan; parts of it may be done already:]\n");
+        defuse(text, shown);
+        if (shown.len < whole.len) text.print("\n[… {d} more bytes of the plan are left out here{s} …]", .{ whole.len - shown.len, if (in_log) ": they are in the log, in the propose_plan call or its result" else "" });
+    }
+    if (tools.mode == .plan and tools.interactive) text.add("\n\n[Plan mode is on: files are read-only until the user approves what you hand in with propose_plan.]");
+}
 
 /// The user's messages, newest first: the newest whole, the earlier ones in `left` bytes together. A long one
 /// takes at most half of what is left, so a pasted file does not push out the request before it.
@@ -4750,6 +4794,7 @@ fn compact(most: u64) bool {
         if (std.json.parseFromSliceLeaky(session.Json, fba.allocator(), m, .{ .ignore_unknown_fields = true })) |t| hold(&note_todo, if (t.content) |c| c.v else "") else |_| {}
         break;
     }
+    holdPlan(k, fba.allocator());
     // The user's messages among the dropped ones, then those the last note held: the model must still know what
     // it is doing, and the newest alone may be a "yes". A summary gets them too: it is written from the newest
     // half of the window, which may start after them.
@@ -4775,7 +4820,7 @@ fn compact(most: u64) bool {
     note_said = said;
     const todo_text = note_todo.items();
     // The note (retrieval) or the summary message.
-    var text = Buf.init(summary.len + todo_text.len + said.b.len + 64 * 1024); // file lists 26 KB, progress 400 B, tags of 64 messages
+    var text = Buf.init(summary.len + todo_text.len + 3 * note_plan.len + said.b.len + 64 * 1024); // file lists 26 KB, progress 400 B, tags of 64 messages
     defer text.free();
     if (retrieve) {
         text.print(reset_note, .{session.view_path});
@@ -4783,6 +4828,7 @@ fn compact(most: u64) bool {
         text.add("[Earlier work, summarized because the context filled up]\n");
         text.add(summary);
     }
+    carryPlan(&text, retrieve);
     if (todo_text.len > 0) {
         text.add("\n\n");
         text.add(todo_text);
@@ -5759,9 +5805,11 @@ test "what a reset's note holds goes with the note: a rewind to it or before it,
         for (0..4) |_| add("{\"role\":\"user\",\"content\":\"x\"}", .{});
         note_said.add("second task");
         hold(&note_todo, "Checklist (current):");
+        hold(&note_plan, "# Plan");
         rewind(to);
         try std.testing.expectEqualStrings(if (to > 1) "second task" else "", note_said.b.items());
         try std.testing.expectEqualStrings(if (to > 1) "Checklist (current):" else "", note_todo.items());
+        try std.testing.expectEqualStrings(if (to > 1) "# Plan" else "", note_plan.items());
     }
     clear();
     try std.testing.expectEqualStrings("", note_said.b.items());

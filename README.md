@@ -95,7 +95,7 @@ In a script or CI, `awl -p "fix the failing test"` runs one task and exits. For 
 - **To open another folder,** start awl with `AWL_SANDBOX_HOME=path` to let commands read it, or
   `AWL_SANDBOX_WRITE=path` to let them write there too.
 - **To be asked more, or less,** press Shift-Tab. It changes the mode: one asks before each edit and command, and
-  Plan mode only reads. `/network on` stops the network questions for this session.
+  Plan mode only reads. `/plan TASK` starts there: the model shows you a plan and waits for your yes. `/network on` stops the network questions for this session.
 - **Keys and tokens** that awl recognizes in a command's output become `[REDACTED]` before the model sees them.
 - **If the sandbox cannot start,** awl refuses the model's commands and says why.
 

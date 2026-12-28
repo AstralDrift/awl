@@ -28,6 +28,16 @@ pub fn depth() Depth {
     return if (mono) .mono else if (truecolor and bg != null) .full else .sixteen;
 }
 
+pub var animate = !@import("builtin").is_test;
+const spinner = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+pub fn spin(frame_ms: u64) []const u8 {
+    return spinner[@intCast(sys.nowNs() / (frame_ms * std.time.ns_per_ms) % spinner.len)];
+}
+pub fn moving(still: []const u8) []const u8 {
+    const every_row_is_sent_again = @import("ui.zig").inTmux();
+    return if (animate) spin(if (every_row_is_sent_again) 3 * sys.tick_ms else sys.tick_ms) else still;
+}
+
 var truecolor = false;
 var bg: ?Rgb = null;
 var fg: Rgb = .{ 200, 200, 200 };

@@ -510,15 +510,15 @@ pub fn append(json: []const u8) void {
 /// Where a message is: its line in the session file, and its body in the view (first line, line count). 0 = none.
 /// `todo`: the result of a todo call, known from the call and not from the text, which any output can imitate.
 /// `awl`: a user message awl wrote itself (a cut-off reply, a reset's note), known from its `prompt` record.
-pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{}, prompt: []const u8 = "" };
+pub const Rec = struct { n: u32 = 0, at: u32 = 0, len: u32 = 0, todo: bool = false, plan: bool = false, awl: bool = false, in: u64 = 0, out: u64 = 0, model: u64 = 0, foot: u32 = 0, cut: Cut = .{}, prompt: []const u8 = "" };
 pub const Cut = struct { at: usize = 0, note: usize = 0, gone: usize = 0 };
 
 /// What the view shows of a message: role, text, the calls an assistant made, the call a tool result answers.
 pub const Call = struct { name: []const u8, args: []const u8 };
 pub const Msg = struct { role: []const u8, text: []const u8, calls: []const Call = &.{}, of: ?Call = null };
 
-fn isTodo(m: Msg) bool {
-    return std.mem.eql(u8, std.mem.sliceTo((m.of orelse return false).name, ' '), "todo"); // a loaded call's name has its arguments after it
+fn answers(m: Msg, tool: []const u8) bool {
+    return std.mem.eql(u8, std.mem.sliceTo((m.of orelse return false).name, ' '), tool); // a loaded call's name has its arguments after it
 }
 
 /// Append a message to the session file and the view.
@@ -529,7 +529,8 @@ pub fn record(json: []const u8, m: Msg) Rec {
         r = viewAdd(lines, m);
         r.n = lines;
     }
-    r.todo = isTodo(m);
+    r.todo = answers(m, "todo");
+    r.plan = answers(m, "propose_plan");
     return r;
 }
 
@@ -1087,7 +1088,8 @@ pub fn load(p: []const u8, comptime onMsg: fn ([]const u8, Rec) void) !usize {
             continue;
         }
         r.n = lines;
-        r.todo = isTodo(m);
+        r.todo = answers(m, "todo");
+        r.plan = answers(m, "propose_plan");
         r.awl = awl;
         r.prompt = promptIn(it.peek() orelse "");
         if (std.mem.eql(u8, m.role, "assistant") and counted(request)) {

@@ -1437,7 +1437,7 @@ test "inbox: what a take left behind is read first, and a held lock is waited fo
 /// Remove a session and its sidecars.
 pub fn remove(jsonl: []const u8) void {
     var zb: [600]u8 = undefined;
-    for ([_][]const u8{ ".title", ".live", ".log", ".inbox", ".inbox.taking", ".answer", ".why" }) |ext| {
+    for ([_][]const u8{ ".title", ".live", ".log", ".inbox", ".inbox.taking", ".answer", ".why", @import("propose.zig").extension }) |ext| {
         var pb: [600]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, sidecar(jsonl, ext, &pb)), 0);
     }
