@@ -2929,12 +2929,27 @@ const repeats = struct {
     var count: [n_slots]u8 = .{0} ** n_slots;
     var next: usize = 0;
 
+    fn withoutLogNames(text: []const u8) u64 {
+        var b: [32]u8 = undefined;
+        const log = std.fmt.bufPrint(&b, "/tmp/awl-{d}-", .{std.os.linux.getpid()}) catch unreachable;
+        var h = std.hash.Wyhash.init(2);
+        var rest = text;
+        while (std.mem.indexOf(u8, rest, log)) |i| {
+            const n = i + log.len;
+            const end = std.mem.indexOfNonePos(u8, rest, n, "0123456789") orelse rest.len;
+            h.update(rest[0..if (std.mem.startsWith(u8, rest[end..], ".log")) n else end]);
+            rest = rest[end..];
+        }
+        h.update(rest);
+        return h.final();
+    }
+
     fn note(name: []const u8, args: []const u8, o: *Buf) void {
         var h = std.hash.Wyhash.init(1);
         h.update(name);
         h.update(args);
         const ch = h.final() | 1; // 0 marks an empty slot
-        const oh = std.hash.Wyhash.hash(2, o.items());
+        const oh = withoutLogNames(o.items());
         const i = for (call_h, 0..) |x, j| {
             if (x == ch) break j;
         } else blk: {
@@ -2955,6 +2970,33 @@ const repeats = struct {
         if (count[j] >= 3) o.print("\n[awl: you have made this exact call {d} times and got the same result each time. Use the result above, or try a different approach.]", .{count[j]});
     }
 };
+
+test "repeats: a cut output's log name is no difference, any other is" {
+    const t = std.testing;
+    var res = Buf.init(1 << 12);
+    defer res.free();
+    const pid = std.os.linux.getpid();
+    const cut = "a\n[… the full output is in /tmp/awl-{d}-{d}.log. Search it with grep -n PATTERN /tmp/awl-{d}-{d}.log …]\n{s}\n";
+    for ([_]struct { seq: usize, end: []const u8, told: bool }{
+        .{ .seq = 8, .end = "z", .told = false },
+        .{ .seq = 9, .end = "z", .told = false },
+        .{ .seq = 10, .end = "z", .told = true },
+        .{ .seq = 11, .end = "y", .told = false },
+        .{ .seq = 12, .end = "y", .told = false },
+        .{ .seq = 13, .end = "y", .told = true },
+    }) |c| {
+        res.reset();
+        res.print(cut, .{ pid, c.seq, pid, c.seq, c.end });
+        repeats.note("bash", "{\"command\":\"repeats test\"}", &res);
+        try t.expectEqual(c.told, std.mem.indexOf(u8, res.items(), "exact call 3 times") != null);
+    }
+    for (0..4) |i| {
+        res.reset();
+        res.print("output goes to /tmp/awl-{d}-job{d}.log", .{ pid, i });
+        repeats.note("bash", "{\"command\":\"repeats test 2\"}", &res);
+        try t.expect(std.mem.indexOf(u8, res.items(), "exact call") == null);
+    }
+}
 
 const doubts_note = "[awl: before you finish, go back over your own reasoning in this session. List each case that you noticed and left, and each question that you settled by a guess, also a guess about what tests may check. For each one, run the case and fix what is wrong, or build what fits every sensible reading; follow the task's own words before any guess. Name in your final answer what cannot be settled. Then give that answer in full: it takes the place of the one above, and only it will be read. If there is no such case or question, give your final answer again, in full.]";
 

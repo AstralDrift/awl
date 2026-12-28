@@ -4137,18 +4137,20 @@ python3 -c "
 import json
 g={'name':'bash','arguments':{'command':'grep -n needle_rep rep.txt'}}
 b={'name':'bash','arguments':{'command':'date +%N'}}
-print(json.dumps([{'tool_calls':[g,b]}]*4+[{'content':'rep ok'}]))" > "$W/rep.json"
+c={'name':'bash','arguments':{'command':'seq 9000'}}
+print(json.dumps([{'tool_calls':[g,b,c]}]*4+[{'content':'rep ok'}]))" > "$W/rep.json"
 serve "$W/rep.json"
 out=$(cd "$W" && "$AWL" -p go 2>/dev/null)
-python3 - "$LOG" "$out" <<'EOF2' && ok "same call + same result flagged from the 3rd time; changing output never" || bad "repeat detector" "$out"
+python3 - "$LOG" "$out" <<'EOF2' && ok "same call + same result flagged from the 3rd time, a cut output too; changing output never" || bad "repeat detector" "$out"
 import json, sys
 r = [json.loads(l) for l in open(sys.argv[1])]
 assert sys.argv[2] == "rep ok", sys.argv[2]
 res = [m["content"] for m in r[-1]["messages"] if m["role"] == "tool"]
-greps, dates = res[0::2], res[1::2]
+greps, dates, cuts = res[0::3], res[1::3], res[2::3]
 flag = "exact call"
 assert [flag in x for x in greps] == [False, False, True, True], greps
 assert not any(flag in x for x in dates), dates
+assert [flag in x for x in cuts] == [False, False, True, True] and all("the full output" in x for x in cuts), cuts
 EOF2
 stop
 # a runaway reply (a stuck model once wrote 171 near-identical calls): the stream stops at call 17, 16 run, the model is told

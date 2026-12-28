@@ -1,3 +1,4 @@
 - `edit`: when `old_string` is in several places, the error names their lines (the first five, then how many more) and says that `replace_all: true` changes them all.
 - `edit`: `replace_all` in a call with several changes is refused with a clear error. Before, awl ignored it without a word. In an entry of `edits` it counts too.
 - The agent tool's description says that a subagent can only read files when the sandbox is off. Before, it promised commands there too, and each was refused.
+- The note that a command was repeated with the same result comes for a long output that was cut, too. Before, the new name of the log file in each result hid the repeat.
