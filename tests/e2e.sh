@@ -69,6 +69,12 @@ doubted() {
 }
 beside doubted
 
+# 8zz2. names in Go test files that `awl -p` added: the model is asked once to rename those another change could add too
+go_names() {
+  python3 "$HERE/gonames.py" "$AWL" >"$W/gonames.out" 2>&1 && ok "names in new Go tests ($(grep -c '^ok' "$W/gonames.out") checks)" || bad "names in new Go tests" "$(grep FAIL "$W/gonames.out" || tail -n 15 "$W/gonames.out")"
+}
+beside go_names
+
 # 3b2's dead connection: one that died without a word is found long before AWL_TIMEOUT (600 s by default), and the
 # request goes again on a new one. It takes 40 s (in a network of its own, where the server may drop a connection's packets)
 dead_connection() {
@@ -3219,18 +3225,20 @@ serve "$W/doubts-write.json"
 (cd "$PG" && AWL_DOUBTS=yes "$AWL" -p go >/dev/null 2>"$W/doubts.err")
 rc=$?
 [ $rc = 2 ] && grep -q 'AWL_DOUBTS must be on, off or ask' "$W/doubts.err" && [ ! -s "$LOG" ] && ok "AWL_DOUBTS: another value is exit 2" || bad "AWL_DOUBTS value" "rc=$rc $(cat "$W/doubts.err")"
-# the requests' bytes: ask changes none of those before its question, and unset is on
+# the requests' bytes: ask changes none of those before its question, and unset is off
 for v in A=1 AWL_DOUBTS=on AWL_DOUBTS=off AWL_DOUBTS=ask; do
   rm -rf "$W/dbytes" && mkdir "$W/dbytes" && echo old >"$W/dbytes/old.txt"
   serve "$W/doubts-works.json" --raw "$W/doubts-raw.$v"
   (cd "$W/dbytes" && env "$v" "$AWL" -p go >/dev/null 2>&1)
   sed -i 's/\[time [0-9]*s/[time Ns/g' "$W/doubts-raw.$v"
 done
-python3 - "$W/doubts-raw" <<'EOF2' && ok "AWL_DOUBTS: ask changes no byte of a request before its question; unset is on" || bad "doubts, the requests' bytes" "$(ls -l "$W"/doubts-raw.*)"
-import sys
+PYTHONPATH="$HERE" python3 - "$W/doubts-raw" <<'EOF2' && ok "AWL_DOUBTS: ask changes no byte of a request before its question; unset is off, and on adds the rule on doubts" || bad "doubts, the requests' bytes" "$(ls -l "$W"/doubts-raw.*)"
+import json, sys
+import prompt_text
 unset, on, off, ask = (open(f"{sys.argv[1]}.{v}", "rb").read().split(b"\0")[:-1] for v in ("A=1", "AWL_DOUBTS=on", "AWL_DOUBTS=off", "AWL_DOUBTS=ask"))
-assert len(unset) == len(off) == 2 and unset == on != off and ask[:2] == off and len(ask) == 5, [len(x) for x in (unset, on, off, ask)]
-assert b"go back over" not in b"".join(unset + off) and b"doubt" not in b"".join(off).lower()
+assert len(unset) == len(off) == 2 and unset == off != on and ask[:2] == off and len(ask) == 5, [len(x) for x in (unset, on, off, ask)]
+assert b"go back over" not in b"".join(on + off) and b"doubt" not in b"".join(off).lower()
+assert all(json.dumps(prompt_text.PRINT + "\n7" + prompt_text.DOUBTS + "\n")[1:-1].encode() in r for r in on), on[0][:300]
 head = ask[1].removesuffix(b"]}")
 assert all(r.startswith(head) for r in ask[2:]), "the prefix changed"
 EOF2
