@@ -50,6 +50,11 @@ elif grep -nE 'fd = sys\.stdin, \.events|(wait|waitFor)\(sys\.stdin|read\(sys\.s
   fail "the terminal is read past src/terminal.zig (use terminal.read and terminal.wait)"
 else ok "a key ends no wait early, and only src/terminal.zig reads the terminal"; fi
 
+# A signal can arrive within a contained call (src/contain.zig): the handler's own panic must end awl, not that call.
+if grep -nE 'fn .*linux\.SIG\b.*callconv\(\.c\)' src/*.zig | grep -vE '^src/contain\.zig:|^src/sys\.zig:[0-9]+:fn nothing\(.*\{\}$'; then
+  fail "a signal handler set as it is (write it as fn (linux.SIG) void and set &contain.handler(it), or handlerWithInfo)"
+else ok "signal handlers go through src/contain.zig"; fi
+
 # A file's tests run only if main.zig's test block imports it (agent.zig's never ran).
 t=0
 for f in src/*.zig; do

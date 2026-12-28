@@ -16,6 +16,7 @@ const auth = @import("auth.zig");
 const herdr = @import("herdr.zig");
 const settings = @import("settings.zig");
 const acp = @import("acp.zig");
+const contain = @import("contain.zig");
 
 const build_options = @import("build_options");
 pub const version = build_options.version;
@@ -23,11 +24,17 @@ pub const version = build_options.version;
 pub const version_line = version ++ " (" ++ build_options.commit[0..@min(7, build_options.commit.len)] ++ ")";
 
 // Release builds drop std's stack-trace machinery (DWARF, ELF, Io): it was most of the binary.
-pub const panic = if (@import("builtin").mode == .Debug) std.debug.FullPanic(std.debug.defaultPanic) else std.debug.FullPanic(shortPanic);
+pub const panic = std.debug.FullPanic(panicked);
 pub const std_options: std.Options = .{ .enable_segfault_handler = false, .signal_stack_size = null };
 var own_pid: linux.pid_t = 0;
 var first_panic: ?[]const u8 = null;
 var put_back: *const fn () void = &tui.restore;
+fn panicked(msg: []const u8, from: ?usize) noreturn {
+    if (first_panic == null) contain.goBack(msg);
+    if (@import("builtin").mode == .Debug) std.debug.defaultPanic(msg, from);
+    shortPanic(msg, from);
+}
+
 fn shortPanic(msg: []const u8, _: ?usize) noreturn {
     const cause = first_panic orelse msg;
     if (first_panic == null) {
@@ -798,6 +805,7 @@ test {
     _ = @import("prompts.zig");
     _ = @import("dns.zig");
     _ = @import("tls.zig");
+    _ = @import("contain.zig");
     _ = @import("summary.zig");
     _ = @import("auth.zig");
     _ = @import("gitlogin.zig");

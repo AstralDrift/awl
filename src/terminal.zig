@@ -2,6 +2,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
 const look = @import("look.zig");
+const contain = @import("contain.zig");
 const Buf = @import("buf.zig").Buf;
 
 pub const paste_start = "\x1b[200~";
@@ -30,11 +31,11 @@ pub fn start(orig: *const linux.termios, on_input: *const fn ([]const u8) void) 
     };
     log = on_input;
     filled = @intCast(try sys.check(linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK)));
-    const on_cont = linux.Sigaction{ .handler = .{ .handler = &wentOn }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
+    const on_cont = linux.Sigaction{ .handler = .{ .handler = &contain.handler(wentOn) }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
     _ = try sys.check(linux.sigaction(.CONT, &on_cont, null));
     if (openAgain()) |again| {
         tty = again;
-        var act = linux.Sigaction{ .handler = .{ .handler = &arrived }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
+        var act = linux.Sigaction{ .handler = .{ .handler = &contain.handler(arrived) }, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART };
         _ = try sys.check(linux.sigaction(.IO, &act, null));
         var set = linux.sigemptyset();
         linux.sigaddset(&set, .IO);
@@ -71,13 +72,13 @@ pub fn kernelSignals(on: bool) bool {
     return on and !async_input;
 }
 
-fn arrived(_: linux.SIG) callconv(.c) void {
+fn arrived(_: linux.SIG) void {
     const errno = sys.last_errno;
     defer sys.last_errno = errno;
     take();
 }
 
-fn wentOn(_: linux.SIG) callconv(.c) void {
+fn wentOn(_: linux.SIG) void {
     const errno = sys.last_errno;
     defer sys.last_errno = errno;
     stops +%= 1;

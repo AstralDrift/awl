@@ -85,6 +85,9 @@ fires "a sleep that a key ends" "a wait that a key cuts short"
 echo 'fn planted(b: []u8) usize { return sys.read(sys.stdin, b) catch 0; }' >>src/tui.zig
 fires "a second reader of the terminal" "the terminal is read past src/terminal.zig"
 
+echo 'fn planted(_: linux.SIG) callconv(.c) void { wake(); }' >>src/terminal.zig
+fires "a signal handler that a contained call could catch a panic of" "a signal handler set as it is"
+
 sed -i '/_ = @import("jint.zig");/d' src/main.zig
 fires "a file whose tests are not in the test build" "jint.zig has tests but main.zig"
 
