@@ -288,9 +288,6 @@ fires "a good test that is gone" "a check that caught a real mistake is gone"
 sed -i 's/^# Safety$/# Safety\n\nCommands can never read anything.\n/' docs/safety.md
 fires "a Safety promise with no claim" "docs/safety.md changed but tests/claims.txt did not"
 
-echo '| 2020-01-01 | x | y | Kept. next: measure it |' >>arena/LOG.md
-fires "an arena/LOG.md promise past 14 days" "stale promise in arena/LOG.md"
-
 commit --allow-empty -m "feat" --author "Someone Else <someone@example.com>"
 fires "another author" "attribution (tests/attribution.sh)"
 

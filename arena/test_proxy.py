@@ -195,22 +195,6 @@ with tempfile.TemporaryDirectory() as w:
     check("awl-or.sh: awl gets AWL_REASONING (low if unset), and the proxy keeps the effort it sends",
           said == [f"{e} http://127.0.0.1:4321 -p hi\n" for e in ("low", "high")] and "--keep-reasoning-params" in args, (said, args))
 
-# report.py: several results files of one tier, model and recipe are pooled; a mix is refused
-with tempfile.TemporaryDirectory() as w:
-    def results(name, recipe, ok):
-        f = os.path.join(w, name)
-        rows = [{"meta": True, "tier": "t1", "model": "m", "recipe": recipe}] + [
-            {"harness": h, "task": "needle", "rep": 0, "success": ok, "why": "wrong", "wall_s": 1.0} for h in ("awl", "opencode-long")]
-        open(f, "w").write("".join(json.dumps(r) + "\n" for r in rows))
-        return f
-    a, b, c = results("a.jsonl", "r1", True), results("b.jsonl", "r1", False), results("c.jsonl", "r2", True)
-    rep = [sys.executable, os.path.join(ROOT, "report.py")]
-    r = subprocess.run(rep + [a, b], capture_output=True, text=True)
-    check("report: two files of one model pooled, long harness names keep their column",
-          r.returncode == 0 and "a.jsonl, b.jsonl" in r.stdout and "needle                  1/2            1/2" in r.stdout, r.stdout + r.stderr)
-    r = subprocess.run(rep + [a, c], capture_output=True, text=True)
-    check("report: files of different recipes refused", r.returncode != 0 and "different tiers or models" in r.stderr, r.stdout + r.stderr)
-
 # switch mode (#116): after step k the proxy swaps the model and keeps the transcript
 with tempfile.TemporaryDirectory() as w:
     sa, sb = os.path.join(w, "a.json"), os.path.join(w, "b.json")
@@ -360,18 +344,6 @@ with tempfile.TemporaryDirectory() as w:
         proxy.kill()
         up.close()
         err.close()
-
-# report.py: switch columns appear when a results row carries them
-with tempfile.TemporaryDirectory() as w:
-    f = os.path.join(w, "sw.jsonl")
-    rows = [{"meta": True, "tier": "t4", "model": "m", "switch_to": "n", "switch_after": "2"}] + [
-        {"harness": "awl", "task": "issues", "rep": 0, "success": True, "why": "", "wall_s": 1.0,
-         "switch_to": "n", "tools_before": 3, "tools_after": 4, "prompt_before": 100, "prompt_after": 200,
-         "cache_miss_before": 1, "cache_miss_after": 1, "refused_before": 0, "refused_after": 1}]
-    open(f, "w").write("".join(json.dumps(r) + "\n" for r in rows))
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "report.py"), f], capture_output=True, text=True)
-    check("report: switch columns print before/after tools, prompt tokens, cache misses, refusals",
-          r.returncode == 0 and "switch (before / after" in r.stdout and "3/4" in r.stdout and "100/200" in r.stdout, r.stdout + r.stderr)
 
 print(f"test_proxy: {'all ok' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

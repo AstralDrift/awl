@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lint gate: zig fmt, project rules, Zig version pins, arena/LOG.md promises,
+# Lint gate: zig fmt, project rules, Zig version pins,
 # then the shell, Python and workflow linters.
 # Usage: tests/lint.sh [path/to/zig]   (zig build lint passes the running zig)
 # Lint tools come from mise.toml. A missing one is skipped locally and fails under CI=true.
@@ -161,7 +161,7 @@ if git ls-files -ci --exclude-from=.gitignore | grep .; then
   s=1
 fi
 # shellcheck disable=SC2046
-if grep -nIE 'sk-or-v1-[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY' $(git ls-files ':!arena/tasks'); then
+if grep -nIE 'sk-or-v1-[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY' $(git ls-files); then
   fail "a credential-shaped string is tracked (a test value: build it from pieces)"
   s=1
 fi
@@ -239,34 +239,6 @@ elif [ "$(git show "$cbase:docs/safety.md" 2>/dev/null)" != "$(cat docs/safety.m
   fail "docs/safety.md changed but tests/claims.txt did not: name the check that proves the new promise"
 else ok "docs/safety.md and tests/claims.txt move together"; fi
 
-# arena/LOG.md: a decision that says "next: X" is a promise (the row is a Keep on condition that X
-# gets measured). Four October promises were never followed up. After 14 days the row fails lint:
-# edit its decision cell to say what happened (done: the row that measured it; dropped: why).
-# From day 10 it is named here without failing: twice the deadline passed on main with no
-# commit and main's CI went red; the warning lands in whatever branch runs lint that week.
-if python3 - <<'PY'
-import datetime, re, sys
-today = datetime.date.today()
-stale, soon = [], []
-for n, line in enumerate(open("arena/LOG.md"), 1):
-    if not line.startswith("| 20"):
-        continue
-    cells = line.strip().strip("|").split("|")
-    try:
-        day = datetime.date.fromisoformat(cells[0].strip()[:10])
-    except ValueError:
-        continue
-    age = (today - day).days
-    if re.search(r"\bnext:", cells[-1], re.I) and age >= 10:
-        (stale if age > 14 else soon).append("  line %d (%s, %d days): %s" % (n, day, age, cells[-1].strip()[:100]))
-if soon:
-    print("WARN arena/LOG.md promises that fail lint after day 14 (measure it, or edit the decision cell now):\n" + "\n".join(soon))
-if stale:
-    print("arena/LOG.md promises older than 14 days (edit the decision cell: what happened?):\n" + "\n".join(stale))
-sys.exit(1 if stale else 0)
-PY
-then ok "no arena/LOG.md promise older than 14 days"; else fail "stale promise in arena/LOG.md"; fi
-
 # One author: no commit, tag or commit message names anyone but the project's own identity (GitHub's
 # contributors list is built from them, and only a history rewrite takes a name back out). The same
 # script is the commit-msg and pre-push hook; its own test feeds it each thing it must reject.
@@ -303,9 +275,8 @@ for v in $(sed -n 's/^| `\(AWL_[A-Z_]*\)` |.*/\1/p' docs/settings.md); do
 done
 [ $d = 1 ] || ok "every AWL_* setting is in docs/settings.md and in awl -h, and every row is a setting"
 
-# arena/tasks and arena/qa hold task fixtures with planted bugs; they are not linted.
-sh_files=$(git ls-files '*.sh' ':!arena/tasks' ':!arena/qa')
-py_files=$(git ls-files '*.py' ':!arena/tasks')
+sh_files=$(git ls-files '*.sh')
+py_files=$(git ls-files '*.py')
 [ -n "$sh_files" ] && [ -n "$py_files" ] || { fail "git ls-files found no scripts"; exit 1; }
 if have shellcheck; then
   # shellcheck disable=SC2086

@@ -197,9 +197,10 @@ try:
     for _ in range(4600): p.stdin.write(struct.pack("<I", 65532) + b"x" * 65532)
     p.stdin.flush()
 except BrokenPipeError: pass
+code = p.wait(30)
 try: p.stdin.close()
 except BrokenPipeError: pass
-print("exit", p.wait(30))' "$AWL" 2>&1 | tail -1)
+print("exit", code)' "$AWL" 2>&1 | tail -1)
 [ "$got" = "exit 126" ] && ok "input over the limit ends the command also when its error output is full" || bad "over the limit with a full stderr" "$got"
 
 # 3c. Docker's own config does not configure the containers (its proxies, with their passwords,

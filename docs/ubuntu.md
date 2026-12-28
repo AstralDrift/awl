@@ -6,7 +6,7 @@ AppArmor profile for it make such a sandbox.
 | | Set-up | Tested |
 |---|---|---|
 | Ubuntu 26.04 (experimental) | `sudo apt install bubblewrap`; the profile comes loaded | the sandbox suite, nightly in CI |
-| Ubuntu 24.04 | the steps below, once | the sandbox suite, on every change |
+| Ubuntu 24.04 | the steps below, once | on every change, on x86_64: the sandbox suite after these steps, and that awl runs no command before them |
 
 `awl setup` says whether the sandbox starts on your machine, and prints these steps where they are what is missing.
 awl itself never needs sudo. Leave `kernel.apparmor_restrict_unprivileged_userns` at 1: turning it off

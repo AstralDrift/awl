@@ -15,6 +15,7 @@ const summary = @import("summary.zig");
 const auth = @import("auth.zig");
 const herdr = @import("herdr.zig");
 const settings = @import("settings.zig");
+const acp = @import("acp.zig");
 
 const build_options = @import("build_options");
 pub const version = build_options.version;
@@ -51,6 +52,7 @@ const about =
 const usage =
     \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--deadline S] [--budget-tokens N] [--full]
     \\       awl setup                   what awl needs here, what is missing and the step for it (awl setup -h)
+    \\       awl acp [OPTION] …          work for an editor (Zed, JetBrains) over the Agent Client Protocol (docs/acp.md)
     \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
     \\  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
     \\  -c          continue the latest session started in this directory; also --continue
@@ -153,6 +155,7 @@ fn die(comptime f: []const u8, a: anytype) noreturn {
     if (sys.on_quit) |back| back();
     herdr.release();
     ui.err(f, a);
+    acp.failedToStart();
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
     sys.exit(2);
 }
@@ -186,6 +189,8 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "sandbox-exec")) return @import("docker.zig").execMain(argv[2..], init.environ.block.slice.ptr);
     // `awl quota …` reads the accounts' usage APIs: nothing else either.
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "quota")) return if (settings.stopsCommand(agent.projectRoot(tools.workdir()))) 2 else @import("quota.zig").main(argv[2..]);
+
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "acp")) return @import("acphost.zig").main(argv[2..], version);
 
     var prompt: ?[]const u8 = null;
     var resume_path: ?[]const u8 = null;
@@ -247,6 +252,8 @@ fn run(init: std.process.Init.Minimal) u8 {
             trust = true;
         } else if (eq(u8, a, "--sub")) {
             tools.subagent = true;
+        } else if (eq(u8, a, "--acp-session")) {
+            acp.on = true;
         } else if (eq(u8, a, "--idle-rss")) {
             idle = true;
         } else if (eq(u8, a, "-h") or eq(u8, a, "--help")) {
@@ -260,6 +267,15 @@ fn run(init: std.process.Init.Minimal) u8 {
     if ((cont and resume_path != null) or (prompt != null and prompt.?.len == 0)) { // -c with -r; an empty prompt
         sys.writeAll(sys.stderr, usage) catch {};
         return 2;
+    }
+
+    if (acp.on) {
+        if (prompt != null or resume_path != null or cont or bg or typed or tools.subagent or json) {
+            sys.show(sys.stderr, usage);
+            return 2;
+        }
+        if (!acp.takeRequest()) return 2;
+        resume_path = acp.resumes();
     }
 
     var stdin_b = Buf.init(1 << 30);
@@ -284,7 +300,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     tools.detect();
     ui.oneshot = prompt != null;
     ui.json_out = json or tools.subagent; // a subagent's replies stay off stdout until the last one
-    agents.enabled = prompt == null or bg or tools.subagent; // plain -p (scripts, benchmarks) leaves no status file
+    agents.enabled = (prompt == null and !acp.on) or bg or tools.subagent; // plain -p (scripts, benchmarks) leaves no status file
     agents.kind = if (bg) .bg else if (tools.subagent) .sub else .tui;
     ui.color = !ui.oneshot and sys.isatty(sys.stdout);
     // no-color.org: any non-empty NO_COLOR turns hues off.
@@ -377,6 +393,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     mcp.timeout_ms = @as(u64, @max(num("AWL_MCP_TIMEOUT", u32, 60), 1)) * 1000;
     // Under -p nobody can approve a call, so in any mode but Full access no server starts.
     if (prompt != null and !bg and tools.mode != .full) mcp.off_why = "awl -p in a mode other than Full access: nobody can approve a call, so no server starts" else if (!tools.subagent) mcp.load(agent.projectRoot(cwd));
+    if (acp.on) acp.addServers();
 
     // The system prompt's files, before any request; after mcp.hide(), which keeps awl's config folder from commands.
     if (agent.loadPrompt()) |why| die("{s}", .{why});
@@ -393,7 +410,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         sys.settle = &slowServer;
         sys.settle_at = sys.nowNs() + std.time.ns_per_s;
     }
-    if (prompt == null) tui.takeKeys();
+    if (prompt == null and !acp.on) tui.takeKeys();
     var no_server = false;
     const later = prompt == null and want != null and sys.isatty(sys.stdin) and sys.isatty(sys.stdout) and @import("listing.zig").ask(agent.cfg, want.?, &listed);
     const info: ?llm.ModelInfo = if (later) null else llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
@@ -412,7 +429,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
     if (ctx_override > 0) agent.setWindow(ctx_override);
     tools.jobs_outlive = prompt != null and !bg and !tools.subagent and !@import("sandbox.zig").on;
-    tools.interactive = prompt == null and sys.isatty(sys.stdin) and sys.isatty(sys.stdout);
+    tools.interactive = acp.on or prompt == null and sys.isatty(sys.stdin) and sys.isatty(sys.stdout);
     agent.init(cwd);
     defer tools.killJobs();
     ui.cwd = cwd; // main's buffer lives as long as the program
@@ -506,7 +523,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         return rc;
     }
     defer session.close(); // a TUI's status file goes with it
-    return tui.repl();
+    return if (acp.on) acp.serve() else tui.repl();
 }
 
 /// Whether the project's AGENTS.md, skills and prompt files load (skills.project_trusted): --trust,
@@ -771,4 +788,5 @@ test {
     _ = @import("calls_test.zig");
     _ = @import("callview_test.zig");
     _ = @import("screen_test.zig");
+    _ = @import("acp_test.zig");
 }

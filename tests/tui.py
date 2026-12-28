@@ -28,6 +28,9 @@ import prompt_text
 
 AWL = os.path.abspath(sys.argv[1])
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Capitals only in the names of temporary folders: awl shows its folder in the window's title, and a check that waits
+# for "r1" or "ok" on the screen must not find it in "tmpr1lpdldb" there, before the reply it waits for.
+tempfile._RandomNameSequence.characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 W = tempfile.mkdtemp()
 fails = 0
 os.environ["XDG_RUNTIME_DIR"] = W  # awl writes nothing to the real /run/user/UID
@@ -6793,7 +6796,7 @@ def shell_undo():
     time.sleep(0.3)
     out[0] = b""
     os.write(fd4, b"/undo\r")
-    check("shell undo: lists the paths", until("removed n/m/new.txt (created by that turn; a copy of what was there:") and until("restored del.txt") and until("restored edit.txt"), out[0][-400:])
+    check("shell undo: lists the paths", until("removed n/m/new.txt (created by that turn; a copy of what was there:") and until("restored del.txt") and until("restored edit.txt") and until("restored both.txt"), out[0][-400:])
     time.sleep(0.3)
     check("shell undo: edited, deleted and created file are as before the turn",
           (rd("edit.txt"), rd("del.txt"), os.path.exists(os.path.join(d, "n"))) == ("one\n", "keep me\n", False), (rd("edit.txt"), rd("del.txt"), os.listdir(d)))

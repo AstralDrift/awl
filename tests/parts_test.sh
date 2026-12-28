@@ -62,18 +62,32 @@ def tui():
 if looks("tests/tui.py"):
     tui()
 
-# ci.yml: a job for every part, and `test (OS)`, the name the main ruleset requires, fails unless all passed.
-# A check for aarch64 is there only when aarch64 ran.
+# ci.yml: a job for every part, and `test (OS)`, the names the main ruleset requires, fail unless all passed.
+# GitHub takes a required check that was skipped for a passed one, so both run on every event.
 def ci():
     text = read(".github/workflows/ci.yml")
     job = dict(re.findall(r"^  ([a-z]+):\n(.*?)(?=^  \S|\Z)", text[text.index("\njobs:"):], re.M | re.S))
     suite = job.get("suite", "")
     if "        part: [%s]\n" % ", ".join(PARTS) not in suite:
         bad.append("ci.yml: the suite job does not run every part (%s)" % ", ".join(PARTS))
-    for j in "test", "arm":
-        if not all(x in job.get(j, "") for x in ("    needs: suite\n", "    if: always()", '[ "${{ needs.suite.result }}" = success ]')):
+    # their steps, run with each result that a job they need can have: a job that did not run has no output
+    def gate(j, suite, arm):
+        for step in re.findall(r"^        run: '(.*)'$", job.get(j, ""), re.M):
+            step = step.replace("${{ needs.suite.result }}", suite).replace("${{ needs.sandbox.outputs.arm }}", arm)
+            if subprocess.run(["bash", "-ec", step], capture_output=True).returncode:
+                return False
+        return True
+    for j, needs in ("test", "suite"), ("arm", "[suite, sandbox]"):
+        if "    needs: %s\n" % needs not in job.get(j, "") or "    if: always()\n" not in job.get(j, ""):
+            bad.append("ci.yml: job %s does not always run after what it speaks for" % j)
+        if not gate(j, "success", "passed") or any(gate(j, r, "passed") for r in ("failure", "cancelled", "skipped")):
             bad.append("ci.yml: job %s does not fail when a part failed, was cancelled or never ran" % j)
-    # what each event runs: aarch64 nightly and by hand only, and a `test (OS)` exactly where that OS was tested
+    if gate("arm", "success", ""):
+        bad.append("ci.yml: job arm passes when the sandbox suites did not pass on aarch64")
+    last = "\n        id: arm\n        if: matrix.os == 'ubuntu-24.04-arm'\n        run: echo \"result=passed\" >>\"$GITHUB_OUTPUT\"\n"
+    if not re.sub(r"(?m)^  #.*\n|^\n", "", job.get("sandbox", "")).endswith(last) or "\n      arm: ${{ steps.arm.outputs.result }}" not in job.get("sandbox", ""):
+        bad.append("ci.yml: the sandbox job does not say, as its last step and on aarch64 alone, that aarch64 passed")
+    # what each event runs: the sandbox on both, the suite on aarch64 nightly and by hand only
     def value(expr, event):
         for a, b in (("github.event_name", repr(event)), ("&&", " and "), ("||", " or "), ("always()", "True")):
             expr = expr.replace(a, b)
@@ -87,16 +101,16 @@ def ci():
         return [name.group(1)] if name else value(matrix.group(1), event) if matrix else []
     on = re.findall(r"^  (\w+):", text[text.index("\non:"):text.index("\npermissions:")], re.M)
     x86, arm = ["ubuntu-24.04"], ["ubuntu-24.04-arm"]
-    for event, want in ("pull_request", x86), ("push", x86), ("schedule", x86 + arm), ("workflow_dispatch", x86 + arm):
+    for event, suites in ("pull_request", x86), ("push", x86), ("schedule", x86 + arm), ("workflow_dispatch", x86 + arm):
         if event not in on:
             bad.append("ci.yml: nothing runs on %s" % event)
-        for j in "suite", "sandbox":
+        for j, want in ("suite", suites), ("sandbox", x86 + arm):
             ran = [o for o in systems(j, event) if o in x86 + arm]
             if ran != want:
                 bad.append("ci.yml: on %s the %s job runs on %s, not on %s" % (event, j, ran, want))
-        says, ran = systems("test", event) + systems("arm", event), systems("suite", event)
+        says, ran = systems("test", event) + systems("arm", event), systems("sandbox", event)
         if sorted(says) != sorted(ran):
-            bad.append("ci.yml: on %s the `test` checks speak for %s, the suite runs on %s" % (event, says, ran))
+            bad.append("ci.yml: on %s the `test` checks speak for %s, the sandbox runs on %s" % (event, says, ran))
     # every test file of the tree and every build step that checks is a command of a job, or of lint
     wanted = ["zig build test", "zig build check", "zig build sandbox", "tests/embed.sh", "tests/docker.sh", "tests/nosandbox.sh"]
     wanted += [os.path.relpath(f, root) for f in glob.glob(root + "/arena/test_*") + glob.glob(root + "/tests/*_test.sh")]
@@ -105,6 +119,22 @@ def ci():
     for w in wanted + ["bash tests/e2e.sh zig-out/bin/awl ${{ matrix.part }}\n"]:
         if w not in ran:
             bad.append("ci.yml: no job of a pull request runs " + w.strip())
+    # the sandbox checks of a pull request run whatever the event: a job or a step with a condition can be skipped
+    code = lambda j: "\n".join(line for line in job.get(j, "").split("\n") if not re.match(r"\s*(#|- name:)", line)) + "\n"
+    for j in "sandbox", "ubuntu":
+        for cond in re.findall(r"^ +(?:- )?if: (.*)$", code(j).replace(last, ""), re.M):
+            bad.append("ci.yml: job %s, or a step of it, can be skipped: if: %s" % (j, cond))
+    # and Ubuntu's protection stays on: first blocked, then with the profile of docs/ubuntu.md, never turned off
+    at, on_ = 0, '[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]\n'
+    for w in ("    runs-on: ubuntu-24.04\n", on_, "if bwrap --ro-bind / / true; then", "bash tests/nosandbox.sh zig-out/bin/awl blocked\n",
+              "docs/ubuntu.md | tee /dev/stderr | bash -e\n", "bash tests/sandbox.sh zig-out/bin/awl\n", "bash tests/nosandbox.sh zig-out/bin/awl\n", on_):
+        found = code("ubuntu").find(w, at)
+        if found < 0:
+            bad.append("ci.yml: the ubuntu job does not run, in its place: " + w.strip())
+            break
+        at = found + len(w)
+    if re.search(r"userns *=|sysctl", code("ubuntu")):
+        bad.append("ci.yml: the ubuntu job changes a kernel setting, so it does not test Ubuntu as people have it")
     for line in re.findall(r".*(?:continue-on-error|\|\| *true).*", text):
         bad.append("ci.yml: a failure is let through: " + line.strip())
     for cond in re.findall(r"^ +(?:- )?if: (.*?)(?: +#.*)?$", suite, re.M):
@@ -114,7 +144,8 @@ if looks(".github/workflows/ci.yml"):
     ci()
 
 # release.yml: its gate, run against a stub `gh`, passes when every job passed and stops when any one is missing,
-# failed or skipped. The push to main leaves a skipped aarch64 check on the commit, beside the one of the run by hand.
+# failed or skipped. The push to main leaves an aarch64 check on the commit for which only the sandbox was tested there: the gate asks
+# for the aarch64 parts of the suite by name.
 def release():
     rel = read(".github/workflows/release.yml")
     step = rel[rel.index("name: CI passed on the tagged commit"):]
@@ -124,7 +155,7 @@ def release():
     def passes(jobs):
         env = dict(os.environ, JOBS="\n".join(jobs), GITHUB_REPOSITORY="o/r", SHA="0", GITHUB_REF_NAME="v0")
         return subprocess.run(["bash", "-ec", 'gh() { printf "%s\\n" "$JOBS"; }\n' + gate], env=env, capture_output=True).returncode == 0
-    if not passes(["test (ubuntu-24.04-arm)=skipped"] + [j + "=success" for j in want]):
+    if not passes([j + "=success" for j in want]):
         bad.append("release.yml: the gate wants a job that ci.yml does not have")
     for gone in want:
         rest = [j + "=success" for j in want if j != gone]
@@ -171,14 +202,24 @@ rejects "a TUI function nothing calls" tests/tui.py 's/^copy_on_select()$//' "no
 ci=.github/workflows/ci.yml
 rejects "no job for the embedder contract" $ci '/^  suite:/,/^  test:/{/embed\.sh/d}' "runs tests/embed.sh"
 rejects "no budgets" $ci 's/zig build check/true/' "runs zig build check"
-rejects "an arena test no job runs" $ci '/run: .*test_stats/d' "runs arena/test_stats.py"
+rejects "an arena test no job runs" $ci '/run: .*test_proxy/d' "runs arena/test_proxy.py"
 rejects "no lint" $ci 's/^        run: zig build lint/& --help/' "runs tests/lint_test.sh"
 rejects "a step in a part that does not exist" $ci "s/if: matrix.part == 'core'$/if: matrix.part == 'cor'/" "that no part runs"
 rejects "continue-on-error on a step" $ci 's/^        run: zig build lint/        continue-on-error: true\n&/' "a failure is let through"
+rejects "Docker sandbox tests that run at night only" $ci "s/^      - name: Docker sandbox tests.*/&\n        if: github.event_name == 'schedule'/" "job sandbox, or a step of it, can be skipped"
+rejects "a pull request without Ubuntu's protection" $ci "s/^  ubuntu:$/&\n    if: github.event_name == 'schedule'/" "job ubuntu, or a step of it, can be skipped"
+rejects "Ubuntu's protection turned off for its own job" $ci '/^  ubuntu:/,/^  release:/s/^          bash tests.sandbox.sh.*/          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\n&/' "the ubuntu job changes a kernel setting"
+rejects "no check that awl refuses commands where Ubuntu blocks bubblewrap" $ci '/nosandbox.sh zig-out.bin.awl blocked$/d' "does not run, in its place: bash tests/nosandbox.sh"
+rejects "a sandbox suite that does not follow docs/ubuntu.md" $ci '/^  ubuntu:/,/^  release:/s/docs.ubuntu.md | tee/docs\/other.md | tee/' "does not run, in its place: docs/ubuntu.md"
 rejects "a sandbox suite that may fail" $ci 's/^        run: zig build sandbox/& || true/' "a failure is let through"
-rejects "a test job that is skipped when a part fails" .github/workflows/ci.yml '/^    if: always()/d' "job test does not fail when a part failed"
+rejects "a test job that is skipped when a part fails" .github/workflows/ci.yml '/^    if: always()/d' "job test does not always run"
 rejects "an aarch64 check that passes whatever its parts did" $ci '/^  arm:/,/^  sandbox:/s/run: .*/run: true/' "job arm does not fail when a part failed"
-rejects "an aarch64 check on a pull request" $ci '/^  arm:/,/^  sandbox:/s/if: always().*/if: always()/' "on pull_request the \`test\` checks speak for"
+rejects "an aarch64 check that is skipped on a pull request" $ci "/^  arm:/,/^  sandbox:/s/if: always().*/if: always() \&\& github.event_name == 'schedule'/" "on pull_request the \`test\` checks speak for"
+rejects "an aarch64 check that does not look at the sandbox" $ci '/needs.sandbox.outputs.arm/d' "job arm passes when the sandbox suites did not pass on aarch64"
+rejects "an aarch64 result that x86_64 can give" $ci "/^        id: arm/,/^        run:/s/if: .*/if: matrix.os != 'ubuntu-26.04'/" "that aarch64 passed"
+rejects "an aarch64 result that a failed step does not stop" $ci "/^        id: arm/,/^        run:/s/if: /if: always() \&\& /" "that aarch64 passed"
+rejects "a test after the aarch64 result" $ci 's/^        run: echo "result=passed".*/&\n      - run: bash tests\/more.sh/' "that aarch64 passed"
+rejects "a pull request whose sandbox leaves out aarch64" $ci "/^  sandbox:/,/^  ubuntu:/s/|| '\[\"ubuntu-24.04\",\"ubuntu-24.04-arm\"\]'/|| '[\"ubuntu-24.04\"]'/" "on pull_request the sandbox job runs on"
 rejects "a nightly suite without aarch64" $ci '/^  suite:/,/^  test:/s/"ubuntu-24.04-arm",//' "on schedule the suite job runs on"
 rejects "a nightly sandbox without aarch64" $ci '/^  sandbox:/,/^  ubuntu:/s/"ubuntu-24.04-arm",//' "on schedule the sandbox job runs on"
 rejects "a nightly run that takes no aarch64" $ci "s/github.event_name == 'schedule' || //" "on schedule the suite job runs on"

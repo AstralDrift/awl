@@ -2743,7 +2743,7 @@ fn cmdQuota(text: []const u8, _: marked.Text) bool {
 
 fn cmdMcp(_: []const u8, _: marked.Text) bool {
     const mcp = @import("mcp.zig");
-    mcp.ready();
+    _ = mcp.ready();
     var o = Buf.init(64 << 10);
     defer o.free();
     mcp.info(&o);
@@ -2843,12 +2843,12 @@ fn recap() void {
     ui.endMessage();
 }
 
-fn planNote() []const u8 {
+pub fn planNote() []const u8 {
     return if (tools.interactive) "[Plan mode is on: files are read-only. First read the code the task touches, and use the question tool when the user's answer would change the plan. Then call propose_plan with the whole plan: the user approves it, edits it or says what to change, and once it is approved you carry it out. A question that needs no change is just answered.]" else "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]";
 }
 
 /// The user picks the mode (/mode, Shift-Tab): the model hears of it with the next message.
-fn userMode(m: tools.Mode) void {
+pub fn changeMode(m: tools.Mode) void {
     tools.setMode(m, "user");
     agent.mode_note = switch (tools.mode) {
         .plan => planNote(),
@@ -2857,6 +2857,10 @@ fn userMode(m: tools.Mode) void {
         .auto => "[Mode is now auto: you may change files and run commands.]",
         .full => "[Mode is now full access: you may change files and run commands; a command with network: true runs without asking.]",
     };
+}
+
+fn userMode(m: tools.Mode) void {
+    changeMode(m);
     ui.note("mode: {s}", .{tools.modeName(tools.mode)});
 }
 

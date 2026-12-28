@@ -1,1 +1,0 @@
-"""The tally API client."""

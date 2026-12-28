@@ -260,8 +260,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - Herdr is no longer told *idle* for a moment when a background subagent has just finished and awl is about to go on.
 - `pkill sleep` or `kill -9 -1` in a command no longer ends the sandbox, with every job and server in it (with `AWL_SANDBOX=docker`
   too; bubblewrap's sandbox needs `/usr/bin/setpriv` for it, which util-linux brings). When something else ends the sandbox, the next command says so.
-- When a command puts a link in the place of a guarded file's folder (`ln -s ~/.claude .claude`), awl moves the link aside. It renamed
-  the file the link leads to: your own `~/.claude/settings.json`.
+- When a command puts a link in the place of a guarded file's folder, awl moves the link aside. It renamed
+  the file the link leads to, which can be your own, in your home folder.
 - With `AWL_SANDBOX=docker`, a command can no longer keep the container running after awl is killed, by opening the pipe that ends it.
 - `awl log -g TEXT` passes over the session files that cannot hold the text before it redacts and parses them. A text that is in
   none of 4800 sessions (1.1 GB) took 30 s, now 0.5 s. One that most sessions have takes as long as before.
@@ -679,9 +679,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   live rows may stay.
 - A key pressed before you can have read a question does not answer it. For half a second after a question is drawn, a
   key is ignored and the question says so; typing on into one answers nothing. Esc and Ctrl-C stop at once, as before.
-- Files in which other tools name programs to start are guarded as git hooks are: `.claude/settings.json`,
-  `.claude/settings.local.json`, `.mcp.json`, `.vscode/tasks.json`, `.envrc`, `.cursor/mcp.json` and
-  `.cursor/hooks.json`. The model's commands cannot create or change them, and `write` or `edit` asks you first, in every
+- Files in which other tools name programs to start are guarded as git hooks are: `.mcp.json`, `.vscode/tasks.json`, `.envrc`,
+  `.cursor/mcp.json`, `.cursor/hooks.json` and the settings of another coding agent. The model's commands cannot create or change them, and `write` or `edit` asks you first, in every
   mode ([docs/safety.md](docs/safety.md)).
 
 ## v0.6.0 (2026-12-23)
@@ -1014,7 +1013,7 @@ the limit only stops a run that never ends; awl's loop detector notes a repeated
 note now comes a twentieth of the limit before the end when that is more than ten steps (500 steps before the
 default), so a long run has room to finish. `arena/board.sh` no longer sets `AWL_MAX_STEPS`. For embedders who relied
 on the old cap: set `AWL_MAX_STEPS=200`. Other harnesses checked: mini-swe-agent (no limit by default, 250 in its
-SWE-bench config), OpenHands (500 per run), pi and Claude Code (no limit).
+SWE-bench config), OpenHands (500 per run), pi (no limit).
 
 **A reply stuck repeating itself is stopped, and the model told to go on** ([#133](https://github.com/AstralDrift/awl/issues/133)).
 A model in a loop (local models such as Qwen and DeepSeek loop most in their reasoning) said the same passage
@@ -1215,8 +1214,7 @@ backslash is not sent.
 told the model only with your next prompt. Now its notice starts a turn of its own, as awl's message, and
 the model goes on, as under `-p`. While you are typing a draft it still waits for that prompt.
 
-**Background work tells the model when it is done** ([docs/using.md](docs/using.md#subagents)), as in Claude
-Code. A background bash job's exit reaches the model with no polling: when the model's reply has ended,
+**Background work tells the model when it is done** ([docs/using.md](docs/using.md#subagents)). A background bash job's exit reaches the model with no polling: when the model's reply has ended,
 the exit comes as a message and the model goes on (before, it heard only if it called another tool, and
 `-p` killed the job as it exited). `-p` waits for one still running when the reply ends (up to 10 minutes for a background agent, 30 s for bash jobs alone: a server never exits). The agent tool takes `background: true` (an id at once, the answer later as a message, several
 at a time) and `stop: N`.
@@ -1241,7 +1239,7 @@ the screen in `$EDITOR`.
 
 **MCP servers.** awl uses the tools of Model Context Protocol servers over stdio (JSON-RPC 2.0, one message a
 line: initialize, initialized, tools/list with its pages, tools/call; a ping from the server is answered). The
-config is the `mcpServers` shape Claude Desktop and Cursor use (`command`, `args`, `env`, `disabled`), in
+config is the `mcpServers` shape Cursor uses (`command`, `args`, `env`, `disabled`), in
 `~/.config/awl/mcp.json` (a project's `.agents/mcp.json` is not read: its servers would run the project's
 code); `AWL_MCP=FILE` reads another file, `AWL_MCP=off` none, and `AWL_MCP_TIMEOUT` (60 s) bounds a start and a
 call, a server that writes forever included. Servers start with awl and the first request waits for them; their
