@@ -525,7 +525,7 @@ if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode
     for box, how in ("off", {"timeout": 1}), ("on", {"timeout": 1}), ("on", {"background": True}):
         def refilled(box=box, how=how):
             r = Run(bash("cat /dev/zero >/tmp/fill 2>/dev/null; echo filled"), bash("seq 60000; touch full; until [ -e room ]; do sleep 0.05; done; echo AFTER", **how),
-                    bash("rm /tmp/fill; touch room; sleep 0.5"), bash("cat $(ls /tmp/awl-*.log | sort -V | head -n 2)"), FAIL, env={"AWL_SANDBOX": box}, wrap=SMALL)
+                    bash("until [ -e full ]; do sleep 0.05; done; rm /tmp/fill; touch room; sleep 0.5"), bash("cat $(ls /tmp/awl-*.log | sort -V | head -n 2)"), FAIL, env={"AWL_SANDBOX": box}, wrap=SMALL)
             said = "\n".join(r.results())
             assert "exited with code 0; output in /tmp/" in said and "(part of it is missing: the disk was full)]" in said, said[-1500:]
             assert "[awl: the disk was full: some output is missing here]\nAFTER\n" in r.results()[3], r.results()[3]
