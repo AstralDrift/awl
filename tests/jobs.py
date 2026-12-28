@@ -180,7 +180,7 @@ for how, k in ("background: true", {"background": True}), ("past its timeout", {
 
 # `timeout` makes a process group of its own; with a command after it bash stays its parent
 BEATS = "cd . && timeout 600 bash -c 'trap \"touch clean; exit\" TERM; touch up; while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}; echo end"
-STOP = r"""eval "$(grep -o 'top it with: [a-z]* -[-s] -*[0-9][0-9]*\|top it with: kill [0-9][0-9]*' log | tail -1 | cut -d: -f2)"; sleep 0.5; a=$(wc -c <beats); sleep 0.5; echo "beats $(($(wc -c <beats) - a))" """
+STOP = r"""eval "$(grep -o 'top it with: [a-z]* -[-s] -*[0-9][0-9, -]*\|top it with: kill [0-9][0-9]*' log | tail -1 | cut -d: -f2)"; sleep 0.5; a=$(wc -c <beats); sleep 0.5; echo "beats $(($(wc -c <beats) - a))" """
 
 
 def beating(r):
@@ -203,19 +203,50 @@ for box in "off", "on":
                 said = r.results()
                 assert not last or "beats 0\n" in said[2], (k, said[0], said[2])
                 assert not beating(r) and os.path.exists(f"{r.d}/clean"), (k, "the end of the run", bool(last), os.path.exists(f"{r.d}/clean"))
-                assert r.rc == 1 and re.search(r"top it with: pkill -s \d+", said[0]), (k, r.rc, said[0])
+                assert r.rc == 1 and re.search(r"top it with: pkill -s \d+,\d+", said[0]), (k, r.rc, said[0])
         seen = []
         r = Run(bash(BEATS), {"content": "x"}, interrupt="up", during=lambda r, pid: seen.extend(beating(r)), env={"AWL_SANDBOX": box})
         assert r.rc == 130 and seen and not beating(r), (r.rc, seen, "goes on after Ctrl-C")
     checks.append((f"a command with `timeout` in it is stopped whole: by the command awl names, the run's end and Ctrl-C (sandbox {box})", whole))
 
 
-@check("where the commands have no pkill, awl names kill")
+for box in "off", "on":
+    def ends_in_setsid(box=box):
+        env = {"AWL_SANDBOX": box}
+        ends = "setsid bash -c 'sleep 0.3; echo late; exit 7'", "true; setsid bash -c 'sleep 0.3; echo late; exit 7' # why", "setsid bash -c 'kill -SEGV $$'", f"{sys.executable} -c 'import os; os.setsid(); print(5)'"
+        said = Run(*[bash(c) for c in ends], {"content": "x"}, env=env).results()
+        said = [re.sub(r"\n\[time \d+s of \d+s\]$", "", x) for x in said]
+        if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", said[0]):
+            return
+        assert said == ["late\n\n[exit 7]"] * 2 + ["\n[exit 139]", "5"], said
+        beats = BEATS.replace("timeout 600", "setsid").replace("; echo end", "")
+        for k in {"background": True}, {"timeout": 1}:
+            for last in [bash(STOP)], []:
+                r = Run(bash(beats, **k), up("up"), *last, FAIL, env=env)
+                said = r.results()
+                assert not last or "beats 0\n" in said[2] and "[exit" not in said[2], (k, said[0], said[2])
+                assert r.rc == 1 and not beating(r) and os.path.exists(f"{r.d}/clean"), (k, "the end of the run", bool(last), r.rc, os.path.exists(f"{r.d}/clean"))
+        seen = []
+        r = Run(bash(beats), {"content": "x"}, interrupt="up", during=lambda r, pid: seen.extend(beating(r)), env=env)
+        assert r.rc == 130 and seen and not beating(r), (r.rc, seen, "goes on after Ctrl-C")
+        r = Run(bash(f"{beats} >/dev/null 2>&1 & sleep 90", background=True), up("up"), bash(STOP), FAIL, env=env)
+        try:
+            assert re.search(r"beats [1-9]", r.results()[2]) and bool(beating(r)) == (box == "off"), (r.results(), "setsid PROG & got away")
+        finally:
+            for pid in beating(r):
+                os.kill(int(pid), signal.SIGKILL)
+    checks.append((f"a command that ends with setsid PROG: awl waits for PROG, gives its exit code and stops it; with & it gets away (sandbox {box})", ends_in_setsid))
+
+
+@check("where the commands have no pkill, or busybox's, which takes one session, awl names kill")
 def no_pkill():
-    for box in "off", "on":
-        r = Run(bash("/bin/sleep 5", background=True), bash("/bin/sleep 5", timeout=1), FAIL, env={"AWL_SANDBOX": box, "PATH": "/nonexistent"})
+    os.mkdir(f"{W}/busy")
+    shutil.copy("/bin/true", f"{W}/busy/busybox")
+    os.symlink("busybox", f"{W}/busy/pkill")
+    for box, path in ("off", "/nonexistent"), ("off", f"{W}/busy"), ("on", "/nonexistent"):
+        r = Run(bash("/bin/sleep 5", background=True), bash("/bin/sleep 5", timeout=1), FAIL, env={"AWL_SANDBOX": box, "PATH": path})
         for x in r.results():
-            assert re.search(r"top it with: kill -- -\d+", x) or box == "on" and x.startswith("not run: "), (box, x)
+            assert re.search(r"top it with: kill -- -\d+ -\d+", x) or box == "on" and x.startswith("not run: "), (box, x)
 
 
 @check("a run that fails stops what a background command left in a session of its own when it ended")
@@ -340,7 +371,7 @@ def full():
     stopped(r, "slow")
 
 
-GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: pkill -s \d+\]"
+GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: pkill -s \d+,\d+\]"
 
 
 @check("a command past its timeout that sent its output elsewhere: the result says so, nothing copies it, and it is a job like any other")

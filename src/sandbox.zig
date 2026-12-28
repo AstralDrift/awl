@@ -3803,15 +3803,27 @@ test "a process that a plain fork of forkCommand made starts no thread" {
 
 pub const seen_by_awl = "outside:";
 
-fn sayPid(fd: i32, from: []const u8, pid: i32) void {
+fn sayPids(fd: i32, comptime text: []const u8, pids: anytype) void {
     var b: [32]u8 = undefined;
-    sys.writeAll(fd, std.fmt.bufPrint(&b, "{s}{d} ", .{ from, pid }) catch "") catch {};
+    sys.writeAll(fd, std.fmt.bufPrint(&b, text, pids) catch "") catch {};
+}
+
+pub fn sayLeader(fd: i32, pid: i32) void {
+    sayPids(fd, seen_by_awl ++ "{d} ", .{pid});
+}
+
+pub fn leaderEnds(pid_fd: i32) void {
+    const leader = linux.getpid();
+    const pid_rc = linux.syscall5(.clone, linux.CLONE.PARENT | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
+    if (pid_rc != 0) {
+        const cloned = linux.errno(pid_rc) == .SUCCESS;
+        sayPids(pid_fd, "{d},{d} ", .{ leader, if (cloned) @as(i32, @intCast(pid_rc)) else leader });
+        if (cloned) linux.exit_group(0);
+    }
+    sys.close(pid_fd);
 }
 
 /// In a forked child: run argv inside the session sandbox (after ready()). Never returns.
-/// The child stays outside as the waiter, so the caller's process group and timeouts work;
-/// the command runs as its grandchild. With `pid_fd`, the command leads its own process
-/// group and writes its pid as seen inside the sandbox there (for `kill -- -PID`).
 pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, pid_fd: i32) noreturn {
     if (backend == .docker) docker.execClient(argv, env, cwd, pid_fd, cname.s(), own_holder);
     _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0); // nothing in the sandbox may ptrace us while we hold its capabilities
@@ -3824,12 +3836,11 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) linux.exit_group(126);
     if (pid_rc == 0) {
-        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
         if (pid_fd >= 0) {
             _ = linux.setsid();
-            sayPid(pid_fd, "", linux.getpid());
-            sys.close(pid_fd);
+            leaderEnds(pid_fd);
         }
+        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
         // no setuid binary may hand the command privileges back: without this, nothing runs
         if (linux.errno(linux.prctl(@intFromEnum(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) != .SUCCESS) {
             sys.writeAll(2, "awl: could not set no_new_privs in the sandbox\n") catch {};
@@ -3847,13 +3858,14 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         _ = linux.execve(argv[0].?, argv, env);
         linux.exit_group(127);
     }
-    if (pid_fd >= 0) sayPid(pid_fd, seen_by_awl, @intCast(pid_rc));
+    if (pid_fd >= 0) sayLeader(pid_fd, @intCast(pid_rc));
     // The waiter never execs, so close-on-exec does not apply: it lives as long as the command, past awl if
     // awl is killed (execOnce), and must not hold awl's files: the session's lock would keep a resume refused.
     if (linux.errno(linux.close_range(0, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS)
         for (0..1024) |fd| sys.close(@intCast(fd)); // a kernel before 5.9
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
+    while (linux.errno(linux.wait4(-1, &status, 0, null)) != .CHILD) {}
     linux.exit_group(@intCast(if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f)));
 }
 

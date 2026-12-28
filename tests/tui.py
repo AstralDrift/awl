@@ -3484,6 +3484,37 @@ ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)
 stopped_whole()
 
 
+def stopped_setsid():
+    """x and Ctrl-C reach PROG of a command that ends with setsid PROG, which is in a session of its own."""
+    beats = "cd . && setsid bash -c 'while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}"
+    for box in "off", "on":
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": beats, "background": True}}]}, {"content": "it runs"},
+                 {"tool_calls": [{"name": "bash", "arguments": {"command": beats}}]}, {"content": "turn over"}], AWL_SANDBOX=box)
+
+        def beating(n):
+            end = time.time() + 5
+            while len(left := subprocess.run(["pgrep", "-f", ">>beats; .* %s$" % os.path.basename(x.d)], capture_output=True, text=True).stdout.split()) != n and time.time() < end:
+                time.sleep(0.05)
+            return left
+        x.send("go\r")
+        began = beating(1)
+        x.seen("it runs")
+        x.send("\x1b[D", 0.5)
+        x.send("\x1b[A", 0.4)
+        x.send("x", 0.3)
+        x.send("y")
+        check("x stops a job that is setsid PROG (sandbox %s)" % box, x.seen(r"\u25a0 cd .* you stopped it after") and len(began) == 1 and not beating(0), (began, "\n".join(x.view())))
+        x.send("\x1b", 0.5)
+        x.send("again\r")
+        began = beating(1)
+        x.send("\x03")
+        check("Ctrl-C ends a command that is setsid PROG, awl lives on (sandbox %s)" % box, len(began) == 1 and not beating(0) and os.waitpid(x.pid, os.WNOHANG) == (0, 0), (began, x.plain()[-300:]))
+        x.close()
+
+
+stopped_setsid()
+
+
 def saved_session(x, name, lines, meta=None, **sidecars):
     """A session file `x` did not write, with what stands beside it (live=..., title=...)."""
     os.makedirs(x.sess, exist_ok=True)

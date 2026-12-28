@@ -3576,8 +3576,8 @@ const Job = struct {
     fn awaited(j: *const Job) bool {
         return j.pid != 0 and j.grp == 0 and !j.stopped;
     }
-    fn sid(j: *const Job) linux.pid_t {
-        return if (j.grp != 0) j.grp else if (j.lead != 0) j.lead else j.pid;
+    fn sids(j: *const Job) [2]linux.pid_t {
+        return if (j.grp != 0) .{ j.grp, j.grp } else sessionsOf(j.pid, j.lead);
     }
     fn reap(j: *Job) ?u32 {
         if (j.status == null) j.status = endedWith(j.pid);
@@ -3638,7 +3638,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         return errMsg(out, "background", "fork", error.Sys);
     }
     var pp: [2]i32 = .{ -1, -1 };
-    if (sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
+    _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
     const JobCommand = struct {
         cmd: [*:0]const u8,
         out: i32,
@@ -3653,6 +3653,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
             var env: [1024]?[*:0]const u8 = undefined;
             const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", c.cmd };
             const e = sandbox.envp(sys.envp, &env);
+            if (!sandbox.on) passOn(c.inner_pid);
             if (jobs_outlive) dropInherited();
             if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), c.inner_pid);
             _ = linux.execve(av[0].?, &av, e);
@@ -3665,30 +3666,49 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
         if (drainer.? != 0) _ = endsSoon(drainer.?);
         return errMsg(out, "background", "fork", e);
     };
-    const pid: linux.pid_t = @intCast(pid_rc);
     sys.close(p[1]);
     // Inside the sandbox the job has its own pid; the model needs that one to stop it.
     var said = Said{};
-    if (sandbox.on) {
+    if (pp[0] >= 0) {
         sys.close(pp[1]);
         said = saidPids(pp[0]);
         sys.close(pp[0]);
     }
+    const pid = if (sandbox.on) @as(linux.pid_t, @intCast(pid_rc)) else said.command(@intCast(pid_rc));
     const shown = said.shown orelse pid;
+    var stop_b: [64]u8 = undefined;
     const c = std.mem.span(cmd);
     slot.* = .{ .pid = pid, .drain = drainer.?, .told = told, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .lead = said.lead orelse 0, .t0 = sys.nowNs() };
     slot.command(c);
     summary.ran = .{ .background = job_seq };
     // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
     const life = if (jobs_outlive) " only if this run fails, is stopped or runs out of steps or time; after a normal end it goes on" else if (sandbox.on) ", like anything started in the sandbox; if it must keep running, report how to start it" else "; detach what must keep running instead (setsid, all I/O redirected)";
-    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: {s}{d}", .{ job_seq, shown, path, life, stopWith("kill -- -"), shown });
+    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: {s}", .{ job_seq, shown, path, life, said.stopWith(&stop_b, "kill -- -", shown) });
     return true;
 }
 
-const Said = struct { shown: ?linux.pid_t = null, lead: ?linux.pid_t = null };
+const Said = struct {
+    shown: ?linux.pid_t = null,
+    session: ?linux.pid_t = null,
+    lead: ?linux.pid_t = null,
+
+    fn command(said: *const Said, forked: linux.pid_t) linux.pid_t {
+        const pid = said.shown orelse return forked;
+        var status: u32 = 0;
+        if (pid != forked) while (linux.errno(linux.wait4(forked, &status, 0, null)) == .INTR) {};
+        return pid;
+    }
+
+    fn stopWith(said: *const Said, b: *[64]u8, kill_it: []const u8, shown: linux.pid_t) []const u8 {
+        if (sandbox.on and sandbox.backend == .docker) return std.fmt.bufPrint(b, "{s}{d}", .{ kill_it, shown }) catch unreachable;
+        const sid = said.session orelse shown;
+        if (inPath("pkill", sys.getenv("PATH") orelse "")) return std.fmt.bufPrint(b, "pkill -s {d},{d}", .{ sid, shown }) catch unreachable;
+        return std.fmt.bufPrint(b, "kill -- -{d} -{d}", .{ sid, shown }) catch unreachable;
+    }
+};
 
 fn saidPids(fd: i32) Said {
-    var b: [48]u8 = undefined;
+    var b: [64]u8 = undefined;
     var n: usize = 0;
     var said = Said{};
     while (n < b.len) {
@@ -3699,16 +3719,20 @@ fn saidPids(fd: i32) Said {
         while (it.next()) |word| {
             if (std.mem.cutPrefix(u8, word, sandbox.seen_by_awl)) |v| {
                 said.lead = std.fmt.parseInt(linux.pid_t, v, 10) catch null;
+            } else if (std.mem.cutScalar(u8, word, ',')) |both| {
+                said.session = std.fmt.parseInt(linux.pid_t, both[0], 10) catch continue;
+                said.shown = std.fmt.parseInt(linux.pid_t, both[1], 10) catch continue;
             } else said.shown = std.fmt.parseInt(linux.pid_t, word, 10) catch continue;
         }
-        if (said.shown != null and (said.lead != null or sandbox.backend == .docker)) break;
+        if (said.shown != null and (said.lead != null or sandbox.on and sandbox.backend == .docker)) break;
     }
     return said;
 }
 
-fn stopWith(kill_it: []const u8) []const u8 {
-    if (sandbox.on and sandbox.backend == .docker) return kill_it;
-    return if (inPath("pkill", sys.getenv("PATH") orelse "")) "pkill -s " else "kill -- -";
+fn passOn(pid_fd: i32) void {
+    if (pid_fd < 0) return;
+    sandbox.sayLeader(pid_fd, linux.getpid());
+    sandbox.leaderEnds(pid_fd);
 }
 
 fn inPath(name: []const u8, path: []const u8) bool {
@@ -3716,7 +3740,10 @@ fn inPath(name: []const u8, path: []const u8) bool {
     while (dirs.next()) |d| {
         var b: [linux.PATH_MAX]u8 = undefined;
         const p = std.fmt.bufPrintZ(&b, "{s}/{s}", .{ d, name }) catch continue;
-        if (d.len > 0 and linux.errno(linux.access(p, linux.X_OK)) == .SUCCESS) return true;
+        if (d.len == 0 or linux.errno(linux.access(p, linux.X_OK)) != .SUCCESS) continue;
+        var to: [linux.PATH_MAX]u8 = undefined;
+        const n = sys.check(linux.readlink(p, &to, to.len)) catch 0;
+        return !std.mem.endsWith(u8, to[0..n], "busybox");
     }
     return false;
 }
@@ -3735,6 +3762,7 @@ fn adoptJob(pid: linux.pid_t, lead: linux.pid_t, open_pipe: ?i32, log: Log, log_
     if (tracked()) {
         const drainer = forkDrain(pipe_fd, log) orelse return false;
         addJob(slot, pid, 0, log_path, argv);
+        slot.lead = lead;
         slot.drain = drainer;
         slot.pipe = inode(pipe_fd);
         return true;
@@ -3795,7 +3823,7 @@ fn endsSoon(pid: linux.pid_t) bool {
 }
 
 fn holdRest(j: *Job) void {
-    j.grp = j.sid();
+    j.grp = if (j.grp != 0) j.grp else if (j.lead != 0) j.lead else j.pid;
     j.pid = j.drain;
     j.drain = 0;
     j.end = 0;
@@ -4022,7 +4050,16 @@ fn opMoved(p: []const u8, moved: bool) void {
 /// Once the group empties (what held the output moved to a group of its own) its number can be a new process's,
 /// and a new group's; awl then leaves it alone.
 fn ownSession(j: *const Job) bool {
-    return j.grp == 0 or linux.errno(linux.kill(j.grp, @enumFromInt(0))) == .SRCH;
+    return j.grp == 0 or noProcess(j.grp);
+}
+
+fn noProcess(pid: linux.pid_t) bool {
+    return linux.errno(linux.kill(pid, @enumFromInt(0))) == .SRCH;
+}
+
+fn sessionsOf(pid: linux.pid_t, lead: linux.pid_t) [2]linux.pid_t {
+    const command = if (sandbox.on and lead != 0) findProc(.parent, pid) orelse pid else pid;
+    return .{ if (lead != 0 and noProcess(lead)) lead else command, command };
 }
 
 // ---- the user's view of the shell jobs (dash.zig) ----
@@ -4212,13 +4249,14 @@ pub fn leaveJobs() void {
         groups.b.reset();
         stop.reset();
         var pid: ?linux.pid_t = if (j.grp == 0) j.pid else null;
-        if (pid) |p| _ = groups.add(p);
-        if (ownSession(j)) for (seen) |x| if (x.p.session == j.sid() and !x.p.dead and groups.add(x.p.group)) {
+        const sids = j.sids();
+        if (ownSession(j)) for (seen) |x| if (std.mem.indexOfScalar(linux.pid_t, &sids, x.p.session) != null and !x.p.dead and groups.add(x.p.group)) {
             pid = pid orelse x.p.pid;
         };
         for (seen) |x| if (j.pipe != 0 and std.mem.indexOfScalar(u64, &x.pipes, j.pipe) != null and groups.add(x.p.group)) {
             pid = pid orelse x.p.pid;
         };
+        if (pid != null and groups.all().len == 0) _ = groups.add(sids[0]);
         for (groups.all()) |g| stop.print(" -{d}", .{g});
         if (pid) |p| {
             ui.note("background job {d} ({s}) goes on without awl: pid {d}, output in {s}. Stop it with: kill --{s}", .{ j.id, j.cmd[0..j.cmd_n], p, j.log[0..j.log_n], stop.items() });
@@ -4240,7 +4278,7 @@ pub fn stopJob(id: usize) Stop {
     if (j.end != 0) return .ended;
     if (!ownSession(j)) return .left;
     const which: *const [1]Job = j;
-    const sids = [_]linux.pid_t{j.sid()};
+    const sids = j.sids();
     var sent = Groups{};
     defer sent.b.free();
     const nap = linux.timespec{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
@@ -4290,9 +4328,9 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     var g: linux.pid_t = 0;
     var other: linux.pid_t = 0;
     for (jobs) |j| if (j.pid != 0 and j.id == a) {
-        g = j.pid;
+        g = j.lead;
     } else if (j.pid != 0 and j.id == b) {
-        other = j.pid;
+        other = j.lead;
     };
     const limit = sys.nowNs() + 5 * std.time.ns_per_s;
     var rb: [64]u8 = undefined;
@@ -4366,8 +4404,9 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
 fn signalSessions(sids: []align(1) const linux.pid_t, which: []const Job, sig: linux.SIG, sent: *Groups) bool {
     const probe: linux.SIG = @enumFromInt(0);
     var unreaped = false;
-    for (which) |*j| if (j.pid != 0 and j.grp == 0 and j.lead == 0 and j.status == null) {
-        if (linux.errno(linux.kill(-j.pid, if (sent.add(j.pid)) sig else probe)) == .SUCCESS) unreaped = true;
+    for (which) |*j| if (j.pid != 0 and j.grp == 0 and (j.lead == 0 or !sandbox.on) and j.status == null) {
+        const group = j.sids()[0];
+        if (linux.errno(linux.kill(-group, if (sent.add(group)) sig else probe)) == .SUCCESS) unreaped = true;
     };
     var procs = Procs.open() orelse return unreaped;
     defer sys.close(procs.d);
@@ -4410,7 +4449,7 @@ pub fn killJobs() void {
     var sids = Groups{};
     defer sids.b.free();
     for (jobs) |*j| if (j.pid != 0 and ownSession(j)) {
-        _ = sids.add(j.sid());
+        for (j.sids()) |sid| _ = sids.add(sid);
     };
     var sent = Groups{};
     defer sent.b.free();
@@ -4428,6 +4467,7 @@ pub fn killJobs() void {
     }
     for (jobs) |*j| while (j.pid != 0) {
         _ = linux.kill(-j.pid, .KILL);
+        _ = linux.kill(j.pid, .KILL);
         var status: u32 = 0;
         _ = linux.wait4(j.pid, &status, 0, null);
         holdRest(j);
@@ -4621,12 +4661,14 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     sub_now = sub;
     defer sub_now = null;
     const own_sandbox = model and sandbox.on and (net_once or ro_once);
+    const direct = kind == .bash and !(model and sandbox.on);
     if (kind == .agy) sandbox.acting() else if (model and !ro_once) sandbox.begin();
     const host_net = model and (net_once or (sandbox.net and !(ro_once and net_by_user)));
     const Command = struct {
         argv: [*:null]const ?[*:0]const u8,
         out: i32,
         inner_pid: i32,
+        direct: bool,
         kind: Kind,
         model: bool,
         own_sandbox: bool,
@@ -4638,6 +4680,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             _ = linux.dup2(c.out, 1);
             _ = linux.dup2(if (c.kind == .agy and agy_err_fd >= 0) agy_err_fd else c.out, 2); // agy: stdout is its JSON result
             sys.unblockAll();
+            if (c.direct) passOn(c.inner_pid);
             var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
             if (c.model) {
                 const e = gitlogin.env(sandbox.envp(sys.envp, &env), &env);
@@ -4652,10 +4695,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     sandbox.foreground(model);
     defer sandbox.foreground(false);
     // A subagent was forked by startSub; here awl only reads its answer and waits.
-    const pid: linux.pid_t = if (sub) |x| x.pid else blk: {
+    const forked: linux.pid_t = if (sub) |x| x.pid else blk: {
         if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
-        if (adoptable and sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = true });
-        const pid_rc = sandbox.forkCommand(host_net, &Command{ .argv = argv, .out = p[1], .inner_pid = pp[1], .kind = kind, .model = model, .own_sandbox = own_sandbox, .host_net = host_net });
+        if (direct or adoptable) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = !direct });
+        const pid_rc = sandbox.forkCommand(host_net, &Command{ .argv = argv, .out = p[1], .inner_pid = pp[1], .direct = direct, .kind = kind, .model = model, .own_sandbox = own_sandbox, .host_net = host_net });
         _ = sys.check(pid_rc) catch |e| {
             for ([_]i32{ p[0], p[1], pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
             return errMsg(out, "spawn", "fork", e);
@@ -4667,6 +4710,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     defer sys.close(p[0]);
     if (pp[1] >= 0) sys.close(pp[1]);
     defer if (pp[0] >= 0) sys.close(pp[0]);
+    var said = if (direct and pp[0] >= 0) saidPids(pp[0]) else Said{};
+    const pid = if (direct) said.command(forked) else forked;
 
     const head_cap: usize = if (kind == .bash) 8 * 1024 else if (kind == .agy or kind == .find) out.cap - out.len else out_cap / 2;
     const tail_cap: usize = if (kind == .bash) 12 * 1024 else tail_ring.len;
@@ -4797,7 +4842,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     end.flush(); // a last line with no \n
     const tn = end.n;
     var dropped = end.dropped;
-    const said = if (pp[0] >= 0 and (timed_out or cancelled or held)) saidPids(pp[0]) else Said{};
+    if (!direct and pp[0] >= 0 and (timed_out or cancelled or held)) said = saidPids(pp[0]);
     const adopted = timed_out and adoptable and adoptJob(pid, said.lead orelse 0, if (eof) null else p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
@@ -4805,22 +4850,23 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kill_it and (kind == .agent or kind == .agy)) reaped = interrupt(pid, &status);
     if (kill_it and !reaped) {
         const lead = said.lead orelse if (pp[0] >= 0) findProc(.parent, pid) else null;
+        const sids = sessionsOf(pid, lead orelse 0) ++ .{pid};
         // The group, and the process itself: a Ctrl-C that was already pending when the child
         // was forked gets here before the child has made its own session, and a kill of a
         // group that does not exist yet reaches nothing (awl then waited, frozen, for the
         // command to end by itself).
-        _ = linux.kill(-pid, .KILL);
+        _ = linux.kill(-sids[0], .KILL);
         _ = linux.kill(pid, .KILL);
         var sent = Groups{};
         defer sent.b.free();
         for (0..20) |_| {
             sent.b.reset();
-            if (!signalSessions(&.{ pid, lead orelse pid }, &.{}, .KILL, &sent)) break;
+            if (!signalSessions(&sids, &.{}, .KILL, &sent)) break;
             sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
         }
     }
     if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
-    if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
+    if (kill_it) _ = linux.kill(-(said.lead orelse pid), .KILL); // whatever joined the group in between
     const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
     const kept = (held or escaped) and holdOutput(said.lead orelse pid, p[0], log, log_path, argv);
     if (eof or (!adopted and !kept)) log.finish();
@@ -4846,7 +4892,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kind == .bash) said_to = out.len;
     if (adopted) {
         const shown = said.shown orelse pid;
-        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", stopWith("kill "), shown });
+        var stop_b: [64]u8 = undefined;
+        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: {s}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", said.stopWith(&stop_b, "kill ", shown) });
         if (kind == .bash) summary.ran = .{ .background = job_seq };
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
