@@ -30,7 +30,7 @@ pub fn decide(kind: Kind, text: []const u8, project: Repo) Decision {
 
 const no_url = "not a public web address";
 const no_public = "its address is not known to be a public one";
-const project_code = "it runs the project's own code with the network";
+const project_code = "it can run the project's own code with the network";
 const no_read = "shell syntax awl does not follow";
 const no_option = "an option awl does not know";
 const no_command = "not on awl's list of safe commands";
@@ -298,41 +298,41 @@ const specs = [_]Spec{
 
     .{ .name = "curl", .args = .urls, .opts = "-s --silent -S --show-error -f --fail --fail-with-body -I --head -i --include -v --verbose -N --no-buffer -4 -6 -g --globoff --compressed -m: --max-time: --connect-timeout: --retry: --retry-delay: --retry-max-time: --retry-all-errors --retry-connrefused --max-redirs: -A: --user-agent: -H: --header: -X: --request: -o: --output: -w: --write-out: -r: --range: --no-progress-meter --http1.1 --http2" },
 
-    .{ .name = "npm install", .args = .names, .opts = npm_add },
-    .{ .name = "npm i", .args = .names, .opts = npm_add },
-    .{ .name = "npm add", .args = .names, .opts = npm_add },
-    .{ .name = "npm ci", .args = .none, .opts = npm_add },
-    .{ .name = "npm view", .args = .names, .opts = "--json" },
-    .{ .name = "npm ls", .args = .names, .opts = "-a --all --depth? --json --long -g --global" },
-    .{ .name = "npm outdated", .args = .names, .opts = "--json" },
-    .{ .name = "npm audit", .args = .none, .opts = "--json --omit?" },
+    .{ .name = "npm install", .project_code = true, .args = .names, .opts = npm_add },
+    .{ .name = "npm i", .project_code = true, .args = .names, .opts = npm_add },
+    .{ .name = "npm add", .project_code = true, .args = .names, .opts = npm_add },
+    .{ .name = "npm ci", .project_code = true, .args = .none, .opts = npm_add },
+    .{ .name = "npm view", .project_code = true, .args = .names, .opts = "--json" },
+    .{ .name = "npm ls", .project_code = true, .args = .names, .opts = "-a --all --depth? --json --long -g --global" },
+    .{ .name = "npm outdated", .project_code = true, .args = .names, .opts = "--json" },
+    .{ .name = "npm audit", .project_code = true, .args = .none, .opts = "--json --omit?" },
     .{ .name = "npm test", .project_code = true, .args = .none, .opts = "-s --silent" },
     .{ .name = "npm run", .project_code = true, .args = .script, .opts = "-s --silent" },
-    .{ .name = "pnpm install", .args = .none, .opts = pnpm_add },
-    .{ .name = "pnpm i", .args = .none, .opts = pnpm_add },
-    .{ .name = "pnpm add", .args = .names, .opts = pnpm_add },
+    .{ .name = "pnpm install", .project_code = true, .args = .none, .opts = pnpm_add },
+    .{ .name = "pnpm i", .project_code = true, .args = .none, .opts = pnpm_add },
+    .{ .name = "pnpm add", .project_code = true, .args = .names, .opts = pnpm_add },
     .{ .name = "pnpm test", .project_code = true, .args = .none },
     .{ .name = "pnpm run", .project_code = true, .args = .script },
-    .{ .name = "yarn", .args = .none, .opts = yarn_add },
-    .{ .name = "yarn install", .args = .none, .opts = yarn_add },
-    .{ .name = "yarn add", .args = .names, .opts = yarn_add },
+    .{ .name = "yarn", .project_code = true, .args = .none, .opts = yarn_add },
+    .{ .name = "yarn install", .project_code = true, .args = .none, .opts = yarn_add },
+    .{ .name = "yarn add", .project_code = true, .args = .names, .opts = yarn_add },
     .{ .name = "yarn test", .project_code = true, .args = .none },
     .{ .name = "yarn run", .project_code = true, .args = .script },
-    .{ .name = "bun install", .args = .names, .opts = bun_add },
-    .{ .name = "bun add", .args = .names, .opts = bun_add },
+    .{ .name = "bun install", .project_code = true, .args = .names, .opts = bun_add },
+    .{ .name = "bun add", .project_code = true, .args = .names, .opts = bun_add },
     .{ .name = "bun test", .project_code = true, .args = .names },
     .{ .name = "bun run", .project_code = true, .args = .script },
-    .{ .name = "pip install", .args = .names, .opts = pip_add },
+    .{ .name = "pip install", .project_code = true, .args = .names, .opts = pip_add },
     .{ .name = "pip list", .args = .none, .opts = "--outdated --format:" },
     .{ .name = "pip show", .args = .names, .opts = "-f --files" },
     .{ .name = "pip freeze", .args = .none },
-    .{ .name = "uv sync", .args = .none, .opts = "--frozen --locked --all-extras --extra: --group: --all-groups --dev --no-dev -q --quiet -U --upgrade --no-install-project --all-packages --inexact" },
-    .{ .name = "uv add", .args = .names, .opts = "--dev --group: --optional: --extra: -r: --requirements: --editable -q --quiet --frozen --no-sync" },
-    .{ .name = "uv lock", .args = .none, .opts = "--check --locked -U --upgrade -q --quiet" },
-    .{ .name = "uv tree", .args = .none },
-    .{ .name = "uv pip install", .args = .names, .opts = "-r: --requirement: -e: --editable: -U --upgrade -q --quiet --system --no-deps" },
-    .{ .name = "uv pip list", .args = .none },
-    .{ .name = "poetry install", .args = .none, .opts = "--no-root -n --no-interaction --with: --without: --only: --all-extras -E: --extras: -q" },
+    .{ .name = "uv sync", .project_code = true, .args = .none, .opts = "--frozen --locked --all-extras --extra: --group: --all-groups --dev --no-dev -q --quiet -U --upgrade --no-install-project --all-packages --inexact" },
+    .{ .name = "uv add", .project_code = true, .args = .names, .opts = "--dev --group: --optional: --extra: -r: --requirements: --editable -q --quiet --frozen --no-sync" },
+    .{ .name = "uv lock", .project_code = true, .args = .none, .opts = "--check --locked -U --upgrade -q --quiet" },
+    .{ .name = "uv tree", .project_code = true, .args = .none },
+    .{ .name = "uv pip install", .project_code = true, .args = .names, .opts = "-r: --requirement: -e: --editable: -U --upgrade -q --quiet --system --no-deps" },
+    .{ .name = "uv pip list", .project_code = true, .args = .none },
+    .{ .name = "poetry install", .project_code = true, .args = .none, .opts = "--no-root -n --no-interaction --with: --without: --only: --all-extras -E: --extras: -q" },
     .{ .name = "pytest", .project_code = true, .args = .files, .opts = "-q -v -x -s -l -k: -m: -n: -r: --tb? --lf --ff --maxfail? --durations? --collect-only --co --no-header" },
     .{ .name = "cargo fetch", .project_code = true, .args = .none, .opts = "--locked --target: -q -v" },
     .{ .name = "cargo build", .project_code = true, .args = .none, .opts = cargo_run },
@@ -345,28 +345,28 @@ const specs = [_]Spec{
     .{ .name = "cargo install", .project_code = true, .args = .names, .opts = "--locked --version: --features: --bin: -q" },
     .{ .name = "cargo tree", .project_code = true, .args = .none, .opts = "-p: --package: -i: --invert: -e: --edges: -d --duplicates --depth:" },
     .{ .name = "cargo metadata", .project_code = true, .args = .none, .opts = "--no-deps --format-version:" },
-    .{ .name = "cargo search", .args = .names, .opts = "--limit:" },
+    .{ .name = "cargo search", .project_code = true, .args = .names, .opts = "--limit:" },
     .{ .name = "go mod download", .args = .names, .one_dash_long = true, .opts = "-x -json" },
     .{ .name = "go mod tidy", .args = .none, .one_dash_long = true, .opts = "-v -x" },
     .{ .name = "go get", .args = .names, .one_dash_long = true, .opts = "-u -t -v -x" },
-    .{ .name = "go install", .args = .names, .one_dash_long = true, .opts = "-v -x" },
-    .{ .name = "go build", .args = .names, .one_dash_long = true, .opts = "-v -x -race -tags: -mod: -p:" },
+    .{ .name = "go install", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-v -x" },
+    .{ .name = "go build", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-v -x -race -tags: -mod: -p:" },
     .{ .name = "go vet", .args = .names, .one_dash_long = true, .opts = "-v -tags: -json" },
     .{ .name = "go test", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-v -race -short -cover -failfast -json -run: -skip: -count: -timeout: -bench: -tags: -p: -parallel:" },
-    .{ .name = "go list", .args = .names, .one_dash_long = true, .opts = "-m -u -json -deps -e -f: -versions" },
+    .{ .name = "go list", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-m -u -json -deps -e -f: -versions" },
     .{ .name = "go version", .args = .none },
     .{ .name = "zig build", .project_code = true, .args = .scripts, .one_dash_long = true, .opts = "-Doptimize? -Dtest-filter? --summary:" },
     .{ .name = "zig fetch", .args = .urls, .opts = "" },
     .{ .name = "zig version", .args = .none },
     .{ .name = "make", .project_code = true, .args = .scripts, .opts = "-j? -k -s -n -C: --silent --keep-going --dry-run" },
     .{ .name = "bundle install", .project_code = true, .args = .none, .opts = "--jobs: --retry: --quiet" },
-    .{ .name = "gem install", .args = .names, .opts = "-v: --version: --no-document -N --user-install" },
-    .{ .name = "composer install", .args = .none, .opts = "--no-dev -n --no-interaction --prefer-dist --no-progress -o --optimize-autoloader --no-scripts -q" },
+    .{ .name = "gem install", .project_code = true, .args = .names, .opts = "-v: --version: --no-document -N --user-install" },
+    .{ .name = "composer install", .project_code = true, .args = .none, .opts = "--no-dev -n --no-interaction --prefer-dist --no-progress -o --optimize-autoloader --no-scripts -q" },
     .{ .name = "mix deps.get", .project_code = true, .args = .none },
     .{ .name = "dotnet restore", .project_code = true, .args = .none },
     .{ .name = "dotnet build", .project_code = true, .args = .none },
     .{ .name = "dotnet test", .project_code = true, .args = .none },
-    .{ .name = "mise install", .args = .names },
+    .{ .name = "mise install", .project_code = true, .args = .names },
 };
 
 const script_names = "all build test tests check lint typecheck type-check types format-check fmt-check deps";
@@ -421,7 +421,7 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
     }
     if (has(reads_with_any_option, c)) return null;
     if (eq(u8, c, "sed")) return printedLines(w);
-    if (w.len == 2 and eq(u8, w[1].text, "--version") and has(versioned, c)) return null;
+    if (w.len == 2 and eq(u8, w[1].text, "--version") and has(versioned, c)) return if (repo.network and has("yarn pnpm cargo rustc", c)) project_code else null;
     var away = false;
     if (eq(u8, c, "git")) {
         while (w.len > 1 and w[1].text.len > 0 and w[1].text[0] == '-') {
@@ -572,8 +572,6 @@ fn arguments(s: *const Spec, rest: []const Word, all: []const Word, repo: Repo, 
             if (i == rest.len or rest[i].glob or (rest[i].text.len > 1 and rest[i].text[0] == '-')) return no_option;
             value = rest[i].text;
         }
-        if (repo.network and s.args == .names and (std.mem.eql(u8, name, "-e") or std.mem.eql(u8, name, "--editable"))) return project_code;
-        if (repo.network and s.args == .names and std.mem.indexOf(u8, value orelse "", ":/") != null) if (packageFrom(value.?, repo)) |why| return why;
         if (std.mem.startsWith(u8, s.name, "gh ") and (std.mem.eql(u8, name, "-R") or std.mem.eql(u8, name, "--repo")) and !onGitHub(value orelse "")) return other_host;
         if (seen.take(s.args, name, value orelse "")) |why| return why;
     }
@@ -617,35 +615,6 @@ const Seen = struct {
     }
 };
 
-fn packageFrom(x: []const u8, repo: Repo) ?[]const u8 {
-    const u = if (std.mem.startsWith(u8, x, "git+")) x[4..] else x;
-    if (std.mem.indexOf(u8, u, "://") != null) return leads(repoHost(u), repo);
-    return if (registryName(x, .top)) null else no_url;
-}
-
-fn registryName(x: []const u8, at: enum { top, alias }) bool {
-    var name = x;
-    if (std.mem.startsWith(u8, x, "@")) {
-        const slash = std.mem.indexOfScalar(u8, x, '/') orelse return false;
-        if (!nameLetters(x[1..slash])) return false;
-        name = x[slash + 1 ..];
-    }
-    const end = std.mem.indexOfScalar(u8, name, '@') orelse name.len;
-    if (at == .top and name.len == x.len and end == x.len) return x.len > 0 and std.mem.indexOfAny(u8, x, elsewhere) == null;
-    if (!nameLetters(name[0..end])) return false;
-    if (end == name.len) return true;
-    const version = name[end + 1 ..];
-    if (at == .top and std.mem.startsWith(u8, version, "npm:")) return registryName(version[4..], .alias);
-    return std.mem.indexOfAny(u8, version, elsewhere) == null;
-}
-
-const elsewhere = "/@:?#%$\\";
-
-fn nameLetters(x: []const u8) bool {
-    for (x) |c| if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_' and c != '-') return false;
-    return x.len > 0;
-}
-
 fn goModule(x: []const u8, repo: Repo) bool {
     if (std.mem.indexOfScalar(u8, x, '\\') != null) return false;
     const host = x[0 .. std.mem.indexOfAny(u8, x, "/@") orelse x.len];
@@ -664,13 +633,6 @@ fn climbs(x: []const u8) bool {
 fn onGitHub(x: []const u8) bool {
     if (std.mem.startsWith(u8, x, "https://github.com/")) return true;
     return std.mem.indexOfScalar(u8, x, ':') == null and std.mem.count(u8, x, "/") < 2;
-}
-
-fn localPackage(x: []const u8) bool {
-    if (std.mem.indexOf(u8, x, "://") != null) return std.mem.indexOf(u8, x, "file:") != null;
-    for ([_][]const u8{ "gz", ".tar", ".whl", ".zip" }) |e| if (std.mem.endsWith(u8, x, e)) return true;
-    if (x.len == 0 or x[0] == '.' or x[0] == '~' or std.mem.startsWith(u8, x, "file:") or std.mem.startsWith(u8, x, "link:")) return true;
-    return x[0] != '@' and std.mem.indexOfScalar(u8, x, '/') != null;
 }
 
 fn curlOption(t: []const u8) []const u8 {
@@ -696,14 +658,7 @@ fn plainWords(s: *const Spec, p: []const []const u8, seen: Seen, all: []const Wo
     };
     switch (s.args) {
         .files => {},
-        .names => if (repo.network) for (p) |x| {
-            if (s.one_dash_long) {
-                if (!goModule(x, repo)) return no_public;
-                continue;
-            }
-            if (localPackage(x)) return project_code;
-            if (packageFrom(x, repo)) |why| return why;
-        },
+        .names => if (repo.network and s.one_dash_long) for (p) |x| if (!goModule(x, repo)) return no_public,
         .none => if (p.len > 0) return unknown(all),
         .one => if (p.len > 1) return unknown(all),
         .script, .scripts => {

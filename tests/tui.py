@@ -1155,7 +1155,7 @@ def approve_safe():
     check("/approve safe in Supervised: cat runs, rm asks", asked and "does not cover it: it can delete or overwrite files." in seen() and r[-2].startswith("one\n") and "declined" in r[-1] and os.path.exists(os.path.join(d, "f.txt")), r[-2:])
     command("/network on", "network on: commands reach")
     asked = turn("make", "online over", b"n")
-    check("/approve safe with /network on, in Supervised: the project's own code asks", asked and "it runs the project's own code with the network." in seen() and "declined" in results()[-1], (asked, results()[-1]))
+    check("/approve safe with /network on, in Supervised: the project's own code asks", asked and "it can run the project's own code with the network." in seen() and "declined" in results()[-1], (asked, results()[-1]))
     os.kill(p, signal.SIGKILL)
     os.waitpid(p, 0)
     sdir = os.path.join(state, "awl", "sessions")
