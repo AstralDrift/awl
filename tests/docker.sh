@@ -184,6 +184,22 @@ got=$(long_input left)
 grep -q '^exit 126: awl: the command left more than 256 MB of its input unread' <<<"$got" && ! grep -Eqx '[0-9]+' <<<"$got" && ok "a command that leaves more than 256 MB of its input unread ends with an error that says so" || bad "more unread input than is kept" "$got"
 docker rm -f "$hold" >/dev/null
 
+# Also where nobody reads its error output any more (the runner alone, its stderr a full pipe).
+got=$(python3 -c '
+import os, struct, subprocess, sys
+r, w = os.pipe()
+os.set_blocking(w, False)
+try:
+    while True: os.write(w, b"x" * 4096)
+except BlockingIOError: os.set_blocking(w, True)
+p = subprocess.Popen([sys.argv[1], "sandbox-exec", "lf", "--", "/bin/sleep", "60"], stdin=subprocess.PIPE, stderr=w)
+try:
+    for _ in range(4600): p.stdin.write(struct.pack("<I", 65532) + b"x" * 65532)
+    p.stdin.flush()
+except BrokenPipeError: pass
+print("exit", p.wait(30))' "$AWL" 2>&1 | tail -1)
+[ "$got" = "exit 126" ] && ok "input over the limit ends the command also when its error output is full" || bad "over the limit with a full stderr" "$got"
+
 # 3c. Docker's own config does not configure the containers (its proxies, with their passwords,
 # would reach every command past the allowlist); a folder hidden whole is empty, even where awl
 # pinned files in it; containers run awl's own copy of itself, not the file it was started from.

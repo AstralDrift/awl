@@ -986,9 +986,13 @@ fn gitKnows() []const u8 {
 
 fn addName(w: *std.Io.Writer, name: []const u8) void {
     const more = ", ...";
+    if (w.end == w.buffer.len and std.mem.endsWith(u8, w.buffered(), more)) return;
     const whole_names = w.end;
     if (put(w, &.{ if (w.end > 0) ", " else "", name })) return;
-    w.end = @min(if (whole_names > 0) whole_names else w.buffer.len, w.buffer.len - more.len);
+    var room = w.buffer.len - more.len;
+    while (room > 0 and w.buffer[room] & 0xc0 == 0x80) room -= 1;
+    const fits = whole_names > 0 and whole_names <= room;
+    w.end = if (fits) whole_names else std.mem.lastIndexOf(u8, w.buffer[0..room], ", ") orelse room;
     w.writeAll(more) catch {};
     w.buffer = w.buffer[0..w.end];
 }
@@ -1002,10 +1006,13 @@ test "a list of names too long for its room ends with ', ...' after a whole name
     for ([_][]const u8{ "one", "sixteen-in-all" }) |x| addName(&w, x);
     try t.expectEqualStrings("one, sixteen-in-all", w.buffered());
     addName(&w, "x");
-    try t.expectEqualStrings("one, sixteen-in, ...", w.buffered());
+    try t.expectEqualStrings("one, ...", w.buffered());
     w = .fixed(&b);
     addName(&w, "a-name-longer-than-the-room");
     try t.expectEqualStrings("a-name-longer-t, ...", w.buffered());
+    w = .fixed(&b);
+    addName(&w, "fourteen-bytes\u{e4}\u{e4}\u{e4}\u{e4}");
+    try t.expectEqualStrings("fourteen-bytes, ...", w.buffered());
 }
 
 /// How many paths AWL_SANDBOX_HIDE hides (the welcome note, the system prompt), and which.

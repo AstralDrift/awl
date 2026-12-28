@@ -854,6 +854,11 @@ pub fn holdMain() u8 {
     }
 }
 
+fn takesTextNow(fd: i32) bool {
+    var pf = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.OUT, .revents = 0 }};
+    return (sys.check(sys.poll(&pf, 1, 0)) catch 0) > 0 and pf[0].revents & linux.POLL.OUT != 0;
+}
+
 const most_unread_input = 256 << 20;
 fn forward(out_fd: i32, cut_fd: i32) noreturn {
     var out = out_fd;
@@ -861,7 +866,7 @@ fn forward(out_fd: i32, cut_fd: i32) noreturn {
     const q_rc = linux.mmap(null, most_unread_input, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
     if (linux.errno(q_rc) != .SUCCESS) linux.exit_group(0);
     const q: [*]u8 = @ptrFromInt(q_rc);
-    var head: usize = 0; // q[head..tail]: input the command has not taken yet
+    var head: usize = 0;
     var tail: usize = 0;
     var hdr: [4]u8 = undefined;
     var got: usize = 0; // bytes of the current frame's header
@@ -909,7 +914,7 @@ fn forward(out_fd: i32, cut_fd: i32) noreturn {
             const k = @min(left, d.len);
             if (out >= 0) {
                 if (tail + k - head > most_unread_input) {
-                    sys.writeAll(2, "awl: the command left more than 256 MB of its input unread, which is all that awl keeps for it in the container: it was ended, without the rest\n") catch linux.exit_group(0);
+                    if (takesTextNow(2)) sys.writeAll(2, "awl: the command left more than 256 MB of its input unread, which is all that awl keeps for it in the container: it was ended, without the rest\n") catch linux.exit_group(0);
                     sys.writeAll(cut_fd, "x") catch linux.exit_group(0);
                     ended = true;
                     head, tail = .{ 0, 0 };
