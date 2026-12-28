@@ -148,6 +148,7 @@ and OpenCode.
 - **Build on it:** [run awl from a program](docs/embedding.md), [develop awl](docs/development.md),
   [benchmark a change](docs/benchmarks.md), [cut a release](docs/releasing.md)
 - **Follow it:** [changelog](CHANGELOG.md)
+- **Report a security problem:** [in private](SECURITY.md)
 
 ## License
 

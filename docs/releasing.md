@@ -110,3 +110,5 @@ These live on GitHub, not in the repo:
   request, so it shows as skipped there. The `sandbox` job is not required for a merge, so look at it
   before one; the Release workflow's gate does require it, on both architectures.
 - Ruleset for tags `v*`: block deletion and updates, so a published tag cannot move.
+- Private vulnerability reporting: on. [SECURITY.md](../SECURITY.md) sends people there.
+- Secret scanning and push protection: on.
