@@ -42,6 +42,8 @@ import sys
 import time
 import urllib.request
 
+import ctx_mode
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SANDBOX = "/tmp/awl-arena"
 SESSIONS = ".local/state/awl-arena/awl/awl/sessions"  # awl's, under a run's home (adapters/common.sh, awl.sh)
@@ -90,9 +92,12 @@ def check_openrouter_model(model):
         sys.exit(f"ARENA: OpenRouter has no model {model}")
 
 
+def awl_bin():  # as adapters/awl.sh picks it
+    return os.environ.get("AWL_BIN") or os.path.join(REPO, "zig-out/bin/awl")
+
+
 def version(h):
-    awl = [os.environ.get("AWL_BIN") or os.path.join(REPO, "zig-out/bin/awl"), "--version"]  # as adapters/awl.sh picks it
-    cmd = awl if h.startswith("awl") else [h, "--version"]
+    cmd = [awl_bin(), "--version"] if h.startswith("awl") else [h, "--version"]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
         return (out.stdout or out.stderr).strip().splitlines()[0][:80]
@@ -366,6 +371,10 @@ def main():
     harnesses = arg("--h", "awl pi").split()
     if harnesses == ["all"]:
         harnesses = "awl pi omp grok".split()
+    try:
+        context = ctx_mode.strategy(awl_bin()) if any(h.startswith("awl") for h in harnesses) else None
+    except ValueError as e:
+        sys.exit(f"ARENA: {e}")
     repeat = int(arg("--repeat", "1" if tier == "t1" else "2"))
     timeout = int(arg("--timeout", {"t5": "1200", "t6": "900", "t3": "600", "t4": "600"}.get(tier, "300")))
     tasks = arg("--tasks", "").split(",") if "--tasks" in sys.argv else tier_tasks(tier)
@@ -427,6 +436,7 @@ def main():
             "ctx": int(env0["ARENA_CTX"]), "budget": budget, "keep_reasoning": "--keep-reasoning" in sys.argv,
             "reasoning": reasoning, "set": sets, "deadline": env0.get("AWL_DEADLINE", ""), "recipe": arg("--recipe", ""),
             "awl_reasoning": os.environ.get("AWL_REASONING", ""), "total": repeat * len(tasks) * len(harnesses), "versions": {h: version(h) for h in harnesses},
+            "context": context,  # awl's context strategy; None: no awl here, or its binary does not say
             "switch_after": arg("--switch-after", ""), "switch_to": arg("--switch-to", ""),
             "switch_upstream": arg("--switch-upstream", ""),
             "switch_reasoning": arg("--switch-reasoning", os.environ.get("AWL_SWITCH_REASONING", "keep")) if "--switch-to" in sys.argv else ""}

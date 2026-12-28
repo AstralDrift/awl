@@ -3,9 +3,11 @@
 
   python3 arena/test_guard.py
 """
+import glob
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -256,6 +258,65 @@ finally:
     del os.environ["AWL_BIN"]
     if was is not None:
         os.environ["AWL_BIN"] = was
+
+# the context strategy: run.py records it and refuses a mode that the binary does not know; ctx_ab.py names its rows by it
+arena = os.path.join(w, "ctx", "arena")
+for d in ("adapters", "harbor", "tasks/t/setup"):
+    os.makedirs(os.path.join(arena, d))
+for f in ("run.py", "ctx_mode.py", "proxy.py", "report.py", "stats.py", "frontier.py"):
+    shutil.copy(os.path.join(HERE, f), arena)
+text = open(os.path.join(arena, "run.py")).read()
+open(os.path.join(arena, "run.py"), "w").write(text.replace('SANDBOX = "/tmp/awl-arena"', f"SANDBOX = {os.path.join(w, 'ctx', 'wd')!r}"))
+for f, text in {"adapters/awl.sh": "#!/bin/bash\n", "harbor/host-egress.sh": '#!/bin/bash\nexec "$@"\n',
+                "tasks/t/prompt.txt": "x\n", "tasks/t/check.sh": "exit 0\n", "tiers.txt": "t1: t\n"}.items():
+    open(os.path.join(arena, f), "w").write(text)
+    os.chmod(os.path.join(arena, f), 0o755)
+
+
+def arena_run(knows, **env):
+    """(run.py's exit, stderr, the results file or None) with a stand-in awl that holds the names `knows`."""
+    awl = os.path.join(w, "ctx", "awl")
+    open(awl, "w").write(f"#!/bin/sh\n# {knows}\necho awl 9.9.9\n")
+    os.chmod(awl, 0o755)
+    shutil.rmtree(os.path.join(arena, "results"), ignore_errors=True)
+    clean = {k: v for k, v in os.environ.items() if k not in ("AWL_CTX_MODE", "AWL_ELIDE", "AWL_RESET_AT")}
+    r = subprocess.run([sys.executable, os.path.join(arena, "run.py"), "t1", "--h", "awl", "--model", "m", "--upstream",
+                        "http://127.0.0.1:9"], capture_output=True, text=True, env=dict(clean, AWL_BIN=awl, **env))
+    files = glob.glob(os.path.join(arena, "results", "*.jsonl"))
+    return r.returncode, r.stderr, [json.loads(l) for l in open(files[0])] if files else [{}]
+
+
+NOW, OLD = "AWL_RESET_AT AWL_ELIDE", "AWL_RESET_AT AWL_ELIDE AWL_CTX_MODE"
+FRESH = {"mode": "fresh", "elide": "off", "reset_at": "85"}
+rc, err, rows = arena_run(NOW, AWL_CTX_MODE="compact")
+check("run.py refuses AWL_CTX_MODE before the first run when awl does not know it",
+      rc == 1 and "AWL_CTX_MODE is set (compact)" in err and rows == [{}], (rc, err, rows))
+for name, knows, env, want in (("no setting is fresh", NOW, {}, FRESH),
+                               ("the other two settings", NOW, {"AWL_ELIDE": "on", "AWL_RESET_AT": "70"}, dict(FRESH, elide="on", reset_at="70")),
+                               ("an awl that knows compact runs, as compact", OLD, {"AWL_CTX_MODE": "compact"}, dict(FRESH, mode="compact")),
+                               ("a file that names no setting is not guessed at", "", {}, None)):
+    rc, err, rows = arena_run(knows, **env)
+    check(f"run.py records the context strategy: {name}", rc == 0 and len(rows) == 2 and rows[0].get("context", "") == want, (rc, err, rows))
+
+
+def ctx_ab(*metas):
+    files = []
+    for i, m in enumerate(metas):
+        files.append(os.path.join(w, f"ab{i}.jsonl"))
+        row = {"harness": "awl", "task": "t", "rep": 0, "success": True, "why": "", "wall_s": 1, "turns": 1, "prompt_tokens": 1, "completion_tokens": 1}
+        open(files[-1], "w").write("".join(json.dumps(r) + "\n" for r in ({"meta": True, **m}, row, dict(row, harness="pi"))))
+    r = subprocess.run([sys.executable, os.path.join(HERE, "ctx_ab.py"), *files, "--engine", "none"], capture_output=True, text=True)
+    return r.returncode, [l.split(" | ")[0].strip("| ") for l in r.stdout.splitlines()[2:]], r.stderr
+
+
+V8, V9 = {"versions": {"awl": "awl 0.8.0"}}, {"versions": {"awl": "awl 0.9.0"}}
+got = ctx_ab(dict(V8, context=FRESH), dict(V8, context=dict(FRESH, mode="compact")))
+check("ctx_ab.py names each row by its recorded strategy", got[:2] == (0, [
+    "awl: compact, elide off, reset at 85% (awl 0.8.0)", "awl: fresh, elide off, reset at 85% (awl 0.8.0)", "pi"]), got)
+got = ctx_ab(V8, V9)
+check("ctx_ab.py says what an older file does not record", got[:2] == (0, ["awl: not recorded (awl 0.8.0)", "awl: not recorded (awl 0.9.0)", "pi"]), got)
+got = ctx_ab(dict(V8, context=FRESH), dict(V9, context=FRESH))
+check("ctx_ab.py compares no rows of the same strategy", got[0] == 1 and not got[1] and "the same context strategy" in got[2], got)
 
 # TB trial overlay blocks the hosts the egress check found reachable
 overlay = open(os.path.join(HERE, "harbor", "gateway-net.yaml.in")).read()
