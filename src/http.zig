@@ -722,3 +722,25 @@ fn deadConnections(startClosingIdle: *const fn (sys.fd_t, i32) sys.Error!linux.p
         try std.testing.expectEqual(c.want != error.Lost, still_sends_the_request);
     }
 }
+
+test "fuzz: parseUrl and waitMs stay safe on arbitrary bytes" {
+    var prng = std.Random.DefaultPrng.init(0x12345678);
+    const rnd = prng.random();
+    var buf: [300]u8 = undefined;
+    var acc: usize = 0;
+    var i: usize = 0;
+    while (i < 30_000) : (i += 1) {
+        const len = rnd.intRangeAtMost(usize, 0, buf.len);
+        rnd.bytes(buf[0..len]);
+        if (parseUrl(buf[0..len])) |_| {
+            acc +%= 1;
+        } else |_| {
+            acc +%= 2;
+        }
+        if (Response.waitMs(buf[0..@min(len, 40)], 1000)) |_| {
+            acc +%= 3;
+        }
+    }
+    std.mem.doNotOptimizeAway(acc);
+    try std.testing.expect(i == 30_000);
+}
