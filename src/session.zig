@@ -1025,8 +1025,16 @@ test "slurp: a file that fits is read whole; one that does not is reported cut" 
 pub var dropped: usize = 0;
 
 fn counted(request: []const u8) bool {
-    for ([_][]const u8{ ",\"estimated\":true", ",\"error\":", ",\"purpose\":\"summary\"" }) |x| if (std.mem.indexOf(u8, request, x) != null) return false;
+    for ([_][]const u8{ ",\"estimated\":true", ",\"error\":", ",\"purpose\":\"summary\"", ",\"purpose\":\"ask\"" }) |x| if (std.mem.indexOf(u8, request, x) != null) return false;
     return true;
+}
+
+test "the size of a request that is no step says nothing about the conversation's" {
+    try std.testing.expect(counted("{\"awl\":\"request\",\"in\":9}"));
+    for ([_][]const u8{ "summary", "ask" }) |p| {
+        var b: [64]u8 = undefined;
+        try std.testing.expect(!counted(try std.fmt.bufPrint(&b, "{{\"awl\":\"request\",\"purpose\":\"{s}\",\"in\":9}}", .{p})));
+    }
 }
 
 /// Feed each message line of `p` to `onMsg`, with where it is. Reopens the file for append

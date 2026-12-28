@@ -191,6 +191,10 @@ so slow and stuck look different. A request that failed says why, which try come
 A question is a block with a yellow edge and its keys (`n` goes on without the call, `Esc` stops the task); answered, it leaves the call's own row.
 Its title says whether it is one command line or a script and of how many lines; it does not count commands, as only the shell knows them. What is taller than the window stands above its keys,
 which say how many rows it has: scroll up, as far as your terminal keeps them. When a long change is cut, `s` shows the rest.
+`e` asks the model about the request while it waits: `⏎` alone asks why it is needed, what it does and what could go wrong, or type a question of your own.
+The answer stands above the question (a request taller than the window stays above the answer), which you then answer as before, or ask again. It is [the model's word](safety.md), not awl's. Esc goes back to
+the question meanwhile, Ctrl-C stops the task. The model does not remember the exchange, and a saved session does not hold it; its tokens count.
+At [the model's plan](#plan-mode) `e` edits the plan instead, and [a question of the model's own](#questions) has no `e`.
 Under lines that look alike it says what differs: spaces and tabs, line ends, or a masked value. A window too small for the keys says so, and `y` does nothing there. The finished row takes the place of
 the live ones, and what is printed is not touched again. A command in the background leaves one row when it starts and one when it
 ends, with its exit code and time; a subagent one row, its answer behind `/expand`. Text before a call has no mark: `●` is the answer.
@@ -539,6 +543,8 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   saved session continues in the background with it.
 - `y` / `d` answer an agent's question (a command in Supervised mode, the network, a guarded file). The preview
   shows the whole command; one that does not fit is opened by the first `y` (or `space`), and a second allows it.
+- `e` asks a waiting agent's model about its request, as `e` does at awl's own questions: the answer comes under the question. `y`, `d` and `x`
+  count at once, also while the model is asked. An agent that an awl without `e` started cannot be asked.
 - One that failed or timed out shows why, and the path of its log, in the preview; the note at the prompt gives
   the reason too.
 - `x` stops an agent; `⏎` opens a session here (or shows a running agent's live transcript full screen);
@@ -569,6 +575,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
 - How it works: every running awl (a subagent too, while it runs) keeps a small `<session>.live` status file and holds a lock
   on it, so a crashed agent never shows as running. A background agent reads messages from
   `<session>.inbox` and answers from `<session>.answer`; its own output goes to `<session>.log`.
+  What its model said about the question that waits is in `<session>.why` until you answer.
   The agent wakes when `.answer` is written; the view wakes when a session file is created, moved,
   deleted, or a `.live` file is written. Without inotify both fall back to a timed poll (5 s for an
   answer, the old 250 ms / 2 s intervals in the view).
@@ -583,7 +590,7 @@ talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 | Where | What |
 |---|---|
 | `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation: the messages, and between them records of when each prompt, request and tool call happened, how it ended and who decided (`awl log` reads them back, [log.md](log.md)). Credentials in tool output are `[REDACTED]` ([safety.md](safety.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
-| next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer`, `.plan.md` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions; the latest plan the model proposed, credentials `[REDACTED]` as in the session ([Plan mode](#plan-mode)) |
+| next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer`, `.why`, `.plan.md` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it, the answers to its questions, and what its model says about the one that waits; the latest plan the model proposed, credentials `[REDACTED]` as in the session ([Plan mode](#plan-mode)) |
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
 | `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days (of a link: its target as text, in `<name>.link-target`). What you put there yourself stays |

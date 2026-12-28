@@ -216,6 +216,7 @@ pub const Reader = struct {
                     return e;
                 }
                 // a new process, prompt, request or the run's end: calls still waiting never got a result
+                if (is_request and isQuestion(l)) return .{ .kind = .request, .t = parseStamp(l.str("t")), .rec = l };
                 const lone = kind == .tool and eq(u8, r.pending.str("awl"), "tool");
                 if (lone or is_request or kind == .start or kind == .prompt or kind == .end) if (r.unanswered()) |e| {
                     r.redo = line;
@@ -461,6 +462,12 @@ pub const Stats = struct {
                 st.in += e.rec.num("in") orelse 0;
                 st.out += e.rec.num("out") orelse 0;
                 st.cached += e.rec.num("cached") orelse 0;
+                if (isQuestion(e.rec)) {
+                    st.run_in += e.rec.num("in") orelse 0;
+                    st.run_out += e.rec.num("out") orelse 0;
+                    if (e.rec.flag("estimated")) st.estimated = true;
+                    return;
+                }
                 const ms = e.rec.num("ms") orelse 0;
                 const outside = !st.run_open and eq(u8, e.rec.str("purpose"), "summary"); // /compact typed between runs
                 if (outside) st.compact_ms += ms else {
@@ -532,6 +539,10 @@ pub const Stats = struct {
         }
     }
 };
+
+fn isQuestion(r: Rec) bool {
+    return std.mem.eql(u8, r.str("purpose"), "ask");
+}
 
 fn didRun(status: []const u8) bool {
     for ([_][]const u8{ "refused", "declined", "invalid", "unknown", "skipped", "cut" }) |z| if (std.mem.eql(u8, z, status)) return false;
@@ -1025,7 +1036,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
                     oneLine(o, d, 200);
                     o.byte(')');
                 }
-            } else o.print("model request{s}{s}", .{ if (r.has("purpose")) " for a " else "", r.str("purpose") });
+            } else if (isQuestion(r)) o.add("the user asked the model about the request below") else o.print("model request{s}{s}", .{ if (r.has("purpose")) " for a " else "", r.str("purpose") });
             requestTail(o, r);
             o.byte('\n');
         },
@@ -2248,6 +2259,39 @@ test "time zone: a zone file's transitions and footer agree with its rule" {
     try tst.expectEqual(@as(i64, -5 * 3600), z.offset(@divFloor(parseStamp("2040-07-04T12:00:00Z").?, 1000))); // past the last transition: the footer
     try tst.expectEqual(@as(i64, -5 * 3600), z.offset(@divFloor(parseStamp("1999-07-04T12:00:00Z").?, 1000)));
     try tst.expectEqual(@as(i64, -6 * 3600), z.offset(@divFloor(parseStamp("1999-01-04T12:00:00Z").?, 1000)));
+}
+
+test "a question about a waiting call leaves the call its result, and its time is the approval's" {
+    const text =
+        \\{"awl":"0.1.0","model":"m1","cwd":"/p"}
+        \\{"awl":"start","t":"2026-12-12T10:00:00.000Z","how":"new","ui":"tui","model":"m1"}
+        \\{"awl":"prompt","t":"2026-12-12T10:00:00.000Z","by":"user"}
+        \\{"role":"user","content":"go"}
+        \\{"awl":"request","t":"2026-12-12T10:00:00.000Z","ms":100,"ttft_ms":50,"last_ms":90,"model":"m1","in":10,"out":5,"cached":0}
+        \\{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"make\"}"}}]}
+        \\{"awl":"request","t":"2026-12-12T10:00:01.000Z","ms":700,"ttft_ms":300,"last_ms":600,"model":"m1","purpose":"ask","in":20,"out":7,"cached":10}
+        \\{"awl":"approval","t":"2026-12-12T10:00:00.100Z","ms":2000,"for":"command","answer":"yes","by":"user","asked":1}
+        \\{"awl":"tool","t":"2026-12-12T10:00:00.100Z","ms":2100,"tool":"bash","id":"a","status":"ok","exit":0,"by":"user"}
+        \\{"role":"tool","tool_call_id":"a","content":"built"}
+        \\{"awl":"end","t":"2026-12-12T10:00:02.200Z","outcome":"done","ms":2200}
+    ;
+    var rd: Reader = undefined;
+    rd.init(text);
+    defer rd.deinit();
+    var z = Zone{};
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    var st = Stats{};
+    var day: i64 = std.math.minInt(i64);
+    while (rd.next()) |e| {
+        st.add(&e, rd.fba.allocator());
+        timeline(&o, &e, &st, .{ .zone = &z }, &day, rd.fba.allocator());
+        if (e.kind == .tool) try tst.expectEqualStrings("ok built", try std.fmt.allocPrint(rd.fba.allocator(), "{s} {s}", .{ e.status, e.text }));
+    }
+    try tst.expectEqual(@as(usize, 1), st.tools);
+    try tst.expectEqual(@as(usize, 0), st.unfinished);
+    try tst.expectEqual([_]u64{ 100, 2100, 2000, 30, 12 }, [_]u64{ st.model_ms, st.tool_ms, st.asked_ms, st.in, st.out });
+    try tst.expect(std.mem.indexOf(u8, o.items(), "the user asked the model about the request below") != null);
 }
 
 const fixture =

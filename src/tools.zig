@@ -132,6 +132,8 @@ fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []co
     const at = sys.wallMs();
     const t0 = sys.nowNs();
     const had = n_prefixes;
+    questions_asked = 0;
+    defer questions_asked = 0;
     const a = f();
     verdict.by = .user;
     if (a == .cancel) verdict.status = .skipped; // the run stops at the question: the call never started
@@ -143,6 +145,7 @@ fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []co
 fn recordAnswer(at: i64, t0: u64, what: []const u8, answer: []const u8, prefix: ?[]const u8) void {
     const w = session.event(.approval, at) orelse return;
     w.print(",\"ms\":{d},\"for\":\"{s}\",\"answer\":\"{s}\",\"by\":\"user\"", .{ (sys.nowNs() - t0) / std.time.ns_per_ms, what, answer });
+    if (questions_asked > 0) w.print(",\"asked\":{d}", .{questions_asked});
     if (prefix) |p| {
         w.add(",\"prefix\":");
         bufm.str(w, p);
@@ -260,6 +263,7 @@ pub fn setNetwork(on: bool) usize {
 
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
+pub var questions_asked: usize = 0;
 pub var ask_why: []const u8 = "";
 /// The tool that asks, and all of what it asks for: the command, or the file's path.
 pub var ask_tool: []const u8 = "";

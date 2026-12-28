@@ -41,7 +41,7 @@ var top: usize = 0; // first list line shown
 var all_folders = false;
 var filter_b: [128]u8 = undefined;
 var filter_n: usize = 0;
-const Mode = enum { list, search, new_agent, message, rename, confirm_delete, confirm_stop };
+const Mode = enum { list, search, new_agent, message, ask_about, rename, confirm_delete, confirm_stop };
 var mode: Mode = .list;
 var line_b: [8192]u8 = undefined; // the input line
 var line_n: usize = 0;
@@ -52,6 +52,8 @@ var flash_bad = false;
 var zoom = false; // the preview takes the whole screen
 var scroll: usize = 0; // preview lines scrolled up from the end (zoom)
 var q_mem = Buf.init(64 << 20); // the selected agent's question, whole
+var why_mem = Buf.init(1 << 20);
+var why_rows = Buf.init(64 << 20);
 var q_drawn: u64 = 0; // a hash of the question the preview shows: y answers no other (0: none, or cut)
 var q_opened: u64 = 0; // when y last opened a question instead of allowing it
 var q_last: u64 = 0;
@@ -235,6 +237,8 @@ pub fn close() void {
     pv_rows_width = null;
     tail.free();
     q_mem.free();
+    why_mem.free();
+    why_rows.free();
 }
 
 /// One key; an action when the view is done.
@@ -551,6 +555,13 @@ fn key(k: Key) ?Action {
                     flash(false, "stopping “{s}”…", .{short(x.title(), 40)});
                 } else flash(true, "not running", .{});
             },
+            'e' => if (r) |x| {
+                if (!waits(x)) {
+                    flash(true, "nothing to ask about: only an agent that waits for your answer", .{});
+                } else if (!x.live.explains) {
+                    flash(true, "this agent runs an older awl, which cannot be asked", .{});
+                } else startInput(.ask_about, "");
+            },
             'y', 'd', 'a' => if (r) |x| {
                 if (x.has_live and x.live.alive and x.live.state == .waiting) {
                     if (c != 'd' and (sys.nowNs() -| q_opened < 500 * std.time.ns_per_ms or q_drawn == 0 or q_drawn != std.hash.Wyhash.hash(1, agents.readQuestion(x.path(&pb), &q_mem)))) {
@@ -580,6 +591,10 @@ fn key(k: Key) ?Action {
         else => {},
     }
     return null;
+}
+
+fn waits(r: *const Row) bool {
+    return r.has_live and r.live.alive and r.live.state == .waiting;
 }
 
 fn startInput(m: Mode, text: []const u8) void {
@@ -645,7 +660,7 @@ fn inputKey(k: Key) ?Action {
                 return null;
             }
             var one = [1]u8{c};
-            const pasted = pasting and (mode == .message or mode == .new_agent);
+            const pasted = pasting and (mode == .message or mode == .new_agent or mode == .ask_about);
             addInput(marked.enter(&one, if (pasted) .pasted else .typed).bytes[0]);
         },
         .tab => addInput(' '),
@@ -712,6 +727,18 @@ fn submit() ?Action {
                 flash(false, "◆ continuing “{s}” in the background", .{short(x.title(), 40)});
             } else notSent(m, "could not start an agent");
         } else notSent(m, "no session is selected"),
+        .ask_about => {
+            const x = r orelse return null;
+            if (!waits(x) or !x.live.explains) {
+                flash(true, "the agent no longer waits: not asked", .{});
+                return null;
+            }
+            var ask = Buf.init(sent.len + 1);
+            defer ask.free();
+            ask.byte('e');
+            ask.add(sent);
+            if (agents.putSidecar(x.path(&pb), ".answer", ask.items())) flash(false, "asked · the model's answer comes under the question", .{}) else notSent(m, "could not reach the agent");
+        },
         .rename => if (r) |x| {
             if (!agents.putSidecar(x.path(&pb), ".title", sent)) {
                 mode = m;
@@ -917,6 +944,7 @@ fn draw() void {
             .search => " search › ",
             .new_agent => " new background agent › ",
             .message => " message › ",
+            .ask_about => " ask › ",
             .rename => " rename › ",
             .confirm_delete => " delete this session? y/n ",
             .confirm_stop => std.fmt.bufPrint(&ask_b, " stop background job {d} and the processes in its session? y/n ", .{stop_id}) catch "",
@@ -1066,18 +1094,19 @@ const child_mark = "agent: "; // before a subagent's title
 
 fn hints(o: *Out, w: usize) void {
     const r = selected();
-    const waiting = if (r) |x| x.has_live and x.live.alive and x.live.state == .waiting else false;
+    const waiting = if (r) |x| waits(x) else false;
+    const explains = waiting and r.?.live.explains;
     const running = if (r) |x| watchable(x) else false;
     // zig fmt: off
     const all = [_][2][]const u8{
-        .{ "y", "allow" },  .{ "d", "deny" },    .{ "⏎", "open" },    .{ "n", "new agent" }, .{ "m", "message" },
+        .{ "y", "allow" },  .{ "d", "deny" },    .{ "e", "ask" }, .{ "⏎", "open" },    .{ "n", "new agent" }, .{ "m", "message" },
         .{ "x", "stop" },   .{ "r", "rename" },  .{ "f", "fork" },    .{ "⌫", "delete" },   .{ "/", "search" },
         .{ "⇥", if (all_folders) "this folder" else "all folders" }, .{ "space", "expand" }, .{ "esc", "back" },
     };
     // zig fmt: on
     if (mode != .list) {
         o.sgr(ui.muted());
-        o.text(if (mode == .confirm_delete) " y deletes · any other key keeps it" else if (mode == .confirm_stop) " y stops it · any other key lets it run" else " ⏎ done · esc cancel · ctrl-u clears", w);
+        o.text(if (mode == .confirm_delete) " y deletes · any other key keeps it" else if (mode == .confirm_stop) " y stops it · any other key lets it run" else if (mode == .ask_about) " ⏎ asks why, or type a question · esc cancel" else " ⏎ done · esc cancel · ctrl-u clears", w);
         return;
     }
     if (selectedJob()) |j| {
@@ -1089,12 +1118,13 @@ fn hints(o: *Out, w: usize) void {
     }
     if (zoom) {
         o.sgr(ui.muted());
-        o.text(" PgUp/PgDn scroll · m message · x stop · y/d answer · space or esc back", w);
+        o.text(if (explains) " PgUp/PgDn scroll · m message · x stop · y/d answer · e ask · space or esc back" else " PgUp/PgDn scroll · m message · x stop · y/d answer · space or esc back", w);
         return;
     }
     o.text(" ", 1);
     for (all) |kv| {
         if (!waiting and (kv[0][0] == 'y' or (kv[0][0] == 'd' and kv[0].len == 1))) continue;
+        if (!explains and kv[0][0] == 'e' and kv[0].len == 1) continue;
         if (!running and kv[0][0] == 'x') continue;
         if (running and std.mem.eql(u8, kv[0], "⏎")) continue;
         const need = cols(kv[0]) + cols(kv[1]) + 3;
@@ -1665,12 +1695,22 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
     const meta = std.fmt.bufPrint(&mb, "{s} {s} · {s} · {s} · {s}", .{ lk.icon, lk.word, if (r.model().len > 0) r.model() else "?", tailPath(ui.homeShort(r.cwd(), &hb), 36, &tb), if (watchable(r)) dur(r.live.elapsed(), &ab) else ago(sys.wallSec() - r.mtime, &ab) }) catch "";
     wrap(&rb, 'S', meta, w, "", "  ");
     if (r.fork_n > 0) wrap(&rb, 'S', r.fork(), w, "  ", "  ");
-    if (r.has_live and r.live.alive and r.live.state == .waiting) {
+    if (waits(r)) {
         var pb: [600]u8 = undefined;
         const q = agents.readQuestion(r.path(&pb), &q_mem);
         var qb = Buf.init(q.len * 16 + 4096);
         defer qb.free();
-        const n = ui.askRows(&qb, q, w);
+        var tagged = Buf.init(qb.cap * 2 + 64);
+        defer tagged.free();
+        _ = ui.askRows(&qb, q, w);
+        var plain = std.mem.splitScalar(u8, std.mem.trimEnd(u8, qb.items(), "\n"), '\n');
+        while (plain.next()) |l| {
+            tagged.byte('Q');
+            tagged.add(l);
+            tagged.byte('\n');
+        }
+        if (agents.readExchange(r.path(&pb), &why_mem)) |it| exchangeRows(&why_rows, it, w) else why_rows.reset();
+        const n = std.mem.count(u8, tagged.items(), "\n") + std.mem.count(u8, why_rows.items(), "\n");
         const head = std.mem.count(u8, rb.items(), "\n") + 2;
         const fits = head + n + 2 <= h;
         rb.add("_\nQ? wants to\n");
@@ -1678,21 +1718,27 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
         if (q_over) rb.reset(); // all the room for the question
         const room = @min(n, if (fits) n else (if (zoom) h else h -| head) -| 1);
         q_top = if (q_over) @min(q_top, n - room) else 0;
-        var it = std.mem.splitScalar(u8, qb.items(), '\n');
-        for (0..q_top) |_| _ = it.next();
-        for (0..room) |_| {
-            rb.byte('Q');
-            rb.add(it.next() orelse "");
-            rb.byte('\n');
+        var k: usize = 0;
+        for ([_][]const u8{ tagged.items(), why_rows.items() }) |rows_| {
+            var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, rows_, "\n"), '\n');
+            while (it.next()) |l| {
+                if (rows_.len == 0) break;
+                if (k >= q_top and k < q_top + room) {
+                    rb.add(l);
+                    rb.byte('\n');
+                }
+                k += 1;
+            }
         }
         if (fits) {
-            wrap(&rb, 'q', "y allow · d deny", w, "  ", "  ");
+            wrap(&rb, 'q', if (r.live.explains) "y allow · d deny · e ask about it" else "y allow · d deny", w, "  ", "  ");
         } else if (zoom) {
             rb.print("q  rows {d}–{d} of {d} · PgUp/PgDn\n", .{ q_top + 1, q_top + room, n });
         } else rb.print("q  … {d} more rows: space shows them\n", .{n - room});
         if (q.len > 0 and (fits or zoom)) q_drawn = std.hash.Wyhash.hash(1, q);
-        if (q_drawn != 0 and q_drawn != q_last) {
-            q_last = q_drawn;
+        const seen = if (q_drawn != 0) std.hash.Wyhash.hash(q_drawn, why_rows.items()) else 0;
+        if (seen != 0 and seen != q_last) {
+            q_last = seen;
             q_opened = sys.nowNs();
         }
     } else if (lk.detail.len > 0 and !isThis(r) and lk.color.ptr != ui.muted().ptr) {
@@ -1713,6 +1759,22 @@ fn preview(r: *Row, x: usize, y: usize, w: usize, h: usize) void {
     // the conversation's end
     loadPreview(r);
     paint(rb.items(), previewRows(w), x, y, w, h);
+}
+
+fn exchangeRows(b: *Buf, x: agents.Exchange, w: usize) void {
+    b.reset();
+    for ([_][]const u8{ "you asked", switch (x.by) {
+        .nobody_yet => "asking the model…",
+        .model => "the model says (not checked by awl)",
+        .awl => "no answer",
+    } }, [_][]const u8{ x.asked, x.said }) |who, s| {
+        wrap(b, 'S', who, w, "  ", "  ");
+        if (s.len == 0) continue;
+        var t = Buf.init(s.len * 16 + 64);
+        defer t.free();
+        ui.spell(&t, s);
+        wrap(b, 'b', t.items(), w, "  │ ", "  │ ");
+    }
 }
 
 fn previewRows(w: usize) []const u8 {
