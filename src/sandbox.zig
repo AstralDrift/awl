@@ -3812,12 +3812,13 @@ pub fn sayLeader(fd: i32, pid: i32) void {
     sayPids(fd, seen_by_awl ++ "{d} ", .{pid});
 }
 
-pub fn leaderEnds(pid_fd: i32) void {
+pub fn leaderEnds(pid_fd: i32, cmd: [*:0]const u8) void {
     const leader = linux.getpid();
-    const pid_rc = linux.syscall5(.clone, linux.CLONE.PARENT | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
+    const stops_own_group = std.mem.indexOf(u8, std.mem.span(cmd), "-$$") != null;
+    const pid_rc = if (stops_own_group) null else linux.syscall5(.clone, linux.CLONE.PARENT | @intFromEnum(linux.SIG.CHLD), 0, 0, 0, 0);
     if (pid_rc != 0) {
-        const cloned = linux.errno(pid_rc) == .SUCCESS;
-        sayPids(pid_fd, "{d},{d} ", .{ leader, if (cloned) @as(i32, @intCast(pid_rc)) else leader });
+        const cloned = pid_rc != null and linux.errno(pid_rc.?) == .SUCCESS;
+        sayPids(pid_fd, "{d},{d} ", .{ leader, if (cloned) @as(i32, @intCast(pid_rc.?)) else leader });
         if (cloned) linux.exit_group(0);
     }
     sys.close(pid_fd);
@@ -3838,7 +3839,7 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
     if (pid_rc == 0) {
         if (pid_fd >= 0) {
             _ = linux.setsid();
-            leaderEnds(pid_fd);
+            leaderEnds(pid_fd, argv[2].?);
         }
         _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
         // no setuid binary may hand the command privileges back: without this, nothing runs
@@ -3865,7 +3866,7 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         for (0..1024) |fd| sys.close(@intCast(fd)); // a kernel before 5.9
     var status: u32 = 0;
     while (linux.errno(linux.wait4(@intCast(pid_rc), &status, 0, null)) == .INTR) {}
-    while (linux.errno(linux.wait4(-1, &status, 0, null)) != .CHILD) {}
+    if (pid_fd >= 0) while (linux.errno(linux.wait4(-1, &status, 0, null)) == .INTR) {};
     linux.exit_group(@intCast(if (status & 0x7f == 0) (status >> 8) & 0xff else 128 + (status & 0x7f)));
 }
 

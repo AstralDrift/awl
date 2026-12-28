@@ -3509,6 +3509,15 @@ def stopped_setsid():
         began = beating(1)
         x.send("\x03")
         check("Ctrl-C ends a command that is setsid PROG, awl lives on (sandbox %s)" % box, len(began) == 1 and not beating(0) and os.waitpid(x.pid, os.WNOHANG) == (0, 0), (began, x.plain()[-300:]))
+        x.send("!%s >/dev/null 2>&1 & touch away; sleep 60\r" % beats)
+        end = time.time() + 5
+        while not (os.path.exists(os.path.join(x.d, "away")) and beating(1)) and time.time() < end:
+            time.sleep(0.05)
+        x.send("\x03", 1)
+        left = beating(1)
+        check("Ctrl-C on a ! command leaves what setsid PROG & detached (sandbox %s)" % box, len(left) == 1, x.plain()[-300:])
+        for pid in left:
+            os.kill(int(pid), 9)
         x.close()
 
 

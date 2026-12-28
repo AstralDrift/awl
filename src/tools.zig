@@ -3577,7 +3577,7 @@ const Job = struct {
         return j.pid != 0 and j.grp == 0 and !j.stopped;
     }
     fn sids(j: *const Job) [2]linux.pid_t {
-        return if (j.grp != 0) .{ j.grp, j.grp } else sessionsOf(j.pid, j.lead);
+        return if (j.grp != 0) .{ j.grp, j.grp } else sessionsOf(j.pid, j.lead, sandbox.on);
     }
     fn reap(j: *Job) ?u32 {
         if (j.status == null) j.status = endedWith(j.pid);
@@ -3653,7 +3653,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
             var env: [1024]?[*:0]const u8 = undefined;
             const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", c.cmd };
             const e = sandbox.envp(sys.envp, &env);
-            if (!sandbox.on) passOn(c.inner_pid);
+            if (!sandbox.on) passOn(c.inner_pid, c.cmd);
             if (jobs_outlive) dropInherited();
             if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), c.inner_pid);
             _ = linux.execve(av[0].?, &av, e);
@@ -3729,10 +3729,10 @@ fn saidPids(fd: i32) Said {
     return said;
 }
 
-fn passOn(pid_fd: i32) void {
+fn passOn(pid_fd: i32, cmd: [*:0]const u8) void {
     if (pid_fd < 0) return;
     sandbox.sayLeader(pid_fd, linux.getpid());
-    sandbox.leaderEnds(pid_fd);
+    sandbox.leaderEnds(pid_fd, cmd);
 }
 
 fn inPath(name: []const u8, path: []const u8) bool {
@@ -4057,8 +4057,8 @@ fn noProcess(pid: linux.pid_t) bool {
     return linux.errno(linux.kill(pid, @enumFromInt(0))) == .SRCH;
 }
 
-fn sessionsOf(pid: linux.pid_t, lead: linux.pid_t) [2]linux.pid_t {
-    const command = if (sandbox.on and lead != 0) findProc(.parent, pid) orelse pid else pid;
+fn sessionsOf(pid: linux.pid_t, lead: linux.pid_t, is_waiter: bool) [2]linux.pid_t {
+    const command = if (is_waiter and lead != 0) findProc(.parent, pid) orelse pid else pid;
     return .{ if (lead != 0 and noProcess(lead)) lead else command, command };
 }
 
@@ -4680,7 +4680,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             _ = linux.dup2(c.out, 1);
             _ = linux.dup2(if (c.kind == .agy and agy_err_fd >= 0) agy_err_fd else c.out, 2); // agy: stdout is its JSON result
             sys.unblockAll();
-            if (c.direct) passOn(c.inner_pid);
+            if (c.direct) passOn(c.inner_pid, c.argv[2].?);
             var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
             if (c.model) {
                 const e = gitlogin.env(sandbox.envp(sys.envp, &env), &env);
@@ -4849,8 +4849,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var reaped = false;
     if (kill_it and (kind == .agent or kind == .agy)) reaped = interrupt(pid, &status);
     if (kill_it and !reaped) {
-        const lead = said.lead orelse if (pp[0] >= 0) findProc(.parent, pid) else null;
-        const sids = sessionsOf(pid, lead orelse 0) ++ .{pid};
+        const lead = said.lead orelse if (pp[0] >= 0 and !direct) findProc(.parent, pid) else null;
+        const sids = sessionsOf(pid, lead orelse 0, !direct) ++ .{pid};
         // The group, and the process itself: a Ctrl-C that was already pending when the child
         // was forked gets here before the child has made its own session, and a kill of a
         // group that does not exist yet reaches nothing (awl then waited, frozen, for the
@@ -4866,7 +4866,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         }
     }
     if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
-    if (kill_it) _ = linux.kill(-(said.lead orelse pid), .KILL); // whatever joined the group in between
+    if (kill_it and noProcess(said.lead orelse pid)) _ = linux.kill(-(said.lead orelse pid), .KILL); // whatever joined the group in between
     const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
     const kept = (held or escaped) and holdOutput(said.lead orelse pid, p[0], log, log_path, argv);
     if (eof or (!adopted and !kept)) log.finish();

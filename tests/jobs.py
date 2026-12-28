@@ -217,7 +217,10 @@ for box in "off", "on":
         said = Run(*[bash(c) for c in ends], {"content": "x"}, env=env).results()
         said = [re.sub(r"\n\[time \d+s of \d+s\]$", "", x) for x in said]
         if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", said[0]):
+            print("skip setsid PROG in the sandbox: bwrap does not start here")
             return
+        r = Run(bash("sleep 50 & trap 'kill -- -$$' EXIT; echo hi"), {"content": "x"}, env=env)
+        assert r.results()[0].startswith("hi\n\n[exit 143]"), (r.results(), "a command that stops its own group")
         assert said == ["late\n\n[exit 7]"] * 2 + ["\n[exit 139]", "5"], said
         beats = BEATS.replace("timeout 600", "setsid").replace("; echo end", "")
         for k in {"background": True}, {"timeout": 1}:
