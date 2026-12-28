@@ -4185,7 +4185,7 @@ stop
 python3 - "$W/c400.json" <<'EOF'
 import json, sys
 t = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}]} for _ in range(3)]
-t.append({"status": 400, "content": "This model's maximum context length is 8192 tokens. Please reduce the length."})
+t += [{"status": 400, "content": "This model's maximum context length is 8192 tokens. Please reduce the length."}] * 2  # the second: asked with a lower max_tokens
 t.append({"content": "SUMMARY: read big.txt three times; nothing else to do."})
 t.append({"content": "recovered"})
 json.dump(t, open(sys.argv[1], "w"))
@@ -4196,7 +4196,8 @@ out=$(cd "$W" && XDG_STATE_HOME=/dev/null "$AWL" -p go 2>"$W/o")
 python3 - "$LOG" <<'EOF' && ok "forced summary request is smaller than the history" || bad "forced summary size" "see above"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])]
-too_long, ask = reqs[3], reqs[4]
+too_long, ask = reqs[4], reqs[5]
+assert reqs[3]['messages'] == too_long['messages'] and reqs[3]['max_tokens'] > too_long['max_tokens'], (reqs[3]['max_tokens'], too_long['max_tokens'])
 assert len(json.dumps(ask["messages"])) < len(json.dumps(too_long["messages"])), (len(json.dumps(ask["messages"])), len(json.dumps(too_long["messages"])))
 EOF
 stop
@@ -4269,15 +4270,16 @@ stop
 
 # 8e3. a "too long" rejection resets the context (no summary request) and the run goes on. A second one resets again; a
 # 413, a 422 that says so and a "too long" error event in the stream reset too (the event is not retried first); a 422
-# that does not say so fails, and a server that says "too long" to every request stops the run after at most 3 resets
+# that does not say so fails, and a server that says "too long" to every request stops the run after at most 3 resets. A refusal that
+# does not say it is the prompt (tl, rev) is asked once more with a lower max_tokens first
 python3 - "$W" <<'EOF'
 import json, sys
 reads = [{"tool_calls": [{"name": "read", "arguments": {"path": "big.txt"}}]} for _ in range(3)]
 tl = {"status": 400, "content": "This model's maximum context length is 8192 tokens. Please reduce the length."}
 ok = {"content": "recovered"}
-for name, t in {"r2x": reads + [tl] + reads[:2] + [tl, ok], "r413": reads + [{"status": 413, "content": "Request Entity Too Large"}, ok],
+for name, t in {"r2x": reads + [tl, tl] + reads[:2] + [tl, tl, ok], "r413": reads + [{"status": 413, "content": "Request Entity Too Large"}, ok],
                 "r422": reads + [{"status": 422, "content": "Input is too long for the model"}, ok],
-                "rev": reads + [{"error": {"message": "context_length_exceeded: 9000 tokens, the limit is 8192"}}, ok],
+                "rev": reads + [{"error": {"message": "context_length_exceeded: 9000 tokens, the limit is 8192"}}] * 2 + [ok],
                 "r422x": reads + [{"status": 422, "content": "unknown field top_k"}, ok], "rloop": reads + [tl]}.items():
     json.dump(t, open(f"{sys.argv[1]}/{name}.json", "w"))
 EOF
@@ -4291,10 +4293,10 @@ toolong() { # script, requests, resets, check name
   out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
   [ "$out" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq "$2" ] && [ "$(resets)" -eq "$3" ] && ok "$4" || bad "$4" "out=$out requests=$(wc -l <"$LOG") resets=$(resets) $(tail -3 "$W/o")"
 }
-toolong r2x 8 2 "a second 400 too-long in one run -> reset again -> continue"
+toolong r2x 10 2 "a second 400 too-long in one run -> reset again -> continue"
 toolong r413 5 1 "413 -> reset -> continue"
 toolong r422 5 1 "422 'too long' -> reset -> continue"
-toolong rev 5 1 "in-stream context-length error -> reset, not retried -> continue"
+toolong rev 6 1 "in-stream context-length error -> reset, not retried -> continue"
 serve "$W/r422x.json"
 out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
 rc=$?
@@ -4304,7 +4306,10 @@ out=$(cd "$W" && "$AWL" -p go 2>"$W/o")
 rc=$?
 n=$(wc -l <"$LOG")
 resets=$(resets)
-[ $rc -eq 1 ] && [ "$resets" -ge 1 ] && [ "$resets" -le 3 ] && [ "$n" -eq $((4 + resets)) ] && grep -q "model error: HTTP 400" "$W/o" && ok "too long every time -> $resets reset(s), then fails" || bad "endless too-long" "rc=$rc requests=$n resets=$resets $(tail -3 "$W/o")"
+asked=$(python3 -c 'import collections, json, sys
+c = collections.Counter(json.dumps(json.loads(l)["messages"]) for l in open(sys.argv[1]))
+print(len(c), max(c.values()))' "$LOG") # different prompts, and how often one was sent at most
+[ $rc -eq 1 ] && [ "$resets" -ge 1 ] && [ "$resets" -le 3 ] && [ "$asked" = "$((4 + resets)) 2" ] && grep -q "model error: HTTP 400" "$W/o" && ok "too long every time -> $resets reset(s), then fails" || bad "endless too-long" "rc=$rc requests=$n prompts, times=$asked resets=$resets $(tail -3 "$W/o")"
 stop
 
 # 8e4. a resumed session already over the window resets before its first request, and the newest
