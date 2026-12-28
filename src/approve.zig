@@ -1,6 +1,7 @@
 const std = @import("std");
 const sandbox = @import("sandbox.zig");
 const sys = @import("sys.zig");
+const Buf = @import("buf.zig").Buf;
 
 pub const Decision = struct { run: bool, why: []const u8 = "" };
 
@@ -877,10 +878,10 @@ fn refThere(comptime kind: []const u8, name: []const u8) bool {
     if (there == std.os.linux.S.IFREG or (there != 0 and unknown_ref)) return true;
     const file = std.fmt.bufPrint(&pb, "{s}/packed-refs", .{sandbox.gitdir}) catch return unknown_ref;
     if (sandbox.kindOf(file) == 0) return false;
-    const b = std.heap.page_allocator.alloc(u8, 16 << 20) catch return unknown_ref;
-    defer std.heap.page_allocator.free(b);
-    const refs = sys.readFile(file, b) catch return unknown_ref;
-    return if (refs.len == b.len) unknown_ref else refIn(refs, kind, name);
+    var b = Buf.init(16 << 20);
+    defer b.free();
+    const refs = sys.readFile(file, b.extend(b.cap)) catch return unknown_ref;
+    return if (refs.len == b.cap) unknown_ref else refIn(refs, kind, name);
 }
 
 pub fn here() Repo {

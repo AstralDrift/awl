@@ -676,12 +676,12 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     out.alive = linux.errno(linux.flock(f, LOCK_SH | LOCK_NB)) != .SUCCESS; // held: its owner runs
     out.kind = std.meta.stringToEnum(Kind, field(j, "kind", &out.doing_b)) orelse .tui;
     out.state = std.meta.stringToEnum(State, field(j, "state", &out.doing_b)) orelse .idle;
-    out.pid = @intCast(num(j, "pid"));
-    out.step = @intCast(@max(num(j, "step"), 0));
+    out.pid = std.math.lossyCast(i32, num(j, "pid"));
+    out.step = std.math.lossyCast(u32, num(j, "step"));
     out.since = num(j, "since");
     out.at = num(j, "at");
-    out.secs = @intCast(@max(num(j, "secs"), 0));
-    out.changed = @intCast(@max(num(j, "changed"), 0));
+    out.secs = std.math.lossyCast(u32, num(j, "secs"));
+    out.changed = std.math.lossyCast(u32, num(j, "changed"));
     out.tin = @intCast(@max(num(j, "tin"), 0));
     out.tout = @intCast(@max(num(j, "tout"), 0));
     out.focused = num(j, "focused") == 1;
@@ -718,7 +718,7 @@ pub fn num(j: []const u8, key: []const u8) i64 {
     var e: usize = 0;
     if (e < v.len and v[e] == '-') e += 1;
     while (e < v.len and std.ascii.isDigit(v[e])) e += 1;
-    return std.fmt.parseInt(i64, v[0..e], 10) catch 0;
+    return std.math.clamp(std.fmt.parseInt(i64, v[0..e], 10) catch 0, -(1 << 40), 1 << 40);
 }
 
 /// What follows `"key":` (and any spaces) in `j`.
@@ -1652,6 +1652,26 @@ test "a status file read while its owner writes it is whole" {
         if (!readLive(session.path, &info) or info.pid == 0) missed += 1;
     }
     try t.expectEqual(@as(usize, 0), missed);
+}
+
+test "a status file with numbers of any size is read, and its times can be told" {
+    const t = std.testing;
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    var pb: [600]u8 = undefined;
+    const p = sidecar(session.path, ".live", &pb);
+    for ([_][]const u8{ "-9223372036854775808", "9223372036854775807", "4294967296", "-1", "99999999999999999999" }) |n| {
+        var b: [600]u8 = undefined;
+        const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
+        try sys.writeAll(f, try std.fmt.bufPrint(&b, "{{\"kind\":\"bg\",\"state\":\"running\",\"pid\":{s},\"step\":{s},\"since\":{s},\"at\":{s},\"secs\":{s},\"changed\":{s},\"tin\":{s},\"tout\":{s}}}", .{ n, n, n, n, n, n, n, n }));
+        sys.close(f);
+        var info: Info = .{};
+        try t.expect(readLive(session.path, &info));
+        try t.expectEqual(.bg, info.kind);
+        try t.expect(info.tin + info.tout <= 2 << 40);
+        try t.expect(info.elapsed() >= info.quiet());
+    }
 }
 
 test "a reader's look at a new status file does not keep its owner from it" {

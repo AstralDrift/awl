@@ -115,7 +115,7 @@ pub const Rec = struct {
         return r.opt(key) orelse "";
     }
     pub fn num(r: Rec, key: []const u8) ?u64 {
-        return std.fmt.parseInt(u64, r.val(key) orelse return null, 10) catch null;
+        return @min(std.fmt.parseInt(u64, r.val(key) orelse return null, 10) catch return null, 1 << 40);
     }
     pub fn flag(r: Rec, key: []const u8) bool {
         return std.mem.eql(u8, r.val(key) orelse "", "true");
@@ -434,7 +434,7 @@ pub const Stats = struct {
         }
         if (e.t) |t| {
             if (st.start == null) st.start = t;
-            st.last = t + @as(i64, @intCast(if (e.kind == .end) 0 else @min(e.rec.num("ms") orelse 0, 1 << 40))); // an end record is stamped at the end
+            st.last = t + @as(i64, @intCast(if (e.kind == .end) 0 else e.rec.num("ms") orelse 0)); // an end record is stamped at the end
         }
         switch (e.kind) {
             .session => {
@@ -483,7 +483,7 @@ pub const Stats = struct {
                         const gap: u64 = @intCast(@max(0, t - from));
                         if (outside) st.compact_ms += gap else st.retry_ms += gap;
                     }
-                    if (e.rec.opt("error") != null) st.retry_from = t + @as(i64, @intCast(@min(ms, 1 << 40)));
+                    if (e.rec.opt("error") != null) st.retry_from = t + @as(i64, @intCast(ms));
                 }
                 if (e.rec.flag("estimated")) st.estimated = true;
                 if (e.rec.opt("model")) |m| st.model = m;
@@ -757,7 +757,8 @@ pub const Zone = struct {
     fn parseRule(t: []const u8) ?Rule {
         var i: usize = 0;
         if (!skipName(t, &i)) return null;
-        var r = Rule{ .std = -(hms(t, &i) orelse return if (i == t.len) Rule{ .std = 0, .dst = 0 } else null), .dst = 0 };
+        if (i == t.len) return .{ .std = 0, .dst = 0 };
+        var r = Rule{ .std = -(hms(t, &i) orelse return null), .dst = 0 };
         r.dst = r.std + 3600;
         if (i == t.len) return r;
         if (!skipName(t, &i)) return null;
@@ -798,7 +799,9 @@ pub const Zone = struct {
             while (i.* < t.len and std.ascii.isDigit(t[i.*])) i.* += 1;
             if (i.* == from) break;
             any = true;
-            total += unit * (std.fmt.parseInt(i64, t[from..i.*], 10) catch return null);
+            const n = std.fmt.parseInt(u8, t[from..i.*], 10) catch return null;
+            if (n > @as(u8, if (unit == 3600) 167 else 59)) return null;
+            total += unit * n;
             if (i.* < t.len and t[i.*] == ':') i.* += 1 else break;
         }
         return if (any) sign * total else null;
@@ -832,6 +835,7 @@ pub const Zone = struct {
                 i.* += 1;
             }
             w.a = num(t, i) orelse return null;
+            if (w.a > 365 or (w.a == 0 and w.kind == 'J')) return null;
         }
         if (i.* < t.len and t[i.*] == '/') {
             i.* += 1;
@@ -1232,6 +1236,7 @@ test "requestTail: no speed for an estimated count or one token; hidden reasonin
         .{ "{\"ms\":1500,\"ttft_ms\":700,\"last_ms\":1200,\"in\":9,\"out\":20,\"estimated\":true}", " · 1.5s (first token 700ms) · ~↑9 ↓20" },
         .{ "{\"ms\":1500,\"ttft_ms\":700,\"last_ms\":700,\"in\":9,\"out\":1}", " · 1.5s (first token 700ms) · ↑9 ↓1" },
         .{ "{\"ms\":615,\"ttft_ms\":602,\"last_ms\":606,\"in\":9,\"out\":300}", " · 615ms (first token 602ms, 487 tok/s) · ↑9 ↓300" },
+        .{ "{\"ms\":18446744073709551615,\"ttft_ms\":0,\"last_ms\":18446744073709551615,\"in\":9,\"out\":18446744073709551615}", " · 12725d19h (first token 0ms, 999 tok/s) · ↑9 ↓1099511M" },
         .{ "{\"ms\":952,\"ttft_ms\":651,\"last_ms\":950,\"in\":9,\"out\":500,\"reasoning_tokens\":490,\"reasoning_hidden\":true}", " · 952ms (first visible token 651ms, 525 tok/s) · ↑9 ↓500" },
     };
     for (cases) |c| {
@@ -2249,6 +2254,8 @@ test "time zone: POSIX rules north and south, fixed offsets, a day's start" {
     try tst.expectEqualStrings("UTC", z.name(0, &b));
     try tst.expect(Zone.parseRule("America/Chicago") == null);
     try tst.expect(Zone.parseRule("no") == null);
+    for ([_][]const u8{ "AAA9999999999999999", "AAA168", "AAA5:60", "AAA5BBB,M3.2.0/999999999999999999,M11.1.0", "AAA5BBB,J9000000000000000000,M11.1.0", "AAA5BBB,J0,J9", "AAA5BBB,366,9" }) |rule| try tst.expect(Zone.parseRule(rule) == null);
+    try tst.expect(Zone.parseRule("AAA24BBB23:59:59,J365/167,0/-167") != null);
 }
 
 test "time zone: a zone file's transitions and footer agree with its rule" {
@@ -2670,6 +2677,33 @@ test "summary time: retry waits have their own bucket; a missing first token is 
             return error.TestExpectedEqual;
         }
     }
+}
+
+test "a count or time too large in two records: the sums and the speed are still numbers" {
+    const huge = "18446744073709551615";
+    const times = "\"ms\":" ++ huge ++ ",\"ttft_ms\":" ++ huge ++ ",\"last_ms\":" ++ huge;
+    const tokens = "\"in\":" ++ huge ++ ",\"out\":" ++ huge ++ ",\"cached\":" ++ huge;
+    const request = "{\"awl\":\"request\",\"t\":\"2026-12-12T10:00:00.000Z\"," ++ times ++ ",\"model\":\"m\"," ++ tokens;
+    const at = ",\"t\":\"2026-12-12T10:00:00.000Z\",\"ms\":" ++ huge;
+    const run = request ++ ",\"error\":\"Status\",\"http\":429}\n" ++ request ++ ",\"purpose\":\"ask\"}\n" ++
+        "{\"awl\":\"approval\"" ++ at ++ ",\"for\":\"command\",\"answer\":\"yes\",\"by\":\"user\"}\n" ++
+        "{\"awl\":\"tool\"" ++ at ++ ",\"tool\":\"bash\",\"id\":\"a\",\"status\":\"ok\",\"then\":1}\n" ++
+        "{\"awl\":\"end\"" ++ at ++ ",\"outcome\":\"done\"}\n" ++ request ++ ",\"purpose\":\"summary\"}\n";
+    var js = Buf.init(1 << 16);
+    defer js.free();
+    tst.allocator.free(try timeOf("{\"awl\":\"0.1.0\",\"model\":\"m\",\"cwd\":\"/p\"}\n" ++ run ** 2, &js));
+    for ([_][]const u8{
+        ",\"tokens_in\":6597069766656,\"tokens_out\":6597069766656,\"tokens_cached\":6597069766656,",
+        ",\"worked_ms\":2199023255552,\"model_ms\":2199023255552,\"first_token_ms\":2199023255552,\"tool_ms\":2199023255552,\"approval_ms\":2199023255552,",
+        ",\"compact_ms\":2199023255552,",
+    }) |want| try tst.expect(std.mem.indexOf(u8, js.items(), want) != null);
+    var region = Buf.init(1 << 20);
+    defer region.free();
+    _ = region.extend(0);
+    var fba = std.heap.FixedBufferAllocator.init(region.base.?[0..region.cap]);
+    var rep = Approvals{ .a = fba.allocator() };
+    rep.add(run ** 2);
+    try tst.expectEqual(2 << 40, rep.wait_ms);
 }
 
 test "reader: a session from before records reads the same, with no times and statuses read off the results" {
