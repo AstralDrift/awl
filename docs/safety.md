@@ -306,6 +306,11 @@
   `AWL_SANDBOX=off`, with `AWL_SANDBOX_NET=on`, or with an `AWL_SANDBOX_WRITE` folder, which stays writable, each asks.
   `network: true`, `fetch`, MCP calls and agy always ask. With no terminal (`awl -p`) its commands run (read-only)
   without asking. Shift-Tab goes Supervised → Auto-accept edits → Auto → Plan → Supervised.
+- **A plan starts nothing until you approve it.** In the terminal UI the model hands in its plan and awl asks: `y` goes on in
+  Auto, `m` in Supervised, `n` stays in Plan mode ([Plan mode](using.md#plan-mode)). It is one question, by the rules below: no key
+  pressed too early and no pasted text answers it. What you approve is what you saw: when the plan's file changed since it was
+  shown, awl shows it again and asks again. A yes gives the model that mode and no more: the network, guarded files, MCP calls and
+  agy ask as that mode says.
 - **A key too early for you to have read the question does not answer it.** Until half a second after a question is
   drawn (first, at a new window size, or whole after `s`), a key is ignored and the question says so; each such key, and any
   that is no answer, starts the half second again, so typing on into a question answers nothing. The agents view does the same with

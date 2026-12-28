@@ -3330,6 +3330,105 @@ def plan_commands():
 plan_commands()
 
 
+def plan_approval():
+    """/plan TASK: the model hands in a plan, the user sends it back, edits it and approves it, and the same turn carries it out."""
+    plan = "# Add a flag\n\n1. write `made.txt`"
+    propose = lambda p: {"tool_calls": [{"name": "propose_plan", "arguments": {"plan": p}}]}
+    made = {"tool_calls": [{"name": "write", "arguments": {"path": "made.txt", "content": "made\n"}}]}
+    d = tempfile.mkdtemp()
+    ed = os.path.join(d, "ed.sh")
+    open(ed, "w").write('#!/bin/sh\nprintf "2. by hand\\n" >>"$1"\n')
+    os.chmod(ed, 0o755)
+
+    class Planned(Tui):
+        def asked(self, n, t=8.0):
+            """Question n is on the screen, long enough for a key to count."""
+            end = time.time() + t
+            while self.out.count(ASKS.encode()) < n and time.time() < end:
+                time.sleep(0.03)
+            time.sleep(READ)
+            return self.out.count(ASKS.encode()) >= n
+
+        def results(self):
+            return [budget.strip(m["content"]) for m in self.reqs()[-1]["messages"] if m["role"] == "tool"]
+
+        def records(self, kind, field):
+            return [json.loads(l)[field] for f in glob.glob(os.path.join(self.sess, "*.jsonl")) for l in open(f) if l.startswith('{"awl":"%s"' % kind)]
+
+        def kept(self):
+            return [open(f).read() for f in glob.glob(os.path.join(self.sess, "*.plan.md"))]
+
+    x = Planned([made, propose(plan), propose(plan + "\n\nThe old flag stays."), made, {"content": "Carried out."}], EDITOR=ed, VISUAL="")
+    x.send("/plan add a flag\r")
+    first = x.asked(1)
+    r = x.reqs()[0]
+    check("/plan TASK: Plan mode is on and the task goes to the model with it", first and r["messages"][-1]["content"].startswith("[Plan mode is on: ") and r["messages"][-1]["content"].endswith("]\n\nadd a flag"), r["messages"][-1])
+    check("propose_plan is offered in a terminal, and a refused write points at it", "propose_plan" in [t["function"]["name"] for t in r["tools"]] and "call propose_plan" in x.results()[0] and not os.path.exists(os.path.join(x.d, "made.txt")), x.results())
+    check("the plan is shown as Markdown above the question, and kept beside the session", re.search(r"● Add a flag\s+1\. write made\.txt\s.*▌\? Carry out this plan\?", x.plain(), re.S) and x.kept() == [plan + "\n"], (x.kept(), x.plain()[-900:]))
+    x.send("\x1b[200~y\n\x1b[201~", READ)
+    check("text pasted at the plan does not approve it", len(x.reqs()) == 2 and "carry out" not in x.plain().split("Carry out")[-1], len(x.reqs()))
+    x.send("n", 0.1)
+    x.until("say what to change in the plan", 3)
+    x.send("\x15", 0.1)
+    x.send("keep the old flag", 0.1)
+    x.send("\r")
+    x.asked(2)
+    check("n: the words typed next go back with the plan, and Plan mode stays on", x.results()[-1].endswith("with the whole plan:\nkeep the old flag") and "Plan mode stays on" in x.results()[-1], x.results()[-1])
+    x.send("e")
+    x.asked(3)
+    check("e: the plan edited in $EDITOR is shown again and asked about again", "2. by hand" in x.plain() and "this is what you approve now" in x.plain() and len(x.reqs()) == 3, x.plain()[-900:])
+    x.send("y")
+    x.until("Carried out.", 8)
+    got = x.results()
+    check("y: the model gets the approval and the edited plan, and writes at once", len(got) == 4 and got[2].startswith("The user approved the plan. Plan mode is off") and got[2].endswith("The old flag stays.\n2. by hand") and os.path.exists(os.path.join(x.d, "made.txt")), got)
+    check("the session records who answered and the mode it led to", x.records("approval", "for") == ["plan", "plan"] and x.records("approval", "answer") == ["no", "yes"] and x.records("mode", "mode")[-1] == "auto" and x.records("mode", "by")[-1] == "approval", (x.records("approval", "answer"), x.records("mode", "mode")))
+    time.sleep(READ)
+    modes = x.out.count(b"mode: Plan")
+    x.send("/plan\r", READ)
+    n = len(x.reqs())
+    seen = x.out.count(b"by hand")
+    on = x.out.count(b"mode: Plan") > modes
+    x.send("/plan\r", READ)
+    check("/plan turns Plan mode on; once more shows the plan and sends nothing", on and x.out.count(b"by hand") > seen and len(x.reqs()) == n, x.plain()[-400:])
+    x.close()
+
+    x = Planned([propose(plan), made, {"content": "Second try."}, propose(plan)], AWL_MODE="plan")
+    x.send("go\r")
+    x.until(ASKS)
+    x.send("m", 0.2)
+    early = x.until("too soon", 3) and len(x.reqs()) == 1
+    check("AWL_MODE=plan: the model is told with the first message, and a key pressed too early approves nothing", early and x.reqs()[0]["messages"][-1]["content"].startswith("[Plan mode is on: "), x.reqs()[0]["messages"][-1])
+    open(glob.glob(os.path.join(x.sess, "*.plan.md"))[0], "a").write("2. from another window\n")
+    time.sleep(READ)
+    x.send("m")
+    x.asked(2)
+    check("a plan file changed since it was shown is shown before it can be approved", "from another window" in x.plain() and len(x.reqs()) == 1, x.plain()[-600:])
+    x.send("m")
+    again = x.asked(3)
+    check("m: Supervised, so the first write asks", again and "each one asks the user" in x.results()[0] and "from another window" in x.results()[0] and not os.path.exists(os.path.join(x.d, "made.txt")), x.results())
+    x.send("n")
+    x.until("Second try.")
+    x.send("more\r")
+    x.until("turn over", 1.0)
+    check("propose_plan outside Plan mode asks nothing", "Plan mode is off, so there is nothing to approve" in x.results()[-1], x.results()[-1])
+    x.close()
+
+    x = Planned([propose(plan), {"content": "never"}], AWL_MODE="plan")
+    x.send("go\r")
+    x.asked(1)
+    x.send("n", 0.1)
+    x.until("say what to change in the plan", 3)
+    x.send("half a word", 0.3)
+    x.send("\x1b")
+    stopped = x.until("STOPPED", 4)
+    check("Esc instead of the words stops the task, and what was typed is back at the prompt", stopped and len(x.reqs()) == 1 and "half a word" in x.plain().split("STOPPED")[-1], x.plain()[-500:])
+    x.close()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+plan_approval()
+
+
 def git_login_question():
     """A question about git push says which login it lends for which repository, or what is missing; the note says it again."""
     cache = os.path.join(HERE, "..", ".zig-cache")
@@ -4095,7 +4194,7 @@ def narrow_picker():
         scr.overflow = False
         scr.feed(out[0])
         titles = [l for l in scr.lines if l.startswith("commands")]
-        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 31 of 31 \u00b7 21 more below"], scr.lines)
+        check("narrow picker: the title fits one row and is drawn once", not scr.overflow and titles == ["commands \u00b7 32 of 32 \u00b7 22 more below"], scr.lines)
     finally:
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
@@ -7359,7 +7458,7 @@ def prompt_commands():
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
               b"\x1b]0;" not in out[0] and b"\x1b[2J" not in out[0] and b"/skill:evil" in out[0] and b"hi ?]0;PWNED-TITLE? ?[2J there" in out[0] and b"bad?]0;pwned? one" in out[0], out[0][-1200:])
         check("/help: each command on a row with what it does, two columns at 100",
-              re.search(r"^  /resume \[N\] +open a saved conversation +/expand \[N\] +last output or prompt in full\r?$", plain, re.M), plain[-1500:])
+              re.search(r"^  /resume \[N\] +open a saved conversation +/copy code +copy its last code block\r?$", plain, re.M), plain[-1500:])
         check("/help: each key on a row with what it does", re.search(r"^  Ctrl-P +switch model\r?$", plain, re.M), plain[:800])
         sgr = lambda word: re.findall(rb"(\x1b\[[0-9;]*m)(?:\x1b\[[0-9;]*m)*" + word, out[0])[-1:]
         check("/help: keys and commands in the text color, what they do muted",

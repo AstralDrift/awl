@@ -356,7 +356,7 @@ fn statusFromText(e: *Event) void {
     const t = e.text;
     const sw = std.mem.startsWith;
     const bash = std.mem.eql(u8, e.name, "bash");
-    e.status = if (sw(u8, t, "not run: ") or sw(u8, t, "not read: ") or sw(u8, t, "not written: ") or sw(u8, t, "Plan mode: ") or sw(u8, t, "too many background jobs")) "refused" else if (sw(u8, t, "The user declined")) "declined" else if (sw(u8, t, "invalid arguments for ")) "invalid" else if (sw(u8, t, "unknown tool: ")) "unknown" else if (sw(u8, t, "[not run: ")) "cut" else if (sw(u8, t, "[skipped: ")) "skipped" else if (std.mem.indexOf(u8, t, "[interrupted by user]") != null) "interrupted" else if (bash and (std.mem.indexOf(u8, t, "\n[timed out after ") != null or std.mem.indexOf(u8, t, "\n[still running after ") != null)) "timeout" else if (bash and sw(u8, t, "started background job ")) "background" else if (sw(u8, t, "wrote ") or sw(u8, t, "edited ") or sw(u8, t, "replaced ")) "ok" else "";
+    e.status = if (sw(u8, t, "not run: ") or sw(u8, t, "not read: ") or sw(u8, t, "not written: ") or sw(u8, t, "Plan mode: ") or sw(u8, t, "not asked: ") or sw(u8, t, "too many background jobs")) "refused" else if (sw(u8, t, "The user declined") or sw(u8, t, "The user did not approve the plan")) "declined" else if (sw(u8, t, "invalid arguments for ")) "invalid" else if (sw(u8, t, "unknown tool: ")) "unknown" else if (sw(u8, t, "[not run: ")) "cut" else if (sw(u8, t, "[skipped: ")) "skipped" else if (std.mem.indexOf(u8, t, "[interrupted by user]") != null) "interrupted" else if (bash and (std.mem.indexOf(u8, t, "\n[timed out after ") != null or std.mem.indexOf(u8, t, "\n[still running after ") != null)) "timeout" else if (bash and sw(u8, t, "started background job ")) "background" else if (sw(u8, t, "wrote ") or sw(u8, t, "edited ") or sw(u8, t, "replaced ")) "ok" else "";
     if (bash and e.status.len == 0) if (std.mem.lastIndexOf(u8, t, "\n[exit ")) |i| {
         const rest = t[i + 7 ..];
         const end = std.mem.indexOfScalar(u8, rest, ']') orelse return;
@@ -1084,7 +1084,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             clock(o, opts, e.t, day);
             const what = r.str("for");
             const ans = r.str("answer");
-            o.print("asked the user: {s}? ", .{if (eq(u8, what, "command")) "run this command" else if (eq(u8, what, "file")) "change this file" else if (eq(u8, what, "guarded")) "change this guarded file" else if (eq(u8, what, "network")) "give this command the network" else if (eq(u8, what, "mcp")) "run this MCP tool, outside the sandbox" else what});
+            o.print("asked the user: {s}? ", .{if (eq(u8, what, "command")) "run this command" else if (eq(u8, what, "file")) "change this file" else if (eq(u8, what, "guarded")) "change this guarded file" else if (eq(u8, what, "network")) "give this command the network" else if (eq(u8, what, "mcp")) "run this MCP tool, outside the sandbox" else if (eq(u8, what, "plan")) "carry out this plan" else what});
             paint(o, opts, if (eq(u8, ans, "no")) red else "", if (eq(u8, ans, "no")) "NO" else if (eq(u8, ans, "stop")) "stopped the run" else if (eq(u8, ans, "always")) "yes, and all from now on" else if (eq(u8, ans, "prefix")) "yes, and always for" else ans);
             if (r.opt("prefix")) |p| o.print(" `{s}`", .{p});
             if (r.num("ms")) |m| o.print(" · after {s}", .{fmtDur(m, &db)});
@@ -1677,6 +1677,7 @@ fn groupKey(p: *const Pending, tool: ?*const Event, scratch: std.mem.Allocator, 
         } else "";
         return .{ "network", urlHost(text) orelse @import("tools.zig").commandPrefix(text) };
     }
+    if (eq(u8, what, "plan")) return .{ "plan", "propose_plan" };
     if (eq(u8, what, "mcp")) return .{ "mcp", if (tool) |t| t.name else "mcp" };
     return .{ if (what.len > 0) what else "other", "?" };
 }

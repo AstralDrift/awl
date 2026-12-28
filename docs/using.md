@@ -5,7 +5,8 @@ Everything the TUI does. `/help` inside awl shows the keys and commands.
 The model gets seven tools: read, write, edit (one change or an `edits` list, all or nothing),
 bash (with background jobs; a command still running at its timeout becomes one instead of being
 killed), fetch (a URL as text, saved to a file under /tmp, as much of it as came in two minutes; the same network rules as bash), todo
-(a checklist that survives context trimming) and agent (a subagent, below). Some set-ups add more: agy when
+(a checklist that survives context trimming) and agent (a subagent, below). In the terminal UI it also gets
+propose_plan (to ask you to approve a plan; [Plan mode](#plan-mode)). Some set-ups add more: agy when
 Antigravity's agy CLI is installed ([agy.md](agy.md)), quota when a model account is set up ([quota.md](quota.md)), advisor
 when you name one ([advisor.md](advisor.md)), and the tools of your MCP servers ([settings.md](settings.md#mcp-servers)). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
@@ -63,6 +64,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/effort [LEVEL]` | reasoning effort for this session, from the next request on (`off` sends none; `default` returns to `--effort`, `AWL_REASONING` and the profile; no argument shows the current one, and says when the server refused it). A level typed while awl works counts after that turn, for what you typed behind it too. It lasts through `/new`, `/resume`, `/rewind` and `/fork` until awl exits; `awl -c` and `awl -r` start without it |
 | `/advisor [NAME]` | the advisor and the calls left for this prompt; NAME changes its model, `on` and `off` allow or refuse calls ([advisor.md](advisor.md)) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
+| `/plan [TASK]` | turn Plan mode on, and send TASK: the model plans first and asks before it changes a file ([Plan mode](#plan-mode)); in Plan mode without TASK, show the plan |
 | `/approve [safe\|off]` | `safe`: commands that awl knows to destroy nothing run without asking, with the network too: fetches, installs, reads, an ordinary `git push` that needs no login. The others ask, and the question says why. Shows it with no argument. It lasts through `/new` and `/resume` until awl exits; `AWL_APPROVE=safe` has it on from the start ([Safety](safety.md#safe-commands-without-a-question)) |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits, in this conversation |
@@ -338,6 +340,33 @@ of a conversation that is not open here, send the whole conversation again, sinc
   (its parent continues it), a session file over 1 GB, and one that could not be saved whole. When the copy does
   not fit on the disk, nothing of it is left and you stay where you were.
 
+## Plan mode
+
+`/plan TASK` lets the model look around first and change nothing until you agreed to its plan. (`/plan` alone,
+`/mode plan`, Shift-Tab and `AWL_MODE=plan` turn the mode on too.) Files are read-only, and commands and subagents run
+without a question while the sandbox holds them ([Safety](safety.md)). When the model knows what to do, it calls its
+`propose_plan` tool: the plan is shown, and awl asks:
+
+    ? Carry out this plan?
+      y  yes, in Auto
+      m  yes, in Supervised: each change and command asks
+      n  keep planning, and say what to change
+      Esc  stop the task
+
+      e  edit the plan in your editor
+
+- After `y` or `m` the mode changes and the model carries the plan out in the same turn.
+- After `n`, type what should change and press Enter; Enter alone gives no reason. The model works it in and asks again.
+- `e` opens the plan in `$VISUAL` or `$EDITOR`. The edited plan is shown, and awl asks again. The model gets your version.
+- The plan is kept beside the session as `<time>.plan.md` and deleted with it. `/plan` in Plan mode shows it. When the
+  file has changed by the time you press `y` or `m`, awl first shows what it says now and asks again. When awl cannot save the
+  session there is no file and no `e`.
+- A plan is at most 32 KB.
+
+A model may write its plan as an ordinary reply instead; the turn then ends, and you can tell it to call `propose_plan`. The tool
+is there only in the terminal UI: `awl -p`, background agents and subagents do not have it, nor does awl with piped input. There, in
+Plan mode, the model's reply is the plan.
+
 ## Planned steps (AWL_PLAN)
 
 With `AWL_PLAN=on` the bash tool takes `then`: up to 8 commands the model already knows it will run
@@ -510,7 +539,7 @@ talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 | Where | What |
 |---|---|
 | `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation: the messages, and between them records of when each prompt, request and tool call happened, how it ended and who decided (`awl log` reads them back, [log.md](log.md)). Credentials in tool output are `[REDACTED]` ([safety.md](safety.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
-| next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions |
+| next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer`, `.plan.md` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it and the answers to its questions; the latest plan the model proposed, credentials `[REDACTED]` as in the session ([Plan mode](#plan-mode)) |
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
 | `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days (of a link: its target as text, in `<name>.link-target`). What you put there yourself stays |

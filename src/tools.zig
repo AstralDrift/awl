@@ -17,6 +17,7 @@ const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
 const fit = @import("fit.zig");
 const gitlogin = @import("gitlogin.zig");
+const propose = @import("propose.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
@@ -98,6 +99,9 @@ fn planSandboxChangesNothing() bool {
 pub const Answer = enum { yes, no, always, cancel };
 /// Set by the TUI. Without it (one-shot, pipes) what a mode would ask about is refused.
 pub var ask: ?*const fn () Answer = null;
+pub const PlanAnswer = enum { yes_in_auto, yes_in_supervised, again, cancel };
+pub var ask_plan: ?*const fn (plan: *Buf, words: *Buf) PlanAnswer = null;
+pub var interactive = false;
 /// How a call ended and who decided it, for the session's `tool` record (agent.zig writes it).
 /// `status` is set here only where this file knows better than "ok or failed": a refusal, a
 /// decline, bad arguments. `by`: who decided whether the call ran. user: asked and answered.
@@ -129,15 +133,70 @@ fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []co
     const a = f();
     verdict.by = .user;
     if (a == .cancel) verdict.status = .skipped; // the run stops at the question: the call never started
-    if (session.event(.approval, at)) |w| {
-        w.print(",\"ms\":{d},\"for\":\"{s}\",\"answer\":\"{s}\",\"by\":\"user\"", .{ (sys.nowNs() - t0) / std.time.ns_per_ms, what, if (n_prefixes > had) "prefix" else if (a == .cancel) "stop" else @tagName(a) });
-        if (n_prefixes > had) {
-            w.add(",\"prefix\":");
-            bufm.str(w, prefixes[had][0..prefix_len[had]]);
-        }
-        session.eventEnd();
-    }
+    const prefix = if (n_prefixes > had) prefixes[had][0..prefix_len[had]] else null;
+    recordAnswer(at, t0, what, if (prefix != null) "prefix" else if (a == .cancel) "stop" else @tagName(a), prefix);
     return a;
+}
+
+fn recordAnswer(at: i64, t0: u64, what: []const u8, answer: []const u8, prefix: ?[]const u8) void {
+    const w = session.event(.approval, at) orelse return;
+    w.print(",\"ms\":{d},\"for\":\"{s}\",\"answer\":\"{s}\",\"by\":\"user\"", .{ (sys.nowNs() - t0) / std.time.ns_per_ms, what, answer });
+    if (prefix) |p| {
+        w.add(",\"prefix\":");
+        bufm.str(w, p);
+    }
+    session.eventEnd();
+}
+
+fn proposePlan(text: []const u8, out: *Buf) error{Cancel}!bool {
+    const agent = @import("agent.zig");
+    if (mode != .plan) {
+        out.add("not asked: Plan mode is off, so there is nothing to approve. Go on with the work.");
+        refuse(.mode);
+        return false;
+    }
+    const f = ask_plan orelse {
+        out.add("not asked: there is no terminal to approve a plan in. Give the plan as your reply.");
+        refuse(.no_terminal);
+        return false;
+    };
+    var plan = Buf.init(4 * propose.max_bytes);
+    defer plan.free();
+    plan.add(text);
+    agent.withhold(&plan);
+    const submitted = arg_fba.allocator().dupe(u8, plan.items()) catch text;
+    var words = Buf.init(1 << 20);
+    defer words.free();
+    ask_tool = "propose_plan";
+    ask_text = propose.title(submitted);
+    ask_reason = "carry out a plan";
+    const at = sys.wallMs();
+    const t0 = sys.nowNs();
+    const answer = f(&plan, &words);
+    verdict.by = .user;
+    recordAnswer(at, t0, "plan", switch (answer) {
+        .yes_in_auto, .yes_in_supervised => "yes",
+        .again => "no",
+        .cancel => "stop",
+    }, null);
+    switch (answer) {
+        .yes_in_auto, .yes_in_supervised => {
+            setMode(if (answer == .yes_in_auto) .auto else .ask, "approval");
+            agent.mode_note = "";
+            propose.sayApproved(out, answer == .yes_in_supervised, if (propose.same(plan.items(), submitted)) null else plan.items());
+            return true;
+        },
+        .again => {
+            refuse(.user);
+            propose.sayAgain(out, mode == .plan, words.items());
+            return false;
+        },
+        .cancel => {
+            verdict.status = .skipped;
+            out.add("[interrupted by user]");
+            return error.Cancel;
+        },
+    }
 }
 
 /// Change the mode, with a `mode` record saying who did (`by`: user for /mode, approval for the
@@ -351,7 +410,8 @@ fn refusedWhy(d: ?approve.Decision, out: *Buf) void {
 fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) error{Cancel}!bool {
     if (verdict.by == .none) verdict.by = .mode; // unless a guarded-file question was answered first
     if (mode == .plan and changes_files) {
-        out.add("Plan mode: files are read-only. Investigate with read and bash, then describe the change you propose; the user will switch modes to let you make it.");
+        out.add("Plan mode: files are read-only. Investigate with read and bash, then ");
+        out.add(if (interactive) "call propose_plan with the change you propose; once the user approves it, you may make it." else "describe the change you propose; the user will switch modes to let you make it.");
         refuse(.mode);
         return false;
     }
@@ -497,6 +557,7 @@ pub const Tool = enum {
     agy,
     quota,
     advisor,
+    propose_plan,
 
     fn on(tool: Tool) bool {
         return switch (tool) {
@@ -506,6 +567,7 @@ pub const Tool = enum {
             .agy => !subagent and agy.path.len > 0,
             .quota => !subagent and !sandbox.no_net and quota.gcp != null,
             .advisor => advisorOn(),
+            .propose_plan => interactive and !subagent,
         };
     }
     fn text(tool: Tool) []const u8 {
@@ -520,6 +582,7 @@ pub const Tool = enum {
             .agy => schema_agy,
             .quota => schema_quota,
             .advisor => schema_advisor_a ++ schema_advisor_b,
+            .propose_plan => schema_propose_plan,
         };
     }
     fn required(tool: Tool) []const u8 {
@@ -571,6 +634,9 @@ const schema_advisor_b =
 ;
 /// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep), nor agy.
 pub var subagent = false;
+const schema_propose_plan =
+    \\{"type":"function","function":{"name":"propose_plan","description":"Plan mode only: hand in your plan and ask the user to approve it. Call it once you have read the code involved and know what to change; not for a question that needs no change. If the user approves, you may change files at once and carry the plan out; if not, the result says what to change in it.","parameters":{"type":"object","properties":{"plan":{"type":"string","description":"the whole plan in Markdown, which the user reads on its own: a title, why, what changes in which files, the steps in order, and how the result is checked"}},"required":["plan"]}}}
+;
 fn placeOf(comptime s: []const u8, comptime mark: []const u8) usize {
     @setEvalBranchQuota(100_000);
     return comptime std.mem.indexOf(u8, s, mark).?;
@@ -1030,6 +1096,16 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (!try gate(name, false, shown, out)) return r;
         const av = agy.argv(a, p.prompt.v, conv, own, mode == .plan) catch return badArgs(out, name, args, &r);
         r.ok = try runAgy(a, av, model, out);
+    } else if (tool == .propose_plan) {
+        const p = std.json.parseFromSliceLeaky(struct { plan: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
+        const text = std.mem.trim(u8, p.plan.v, " \t\r\n");
+        sum(&r, name, "{s}", .{propose.title(text)});
+        if (text.len == 0 or text.len > propose.max_bytes) {
+            out.print("not asked: the plan {s}", .{if (text.len == 0) "is empty" else "is over 32 KB: the user has to read it, so shorten it"});
+            verdict.status = .invalid;
+            return r;
+        }
+        r.ok = try proposePlan(text, out);
     } else if (tool == .quota) {
         // Reads the user's own accounts with their own login and changes nothing: no approval. Its result
         // (the project's name and usage) goes to the model's server like any tool result.
@@ -5959,8 +6035,9 @@ test "every tool on offer is one isTool knows, the unknown tool's text lists and
     const model, const path, const gcp = .{ advisor.model, agy.path, quota.gcp };
     defer {
         advisor.model, agy.path, quota.gcp = .{ model, path, gcp };
-        subagent = false;
+        subagent, interactive = .{ false, false };
     }
+    interactive = true;
     advisor.model, agy.path, quota.gcp = .{ "m", "/bin/agy", .{ .project = "p" } };
     for ([_]bool{ false, true }) |as_sub| {
         subagent = as_sub;
@@ -5987,7 +6064,7 @@ test "every tool on offer is one isTool knows, the unknown tool's text lists and
             var tb: [32]u8 = undefined;
             try t.expect(std.mem.indexOf(u8, bad.items(), try std.fmt.bufPrint(&tb, ". {s} takes ", .{name})) != null);
         }
-        try t.expectEqual(@as(usize, if (as_sub) 5 else 9) + @intFromBool(with_todo), n);
+        try t.expectEqual(@as(usize, if (as_sub) 5 else 10) + @intFromBool(with_todo), n);
     }
 }
 

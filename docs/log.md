@@ -131,6 +131,7 @@ It prints three sections.
    The prefix is the same first word or two the TUI offers for `p`.
    File and guarded calls group by path pattern (`lib/a.zig` becomes `lib/*.zig`).
    Network calls group by host.
+   Plans (`propose_plan`) are one group.
    Each group shows the count, the yes and no totals, and the median wait.
    Yes is `yes`, `always` or `prefix`.
    The header is the wait summed over those records.
@@ -166,8 +167,8 @@ not take wait in memory and are written, in their place, once there is room. Lin
 | `typed` | after a user message sent from the terminal interface | `typed`: the prompt as you typed and pasted it, for a rewind ([embedding.md](embedding.md)) |
 | `request` | per model request, each retry included; before the assistant message it produced | `ms`, `ttft_ms` (until the first thinking, text or call arrived: connecting, the server's queue and reading the prompt; `null` when none did), `last_ms` (until the last one), `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `reasoning_tokens` (of `out`, when the server counts it; `reasoning_hidden: true` when less than a byte a token was streamed), `purpose` (summary, report), `error`, `http`, `detail` when it failed |
 | `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `id` (the `tool_call_id` of its result; left out over 256 bytes), `status`, `exit` (bash), `job`, `net: true` (ran with the network), `early` (an agent call started with the agent calls before it: ms from its start to its turn, so it ran `early` + `ms` if it had not ended by then, at most `early` otherwise), `then` (an `AWL_PLAN` step of the bash call before it: its number from 1; it made no request of its own, and its record follows its call's result, which holds its output: `awl log` shows it inside that result, and counts it in its totals as a call of its own; in `--json` it is a `tool` event with empty `arguments` and `output`), `by`, `tree_before`, `tree_after` (bash: the project's files as git tree ids of awl's own repository, where awl took them: in the full-screen interface for `/undo`, elsewhere with `AWL_CHANGES=on`) |
-| `approval` | when a question is answered | `for` (command, file, guarded, network, mcp), `answer` (yes, no, always, prefix, stop), `prefix`, `ms` (the wait), `by` |
-| `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on") |
+| `approval` | when a question is answered | `for` (command, file, guarded, network, mcp, plan), `answer` (yes, no, always, prefix, stop), `prefix`, `ms` (the wait), `by` |
+| `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on" and an approved plan) |
 | `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
 | `model` | when `/model` or Ctrl-P switches models | `from`, `to`, `step` (model replies so far, so a run can be split at the switch) |
 | `effort` | when `/effort` changes the session's effort | `from`, `to` (empty: the default, from `--effort`, `AWL_REASONING` or the profile), `step` (model replies so far) |

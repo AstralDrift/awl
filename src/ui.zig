@@ -1418,6 +1418,7 @@ fn stage(b: *Buf, w: usize) void {
     panel(b, w);
 }
 
+pub var words_wanted = false;
 fn stateLine(b: *Buf, w: usize) void {
     var l = Buf.init(4096);
     defer l.free();
@@ -1430,6 +1431,10 @@ fn stateLine(b: *Buf, w: usize) void {
         role = .you;
         since = q.t0;
         if (q.hint.len > 0) l.print(" · {s}", .{q.hint});
+    } else if (words_wanted) {
+        word = "NEEDS YOU";
+        role = .you;
+        l.add(" · type, then Enter");
     } else if (retry) |*r| {
         word = "RETRYING";
         role = .you;
@@ -2672,6 +2677,8 @@ fn callRow(b: []u8) ledger.Row {
         r.text = name;
     } else if (std.mem.eql(u8, name, "todo")) {
         r.verb = "plan";
+    } else if (std.mem.eql(u8, name, "propose_plan")) {
+        r.verb = "propose";
     } else if (std.mem.indexOf(u8, name, "__")) |i| r.verb = name[0..i];
     if (inBack()) r.text = r.text[1..];
     return r;
@@ -2988,6 +2995,7 @@ fn resultOf(name: []const u8, body: []const u8, total: usize, b: []u8) []const u
     if (total == 0) return "";
     const tail = body[if (std.mem.lastIndexOfScalar(u8, body, '\n')) |i| i + 1 else 0..];
     if (std.mem.eql(u8, name, "agent")) if (subFacts(tail, b)) |s| return s;
+    if (std.mem.eql(u8, name, "propose_plan")) return std.fmt.bufPrint(b, "approved, in {s}", .{@import("tools.zig").modeName(@import("tools.zig").mode)}) catch "";
     for ([_][]const u8{ "job", "agent" }) |k| {
         var hb: [32]u8 = undefined;
         const h = std.fmt.bufPrint(&hb, "started background {s} ", .{k}) catch continue;
@@ -3389,6 +3397,7 @@ pub const Key = struct { key: []const u8, short: []const u8, long: []const u8 };
 const Form = enum { roomy, tight, least, none };
 pub const Question = struct {
     text: []const u8,
+    head: []const u8 = "",
     why: []const u8 = "",
     once: []const Key = &.{},
     wider: []const Key = &.{},
@@ -3446,7 +3455,7 @@ pub fn offers(key: u8) bool {
     const q = question orelse return false;
     return switch (key) {
         'n' => true,
-        'y' => q.form != .none,
+        'y', 'm' => q.form != .none,
         's' => q.left_out and q.form != .none,
         else => q.form == .roomy or q.form == .tight,
     };
@@ -3492,7 +3501,7 @@ fn askMake(q: *Question, w: usize) bool {
     var hb = Buf.init(q.text.len + 256);
     defer hb.free();
     hb.add("? ");
-    if (in_title) hb.print("{s} {s}?", .{ if (new) "Make" else "Change", q.text }) else if (std.mem.eql(u8, name, "bash")) {
+    if (q.head.len > 0) hb.add(q.head) else if (in_title) hb.print("{s} {s}?", .{ if (new) "Make" else "Change", q.text }) else if (std.mem.eql(u8, name, "bash")) {
         const lines = std.mem.count(u8, std.mem.trim(u8, q.text, "\n"), "\n") + 1;
         if (lines == 1) hb.add("Run this command line?") else hb.print("Run this script of {d} lines?", .{lines});
     } else hb.add(if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?");
@@ -3506,7 +3515,7 @@ fn askMake(q: *Question, w: usize) bool {
         if (hb.len > named) askRow(b, hb.items()[named..], .strong, .ask_head, w);
     }
     askWords(b, "  ", q.why, .text, .ask_head, w);
-    if (!in_title) {
+    if (!in_title and q.text.len > 0) {
         var it = std.mem.splitScalar(u8, x.items()[0 .. x.len - 1], '\n');
         var y = Buf.init(4096);
         defer y.free();

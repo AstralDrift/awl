@@ -17,6 +17,7 @@ const fit = @import("fit.zig");
 const agents = @import("agents.zig");
 const dash = @import("dash.zig");
 const prompts = @import("prompts.zig");
+const propose = @import("propose.zig");
 const marked = @import("marked.zig");
 const skills = @import("skills.zig");
 const selcopy = @import("selcopy.zig");
@@ -369,6 +370,7 @@ pub fn repl() u8 {
     ui.step_aside = &stepAside;
     agent.attach = &attach;
     session.loadHistory(&ed.hist);
+    if (tools.mode == .plan) agent.mode_note = planNote();
     while (true) {
         setMode(false);
         if (dash_busy) ed.resumeDash(); // ← was pressed during the turn: the view stays up
@@ -406,7 +408,12 @@ pub fn repl() u8 {
             noteBareSlash();
             continue;
         }
-        const is_command = std.mem.startsWith(u8, text, "/");
+        const task = planTask(text);
+        if (task) |t| {
+            if (tools.mode != .plan) userMode(.plan);
+            text = t;
+        }
+        const is_command = task == null and std.mem.startsWith(u8, text, "/");
         if (is_command) if (command(typed.items(), .{ .bytes = text })) |quit| {
             if (quit) {
                 quitUnsent();
@@ -428,7 +435,7 @@ pub fn repl() u8 {
             continue;
         }
         // One line: several that start with ! are pasted text (a markdown image), as they are mid-turn.
-        if (!from_file and text[0] == '!' and std.mem.indexOfScalar(u8, text, '\n') == null) {
+        if (!from_file and task == null and text[0] == '!' and std.mem.indexOfScalar(u8, text, '\n') == null) {
             shell(typed.items()[1..]);
             continue;
         }
@@ -818,6 +825,8 @@ fn runAgent(ed: *Editor) void {
     herdr.report(.working);
     tools.ask = &askUser;
     defer tools.ask = null;
+    tools.ask_plan = &askPlan;
+    defer tools.ask_plan = null;
     sys.tick = &tick;
     sys.key_fd = terminal.fd;
     agent.steer = &takeQueued;
@@ -882,6 +891,44 @@ fn runAgent(ed: *Editor) void {
     draft_n = 0;
     esc = .none;
     ta_paste = false;
+}
+
+fn runEditor(path: [:0]const u8, what: []const u8, in_turn: bool) bool {
+    if (in_turn and !screen.on) ui.takeDown();
+    // the editor gets the terminal as we found it
+    out("\x1b[?2004l\x1b[?1004l");
+    if (screen.on) {
+        out(vector.hide());
+        out(mouse_off);
+    }
+    settle(true);
+    terminal.lend();
+    _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
+    var st: u32 = 0;
+    const pid = linux.fork();
+    if (pid == 0) {
+        sys.unblockAll();
+        var env: [1024]?[*:0]const u8 = undefined;
+        const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "exec ${VISUAL:-${EDITOR:-vi}} \"$1\"", "sh", path };
+        _ = linux.execve("/bin/sh", &argv, sys.childEnvp(sys.envp, &env));
+        linux.exit(127);
+    }
+    if (linux.errno(pid) == .SUCCESS) _ = linux.wait4(@intCast(pid), &st, 0, null);
+    if (in_turn) _ = stopWaits();
+    setMode(in_turn);
+    terminal.takeBack();
+    out("\x1b[?1004h");
+    if (screen.on) out("\x1b[?1049h" ++ mouse_on); // the editor may have left the alternate screen
+    const code = (st >> 8) & 0xff;
+    if (linux.errno(pid) != .SUCCESS) {
+        ui.note("the editor could not be started; the {s} is unchanged", .{what});
+    } else if (st & 0x7f != 0) {
+        ui.note("the editor was ended by signal {d}; the {s} is unchanged", .{ st & 0x7f, what });
+    } else if (code != 0) {
+        ui.note("the editor exited with {d}; the {s} is unchanged", .{ code, what });
+    }
+    if (in_turn and screen.on) fullDraw();
+    return linux.errno(pid) == .SUCCESS and st == 0;
 }
 
 /// Text inside a bracketed paste (ESC[200~ … ESC[201~) is data, never keys: a pasted Ctrl-C, Ctrl-D,
@@ -1006,6 +1053,103 @@ fn askUser() tools.Answer {
             return .always;
         },
     }
+}
+
+fn askPlan(plan: *Buf, words: *Buf) tools.PlanAnswer {
+    showPlan(plan.items());
+    while (true) {
+        const saved = propose.keep(plan.items());
+        var pb: [600]u8 = undefined;
+        var hb: [600]u8 = undefined;
+        var wb: [700]u8 = undefined;
+        const path = if (saved) propose.filePath(&pb) else null;
+        const question = ui.Question{
+            .text = "",
+            .head = "Carry out this plan?",
+            .why = if (path) |p| std.fmt.bufPrint(&wb, "it is kept in {s}", .{ui.homeShort(p, &hb)}) catch "" else "",
+            .once = &.{
+                .{ .key = "y", .short = "yes, Auto", .long = "yes, in Auto" },
+                .{ .key = "m", .short = "yes, Supervised", .long = "yes, in Supervised: each change and command asks" },
+                .{ .key = "n", .short = "no, change it", .long = "keep planning, and say what to change" },
+                .{ .key = "Esc", .short = "stop", .long = "stop the task" },
+            },
+            .wider = if (path != null) &.{.{ .key = "e", .short = "edit it", .long = "edit the plan in your editor" }} else &.{},
+        };
+        switch (askKey(question, if (path != null) "ymne" else "ymn", "carry out the plan?") orelse return .cancel) {
+            'e' => if (runEditor(path.?, "plan", true)) {
+                _ = editedPlan(plan);
+            },
+            'n' => return if (ownWords("say what to change in the plan, then Enter · Enter alone gives no reason", words)) .again else .cancel,
+            else => |pressed| if (path == null or !editedPlan(plan)) return if (pressed == 'y') .yes_in_auto else .yes_in_supervised,
+        }
+    }
+}
+
+fn showPlan(plan: []const u8) void {
+    ui.content(plan);
+    ui.endMessage();
+}
+
+fn editedPlan(plan: *Buf) bool {
+    var kept = Buf.init(4 * propose.max_bytes);
+    defer kept.free();
+    switch (propose.readKept(&kept)) {
+        .read => {
+            if (propose.same(kept.items(), plan.items())) return false;
+            plan.reset();
+            plan.add(kept.items());
+            showPlan(plan.items());
+            ui.note("the plan was edited: this is what you approve now", .{});
+        },
+        .none => ui.note("the plan's file is gone: written again as shown above", .{}),
+        .empty => ui.note("the plan's file is empty: written again as shown above", .{}),
+        .too_long => ui.note("the plan's file is over 32 KB: written again as shown above", .{}),
+    }
+    return true;
+}
+
+var own_words: ?*Buf = null;
+
+fn ownWords(says: []const u8, words: *Buf) bool {
+    asking = true;
+    defer asking = false;
+    own_words = words;
+    defer own_words = null;
+    ui.words_wanted = true;
+    defer ui.words_wanted = false;
+    setTitle("?");
+    herdr.report(.blocked);
+    defer {
+        setTitle("⋯");
+        herdr.report(.working);
+    }
+    ui.note("{s}", .{says});
+    while (own_words != null) {
+        if (sys.key_fd < 0) return false;
+        var p = [3]linux.pollfd{
+            .{ .fd = terminal.fd, .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
+            .{ .fd = sys.winch_fd, .events = linux.POLL.IN, .revents = 0 },
+        };
+        _ = sys.check(sys.poll(&p, p.len, if (esc == .esc) sys.tick_ms else 250)) catch 0;
+        if (stopWaits()) return false;
+        if (p[2].revents != 0) sys.drainResize();
+        if (!pump() and esc == .esc and escStops()) return false;
+    }
+    return true;
+}
+
+fn takeOwnWords(t: []const u8) bool {
+    const words = own_words orelse return false;
+    (marked.Text{ .bytes = t }).addPlain(words);
+    if (t.len > 0) {
+        ui.userEcho(.{ .bytes = t });
+        remember(.{ .bytes = t });
+    }
+    draft_n = 0;
+    ui.draft_changed = true;
+    own_words = null;
+    return true;
 }
 
 fn askKey(question: ui.Question, keys: []const u8, desktop_says: []const u8) ?u8 {
@@ -1457,7 +1601,7 @@ var held_b: [64]u8 = undefined;
 var taken = Buf.init(input_cap);
 
 fn waitsForTurn(t: []const u8) bool {
-    if (std.mem.startsWith(u8, t, "/bg ")) return true;
+    if (std.mem.startsWith(u8, t, "/bg ") or planTask(t) != null) return true;
     if (t[0] == '!') return std.mem.indexOfScalar(u8, t, '\n') == null;
     if (!startsCommand(t)) return false;
     var folded = Buf.init(8 * t.len);
@@ -1573,7 +1717,7 @@ fn noteUnsent(t: []const u8) void {
 
 fn queueDraft() void {
     const t = std.mem.trim(u8, draft_mem[0..draft_n], " \t\n");
-    if (t.len == 0) return;
+    if (takeOwnWords(t) or t.len == 0) return;
     if (t.len == 1 and marked.isSlash(t[0])) {
         draft_n = 0;
         ui.draft_changed = true;
@@ -2121,6 +2265,7 @@ fn cmdNew(_: []const u8, _: marked.Text) bool {
     ui.clearPlan();
     session.restart();
     ui.note("new conversation", .{});
+    if (tools.mode == .plan) agent.mode_note = planNote();
     return false;
 }
 
@@ -2215,6 +2360,31 @@ fn cmdMode(text: []const u8, _: marked.Text) bool {
         return false;
     });
     return false;
+}
+
+fn cmdPlan(_: []const u8, _: marked.Text) bool {
+    if (tools.mode != .plan) {
+        userMode(.plan);
+        return false;
+    }
+    var plan = Buf.init(4 * propose.max_bytes);
+    defer plan.free();
+    if (propose.readKept(&plan) == .read) showPlan(plan.items()) else ui.note("mode: Plan · no plan yet · /plan TASK sends a task to plan", .{});
+    return false;
+}
+
+fn planTask(text: []const u8) ?[]const u8 {
+    const word = "/plan";
+    if (!std.mem.startsWith(u8, text, word) or text.len == word.len or std.mem.indexOfScalar(u8, " \t\n", text[word.len]) == null) return null;
+    const task = std.mem.trim(u8, text[word.len..], " \t\n");
+    return if (task.len == 0) null else task;
+}
+
+test "planTask: what follows /plan, on one line or more, and nothing for another word" {
+    const t = std.testing;
+    try t.expectEqualStrings("add a flag", planTask("/plan add a flag").?);
+    try t.expectEqualStrings("one\ntwo", planTask("/plan\n one\ntwo ").?);
+    for ([_][]const u8{ "/plan", "/plan  ", "/planner x", "plan x", "/pla" }) |no| try t.expectEqual(null, planTask(no));
 }
 
 fn cmdApprove(text: []const u8, _: marked.Text) bool {
@@ -2444,11 +2614,15 @@ fn recap() void {
     ui.endMessage();
 }
 
+fn planNote() []const u8 {
+    return if (tools.interactive) "[Plan mode is on: files are read-only. First read the code the task touches. Then call propose_plan with the whole plan: the user approves it, edits it or says what to change, and once it is approved you carry it out. A question that needs no change is just answered.]" else "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]";
+}
+
 /// The user picks the mode (/mode, Shift-Tab): the model hears of it with the next message.
 fn userMode(m: tools.Mode) void {
     tools.setMode(m, "user");
     agent.mode_note = switch (tools.mode) {
-        .plan => "[Plan mode is on: files are read-only. Investigate, then propose a plan; the user will switch modes to let you carry it out.]",
+        .plan => planNote(),
         .ask => "[Mode is now supervised: you may change files and run commands; each one needs the user's approval.]",
         .edits => "[Mode is now auto-accept edits: you may change files; each command needs the user's approval.]",
         .auto => "[Mode is now auto: you may change files and run commands.]",
@@ -3125,6 +3299,7 @@ const commands = [_]Cmd{
     .{ .name = "/effort", .arg = "[LEVEL]", .desc = "reasoning effort, this session", .takes = .words, .run = cmdEffort },
     .{ .name = "/advisor", .arg = "[NAME]", .desc = "model the advisor asks; on, off", .takes = .words, .run = cmdAdvisor },
     .{ .name = "/mode", .arg = "[MODE]", .desc = "how much awl asks before acting", .takes = .words, .run = cmdMode },
+    .{ .name = "/plan", .arg = "[TASK]", .desc = "Plan mode: plan first, then ask", .takes = .words, .run = cmdPlan },
     .{ .name = "/approve", .arg = "[safe]", .desc = "run safe commands unasked; off", .takes = .words, .run = cmdApprove },
     .{ .name = "/network", .also = &.{ "/online", "/offline" }, .desc = "on/off (also /online, /offline)", .takes = .words, .run = cmdNetwork },
     .{ .name = "/undo", .desc = "undo the last turn's file edits", .run = cmdUndo },
@@ -3456,7 +3631,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]     open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 41) else 57);
+        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 41) else 58);
     }
 }
 
@@ -3491,11 +3666,13 @@ fn plain() u8 {
         while (std.mem.indexOfScalar(u8, buf.items(), '\n') orelse (if (n == 0 and buf.len > 0) buf.len else null)) |i| {
             const text = std.mem.trim(u8, buf.items()[0..i], " \t\r");
             if (text.len > 0) {
-                switch (plainLine(text)) {
+                const task = planTask(text);
+                if (task != null and tools.mode != .plan) userMode(.plan);
+                switch (if (task != null) .send else plainLine(text)) {
                     .quit => return 0,
                     .done => {},
                     .send => {
-                        agent.user(text, agent.no_prompt);
+                        agent.user(task orelse text, agent.no_prompt);
                         _ = agent.run();
                     },
                 }
@@ -3998,37 +4175,7 @@ const Editor = struct {
         sys.close(f);
         defer _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
         self.aside();
-        // the editor gets the terminal as we found it
-        out("\x1b[?2004l\x1b[?1004l");
-        if (screen.on) {
-            out(vector.hide());
-            out(mouse_off);
-        }
-        settle(true);
-        terminal.lend();
-        _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
-        var st: u32 = 0;
-        const pid = linux.fork();
-        if (pid == 0) {
-            sys.unblockAll();
-            var env: [1024]?[*:0]const u8 = undefined;
-            const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "exec ${VISUAL:-${EDITOR:-vi}} \"$1\"", "sh", path };
-            _ = linux.execve("/bin/sh", &argv, sys.childEnvp(sys.envp, &env));
-            linux.exit(127);
-        }
-        if (linux.errno(pid) == .SUCCESS) _ = linux.wait4(@intCast(pid), &st, 0, null);
-        setMode(false);
-        terminal.takeBack();
-        out("\x1b[?1004h");
-        if (screen.on) out("\x1b[?1049h" ++ mouse_on); // the editor may have left the alternate screen
-        const code = (st >> 8) & 0xff;
-        if (linux.errno(pid) != .SUCCESS) {
-            ui.note("the editor could not be started; the prompt is unchanged", .{});
-        } else if (st & 0x7f != 0) {
-            ui.note("the editor was ended by signal {d}; the prompt is unchanged", .{st & 0x7f});
-        } else if (code != 0) {
-            ui.note("the editor exited with {d}; the prompt is unchanged", .{code});
-        } else {
+        if (runEditor(path, "prompt", false)) {
             const g = sys.open(path, .{ .CLOEXEC = true }, 0) catch return;
             defer sys.close(g);
             var edited = Buf.init(self.text.len);
