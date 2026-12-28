@@ -1,1 +1,2 @@
 - `edit`: when `old_string` is in several places, the error names their lines (the first five, then how many more) and says that `replace_all: true` changes them all.
+- `edit`: `replace_all` in a call with several changes is refused with a clear error. Before, awl ignored it without a word. In an entry of `edits` it counts too.

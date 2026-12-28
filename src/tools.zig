@@ -747,7 +747,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
     } else if (tool == .edit) {
-        const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
+        const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: ?std.json.Value = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         if (cannotBePath(path, out) or outside(path, out)) {
@@ -770,7 +770,16 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             n += 1;
         }
         if (n == 0) return badArgs(out, name, args, &r);
-        if (p.replace_all and n == 1) {
+        const all = p.replace_all or for (p.edits orelse &.{}) |e| {
+            const v = e.replace_all orelse continue;
+            if (v != .bool or v.bool) if (v != .string or !std.mem.eql(u8, v.string, "false")) break true;
+        } else false;
+        if (all and n > 1) {
+            out.print("replace_all takes one old_string per call, and this call has {d}. No changes were made. Send each old_string to replace everywhere in a call of its own.", .{n});
+            sum(&r, name, "{s} ({d} changes)", .{ path, n });
+            return r;
+        }
+        if (all) {
             sum(&r, name, "{s} (all)", .{path});
             if (showsBefore(path) and !preview(path, pairs[0..1], true, out)) return r;
             if (try guarded(name, path, out)) return r;
@@ -6027,6 +6036,26 @@ test "edit replace_all" {
         sayPlaces(c[0], c[1], "f", &out);
         try t.expectEqualStrings(c[2], out.items()["old_string matches ".len..]);
     }
+    out.reset();
+    try t.expect(write(f, &.{"q\nq\nz\n"}, &out));
+    const q = "{\"old_string\":\"q\",\"new_string\":\"Q\"";
+    const z = "{\"old_string\":\"z\",\"new_string\":\"Z\"}";
+    for ([_][2][]const u8{ .{ "\"replace_all\":true,", q ++ "}," ++ z }, .{ "", q ++ ",\"replace_all\":true}," ++ z }, .{ "\"replaceAll\":true,", z ++ "," ++ z } }) |c| {
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",{s}\"edits\":[{s}]}}", .{ f, c[0], c[1] }), &out)).ok);
+        try t.expectEqualStrings("replace_all takes one old_string per call, and this call has 2. No changes were made. Send each old_string to replace everywhere in a call of its own.", out.items());
+        try t.expectEqualStrings("q\nq\nz\n", try sys.readFile(f, &fb));
+    }
+    for ([_][]const u8{ "null", "false", "\"false\"" }) |no| {
+        out.reset();
+        try t.expect(write(f, &.{"q\nz\n"}, &out));
+        try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":{s}}},{s}]}}", .{ f, q, no, z }), &out)).ok);
+        try t.expectEqualStrings("Q\nZ\n", try sys.readFile(f, &fb));
+    }
+    out.reset();
+    try t.expect(write(f, &.{"q\nq\nz\n"}, &out));
+    try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":true}}]}}", .{ f, q }), &out)).ok);
+    try t.expectEqualStrings("Q\nQ\nz\n", try sys.readFile(f, &fb));
 }
 
 test "an edit's result shows the changed lines as the file now reads" {
