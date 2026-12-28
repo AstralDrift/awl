@@ -29,7 +29,7 @@ def scan(files):
     comments, ignored = collections.Counter(), 0
     for name, text in files:
         codes = []
-        for n, line in enumerate(text.splitlines(), 1):
+        for n, line in enumerate(text.split("\n"), 1):
             code, c = split(line)
             codes.append(code)
             if c.strip("/! "):
