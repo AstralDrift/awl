@@ -272,6 +272,26 @@ test "dns: a reply to another question, for another name or with a name that loo
     try t.expect(parseAnswer(reply_to(&r, q, 1, &[_]u8{ 3, 'a', 'p', 'i', 0xc0, at } ++ a), q) == null);
 }
 
+test "dns: a damaged reply gives an address it holds or none" {
+    const t = std.testing;
+    var pkt: [512]u8 = undefined;
+    const q = pkt[0..buildQuery(&pkt, .{ 7, 8 }, "api.example.com").?];
+    const good = "\x07\x08\x81\x80\x00\x01\x00\x02\x00\x00\x00\x00\x03api\x07example\x03com\x00\x00\x01\x00\x01" ++
+        "\xc0\x0c\x00\x05\x00\x01\x00\x00\x00\x3c\x00\x04\x01x\xc0\x10" ++ "\xc0\x2d\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x0a\x00\x00\x01";
+    try t.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, &parseAnswer(good, q).?);
+    var prng = std.Random.DefaultPrng.init(3);
+    var b: [good.len]u8 = undefined;
+    var read: usize = 0;
+    const tries = 5000;
+    for (0..tries) |_| {
+        const r = @import("fake.zig").damage(prng.random(), good, &b);
+        const ip = parseAnswer(r, q) orelse continue;
+        try t.expect(std.mem.indexOf(u8, r, &ip) != null);
+        read += 1;
+    }
+    try t.expect(read > 0 and read < tries / 2);
+}
+
 test "dns: no query goes out without a random id" {
     const f = struct {
         fn f() bool {
@@ -452,4 +472,31 @@ test "dns: strangers' replies, a silent server, a slow one that no other answers
         try t.expect(try query(&.{}, s.port, "api.example.com", long) == null);
         try t.expect(sys.nowNs() - t0 < 100 * std.time.ns_per_s);
     }
+}
+
+test "fuzz: parseAnswer stays safe on a hostile resolver's arbitrary bytes" {
+    var prng = std.Random.DefaultPrng.init(0xD15EA5E);
+    const rnd = prng.random();
+    var pkt: [512]u8 = undefined;
+    const qn = buildQuery(&pkt, .{ 0x12, 0x34 }, "api.example.com").?;
+    var buf: [600]u8 = undefined;
+    var found: usize = 0;
+    var i: usize = 0;
+    while (i < 30_000) : (i += 1) {
+        const len = rnd.intRangeAtMost(usize, 0, buf.len);
+        rnd.bytes(buf[0..len]);
+        if (parseAnswer(buf[0..len], pkt[0..qn])) |_| {
+            found +%= 1;
+        }
+        if (len >= qn) {
+            @memcpy(buf[0..qn], pkt[0..qn]);
+            buf[2] = 0x81;
+            buf[3] = 0x80;
+            if (parseAnswer(buf[0..len], pkt[0..qn])) |_| {
+                found +%= 1;
+            }
+        }
+    }
+    std.mem.doNotOptimizeAway(found);
+    try std.testing.expect(i == 30_000);
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """awl -p without a sandbox (AWL_SANDBOX=off): what it stops at its end, and what it says goes on (#232).
 Usage: tests/jobs.py [path/to/awl] [part of a check's name]"""
+import fcntl
 import json
 import os
 import re
@@ -338,9 +339,18 @@ def others():
 
 @check("commands do not get a descriptor awl's caller gave it, as docs/embedding.md says")
 def inherited():
+    kept = []
     with open(f"{W}/s.py") as f:
-        r = Run(bash(f"ls /proc/self/fd | tr '\\n' ' '; [ -e /proc/self/fd/{f.fileno()} ] && echo given"), {"content": "x"}, pass_fds=[f.fileno()])
-    assert r.rc == 0 and "given" not in r.results()[0], r.results()
+        n = fcntl.fcntl(f, fcntl.F_DUPFD, 100)
+    try:
+        r = Run(bash(f"[ -e /proc/self/fd/{n} ] && echo given; echo ran; touch up; sleep 1"), {"content": "x"}, pass_fds=[n],
+                env={"AWL_KEY_CMD": f"[ -e /proc/$$/fd/{n} ] && touch key-given; touch key-ran; echo token-of-this-test"},
+                during=lambda r, pid: kept.append(os.path.exists(f"/proc/{pid}/fd/{n}")))
+    finally:
+        os.close(n)
+    assert r.rc == 0 and "ran" in r.results()[0] and "given" not in r.results()[0], r.results()
+    assert kept == [True], "awl itself lost it"
+    assert os.path.exists(f"{r.d}/key-ran") and not os.path.exists(f"{r.d}/key-given"), "AWL_KEY_CMD got it"
 
 
 @check("what 34 finished background commands left running takes no job's place, goes on, and is stopped by a run that fails")
@@ -525,7 +535,7 @@ if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode
     for box, how in ("off", {"timeout": 1}), ("on", {"timeout": 1}), ("on", {"background": True}):
         def refilled(box=box, how=how):
             r = Run(bash("cat /dev/zero >/tmp/fill 2>/dev/null; echo filled"), bash("seq 60000; touch full; until [ -e room ]; do sleep 0.05; done; echo AFTER", **how),
-                    bash("rm /tmp/fill; touch room; sleep 0.5"), bash("cat $(ls /tmp/awl-*.log | sort -V | head -n 2)"), FAIL, env={"AWL_SANDBOX": box}, wrap=SMALL)
+                    bash("until [ -e full ]; do sleep 0.05; done; rm /tmp/fill; touch room; sleep 0.5"), bash("cat $(ls /tmp/awl-*.log | sort -V | head -n 2)"), FAIL, env={"AWL_SANDBOX": box}, wrap=SMALL)
             said = "\n".join(r.results())
             assert "exited with code 0; output in /tmp/" in said and "(part of it is missing: the disk was full)]" in said, said[-1500:]
             assert "[awl: the disk was full: some output is missing here]\nAFTER\n" in r.results()[3], r.results()[3]

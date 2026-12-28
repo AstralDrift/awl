@@ -24,7 +24,7 @@ Releases (tags `vX.Y.Z`) attach `awl-linux-x86_64`, `awl-linux-aarch64` and `SHA
 (`sha256sum` format). These names and that format stay as they are. The bytes depend only on the
 source and the Zig version, so you can rebuild a release and compare:
 
-    git checkout v0.11.0
+    git checkout v0.11.1
     scripts/release.sh    # fetches Zig 0.16.0 from ziglang.org, checks its sha256, runs `zig build release`
     cat zig-out/release/SHA256SUMS
 
@@ -112,3 +112,5 @@ These live on GitHub, not in the repo:
   may ever be skipped. `sandbox (ubuntu-24.04)` and `ubuntu` are not required for a merge, so look at
   them before one; the Release workflow's gate does require `sandbox`, on both architectures.
 - Ruleset for tags `v*`: block deletion and updates, so a published tag cannot move.
+- Private vulnerability reporting: on. [SECURITY.md](../SECURITY.md) sends people there.
+- Secret scanning and push protection: on.

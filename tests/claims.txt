@@ -522,6 +522,8 @@ tests/sandbox.sh | a tmux socket deep in /tmp that TMUX names | the sockets that
 tests/sandbox.sh | a Herdr socket in the project that HERDR_CLIENT_SOCKET_PATH names | the same for the one that HERDR_CLIENT_SOCKET_PATH names
 tests/tui.py | herdr: a report holds the pane, awl's name, a number and the state: no prompt, command or path | what awl itself sends to Herdr is the pane's id, its own name, a number and its state
 tests/tui.py | herdr: a Herdr that hangs holds nothing up | a Herdr that hangs or is gone does not hold awl up
+tests/sandbox.sh | a folder awl's caller left open reaches no command | commands get none of the descriptors that whoever started awl left open
+tests/jobs.py | commands do not get a descriptor awl's caller gave it | the same with AWL_SANDBOX=off, and for AWL_KEY_CMD; awl itself keeps them (docs/embedding.md)
 tests/sandbox.sh | no inotify instance left: commands run | without inotify commands run, and a new terminal socket is still hidden from the next command on
 tests/sandbox.sh | every socket there is hidden but one AWL_SANDBOX_SOCKETS names | a project that is the home folder: other programs' sockets there are hidden
 tests/tui.py | does not answer it", asks | a key within half a second of a question being drawn, or typed on from one, answers nothing and awl says so; a later one answers

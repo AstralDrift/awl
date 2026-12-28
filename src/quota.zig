@@ -553,7 +553,7 @@ fn timeSeries(c: Gcp, target: []const u8, r: *Report, ctx: anytype, comptime eac
 }
 
 fn num(s: []const u8) u64 {
-    return std.fmt.parseInt(u64, s, 10) catch 0;
+    return @min(std.fmt.parseInt(u64, s, 10) catch 0, 1 << 40);
 }
 
 /// Room for one reply's walk (escaped strings only): reserved, touched as used, handed back.

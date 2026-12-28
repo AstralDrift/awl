@@ -1556,3 +1556,22 @@ test "wholeMarkers: a cut never goes through a marker" {
     try t.expectEqualStrings("abcde[REDACTED]f", wholeMarkers("abcde[REDACTED]fg", 16));
     try t.expectEqualStrings("abcde[REDACTED]fg", wholeMarkers("abcde[REDACTED]fg", 17));
 }
+
+test "fuzz: scan and scanPart stay safe on arbitrary bytes" {
+    var prng = std.Random.DefaultPrng.init(0x0C0FFEE);
+    const rnd = prng.random();
+    var buf: [1024]u8 = undefined;
+    var cp: [1024]u8 = undefined;
+    var acc: usize = 0;
+    var i: usize = 0;
+    while (i < 30_000) : (i += 1) {
+        const len = rnd.intRangeAtMost(usize, 0, buf.len);
+        rnd.bytes(buf[0..len]);
+        @memcpy(cp[0..len], buf[0..len]);
+        acc +%= scan(cp[0..len]).len;
+        @memcpy(cp[0..len], buf[0..len]);
+        acc +%= scanPart(cp[0..len], .{ .open = true, .from = len / 2 }).len;
+    }
+    std.mem.doNotOptimizeAway(acc);
+    try std.testing.expect(i == 30_000);
+}

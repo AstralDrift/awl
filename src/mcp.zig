@@ -512,7 +512,7 @@ fn links(p: []const u8, record: bool, what: []const u8) ?[]const u8 {
                 var eb: [8400]u8 = undefined;
                 const e = std.fmt.bufPrint(&eb, "{s}\t{s}\n", .{ q, lb[0..n] }) catch continue;
                 // the records kept: not those whose link's folder is gone (an old project, a test)
-                const nb = watch_buf.?[watch_cap..];
+                const nb = watch_buf.items()[watch_cap..];
                 var k: usize = 0;
                 var it = std.mem.splitScalar(u8, old, '\n');
                 while (it.next()) |l| {
@@ -550,13 +550,12 @@ fn watchFile(i: usize, b: []u8) []const u8 {
 }
 
 const watch_cap = 1 << 20;
-var watch_buf: ?[]u8 = null; // a file read whole, then what is written back: watch_cap + a line
+var watch_buf = Buf.init(2 * watch_cap + 8400); // a file read whole, then what is written back: watch_cap + a line
 /// A watch file whole; "" when there is none (or no such place).
 fn readWatch(w: []const u8) error{Unreadable}![]const u8 {
     if (w.len == 0) return "";
-    const b = watch_buf orelse std.heap.page_allocator.alloc(u8, 2 * watch_cap + 8400) catch return error.Unreadable;
-    watch_buf = b;
-    const t = sys.readFile(w, b[0 .. watch_cap + 1]) catch |e| return if (e == error.NotFound) "" else error.Unreadable;
+    _ = watch_buf.extend(watch_buf.cap);
+    const t = sys.readFile(w, watch_buf.items()[0 .. watch_cap + 1]) catch |e| return if (e == error.NotFound) "" else error.Unreadable;
     return if (t.len > watch_cap) error.Unreadable else t;
 }
 
