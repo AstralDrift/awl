@@ -4,7 +4,8 @@ name: Signature footer
 # end of everything they save, whatever their settings say, so it is taken out here: also the "Generated with" form and
 # a bare link to the session. Only at the very end of a text; one quoted before that stays.
 # Only the owner's own texts are edited. No code of a pull request is checked out or run, and an edit made with this
-# token starts no other run. An edit of an old pull request starts none either: run by hand, this goes over all of them.
+# token starts no other run. An edit of an old pull request starts none either: run by hand, this goes over every
+# pull request, issue and comment.
 on:
   pull_request:
     types: [opened, reopened, edited]
@@ -42,7 +43,10 @@ jobs:
           method=PATCH
           if [ -n "$REVIEW" ]; then TEXT=$TEXT/reviews/$REVIEW method=PUT; fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            TEXT=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=all&per_page=100" --jq '.[] | select(.user.login == env.OWNER) | .url')
+            TEXT=$(for list in 'issues?state=all&' 'issues/comments?' 'pulls/comments?'; do # pull requests are among the issues
+              gh api --paginate "repos/$GITHUB_REPOSITORY/${list}per_page=100" --jq '
+                .[] | select(.user.login == env.OWNER and (.body // "" | test("Generated (by|with) \\[|session_"))) | .url'
+            done)
           fi
           for t in $TEXT; do
             # shellcheck disable=SC2016 # $footer is jq's
