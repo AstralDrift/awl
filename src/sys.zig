@@ -175,8 +175,13 @@ pub fn z(buf: []u8, s: []const u8) [:0]const u8 {
     return buf[0..n :0];
 }
 
+pub fn unfilled(comptime n: usize) [n]u8 {
+    @setRuntimeSafety(false);
+    return undefined;
+}
+
 pub fn open(path: []const u8, flags: linux.O, mode: linux.mode_t) Error!fd_t {
-    var pb: [4096]u8 = undefined;
+    var pb: [4096]u8 = unfilled(4096);
     return @intCast(try check(linux.openat(linux.AT.FDCWD, z(&pb, path), flags, mode)));
 }
 
