@@ -2234,6 +2234,8 @@ fn runSteps() Outcome {
             out.reset();
             var ev = ToolEv{ .t = sys.wallMs() };
             const tool_t0 = sys.nowNs();
+            open_calls = .{ .step = step, .first = i, .limits = http.Limits.now() };
+            defer open_calls = null;
             const r = tools.run(c.name.get(), c.args.items(), &out) catch {
                 ev.finish(c.name.get(), tool_t0, false, true);
                 const int_mark = "[interrupted by user]";
@@ -2766,6 +2768,122 @@ fn finalReport(why: Outcome) void {
     countReply();
     turn.n = 0; // calls in this reply are not run: dropped so the history stays valid for a later continue
     pushAssistant(max_steps);
+}
+
+const OpenCalls = struct { step: usize, first: usize, limits: http.Limits };
+var open_calls: ?OpenCalls = null;
+
+pub const standard_question = "Why is this needed, what does it do, and what could go wrong?";
+const not_run_yet = "[not run yet: awl is asking the user whether it may]";
+const no_tools_no_thinking = "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}";
+const Request = struct { tool: []const u8, text: []const u8, why: []const u8 };
+
+fn questionTail(o: *Buf, at: OpenCalls, r: Request, question: []const u8) void {
+    for (turn.calls[at.first..turn.n], at.first..) |*c, i| {
+        var ib: [64]u8 = undefined;
+        o.add(",{\"role\":\"tool\",\"tool_call_id\":");
+        bufm.str(o, callId(c, at.step, i, &ib));
+        o.add(",\"content\":");
+        bufm.str(o, not_run_yet);
+        o.byte('}');
+    }
+    var t = Buf.init(r.text.len + r.why.len + question.len + 4096);
+    defer t.free();
+    t.print("[awl: before you go on, the user has a question about a request of yours. It waits for their yes or no, and nothing of it has run.\nTool: {s}\nRequest:\n{s}\n", .{ r.tool, r.text });
+    if (r.why.len > 0) t.print("What awl told them: {s}\n", .{r.why});
+    t.print("Answer the question in plain text without Markdown, in at most six short sentences. Say so where you do not know something. Call no tool: they decide after your answer.]\n\n{s}", .{question});
+    o.add(",{\"role\":\"user\",\"content\":");
+    bufm.str(o, t.items());
+    o.byte('}');
+    o.add(no_tools_no_thinking);
+}
+
+pub const Explained = enum { answered, failed, cancelled };
+
+pub fn explain(question: []const u8, o: *Buf) Explained {
+    const at = open_calls orelse {
+        o.add("there is no request to ask about");
+        return .failed;
+    };
+    const r = Request{ .tool = tools.ask_tool, .text = tools.ask_text, .why = tools.ask_why };
+    var tail = Buf.init((r.text.len + r.why.len + question.len) * 6 + (turn.n - at.first) * (llm.max_id * 6 + 256) + (64 << 10));
+    defer tail.free();
+    questionTail(&tail, at, r, question);
+
+    const waiting = turn;
+    turn = .{};
+    defer {
+        turn.free();
+        turn = waiting;
+    }
+    const refusal = llm.refusal();
+    defer llm.restore(refusal);
+    const was = http.Limits.now();
+    at.limits.restore();
+    defer was.restore();
+    const purpose = req_purpose;
+    req_purpose = "ask";
+    defer req_purpose = purpose;
+    ui.aside = true;
+    defer ui.aside = false;
+    streamRetrying(true, tail.items()) catch |e| {
+        ui.retryOver(null);
+        if (e == error.Cancel) return .cancelled;
+        if (tooLong(e)) o.add("the context is too full for a question") else if (e == error.Budget) o.add("the token budget has no room for a question") else o.add(failure(e));
+        return .failed;
+    };
+    const said = std.mem.trim(u8, turn.content.items(), " \t\r\n");
+    if (said.len == 0) {
+        o.add("the model gave no answer");
+        return .failed;
+    }
+    o.add(said);
+    return .answered;
+}
+
+test "a question about a waiting call: every open call has a result, and what stops it is said" {
+    const t = std.testing;
+    defer clear();
+    defer turn.reset();
+    clear();
+    turn.reset();
+    turn.n = 3;
+    for (turn.calls[0..3], [_][]const u8{ "a", "b\"", "" }) |*c, id| {
+        try t.expect(c.id.add(id) and c.name.add("bash"));
+        c.args.add("{\"command\":\"ls\"}");
+    }
+    pushAssistant(7);
+    pushResult(&turn.calls[0], 7, 0, "ok", .{ .t = 0 });
+    var o = Buf.init(1 << 20);
+    defer o.free();
+    o.byte('[');
+    o.add(msgs.items()[1..]);
+    questionTail(&o, .{ .step = 7, .first = 1, .limits = http.Limits.now() }, .{ .tool = "bash", .text = "ls \"x\"\n", .why = "It gets the network." }, "why \"now\"?");
+    try t.expect(std.mem.endsWith(u8, o.items(), no_tools_no_thinking));
+    o.truncate(o.len - no_tools_no_thinking.len + 1);
+    const M = struct { role: []const u8, content: []const u8 = "", tool_call_id: []const u8 = "" };
+    const p = try std.json.parseFromSlice([]const M, t.allocator, o.items(), .{ .ignore_unknown_fields = true });
+    defer p.deinit();
+    const m = p.value;
+    try t.expectEqual(@as(usize, 5), m.len);
+    for ([_][]const u8{ "a", "b\"", "call_7_2" }, m[1..4]) |id, x| try t.expectEqualStrings(id, x.tool_call_id);
+    try t.expectEqualStrings("ok", m[1].content);
+    for (m[2..4]) |x| try t.expectEqualStrings(not_run_yet, x.content);
+    try t.expectEqualStrings("user", m[4].role);
+    try t.expect(std.mem.indexOf(u8, m[4].content, "Tool: bash\nRequest:\nls \"x\"\n\nWhat awl told them: It gets the network.\n") != null);
+    try t.expect(std.mem.endsWith(u8, m[4].content, "\n\nwhy \"now\"?"));
+
+    o.reset();
+    try t.expectEqual(Explained.failed, explain("why?", &o));
+    try t.expectEqualStrings("there is no request to ask about", o.items());
+    const budget_was = run_budget;
+    defer run_budget = budget_was;
+    run_budget = 1;
+    open_calls = .{ .step = 7, .first = 1, .limits = http.Limits.now() };
+    defer open_calls = null;
+    o.reset();
+    try t.expectEqual(Explained.failed, explain("why?", &o));
+    try t.expectEqualStrings("the token budget has no room for a question", o.items());
 }
 
 /// Loop detector: the same call (tool + arguments) giving the same output again. A stuck model repeats a

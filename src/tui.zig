@@ -245,19 +245,25 @@ fn fullDraw() void {
         rows[k] = b.items()[start..e];
         start = e;
     }
-    screen.draw(rows[0..n], if (ui.asking()) null else cursor);
+    screen.draw(rows[0..n], if (ui.asking() and about != .typing) null else cursor);
 }
 
 fn busyRows(b: *Buf, w: usize) usize {
-    b.print("{s}{s}{s}", .{ if (ui.asking()) ui.sty(.quiet) else ui.accent(), prompt, ui.plain() });
+    const typing = about == .typing;
+    const label = if (typing) about_prompt else prompt;
+    b.print("{s}{s}{s}", .{ if (ui.asking() and !typing) ui.sty(.quiet) else ui.accent(), label, ui.plain() });
     const d = ui.draft.bytes;
-    const tail = fit.typedTail(d, d.len -| (w * 4), w -| 4);
+    const tail = fit.typedTail(d, d.len -| (w * 4), w -| (cellsIn(label) + 1));
     ui.draftRow(b, tail.start, "");
     if (statusOn()) {
         b.byte('\n');
         footer(b, w);
     }
-    return indent.len + tail.cols;
+    return cellsIn(label) + tail.cols;
+}
+
+fn cellsIn(s: []const u8) usize {
+    return fit.cols(s);
 }
 
 /// PgUp/PgDn and the mouse wheel scroll the full-screen view; End, scrolled up, returns to the newest output. `s` is a CSI sequence's
@@ -973,9 +979,91 @@ var ta_rest: []const u8 = ""; // what follows the byte key() is looking at, in t
 
 var hist: ?*Buf = null; // the editor's history: queued messages are added to it
 
+var about: enum { no, typing, typed, waiting } = .no;
+var about_back = false;
+const about_prompt = " ask › ";
+const about_hint = "Enter asks why, or type a question · Esc goes back";
+const wait_hint = "asking the model · Esc goes back";
+var set_aside = Buf.init(input_cap);
+var replay_was: usize = 0;
+var asked_now: ?ui.Question = null;
+var asked_at_size: [2]u16 = .{ 0, 0 };
+
+fn startAbout() void {
+    set_aside.reset();
+    set_aside.add(draft_mem[0..draft_n]);
+    replay_was = replay.len;
+    clearAbout();
+    about = .typing;
+    ui.typing_question = true;
+    ui.askHint(about_hint);
+    ui.tick();
+}
+
+fn clearAbout() void {
+    draft_n = 0;
+    paste_open = false;
+    ui.draft_changed = true;
+    showDraft();
+}
+
+fn endAbout() void {
+    if (about == .no) return;
+    about = .no;
+    ui.typing_question = false;
+    esc = .none;
+    replay.truncate(replay_was);
+    draft_n = set_aside.len;
+    @memcpy(draft_mem[0..draft_n], set_aside.items());
+    ui.draft_changed = true;
+    showDraft();
+}
+
+fn typeAbout(b: []const u8) void {
+    for (b, 1..) |c, i| {
+        ta_rest = b[i..];
+        key(c);
+        if (about != .typing) break;
+    }
+    showDraft();
+    ui.askHint(about_hint);
+    ui.tick();
+}
+
+fn askAbout() enum { back, stop } {
+    var q = Buf.init(8 * draft_n + 64);
+    defer q.free();
+    (marked.Text{ .bytes = std.mem.trim(u8, draft_mem[0..draft_n], " \t\n") }).addPlain(&q);
+    if (q.len == 0) q.add(agent.standard_question);
+    var o = Buf.init(4 << 20);
+    defer o.free();
+    clearAbout();
+    about = .waiting;
+    about_back = false;
+    ui.typing_question = false;
+    ui.askHint(wait_hint);
+    setTitle("⋯");
+    herdr.report(.working);
+    defer {
+        setTitle("?");
+        herdr.report(.blocked);
+    }
+    tools.questions_asked += 1;
+    const got = agent.explain(q.items(), &o);
+    if (about_back and got != .cancelled) _ = stopWaits();
+    _ = dropKeys();
+    if (got == .cancelled and !about_back) return .stop;
+    ui.askHint(if (got == .answered) "the model's own words, not checked by awl" else "");
+    if (got != .cancelled) ui.exchange(q.items(), o.items(), if (got == .answered) .model else .awl);
+    ui.askAgain();
+    return .back;
+}
+
 fn askUser() tools.Answer {
     asking = true;
     defer asking = false;
+    defer asked_now = null;
+    defer endAbout();
     // The agents view was up: take it down, so no key meant for it answers this. Keys are
     // dropped (Esc too) until a second passes with none, and Enter does not answer here.
     const took_over = dash_busy;
@@ -1002,7 +1090,8 @@ fn askUser() tools.Answer {
         wider[wider_n] = .{ .key = "a", .short = "allow everything from now on (Auto mode)", .long = "allow every command and change from now on without asking (Auto mode)" };
         wider_n += 1;
     }
-    const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ .key = "y", .short = "yes", .long = "yes" }, .{ .key = "n", .short = "no", .long = "no, go on without it" }, .{ .key = "Esc", .short = "stop", .long = "stop the task" } }, .wider = wider[0..wider_n] };
+    const question = ui.Question{ .text = tools.ask_text, .why = tools.ask_why, .once = &.{ .{ .key = "y", .short = "yes", .long = "yes" }, .{ .key = "n", .short = "no", .long = "no, go on without it" }, .{ .key = "Esc", .short = "stop", .long = "stop the task" } }, .about = &.{.{ .key = "e", .short = "ask", .long = "ask the model about this request" }}, .wider = wider[0..wider_n] };
+    asked_now = question;
     defer ui.answered();
     setTitle("?");
     herdr.report(.blocked);
@@ -1033,6 +1122,7 @@ fn askUser() tools.Answer {
                 now = .{ sys.termRows(), sys.termCols() };
             }
             size = now;
+            asked_at_size = now;
             screen.toEnd(); // a view scrolled up would hide it
             const again = ui.asking();
             ui.ask(question);
@@ -1077,7 +1167,22 @@ fn askUser() tools.Answer {
             quiet_until = sys.nowNs() + quiet_ns;
             continue;
         }
-        if (escHeld(&b, &n)) return .cancel;
+        if (escHeld(&b, &n)) {
+            if (about != .typing) return .cancel;
+            endAbout();
+            ui.askHint("");
+            ready_at = sys.nowNs() + read_ns;
+            continue;
+        }
+        if (about == .typing) {
+            typeAbout(b[0..n]);
+            if (about != .typed) continue;
+            const next = askAbout();
+            endAbout();
+            if (next == .stop) return .cancel;
+            size = null;
+            continue;
+        }
         // Only a key pressed on its own answers. More than one byte is a paste (or a focus report,
         // an arrow): pasted text is type-ahead for the draft, and no letter or newline in it allows anything.
         if (n > 1 or b[0] == 27 or ta_paste or esc != .none) {
@@ -1113,6 +1218,14 @@ fn askUser() tools.Answer {
             },
             'y', 'Y' => {
                 return .yes;
+            },
+            'e', 'E' => {
+                startAbout();
+                if (ui.has_prompt) continue;
+                const next = askAbout();
+                endAbout();
+                if (next == .stop) return .cancel;
+                size = null;
             },
             'n', 'N' => {
                 return .no;
@@ -1176,8 +1289,19 @@ fn takeQueued() ?marked.Text {
 }
 
 fn tick() void {
-    if (pump() or esc != .esc) return;
-    if (escStops()) _ = linux.kill(linux.getpid(), .INT);
+    const any = pump();
+    if (about == .waiting) {
+        clearAbout();
+        const now = [2]u16{ sys.termRows(), sys.termCols() };
+        if (!std.mem.eql(u16, &now, &asked_at_size)) {
+            asked_at_size = now;
+            if (asked_now) |q| ui.ask(q);
+        }
+    }
+    if (any or esc != .esc) return;
+    if (!escStops()) return;
+    about_back = about == .waiting;
+    _ = linux.kill(linux.getpid(), .INT);
 }
 
 fn escStops() bool {
@@ -1572,6 +1696,8 @@ fn noteUnsent(t: []const u8) void {
 }
 
 fn queueDraft() void {
+    if (about == .typing) about = .typed;
+    if (about != .no) return;
     const t = std.mem.trim(u8, draft_mem[0..draft_n], " \t\n");
     if (t.len == 0) return;
     if (t.len == 1 and marked.isSlash(t[0])) {

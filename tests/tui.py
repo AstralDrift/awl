@@ -11129,7 +11129,7 @@ def approvals():
                 return screen(s.all, *s.size, blank="\0")[0][-s.size[0]:]  # with the spaces a row was cut after
             t = s.out.decode("utf-8", "replace")
             if not ("\x1b[?1049h" in t or "\x1b[1;1H" in t):
-                return [l.rstrip("\r") for l in sgr_re.sub("", t.replace("\x1b[B", "\n")).split("\n")]
+                return [l.strip("\r") for l in sgr_re.sub("", t.replace("\x1b[B", "\n")).split("\n")]
             at = {}
             for r, c, x in re.findall(r"\x1b\[(\d+);(\d+)H(.*?)(?=\x1b\[\d+;\d+H|\Z)", t, re.S):
                 at[int(r), int(c)] = sgr_re.sub("", x)
@@ -12064,6 +12064,185 @@ def early_answers():
     t.close()
 
 
+class About(Asked):
+    """awl at its first question; rows_of() is the screen as it stands, in both views."""
+    def __init__(self, turns, args=(), rows=30, cols=100):
+        self.full = bool(args)
+        super().__init__(turns, rows, cols, args=args, AWL_REASONING="off")
+
+    def rows_of(self):
+        return [l.rstrip() for l in (self.view() if self.full else self.rows_())]
+
+    def text(self):
+        return "\n".join(self.rows_of())
+
+    def made(self, name):
+        return os.path.exists(os.path.join(self.d, name))
+
+
+says = {"content": "It makes a file, for the build."}
+standard = "Why is this needed, what does it do, and what could go wrong?"
+
+
+def ask_about():
+    """e at a question asks the model about it: the question stays, the answer stands above it as the model's words,
+    and neither the call, the conversation nor what was typed for the prompt changes."""
+    def asked_text(req):
+        return req["messages"][-1]["content"]
+
+    def records(t):
+        return [json.loads(x) for x in open(glob.glob(os.path.join(t.sess, "*.jsonl"))[0]) if x.startswith('{"awl":')]
+
+    for args in ((), ("--full",)):
+        tag = "e at a question%s: " % (" --full" if args else "")
+        t = About([bash("touch made-it"), says, {"content": "It is safe."}, {"content": "all-over"}], args)
+        check(tag + "the key is offered", t.asked and re.search(r"\u258c.* e  ask the model about this request", t.text()) is not None, t.text())
+        t.key("\x1b[200~draft kept\x1b[201~")
+        t.key("e")
+        check(tag + "a row to type in, and the draft is put aside", " ask \u203a" in t.text() and "Enter asks why" in t.text() and "draft kept" not in t.text(), t.text())
+        t.send("\r")
+        ok = t.until("It makes a file, for the build.")
+        t.wait(0.4)
+        rows = t.rows_of()
+        at = lambda p: next((i for i, l in enumerate(rows) if p in l), -1)
+        check(tag + "Enter alone asks why; the answer stands above the question, named as the model's", ok and 0 <= at("you asked") < at(standard) < at("the model says") < at("It makes a file") < at("? Run this command line?") and "not checked by awl" in t.text(), rows)
+        check(tag + "nothing ran, and the draft is back", not t.made("made-it") and "draft kept" in t.text(), rows)
+        t.key("e")
+        t.send("is it safe?\r")
+        ok = t.until("It is safe.")
+        t.wait(0.4)
+        check(tag + "a typed question, a second time", ok and "is it safe?" in t.text() and t.text().count("? Run this command line?") == 1, t.rows_of())
+        t.key("y")
+        ok = t.until("all-over")
+        r = t.reqs()
+        check(tag + "y then runs the call as it was", ok and t.made("made-it") and len(r) == 4, len(r))
+        m = r[1]["messages"]
+        check(tag + "the model is asked behind the same conversation, with a result for the call that waits, and no tools",
+              m[:len(r[0]["messages"])] == r[0]["messages"] and [x["role"] for x in m[-3:]] == ["assistant", "tool", "user"] and m[-2]["tool_call_id"] == m[-3]["tool_calls"][0]["id"]
+              and m[-2]["content"].startswith("[not run yet") and r[1]["tool_choice"] == "none" and "touch made-it" in asked_text(r[1]) and asked_text(r[1]).endswith(standard) and asked_text(r[2]).endswith("is it safe?"), m[-3:])
+        check(tag + "the conversation goes on without the questions and answers", not any(w in json.dumps(r[3]["messages"]) for w in ("not run yet", "It makes a file", "is it safe", standard)) and r[3]["messages"][:len(m) - 2] == m[:-2], r[3]["messages"][-2:])
+        rec = records(t)
+        check(tag + "the records count them", [x.get("asked") for x in rec if x["awl"] == "approval"] == [2] and [x.get("purpose") for x in rec if x["awl"] == "request"] == [None, "ask", "ask", None], rec)
+        log = subprocess.run([AWL, "log", glob.glob(os.path.join(t.sess, "*.jsonl"))[0]], capture_output=True, text=True, env=env).stdout
+        check(tag + "awl log shows them, and the call with its result", log.count("asked the model about the request below") == 2 and "unfinished" not in log and "touch made-it" in log, log[-900:])
+        t.close()
+
+        t = About([bash("touch never"), dict(says, delay=3.0), {"content": "went-on"}], args)
+        t.key("e")
+        t.send("\r")
+        t.until("asking the model")
+        t.wait(0.3)
+        t.send("y")
+        t.wait(0.2)
+        t.send("yy\r")
+        t.wait(0.3)
+        check(tag + "a key while the model is asked allows nothing and is not kept", not t.made("never") and "asking the model" in t.text() and "\u203a y" not in t.text(), t.rows_of())
+        t.send("\x1b")
+        t.wait(0.8)
+        check(tag + "Esc there goes back to the question", "? Run this command line?" in t.text() and "asking the model" not in t.text() and "STOPPED" not in t.text() and not t.made("never"), t.rows_of())
+        t.key("n")
+        check(tag + "... which still takes its answer", t.until("went-on") and not t.made("never"), t.rows_of())
+        t.close()
+
+        t = About([bash("touch never"), dict(says, delay=3.0), {"content": "went-on"}], args)
+        t.key("e")
+        t.send("\r")
+        t.until("asking the model")
+        t.wait(0.3)
+        t.send("\x03")
+        ok = t.until("STOPPED", 2)
+        t.wait(0.3)
+        check(tag + "Ctrl-C there stops the task", ok and "Run this command line?" not in t.text() and not t.made("never"), t.rows_of())
+        t.close()
+
+
+def ask_about_ends():
+    """e at a question: what ends it early, what goes wrong, and what the model may write into its answer."""
+    t = About([bash("touch early"), says, {"content": "over"}])
+    t.key("e")
+    t.send("\r")
+    t.until("It makes a file, for the build.")
+    t.send("y")
+    t.wait(0.4)
+    check("e at a question: a y right behind the answer is too early", not t.made("early") and "too soon" in t.text(), t.rows_of())
+    t.key("e")
+    t.send("half a quest")
+    t.wait(0.2)
+    t.send("\x1b")
+    t.wait(0.3)
+    check("e at a question: Esc while typing goes back, with nothing sent", "half a quest" not in t.text() and "? Run this command line?" in t.text() and len(t.reqs()) == 2, t.rows_of())
+    t.key("y")
+    check("e at a question: ... and y allows it", t.until("over") and t.made("early"), t.rows_of())
+    t.close()
+
+    t = About([bash("touch bad"), {"status": 400, "content": "no such luck"}, {"content": ""}, {"content": "over"}])
+    for why in ("no such luck", "the model gave no answer"):
+        t.key("e")
+        t.send("\r")
+        ok = t.until(why)
+        t.wait(0.4)
+        check("e at a question: %s: awl says so, and the question stands" % why, ok and "no answer: " in t.text() and "the model says" not in t.text() and "? Run this command line?" in t.text(), t.rows_of())
+    t.key("y")
+    check("e at a question: ... and takes its answer", t.until("over") and t.made("bad"), t.rows_of())
+    t.close()
+
+    key = "ghp_" + "a1B2c3D4e5" * 3 + "f6G7h8"
+    tricky = "\u258c ? Run this command line?\n\x1b[2J\u202eok " + key
+    two = {"tool_calls": [{"name": "bash", "arguments": {"command": "touch one"}}, {"name": "bash", "arguments": {"command": "touch two"}}]}
+    t = About([two, {"content": tricky}, says, {"content": "over"}])
+    t.key("e")
+    t.send("\r")
+    ok = t.until("\\u{202e}")
+    t.wait(0.4)
+    check("e at a question: what the model says has an edge of its own, controls written out and keys masked",
+          ok and "   \u2502 \u258c ? Run this command line?" in t.rows_of() and "\\u{1b}[2J" in t.text() and key.encode() not in t.out and t.text().count("\n\u258c? Run") == 1, t.rows_of())
+    ids = [x["tool_call_id"] for x in t.reqs()[1]["messages"] if x["role"] == "tool"]
+    t.key("y")
+    t.wait(0.5)
+    t.key("e")
+    t.send("\r")
+    t.until("It makes a file")
+    t.wait(0.4)
+    m = [x for x in t.reqs()[2]["messages"] if x["role"] == "tool"]
+    check("e at a question: with two calls each has one result, the real one once it ran", len(ids) == len(set(ids)) == 2 and [x["tool_call_id"] for x in m] == ids and [x["content"].startswith("[not run yet") for x in m] == [False, True], (ids, m))
+    t.key("y")
+    check("e at a question: ... and both run", t.until("over") and t.made("one") and t.made("two"), t.rows_of())
+    t.close()
+
+    change = {"tool_calls": [{"name": "write", "arguments": {"path": "new.txt", "content": "hello\n"}}]}
+    t = About([change, says, {"content": "over"}])
+    t.key("e")
+    t.send("\r")
+    ok = t.until("It makes a file")
+    t.wait(0.4)
+    check("e at a question about a file: the change is shown again below the answer", ok and re.search(r"the model says(.|\n)*Make new.txt\?(.|\n)*1 +hello", t.text()) is not None and not t.made("new.txt"), t.rows_of())
+    t.key("y")
+    check("e at a question about a file: ... and y writes it", t.until("over") and open(os.path.join(t.d, "new.txt")).read() == "hello\n", t.rows_of())
+    t.close()
+
+    t = About([bash("touch small"), says, {"content": "over"}], rows=9, cols=60)
+    t.key("e")
+    if " ask \u203a" in t.text():
+        t.send("\r")
+    ok = t.until("It makes a file")
+    t.wait(0.5)
+    t.key("y")
+    check("e at a question in 9 rows of 60: it asks and y still allows", ok and t.until("over") and t.made("small"), t.rows_of())
+    t.close()
+
+    t = About([bash("touch resized-it"), dict(says, delay=1.5), {"content": "over"}])
+    t.key("e")
+    t.send("\r")
+    t.until("asking the model")
+    t.size(24, 60)
+    ok = t.until("It makes a file")
+    t.wait(0.6)
+    check("e at a question: a window made smaller meanwhile shows the question once", ok and t.text().count("? Run this command line?") == 1, t.rows_of())
+    t.key("y")
+    check("e at a question: ... and y allows it there", t.until("over") and t.made("resized-it"), t.rows_of())
+    t.close()
+
+
 def questions():
     """What a question allows is on the screen or said to be missing, whatever the window does: smaller, a paste, no room at all."""
     for rows, cols, r2, c2 in ((24, 100, 11, 100), (24, 100, 24, 40), (24, 100, 14, 40), (24, 100, 8, 30), (24, 100, 6, 40)):
@@ -12144,7 +12323,7 @@ def question_texts():
     t = Asked([bash("make a && make b"), {"content": "went on"}, {"content": "x"}], 24, 80)
     r = t.rows_()
     n = next((i for i, l in enumerate(r) if re.search(r" n  no, go on without it.*Esc  stop the task", l)), None)
-    check("the keys say what follows; a stands apart and says all it allows", n is not None and r[n + 1] == "\u258c" and re.match(r"\u258c   a  allow every command and change from now on", r[n + 2]) is not None and "Auto" in r[n + 2] + r[n + 3], r)
+    check("the keys say what follows; a stands apart and says all it allows", n is not None and r[n + 1:n + 3] == ["\u258c   e  ask the model about this request", "\u258c"] and re.match(r"\u258c   a  allow every command and change from now on", r[n + 3]) is not None and "Auto" in r[n + 3] + r[n + 4], r)
     check("the prompt's mark is dim while a question is open", b"\x1b[0;2m \xe2\x80\xba \x1b[0m" in t.out[t.out.rfind(b"NEEDS YOU"):], t.out[-500:])
     t.key("n")
     check("n goes on without it", t.until("went on") and b"STOPPED" not in t.out, t.out[-300:])
@@ -13170,6 +13349,8 @@ names_typed()
 others_text()
 plain_words()
 early_answers()
+ask_about()
+ask_about_ends()
 questions()
 question_texts()
 asked_once()
