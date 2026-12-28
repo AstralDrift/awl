@@ -623,8 +623,9 @@ def stands_sub():
     job, env = bash("sleep 0.5", background=True), {**LONG, "AWL_SANDBOX": "on"}  # without a sandbox a subagent runs no command
     for after in (EMPTY,), (EMPTY, FAIL), (FAIL,):
         r = Run(job, DONE, *after, env=env, args=("--sub",))
-        if re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):
-            return
+        if re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):  # no job, so nothing comes after the answer
+            assert (r.rc, r.out.strip(), len(r.asked())) == (0, "All done.", 2), (r.rc, r.out, r.err[-500:])
+            continue
         assert "exited with code 0" in r.asked()[2][-1]["content"], r.asked()[-1][-1]
         assert r.rc == 0 and r.out.strip() == "All done.", (after, r.rc, r.out, r.err[-500:])
 

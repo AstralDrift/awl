@@ -101,7 +101,7 @@ START = [{"tool_calls": [call("write", path="made.txt", content="x\n"), call("to
 END = [{"tool_calls": [call("bash", command="echo after")]}, {"content": "all done"}]
 base = 0  # tokens of the request after START
 each = line = 0  # bytes in a request, by the count of --bpt 1: a read, a line it gives
-opening = {}  # and the first one, by whether the window is under 64K: there awl leaves out the text about doubts
+opening = {}  # and the first one, by whether the window is under 64K: with AWL_DOUBTS=on awl leaves out the text about doubts there
 
 
 def fill(window, share):

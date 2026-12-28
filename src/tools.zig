@@ -827,7 +827,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             defer ask_command = "";
             if (!try gate(name, false, p.command.v, out)) return r;
         }
-        if (subagent and !sandbox.on) { // nothing would keep the project read-only, and nobody approves each command
+        if (subagent and !sandbox.on and !sandbox.missing) { // nothing would keep the project read-only, and nobody approves each command
             out.add("not run: a subagent runs commands only in the OS sandbox, which is off (AWL_SANDBOX=off). Use read.");
             refuse(.env);
             return r;
@@ -6512,6 +6512,23 @@ fn noForks() !linux.rlimit {
     var st: u32 = 0;
     _ = linux.wait4(@intCast(rc), &st, 0, null);
     return error.SkipZigTest;
+}
+
+test "a subagent's command without a sandbox is refused, with the reason that holds" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    const was = .{ subagent, sandbox.on, sandbox.missing, mode };
+    defer subagent, sandbox.on, sandbox.missing, mode = was;
+    subagent, sandbox.on, mode = .{ true, false, .full };
+    for ([_]bool{ true, false }, [_][]const u8{ "/usr/bin/bwrap is missing", "which is off (AWL_SANDBOX=off)" }) |missing, why| {
+        for ([_][]const u8{ "{\"command\":\"echo ran\"}", "{\"command\":\"echo ran\",\"background\":true}" }) |args| {
+            sandbox.missing = missing;
+            out.reset();
+            const r = try run("bash", args, &out);
+            try t.expect(!r.ok and std.mem.startsWith(u8, out.items(), "not run: "));
+            try t.expect(std.mem.indexOf(u8, out.items(), why) != null);
+        }
+    }
 }
 
 test "fork fails: a command and a background job leave no pipe open" {
