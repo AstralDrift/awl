@@ -30,6 +30,7 @@ pub fn cpuNs() u64 {
 
 pub const Request = struct {
     host: []const u8,
+    ip: [4]u8,
     tls: bool,
     method: []const u8,
     target: []const u8,
@@ -43,7 +44,7 @@ pub const Request = struct {
     }
 };
 
-pub const Reply = struct { status: u16 = 200, body: []const u8 = "{}", missing: usize = 0 };
+pub const Reply = struct { status: u16 = 200, body: []const u8 = "{}", missing: usize = 0, location: []const u8 = "" };
 
 pub const At = enum { resolve, connect, send, read };
 
@@ -52,17 +53,27 @@ pub const Wire = struct {
     answer: *const fn (*anyopaque, Request) Reply,
     fails: ?struct { at: At, with: http.Error } = null,
     piece: usize = 1000,
+    leads_to: []const [4]u8 = &.{},
 
+    lookups: usize = 0,
     host: []const u8 = "",
+    ip: [4]u8 = @splat(0),
     tls: bool = false,
     sent: Buf = Buf.init(1 << 20),
     reply: Buf = Buf.init(64 << 20),
     at: usize = 0,
     answered: bool = false,
 
+    pub fn lookUp(w: *Wire, u: *http.Url) http.Error!void {
+        try w.failAt(.resolve);
+        if (w.lookups < w.leads_to.len) u.ip = w.leads_to[w.lookups];
+        w.lookups += 1;
+    }
+
     pub fn dial(w: *Wire, u: http.Url) http.Error!void {
         try w.failAt(.connect);
         w.host = u.name;
+        w.ip = u.ip;
         w.tls = u.tls;
         w.sent.reset();
         w.reply.reset();
@@ -95,8 +106,10 @@ pub const Wire = struct {
         const end = std.mem.indexOf(u8, all, "\r\n\r\n") orelse @panic("a request without the end of its head");
         const line = all[0..std.mem.indexOf(u8, all, "\r\n").?];
         var words = std.mem.splitScalar(u8, line, ' ');
-        const r = w.answer(w.ctx, .{ .host = w.host, .tls = w.tls, .method = words.next().?, .target = words.next().?, .head = all[line.len..end], .body = all[end + 4 ..] });
-        w.reply.print("HTTP/1.1 {d} X\r\nContent-Length: {d}\r\n\r\n", .{ r.status, r.body.len + r.missing });
+        const r = w.answer(w.ctx, .{ .host = w.host, .ip = w.ip, .tls = w.tls, .method = words.next().?, .target = words.next().?, .head = all[line.len..end], .body = all[end + 4 ..] });
+        w.reply.print("HTTP/1.1 {d} X\r\nContent-Length: {d}\r\n", .{ r.status, r.body.len + r.missing });
+        if (r.location.len > 0) w.reply.print("Location: {s}\r\n", .{r.location});
+        w.reply.add("\r\n");
         w.reply.add(r.body);
     }
 

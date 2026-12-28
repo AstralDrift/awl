@@ -765,6 +765,7 @@ test {
     _ = @import("quota_test.zig");
     _ = @import("approve_test.zig");
     _ = @import("named_test.zig");
+    _ = @import("tools_test.zig");
     _ = @import("gonames_test.zig");
     _ = @import("calls_test.zig");
     _ = @import("callview_test.zig");
