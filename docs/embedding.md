@@ -26,19 +26,26 @@ or not, and it does not read stdin. A step that would need a person is refused, 
 the model gets says why (see [Tool results](#tool-results)).
 
 - **stdout**: the model's text. Each reply that has text goes on its own line, and the final reply
-  comes last. An answer that awl asked the model to go over again ([names in new Go tests](using.md#names-in-new-go-tests)) is not there but on
+  comes last. A pipe or a file gets each reply once it is whole, not piece by piece: one that is cut off is asked for again
+  and nothing of it is there. When every try fails, the text of the last one is printed and the run fails. A program that
+  ends awl with SIGTERM or SIGKILL does not get the reply under way. An answer that awl asked the model to go over again ([names in new Go tests](using.md#names-in-new-go-tests)) is not there but on
   stderr; when no other comes, also when the run then fails, it is printed after all. With `--output-format json`
   `response` has the answer that stands, and one that was put off is not printed at all: it is in the session file only. awl asks the model to give its
   answer again in full. A program that kills awl by a time
   limit of its own may do so while awl waits for that: `AWL_DEADLINE` ends the wait in time.
 - **stderr**: progress for people (tool lines, notes, errors). Not a stable format.
+- **Read both pipes**, or send stderr to a file. While nobody reads a full pipe, awl waits. SIGINT or `AWL_DEADLINE` ends
+  that wait, and what awl still had to write there is lost: for stdout the run fails, for stderr every later message is
+  dropped, the error at the end too.
+- **A closed stdin, stdout or stderr** is `/dev/null` to awl, open for reading only. With stdout closed nobody gets the
+  answer, so the run ends with exit 1.
 - **Exit status**:
 
 | Status | Meaning |
 |---|---|
 | 0 | The model finished: a reply with no tool calls, and stdout took all of it. When only text from before that reply is missing (a disk that was full for a while), a line on stderr says so. |
 | 1 | The run stopped early: it hit the step limit (`AWL_MAX_STEPS`), the model could not be reached or kept failing after retries, or it wrote its tool calls as text three times in a row (the server's tool-call parser did not read them), or three replies in a row were stopped for repeating themselves (`AWL_REPEAT`). At the step limit awl first asks for one last report with tools off. |
-| 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL`, a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, or a session another awl holds. |
+| 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL` (also while the server answers HTTP 503 because it still loads one), a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, or a session another awl holds. |
 | 130 | SIGINT: the running command was stopped and the run ended. |
 | 134 | awl itself failed (a panic); the message is on stderr. Please report it. |
 
@@ -82,7 +89,8 @@ out. An embedder sets:
 |---|---|
 | `AWL_URL` | OpenAI-compatible base URL, e.g. `http://127.0.0.1:8080`. awl sends `/v1/models` and `/v1/chat/completions` under it. |
 | `AWL_KEY` | Sent as `Authorization: Bearer <key>`. **When it is set, even to the empty string, awl uses it as is and never sends a key file's.** Unset, awl sends the key in `$HOME/.local/state/omarchy/local-ai/gateway.key`, only when `AWL_URL` is `localhost` or `127.*`. An embedder should always set it. |
-| `AWL_MODEL` | Model name. Unset, awl uses the first model `/v1/models` lists. |
+| `AWL_MODEL` | Model name. Unset, awl uses the first model `/v1/models` lists, and a server that is down or still loading at the start is exit 2 at once. Set, the first request is retried for about 31 s. awl reads the size of the context window only at the start, from the same list, so set `AWL_CTX` too, or start awl once the server is ready (`/health` of llama.cpp). |
+| `AWL_RETRIES` | Leave it unset for a server that may start again during a run: once the run has had a reply, awl then waits for a server that is away as long as `AWL_TIMEOUT` says (600 s by default). Set, it is the exact number of retries. [settings.md](settings.md) has the details. |
 | `AWL_MODE` | `auto` (the default), `ask`, `edits`, `full`, or `plan` (files read-only); the table in [safety.md](safety.md) has what each allows. Under `-p` nobody can approve, so what a mode would ask about is refused: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), `edits` every command (`not run: edits mode needs…`), every mode but `full` a command with `network: true` and `fetch`, and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
 | `AWL_MAX_STEPS` | Model replies per run (default 10000, a guard against a run that never ends rather than a budget; set it to cap a run). |
 | `AWL_DEADLINE` | Seconds the run may take, counted from awl's start (also `--deadline S`). Set it a little under your own timeout for awl, so the run ends with its final report instead of being killed: the model sees the time left, is told to wrap up at 80% (`AWL_DEADLINE_WRAP`), and with a tenth of the time left (at most 60 s) no more tools run and awl asks for the report. The run then ends as `deadline` (exit 1). A model request under way at that point is not cut (it is given up `AWL_TIMEOUT` seconds after the deadline when no reply has begun), so leave a margin. Unset: no deadline. |

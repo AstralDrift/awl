@@ -190,6 +190,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 }
 
 fn run(init: std.process.Init.Minimal) u8 {
+    sys.fillClosedStandard();
     sys.keepInherited();
     tui.bigBuffersLazy();
     sys.envp = @ptrCast(init.environ.block.slice);
@@ -314,6 +315,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     sys.setupSignals();
     tools.detect();
     ui.oneshot = prompt != null;
+    sys.stderr_can_be_given_up = ui.oneshot;
     ui.json_out = json or tools.subagent; // a subagent's replies stay off stdout until the last one
     agents.enabled = (prompt == null and !acp.on) or bg or tools.subagent; // plain -p (scripts, benchmarks) leaves no status file
     agents.kind = if (bg) .bg else if (tools.subagent) .sub else .tui;
@@ -350,6 +352,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     agent.max_steps = num("AWL_MAX_STEPS", usize, agent.default_max_steps);
     if (agent.max_steps == 0) die("AWL_MAX_STEPS must be at least 1", .{});
     agent.max_retries = num("AWL_RETRIES", u32, 5);
+    agent.retries_set = sys.getenv("AWL_RETRIES") != null;
     agent.reset_at = num("AWL_RESET_AT", u64, 85);
     if (agent.reset_at < 50 or agent.reset_at > 95) die("AWL_RESET_AT must be 50 to 95 (percent of the window)", .{});
     _ = num("AWL_MAX_TOKENS", u32, 65536); // agent.zig reads it again (0: no cap)
@@ -705,6 +708,7 @@ noinline fn sandboxGate(json: bool) void {
 fn noModel(no_server: bool) noreturn {
     const host = agent.cfg.url.host;
     if (no_server) die("no model server at {s}. {s}, or say where yours is:\n  awl setup\n  (or, for this terminal: export AWL_URL=http://127.0.0.1:8080)", .{ host, startOne() });
+    if (llm.last_status >= 500) die("the server at {s} answers HTTP {d} when asked for its models", .{ host, llm.last_status });
     die("the server at {s} answers but lists no model{s}. Load one there, or name it:\n  export AWL_MODEL=NAME", .{ host, if (llm.last_status == 200) "" else " (is it a model server?)" });
 }
 

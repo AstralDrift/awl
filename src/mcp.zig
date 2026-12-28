@@ -859,6 +859,7 @@ pub fn ready() bool {
         deadline = sys.nowNs() + timeout_ms * std.time.ns_per_ms;
         for (servers[0..n_servers], 0..) |*s, i| if (s.state == .starting) list(s, i, deadline);
     }
+    sys.interrupt_taken = false;
     if (notes.len > notes_shown) {
         const ui = @import("ui.zig");
         ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, notes.items()[notes_shown..], "\n"))});

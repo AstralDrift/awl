@@ -5270,7 +5270,7 @@ def live_turn():
     check("live turn: the question is a block over the prompt, with its keys", any(l.startswith("\u258c? Run this command line?") for l in question) and any("NEEDS YOU" in l for l in question)
           and any(re.match("\u258c   y  yes    n  no, go on without it    Esc  stop the task", l) for l in question), question)
     check("live turn: answered, it is gone: the call has one row", ran and not any("\u258c?" in l or "Esc  stop" in l for l in text) and sum("tests-ran" in l and " run " in l for l in text) == 1, text)
-    check("live turn: a request made again says why, which try and when, then one row", again and any("503" in l for l in failed) and any(re.search(r"RETRYING  try 2 of \d in \ds", l) for l in failed)
+    check("live turn: a request made again says why, which try and when, then one row", again and any("503" in l for l in failed) and any(re.search(r"RETRYING  try 2 in \ds, for (10m00|9m5\d)s more", l) for l in failed)
           and sum("answered on try 2" in l for l in text) == 1 and not any("RETRYING" in l for l in text), (failed, text))
     marked = [l.rstrip() for l in text if "\u25cf" in l]
     check("live turn: only the answer has the mark, not the remark before a call", marked == [" \u25cf All of it works now."] and any(l.rstrip() == "   I will run the tests first." for l in text), text)

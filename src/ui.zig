@@ -1525,8 +1525,9 @@ fn stateLine(b: *Buf, w: usize) void {
     } else if (retry) |*r| {
         word = "RETRYING";
         role = .you;
-        l.print(" · try {d} of {d}", .{ r.try_no, r.of });
-        if (r.until > now) l.print(" in {d}s", .{(r.until - now) / std.time.ns_per_s + 1});
+        l.print(" · try {d}", .{r.try_no});
+        if (r.of) |of| l.print(" of {d}", .{of});
+        if (r.until > now) l.print(" in {d}s{s}", .{ (r.until - now) / std.time.ns_per_s + 1, r.left_b[0..r.left_n] });
     } else {
         if (step_no > 0) l.print(" · step {d}", .{step_no});
         const hundreds = (thoughts.len -| thought_at) / 400; // about four bytes a token
@@ -1577,10 +1578,10 @@ fn ruled(b: *Buf, m: usize, word: []const u8, role: look.Role, chip: bool, about
     b.print("{s}{s}", .{ time, reset() });
 }
 
-const Retry = struct { why_b: [160]u8 = undefined, why_n: usize = 0, try_no: usize, of: usize, until: u64, t0: u64, dropped: bool };
+const Retry = struct { why_b: [160]u8 = undefined, why_n: usize = 0, try_no: usize, of: ?usize, until: u64, t0: u64, dropped: bool, left_b: [64]u8 = undefined, left_n: usize = 0 };
 var retry: ?Retry = null;
 
-pub fn retrying(why: []const u8, no: usize, of: usize, ms: u64) void {
+pub fn retrying(why: []const u8, no: usize, of: ?usize, ms: u64, left: []const u8) void {
     const some = started;
     closeMessage();
     const seen = some and !said_on;
@@ -1589,6 +1590,8 @@ pub fn retrying(why: []const u8, no: usize, of: usize, ms: u64) void {
     const t = cut(why, r.why_b.len);
     @memcpy(r.why_b[0..t.len], t);
     r.why_n = t.len;
+    r.left_n = @min(left.len, r.left_b.len);
+    @memcpy(r.left_b[0..r.left_n], left[0..r.left_n]);
     retry = r;
     flush();
 }
@@ -2173,7 +2176,7 @@ test "plainText: escape sequences whole, controls and bad bytes out, tabs to the
 }
 
 var stdout_tty: ?bool = null;
-fn stdoutTty() bool {
+pub fn stdoutTty() bool {
     if (stdout_tty == null) stdout_tty = sys.isatty(sys.stdout);
     return stdout_tty.?;
 }

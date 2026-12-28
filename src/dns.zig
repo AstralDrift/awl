@@ -90,6 +90,11 @@ fn query(ns: []const [4]u8, port: u16, name: []const u8, ms: u64) error{ NoRando
             if (sys.check(linux.recvfrom(s.fd, &rb, rb.len, 0, null, null))) |got| {
                 if (!answers(rb[0..got], q)) continue;
                 if (parseAnswer(rb[0..got], q)) |ip| return ip;
+                const failed_for_now = rb[3] & 0x0f == 2;
+                if (failed_for_now and s.again < s.end) {
+                    next_at = 0;
+                    continue;
+                }
             } else |e| if (e == error.Interrupted or sys.last_errno == .AGAIN) continue;
             s.drop();
         };
@@ -301,7 +306,7 @@ test "dns: no query goes out without a random id" {
     try std.testing.expect(try @import("sandbox.zig").withoutRandom(f));
 }
 
-test "dns: strangers' replies, a silent server, a slow one that no other answers for, a lost packet, and a server that refuses or says no" {
+test "dns: strangers' replies, a silent server, a slow one that no other answers for, a lost packet, and a server that refuses, says no or cannot look now" {
     const t = std.testing;
     const TestServers = struct {
         const Self = @This();
@@ -360,6 +365,12 @@ test "dns: strangers' replies, a silent server, a slow one that no other answers
             r[a.len..][0..12].* = .{ 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4 };
             r[a.len + 12 ..][0..4].* = ip orelse @splat(0);
             _ = linux.sendto(fd, &r, a.len + @as(usize, if (ip == null) 0 else 16), 0, @ptrCast(&a.from), @sizeOf(linux.sockaddr.in));
+        }
+
+        fn cannotNow(fd: sys.fd_t, a: *const Asked) void {
+            var r: [512]u8 = a.q;
+            r[2..4].* = .{ 0x81, 0x82 };
+            _ = linux.sendto(fd, &r, a.len, 0, @ptrCast(&a.from), @sizeOf(linux.sockaddr.in));
         }
 
         fn run(s: *const Self, ms: u64, comptime play: fn (*const Self) bool) !?[4]u8 {
@@ -440,6 +451,32 @@ test "dns: strangers' replies, a silent server, a slow one that no other answers
             }
         }.f;
         try t.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, &(try s.run(2000, play)).?);
+    }
+    {
+        var s = try TestServers.init();
+        defer s.deinit();
+        const play = struct {
+            fn once(on: *const TestServers) bool {
+                TestServers.cannotNow(on.fds[0], &on.next(0));
+                TestServers.say(on.fds[0], &on.next(0), .{ 10, 0, 0, 1 });
+                return true;
+            }
+
+            fn twice(on: *const TestServers) bool {
+                for (0..2) |_| TestServers.cannotNow(on.fds[0], &on.next(0));
+                return true;
+            }
+
+            fn otherAskedAtOnce(on: *const TestServers) bool {
+                TestServers.cannotNow(on.fds[0], &on.next(0));
+                TestServers.say(on.fds[1], &on.next(1), .{ 10, 0, 0, 2 });
+                return true;
+            }
+        };
+        try t.expectEqualSlices(u8, &.{ 10, 0, 0, 2 }, &(try s.run(400_000, play.otherAskedAtOnce)).?);
+        s.close(1);
+        try t.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, &(try s.run(2000, play.once)).?);
+        try t.expect(try s.run(2000, play.twice) == null);
     }
     {
         const long = 400_000;
