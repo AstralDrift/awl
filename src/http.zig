@@ -50,7 +50,7 @@ pub fn parseUrl(s0: []const u8) Error!Url {
         u.name = s[0..i];
     }
     if (u.name.len == 0) return error.BadUrl;
-    if (std.mem.eql(u8, u.name, "localhost")) return u;
+    if (std.ascii.eqlIgnoreCase(u.name, "localhost")) return u;
     if (dns.parseIp(u.name)) |ip| {
         u.ip = ip;
         return u;
@@ -549,6 +549,7 @@ test "parseUrl" {
     try std.testing.expectEqualStrings("/api/v1", h.base);
     const hp = try parseUrl("https://localhost:8443");
     try std.testing.expect(hp.tls and !hp.named and hp.port == 8443 and hp.ip[0] == 127);
+    try std.testing.expect(!(try parseUrl("http://LocalHost:8080/")).named);
     try std.testing.expectError(error.BadUrl, parseUrl("ftp://x"));
     try std.testing.expectError(error.BadUrl, parseUrl("http://bad_host"));
     try std.testing.expectError(error.BadUrl, parseUrl("http://:80"));

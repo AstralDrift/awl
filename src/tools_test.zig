@@ -90,6 +90,7 @@ test "fetch: one question for a name with a public address, and for a URL that s
     for ([_]struct { []const u8, []const [4]u8 }{
         .{ "{\"url\":\"http://docs.example.test/3\"}", &.{.{ 93, 184, 215, 14 }} },
         .{ "{\"url\":\"http://localhost:8080/3\"}", &.{} },
+        .{ "{\"url\":\"http://LOCALHOST:8080/3\"}", &.{} },
         .{ "{\"url\":\"http://192.168.1.7/3\"}", &.{} },
     }) |c| {
         var f = Fetch{ .answers = &.{.yes} };
