@@ -3403,12 +3403,13 @@ def job_procs(awl):
 
 def job_view():
     """Background shell jobs in the \u2190 view: what they print (credentials withheld, control codes out), how they ended, and
-    x to stop one: its whole process group and nothing else, no request for it, and the model told who stopped it."""
+    x to stop one: its whole session and nothing else, no request for it, and the model told who stopped it."""
     n = os.getpid()
     procs = lambda k: subprocess.run(["pgrep", "-fc", "^sleep %d%d[.]25$" % (k, n)], capture_output=True, text=True).stdout.strip()
     key = "sk-" + "proj-" + "A1b2C3d4E5f6G7h8J9k0" * 2  # built from pieces: the lint looks for keys
-    # the job's own process is the last sleep; the loop beside it, which ignores SIGTERM, is a child in its group
-    noisy = "printf '\\033[32mready\\033[0m\\t%%s\\n' 'token=%s'; (trap '' TERM; while :; do sleep 4%d.25; done) & sleep 5%d.25" % (key, n, n)
+    # the job's own process is the last sleep; the loop beside it, which ignores SIGTERM, is a child in its session,
+    # and `timeout` puts each of its sleeps in a group of its own
+    noisy = "printf '\\033[32mready\\033[0m\\t%%s\\n' 'token=%s'; (trap '' TERM; while :; do timeout 600 sleep 4%d.25; done) & sleep 5%d.25" % (key, n, n)
 
     def bash(c, **k):
         return {"tool_calls": [{"name": "bash", "arguments": {"command": c, **k}}]}
@@ -3438,13 +3439,13 @@ def job_view():
     check("\u2190 view: a job's output, the credential withheld, no control codes", "ready   token=[REDACTED]" in v and "A1b2C3" not in v and b"\x1b[32mready" not in x.out, v)
     had = len(x.reqs())
     x.send("x", 0.3)
-    asked = x.seen("stop background job 1 and the processes in its group")
+    asked = x.seen("stop background job 1 and the processes in its session")
     x.send("n", 0.5)
     check("x asks first; any other key lets it run", asked and x.seen(r"\u258c \S printf .* running") and (procs(4), procs(5)) == ("1", "1"), "\n".join(x.view()))
     x.send("x", 0.3)
     x.send("y")
     check("x, y: the job is stopped and says by whom", x.seen(r"\u258c \u25a0 printf .* you stopped it after"), "\n".join(x.view()))
-    check("\u2026its whole process group is gone, the other job runs on", (procs(4), procs(5), procs(6)) == ("0", "0", "1"), (procs(4), procs(5), procs(6)))
+    check("\u2026its whole session is gone, the other job runs on", (procs(4), procs(5), procs(6)) == ("0", "0", "1"), (procs(4), procs(5), procs(6)))
     x.send("\x1b", 1.0)
     check("a stopped job starts no turn of its own", len(x.reqs()) == had, (had, len(x.reqs())))
     n0 = len(x.reqs())
@@ -3480,7 +3481,7 @@ def job_view():
         x.send("\x1b[D", 0.5)
         x.send("\x1b[A", 0.4)
         x.send("x", 0.3)
-        asked = x.seen("stop background job 44 and the processes in its group")
+        asked = x.seen("stop background job 44 and the processes in its session")
         x.send("y")
         check("44 jobs: the newest is in the list, and x stops it", asked and x.seen(r"\u25a0 sleep 7%d43.* you stopped it after" % n)
               and subprocess.run(["pgrep", "-fc", "^sleep 7%d[0-9][0-9][.]25$" % n], capture_output=True, text=True).stdout.strip() == "43", "\n".join(x.view()))
@@ -3508,6 +3509,48 @@ def job_view():
 
 
 job_view()
+
+
+def stopped_whole():
+    """x reaches a process whose first thread has ended while another runs (/proc shows it as a zombie), and Ctrl-C all of a
+    command with `timeout` in it, while awl lives on."""
+    code = """import ctypes, os, platform, signal, threading
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+signal.alarm(60)
+def rest():
+    signal.sigwait([signal.SIGTERM])
+    open("clean", "w").close()
+    os._exit(0)
+threading.Thread(target=rest).start()
+open("up", "w").close()
+ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)
+"""
+    beats = "cd . && timeout 60 bash -c 'while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}; echo end"
+    for box in "off", "on":
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": "exec %s threads.py" % sys.executable, "background": True}}]},
+                 {"tool_calls": [{"name": "bash", "arguments": {"command": beats}}]}, {"content": "turn over"}], AWL_SANDBOX=box)
+        at = lambda name: os.path.join(x.d, name)
+        beating = lambda: subprocess.run(["pgrep", "-f", ">>beats; .* %s$" % os.path.basename(x.d)], capture_output=True, text=True).stdout.split()
+        open(at("threads.py"), "w").write(code)
+        x.send("go\r")
+        end = time.time() + 8
+        while not (os.path.exists(at("beats")) and os.path.exists(at("up"))) and time.time() < end:
+            time.sleep(0.05)
+        began = beating()
+        x.send("\x03")
+        end = time.time() + 3
+        while (left := beating()) and time.time() < end:
+            time.sleep(0.05)
+        check("Ctrl-C ends what `timeout` runs in a command, awl lives on (sandbox %s)" % box, began and not left and os.waitpid(x.pid, os.WNOHANG) == (0, 0), (began, left, x.plain()[-300:]))
+        x.send("\x1b[D", 0.5)
+        x.send("\x1b[A", 0.4)
+        x.send("x", 0.3)
+        x.send("y")
+        check("x: a job whose first thread has ended gets SIGTERM (sandbox %s)" % box, x.seen(r"\u25a0 exec .* you stopped it after") and os.path.exists(at("clean")), "\n".join(x.view()))
+        x.close()
+
+
+stopped_whole()
 
 
 def saved_session(x, name, lines, meta=None, **sidecars):

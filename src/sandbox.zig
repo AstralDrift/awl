@@ -3897,11 +3897,18 @@ test "a process that a plain fork of forkCommand made starts no thread" {
     try std.testing.expectEqual(@as(u32, 0), st);
 }
 
+pub const seen_by_awl = "outside:";
+
+fn sayPid(fd: i32, from: []const u8, pid: i32) void {
+    var b: [32]u8 = undefined;
+    sys.writeAll(fd, std.fmt.bufPrint(&b, "{s}{d} ", .{ from, pid }) catch "") catch {};
+}
+
 /// In a forked child: run argv inside the session sandbox (after ready()). Never returns.
 /// The child stays outside as the waiter, so the caller's process group and timeouts work;
 /// the command runs as its grandchild. With `pid_fd`, the command leads its own process
 /// group and writes its pid as seen inside the sandbox there (for `kill -- -PID`).
-pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, pid_fd: i32, own_group: bool) noreturn {
+pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, pid_fd: i32) noreturn {
     if (backend == .docker) docker.execClient(argv, env, cwd, pid_fd, cname.s(), own_holder);
     _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0); // nothing in the sandbox may ptrace us while we hold its capabilities
     const e = linux.errno(linux.setns(pidfd, joinNs()));
@@ -3913,13 +3920,12 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) linux.exit_group(126);
     if (pid_rc == 0) {
-        if (own_group) _ = linux.setpgid(0, 0); // a job the model stops with kill -- -pid from inside the sandbox
+        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
         if (pid_fd >= 0) {
-            var nb: [16]u8 = undefined;
-            sys.writeAll(pid_fd, std.fmt.bufPrint(&nb, "{d}", .{linux.getpid()}) catch "") catch {};
+            _ = linux.setsid();
+            sayPid(pid_fd, "", linux.getpid());
             sys.close(pid_fd);
         }
-        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
         // no setuid binary may hand the command privileges back: without this, nothing runs
         if (linux.errno(linux.prctl(@intFromEnum(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) != .SUCCESS) {
             sys.writeAll(2, "awl: could not set no_new_privs in the sandbox\n") catch {};
@@ -3937,6 +3943,7 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         _ = linux.execve(argv[0].?, argv, env);
         linux.exit_group(127);
     }
+    if (pid_fd >= 0) sayPid(pid_fd, seen_by_awl, @intCast(pid_rc));
     // The waiter never execs, so close-on-exec does not apply: it lives as long as the command, past awl if
     // awl is killed (execOnce), and must not hold awl's files: the session's lock would keep a resume refused.
     if (linux.errno(linux.close_range(0, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS)
@@ -3969,7 +3976,7 @@ pub fn execOnce(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]con
         linux.exit_group(126);
     }
     own_holder = holder_in; // Docker: the container ends when this waiter does
-    execIn(argv, env, cwd, -1, false); // bwrap's --die-with-parent ends the sandbox when we exit
+    execIn(argv, env, cwd, -1); // bwrap's --die-with-parent ends the sandbox when we exit
 }
 var own_holder: i32 = -1;
 
@@ -4023,7 +4030,7 @@ pub fn execGit(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]cons
     pidfd = git_pidfd;
     cname = git_name;
     net = false;
-    execIn(argv, env, cwd, -1, false);
+    execIn(argv, env, cwd, -1);
 }
 
 fn root_z() [*:0]const u8 {

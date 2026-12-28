@@ -178,6 +178,46 @@ for how, k in ("background: true", {"background": True}), ("past its timeout", {
     checks.append((f"a run that fails stops a job's server in a session of its own ({how})", own))
 
 
+# `timeout` makes a process group of its own; with a command after it bash stays its parent
+BEATS = "cd . && timeout 600 bash -c 'trap \"touch clean; exit\" TERM; touch up; while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}; echo end"
+STOP = r"""eval "$(grep -o 'top it with: [a-z]* -[-s] -*[0-9][0-9]*\|top it with: kill [0-9][0-9]*' log | tail -1 | cut -d: -f2)"; sleep 0.5; a=$(wc -c <beats); sleep 0.5; echo "beats $(($(wc -c <beats) - a))" """
+
+
+def beating(r):
+    """The process that writes this run's beats, if it is still there after a second."""
+    end = time.time() + 1
+    while left := subprocess.run(["pgrep", "-f", f">>beats; .* {os.path.basename(r.d)}$"], capture_output=True, text=True).stdout.split():
+        if time.time() > end:
+            break
+        time.sleep(0.02)
+    return left
+
+
+for box in "off", "on":
+    def whole(box=box):
+        for k in {"background": True}, {"timeout": 1}:
+            for last in [bash(STOP)], []:  # the command awl names, else the end of the run
+                r = Run(bash(BEATS, **k), up("up"), *last, FAIL, env={"AWL_SANDBOX": box})
+                if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):
+                    return
+                said = r.results()
+                assert not last or "beats 0\n" in said[2], (k, said[0], said[2])
+                assert not beating(r) and os.path.exists(f"{r.d}/clean"), (k, "the end of the run", bool(last), os.path.exists(f"{r.d}/clean"))
+                assert r.rc == 1 and re.search(r"top it with: pkill -s \d+", said[0]), (k, r.rc, said[0])
+        seen = []
+        r = Run(bash(BEATS), {"content": "x"}, interrupt="up", during=lambda r, pid: seen.extend(beating(r)), env={"AWL_SANDBOX": box})
+        assert r.rc == 130 and seen and not beating(r), (r.rc, seen, "goes on after Ctrl-C")
+    checks.append((f"a command with `timeout` in it is stopped whole: by the command awl names, the run's end and Ctrl-C (sandbox {box})", whole))
+
+
+@check("where the commands have no pkill, awl names kill")
+def no_pkill():
+    for box in "off", "on":
+        r = Run(bash("/bin/sleep 5", background=True), bash("/bin/sleep 5", timeout=1), FAIL, env={"AWL_SANDBOX": box, "PATH": "/nonexistent"})
+        for x in r.results():
+            assert re.search(r"top it with: kill -- -\d+", x) or box == "on" and x.startswith("not run: "), (box, x)
+
+
 @check("a run that fails stops what a background command left in a session of its own when it ended")
 def ended():
     r = Run(bash(f"setsid {S} own & echo started", background=True), up("own"), bash("sleep 0.5"), FAIL)
@@ -217,14 +257,14 @@ def many():
 
 @check("a job in two sessions that goes on: the command awl names stops both")
 def two():
-    r = Run(bash(f"setsid {S} a & setsid {S} b & {S} c & echo x"), up("a", "b", "c"), bash(f"setsid {S} d & {S} e", background=True), up("d", "e"), {"content": "kept"}, env=BRIEF)
-    assert r.rc == 0 and all(alive(r.pid(n)) for n in "abcde"), r.err[-300:]
+    r = Run(bash(f"setsid {S} a & setsid {S} b & {S} c & echo x"), up("a", "b", "c"), bash(f"setsid {S} d & timeout 90 {S} f >/dev/null 2>&1 & {S} e", background=True), up("d", "e", "f"), {"content": "kept"}, env=BRIEF)
+    assert r.rc == 0 and all(alive(r.pid(n)) for n in "abcdef"), r.err[-300:]
     said = r.names()
     assert len(said) == 2, r.err[-600:]
-    for (_, pid, stop), names in zip(said, ("abc", "de")):
+    for (_, pid, stop), names in zip(said, ("abc", "def")):
         assert alive(int(pid)), pid
         subprocess.run(["bash", "-c", stop], check=True)
-        assert all(gone(r.pid(n)) and r.terms(n) == 1 for n in names), (stop, [(n, alive(r.pid(n)), r.terms(n)) for n in names])
+        assert all(gone(r.pid(n)) and (r.terms(n) == 1 or n == "f" and r.terms(n) > 0) for n in names), (stop, [(n, alive(r.pid(n)), r.terms(n)) for n in names])
 
 
 @check("a job that holds its output by another descriptor alone is told, with no command to stop it")
@@ -300,7 +340,7 @@ def full():
     stopped(r, "slow")
 
 
-GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: kill "
+GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: pkill -s \d+\]"
 
 
 @check("a command past its timeout that sent its output elsewhere: the result says so, nothing copies it, and it is a job like any other")
