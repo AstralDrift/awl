@@ -443,10 +443,26 @@ pub fn checkGitHub(program: ?[]const u8) void {
 
 const Stopped = error{Stopped};
 var before_hidden: linux.termios = undefined;
+var hidden: linux.termios = undefined;
 
 fn showTyping(_: linux.SIG) callconv(.c) void {
     _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
     sys.exit(130);
+}
+
+fn onStop(handler: @FieldType(linux.Sigaction, "handler")) void {
+    _ = linux.sigaction(.TSTP, &.{ .handler = handler, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART }, null);
+}
+
+fn stopShown(_: linux.SIG) callconv(.c) void {
+    _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
+    onStop(.{ .handler = linux.SIG.DFL });
+    _ = linux.kill(linux.getpid(), .TSTP);
+    var set = linux.sigemptyset();
+    linux.sigaddset(&set, .TSTP);
+    _ = linux.sigprocmask(linux.SIG.UNBLOCK, &set, null);
+    onStop(.{ .handler = &stopShown });
+    if (linux.errno(linux.tcsetattr(sys.stdin, .NOW, &hidden)) != .SUCCESS) showTyping(.TSTP);
 }
 
 fn typed(buf: []u8) Stopped![]const u8 {
@@ -459,7 +475,7 @@ fn typed(buf: []u8) Stopped![]const u8 {
     }
 }
 
-fn typedHidden(buf: []u8) Stopped![]const u8 {
+fn typedHidden(buf: []u8, comptime question: []const u8, a: anytype) Stopped![]const u8 {
     if (linux.errno(linux.tcgetattr(sys.stdin, &before_hidden)) != .SUCCESS) return error.Stopped;
     const signals = [_]linux.SIG{ .INT, .TERM, .HUP, .QUIT };
     var were: [signals.len]linux.Sigaction = undefined;
@@ -467,11 +483,16 @@ fn typedHidden(buf: []u8) Stopped![]const u8 {
     defer for (signals, &were) |g, *was| {
         _ = linux.sigaction(g, was, null);
     };
-    var hidden = before_hidden;
+    hidden = before_hidden;
     hidden.lflag.ECHO = false;
     if (linux.errno(linux.tcsetattr(sys.stdin, .NOW, &hidden)) != .SUCCESS) return error.Stopped;
     defer _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
+    var stop: linux.Sigaction = undefined;
+    const stops = linux.errno(linux.sigaction(.TSTP, null, &stop)) == .SUCCESS and stop.handler.handler != linux.SIG.IGN;
+    if (stops) onStop(.{ .handler = &stopShown });
+    defer if (stops) onStop(.{ .handler = linux.SIG.DFL });
     defer put("\n");
+    say(question, a);
     return typed(buf);
 }
 
@@ -507,8 +528,7 @@ fn askAll(server_ok: bool) Stopped!bool {
         r = reach(url, key);
         if (r.state == .up and !r.keyed and !r.here) put("It lists its models without a key. Most hosted servers want one for the rest.\n");
         while (r.state == .wants_key or r.state == .refuses_key or r.state == .up and !r.keyed and !r.here) {
-            say("{s}Its key (it does not show; Enter: {s}) › ", .{ if (r.state == .refuses_key) "It refuses that key. " else if (r.state == .wants_key) "It wants a key. " else "", if (r.state == .up) "none" else "another address" });
-            const k = try typedHidden(&key_b);
+            const k = try typedHidden(&key_b, "{s}Its key (it does not show; Enter: {s}) › ", .{ if (r.state == .refuses_key) "It refuses that key. " else if (r.state == .wants_key) "It wants a key. " else "", if (r.state == .up) "none" else "another address" });
             if (k.len == 0) break;
             key = .{ .typed = k };
             r = reach(url, key);
