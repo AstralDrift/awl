@@ -340,14 +340,58 @@ fn styBold(r: look.Role) []const u8 {
 pub const Entry = enum { blank, row, open };
 pub var above: Entry = .blank;
 fn sep(next: Entry) void {
+    closeSteps();
+    stepsApart(next);
+}
+
+fn stepsApart(next: Entry) void {
     if (said_end) settleSaid(.answer);
     if (above != .blank and !(above == .row and next == .row)) put("\n");
     above = next;
 }
 
+const steps = @import("steps.zig");
+
+fn foldsSteps() bool {
+    return screen.on and view == .compact and color and capture == null and !oneshot;
+}
+
+fn closeSteps() void {
+    defer steps.reset();
+    if (!foldsSteps() or !steps.worthFolding()) return;
+    stash(sys.stdout);
+    const no = calls_kept.nextNo();
+    steps.keep(no);
+    var b = Buf.init(64 << 10);
+    defer b.free();
+    var owners = Buf.init(64);
+    defer owners.free();
+    if (!steps.draw(no, false, color, sys.termCols(), &b, &owners) or !screen.foldLast(steps.onScreen(), no, b.items())) steps.dropLast();
+}
+
+fn toggleSteps(no: usize, open: bool) bool {
+    var b = Buf.init(2 << 20);
+    defer b.free();
+    var owners = Buf.init(4 * steps.max_steps + 4);
+    defer owners.free();
+    if (!steps.draw(no, open, color, sys.termCols(), &b, &owners)) return false;
+    screen.setSteps(no, b.items(), owners.items(), open);
+    return true;
+}
+
+pub fn openSteps() void {
+    stash(sys.stdout);
+    var i: usize = 0;
+    while (steps.numberAt(i)) |no| : (i += 1) {
+        if (!screen.isOpen(no)) _ = toggleSteps(no, true);
+    }
+    steps.forget();
+}
+
 pub fn gap() void {
     if (oneshot) return;
     begin();
+    closeSteps();
     if (above == .blank) return;
     put("\n");
     above = .blank;
@@ -557,6 +601,7 @@ pub fn viewThink(v: View) ThinkView {
 
 pub fn setView(v: View) void {
     view = v;
+    steps.reset();
     setThink(viewThink(v));
     draft_changed = true;
 }
@@ -593,6 +638,7 @@ var think_text: fit.Stream = .{};
 
 /// A new turn: forget the last one's thoughts.
 pub fn newTurn() void {
+    steps.reset();
     thoughts.reset();
     thought_n = 0;
     thought_open = false;
@@ -1794,12 +1840,33 @@ fn endThinking() void {
     think_text = .{};
     row_id = keepThought(ms);
     defer endRows();
+    const shows = (ms >= 1000 or think_view == .full) and !(view == .compact and think_view == .off);
+    if (foldsSteps() and !shows) {
+        var b = Buf.init(64 << 10);
+        defer b.free();
+        ledger.row(&b, thoughtRow(ms, false), sys.termCols());
+        if (row_id != 0 and !steps.add(.{ .kind = .thought, .id = row_id, .row = b.items(), .ms = ms, .printed = false })) closeSteps();
+    }
     if (view == .compact and think_view == .off) return; // the timer line showed that it thinks
     if (ms < 1000 and think_view != .full) return;
     const hint = think_view != .full and !thought_hinted and !think_chosen;
     thought_hinted = thought_hinted or hint;
+    if (foldsSteps() and think_view != .full) return printStep(thoughtRow(ms, hint), .thought, 0, 0);
     if (think_view != .full) sep(.row);
-    printRow(.{ .verb = "thought", .text = if (think_view == .peek) gist.newest() else "", .text_role = .quiet, .italic = true, .result = if (hint) &.{.{ .s = "Ctrl-O shows more" }} else &.{}, .ms = ms });
+    printRow(thoughtRow(ms, hint));
+}
+
+fn thoughtRow(ms: u64, hint: bool) ledger.Row {
+    const text = if (think_view == .peek or foldsSteps()) gist.newest() else "";
+    return .{ .verb = "thought", .text = text, .text_role = .quiet, .italic = true, .result = if (hint) &.{.{ .s = "Ctrl-O shows more" }} else &.{}, .ms = ms, .color = color };
+}
+
+fn printStep(r: ledger.Row, kind: steps.Kind, plus: usize, minus: usize) void {
+    stepsApart(.row);
+    printRow(r);
+    const step_ = steps.Step{ .kind = kind, .id = row_id, .row = row_buf.items(), .ms = r.ms orelse 0, .plus = plus, .minus = minus };
+    if (steps.add(step_)) return;
+    steps.reset();
 }
 
 pub var started = false; // has this message printed any text yet
@@ -1926,6 +1993,7 @@ pub fn content(s0: []const u8) void {
     endThinking();
     if (first and !oneshot) {
         if (said_on) settleSaid(.answer);
+        closeSteps();
         said_above = above;
         if (color and busy and capture == null) {
             stash(sys.stdout);
@@ -3100,8 +3168,16 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     const whole = r.more.len > 0 and inFull();
     var open = whole or (inFull() and (total > 0 or std.mem.trim(u8, notes_, "\n").len > 0)) or (!ok and !none) or (mine and total > 0);
     if (change != null) open = whole or change_rows.len > 0 else if (ok and !mine and notices(own) > 0) open = true;
-    sep(if (open) .open else .row);
-    printRow(r);
+    if (foldsSteps() and !open and !mine) {
+        const c = if (change) |*x| x.facts else difft.Facts{};
+        if (stepKind(name, r.verb)) |k| printStep(r, k, c.plus, c.minus) else {
+            sep(.row);
+            printRow(r);
+        }
+    } else {
+        sep(if (open) .open else .row);
+        printRow(r);
+    }
     if (whole) {
         var it = std.mem.splitScalar(u8, std.mem.trim(u8, tool_text.items(), "\n"), '\n');
         while (it.next()) |l| outLine(l, .quiet, true);
@@ -3155,6 +3231,16 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     var i: usize = 0;
     while (it.next()) |l| : (i += 1) if (std.mem.indexOfScalar(usize, lines_, i) != null) outLine(l, .text, false);
     if (total > lines_.len) more(lines_.len, total, keepCall(r, text, body, ok, true)) else _ = keepCall(r, text, body, ok, false);
+}
+
+fn stepKind(name: []const u8, verb: []const u8) ?steps.Kind {
+    const eq = std.mem.eql;
+    if (eq(u8, name, "question") or eq(u8, name, "propose_plan")) return null;
+    if (eq(u8, name, "edit") or eq(u8, name, "write")) return .edit;
+    if (eq(u8, name, "bash")) return if (eq(u8, verb, "search")) .search else .command;
+    if (eq(u8, name, "read")) return .read;
+    if (eq(u8, name, "agent")) return .subagent;
+    return .call;
 }
 
 fn more(shown: usize, total: usize, no: usize) void {
@@ -3973,6 +4059,7 @@ fn echo(typed: marked.Text, in_full: bool) void {
 }
 
 fn openPrompt() void {
+    closeSteps();
     if (above != .blank) put("\n");
     above = .open;
 }
@@ -3986,6 +4073,7 @@ fn printPrompt(text: []const u8, fold: usize) void {
 
 pub fn toggleFold(no: usize) void {
     stash(sys.stdout);
+    if (toggleSteps(no, !screen.isOpen(no))) return;
     const i = long_prompts.find(no) orelse return note("this prompt is too old to open", .{});
     const text = long_prompts.get(i);
     const open = !screen.isOpen(no);
@@ -4082,6 +4170,7 @@ fn endPromptRow(b: *Buf, n: usize) void {
 /// One line printed as given (it carries its own colors).
 pub fn raw(s: []const u8) void {
     begin();
+    closeSteps();
     above = if (s.len == 0) .blank else .row;
     put(s);
     put(reset());

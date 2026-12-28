@@ -62,7 +62,7 @@ const prose_bit = 1 << 31;
 pub const owner_mark = "\x1b[={d}o";
 
 pub const fold_mark = "\x1b[={d};{d}f";
-const Fold = struct { no: usize, line: usize, above: usize, open: bool = false };
+const Fold = struct { no: usize, line: usize, above: usize, below: usize = 0, open: bool = false, steps: bool = false };
 pub const max_folds = 1024;
 var folds: [max_folds]Fold = undefined;
 var folds_n: usize = 0;
@@ -74,7 +74,9 @@ fn markFold(m: []const u8) void {
     const above = std.fmt.parseInt(usize, it.rest(), 10) catch return;
     const l = lineCount() - 1;
     if (above > l) return;
-    if (folds_n == folds.len) dropFold(0);
+    if (folds_n == folds.len) dropFold(for (folds[0..folds_n], 0..) |f, i| {
+        if (!f.steps) break i;
+    } else return);
     folds[folds_n] = .{ .no = no, .line = l, .above = above };
     folds_n += 1;
 }
@@ -90,15 +92,41 @@ pub fn setFold(no: usize, rows: []const u8, as: enum { folded, open, whole }) vo
     } else return;
     const f = folds[i];
     const first = f.line - f.above;
-    const after = f.line + 1;
+    if (!replace(first, f.line + f.below + 1, rows, &.{})) return;
+    if (as == .whole) return dropFold(i);
+    const n = std.mem.count(u8, rows, "\n");
+    folds[i] = .{ .no = no, .line = first + n - 1, .above = n - 1, .open = as == .open };
+}
+
+pub fn setSteps(no: usize, rows: []const u8, of: []const u8, open: bool) void {
+    const f = for (folds[0..folds_n]) |*f| {
+        if (f.no == no and f.steps) break f;
+    } else return;
+    if (!replace(f.line, f.line + f.below + 1, rows, of)) return;
+    f.below = std.mem.count(u8, rows, "\n") - 1;
+    f.open = open;
+}
+
+pub fn foldLast(ids: []const u32, no: usize, row: []const u8) bool {
+    const end = lineCount() -| 1;
+    if (folds_n == folds.len or ids.len == 0 or ids.len > end or line(end).len > color_n) return false;
+    const first = end - ids.len;
+    for (ids, first..) |id, i| if (ownerOf(i) != id) return false;
+    if (!replace(first, end, row, &.{})) return false;
+    folds[folds_n] = .{ .no = no, .line = first, .above = 0, .steps = true };
+    folds_n += 1;
+    return true;
+}
+
+fn replace(first: usize, after: usize, rows: []const u8, of: []const u8) bool {
     const n = std.mem.count(u8, rows, "\n");
     const more_lines = n -% (after - first);
-    if (n == 0 or after >= lineCount()) return;
+    if (n == 0 or after >= lineCount()) return false;
     const from = lineStart(first);
     const to = lineStart(after);
     const more_bytes = rows.len -% (to - from);
     const full = text.len +% more_bytes > text.cap or starts.len + n * 4 > starts.cap;
-    if (full) return;
+    if (full) return false;
     keepTopRow(after, first + n, more_lines);
     if (line_that_moves_with_the_text >= after) line_that_moves_with_the_text +%= more_lines;
     anchor = null;
@@ -111,6 +139,7 @@ pub fn setFold(no: usize, rows: []const u8, as: enum { folded, open, whole }) vo
     }
     splice(&starts, first * 4, after * 4, new.items());
     @memset(new.items(), 0);
+    if (of.len == new.len) @memcpy(new.items(), of);
     splice(&owners, first * 4, after * 4, new.items());
     for (first + n..lineCount()) |l| {
         const s = starts.items()[l * 4 ..][0..4];
@@ -120,8 +149,7 @@ pub fn setFold(no: usize, rows: []const u8, as: enum { folded, open, whole }) vo
     for (folds[0..folds_n]) |*x| {
         if (x.line >= after) x.line +%= more_lines;
     }
-    if (as == .whole) return dropFold(i);
-    folds[i] = .{ .no = no, .line = first + n - 1, .above = n - 1, .open = as == .open };
+    return true;
 }
 
 fn keepTopRow(old_end: usize, new_end: usize, more_lines: usize) void {
@@ -145,14 +173,18 @@ pub fn isOpen(no: usize) bool {
 }
 
 pub fn openAfter(no: usize) ?usize {
-    for (folds[0..folds_n]) |f| if (f.open and f.no > no) return f.no;
+    for (folds[0..folds_n]) |f| if (f.open and !f.steps and f.no > no) return f.no;
     return null;
 }
 
 pub fn clicked() ?usize {
     const p = anchor orelse return null;
     if (range() != null or head.l != p.l) return null;
-    for (folds[0..folds_n]) |f| if (f.line == p.l) return f.no;
+    return foldOn(p.l);
+}
+
+pub fn foldOn(l: usize) ?usize {
+    for (folds[0..folds_n]) |f| if (f.line == l) return f.no;
     return null;
 }
 

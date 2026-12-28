@@ -108,7 +108,7 @@ and `AWL_VIEW` sets the one awl starts with.
 
 | View | What it shows |
 |---|---|
-| `compact` | one row a step, with its file or command and what came of it; no thinking, no diffs. What fails still shows why, and an edit you are asked to approve its diff |
+| `compact` | one row a step, with its file or command and what came of it; no thinking, no diffs. What fails still shows why, and an edit you are asked to approve its diff. In full screen finished steps [fold](#steps-that-fold) |
 | `normal` (the default) | thinking as a few sentences while it lasts, then one row; the newest lines of a running command, then its row; the lines of a failure that say why; short diffs |
 | `detailed` | all of the thinking, the whole of every command, output, file read and diff |
 | `behind` (the scenes) | `detailed`, and a line after each model request (tokens in and out, the share the server had cached, how full the context is, time to the first token, total time, speed) and each call (its time, and how much of its output the model gets) |
@@ -117,6 +117,18 @@ Context resets, retries and withheld credentials are noted in every view. awl dr
 change applies to what is printed from then on: rows already printed belong to the terminal and stay as
 they are, and so does the conversation in full-screen mode. `/expand` prints the last tool output whole in
 any view, `/expand N` an earlier one by its number. A long prompt of yours shows whole in `detailed` and `behind`. A view is a display choice only: the model is sent the same bytes in all of them. `awl -p` ignores it.
+
+### Steps that fold
+
+In the `compact` view of [full screen](#the-screen) the steps show one by one while they run. When the model writes text, or the
+turn ends, two or more in a row fold into one:
+
+    + 1 edit, 2 commands, 2 thoughts        +4 −2   1.9s
+
+A click opens them in place, each with its own row, the thoughts too, and a click on the open row (`-`) folds them again. A click on a step in
+it opens [its window](#a-tool-call-in-a-window). The time is the sum of its rows' times. A step that
+failed or that you refused, a question, a warning and a shown diff never fold. Leaving full screen prints every step, as the
+terminal's scrollback cannot open a row. After 1024 long prompts and folded rows the steps that follow stay open.
 
 ### A tool call in a window
 

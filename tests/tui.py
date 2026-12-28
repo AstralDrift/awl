@@ -6341,13 +6341,13 @@ def call_window():
 call_window()
 
 
-def thoughts_open():
-    """A thought opens in the window as a call does."""
+def steps_open():
+    """A thought opens in the window as a call does; in full screen's compact view finished steps fold into a row that a click opens."""
     turns = [{"reasoning": "Look at the listing first. " * 12 + "Then decide on a name.", "pace": 0.02, **bash_calls("echo one")},
-             {"reasoning": "A quick look.", **bash_calls("echo two")}, {"content": "Both are there."}]
+             {"reasoning": "A quick look.", **bash_calls("echo two")}, {"content": "Both are there."}, bash_calls("exit 3"), {"content": "turn over"}]
     for full in (True, False):
         name = "--full" if full else "inline"
-        s = Window(turns, AWL_FULL=str(int(full)), AWL_MODE="auto")
+        s = Window(turns[:3], AWL_FULL=str(int(full)), AWL_MODE="auto")
         os.write(s.fd, b"go\r")
         s.sees("\u2500\u2500 done")
         s.until("\0", 0.5)
@@ -6365,8 +6365,26 @@ def thoughts_open():
         s.press(b"\x1b")
         s.end()
 
+    s = Window([*turns[:3], *turns[3:]], AWL_FULL="1", AWL_VIEW="compact", AWL_MODE="auto")
+    os.write(s.fd, b"go\r")
+    shut = s.sees("\u2500\u2500 done", " + 2 commands, 2 thoughts")
+    check("steps fold: once the model writes, its commands and thoughts are one row", shut and not s.row("echo one") and not s.row("thought  "), s.rows())
+    s.click(6, s.row("+ 2 commands"))
+    check("steps fold: a click opens them in place, thoughts too", s.sees(" - 2 commands, 2 thoughts", "run      echo one", "thought  A quick look.", "run      echo two") and s.row("echo two") < s.row("Both are there."), s.rows())
+    s.click(20, s.row("A quick look."))
+    check("steps fold: a click on a step inside opens its window", s.sees("step 3 of 4", "A quick look.", "Esc back"), s.rows())
+    s.press(b"\x1b")
+    s.click(6, s.row("- 2 commands"))
+    check("steps fold: a click on the open row folds them again", s.sees(" + 2 commands, 2 thoughts") and not s.row("echo one"), s.rows())
+    os.write(s.fd, b"more\r")
+    check("steps fold: a failure keeps its row", s.sees("turn over", "run      exit 3") and not s.row("+ 1 command"), s.rows())
+    at = len(s.out)
+    s.end()
+    left = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", s.out[at:].split(b"\x1b[?1049l")[-1]).decode()
+    check("steps fold: leaving full screen prints them open", all(x in left for x in ("- 2 commands, 2 thoughts", "echo one", "A quick look.", "echo two", "exit 3")) and "+ 2 commands" not in left, left)
 
-thoughts_open()
+
+steps_open()
 
 
 def call_window_waits():
