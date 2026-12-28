@@ -64,7 +64,7 @@ fi
 if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh)'; then
   run e2e zig build e2e -Doptimize=ReleaseSmall
 fi
-if touched '^(tests/(push_check|push_check_test|attribution)\.sh|\.claude/settings\.json)'; then
+if touched '^(tests/(push_check|push_check_test|attribution)\.sh)'; then
   run hooks bash tests/push_check_test.sh
 fi
 # any src file: the suite takes seconds, and the session view, the skills and the background agents

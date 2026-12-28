@@ -1,7 +1,7 @@
 # Making awl easier for agents to work on: the plan, and where it stands (2026-12-26)
 
 The aim: an agent that changes awl reads less, waits less, and cannot forget the second place a fact is kept. The mining
-was done on 1a109ba. `.claude/agents/awl-architect.md`
+was done on 1a109ba. `.agents/skills/awl-architect/SKILL.md`
 carries out one step at a time.
 
 | Step | State |
