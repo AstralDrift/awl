@@ -23,7 +23,7 @@ pub fn decide(kind: Kind, text: []const u8, project: Repo) Decision {
     repo.network = kind == .network;
     const why: ?[]const u8 = switch (kind) {
         .command, .network => line(text, repo),
-        .url => if (webUrl(text)) null else no_url,
+        .url => leads(webHost(text), repo),
     };
     return if (why) |w| .{ .run = false, .why = w } else .{ .run = true };
 }
@@ -529,7 +529,7 @@ fn arguments(s: *const Spec, rest: []const Word, all: []const Word, repo: Repo, 
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         const t = rest[i].text;
-        if (rest[i].glob and !(s.args == .urls and webUrl(t)) and (s.args != .files or t[0] == '-' or std.mem.indexOfScalar(u8, "*?[", t[0]) != null)) return "a file name pattern";
+        if (rest[i].glob and !(s.args == .urls and webHost(t) != null) and (s.args != .files or t[0] == '-' or std.mem.indexOfScalar(u8, "*?[", t[0]) != null)) return "a file name pattern";
         if (ended or t.len < 2 or t[0] != '-') {
             S.plain[np] = t;
             np += 1;
@@ -573,7 +573,7 @@ fn arguments(s: *const Spec, rest: []const Word, all: []const Word, repo: Repo, 
             value = rest[i].text;
         }
         if (repo.network and s.args == .names and (std.mem.eql(u8, name, "-e") or std.mem.eql(u8, name, "--editable"))) return project_code;
-        if (repo.network and s.args == .names and std.mem.indexOf(u8, value orelse "", "://") != null) if (packageFrom(value.?, repo)) |why| return why;
+        if (repo.network and s.args == .names and std.mem.indexOf(u8, value orelse "", ":/") != null) if (packageFrom(value.?, repo)) |why| return why;
         if (std.mem.startsWith(u8, s.name, "gh ") and (std.mem.eql(u8, name, "-R") or std.mem.eql(u8, name, "--repo")) and !onGitHub(value orelse "")) return other_host;
         if (seen.take(s.args, name, value orelse "")) |why| return why;
     }
@@ -619,15 +619,46 @@ const Seen = struct {
 
 fn packageFrom(x: []const u8, repo: Repo) ?[]const u8 {
     const u = if (std.mem.startsWith(u8, x, "git+")) x[4..] else x;
-    if (std.mem.indexOf(u8, u, "://") != null) return if (!repoUrl(u)) no_url else if (!public(u, repo)) no_public else null;
-    const colon = std.mem.indexOfScalar(u8, u, ':') orelse return null;
-    return if (colon > 4 and std.mem.eql(u8, u[colon - 4 .. colon], "@npm")) null else no_url;
+    if (std.mem.indexOf(u8, u, "://") != null) return leads(repoHost(u), repo);
+    return if (registryName(x, .top)) null else no_url;
+}
+
+fn registryName(x: []const u8, at: enum { top, alias }) bool {
+    var name = x;
+    if (std.mem.startsWith(u8, x, "@")) {
+        const slash = std.mem.indexOfScalar(u8, x, '/') orelse return false;
+        if (!nameLetters(x[1..slash])) return false;
+        name = x[slash + 1 ..];
+    }
+    const end = std.mem.indexOfScalar(u8, name, '@') orelse name.len;
+    if (at == .top and name.len == x.len and end == x.len) return x.len > 0 and std.mem.indexOfAny(u8, x, elsewhere) == null;
+    if (!nameLetters(name[0..end])) return false;
+    if (end == name.len) return true;
+    const version = name[end + 1 ..];
+    if (at == .top and std.mem.startsWith(u8, version, "npm:")) return registryName(version[4..], .alias);
+    return std.mem.indexOfAny(u8, version, elsewhere) == null;
+}
+
+const elsewhere = "/@:?#%$\\";
+
+fn nameLetters(x: []const u8) bool {
+    for (x) |c| if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '_' and c != '-') return false;
+    return x.len > 0;
 }
 
 fn goModule(x: []const u8, repo: Repo) bool {
+    if (std.mem.indexOfScalar(u8, x, '\\') != null) return false;
     const host = x[0 .. std.mem.indexOfAny(u8, x, "/@") orelse x.len];
-    if (host.len == 0 or host[0] == '.' or std.mem.indexOfAny(u8, host, ".:") == null or (host.len == x.len and std.mem.endsWith(u8, x, ".go"))) return true;
+    if (std.mem.startsWith(u8, x, "/") or std.mem.eql(u8, host, ".") or std.mem.eql(u8, host, "..")) return true;
+    if (climbs(x)) return false;
+    if (std.mem.eql(u8, host, "...") or std.mem.indexOfAny(u8, host, ".:") == null or (host.len == x.len and std.mem.endsWith(u8, x, ".go"))) return true;
     return publicHost(host) and repo.public(host);
+}
+
+fn climbs(x: []const u8) bool {
+    var parts = std.mem.splitAny(u8, x, "/@");
+    while (parts.next()) |p| if (std.mem.eql(u8, p, "..")) return true;
+    return false;
 }
 
 fn onGitHub(x: []const u8) bool {
@@ -681,19 +712,18 @@ fn plainWords(s: *const Spec, p: []const []const u8, seen: Seen, all: []const Wo
         },
         .urls => {
             if (p.len == 0) return no_url;
-            for (p) |x| {
-                if (!webUrl(x)) return no_url;
-                if (!public(x, repo)) return no_public;
-            }
+            for (p) |x| if (leads(webHost(x), repo)) |why| return why;
         },
         .clone => {
-            if (p.len == 0 or p.len > 2 or !repoUrl(p[0])) return no_url;
-            if (!public(p[0], repo)) return no_public;
+            if (p.len == 0 or p.len > 2) return no_url;
+            if (leads(repoHost(p[0]), repo)) |why| return why;
         },
         .gh_repo => if (p.len == 0 or p.len > 2 or !onGitHub(p[0])) return other_host,
         .remote => if (p.len > 0) {
-            if (!remoteName(p[0]) and !repoUrl(p[0])) return "not a remote or a web address";
-            if (!remoteName(p[0]) and !public(p[0], repo)) return no_public;
+            if (!remoteName(p[0])) {
+                const host = repoHost(p[0]) orelse return "not a remote or a web address";
+                if (leads(host, repo)) |why| return why;
+            }
             for (p[1..]) |r| if (r.len == 0 or r[0] == '+' or std.mem.indexOfScalar(u8, r, ':') != null) return "it can overwrite a branch";
         },
         .new_branch => if (!seen.branch or p.len > 1) return discards,
@@ -735,17 +765,22 @@ fn remoteName(x: []const u8) bool {
     return true;
 }
 
-fn webUrl(u: []const u8) bool {
-    for ([_][]const u8{ "https://", "http://" }) |s| if (std.mem.startsWith(u8, u, s)) return hostOf(u[s.len..]);
-    return false;
+fn leads(host: ?[]const u8, repo: Repo) ?[]const u8 {
+    const h = host orelse return no_url;
+    return if (repo.network and !repo.public(h)) no_public else null;
 }
 
-fn hostOf(r: []const u8) bool {
-    for (r) |c| if (c <= ' ' or c == 0x7f or c == '\\') return false;
-    const auth = r[0 .. std.mem.indexOfAny(u8, r, "/?#") orelse r.len];
+fn webHost(u: []const u8) ?[]const u8 {
+    for ([_][]const u8{ "https://", "http://" }) |s| if (std.mem.startsWith(u8, u, s)) return hostOf(u[s.len..]);
+    return null;
+}
+
+fn hostOf(r: []const u8) ?[]const u8 {
+    for (r) |c| if (c <= ' ' or c == 0x7f or c == '\\') return null;
+    const auth = r[0 .. std.mem.indexOfScalar(u8, r, '/') orelse r.len];
     const colon = std.mem.indexOfScalar(u8, auth, ':') orelse auth.len;
-    if (colon < auth.len) for (auth[colon + 1 ..]) |c| if (!std.ascii.isDigit(c)) return false;
-    return publicHost(auth[0..colon]);
+    if (colon < auth.len) for (auth[colon + 1 ..]) |c| if (!std.ascii.isDigit(c)) return null;
+    return if (publicHost(auth[0..colon])) auth[0..colon] else null;
 }
 
 fn publicHost(h: []const u8) bool {
@@ -756,13 +791,6 @@ fn publicHost(h: []const u8) bool {
     if (!std.ascii.startsWithIgnoreCase(top, "xn--")) for (top) |c| if (!std.ascii.isAlphabetic(c)) return false;
     for ([_][]const u8{ "localhost", "local", "internal", "intranet", "lan", "home", "corp", "private", "localdomain", "arpa" }) |x| if (std.ascii.eqlIgnoreCase(top, x)) return false;
     return true;
-}
-
-fn public(address: []const u8, repo: Repo) bool {
-    if (!repo.network) return true;
-    var r = if (std.mem.indexOf(u8, address, "://")) |i| address[i + 3 ..] else address;
-    if (std.mem.indexOfScalar(u8, r[0 .. std.mem.indexOfScalar(u8, r, '/') orelse r.len], '@')) |i| r = r[i + 1 ..];
-    return repo.public(r[0 .. std.mem.indexOfAny(u8, r, ":/?#") orelse r.len]);
 }
 
 pub fn publicIp(ip: [4]u8) bool {
@@ -794,16 +822,19 @@ fn leadsToPublic(host: []const u8) bool {
     return publicIp(ip orelse return false);
 }
 
-fn repoUrl(u: []const u8) bool {
-    if (webUrl(u)) return true;
+fn repoHost(u: []const u8) ?[]const u8 {
+    if (webHost(u)) |h| return h;
     const ssh = std.mem.startsWith(u8, u, "ssh://");
     const r = if (ssh) u["ssh://".len..] else u;
-    const at = std.mem.indexOfScalar(u8, r, '@') orelse return ssh and hostOf(r);
-    for (r[0..at], 0..) |c, i| if (!(std.ascii.isAlphanumeric(c) or c == '_' or (c == '-' and i > 0))) return false;
-    if (at == 0) return false;
-    if (ssh) return hostOf(r[at + 1 ..]);
-    const colon = std.mem.indexOfScalar(u8, r, ':') orelse return false;
-    return colon > at and publicHost(r[at + 1 .. colon]) and !std.mem.startsWith(u8, r[colon..], "::");
+    if (std.mem.indexOfAny(u8, r, if (ssh) "[%" else "[") != null) return null;
+    const at = std.mem.indexOfScalar(u8, r, '@') orelse return if (ssh) hostOf(r) else null;
+    for (r[0..at], 0..) |c, i| if (!(std.ascii.isAlphanumeric(c) or c == '_' or (c == '-' and i > 0))) return null;
+    if (at == 0) return null;
+    const rest = r[at + 1 ..];
+    if (ssh) return hostOf(rest);
+    const colon = std.mem.indexOfScalar(u8, rest, ':') orelse return null;
+    if (std.mem.startsWith(u8, rest[colon..], "::") or std.mem.indexOf(u8, rest, "://") != null) return null;
+    return if (publicHost(rest[0..colon])) rest[0..colon] else null;
 }
 
 const no_repo = "awl cannot tell where the push goes";
