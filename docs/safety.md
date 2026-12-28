@@ -863,17 +863,17 @@ missing, and says it once when the sandbox does not start at the first command.
 ## Where the sandbox is tested
 
 Each row is a CI job or step (`.github/workflows/ci.yml`), with no check allowed to skip. Ubuntu 24.04
-on x86_64 and Arch Linux run on every change; aarch64 and the other rows run nightly and by hand (Actions > CI > Run workflow), so a
-mirror or registry outage does not block a merge.
+on x86_64 (its protection off, on with the profile, and on without it), the sandbox on aarch64, Docker and Arch Linux run on every change;
+the rest of aarch64 and the other rows run nightly and by hand (Actions > CI > Run workflow), as they are slow or need a mirror or registry.
 
 | Where | What is checked |
 |---|---|
-| Ubuntu 24.04, x86_64 (every change) and aarch64 (nightly, and before a release) | every suite, for the host build; on `main` (x86_64) and nightly (both), the end-to-end, embedding and sandbox suites on the release binary |
+| Ubuntu 24.04, x86_64 (every change) and aarch64 (the sandbox suites on every change, the others nightly and before a release) | every suite, for the host build; on `main` (x86_64) and nightly (both), the end-to-end, embedding and sandbox suites on the release binary |
 | Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with Ubuntu's own bubblewrap profile, but for the checks that put awl inside a second bubblewrap, which that profile forbids |
 | Ubuntu 26.04, x86_64 | every suite; and the sandbox suite with its protection on and no set-up |
 | Arch Linux, x86_64 | every suite, for the host build |
 | root in a container | the sandbox suite: no capability survives into a command |
-| Stock Ubuntu 24.04 | commands are refused with the reason and the page that says what to do; see below |
+| Stock Ubuntu 24.04 | `awl setup` says that the sandbox cannot start; `awl -p` stops before its first request; with `AWL_SANDBOX=on` commands are refused with the reason and the page that says what to do; see below |
 | A container without privileges, a host without bubblewrap | `awl -p` stops before its first request (exit 2) with the reason; with `AWL_SANDBOX=on` commands are refused with the reason and read/write keep their rules |
 | `AWL_SANDBOX=off` | commands run; the environment allowlist still applies |
 | `AWL_SANDBOX=docker` (Ubuntu 24.04, Docker's `ubuntu:24.04`) | `tests/docker.sh`: the mounts, limits, settings, network, the container ending with awl, refusals |
