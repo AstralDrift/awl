@@ -290,6 +290,30 @@ def sessions_again():
             check("an id that is no session of awl's is refused", all("not one of awl's sessions" in x["error"]["message"] for x in r), r)
 
 
+def closed_and_loaded_at_once():
+    turns = [{"content": "one"}, call("bash", command="trap '' INT TERM; touch started; sleep 60"), {"content": "two"}]
+    with Editor(turns, AWL_SANDBOX="off") as e:
+        s = e.open()
+        e.prompt(s, "a")
+        again = {"sessionId": s, "cwd": str(e.project), "mcpServers": []}
+        got = []
+        for _ in range(5):
+            e.send("session/close", sessionId=s)
+            got.append(e.ask("session/load", **again))
+        check("a session closed and loaded at once is loaded", all("result" in r for r in got), got)
+        n = e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "b"}])
+        while not (e.project / "started").exists():
+            time.sleep(0.01)
+        e.send("session/close", sessionId=s)
+        first, second = e.send("session/resume", **again), e.send("session/load", **again)
+        check("... also out of a running command, and once", "result" in e.wait(first) and "error" in e.wait(second) and e.wait(n)["result"] == {"stopReason": "cancelled"}, (e.answers[first], e.answers[second], e.answers[n]))
+        check("... and goes on", e.prompt(s, "c")["result"] == {"stopReason": "end_turn"} and e.text().endswith("two"), e.updates)
+        e.send("session/close", sessionId=s)
+        e.send("session/load", **again)
+        e.awl.stdin.close()
+        check("an editor that leaves meanwhile leaves no awl behind", e.awl.wait(LIMIT) == 0, e.awl.returncode)
+
+
 def what_a_prompt_holds():
     with Editor([{"content": "ok"}]) as e:
         s = e.open()
@@ -371,9 +395,7 @@ def answers_that_do_not_fit():
         e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "a"}])
         e.until(lambda: len(e.ids) == 1)
         e.ask("session/close", sessionId=s)
-        r = e.ask("session/load", sessionId=s, cwd=str(e.project), mcpServers=[])
-        while "in use" in json.dumps(r):
-            r = e.ask("session/load", sessionId=s, cwd=str(e.project), mcpServers=[])
+        e.ask("session/load", sessionId=s, cwd=str(e.project), mcpServers=[])
         n = e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "b"}])
         e.until(lambda: len(e.ids) == 2)
         e.answer(e.ids[0], "yes")
@@ -472,7 +494,7 @@ def the_end():
             check("no session outlives an editor that " + how, not alive(child))
 
 
-for scenario in (first_contact, tools_and_diffs, approvals, plans_and_questions, cancels, two_sessions, sessions_again, what_a_prompt_holds, trouble, questions_show_all, guarded_and_network, answers_that_do_not_fit, the_editors_servers, the_end):
+for scenario in (first_contact, tools_and_diffs, approvals, plans_and_questions, cancels, two_sessions, sessions_again, closed_and_loaded_at_once, what_a_prompt_holds, trouble, questions_show_all, guarded_and_network, answers_that_do_not_fit, the_editors_servers, the_end):
     if ONLY in scenario.__name__:
         try:
             scenario()
