@@ -101,7 +101,7 @@ START = [{"tool_calls": [call("write", path="made.txt", content="x\n"), call("to
 END = [{"tool_calls": [call("bash", command="echo after")]}, {"content": "all done"}]
 base = 0  # tokens of the request after START
 each = line = 0  # bytes in a request, by the count of --bpt 1: a read, a line it gives
-opening = {}  # and the first one, by whether the window is under 64K: there awl leaves out the text about doubts
+opening = 0  # and the first one
 
 
 def fill(window, share):
@@ -658,8 +658,7 @@ def cut_twice():
 
 def nearly(window, share, bpt, srv=(), high=None, **k):
     """A run whose last request is at `share` of the window by the server's count, in steps of 5% of it. The count of turn `high` is three times too high."""
-    size = opening[window < 65536]
-    want, turns = window * share * bpt - size - 2 * each, []
+    want, turns = window * share * bpt - opening - 2 * each, []
     while want > each:
         step = min(window * 0.05 * bpt, want)
         want -= step
@@ -669,7 +668,7 @@ def nearly(window, share, bpt, srv=(), high=None, **k):
             step -= each + n[-1] * line
         turns.append({"tool_calls": [call("read", path="fill.txt", offset=1, limit=x) for x in n]} if n else {"tool_calls": [call("bash", command="true")]})
     if high:
-        turns[high]["usage"] = {"prompt_tokens": 3 * int((size + 2 * each) / bpt + window * 0.05 * high), "completion_tokens": 10}
+        turns[high]["usage"] = {"prompt_tokens": 3 * int((opening + 2 * each) / bpt + window * 0.05 * high), "completion_tokens": 10}
     return Run(turns + END, window, server=("--bpt", str(bpt), "--strict", "1", *srv), **k)
 
 
@@ -718,6 +717,95 @@ def least():
     r = Run(small[:2] + END, 131072, env={"AWL_BUDGET_TOKENS": "40000"})
     yield r
     assert r.out == "all done" and all(q["max_tokens"] < 12000 for q in r.reqs), [q["max_tokens"] for q in r.reqs]
+
+
+VLLM = "This model's maximum context length is {window} tokens and your request has {n} input tokens."
+VLLM_16 = "You passed {cut} input tokens and requested {m} output tokens. However, the model's context length is only {window} tokens."
+VLLM_18 = "This model's maximum context length is {window} tokens. However, you requested {m} output tokens and your prompt contains at least {cut} input tokens."
+SGLANG = "Requested token count exceeds the model's maximum context length of {window} tokens. You requested a total of more tokens: {n} tokens from the input messages and {m} tokens for the completion."
+
+
+def refused_once(r):
+    """The run ends well, and no request is refused twice in a row."""
+    assert (r.rc, r.out) == (0, "all done"), "outcome"
+    r.answered()
+    assert not any(a["_refused"] and b["_refused"] for a, b in zip(r.reqs, r.reqs[1:])), "refused twice in a row"
+
+
+def stepwise(n, dense, size=9000):
+    """A folder of `n` files, and turns that read one after the other."""
+    d = tempfile.mkdtemp(dir=W)
+    os.mkdir(f"{d}/p")
+    for i in range(n):
+        open(f"{d}/p/s{i}.txt", "w").write(("ACGTTGCAAC" * 10 + "\n") * (size // 101) if dense else lines(f"s{i}", size))
+    return d, [{"tool_calls": [call("read", path=f"s{i}.txt", limit=2000)]} for i in range(n)] + [{"content": "all done"}]
+
+
+@check("a refusal that only concerns max_tokens: asked again for less, and no fresh context")
+def cap_refused():
+    w = 65536
+    d, turns = stepwise(30, True)
+    for refuse in VLLM, VLLM_16, VLLM_18, "This model's maximum context length is {window} tokens.":
+        r = Run(turns, w, refuse=refuse, d=d, server=("--digit", "0.8", "--strict", "1"))
+        yield r
+        refused_once(r)
+        assert r.refused, "nothing was refused"
+        for q, b in zip(r.reqs, r.reqs[1:]):
+            if q["_refused"] and q["_tokens"] < w * 0.7:
+                assert q["messages"] == b["messages"] and b["max_tokens"] == (w - q["_tokens"] - 64 if refuse == VLLM else 4096), (q["_tokens"], b["max_tokens"])
+        assert all(r.reqs[i - 1]["_tokens"] > w * 0.7 for i in r.fresh), [r.reqs[i - 1]["_tokens"] for i in r.fresh]
+
+
+@check("one long prompt that leaves less than the least reply: awl asks for what is left, before and after a small step")
+def little_left():
+    step = {"tool_calls": [call("bash", command="seq 60")]}
+    for w in 8192, 32768, 65536:
+        least = max(1024, w // 16)
+        empty = Run([{"content": "all done"}], w)
+        yield empty
+        for refuse in SGLANG, VLLM:
+            for turns, left in ([{"content": "all done"}], least // 2), ([step, {"content": "all done"}], least + 100):
+                r = Run(turns, w, refuse=refuse, server=("--strict", "1"), prompt="7" * (w - empty.reqs[0]["_tokens"] - 64 - left))
+                yield r
+                assert (r.rc, r.out) == (0, "all done"), "outcome"
+                last = r.reqs[-1]
+                assert not r.fresh and 0 < last["max_tokens"] == w - last["_tokens"] - 64 < least, (last["_tokens"], last["max_tokens"])
+                assert len(r.reqs) == 2 or len(turns) == 2 and len(r.reqs) <= 5, [(q["_tokens"], q["max_tokens"], q["_refused"]) for q in r.reqs]
+
+
+@check("no usage and no window listed: one refusal of max_tokens does not raise the estimate")
+def cap_refused_uncounted():
+    d, turns = stepwise(25, False, 6000)
+    r = Run(turns, 65536, reported=False, d=d, refuse=VLLM, server=("--words", "1", "--strict", "1", "--usage", "0"), env={"AWL_MAX_TOKENS": "64000"})
+    yield r
+    refused_once(r)
+    assert r.refused == 1 and not r.fresh, "outcome"
+    for shown, real in footers(r):
+        assert real * 0.7 < shown < real * 1.6, (shown, real)
+
+
+@check("a window that becomes smaller in a run is learned from the first prompt it refuses")
+def shrinks():
+    d, turns = stepwise(25, False)
+    r = Run(turns, 131072, d=d, server=("--words", "1", "--strict", "1", "--shrink", "16,24576"))
+    yield r
+    assert (r.rc, r.out) == (0, "all done") and r.refused <= 2, "outcome"
+    r.answered()
+    assert r.err.count("the server says its context window is 24576 tokens; awl keeps to that now") == 1, r.err
+    assert " of 24k]" in r.tools(-1)[-1], r.tools(-1)[-1][-80:]
+
+
+@check("8 dense reads in one reply, cut twice: every result ends with its whole last line")
+def cut_twice_footer():
+    d, turns = stepwise(8, True, 60000)
+    for w in 32768, 65536:
+        r = Run([{"tool_calls": [c for t in turns[:-1] for c in t["tool_calls"]]}, turns[-1]], w, d=d, refuse=VLLM, server=("--strict", "1"))
+        yield r
+        assert (r.rc, r.out) == (0, "all done") and r.refused, "outcome"
+        r.answered()
+        for q in r.reqs[1:]:
+            for x in [text(m) for m in q["messages"] if m["role"] == "tool"]:
+                assert "\0" not in x and x.count("[time ") == 1 and re.search(r"\n\[time [^\n]*, context \d+k? of \d+k\]$", x), x[-120:]
 
 
 @check("max_tokens of a server that sends no usage: at 70% there is still room for a reply")
@@ -911,10 +999,9 @@ try:
     base = probe.reqs[-1]["_tokens"]
     files = f"{probe.d}/p"
     probe = Run([{"tool_calls": [call("read", path="fill.txt", offset=1, limit=n)]} for n in (100, 400)] + [{"content": "x"}], 1 << 20, server=("--bpt", "1"))
-    size, one_read, two = (q["_tokens"] for q in probe.reqs)
-    opening = {False: size, True: Run([{"content": "x"}], 65535, server=("--bpt", "1")).reqs[0]["_tokens"]}
-    line = (two - 2 * one_read + size) / 300
-    each = one_read - size - 100 * line
+    opening, one_read, two = (q["_tokens"] for q in probe.reqs)
+    line = (two - 2 * one_read + opening) / 300
+    each = one_read - opening - 100 * line
     os.chdir(files)
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
     web = httpd.server_port

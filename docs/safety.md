@@ -486,7 +486,7 @@
     - a home or config folder mounted a second time somewhere inside the project.
 - **Earlier output in a later context.** Tool output cannot forge a message header in the session view, add a
   message to a resumed session, or put a checklist into the note after a context reset (that note does quote the model's
-  last words, 400 bytes at most, and its open doubts, 2 KB at most, with the note's own markers and the checklist header defused); a line close to a header
+  last words, 400 bytes at most, with the note's own markers and the checklist header defused); a line close to a header
   (a space before it, say) can still be printed, and text planted in an output stays readable there. A
   resumed session is trusted as it is in the file, and so are the skills, prompts, `AGENTS.md` and the
   trust file (`~/.config/awl/trusted`, the folders whose own skills load) in your home folder: commands can
@@ -733,7 +733,9 @@ TERM, then KILL half a second later. What runs there is a copy of awl made when 
 `.awl-docker` in its state folder (removed by the next awl once this one has ended), so rebuilding or
 upgrading awl's file while it runs does not stop the sandbox. `read`'s PDF tools (poppler) run in the
 container too: the image needs `poppler-utils` for `read` to open a PDF; their input goes in on the
-same pipe, kept in the container until they read it, so they too end when awl's side goes. When a
+same pipe, kept in the container until they read it (at most 256 MB unread: a tool that leaves more is ended, and
+`read` says that it could not read the PDF), so they too end when awl's side goes. awl never makes the input wait for the tool: Docker
+passes on the end of awl's side only after all that came before it. When a
 hidden path changes, awl kills the container's first process, so the container ends at once, as the
 bubblewrap sandbox does (where the daemon's process IDs are not the host's, as with Docker Desktop,
 awl kills its `docker run` instead and the daemon ends the container). The container ends when awl does: its first process waits on a pipe

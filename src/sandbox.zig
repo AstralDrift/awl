@@ -477,7 +477,7 @@ fn namedIn(dir: i32, name: []const u8, id: [2]u64, but: []const u8, depth: usize
             const sub = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
             off += e.reclen;
             if (std.mem.eql(u8, sub, ".") or std.mem.eql(u8, sub, "..")) continue;
-            if (e.type == linux.DT.DIR) {
+            if (isFolder(fd, sub, e.type) orelse return true) {
                 if (namedIn(fd, sub, id, but, depth + 1)) return true;
             } else if (e.ino == id[1]) {
                 var fb: [4200]u8 = undefined;
@@ -490,6 +490,29 @@ fn namedIn(dir: i32, name: []const u8, id: [2]u64, but: []const u8, depth: usize
             }
         }
     }
+}
+
+fn isFolder(dir: i32, name: []const u8, listed_as: u8) ?bool {
+    if (listed_as != linux.DT.UNKNOWN) return listed_as == linux.DT.DIR;
+    var zb: [4200]u8 = undefined;
+    var st: linux.Statx = undefined;
+    return switch (linux.errno(linux.statx(dir, sys.z(&zb, name), linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true }, &st))) {
+        .SUCCESS => linux.S.ISDIR(st.mode),
+        .NOENT => false,
+        else => null,
+    };
+}
+
+test "isFolder: the file itself is asked where the folder's list gives no type, and what cannot be told is null" {
+    const here = linux.AT.FDCWD;
+    const unsaid = linux.DT.UNKNOWN;
+    try t.expectEqual(@as(?bool, true), isFolder(here, "/proc", unsaid));
+    try t.expectEqual(@as(?bool, false), isFolder(here, "/proc/version", unsaid));
+    try t.expectEqual(@as(?bool, false), isFolder(here, "/proc/self", unsaid));
+    try t.expectEqual(@as(?bool, false), isFolder(here, "/proc/nothing-here", unsaid));
+    try t.expectEqual(@as(?bool, null), isFolder(here, "/proc/version/below", unsaid));
+    try t.expectEqual(@as(?bool, true), isFolder(here, "/proc/nothing-here", linux.DT.DIR));
+    try t.expectEqual(@as(?bool, false), isFolder(here, "/proc/nothing-here", linux.DT.REG));
 }
 
 fn ownedBy(dir: i32, name: []const u8) bool {
@@ -973,11 +996,7 @@ fn gitKnows() []const u8 {
     var uw: std.Io.Writer = .fixed(&ub);
     var names = std.mem.splitScalar(u8, ob[0..got], 0);
     while (names.next()) |x| if (x.len > 2) {
-        const w = if (x[0] == '?') &uw else &tw;
-        if (!put(w, &.{ if (w.end > 0) ", " else "", x[2..] })) {
-            w.end = w.buffer.len - 4;
-            w.writeAll(", ...") catch {};
-        }
+        addName(if (x[0] == '?') &uw else &tw, x[2..]);
     };
     if (tw.end + uw.end == 0) return "";
     var hw: std.Io.Writer = .fixed(&hide_mem.git);
@@ -986,6 +1005,37 @@ fn gitKnows() []const u8 {
     if (uw.end > 0) _ = put(&hw, &.{ uw.buffered(), if (std.mem.indexOf(u8, uw.buffered(), ", ") == null) " is" else " are", " not in .gitignore. " });
     hw.writeAll("git add -A, commit -a, stash and reset --hard fail on a hidden path in the sandbox: list it in .gitignore") catch {};
     return hw.buffered();
+}
+
+fn addName(w: *std.Io.Writer, name: []const u8) void {
+    const more = ", ...";
+    if (w.end == w.buffer.len and std.mem.endsWith(u8, w.buffered(), more)) return;
+    const whole_names = w.end;
+    if (put(w, &.{ if (w.end > 0) ", " else "", name })) return;
+    var room = w.buffer.len - more.len;
+    while (room > 0 and w.buffer[room] & 0xc0 == 0x80) room -= 1;
+    const fits = whole_names > 0 and whole_names <= room;
+    w.end = if (fits) whole_names else std.mem.lastIndexOf(u8, w.buffer[0..room], ", ") orelse room;
+    w.writeAll(more) catch {};
+    w.buffer = w.buffer[0..w.end];
+}
+
+test "a list of names too long for its room ends with ', ...' after a whole name, and takes no more" {
+    var b: [20]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&b);
+    for ([_][]const u8{ "one", "two", "three-does-not-fit", "4", "five" }) |x| addName(&w, x);
+    try t.expectEqualStrings("one, two, ...", w.buffered());
+    w = .fixed(&b);
+    for ([_][]const u8{ "one", "sixteen-in-all" }) |x| addName(&w, x);
+    try t.expectEqualStrings("one, sixteen-in-all", w.buffered());
+    addName(&w, "x");
+    try t.expectEqualStrings("one, ...", w.buffered());
+    w = .fixed(&b);
+    addName(&w, "a-name-longer-than-the-room");
+    try t.expectEqualStrings("a-name-longer-t, ...", w.buffered());
+    w = .fixed(&b);
+    addName(&w, "fourteen-bytes\u{e4}\u{e4}\u{e4}\u{e4}");
+    try t.expectEqualStrings("fourteen-bytes, ...", w.buffered());
 }
 
 /// How many paths AWL_SANDBOX_HIDE hides (the welcome note, the system prompt), and which.
@@ -2635,7 +2685,7 @@ fn termWatch(ino: i32, d0: []const u8) void {
 
 /// Start the session sandbox unless it is running. null: ready; else why it failed.
 pub fn ready() ?[]const u8 {
-    var again = false;
+    var failed: u8 = 0;
     var moved: u8 = 0;
     while (true) {
         unstarted = false;
@@ -2645,10 +2695,44 @@ pub fn ready() ?[]const u8 {
             moved += 1;
             continue;
         }
-        // A socket or file to mask that went away after awl listed it needs no mask: listed again, once.
-        if (!unstarted or again) return why;
-        again = true;
+        if (!unstarted) return why;
+        failed += 1;
+        if (givesUp(failed, why)) return why;
     }
+}
+
+fn givesUp(failed: u8, why: []const u8) bool {
+    return failed >= startsFor(why);
+}
+
+test "starts that fail in different ways end at the limit too, whatever failed last" {
+    const gone = "the sandbox did not start: bwrap: Can't create file at /srv/x/s: Read-only file system";
+    const other = "the sandbox did not start: bwrap: Creating new namespace failed: No space left on device";
+    for (0..8) |went_away| {
+        var failed: u8 = 0;
+        while (true) {
+            failed += 1;
+            if (givesUp(failed, if (failed <= went_away) gone else other)) break;
+            try t.expect(failed < 6);
+        }
+        try t.expectEqual(@min(6, @max(2, went_away + 1)), failed);
+    }
+}
+
+fn startsFor(why: []const u8) u8 {
+    const a_listed_path_went_away = [_][]const u8{ "bwrap: Can't create file ", "bwrap: Can't mkdir ", "bwrap: Can't find source path ", ": Read-only file system", ": No such file or directory" };
+    for (a_listed_path_went_away) |x| if (std.mem.indexOf(u8, why, x) != null) return 6;
+    return 2;
+}
+
+test "a start that failed on a path that went away is tried six times, any other twice" {
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't create file at /srv/x/s: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't create file /srv/x/s: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Words of another version /srv/x/s: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't mkdir /srv/x/d: Read-only file system"));
+    try t.expectEqual(6, startsFor("the sandbox did not start: bwrap: Can't find source path /srv/x/f: No such file or directory"));
+    try t.expectEqual(2, startsFor("the sandbox did not start: bwrap: setting up uid map: Permission denied"));
+    try t.expectEqual(2, startsFor("the sandbox did not start: bwrap exited"));
 }
 
 const immune_to_signals_from_inside = "--as-pid-1";
@@ -2702,7 +2786,7 @@ fn build() ?[]const u8 {
     options(a, net);
     const files = boundSum(a);
     defer if (a.git_fd > 0) sys.close(a.git_fd);
-    if (backend == .docker) return dockerStart(a, sum, files);
+    if (backend == .docker) return dockerStart(a, sum, files, locks_are);
     // The holder gets the keyring filter too: where ptrace is open to the same user
     // (yama ptrace_scope 0), a command could otherwise make it call keyctl.
     const sfd = aboveStdio(linux.memfd_create("seccomp", linux.MFD.CLOEXEC)) orelse return "the sandbox did not start: memfd_create failed";
@@ -2839,7 +2923,7 @@ fn build() ?[]const u8 {
 }
 
 /// ready() for AWL_SANDBOX=docker: the container of the mounts `a` gives bubblewrap.
-fn dockerStart(a: *Args, sum: u64, files: u64) ?[]const u8 {
+fn dockerStart(a: *Args, sum: u64, files: u64, locks_are: u64) ?[]const u8 {
     const Mem = struct { d: Args, m: docker.Mounts, err: [512]u8 };
     const S = struct {
         var mem: ?*Mem = null;
@@ -2901,8 +2985,13 @@ fn dockerStart(a: *Args, sum: u64, files: u64) ?[]const u8 {
     }
     pidfd = @intCast(pfd_rc);
     if (extra_rw.len == 0 and init >= 0) if (settle(a, files)) |why| return why;
+    if (extra_rw.len == 0 and init < 0 and (files != boundSum(a) or locks_are != lockSum())) {
+        stop();
+        unsettled = true;
+        return "the sandbox did not start: a file that awl keeps read-only changed each time the container started";
+    }
     gen +%= 1;
-    lock_sum = lockSum();
+    lock_sum = locks_are;
     hide_sum = sum;
     if (extra_rw.len == 0 and !watchHidden(sum)) {
         stop();
@@ -3904,9 +3993,9 @@ pub fn gitReady(repo: []const u8) ?[]const u8 {
         gitStop();
     }
     // ready() starts the sandbox its globals describe: the session's are set aside meanwhile
-    const saved = .{ holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname, table };
+    const saved = .{ holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname, table, lock_sum };
     defer {
-        holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname, table = saved;
+        holder, holder_out, pidfd, net, ro_root, gen, hide_sum, watch_pid, holder_in, cname, table, lock_sum = saved;
         extra_rw = "";
     }
     holder, holder_out, pidfd, net, ro_root, watch_pid, holder_in, cname, table = .{ 0, -1, -1, false, true, 0, -1, Name{}, -1 };
@@ -4750,11 +4839,16 @@ test "sandbox: /undo's git has no network, whatever the session's sandbox shares
     net = true; // /network on, or AWL_SANDBOX_NET=on
     var sb: [160]u8 = undefined;
     const shadow_dir = try std.fmt.bufPrint(&sb, "{s}/shadow", .{d});
+    const locks_were = lock_sum;
+    defer lock_sum = locks_were;
+    lock_sum = lockSum() +% 1;
+    const a_file_was_replaced = lock_sum;
     if (gitReady(shadow_dir)) |why| {
         std.debug.print("gitReady: {s}\n", .{why});
         return error.TestUnexpectedResult;
     }
     try t.expect(net and pidfd == -1); // the session's own, untouched
+    try t.expectEqual(a_file_was_replaced, lock_sum);
     testRun(&.{ "/bin/sh", "-c", try std.fmt.bufPrintZ(&cb, "readlink /proc/self/ns/net >{s}/git", .{shadow_dir}) }, true);
     var hb: [128]u8 = undefined;
     var gb: [128]u8 = undefined;

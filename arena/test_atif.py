@@ -132,14 +132,14 @@ def adapter_instruction(W):
         prompt = Path(W) / "prompt.txt"
         prompt.write_text("Rules é\n", encoding="utf-8")
         prompt.chmod(0o600)
-        os.environ.update(AWL_SYSTEM=str(prompt), AWL_DOUBTS="ask")
+        os.environ.update(AWL_SYSTEM=str(prompt), AWL_PLAN="on")
         env = Env()
         asyncio.run(awl_agent.Awl().run("go", env, None))
         copy = root / env.env["AWL_SYSTEM"].lstrip("/")
         check("Harbor adapter: the file AWL_SYSTEM names is copied into the container, and the setting names the copy",
               env.env["AWL_SYSTEM"] == "/installed-agent/system" and copy.read_bytes() == prompt.read_bytes()
               and copy.stat().st_mode & 0o777 == 0o644, env.env)
-        check("Harbor adapter: AWL_DOUBTS reaches awl as other settings do", env.env.get("AWL_DOUBTS") == "ask", env.env)
+        check("Harbor adapter: AWL_PLAN reaches awl as other settings do", env.env.get("AWL_PLAN") == "on", env.env)
 
         names = re.findall(r'"([^":]+):127', (HERE / "harbor/gateway-net.yaml.in").read_text())
         mapped = "127.0.0.1\tlocalhost\n" + "".join(f"127.0.0.1\t{n}\n" for n in names)

@@ -15,7 +15,6 @@ const quota = @import("quota.zig");
 const image = @import("image.zig");
 const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
-const doubts = @import("doubts.zig");
 const fit = @import("fit.zig");
 const gitlogin = @import("gitlogin.zig");
 
@@ -526,7 +525,7 @@ pub const Tool = enum {
         return if (tool.on()) tool else null;
     }
 };
-pub const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
+const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
 const schema_read =
     \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}}
 ;
@@ -564,16 +563,22 @@ const schema_advisor_b =
 ;
 /// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep), nor agy.
 pub var subagent = false;
-const doubt_status = ",\"doubt\"";
-const doubt_says = "A question that decides whether the work is right and is not settled yet, such as words of the task that can be read two ways, goes on it as a doubt the moment you see it, on a quick fix too: it ends as done, its text naming in `backticks` the command, file or words of the task that settled it and what came out, or as skip, a guess your answer names. ";
 fn placeOf(comptime s: []const u8, comptime mark: []const u8) usize {
     @setEvalBranchQuota(100_000);
     return comptime std.mem.indexOf(u8, s, mark).?;
 }
 const jobs_end = "awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it";
 const jobs_go_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs";
+const sub_runs = "reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files.";
+const sub_reads = "can only read files (commands run only in the OS sandbox, and there is none here), and returns only its final answer, so its reading costs your context nothing. For reading many files: it cannot search, so name them.";
 fn addSchema(tool: Tool, out: *Buf) void {
     switch (tool) {
+        .agent => if (sandbox.on) out.add(schema_agent) else {
+            const at = comptime placeOf(schema_agent, sub_runs);
+            out.add(schema_agent[0..at]);
+            out.add(sub_reads);
+            out.add(schema_agent[at + sub_runs.len ..]);
+        },
         .bash => {
             const jobs_at = comptime placeOf(schema_bash, jobs_end);
             const after_last_property = comptime schema_bash.len - "},\"required\":[\"command\"]}}}".len;
@@ -583,16 +588,6 @@ fn addSchema(tool: Tool, out: *Buf) void {
             if (@import("plan.zig").on) out.add(@import("plan.zig").schema_then);
             out.add(schema_bash[after_last_property..]);
         },
-        .todo => if (doubts.in_prompt) {
-            const says_at = comptime placeOf(schema_todo, "Keep exactly one item doing.");
-            const last = "\"done\",\"skip\"";
-            const status_at = comptime placeOf(schema_todo, last) + last.len;
-            out.add(schema_todo[0..says_at]);
-            out.add(doubt_says);
-            out.add(schema_todo[says_at..status_at]);
-            out.add(doubt_status);
-            out.add(schema_todo[status_at..]);
-        } else out.add(schema_todo),
         .advisor => out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b }),
         else => out.add(tool.text()),
     }
@@ -747,7 +742,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
     } else if (tool == .edit) {
-        const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
+        const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: ?std.json.Value = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         if (cannotBePath(path, out) or outside(path, out)) {
@@ -770,7 +765,21 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             n += 1;
         }
         if (n == 0) return badArgs(out, name, args, &r);
-        if (p.replace_all and n == 1) {
+        var all = p.replace_all;
+        for (p.edits orelse &.{}) |e| switch (e.replace_all orelse .null) {
+            .null => {},
+            .bool => |b| all = all or b,
+            .string => |x| if (std.mem.eql(u8, x, "true")) {
+                all = true;
+            } else if (!std.mem.eql(u8, x, "false")) return badArgs(out, name, args, &r),
+            else => return badArgs(out, name, args, &r),
+        };
+        if (all and n > 1) {
+            out.print("replace_all takes one old_string per call, and this call has {d}. No changes were made. Send each old_string to replace everywhere in a call of its own.", .{n});
+            sum(&r, name, "{s} ({d} changes)", .{ path, n });
+            return r;
+        }
+        if (all) {
             sum(&r, name, "{s} (all)", .{path});
             if (showsBefore(path) and !preview(path, pairs[0..1], true, out)) return r;
             if (try guarded(name, path, out)) return r;
@@ -826,7 +835,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             defer ask_command = "";
             if (!try gate(name, false, p.command.v, out)) return r;
         }
-        if (subagent and !sandbox.on) { // nothing would keep the project read-only, and nobody approves each command
+        if (subagent and !sandbox.on and !sandbox.missing) { // nothing would keep the project read-only, and nobody approves each command
             out.add("not run: a subagent runs commands only in the OS sandbox, which is off (AWL_SANDBOX=off). Use read.");
             refuse(.env);
             return r;
@@ -2341,7 +2350,7 @@ const arg_aliases = [_][2][]const u8{
     .{ "line_start", "offset" },   .{ "max_lines", "limit" },     .{ "timeout_seconds", "timeout" }, .{ "timeoutSeconds", "timeout" },
 };
 
-pub fn awlName(key: []const u8) ?[]const u8 {
+fn awlName(key: []const u8) ?[]const u8 {
     for (arg_aliases) |al| if (std.mem.eql(u8, al[0], key)) return al[1];
     return null;
 }
@@ -3207,38 +3216,25 @@ fn todo(items: anytype, out: *Buf) ?struct { done: usize, of: usize } {
         out.add("too many items (max 50); group them");
         return null;
     }
-    const marks = [_][2][]const u8{ .{ "pending", "[ ]" }, .{ "doing", "[>]" }, .{ "done", "[x]" }, .{ "skip", "[-]" }, .{ "doubt", "[?]" } };
-    const known = marks[0 .. marks.len - @intFromBool(!doubts.on)];
+    const marks = [_][2][]const u8{ .{ "pending", "[ ]" }, .{ "doing", "[>]" }, .{ "done", "[x]" }, .{ "skip", "[-]" } };
     const mark = struct {
         fn of(status: []const u8, in: []const [2][]const u8) ?[]const u8 {
             return for (in) |k| (if (std.mem.eql(u8, status, k[0])) break k[1]) else null;
         }
     }.of;
-    for (items) |it| if (mark(it.status.v, known) == null) {
-        out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done{s}", .{ it.status.v, it.text.v, if (doubts.on) ", skip or doubt" else " or skip" });
+    for (items) |it| if (mark(it.status.v, &marks) == null) {
+        out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done or skip", .{ it.status.v, it.text.v });
         return null;
     };
     out.add(todo_marker);
     var open: usize = 0;
-    var why = Buf.init(64 << 10);
-    defer why.free();
     for (items) |it| {
-        const m = if (doubts.take(it.text.v, it.status.v, &why)) |d| blk: {
-            out.print("\n{s} D{d} {s}", .{ d.mark(), d.id, d.words() });
-            break :blk d.mark();
-        } else blk: {
-            const m = mark(it.status.v, known).?;
-            out.print("\n{s} {s}", .{ m, it.text.v });
-            break :blk m;
-        };
+        const m = mark(it.status.v, &marks).?;
+        out.print("\n{s} {s}", .{ m, it.text.v });
         open += @intFromBool(m[1] != 'x' and m[1] != '-');
     }
-    const kept = doubts.rest(out);
-    const of = items.len + kept;
-    out.print("\n({d}/{d} done)", .{ of - open - kept, of });
-    doubts.sayLate(&why);
-    out.add(why.items());
-    return .{ .done = of - open - kept, .of = of };
+    out.print("\n({d}/{d} done)", .{ items.len - open, items.len });
+    return .{ .done = items.len - open, .of = items.len };
 }
 
 const max_edits = 64;
@@ -3443,6 +3439,30 @@ pub fn isGuarded(path: []const u8) bool {
 }
 var dry = false;
 
+fn sayPlaces(bytes: []const u8, old: []const u8, path: []const u8, out: *Buf) void {
+    var named: [5]usize = undefined;
+    var places: usize = 0;
+    var lines: usize = 0;
+    var line: usize = 1;
+    var last: usize = 0;
+    var seen: usize = 0;
+    var pos: usize = 0;
+    const step = if (std.mem.count(u8, bytes, old) > 1) old.len else 1;
+    while (std.mem.indexOfPos(u8, bytes, pos, old)) |i| : (pos = i + step) {
+        line += std.mem.count(u8, bytes[seen..i], "\n");
+        seen = i;
+        places += 1;
+        if (line != last) {
+            if (lines < named.len) named[lines] = line;
+            lines += 1;
+            last = line;
+        }
+    }
+    out.print("old_string matches {d} places in {s}, on line{s} ", .{ places, path, if (lines == 1) "" else "s" });
+    for (named[0..@min(lines, named.len)], 0..) |n, k| out.print("{s}{d}", .{ if (k == 0) "" else ", ", n });
+    if (lines > named.len) out.print(" and {d} more", .{lines - named.len});
+}
+
 fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool, out: *Buf) bool {
     var at: [max_edits]usize = undefined; // match offset per pair
     for (pairs, 0..) |p, k| {
@@ -3456,8 +3476,9 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
         };
         if (std.mem.indexOfPos(u8, bytes, i + 1, p.old) != null) {
             editLabel(k, pairs.len, out);
-            out.print("old_string matches {d} places in {s}. Add surrounding lines to make it unique.", .{ std.mem.count(u8, bytes, p.old), path });
-            if (pairs.len > 1) out.add(" No changes were made.");
+            sayPlaces(bytes, p.old, path, out);
+            out.add(". Add surrounding lines to make it unique, or change them all with replace_all: true");
+            out.add(if (pairs.len > 1) " in a call of its own. No changes were made." else ".");
             return false;
         }
         at[k] = i;
@@ -4007,7 +4028,6 @@ pub fn reapJobs(out: *Buf, held: bool) void {
             out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n], note });
         } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n], note });
         if (j.grp == 0) jobEnded(j.id, &j.session, false, if (j.stopped) null else code);
-        if (j.grp == 0 and !j.stopped) doubts.jobCameOut(j.id, code);
         addEnd(.{ .id = j.id, .how = if (j.stopped) .stopped else if (j.grp != 0) .ended else .exited, .code = code, .ms = if (j.t0 > 0) (j.end -| j.t0) / std.time.ns_per_ms else 0 }, j.line[0..j.line_n]);
         if (code > 128) hideStopped(out);
         std.mem.copyBackwards(Job, past[1..], past[0 .. past.len - 1]);
@@ -5742,7 +5762,8 @@ test "edit: several changes in one call, all or nothing" {
     // ambiguous old_string names the edit
     out.reset();
     try t.expect(!editFile(f, &.{ .{ .old = "c = 3", .new = "C" }, .{ .old = " = ", .new = "=" } }, &out));
-    try t.expect(std.mem.startsWith(u8, out.items(), "edit 2 of 2: old_string matches 5 places"));
+    var want: [400]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&want, "edit 2 of 2: old_string matches 5 places in {s}, on lines 1, 2, 3, 4, 5. Add surrounding lines to make it unique, or change them all with replace_all: true in a call of its own. No changes were made.", .{f}), out.items());
     try t.expectEqualStrings("a = 10\na2 = 11\nb = 2\nc = 3\nd = 40\n", try sys.readFile(f, &fb));
 }
 
@@ -5911,6 +5932,22 @@ test "the tools sent to the model are read, write, edit, bash, fetch, todo, agen
     }
 }
 
+test "the agent tool says what a subagent may do: commands in the sandbox, reading alone without it" {
+    const was = sandbox.on;
+    defer sandbox.on = was;
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    for ([_]bool{ true, false }) |on| {
+        sandbox.on = on;
+        out.reset();
+        addSchema(.agent, &out);
+        try t.expectEqual(on, std.mem.indexOf(u8, out.items(), "reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files.") != null);
+        try t.expectEqual(!on, std.mem.indexOf(u8, out.items(), "can only read files (commands run only in the OS sandbox, and there is none here), and returns only its final answer, so its reading costs your context nothing. For reading many files: it cannot search, so name them.") != null);
+        const v = try std.json.parseFromSlice(std.json.Value, t.allocator, out.items(), .{});
+        v.deinit();
+    }
+}
+
 test "every tool on offer is one isTool knows, the unknown tool's text lists and refused arguments describe" {
     const model, const path, const gcp = .{ advisor.model, agy.path, quota.gcp };
     defer {
@@ -5980,6 +6017,55 @@ test "edit replace_all" {
     out.reset();
     try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"q\",\"new_string\":\"Q\",\"replace_all\":true}}", .{f}), &out)).ok);
     try t.expect(std.mem.indexOf(u8, out.items(), "replaced 5 occurrences in ") != null and std.mem.indexOf(u8, out.items(), " (the first 3 shown):\n1→Q\n\n3→\nQ\n\n6→\nQ\n\n") != null);
+    var want: [400]u8 = undefined;
+    for ([_][3][]const u8{
+        .{ "x\nq q\nq\n", "3 places", "lines 2, 3" },
+        .{ "x\nq q\n", "2 places", "line 2" },
+        .{ "q\n" ** 8, "8 places", "lines 1, 2, 3, 4, 5 and 3 more" },
+    }) |c| {
+        out.reset();
+        try t.expect(write(f, &.{c[0]}, &out));
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"q\",\"new_string\":\"Q\"}}", .{f}), &out)).ok);
+        try t.expectEqualStrings(try std.fmt.bufPrint(&want, "old_string matches {s} in {s}, on {s}. Add surrounding lines to make it unique, or change them all with replace_all: true.", .{ c[1], f, c[2] }), out.items());
+    }
+    for ([_][3][]const u8{
+        .{ "a\n\n\n\n\nb\n\nc", "\n\n", "3 places in f, on lines 1, 3, 6" },
+        .{ "x\n        y\n", "    ", "2 places in f, on line 2" },
+        .{ "x\naaa", "aa", "2 places in f, on line 2" },
+    }) |c| {
+        out.reset();
+        sayPlaces(c[0], c[1], "f", &out);
+        try t.expectEqualStrings(c[2], out.items()["old_string matches ".len..]);
+    }
+    out.reset();
+    try t.expect(write(f, &.{"q\nq\nz\n"}, &out));
+    const q = "{\"old_string\":\"q\",\"new_string\":\"Q\"";
+    const z = "{\"old_string\":\"z\",\"new_string\":\"Z\"}";
+    for ([_][2][]const u8{ .{ "\"replace_all\":true,", q ++ "}," ++ z }, .{ "", q ++ ",\"replace_all\":true}," ++ z }, .{ "\"replaceAll\":true,", z ++ "," ++ z } }) |c| {
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",{s}\"edits\":[{s}]}}", .{ f, c[0], c[1] }), &out)).ok);
+        try t.expectEqualStrings("replace_all takes one old_string per call, and this call has 2. No changes were made. Send each old_string to replace everywhere in a call of its own.", out.items());
+        try t.expectEqualStrings("q\nq\nz\n", try sys.readFile(f, &fb));
+    }
+    for ([_][]const u8{ "null", "false", "\"false\"" }) |no| {
+        out.reset();
+        try t.expect(write(f, &.{"q\nz\n"}, &out));
+        try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":{s}}},{s}]}}", .{ f, q, no, z }), &out)).ok);
+        try t.expectEqualStrings("Q\nZ\n", try sys.readFile(f, &fb));
+    }
+    for ([_][]const u8{ "0", "\"False\"", "[]" }) |odd| {
+        out.reset();
+        try t.expect(write(f, &.{"q\nq\n"}, &out));
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":{s}}}]}}", .{ f, q, odd }), &out)).ok);
+        try t.expect(std.mem.startsWith(u8, out.items(), "invalid arguments for edit: a field has the wrong type"));
+        try t.expectEqualStrings("q\nq\n", try sys.readFile(f, &fb));
+    }
+    out.reset();
+    try t.expect(write(f, &.{"q\nq\nz\n"}, &out));
+    try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":true}}]}}", .{ f, q }), &out)).ok);
+    try t.expectEqualStrings("Q\nQ\nz\n", try sys.readFile(f, &fb));
 }
 
 test "an edit's result shows the changed lines as the file now reads" {
@@ -6026,46 +6112,6 @@ test "todo renders the checklist and rejects unknown statuses" {
     const bad = try run("todo", "{\"items\":[{\"text\":\"x\",\"status\":\"maybe\"}]}", &out);
     try t.expect(!bad.ok);
     try t.expectEqualStrings("unknown status \"maybe\" for \"x\"; use pending, doing, done or skip", out.items());
-}
-
-test "todo with doubts: awl's number and words, one left out put back, and the schema says so only while they are on" {
-    ui.quiet = true;
-    var out = Buf.init(1 << 20);
-    defer out.free();
-    schema(&out);
-    const plain = out.len;
-    try t.expect(std.mem.indexOf(u8, out.items(), "doubt") == null);
-    if (!with_todo) return;
-    doubts.on = true;
-    doubts.in_prompt = true;
-    defer doubts.on = false;
-    defer doubts.in_prompt = false;
-    defer doubts.clear();
-    out.reset();
-    schema(&out);
-    try t.expectEqual(plain + doubt_says.len + doubt_status.len, out.len);
-    try t.expect(std.mem.indexOf(u8, out.items(), "\"enum\":[\"pending\",\"doing\",\"done\",\"skip\",\"doubt\"]") != null);
-    var all = Buf.init(1 << 20);
-    defer all.free();
-    all.byte('[');
-    all.add(out.items());
-    all.byte(']');
-    try t.expect(try std.json.validate(t.allocator, all.items()));
-    out.reset();
-    var r = try run("todo", "{\"items\":[{\"text\":\"are blanks kept?\",\"status\":\"doubt\"},{\"text\":\"write it\",\"status\":\"doing\"}]}", &out);
-    var b: [512]u8 = undefined;
-    const id = doubts.last_id;
-    try t.expectEqualStrings(try std.fmt.bufPrint(&b, "Checklist (current):\n[?] D{d} are blanks kept?\n[>] write it\n(0/2 done)", .{id}), out.items());
-    try t.expectEqual(2, r.open_items.?);
-    out.reset();
-    r = try run("todo", "{\"items\":[{\"text\":\"write it\",\"status\":\"done\"}]}", &out);
-    try t.expectEqualStrings(try std.fmt.bufPrint(&b, "Checklist (current):\n[x] write it\n[?] D{d} are blanks kept?\n(1/2 done)", .{id}), out.items());
-    try t.expectEqualStrings("1/2 done", r.summary[0..r.summary_n]);
-    try t.expectEqual(1, r.open_items.?);
-    out.reset();
-    const bad = try run("todo", "{\"items\":[{\"text\":\"x\",\"status\":\"maybe\"}]}", &out);
-    try t.expect(!bad.ok);
-    try t.expectEqualStrings("unknown status \"maybe\" for \"x\"; use pending, doing, done, skip or doubt", out.items());
 }
 
 test "background jobs: start, log, exit notice, kill on exit" {
@@ -6484,6 +6530,23 @@ fn noForks() !linux.rlimit {
     var st: u32 = 0;
     _ = linux.wait4(@intCast(rc), &st, 0, null);
     return error.SkipZigTest;
+}
+
+test "a subagent's command without a sandbox is refused, with the reason that holds" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    const was = .{ subagent, sandbox.on, sandbox.missing, mode };
+    defer subagent, sandbox.on, sandbox.missing, mode = was;
+    subagent, sandbox.on, mode = .{ true, false, .full };
+    for ([_]bool{ true, false }, [_][]const u8{ "/usr/bin/bwrap is missing", "which is off (AWL_SANDBOX=off)" }) |missing, why| {
+        for ([_][]const u8{ "{\"command\":\"echo ran\"}", "{\"command\":\"echo ran\",\"background\":true}" }) |args| {
+            sandbox.missing = missing;
+            out.reset();
+            const r = try run("bash", args, &out);
+            try t.expect(!r.ok and std.mem.startsWith(u8, out.items(), "not run: "));
+            try t.expect(std.mem.indexOf(u8, out.items(), why) != null);
+        }
+    }
 }
 
 test "fork fails: a command and a background job leave no pipe open" {

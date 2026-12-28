@@ -1652,7 +1652,6 @@ fn checklist() void {
             'x' => .{ .ok, "✓", .quiet },
             '>' => .{ .live, "►", .strong },
             '-' => .{ .quiet, "–", .quiet },
-            '?' => .{ .you, "?", .text },
             else => .{ .quiet, "○", .text },
         };
         print("     {s}{s} {s}", .{ sty(st[0]), st[1], sty(st[2]) });
@@ -1682,8 +1681,7 @@ fn panel(b: *Buf, w: usize) void {
             break;
         }
         const doing = l[1] == '>';
-        const doubt = l[1] == '?';
-        b.print("     {s}{s} {s}{s}{s}\n", .{ sty(if (doing) .live else if (doubt) .you else .quiet), if (doing) "►" else if (doubt) "?" else "○", sty(if (doing) .strong else .text), fit.row(l[4..], w -| 7), reset() });
+        b.print("     {s}{s} {s}{s}{s}\n", .{ sty(if (doing) .live else .quiet), if (doing) "►" else "○", sty(if (doing) .strong else .text), fit.row(l[4..], w -| 7), reset() });
         shown += 1;
     }
 }
@@ -1747,7 +1745,7 @@ pub fn content(s0: []const u8) void {
     if (first) {
         texts += 1;
         reply.reset();
-        if (hold_text) held_text.reset() else if (!adding) textStarts();
+        if (hold_text) held_text.reset() else textStarts();
     }
     reply.add(s);
     started = true;
@@ -1779,25 +1777,9 @@ pub fn content(s0: []const u8) void {
     paint();
 }
 
-pub fn addToReply(text: []const u8) void {
-    var whole = Buf.init(reply.len + text.len + 2);
-    defer whole.free();
-    whole.add(reply.items());
-    if (whole.len > 0) whole.add("\n\n");
-    whole.add(text);
-    adding = reply.len > 0;
-    defer adding = false;
-    if (oneshot and adding and !quiet and !json_out) answerPart("\n");
-    content(text);
-    endMessage();
-    reply.reset();
-    reply.add(whole.items());
-}
-
 var unsent_text = Buf.init(32 << 20);
 var stdout_mid_line = false;
 pub var hold_text = false;
-var adding = false;
 var held_text = Buf.init(32 << 20);
 
 fn textStarts() void {

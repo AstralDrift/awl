@@ -220,7 +220,7 @@ elif [ -z "$cbase" ]; then echo "skip new comments (no commit shared with main)"
 elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new comment, no new ignored error: $out"
 else echo "$out"; fail "new comments or ignored errors in src (tests/newcode.py)"; fi
 
-# No new sleep, real clock or test with the system, and no end-to-end checks where unit tests would do (tests/testlint.py).
+# No new sleep or real clock in the tests; it names the unit tests that are new in tests/system_tests.txt (tests/testlint.py).
 if [ -z "$cbase" ]; then echo "skip what the tests may not grow by (no main ref)"
 elif out=$(python3 tests/testlint.py "$cbase" 2>&1); then ok "the tests grow no bad habit: $out"
 else
@@ -361,6 +361,7 @@ then ok "every unit test expects something"; else fail "a unit test that cannot 
 # The files a mistake in costs most: the sandbox, credential redaction, auth and TLS. A branch that
 # changes one also changes its proof: the suite that probes it, or a test or expectation in the
 # file itself. (A reviewer reads these diffs first; this puts a check beside each.)
+# Comments that only go, or move within the file, need none.
 if [ -z "$cbase" ]; then
   echo "skip high-risk files vs tests (no main ref)"
 else
@@ -368,6 +369,7 @@ else
   for pair in "src/sandbox.zig:tests/sandbox.sh tests/nosandbox.sh tests/claims.txt" "src/redact.zig:tests/e2e.sh" "src/auth.zig:tests/e2e.sh" "src/tls.zig:tests/e2e.sh"; do
     f=${pair%%:*}
     git diff --quiet "$cbase" -- "$f" && continue
+    python3 tests/newcode.py "$cbase" "$f" && continue
     # shellcheck disable=SC2086 # one path per word
     git diff --quiet "$cbase" -- ${pair#*:} || continue
     git diff "$cbase" -- "$f" | grep -qE '^\+(test "|.*\bexpect)' && continue
