@@ -2874,17 +2874,6 @@ def todo_panel():
     srv6.kill()
 
 
-def rows_when(x, ok, t=6.0):
-    """The rows of x's screen, once ok(rows) holds or t seconds are over."""
-    end = time.time() + t
-    while True:
-        s = Screen(x.rows, x.cols)
-        s.feed(x.out)
-        if ok(s.lines) or time.time() > end:
-            return s.lines
-        time.sleep(0.05)
-
-
 def prompts(x, n, t=6.0):
     """Until x is back at the prompt for the n-th time."""
     end = time.time() + t
