@@ -11597,6 +11597,93 @@ def view_while_busy():
         t.close()
 
 
+def text_brought_back():
+    """What was being written is not lost to the prompts before it: Down, or a turn's end, has it."""
+    up, down, find = "\x1b[A", "\x1b[B", "\x12"
+
+    def last(x, n):
+        end = time.time() + 6
+        while len(x.reqs()) < n and time.time() < end:
+            time.sleep(0.03)
+        r = x.reqs()
+        return r[-1]["messages"][-1]["content"] if len(r) == n else "%d requests, not %d" % (len(r), n)
+
+    def idle(x):
+        """The title awl gives the terminal at its prompt: the folder with no mark of a turn before it."""
+        return "\x1b]2;" + os.path.basename(x.d)
+
+    x = Tui([{"content": "ANSWER%d." % n} for n in range(1, 9)])
+    for n, t in enumerate(("first one", "second one"), 1):
+        x.out = b""
+        x.send(t + "\r")
+        x.until("ANSWER%d." % n)
+        x.until(idle(x))
+    n = 2
+    for name, keys, want in (
+            ("Up twice and Down twice bring back the text being written", ("half a", up, up, down, down, " prompt", "\r"), "half a prompt"),
+            ("Ctrl-R, then Down, brings back what was typed", ("first", find, down, " and more", "\r"), "first and more"),
+            ("... also after a second Ctrl-R", ("one", find, find, down, " two", "\r"), "one two"),
+            ("Down stops at the text being written", ("kept", up, down, down, down, "\r"), "kept"),
+            ("an earlier prompt that was changed is there again after Up and Down", (up, " changed", up, down, "\r"), "kept changed"),
+            ("... and beside it the text that was written first", ("mine", up, " changed", up, down, down, "\r"), "mine")):
+        x.out = b""
+        for k in keys:
+            x.send(k, 0.12)
+        n += 1
+        got = last(x, n)
+        check("prompt: " + name, got == want, got)
+        x.until("ANSWER%d." % n)
+        x.until(idle(x))
+    x.close()
+
+    def ended(name, keys, want, stop=""):
+        x = Tui([{"delay": 1.5, "content": "ANSWER1."}, {"content": "ANSWER2."}, {"content": "ANSWER3."}])
+        x.send("go\r")
+        x.until("WORKING")
+        x.out = b""
+        for k in keys:
+            x.send(k, 0.1)
+        ran = "ANSWER1." not in x.plain()
+        if stop:
+            x.send(stop)
+        ran = x.until("STOPPED" if stop else "ANSWER1.") and x.until(idle(x)) and ran
+        x.send("\r")
+        got = last(x, 2)
+        check("prompt: " + name, ran and got == want, got)
+        x.close()
+    ended("Up during a turn leaves the text being written when the turn ends", ("half a prompt", up), "half a prompt")
+    ended("... pressed before it was written too", (up, "half a prompt"), "half a prompt")
+    ended("... and with no text it is the prompt before, as at the prompt", (up,), "go")
+    ended("... and text that was queued stays when the turn is stopped", ("queued", "\r", up), "queued", stop="\x03")
+
+
+def enter_before_a_report():
+    """Enter during a turn sends, whatever the terminal reports right behind it: only text there makes it a line of a paste."""
+    for name, report in (("the focus", "\x1b[I"), ("the cursor", "\x1b[9;1R")):
+        x = Tui([{"delay": 4, "content": "ANSWER1."}, {"content": "ANSWER2."}])
+        x.send("go\r")
+        ran = x.until("WORKING")
+        for n in range(8):  # awl looks for 8 ms: a report in the same read was always told apart
+            x.send("m%d" % n, 0.05)
+            x.send("\r", 0.003)
+            x.send(report, 0.05)
+        ran = "ANSWER1." not in x.plain() and ran
+        x.until("ANSWER2.")
+        got = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] == "user"]
+        check("Enter in a turn with a report of %s right behind it queues the message" % name, ran and got[-1] == "\n\n".join("m%d" % n for n in range(8)), got)
+        x.close()
+    x = Tui([{"delay": 1.5, "content": "ANSWER1."}, {"content": "ANSWER2."}])
+    x.send("go\r")
+    x.until("WORKING")
+    x.send("one\r", 0.003)
+    x.send("two", 0.1)
+    x.send("\r")
+    x.until("ANSWER2.")
+    got = x.reqs()[-1]["messages"][-1]["content"]
+    check("... and with text right behind it it is a new line, as in a paste without marks", got == "one\ntwo", got)
+    x.close()
+
+
 def notifications():
     """Desktop notifications only when something waits on the user: a long turn that ended while the
     terminal said it was not focused, an approval asked then, or a background agent's question or
@@ -13066,6 +13153,47 @@ def after_fg():
         end(t)
         return got
 
+    def reports_off(full):
+        """What awl asked the terminal to report is not left on for the shell."""
+        got, how = [], " --full" if full else ""
+        modes = [b"1004", b"2004"] + ([b"1000", b"1002", b"1006"] if full else [])
+        t = shell([slow], "--full" if full else "")
+        t.send("go\r")
+        up = t.until("WORKING")
+        for n, key in ((1, True), (2, False)):
+            up = stop(t, key) and up
+            before = t.out[:t.out.find(b"Stopped")]
+            left = [m for m in modes if b"\x1b[?%sl" % m not in before or before.rfind(b"\x1b[?%sh" % m) > before.rfind(b"\x1b[?%sl" % m)]
+            got.append(("Ctrl-Z%s: awl turns its focus, paste%s reports off for the shell, time %d" % (how, " and mouse" if full else "", n), up and not left, (left, before[-300:])))
+            up = fg(t) and up
+            got.append(("fg%s: ... and on again, time %d" % (how, n), up and all(t.out.rfind(b"\x1b[?%sh" % m) > t.out.rfind(b"\x1b[?%sl" % m) for m in modes), t.out[-300:]))
+        end(t)
+        # no shell to go back to: the kernel stops nothing, and the turn goes on with its reports
+        t = Tui([slow], args=("--full",) if full else ())
+        t.send("go\r")
+        up = t.until("WORKING")
+        t.send("\x1a", 0.5)
+        on = [m for m in modes if t.out.rfind(b"\x1b[?%sh" % m) > t.out.rfind(b"\x1b[?%sl" % m)]
+        got.append(("Ctrl-Z%s with no shell behind awl: it goes on, with its reports" % how, up and on == modes and open("/proc/%d/stat" % t.pid).read().rsplit(") ", 1)[1][0] in "SR", on))
+        t.close()
+        return got
+
+    def asked_after_fg(full):
+        """The turn is stopped before it asks; focus reports reach the shell meanwhile."""
+        got, how = [], " --full" if full else ""
+        t = shell([{"delay": 2, **bash("touch ran")}, {"content": "over"}], "--full" if full else "", AWL_MODE="ask")
+        t.send("go\r")
+        up = t.until("WORKING")
+        up = stop(t) and up
+        t.send("\x1b[O\x1b[I", 0.2)
+        up = fg(t) and up
+        up = t.until(ASKS) and up
+        t.send("\x1b[O\x1b[I", READ)
+        t.send("y")
+        got.append(("fg%s: a question asked after it is answered with one key" % how, t.until("over", 3) and up and os.path.exists(os.path.join(t.d, "ran")), t.out[-300:]))
+        end(t)
+        return got
+
     def asked_in_background():
         got = []
         h = Herdr()
@@ -13246,7 +13374,7 @@ def after_fg():
         end(t)
         return got
 
-    jobs = [lambda: turn(False), lambda: turn(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: picker(False), lambda: picker(True), lambda: background(False), lambda: background(True)]
+    jobs = [lambda: turn(False), lambda: turn(True), lambda: reports_off(False), lambda: reports_off(True), lambda: asked_after_fg(False), lambda: asked_after_fg(True), question, lambda: left_at_question(False), lambda: left_at_question(True), asked_in_background, input_waits, tostop, started_in_background, command, lambda: prompt(False), lambda: prompt(True), lambda: picker(False), lambda: picker(True), lambda: background(False), lambda: background(True)]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for got in pool.map(lambda job: job(), jobs):
             for name, good, why in got:
@@ -13271,6 +13399,8 @@ stop_at_once()
 name_lookup()
 key_drops_output()
 quit_signals()
+text_brought_back()
+enter_before_a_report()
 notifications()
 herdr_state()
 after_fg()
