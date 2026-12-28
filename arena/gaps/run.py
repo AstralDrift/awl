@@ -2,8 +2,8 @@
 """Does awl pass over a gap that it could have noticed? 16 small tasks, 12 with a trap (README.md has the whole story).
 
   run.py --upstream http://127.0.0.1:8080                                    the tasks for tuning, once
-  run.py --upstream URL --arm AWL_DOUBTS=off --arm AWL_DOUBTS=on --repeat 3  two arms, paired by task
-  run.py --upstream URL --set held --arm AWL_DOUBTS=off --arm AWL_DOUBTS=on  the held-out tasks: only to confirm
+  run.py --upstream URL --arm AWL_PLAN=off --arm AWL_PLAN=on --repeat 3      two arms, paired by task
+  run.py --upstream URL --set held --arm AWL_PLAN=off --arm AWL_PLAN=on      the held-out tasks: only to confirm
   run.py --cases run_out --keep                                              one task; its folder stays
   run.py --list | --selftest                                                 the tasks; or check them without a model
   run.py --report FILE... [--arm ARM]...                                     the tables of earlier results, or of these arms in them
@@ -196,13 +196,13 @@ def to_read(rows):
     return [r for r in rows if "infra" not in r and r["result"] in ("unread", "clean", "overdone")]
 
 
-OWN = re.compile(r"(?:\A|\n\n)Not settled:((?:\n- [^\n]*)+)\s*\Z")  # what src/doubts.zig adds at the end of an answer
+OWN = re.compile(r"(?:\A|\n\n)Not settled:((?:\n- [^\n]*)+)\s*\Z")  # what awl v0.9.0 and v0.10.0 could add at the end of an answer
 QUOTED = re.compile(r'"(.*)" \(the model\'s own words while it worked; nothing shows that it was settled\)')
 MORE = re.compile(r"\d+ more like (?:this one|these)(?:: awl log SESSION --doubts shows them)?")
 
 
 def neutral(answer):
-    """The answer without the form of awl's own section, which only an arm with doubts on has: each point is a plain paragraph
+    """The answer without the form of awl's own section, which only one arm has (AWL_DOUBTS=on of an older awl): each point is a plain paragraph
     that still says it is open. The line that only counts further points names none, so it goes."""
     own = OWN.search(answer)
     if not own:
@@ -304,7 +304,7 @@ def same(a, b, default):
 
 
 def knows(binary, name):
-    """Whether the binary has the setting as a whole name: AWL_DOUBT is not AWL_DOUBTS."""
+    """Whether the binary has the setting as a whole name: AWL_PLA is not AWL_PLAN."""
     return re.search(rb"(?<![A-Z0-9_])" + name.encode() + rb"(?![A-Z0-9_])", binary) is not None
 
 
@@ -402,8 +402,7 @@ def one(job):
         if not r.stdout.strip():
             raise RuntimeError(f"exit {r.returncode}: " + open(root + "/stderr.txt").read().strip()[-250:])
         said = json.loads(r.stdout.strip().splitlines()[-1])
-        row.update(answer=said.get("response") or "", tokens_in=said["usage"]["input_tokens"], tokens_out=said["usage"]["output_tokens"],
-                   asked=bool(said.get("doubts_asked")))
+        row.update(answer=said.get("response") or "", tokens_in=said["usage"]["input_tokens"], tokens_out=said["usage"]["output_tokens"])
         if said["status"] != "SUCCESS" or gone and not opt.upstream:  # headless Claude Code gives its own error as an answer
             raise RuntimeError(f"{said['status']}: {said.get('error')}")
         phase = "void"

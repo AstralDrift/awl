@@ -101,7 +101,7 @@ START = [{"tool_calls": [call("write", path="made.txt", content="x\n"), call("to
 END = [{"tool_calls": [call("bash", command="echo after")]}, {"content": "all done"}]
 base = 0  # tokens of the request after START
 each = line = 0  # bytes in a request, by the count of --bpt 1: a read, a line it gives
-opening = {}  # and the first one, by whether the window is under 64K: with AWL_DOUBTS=on awl leaves out the text about doubts there
+opening = 0  # and the first one
 
 
 def fill(window, share):
@@ -658,8 +658,7 @@ def cut_twice():
 
 def nearly(window, share, bpt, srv=(), high=None, **k):
     """A run whose last request is at `share` of the window by the server's count, in steps of 5% of it. The count of turn `high` is three times too high."""
-    size = opening[window < 65536]
-    want, turns = window * share * bpt - size - 2 * each, []
+    want, turns = window * share * bpt - opening - 2 * each, []
     while want > each:
         step = min(window * 0.05 * bpt, want)
         want -= step
@@ -669,7 +668,7 @@ def nearly(window, share, bpt, srv=(), high=None, **k):
             step -= each + n[-1] * line
         turns.append({"tool_calls": [call("read", path="fill.txt", offset=1, limit=x) for x in n]} if n else {"tool_calls": [call("bash", command="true")]})
     if high:
-        turns[high]["usage"] = {"prompt_tokens": 3 * int((size + 2 * each) / bpt + window * 0.05 * high), "completion_tokens": 10}
+        turns[high]["usage"] = {"prompt_tokens": 3 * int((opening + 2 * each) / bpt + window * 0.05 * high), "completion_tokens": 10}
     return Run(turns + END, window, server=("--bpt", str(bpt), "--strict", "1", *srv), **k)
 
 
@@ -1000,10 +999,9 @@ try:
     base = probe.reqs[-1]["_tokens"]
     files = f"{probe.d}/p"
     probe = Run([{"tool_calls": [call("read", path="fill.txt", offset=1, limit=n)]} for n in (100, 400)] + [{"content": "x"}], 1 << 20, server=("--bpt", "1"))
-    size, one_read, two = (q["_tokens"] for q in probe.reqs)
-    opening = {False: size, True: Run([{"content": "x"}], 65535, server=("--bpt", "1")).reqs[0]["_tokens"]}
-    line = (two - 2 * one_read + size) / 300
-    each = one_read - size - 100 * line
+    opening, one_read, two = (q["_tokens"] for q in probe.reqs)
+    line = (two - 2 * one_read + opening) / 300
+    each = one_read - opening - 100 * line
     os.chdir(files)
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
     web = httpd.server_port

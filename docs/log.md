@@ -15,7 +15,6 @@ awl log 3 --full         # whole thoughts, arguments and outputs (long ones are 
 awl log 3 --json | jq 'select(.type=="tool" and .status!="ok")'
 awl log 3 --review       # a page: what the session file records, in order
 awl log 3 --calls        # one part of it: also --files, --instructions; --thoughts
-awl log 3 --doubts       # questions the model wrote down, and if its answer names them
 awl log --approvals      # approvals across saved sessions, candidates, -p refusals
 awl log --approvals DIR  # the same, from that folder of .jsonl files
 ```
@@ -116,48 +115,9 @@ records that are left.
 `--calls` is the numbered rows and the jobs alone, `--files` the paths, `--instructions` the instructions, `--thoughts` the model's thinking, a row
 each (`tokens`: `reasoning_tokens` of its `request` record, `-` when it has none). Rows are as wide as the terminal (`COLUMNS` sets it, 30 to 400; 80 in a pipe) and end
 with `…` when cut; a path keeps its end (`…/src/a.zig`). Under 72 columns a call takes two lines, under 60 up to three, and so does one whose long tool name leaves no room for the rest; `--full` cuts nothing. `--json`: the same facts, an object a line, by `type`: `session`, `start`,
-`prompt`, `call`, `record`, `job`, `undo`, `network`, `shell`, `request`, `end`, `file`, `instruction`, `thought`, `doubt`, `doubt_closed`, `doubts_not_shown`, `not_in_the_record`, `unreadable`.
+`prompt`, `call`, `record`, `job`, `undo`, `network`, `shell`, `request`, `end`, `file`, `instruction`, `thought`, `not_in_the_record`, `unreadable`.
 
 `tests/log_oracle.py` reads made and damaged sessions a second time, by this table, and wants the same page line for line.
-
-### What the model doubted
-
-`awl log SESSION --doubts` lists the sentences in which the model guessed or left a question open while it worked
-([using.md](using.md#doubts)), run by run, and looks whether the run's last answer names each. It makes no request and reads
-sessions of any awl, so it also shows what a finished run got wrong and knew about.
-
-```
-time      answer    place  the model's words
-16:29:31  left out      1  Blank lines are left out. A line with only spaces is unlikely to come up.
-16:29:48  named            I'll assume the input is UTF-8.
-```
-
-`left out` does not say that the work is wrong, nor that nobody checked: look at the calls after that time. `no answer`: the run
-ended without one. A run holds 1024 at most; `more of that run, not shown` counts the others. What is said again in nearly the same
-words is one row, at its first time. `--full` shows a row whole: 320 bytes at most, cut around the words that guess.
-
-`place` is the doubt's rank at the answer that awl gave back, else at the run's last answer, else at its end. With `AWL_DOUBTS=on`
-awl gives 1 to 5 back then, and in a second round those of them that are still open, then the next ([using.md](using.md#doubts)). A doubt that this answer
-names, or that came after it, has no place. A place does not say that awl asked: it does not in a run that changed nothing.
-
-With `--json` each is a line: `{"type":"doubt","t":…,"run":1,"answer":"left out","place":1,"text":…}`, `place` left out for one that has none, `run` counting the runs of the session from
-1, and `{"type":"doubts_not_shown","run":1,"n":…}` where there were more. A doubt that the model put on its checklist itself is in the
-run's `end` record, not here.
-
-Below a run's rows stands each doubt that the model closed with a command that failed, had not ended or whose result is not known:
-`closed with exit 1: ` and the model's closing line (`--json`: `{"type":"doubt_closed","run":1,"evidence":"exit 1","said":…,"text":…}`).
-That is no fault by itself: a test of a refusal, or `grep` that finds none, ends with 1 as it should.
-
-`unknown (pipe, exit 0)` is a command with a pipe anywhere in it. The exit code of a pipe is that of its last command only, so
-`make test | tail` ends with 0 when a test failed, and `make test | grep FAIL` with 1 when none did: read the output. That holds after
-`set -o pipefail` too, which awl does not read. A `|` in quotes counts when awl sees a shell that may run it (`bash -c`, `ssh`, `eval`,
-`$(…)`), not with other programs (`su root -c`); a pipe in a script file is not seen.
-
-When the closing line has only a part of the lines that ran (`make test` for `cd a && make test`), each different line with those words
-counts by its last run, and one that did not end with 0, or has a pipe, comes before those that did.
-Of several commands that the closing line names, one that ended with 0 and has no pipe is enough, unless the line has only words from inside
-it (`modes` for `cat modes`). A file that a tool opened or changed is no command: beside a command it neither passes nor hides a failure, and a line that
-names only the file has no `evidence`.
 
 ### Across sessions
 
@@ -216,7 +176,7 @@ not take wait in memory and are written, in their place, once there is room. Lin
 | `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many) |
 | `shell` | when your own `!` command ended | `ms`, `ok`. Never the command: it may hold a password. awl writes its text and output only with your next prompt, which the model gets |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
-| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; with doubts `doubts_settled`, `doubts_guessed`, `doubts_open`, `changed_late`, the finished files that were different after the doubts were settled (not after Ctrl-C in the interactive UI, and as many as fit in 16 KB), `added`, what awl added to the answer, and `doubts`, a list: `text`, `found` (`read` in the model's words, or `listed` by the model), `end` (`done`, `guess`, `named` in the answer, `open`), `said` (the model's closing line), `evidence` (how the command it names ended when it last ran: `exit 1`; `timeout`, `background`, `interrupted` or `failed` when it has no exit code; `unknown (pipe, exit 0)` for one with a pipe, whatever the code; `unknown` for one from before `awl -c`, or with over 4096 such commands after it. Left out when the doubt was not closed as `done`, when a command it names has no pipe and ended with 0 (see [above](#what-the-model-doubted)), when it names only files that a tool opened or changed or the task's words, and once a run's commands and paths fill 4 MB: so no `evidence` does not say that a check passed); `doubts_left_out`, how many more there were than the record holds |
+| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`. awl v0.9.0 and v0.10.0 could also write `doubts_settled`, `doubts_guessed`, `doubts_open`, `doubts`, `doubts_left_out` and `changed_late` there, which are passed over now, and `added`, text that awl put at the end of the answer, which the timeline shows |
 
 `status` is one of: `ok`; `failed` (bash: `exit` ≠ 0); `timeout` (with `job` when the command goes on
 in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says

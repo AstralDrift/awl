@@ -39,10 +39,10 @@ ADD, RENAME = call("write", path="x_test.go", content=BAD), sh("sed -i 's/TestXS
 
 
 class Run:
-    def __init__(self, *turns, args=(), env=None, files=None, start=None, during=None, repo=False):
-        self.d = tempfile.mkdtemp(dir=T.name)
+    def __init__(self, *turns, args=(), env=None, files=None, start=None, during=None, repo=False, server=(), d=None):
+        self.d = d or tempfile.mkdtemp(dir=T.name)
         self.p = f"{self.d}/p"
-        os.mkdir(self.p)
+        os.makedirs(self.p, exist_ok=True)
         for name, text in (files or {}).items():
             os.makedirs(os.path.dirname(f"{self.p}/{name}"), exist_ok=True)
             open(f"{self.p}/{name}", "w").write(text)
@@ -51,7 +51,7 @@ class Run:
         json.dump(turns, open(f"{self.d}/script.json", "w"))
         self.log = f"{self.d}/requests"
         open(self.log, "w").close()
-        srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", self.log], stdout=subprocess.PIPE, text=True)
+        srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", self.log, *server], stdout=subprocess.PIPE, text=True)
         e = {x: v for x, v in os.environ.items() if not x.startswith("AWL_")}
         e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_CONFIG_HOME="/nonexistent", HOME=self.d, AWL_AGY="off",
                  XDG_STATE_HOME=f"{self.d}/state", AWL_SANDBOX="off")
@@ -90,6 +90,7 @@ def asked_once():
     """A run that adds x_test.go gets the message, word for word, once; the answer after it is the only one on stdout."""
     r = Run(ADD, FIRST, RENAME, LAST, NEVER)
     same(r.sent[2][-2:], [{"role": "assistant", "content": "first answer"}, {"role": "user", "content": ASK + "\n- x_test.go: TestXStops, gate" + END}])
+    same((r.sent[2][:-2], r.sent[3][:len(r.sent[2])]), (r.sent[1], r.sent[2]))
     same((r.out, r.rc, len(r.sent), len(r.asks())), ("last answer\n", 0, 4, 1))
     assert "first answer" in r.err, r.err
     r = Run(ADD, FIRST, LAST, NEVER)
@@ -202,8 +203,10 @@ def answer_stands():
 
 
 def no_room():
-    """Near the step limit nothing is asked."""
+    """Near the step limit, the deadline or the token budget nothing is asked."""
     silent(ADD, env={"AWL_MAX_STEPS": "4"})
+    silent(ADD, {**sh("true"), "delay": 6.6}, env={"AWL_DEADLINE": "9"})
+    silent({**ADD, "usage": {"prompt_tokens": 5000, "completion_tokens": 130000}}, env={"AWL_BUDGET_TOKENS": "160000"})
 
 
 def no_snapshot():
@@ -213,14 +216,102 @@ def no_snapshot():
     silent(sh(f"mkdir -p {deep}"), ADD)
 
 
-def with_doubts():
-    """With doubts on as well, both are asked, each in its turn."""
-    think = {**ADD, "reasoning": "A line with only spaces in it is unlikely to come up."}
-    r = Run(think, FIRST, FIRST, FIRST, LAST, NEVER, env={"AWL_DOUBTS": "on"})
-    same((len(r.sent), len(r.asks()), len(r.asks(3)), len(r.asks(4)), r.out.startswith("last answer\n")), (5, 1, 0, 1, True))
+def broken_off():
+    """No whole reply to the message (cut off, only thoughts, stuck, or a call written as text): the answer from before stands."""
+    stuck = {"content": ("The empty case " + "was left out, so I look at it once more now, with each kind of input that the task names, " * 3) * 30}
+    as_text = {"content": 'Let me look.\n<tool_call>{"name": "bash", "arguments": {"command": "ls"}}</tool_call>'}
+    boom = {"status": 400, "content": "boom"}
+    for replies in [{"content": "I looked at " * 40, "cut": 6}], [{"reasoning": "hm, that case", "finish": "length"}, boom], [stuck] * 3, [as_text] * 3:
+        for how in "text", "json":
+            r = Run(ADD, FIRST, *replies, args=("--output-format", how), env={"AWL_RETRIES": "0"})
+            same((r.rc, r.out if how == "text" else json.loads(r.out)["response"] + "\n", len(r.asks(2))), (0, "first answer\n", 1))
 
 
-CHECKS = [asked_once, by_command, fine_names, was_there, outside, ignored, subagent, with_a_person, json_output, answer_stands, no_room, no_snapshot, with_doubts]
+def only_a_list():
+    """A todo call after the message is no work: when nothing comes after it, the answer from before stands and the run is done."""
+    todo = call("todo", items=[{"text": "rename", "status": "done"}])
+    for then in [{"content": ""}] * 3, [{"status": 400, "content": "no"}]:
+        r = Run(ADD, FIRST, todo, *then, args=("--output-format", "json"))
+        j = json.loads(r.out)
+        same((r.rc, j["status"], j["response"]), (0, "SUCCESS", "first answer"))
+
+
+def works_on():
+    """Once the model works again a failure is one, with the last whole answer printed, and the step limit or the deadline brings the report."""
+    no, steps = {"status": 400, "content": "no"}, {"AWL_MAX_STEPS": "5"}
+    r = Run(ADD, FIRST, RENAME, no)
+    same((r.rc, r.out), (1, "first answer\n"))
+    r = Run(ADD, FIRST, RENAME, sh("true"), sh("ls"), {"content": ""}, env=steps)
+    same((r.rc, r.out), (1, "first answer\n"))
+    r = Run(ADD, FIRST, RENAME, sh("true"), sh("ls"), {"content": "Report."}, env=steps)
+    same((r.rc, r.out), (1, "Report.\n"))
+    job = call("bash", command="sleep 0.3", background=True)
+    r = Run(ADD, FIRST, job, {"content": "waiting"}, no)
+    same((r.rc, len(r.sent)), (1, 5))
+    busy = {"status": 429, "content": "busy", "headers": {"Retry-After": "20"}}
+    r = Run(ADD, FIRST, RENAME, busy, {"content": "Report."}, env={"AWL_DEADLINE": "15"}, args=("--output-format", "json"))
+    same((r.rc, json.loads(r.out)["response"]), (1, "Report."))
+
+
+def in_time():
+    """The message does not outlast AWL_DEADLINE: at the stop point the answer from before stands."""
+    for late in {"content": "Late.", "delay": 30}, {"reasoning": "word after word " * 40, "content": "Late.", "pace": 0.3}:
+        t = time.time()
+        r = Run(ADD, FIRST, late, env={"AWL_DEADLINE": "5"})
+        took = time.time() - t
+        same((r.rc, r.out, took < 9), (0, "first answer\n", True))
+
+
+def interrupted():
+    """Ctrl-C at the message: the answer from before is printed. A run stopped or failed before its first answer is not asked."""
+    def stop(n):
+        def during(r):
+            end = time.time() + 20
+            while sum(1 for _ in open(r.log)) < n and time.time() < end:
+                time.sleep(0.02)
+            r.awl.send_signal(signal.SIGINT)
+        return during
+    r = Run(ADD, FIRST, {"content": "x", "delay": 30}, during=stop(3))
+    same((r.rc, r.out), (130, "first answer\n"))
+    r = Run(ADD, {"content": "x", "delay": 30}, NEVER, during=stop(2))
+    same((r.rc, r.out, len(r.sent), r.asks()), (130, "", 2, []))
+    r = Run(ADD, {"status": 400, "content": "boom"}, NEVER)
+    same((r.rc, r.out, len(r.sent), r.asks()), (1, "", 2, []))
+
+
+def reset_after():
+    """A context reset right after the message brings it back with the answer it is about; one later does not ask again."""
+    small = ("--ctx", "40000", "--window", "40000")
+    long = " ".join(f"Number {i} of the list goes to the end of it." for i in range(1900))
+    r = Run(ADD, sh("seq 1 2600"), sh("seq 2 2600"), {**FIRST, "reasoning": long}, RENAME, LAST, NEVER, server=small)
+    back = r.asks(5)
+    assert "context reset" in r.err and len(r.sent[5]) < len(r.sent[4]), (r.err[-600:], [len(m) for m in r.sent])
+    assert len(back) == 1 and back[0] == r.sent[5][-1]["content"] and "first answer" in back[0] and "x_test.go: TestXStops, gate" in back[0], r.sent[5][-1]
+    same((r.out, r.err.count("asked the model once")), ("last answer\n", 1))
+    r = Run(ADD, FIRST, *(sh(f"seq {i} 2600") for i in range(1, 8)), LAST, NEVER, server=small)
+    assert "context reset" in r.err, r.err[-600:]
+    same((r.out, len(r.sent), r.err.count("asked the model once")), ("last answer\n", 10, 1))
+
+
+def on_stdout():
+    """Text beside a tool call is on stdout as always; the answer put off, and what a lost connection left of a reply, are not."""
+    r = Run({"content": "I start with the file.", **ADD}, FIRST, {"content": "I look again.", **RENAME}, LAST)
+    same(r.out, "I start with the file.\nI look again.\nlast answer\n")
+    assert "first answer\n" in r.err and "last answer" not in r.err, r.err
+    r = Run(ADD, {"content": "The work is done and everything ", "cut": 6}, FIRST, LAST)
+    same((r.rc, r.out), (0, "last answer\n"))
+
+
+def gone_on_with():
+    """awl -c: a file that an earlier run added is not this run's; one of its own is."""
+    a = Run(ADD, FIRST, LAST, NEVER)
+    b = Run(sh("true"), FIRST, NEVER, args=("-c",), d=a.d)
+    same((b.out, len(b.sent)), ("first answer\n", 2))
+    c = Run(call("write", path="y_test.go", content=BAD), FIRST, LAST, NEVER, args=("-c",), d=a.d)
+    same((c.out, len(c.sent), c.asks()[-1]), ("last answer\n", 3, ASK + "\n- y_test.go: TestXStops, gate" + END))
+
+
+CHECKS = [asked_once, by_command, fine_names, was_there, outside, ignored, subagent, with_a_person, json_output, answer_stands, no_room, no_snapshot, broken_off, only_a_list, works_on, in_time, interrupted, reset_after, on_stdout, gone_on_with]
 
 
 def run(f):
