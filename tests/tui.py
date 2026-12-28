@@ -280,7 +280,7 @@ check("banner + prompt", read_until("› "), buf[-200:])
 check("omarchy accent color on prompt", "\x1b[38;2;122;162;247m › ".encode() in buf, buf[:200])
 send("hello\r")
 check("first reply", read_until("first answer"), buf[-300:])
-check("closing line: how it ended, a rule, the time, all in 79 columns", read_until("done", 5) and re.fullmatch(r"   ── done ─+( +\d\.\ds)?", next((l for l in rows_of(buf, 24, 80) if "done" in l), "").rstrip()) is not None, rows_of(buf, 24, 80))
+check("closing line: how it ended, a rule, the time, all in 79 columns", read_until("done", 5) and re.fullmatch(r"   ── done · fake-model · Auto( · \d+ tok/s)? ─+( +\d\.\ds)?", next((l for l in rows_of(buf, 24, 80) if "done" in l), "").rstrip()) is not None, rows_of(buf, 24, 80))
 
 send("again\r")
 check("second reply", read_until("second answer"), buf[-300:])
@@ -5349,6 +5349,10 @@ def views():
     check("view detailed: the thought, the whole command and all of its output", "Look at the file first." in d_ and has(d_, "     101", "     130", "     second line", "     echo second line") and "row 29" in d_ and "first 0." not in d_, d_[-2500:])
     check("view behind: detailed, with each request's tokens, cached share and times, and each call's",
           has(b, "     101", re.compile(r" · model +4\.2k in, 92% cached  60 out  context 13%  first \d\.\d\ds(  \d+ tok/s)?( +\d\.\ds)?")) and len(re.findall("^ · model ", b, re.M)) == 6 and len(re.findall(r"^ [·✓±✗] (?!model|thought).*, ~\d+ tokens", b, re.M)) == 4, b[-2500:])
+    ends = {v: next((l.rstrip() for l in got[v].split("\n") if l.startswith("   \u2500\u2500 done")), "") for v in got}
+    who = r"   \u2500\u2500 done \u00b7 5 calls \u00b7 1 file \+1 \u22121 \u00b7 plan 0 of 1 \u00b7 fake-model \u00b7 (Auto \u00b7 )?\d+ tok/s"
+    check("views: the last row says which model answered, in which mode and how fast, in every view", len(ends) == 5 and all(re.match(who, l) for l in ends.values()), ends)
+    check("views: it has the turn's tokens only behind the scenes, and whole", [v for v in ends if re.search(" \u2191\\S+k \u2193\\d+ \u2500", ends[v])] == ["behind"] and sum("\u2193" in l for l in ends.values()) == 1, ends)
     r = subprocess.run([AWL, "-p", "x"], env=dict(env, AWL_VIEW="tiny"), capture_output=True, text=True)
     check("AWL_VIEW: a name that is no view stops awl", r.returncode == 2 and "AWL_VIEW must be compact, normal, detailed or behind" in r.stderr, r)
 
@@ -6414,7 +6418,7 @@ def plan_progress():
         second = until("     %s  2 of 3 done" % part(1, 1, 1), "     [%s] add a test( +1s)?" % marks)
         check("plan in progress (marks %s): the bar goes on with the plan, and the clock starts again for the next item" % how, second, screen())
         open(os.path.join(x.d, "two"), "w").close()
-        ended = until("   \u2500\u2500 done \u00b7 4 calls \u00b7 plan 2 of 3 \u2500.*")
+        ended = until("   \u2500\u2500 done \u00b7 4 calls \u00b7 plan 2 of 3 \u00b7 .*")
         prompts(x, 2)
         rows = screen()
         check("plan in progress (marks %s): the last row says how much is done, and no live mark or bar is left" % how, ended and not any(re.search("[%s\u25ba\u2501]" % spins, l) for l in rows), rows)
@@ -6468,7 +6472,7 @@ def plan_panel():
     x.send("go\r")
     ok = x.has(".* 38 of 50 done", "     \u25ba item 38 x+.*")
     x.go_on("a")
-    check("plan: 50 long items are all counted, in the bar and on the last row", ok and x.has("   \u2500\u2500 done .* plan 38 of 50 \u2500.*"), x.lines())
+    check("plan: 50 long items are all counted, in the bar and on the last row", ok and x.has("   \u2500\u2500 done .* plan 38 of 50 \u00b7 .*"), x.lines())
     x.close()
 
     x = Shown([todo(("one\na second line", "done"), ("two\n\nmore", "doing")), wait("a"), todo(), wait("b"), {"content": "cleared it"}], rows=30, cols=80)
@@ -6477,7 +6481,7 @@ def plan_panel():
     x.go_on("a")
     ok = x.has(" \u00b7 plan +cleared", " . run +until \\[ -e b .*") and not any("0 of" in l or "(0/0" in l or "\u25cb" in l for l in x.lines())
     x.go_on("b")
-    check("plan: an empty list clears it", ok and x.has("   \u2500\u2500 done \u00b7 4 calls \u2500.*"), x.lines())
+    check("plan: an empty list clears it", ok and x.has("   \u2500\u2500 done \u00b7 4 calls \u00b7 (?!plan).*"), x.lines())
     x.close()
 
     long = "keep the line ends of a file whose lines end in CRLF when only some of its lines are changed"
@@ -6501,7 +6505,7 @@ def plan_panel():
     x.go_on("c")
     ok = x.has("     %s keep .* 2s" % turning)
     x.go_on("d")
-    check("plan: then it turns, and the same list sent again is not counted as a change", ok and x.has("   \u2500\u2500 done \u00b7 3 calls \u2500.*"), x.lines())
+    check("plan: then it turns, and the same list sent again is not counted as a change", ok and x.has("   \u2500\u2500 done \u00b7 3 calls \u00b7 (?!plan).*"), x.lines())
     x.close()
 
     x = Shown([todo(("run tests", "doing"), ("run tests", "pending")), wait("a"), todo(("run tests", "done"), ("run tests", "doing")), wait("b"), {"content": "ok"}], rows=30, cols=80)

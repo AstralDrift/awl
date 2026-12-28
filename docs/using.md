@@ -213,7 +213,9 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 - A status line under the prompt shows the model, context use (amber from 60%; red from 80%, near
   the context reset), the mode, “approve safe” beside it after `/approve safe`, “network on” after `/network on`, and the git branch (`AWL_STATUS`).
 - Each turn ends with one row: done, stopped or failed, the number of calls, the files and lines
-  changed, how much of the checklist is done (`plan 3 of 5`) when the turn changed it, and the time (in `behind` also the context and tokens). A turn of 15 s or more that ends after the terminal reported it lost the focus rings
+  changed, how much of the checklist is done (`plan 3 of 5`) when the turn changed it, the model, the mode, the speed and the time (in `behind` also the context and tokens).
+  The speed (`278 tok/s`) is the turn's output tokens over the time the model took to generate them: the wait for the first token, the tools
+  and your answers do not count, nor do subagents. It is missing when the server gives no token counts. In a narrow window the mode goes first, then the context, then the model. A turn of 15 s or more that ends after the terminal reported it lost the focus rings
   the bell and sends a desktop notification (`notify-send`, "awl finished: “task” after 42s"); so
   does an approval question asked then ("awl asks: allow? …"). A terminal that sends no focus
   reports (tmux without `focus-events on`) never counts as away; there an approval left 30 s

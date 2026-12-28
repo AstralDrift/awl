@@ -1211,10 +1211,39 @@ fn requestTail(o: *Buf, r: Rec) void {
 /// request (`ms`) instead when that window cannot hold them: reasoning the server did not stream
 /// (`hidden`), or over 3000 tok/s, a burst of tokens generated before they were sent (a buffering
 /// proxy, a call sent whole). null for one token or none.
-fn tokRate(ms: u64, ttft: u64, last: u64, out: u64, hidden: bool) ?u64 {
-    if (out < 2 or ms == 0) return null;
-    if (!hidden and last > ttft and (out - 1) * 1000 <= 3000 * (last - ttft)) return (out - 1) * 1000 / (last - ttft);
-    return out * 1000 / ms;
+pub fn tokRate(ms: u64, ttft: u64, last: u64, out: u64, hidden: bool) ?u64 {
+    var speed = Speed{};
+    speed.add(ms, ttft, last, out, hidden);
+    return speed.rate();
+}
+
+pub const Speed = struct {
+    tokens: u64 = 0,
+    ms: u64 = 0,
+
+    pub fn add(s: *Speed, ms: u64, ttft: u64, last: u64, out: u64, hidden: bool) void {
+        if (out < 2 or ms == 0) return;
+        const streamed = !hidden and last > ttft and (out - 1) * 1000 <= 3000 * (last - ttft);
+        s.tokens += if (streamed) out - 1 else out;
+        s.ms += if (streamed) last - ttft else ms;
+    }
+
+    pub fn rate(s: Speed) ?u64 {
+        return if (s.ms == 0) null else s.tokens * 1000 / s.ms;
+    }
+};
+
+test "Speed: a turn's requests weigh by the time each took to generate, and one that cannot be measured adds nothing" {
+    var s = Speed{};
+    try std.testing.expectEqual(@as(?u64, null), s.rate());
+    s.add(5000, 1000, 2000, 1, false);
+    try std.testing.expectEqual(@as(?u64, null), s.rate());
+    s.add(9000, 8000, 9000, 101, false);
+    try std.testing.expectEqual(@as(?u64, 100), s.rate());
+    s.add(4000, 1000, 4000, 901, false);
+    try std.testing.expectEqual(@as(?u64, 250), s.rate());
+    s.add(1000, 990, 991, 500, false);
+    try std.testing.expectEqual(@as(?u64, 300), s.rate());
 }
 
 test "tokRate: the window from the first token to the last, or the whole request when it cannot hold them" {

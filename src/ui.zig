@@ -1506,9 +1506,17 @@ fn stateLine(b: *Buf, w: usize) void {
     ruled(b, @min(ledger.measure(w + 1), @as(usize, if (sys.termRows() > 8) 103 else 40)), word, role, true, if (s.len > 0) s[" · ".len..] else "", time);
 }
 
+fn ruledRoom(m: usize) usize {
+    return m -| @as(usize, if (m < 24) 1 else 10);
+}
+
+fn ruledHead(word: []const u8, chip: bool) usize {
+    return word.len + @as(usize, if (chip) 5 else 9);
+}
+
 fn ruled(b: *Buf, m: usize, word: []const u8, role: look.Role, chip: bool, about: []const u8, clock: []const u8) void {
     const time = if (m < 24) "" else clock;
-    const most = m -| @as(usize, if (m < 24) 1 else 10);
+    const most = ruledRoom(m);
     var l = Buf.init(4096);
     defer l.free();
     if (chip) l.print("  {s} {s} {s}", .{ look.chip(role), word, reset() }) else l.print("   {s}── {s}{s}", .{ sty(.faint), styBold(role), word });
@@ -3274,7 +3282,7 @@ fn outRow(s: []const u8, w: usize) []const u8 {
 
 /// Behind the scenes, after a model request: its tokens, the share the server had cached, how full the
 /// context is, the time to the first token and in all, and the speed between the first and the last.
-pub fn requestFacts(r: struct { purpose: []const u8, in: u64, cached: u64, out: u64, estimated: bool, limit: u64, ms: u64, first_ms: ?u64, last_ms: u64, failed: ?[]const u8 }) void {
+pub fn requestFacts(r: struct { purpose: []const u8, in: u64, cached: u64, out: u64, estimated: bool, limit: u64, ms: u64, first_ms: ?u64, last_ms: u64, hidden: bool, failed: ?[]const u8 }) void {
     if (view != .behind or oneshot) return;
     begin();
     const tokens = @import("agent.zig").fmtTokens;
@@ -3288,7 +3296,7 @@ pub fn requestFacts(r: struct { purpose: []const u8, in: u64, cached: u64, out: 
     if (r.out > 0) o.print("  {s}{s} out", .{ about, tokens(r.out, &tb) });
     if (r.limit > 0 and r.in > 0) o.print("  context {d}%", .{(r.in + r.out) * 100 / r.limit});
     if (r.first_ms) |f| o.print("  first {d:.2}s", .{@as(f64, @floatFromInt(f)) / 1e3});
-    if (r.first_ms) |f| if (r.out > 1 and r.last_ms > f) o.print("  {d} tok/s", .{r.out * 1000 / (r.last_ms - f)});
+    if (r.first_ms) |f| if (!r.estimated) if (@import("log.zig").tokRate(r.ms, f, r.last_ms, r.out, r.hidden)) |v| o.print("  {d} tok/s", .{v});
     sep(.row);
     printRow(.{ .role = if (r.failed != null) .you else .quiet, .verb = if (r.purpose.len > 0 and r.purpose.len < 9) r.purpose else "model", .text = o.items(), .text_role = .quiet, .ms = r.ms });
     flush();
@@ -3303,7 +3311,30 @@ fn cut(s: []const u8, w: usize) []const u8 {
 
 pub const End = enum { done, stopped, failed, steps, deadline, budget };
 
-pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
+pub const By = struct {
+    model: []const u8 = "",
+    mode: []const u8 = "",
+    rate: ?u64 = null,
+    context: []const u8 = "",
+    tokens: []const u8 = "",
+
+    pub fn add(by: By, b: *Buf, room: usize) void {
+        var rb: [32]u8 = undefined;
+        const rate = if (by.rate) |v| std.fmt.bufPrint(&rb, "{d} tok/s", .{v}) catch "" else "";
+        const name = by.model[if (std.mem.lastIndexOfScalar(u8, by.model, '/')) |i| i + 1 else 0..];
+        var items = [_][]const u8{ fit.row(name, 32), by.mode, rate, by.context, by.tokens };
+        const model, const mode, const context = .{ 0, 1, 3 };
+        const start = b.len;
+        for ([_]?usize{ mode, context, model, null }) |least| {
+            b.truncate(start);
+            for (items) |x| if (x.len > 0) b.print("{s}{s}", .{ if (b.len > 0) " · " else "", x });
+            if (cellsOf(b.items()) <= room) return;
+            items[least orelse return] = "";
+        }
+    }
+};
+
+pub fn status(end: End, secs: f64, files: usize, by: By) void {
     if (oneshot) return;
     begin();
     var b = Buf.init(4096);
@@ -3316,20 +3347,27 @@ pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
         b.print("{s}plan {d} of {d}", .{ if (b.len > 0) " · " else "", c[0], c[1] });
     }
     plan_moved = false;
-    if (view == .behind and extra.len > 0) b.print("{s}{s}", .{ if (b.len > 0) " · " else "", extra });
-    var tb: [16]u8 = undefined;
-    const time = if (secs < 9.95) ledger.secs(&tb, @intFromFloat(secs * 1000)) else ledger.clock(&tb, @intFromFloat(secs + 0.5));
-    var o = Buf.init(8192);
-    defer o.free();
     const good = end == .done;
-    ruled(&o, ledger.measure(sys.termCols()), switch (end) {
+    const word = switch (end) {
         .done => "done",
         .stopped => "STOPPED",
         .failed => "FAILED",
         .steps => "OUT OF STEPS",
         .deadline => "OUT OF TIME",
         .budget => "OUT OF TOKENS",
-    }, if (good) .ok else if (end == .failed) .bad else .you, !good, b.items(), time);
+    };
+    const m = ledger.measure(sys.termCols());
+    var shown = by;
+    if (view != .behind) {
+        shown.context = "";
+        shown.tokens = "";
+    }
+    shown.add(&b, ruledRoom(m) -| ruledHead(word, !good));
+    var tb: [16]u8 = undefined;
+    const time = if (secs < 9.95) ledger.secs(&tb, @intFromFloat(secs * 1000)) else ledger.clock(&tb, @intFromFloat(secs + 0.5));
+    var o = Buf.init(8192);
+    defer o.free();
+    ruled(&o, m, word, if (good) .ok else if (end == .failed) .bad else .you, !good, b.items(), time);
     retryOver(null);
     over = true;
     sep(.open);
