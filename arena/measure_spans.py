@@ -536,7 +536,7 @@ def cases(box, awl, srv):
 def measure(o, box):
     awl = os.path.abspath(o.awl)
     if not os.access(awl, os.X_OK) or os.path.isdir(awl):
-        die("no awl at %s: build it (zig build -Doptimize=ReleaseSmall) or name it" % awl)
+        die("no awl at %s: build it (zig build) or name it" % awl)
     # a copy: a build that replaces the binary meanwhile does not change what is measured
     awl = shutil.copy(awl, os.path.join(box, "awl"))
     version = subprocess.run([awl, "--version"], env={"HOME": box, "PATH": os.environ["PATH"]}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)

@@ -22,6 +22,7 @@ const marked = @import("marked.zig");
 const skills = @import("skills.zig");
 const selcopy = @import("selcopy.zig");
 const terminal = @import("terminal.zig");
+const contain = @import("contain.zig");
 
 var orig: linux.termios = undefined;
 var have_orig = false;
@@ -146,14 +147,14 @@ fn catchStop() void {
     if (linux.errno(linux.sigaction(.TSTP, null, &was)) != .SUCCESS or was.handler.handler == linux.SIG.IGN) return;
     reports = true;
     stop_pid = linux.getpid();
-    setStop(.{ .handler = &stopping });
+    setStop(.{ .handler = &contain.handler(stopping) });
 }
 
 fn setStop(handler: @FieldType(linux.Sigaction, "handler")) void {
     _ = linux.sigaction(.TSTP, &.{ .handler = handler, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART }, null);
 }
 
-fn stopping(_: linux.SIG) callconv(.c) void {
+fn stopping(_: linux.SIG) void {
     const ours = reports and linux.getpid() == stop_pid and terminal.inFront();
     if (ours) tell("\x1b[?1004l\x1b[?2004l", screen.mouse_off);
     const stops = terminal.stops;
@@ -162,7 +163,7 @@ fn stopping(_: linux.SIG) callconv(.c) void {
     var set = linux.sigemptyset();
     linux.sigaddset(&set, .TSTP);
     _ = linux.sigprocmask(linux.SIG.UNBLOCK, &set, null);
-    setStop(.{ .handler = &stopping });
+    setStop(.{ .handler = &contain.handler(stopping) });
     if (ours and terminal.stops == stops) tell("\x1b[?1004h\x1b[?2004h", screen.mouse_on);
 }
 

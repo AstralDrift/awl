@@ -11,8 +11,8 @@ Antigravity's agy CLI is installed ([agy.md](agy.md)), quota when a model accoun
 when you name one ([advisor.md](advisor.md)), and the tools of your MCP servers ([settings.md](settings.md#mcp-servers)). There is no search tool: the model
 searches with grep, rg or find through bash. awl itself is one static binary with no libc, with
 its own TLS and DNS; `zig build check` holds it to a 3 ms start and 8 MB of memory (measured
-for the v0.7.0 release: 0.2 ms, 1.4 MB idle and 2.2 MB peak over 50 turns, without the commands it runs;
-the program is 1.4 MB for x86_64).
+on 2026-12-28: 0.2 ms, 2.7 MB idle and 4.5 MB peak over 50 turns, without the commands it runs;
+the program is 3.6 MB for x86_64).
 
 When a normal reply ends the run, awl reports how many items remain open on the
 last checklist the model set during that run. A headless run also warns if it

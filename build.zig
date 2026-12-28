@@ -2,8 +2,8 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize_arg = b.option(std.builtin.OptimizeMode, "optimize", "Default ReleaseSmall (Debug for `zig build test`)");
-    const optimize = optimize_arg orelse .ReleaseSmall;
+    const optimize_arg = b.option(std.builtin.OptimizeMode, "optimize", "Default ReleaseSafe (Debug for `zig build test`)");
+    const optimize = optimize_arg orelse .ReleaseSafe; // about twice ReleaseSmall's size, for a build that stops at an overflow or a bad index
     const release = optimize != .Debug;
 
     // `awl --version` prints the version from build.zig.zon and the commit it was built from:
@@ -31,7 +31,7 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "awl", .root_module = mod });
     b.installArtifact(exe);
 
-    // zig build release: the published binaries. Baseline CPU and ReleaseSmall whatever
+    // zig build release: the published binaries. Baseline CPU and ReleaseSafe whatever
     // -Dtarget/-Dcpu/-Doptimize say, so the bytes depend only on the source and the Zig
     // version (scripts/release.sh pins it). zig-out/release/awl-linux-{x86_64,aarch64}.
     // Beside each, awl-linux-<arch>.debug: the same link with its symbols and DWARF, for
@@ -45,7 +45,7 @@ pub fn build(b: *std.Build) void {
         const rel_mod = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux, .cpu_model = .baseline }),
-            .optimize = .ReleaseSmall,
+            .optimize = .ReleaseSafe,
             .strip = false,
             .unwind_tables = .none,
             .single_threaded = true,
@@ -67,8 +67,7 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run.addArgs(args);
     b.step("run", "Run awl").dependOn(&run.step);
 
-    // Unit tests build in Debug unless -Doptimize says otherwise: ReleaseSmall turns off the
-    // overflow, bounds and `unreachable` checks, so a bug a test hits would pass silently.
+    // Unit tests build in Debug unless -Doptimize says otherwise: it compiles faster, and a panic prints a stack trace.
     const test_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,

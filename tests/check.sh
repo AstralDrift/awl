@@ -23,6 +23,8 @@ ok "static"
 if file "$B" | grep -q 'not stripped'; then
   echo "skip unwind tables and short panic (Debug build)"
 else
+  grep -q 'integer overflow' "$B" || fail "no runtime checks in a release binary (build.zig: ReleaseSafe)"
+  ok "runtime checks"
   # A program header, not a section: the shipped awl-linux-* file has no section headers.
   if command -v readelf >/dev/null; then
     ! readelf -lW "$B" | grep -q GNU_EH_FRAME || fail "unwind tables (PT_GNU_EH_FRAME) in a release binary"

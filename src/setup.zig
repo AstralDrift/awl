@@ -12,6 +12,7 @@ const session = @import("session.zig");
 const settings = @import("settings.zig");
 const tools = @import("tools.zig");
 const top = @import("main.zig");
+const contain = @import("contain.zig");
 const Buf = @import("buf.zig").Buf;
 
 const usage =
@@ -445,7 +446,7 @@ const Stopped = error{Stopped};
 var before_hidden: linux.termios = undefined;
 var hidden: linux.termios = undefined;
 
-fn showTyping(_: linux.SIG) callconv(.c) void {
+fn showTyping(_: linux.SIG) void {
     _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
     sys.exit(130);
 }
@@ -454,14 +455,14 @@ fn onStop(handler: @FieldType(linux.Sigaction, "handler")) void {
     _ = linux.sigaction(.TSTP, &.{ .handler = handler, .mask = linux.sigemptyset(), .flags = linux.SA.RESTART }, null);
 }
 
-fn stopShown(_: linux.SIG) callconv(.c) void {
+fn stopShown(_: linux.SIG) void {
     _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
     onStop(.{ .handler = linux.SIG.DFL });
     _ = linux.kill(linux.getpid(), .TSTP);
     var set = linux.sigemptyset();
     linux.sigaddset(&set, .TSTP);
     _ = linux.sigprocmask(linux.SIG.UNBLOCK, &set, null);
-    onStop(.{ .handler = &stopShown });
+    onStop(.{ .handler = &contain.handler(stopShown) });
     if (linux.errno(linux.tcsetattr(sys.stdin, .NOW, &hidden)) != .SUCCESS) showTyping(.TSTP);
 }
 
@@ -479,7 +480,7 @@ fn typedHidden(buf: []u8, comptime question: []const u8, a: anytype) Stopped![]c
     if (linux.errno(linux.tcgetattr(sys.stdin, &before_hidden)) != .SUCCESS) return error.Stopped;
     const signals = [_]linux.SIG{ .INT, .TERM, .HUP, .QUIT };
     var were: [signals.len]linux.Sigaction = undefined;
-    for (signals, &were) |g, *was| _ = linux.sigaction(g, &.{ .handler = .{ .handler = &showTyping }, .mask = linux.sigemptyset(), .flags = 0 }, was);
+    for (signals, &were) |g, *was| _ = linux.sigaction(g, &.{ .handler = .{ .handler = &contain.handler(showTyping) }, .mask = linux.sigemptyset(), .flags = 0 }, was);
     defer for (signals, &were) |g, *was| {
         _ = linux.sigaction(g, was, null);
     };
@@ -489,7 +490,7 @@ fn typedHidden(buf: []u8, comptime question: []const u8, a: anytype) Stopped![]c
     defer _ = linux.tcsetattr(sys.stdin, .NOW, &before_hidden);
     var stop: linux.Sigaction = undefined;
     const stops = linux.errno(linux.sigaction(.TSTP, null, &stop)) == .SUCCESS and stop.handler.handler != linux.SIG.IGN;
-    if (stops) onStop(.{ .handler = &stopShown });
+    if (stops) onStop(.{ .handler = &contain.handler(stopShown) });
     defer if (stops) onStop(.{ .handler = linux.SIG.DFL });
     defer put("\n");
     say(question, a);

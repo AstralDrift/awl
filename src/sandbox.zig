@@ -414,7 +414,7 @@ noinline fn walkSettings(p: []const u8, at: *[4400]u8, make: bool) ?Settings {
         kind = kindOf(at[0..n]);
         if (could and (kind == 0 or kind == linux.S.IFLNK)) could = changeable(if (up == 0) "/" else at[0..up]);
         if (kind == 0 and could and make) {
-            var zb: [4200]u8 = undefined;
+            var zb: [4200]u8 = sys.unfilled(4200);
             _ = linux.mkdirat(linux.AT.FDCWD, sys.z(&zb, at[0..n]), 0o700);
             kind = kindOf(at[0..n]);
             if (kind == 0 and could) return unsure(at[0..n], "cannot be made, in a folder commands can write");
@@ -1371,7 +1371,7 @@ fn guardedAt(buf: []u8, g: []const u8) ?[]const u8 {
 
 /// What the link `p` says; null when it is no link or does not fit.
 fn readLink(p: []const u8, out: []u8) ?[]const u8 {
-    var zb: [4200]u8 = undefined;
+    var zb: [4200]u8 = sys.unfilled(4200);
     if (out.len == 0 or p.len >= zb.len) return null;
     const rc = linux.readlink(sys.z(&zb, p), out.ptr, out.len);
     return if (linux.errno(rc) == .SUCCESS and rc < out.len) out[0..rc] else null;
@@ -1381,7 +1381,7 @@ const no_link = 0;
 fn folderLink(p: []const u8) u64 {
     const d = std.fs.path.dirname(p) orelse return no_link;
     if (std.mem.eql(u8, d, root) or std.mem.eql(u8, d, gitdir)) return no_link;
-    var b: [4096]u8 = undefined;
+    var b: [4096]u8 = sys.unfilled(4096);
     return std.hash.Wyhash.hash(0, readLink(d, &b) orelse return no_link) | 1;
 }
 
@@ -1446,7 +1446,7 @@ fn made(g: []const u8, p: []const u8) bool {
 }
 
 fn inRoot(name: []const u8) bool {
-    var pb: [4200]u8 = undefined;
+    var pb: [4200]u8 = sys.unfilled(4200);
     return kindOf(std.fmt.bufPrint(&pb, "{s}{s}", .{ root, name }) catch return false) != 0;
 }
 
@@ -1464,8 +1464,8 @@ pub fn allowGuarded(p: []const u8) void {
 /// Nothing of the model's ran since the last sweep: what changed since is the user's doing.
 fn adopt() void {
     if (!on) return;
-    var pb: [4200]u8 = undefined;
-    var lb: [2048]u8 = undefined;
+    var pb: [4200]u8 = sys.unfilled(4200);
+    var lb: [2048]u8 = sys.unfilled(2048);
     for (guarded, &absent, &links, 0..) |g, *a, *l, i| {
         if (!a.* and !had[i]) continue; // (git's files where there was no repository)
         const p = guardedAt(&pb, g) orelse continue;
@@ -1548,8 +1548,8 @@ pub fn sweepGuarded(moved: *[guarded.len][]const u8, stuck: *[guarded.len][]cons
     defer if (n_back.* > 0) stop();
     var n: usize = 0;
     for (guarded, absent, &links, 0..) |g, a, *l, i| {
-        var pb: [4200]u8 = undefined;
-        var qb: [4300]u8 = undefined;
+        var pb: [4200]u8 = sys.unfilled(4200);
+        var qb: [4300]u8 = sys.unfilled(4300);
         changed[i] = false;
         const p = sys.z(&pb, guardedAt(pb[0 .. pb.len - 1], g) orelse continue);
         if (away[i] and made(g, p)) {
@@ -2360,7 +2360,7 @@ fn maskTmpSockets(a: *Args) void {
 fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) void {
     var ub: [64]u8 = undefined;
     const run_user = std.fmt.bufPrint(&ub, "/run/user/{d}", .{linux.getuid()}) catch "";
-    var zb: [1024]u8 = undefined;
+    var zb: [1024]u8 = sys.unfilled(1024);
     const dfd_rc = linux.open(sys.z(&zb, dir), .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
     if (linux.errno(dfd_rc) != .SUCCESS) {
         if (mine and linux.errno(dfd_rc) == .ACCES and !keptIn(dir) and linux.errno(linux.access(sys.z(&zb, dir), linux.X_OK)) == .SUCCESS) a.addAll(&.{ "--tmpfs", a.zs.z(dir) });
@@ -2377,7 +2377,7 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) vo
         return a.addAll(&.{ "--perms", a.zs.z(std.fmt.bufPrint(&mb, "{o:0>4}", .{mode}) catch unreachable), "--tmpfs", a.zs.z(dir) });
     }
     _ = linux.lseek(dfd, 0, linux.SEEK.SET);
-    var b: [4096]u8 align(8) = undefined;
+    var b: [4096]u8 align(8) = sys.unfilled(4096);
     // Every entry: stopping early would leave the sockets after that point reachable.
     while (true) {
         const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch return;
@@ -2390,13 +2390,13 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) vo
             if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..") or std.mem.eql(u8, name, ".X11-unix") or std.mem.eql(u8, name, ".ICE-unix")) continue;
             // /run/A/B/C/NAME is at most 1028 bytes; a path that does not fit (a /var/run of its
             // own behind a long one) is a refusal, never a socket left reachable
-            var pb: [1280]u8 = undefined;
+            var pb: [1280]u8 = sys.unfilled(1280);
             var p: []const u8 = std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, name }) catch {
                 a.overflow = true;
                 continue;
             };
             var kind = e.type;
-            var lb: [4096]u8 = undefined;
+            var lb: [4096]u8 = sys.unfilled(4096);
             if (kind == linux.DT.LNK and mine and !kept(p)) {
                 var st: linux.Statx = undefined;
                 var nb: [256]u8 = undefined;
@@ -2426,7 +2426,7 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) vo
 /// The open folder `dfd` holds at least one entry and every entry is a socket. Stops at the
 /// first that is not.
 fn onlySockets(dfd: i32) bool {
-    var b: [4096]u8 align(8) = undefined;
+    var b: [4096]u8 align(8) = sys.unfilled(4096);
     var any = false;
     while (true) {
         const got = sys.check(linux.getdents64(dfd, &b, b.len)) catch return false;
@@ -2556,8 +2556,8 @@ var term_blind = false;
 /// `at` is one of tmux's folders with an empty one over it (`above`: or a folder that holds one).
 fn termCovered(at: []const u8, above: bool) bool {
     for (2..4) |i| {
-        var tb: [4200]u8 = undefined;
-        var rb: [4096]u8 = undefined;
+        var tb: [4200]u8 = sys.unfilled(4200);
+        var rb: [4096]u8 = sys.unfilled(4096);
         if (!term_cover[i]) continue;
         const r = resolve(termAt(i, &tb) orelse continue, &rb);
         if (std.mem.eql(u8, r, at) or (above and under(r, at))) return true;
@@ -2615,13 +2615,13 @@ fn terms(a: ?*Args, ino: i32) bool {
     term_blind = false;
     var new = false;
     for (0..term_n) |i| {
-        var b: [4200]u8 = undefined;
+        var b: [4200]u8 = sys.unfilled(4200);
         const p = termAt(i, &b) orelse continue;
-        var rb: [4096]u8 = undefined;
+        var rb: [4096]u8 = sys.unfilled(4096);
         if (term_cover[i]) continue;
         const up = resolve(std.fs.path.dirname(p) orelse continue, &rb);
         for (2..4) |k| {
-            var cb: [4200]u8 = undefined;
+            var cb: [4200]u8 = sys.unfilled(4200);
             if (term_cover[k]) if (termAt(k, &cb)) |c| if (under(p, c)) break;
         } else {
             if (std.mem.eql(u8, up, "/nonexistent")) term_blind = true;
@@ -3016,7 +3016,7 @@ pub var ended: enum { no, restarted, replaced, terminal, died } = .no;
 fn readTable(b: *@import("buf.zig").Buf) void {
     b.len = 0;
     while (true) {
-        var rb: [8192]u8 = undefined;
+        var rb: [8192]u8 = sys.unfilled(8192);
         // (awl and its watcher share the file's offset)
         const n = linux.pread(table, &rb, rb.len, @intCast(b.len));
         if (linux.errno(n) != .SUCCESS or n == 0) return;
@@ -3373,7 +3373,7 @@ fn watchWay(ino: i32, p: []const u8) void {
     for (1..p.len + 1) |e| {
         if (e < p.len and p[e] != '/') continue;
         const d = std.fs.path.dirname(p[0..e]) orelse "/";
-        var zb: [4200]u8 = undefined;
+        var zb: [4200]u8 = sys.unfilled(4200);
         if (rawWritable(d) or under(d, gitdir)) watchDir(ino, sys.z(&zb, d), linux.IN.MOVED_FROM);
     }
 }
@@ -4147,11 +4147,11 @@ pub fn realPath(abs: []const u8, out: []u8) struct { text: []const u8, leads_the
             var lb: [64]u8 = undefined;
             const link = std.fmt.bufPrint(&lb, "/proc/self/fd/{d}", .{fd}) catch unreachable;
             var zb: [64]u8 = undefined;
-            var jb: [8192]u8 = undefined;
+            var jb: [8192]u8 = sys.unfilled(8192);
             const rc = linux.readlink(sys.z(&zb, link), &jb, jb.len);
             if (linux.errno(rc) != .SUCCESS) return .{ .text = "/nonexistent", .leads_there = false };
             var n: usize = rc;
-            var pb: [4097]u8 = undefined;
+            var pb: [4097]u8 = sys.unfilled(4097);
             const leads_there = n < pb.len and sameFile(fd, sys.z(&pb, jb[0..n]));
             const rest = abs[cut..];
             if (n == 1 and rest.len > 0) n = 0; // "/" + "/rest"
@@ -4161,7 +4161,7 @@ pub fn realPath(abs: []const u8, out: []u8) struct { text: []const u8, leads_the
         } else |_| {}
         if (cut == 0) return .{ .text = normalize(abs, "/", out), .leads_there = true };
         if (cut == abs.len) { // the leaf is missing: is it a dangling symlink?
-            var zb: [4096]u8 = undefined;
+            var zb: [4096]u8 = sys.unfilled(4096);
             var tb: [8]u8 = undefined;
             if (linux.errno(linux.readlink(sys.z(&zb, abs), &tb, tb.len)) == .SUCCESS) return .{ .text = "/nonexistent", .leads_there = false };
         }
@@ -4341,6 +4341,17 @@ pub fn normalize(path: []const u8, cwd: []const u8, out: []u8) []const u8 {
 }
 
 const t = std.testing;
+
+test "realPath: the longest path the kernel takes stays whole, and one longer than every buffer leads nowhere" {
+    var out: [8192]u8 = undefined;
+    var long: [9000]u8 = @splat('a');
+    var i: usize = 0;
+    while (i < long.len) : (i += 200) long[i] = '/';
+    for ([_]usize{ 199, 4094, 4095 }) |n| try t.expectEqualStrings(long[0..n], realPath(long[0..n], &out).text);
+    const none = realPath(&long, &out);
+    try t.expectEqualStrings("/nonexistent", none.text);
+    try t.expect(!none.leads_there);
+}
 
 test "realPath: a removed folder's text leads nowhere, and a folder with that very name is one" {
     var gb: [64]u8 = undefined;

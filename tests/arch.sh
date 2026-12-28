@@ -8,7 +8,7 @@ PART=${1:-}
 case $PART in core | tui | sandbox) ;; *) echo "arch: no part '$PART' (core, tui, sandbox)" >&2; exit 2 ;; esac
 HERE=$(cd "$(dirname "$0")/.." && pwd -P)
 ZIG=$(realpath "${2:-$(dirname "$(realpath "$(command -v zig)")")}")
-[ -x "$HERE/zig-out/bin/awl" ] || { echo "arch: no zig-out/bin/awl: run zig build -Doptimize=ReleaseSmall" >&2; exit 2; }
+[ -x "$HERE/zig-out/bin/awl" ] || { echo "arch: no zig-out/bin/awl: run zig build" >&2; exit 2; }
 
 # /home is a volume, so on the host's own file system as a home is; /tmp is in memory, as on Arch
 exec docker run --rm --init --privileged --add-host awl-e2e.test:127.0.0.1 --tmpfs /tmp:exec,mode=1777 \

@@ -29,6 +29,7 @@ auth.test.AWL_KEY_CMD: the first line, fetched again on force
 auth.test.run: Ctrl-C ends a command that closed its output and goes on
 auth.test.run: Ctrl-C right after the start ends the command
 auth.test.what a key command writes to stderr is shown without the key in use or any other key
+contain.test.a panic outside, in awl's own code within a contained call, or in a signal handler ends the process
 dash.test.a deleted session's title is said whole when its tabs and accents show as more bytes than a title has
 dash.test.a status file seen before its first line is read again once it has one
 dash.test.the preview of a prompt whose message is not in view withholds a key right behind a pasted slash
@@ -95,7 +96,8 @@ session.test.usageSince: a count too large for any model adds up to more, never 
 sys.test.a descriptor of the caller's is kept and marked, with close_range and without, whatever its number
 sys.test.poll and nap take as long as asked, whatever signals arrive meanwhile
 terminal.test.terminal: an ESC held at the end of a full read is given with what comes next
-tls.test.tls: a CA file that holds only expired roots is no bundle
+tls.test.a certificate that ends too early fails the handshake; the next one starts afresh, and nothing is read from the failed one
+tls.test.tls: a CA file that holds only expired roots, or only certificates that end too early, is no bundle
 tools.test.AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox
 tools.test.Log: what a full disk does not take is marked where it is missing, once there is room for the mark
 tools.test.Log: what is over 64 MB keeps its first and last 32 MB in order, read while it grows and at its end

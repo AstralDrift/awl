@@ -18,6 +18,7 @@ const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
 const fit = @import("fit.zig");
 const gitlogin = @import("gitlogin.zig");
+const contain = @import("contain.zig");
 const propose = @import("propose.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
@@ -2796,9 +2797,9 @@ const mapped = struct {
     var cut = false;
     var fd: sys.fd_t = -1;
     var size: u64 = 0;
-    const act = linux.Sigaction{ .handler = .{ .sigaction = &onBus }, .mask = linux.sigemptyset(), .flags = linux.SA.SIGINFO };
+    const act = linux.Sigaction{ .handler = .{ .sigaction = &contain.handlerWithInfo(onBus) }, .mask = linux.sigemptyset(), .flags = linux.SA.SIGINFO };
 
-    fn onBus(_: linux.SIG, si: *const linux.siginfo_t, _: ?*anyopaque) callconv(.c) void {
+    fn onBus(si: *const linux.siginfo_t) void {
         const page = std.mem.alignBackward(usize, @intFromPtr(si.fields.sigfault.addr), std.heap.pageSize());
         cut = page >= at and page < end and linux.errno(linux.mmap(@ptrFromInt(page), end - page, .{ .READ = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true }, -1, 0)) == .SUCCESS;
         if (cut) return;

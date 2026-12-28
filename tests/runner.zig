@@ -21,6 +21,15 @@ pub const Clock = struct {
 pub var clock: Clock = .{};
 /// src/fake.zig puts a function here that says which fake is still switched on, and switches it off
 pub var leftFake: ?*const fn () ?[]const u8 = null;
+/// src/contain.zig puts a function here that goes back to the call that contains the panic, if there is one
+pub var beforePanic: *const fn ([]const u8) void = &nothingContained;
+pub const panic = std.debug.FullPanic(struct {
+    fn panicked(msg: []const u8, from: ?usize) noreturn {
+        beforePanic(msg);
+        std.debug.defaultPanic(msg, from);
+    }
+}.panicked);
+fn nothingContained(_: []const u8) void {}
 
 const Moment = struct { name: []const u8, sec: u64 };
 const moments = [_]Moment{ // the first is the one every test gets

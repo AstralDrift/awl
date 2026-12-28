@@ -28,7 +28,7 @@ source and the Zig version, so you can rebuild a release and compare:
     scripts/release.sh    # fetches Zig 0.16.0 from ziglang.org, checks its sha256, runs `zig build release`
     cat zig-out/release/SHA256SUMS
 
-`zig build release` builds both binaries with Zig 0.16.0, ReleaseSmall, `-Dcpu=baseline`, static
+`zig build release` builds both binaries with Zig 0.16.0, ReleaseSafe, `-Dcpu=baseline`, static
 with no libc. That gives the same bytes as `zig build -Dtarget=<arch>-linux -Dcpu=baseline` and as
 a cross build from any host. A plain `zig build` targets your own CPU, so its bytes differ.
 `awl --version` prints the version and commit (`awl X.Y.Z (COMMIT)`); without git the build has
@@ -46,13 +46,41 @@ may not match when the `.debug` is from another build. In the Release workflow's
 `tests/check.sh` checks on each runner, before upload, that the binary is the `.debug` file's
 first bytes and that its build-id is that hash.
 
+## Runtime checks
+
+awl is built with Zig's runtime checks on (ReleaseSafe). When a number overflows or an index lies outside its buffer, awl stops with one
+line, `awl: panic: …`, and exit code 134; without the checks it would go on with a wrong number or with memory that is not
+its own. The conversation is in its session file as far as it came: `awl -c` in the same
+folder goes on with it.
+
+A failed check inside the TLS client of Zig's standard library, which reads what a server sends before awl knows who the
+server is, ends that connection and not awl (`src/contain.zig`). During the handshake it is a TLS error, as a wrong
+certificate is: `awl -p` says so and ends, fetch fails and the session goes on. After the handshake the connection counts as closed by the
+server, and awl tries again as after any lost connection. A damaged certificate in a CA file is passed over. A check that
+fails in awl's own code while it waits for that server, or in a signal handler, still stops awl. Only failed checks are
+caught, not a crash of another kind.
+
+Measured on 2026-12-28 on one x86_64 machine, the same source built both ways:
+
+| | with the checks | without (ReleaseSmall) |
+|---|---:|---:|
+| Program, a plain `zig build` | 3,749,536 bytes | 1,972,368 bytes |
+| Start, all but the network | 1.7 ms | 1.2 ms |
+| Memory, idle | 2.7 MB | 1.8 MB |
+| Memory, peak over 50 turns | 4.5 MB | 3.1 MB |
+| Between model calls, with two commands in the sandbox | 6.3 ms | 6.2 ms |
+| CPU time of a turn that reads a small file | 0.23 ms | 0.18 ms |
+
+Zig fills a `var x: [N]u8 = undefined` when the checks are on. Where that takes time, `sys.unfilled(N)` leaves the
+buffer as it is; its bounds are checked all the same.
+
 ## Checks
 
 | Command | What it checks | Where it runs |
 |---|---|---|
 | `zig build lint` | `zig fmt`, the `== {}` and test-import rules, the Zig version matches in its four places, shellcheck, ruff (pyflakes), actionlint | CI `lint` job; locally, `mise install` gives the pinned tools |
 | `zig build test` | unit tests in Debug (overflow, bounds and `unreachable` checks on) | CI on x86_64; on aarch64 nightly and by hand |
-| `zig build check` | static binary, startup under 3 ms, peak RSS under 8 MB; a release binary with no unwind tables, and with its `.debug` file from the same link and a build-id from its bytes; reports size and idle RSS (size is not a gate) | CI, numbers in each run's summary; the Release workflow, on the binaries it publishes |
+| `zig build check` | static binary, startup under 3 ms, peak RSS under 8 MB; a release binary with runtime checks and no unwind tables, and with its `.debug` file from the same link and a build-id from its bytes; reports size and idle RSS (size is not a gate) | CI, numbers in each run's summary; the Release workflow, on the binaries it publishes |
 | `zig build e2e`, `zig build sandbox` | end-to-end, TUI, embedder contract, sandbox escapes, sandbox off or unable to start, against `tests/fake_sse.py`. A check that cannot run fails under `CI=true` instead of skipping. | CI on Ubuntu 24.04 (x86_64; on aarch64 the sandbox on every change, the rest nightly and by hand) for the host build; the same suites on the release binary on `main`, nightly, and by hand. Nightly also 26.04. Needs Linux and bubblewrap. WSL and macOS are not in CI. |
 | CI `platforms` job | the sandbox suite as root; commands refused on a stock Ubuntu 24.04, in an unprivileged container, and without bubblewrap | CI, nightly and by hand |
 | `tests/arch.sh core`, `tui`, `sandbox` | every suite in an Arch Linux container (needs Docker) | CI `arch` jobs, on every change; not required for a merge or a release |
