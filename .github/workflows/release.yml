@@ -142,7 +142,7 @@ jobs:
             cat SHA256SUMS
             echo '```'
             echo
-            echo "Rebuild and compare: \`git checkout $GITHUB_REF_NAME && scripts/release.sh\` (Zig 0.16.0, \`zig build release\`: ReleaseSmall, -Dcpu=baseline)."
+            echo "Rebuild and compare: \`git checkout $GITHUB_REF_NAME && scripts/release.sh\` (Zig 0.16.0, \`zig build release\`: ReleaseSafe, -Dcpu=baseline)."
             echo "Both binaries were built on x86_64 and on aarch64 runners and were identical."
           } >notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "awl $GITHUB_REF_NAME" \

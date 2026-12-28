@@ -15,7 +15,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 AWL=$(realpath -m "${AWL:-$HERE/../zig-out/bin/awl}")
 [ $# -ge 1 ] && [ -f "$1" ] || { sed -n '2,12p' "$0"; exit 2; }
 command -v tmux >/dev/null || { echo "FAIL tmux is not installed"; exit 2; }
-[ -x "$AWL" ] || { echo "FAIL no awl at $AWL (zig build -Doptimize=ReleaseSmall, or AWL=path)"; exit 2; }
+[ -x "$AWL" ] || { echo "FAIL no awl at $AWL (zig build, or AWL=path)"; exit 2; }
 # shellcheck disable=SC2086 # one name per word
 unset ${!AWL_@}
 W=$(mktemp -d)

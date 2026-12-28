@@ -630,7 +630,7 @@ if __name__ == "__main__":
     if min(sizes) < 1 or o.repeats < 2 or o.sessions < 1 or not 1 <= o.dirty <= 100:
         ap.error("--files and --sessions from 1, --repeats from 2, --dirty from 1 to 100")
     if not os.access(o.awl, os.X_OK) or not os.path.isfile(o.awl):
-        ap.error(f"no awl at {o.awl}: zig build -Doptimize=ReleaseSmall, or name one")
+        ap.error(f"no awl at {o.awl}: zig build, or name one")
     if not shutil.which("git"):
         ap.error("git is missing: awl has no /undo for commands without it")
     ctx, start, began, cores = Ctx(), time.monotonic(), time.time(), os.cpu_count()

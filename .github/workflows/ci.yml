@@ -66,7 +66,7 @@ jobs:
           echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: Unit tests (Debug, runtime safety checks on)
         if: matrix.part == 'core'
         run: zig build test
@@ -160,7 +160,7 @@ jobs:
           # the sandbox test puts a stand-in user bus in /run/user/<uid> to prove it is hidden
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: Sandbox escape tests; sandbox off and sandbox unable to start
         run: zig build sandbox
       - name: Docker sandbox tests (AWL_SANDBOX=docker)
@@ -190,7 +190,7 @@ jobs:
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
           [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: Blocked, awl says so and names docs/ubuntu.md; then the steps of that page
         run: |
           if bwrap --ro-bind / / true; then echo 'bubblewrap is not blocked here'; exit 1; fi
@@ -263,7 +263,7 @@ jobs:
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: awl's sandbox suites, with no set-up and the protection on
         run: |
           [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
@@ -284,7 +284,7 @@ jobs:
         with:
           install_args: zig
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: Stock Ubuntu 24.04 (AppArmor blocks bubblewrap) refuses commands, never runs them unsandboxed
         run: |
           sudo apt-get -o Acquire::Retries=5 update -q
@@ -321,7 +321,7 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: zig
-      - run: zig build -Doptimize=ReleaseSmall
+      - run: zig build
       - name: This part's suites on Arch Linux
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

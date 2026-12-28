@@ -55,14 +55,14 @@ fi
 if touched '^(src/|build\.zig|mise\.toml|tests/(runner\.zig|system_tests\.txt|test_report\.py)$)'; then
   run test zig build test --summary all
   run report zig build test-report
-  run build zig build -Doptimize=ReleaseSmall # zig-out/bin/awl: the proxy test and tests/screen.sh run that file
-  run check zig build check -Doptimize=ReleaseSmall
+  run build zig build # zig-out/bin/awl: the proxy test and tests/screen.sh run that file
+  run check zig build check
   grep -E '^    (size|idle RSS)|startup|peak RSS' "$out/check.log" | sed 's/^ *\(ok  \)\{0,1\}/     /'
 elif touched '^tests/check\.sh'; then
-  run check zig build check -Doptimize=ReleaseSmall
+  run check zig build check
 fi
 if touched '^(src/|build\.zig|mise\.toml|tests/(e2e|embed)\.sh)'; then
-  run e2e zig build e2e -Doptimize=ReleaseSmall
+  run e2e zig build e2e
 fi
 if touched '^(tests/(push_check|push_check_test|attribution)\.sh)'; then
   run hooks bash tests/push_check_test.sh
@@ -70,10 +70,10 @@ fi
 # any src file: the suite takes seconds, and the session view, the skills and the background agents
 # it probes live outside the five files this line used to name
 if touched '^(src/|build\.zig|mise\.toml|tests/((sandbox|nosandbox)\.sh|claims\.txt))'; then
-  run sandbox zig build sandbox -Doptimize=ReleaseSmall
+  run sandbox zig build sandbox
 fi
 if touched '^(src/|build\.zig|mise\.toml|arena/((proxy|test_proxy)\.py|awl-or\.sh))'; then
-  [ -e "$out/build.log" ] || run build zig build -Doptimize=ReleaseSmall
+  [ -e "$out/build.log" ] || run build zig build
   run proxy python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
 fi
 if touched '^(arena/(atif|test_atif)\.py|arena/harbor/awl_agent\.py|tests/e2e\.sh)'; then

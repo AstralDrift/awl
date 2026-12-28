@@ -13,7 +13,7 @@ model. Say it "owl".*
 - **Use the model you want.** awl works with any OpenAI-compatible server: a model on your own GPU, or a hosted API.
 - **Fewer questions.** Commands run in a sandbox, so awl doesn't ask before each one. It asks when a command
   needs the network.
-- **Little to install.** One program of about 1.4 MB, plus bubblewrap for the sandbox. No telemetry.
+- **Little to install.** One program of about 3.6 MB, plus bubblewrap for the sandbox. No telemetry.
 
 ## 86.4% on Terminal-Bench 2.1, with a 30B model on one graphics card
 
@@ -125,7 +125,8 @@ The sandbox has limits:
 | CPU time of that run | **1.1 s** | 5.0 s |
 
 awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. The first request is about
-equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
+equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes. awl has grown since: the program is
+about 3.6 MB now, half of it checks that run with it, and it holds 2.7 MB while it waits for you ([why](docs/releasing.md#runtime-checks)).
 
 [docs/comparison.md](docs/comparison.md) has how each number was measured, and older, smaller tests beside Oppi, goose
 and OpenCode.

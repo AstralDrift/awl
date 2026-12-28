@@ -4,7 +4,7 @@
 
     mise install                     # Zig 0.16.0, hyperfine, shellcheck, ruff, actionlint (mise.toml)
     tests/push_check.sh --install    # once per clone: the hooks, and no agent as author
-    zig build                        # zig-out/bin/awl, ReleaseSmall
+    zig build                        # zig-out/bin/awl, ReleaseSafe
 
 The tests also need `python3`, `git`, `curl`, `ip`, `openssl`, `file`, `tmux`, `npx`, poppler (`pdftotext`,
 `pdftoppm`), `/usr/bin/rg`, `/usr/bin/fd` and `/usr/bin/bwrap` (bubblewrap; on Ubuntu 24.04 it cannot start
