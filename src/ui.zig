@@ -1792,6 +1792,8 @@ fn endThinking() void {
     if (think_view == .full and !bol) put("\n");
     bol = true;
     think_text = .{};
+    row_id = keepThought(ms);
+    defer endRows();
     if (view == .compact and think_view == .off) return; // the timer line showed that it thinks
     if (ms < 1000 and think_view != .full) return;
     const hint = think_view != .full and !thought_hinted and !think_chosen;
@@ -1846,6 +1848,20 @@ fn KeptUpTo(comptime most: usize) type {
 var long_prompts: KeptUpTo(screen.max_folds) = .{};
 
 const calls_kept = @import("calls.zig");
+
+fn keepThought(ms: u64) u32 {
+    const all = std.mem.trimEnd(u8, thoughts.items()[thought_at..], " \t\r\n");
+    if (all.len == 0) return 0;
+    var b = Buf.init(2 * calls_kept.thought_cap);
+    defer b.free();
+    b.add(cut(all, calls_kept.thought_cap));
+    if (redact.on) b.truncate(redact.scan(b.items()).len);
+    const own = b.len;
+    if (all.len > calls_kept.thought_cap) b.print("\n[the first {d} KB of {d}; /think last prints all of it until the next turn]", .{ calls_kept.thought_cap >> 10, all.len >> 10 });
+    const id = calls_kept.nextId();
+    _ = calls_kept.add(.{ .id = id, .name = .of("thought"), .verb = .of("thought"), .mark = .of("·"), .ms = ms, .thought = true, .output = b.items(), .own = .{ 0, own } }, false);
+    return id;
+}
 
 pub fn keepPrompt(text: []const u8) void {
     _ = calls_kept.add(.{ .output = text }, false);
@@ -3449,9 +3465,10 @@ pub fn lastCodeBlock(s: []const u8) ?[]const u8 {
 }
 
 pub fn expand(no: usize) void {
-    if (if (no > 0) long_prompts.find(no) else if (calls_kept.count() == 0 and long_prompts.n > 0) long_prompts.n - 1 else null) |i| return printPrompt(long_prompts.get(i), 0);
-    if (no == 0 and calls_kept.count() == 0) return note("no tool output yet", .{});
-    const c = if (no == 0) calls_kept.get(calls_kept.count() - 1) else calls_kept.numbered(no) orelse return note("no output {d}: it was not cut, or is too old", .{no});
+    const last = calls_kept.newestCall();
+    if (if (no > 0) long_prompts.find(no) else if (last == null and long_prompts.n > 0) long_prompts.n - 1 else null) |i| return printPrompt(long_prompts.get(i), 0);
+    if (no == 0 and last == null) return note("no tool output yet", .{});
+    const c = if (no == 0) calls_kept.get(last.?) else calls_kept.numbered(no) orelse return note("no output {d}: it was not cut, or is too old", .{no});
     begin();
     const diff_ = if (no > 0 or c.ok) c.cut_diff else "";
     const t = if (diff_.len > 0) diff_ else c.output;

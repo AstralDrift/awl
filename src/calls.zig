@@ -2,8 +2,9 @@ const std = @import("std");
 const Buf = @import("buf.zig").Buf;
 const look = @import("look.zig");
 
-pub const most = 512;
+pub const most = 1024;
 pub const cap = 4 << 20;
+pub const thought_cap = 256 << 10;
 
 pub fn Short(comptime size: usize) type {
     return struct {
@@ -38,6 +39,7 @@ pub const Call = struct {
     ms: u64 = 0,
     ok: bool = true,
     answer: bool = false,
+    thought: bool = false,
     cut_diff: []const u8 = "",
     input: []const u8 = "",
     diff: []const u8 = "",
@@ -114,6 +116,15 @@ pub fn numbered(no: usize) ?Call {
     while (i > 0) {
         i -= 1;
         if (list[i].no == no) return get(i);
+    }
+    return null;
+}
+
+pub fn newestCall() ?usize {
+    var i = n;
+    while (i > 0) {
+        i -= 1;
+        if (!list[i].thought) return i;
     }
     return null;
 }

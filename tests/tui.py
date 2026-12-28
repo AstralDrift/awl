@@ -6272,18 +6272,18 @@ def call_window():
             s.click(10, s.row("tick 1"))  # the running call's own output, under its row
         else:
             s.press(b"\x18")
-        first = s.sees("call 3 of 3", "newest output")
+        first = s.sees("step 3 of 3", "newest output")
         check("a call's window, %s: it opens on the running command, and its output goes on in it" % name, first and s.sees("tick 3"), s.rows())
         s.press(b"\x1b[D")
-        check("a call's window, %s: \u2190 goes to the edit, with its diff" % name, s.sees("call 2 of 3", "- alpha", "+ beta") and s.button("c copy") == "f.txt" and "+ beta" in (s.button("o copy") or ""), s.rows())
+        check("a call's window, %s: \u2190 goes to the edit, with its diff" % name, s.sees("step 2 of 3", "- alpha", "+ beta") and s.button("c copy") == "f.txt" and "+ beta" in (s.button("o copy") or ""), s.rows())
         s.press(b"\x1b[D")
-        whole = s.sees("call 1 of 3", "part 0 of", "part 4 of", "exit 3")
+        whole = s.sees("step 1 of 3", "part 0 of", "part 4 of", "exit 3")
         got = s.button("c copy")
         check("a call's window, %s: the button copies the command as the model gave it, its project path too" % name, whole and got == cmd, (got, s.rows()))
         got = s.button("o copy")
         check("a call's window, %s: the button copies the output, a key in it withheld" % name, got is not None and got.startswith("start\npart 0 of") and "token=" in got and secret not in got, got)
         s.press(b"\x1b[C\x1b[C")
-        check("a call's window, %s: the running command shows as ended when it is" % name, s.sees("call 3 of 3", "output \u00b7 5 lines"), s.rows())
+        check("a call's window, %s: the running command shows as ended when it is" % name, s.sees("step 3 of 3", "output \u00b7 5 lines"), s.rows())
         if full:
             s.click(4, 24)  # "Esc back"
         else:
@@ -6293,17 +6293,17 @@ def call_window():
         s.press(b"half a draft")
         if full:
             s.click(10, s.row("echo start"))
-            check("a call's window: a click on an older row opens that call", s.sees("call 1 of 3"), s.rows())
+            check("a call's window: a click on an older row opens that call", s.sees("step 1 of 3"), s.rows())
             s.press(b"\x1b")
             s.click(10, s.row("turn over"))
             check("a call's window: a click on a reply opens nothing", s.sees("half a draft") and not s.row("Esc back"), s.rows())
         else:
             check("a call's window, inline: the mouse is the terminal's again once it is closed", s.out.count(on) == s.out.count(off) == 1 and s.out.rindex(off) > s.out.rindex(on), (s.out.count(on), s.out.count(off)))
             s.press(b"\x18")
-            opened = s.sees("call 3 of 3")
+            opened = s.sees("step 3 of 3")
             at = len(s.out)
             s.press(b"\x1b[200~code, docs\nquit\x1b[201~")
-            check("a call's window: pasted text copies nothing and does not close it", opened and s.sees("call 3 of 3") and b"\x1b]52" not in s.out[at:] and off not in s.out[at:], s.rows())
+            check("a call's window: pasted text copies nothing and does not close it", opened and s.sees("step 3 of 3") and b"\x1b]52" not in s.out[at:] and off not in s.out[at:], s.rows())
             s.press(b"\x18")
             check("a call's window, inline: at the prompt Ctrl-X opens the last call and closes it, and the draft stays", opened and s.sees("\u203a half a draft"), s.rows())
             s.press(b"\x18")
@@ -6339,6 +6339,34 @@ def call_window():
 
 
 call_window()
+
+
+def thoughts_open():
+    """A thought opens in the window as a call does."""
+    turns = [{"reasoning": "Look at the listing first. " * 12 + "Then decide on a name.", "pace": 0.02, **bash_calls("echo one")},
+             {"reasoning": "A quick look.", **bash_calls("echo two")}, {"content": "Both are there."}]
+    for full in (True, False):
+        name = "--full" if full else "inline"
+        s = Window(turns, AWL_FULL=str(int(full)), AWL_MODE="auto")
+        os.write(s.fd, b"go\r")
+        s.sees("\u2500\u2500 done")
+        s.until("\0", 0.5)
+        if full:
+            s.click(20, s.row("\u00b7 thought"))
+        else:
+            s.press(b"\x18")
+            last = s.sees("step 4 of 4", "echo two")
+            s.press(b"\x1b[D")
+            check("a thought's window, inline: Ctrl-X opens the last call, and \u2190 the thought before it, too short for a row", last and s.sees("step 3 of 4", "A quick look."), s.rows())
+            s.press(b"\x1b[D\x1b[D")
+        whole = s.sees("step 1 of 4", "\u2500\u2500 thought", "Look at the listing first.", "Then decide on a name.")
+        got = s.button("o copy")
+        check("a thought's window, %s: all of it, and a button that copies it" % name, whole and got == turns[0]["reasoning"], (got, s.rows()))
+        s.press(b"\x1b")
+        s.end()
+
+
+thoughts_open()
 
 
 def call_window_waits():
