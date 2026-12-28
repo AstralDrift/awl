@@ -572,8 +572,16 @@ fn placeOf(comptime s: []const u8, comptime mark: []const u8) usize {
 }
 const jobs_end = "awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it";
 const jobs_go_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs";
+const sub_runs = "reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files.";
+const sub_reads = "can only read files (commands run only in the OS sandbox, and there is none here), and returns only its final answer, so its reading costs your context nothing. For reading many files: it cannot search, so name them.";
 fn addSchema(tool: Tool, out: *Buf) void {
     switch (tool) {
+        .agent => if (sandbox.on) out.add(schema_agent) else {
+            const at = comptime placeOf(schema_agent, sub_runs);
+            out.add(schema_agent[0..at]);
+            out.add(sub_reads);
+            out.add(schema_agent[at + sub_runs.len ..]);
+        },
         .bash => {
             const jobs_at = comptime placeOf(schema_bash, jobs_end);
             const after_last_property = comptime schema_bash.len - "},\"required\":[\"command\"]}}}".len;
@@ -5943,6 +5951,22 @@ test "the tools sent to the model are read, write, edit, bash, fetch, todo, agen
             _ = try run("agent", "{\"prompt\":\"x\"}", &out);
             try t.expectEqualStrings("unknown tool: agent. The tools are read, write, edit, bash" ++ (if (with_todo) ", fetch and todo." else " and fetch."), out.items());
         }
+    }
+}
+
+test "the agent tool says what a subagent may do: commands in the sandbox, reading alone without it" {
+    const was = sandbox.on;
+    defer sandbox.on = was;
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    for ([_]bool{ true, false }) |on| {
+        sandbox.on = on;
+        out.reset();
+        addSchema(.agent, &out);
+        try t.expectEqual(on, std.mem.indexOf(u8, out.items(), "reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files.") != null);
+        try t.expectEqual(!on, std.mem.indexOf(u8, out.items(), "can only read files (commands run only in the OS sandbox, and there is none here), and returns only its final answer, so its reading costs your context nothing. For reading many files: it cannot search, so name them.") != null);
+        const v = try std.json.parseFromSlice(std.json.Value, t.allocator, out.items(), .{});
+        v.deinit();
     }
 }
 
