@@ -778,10 +778,15 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             n += 1;
         }
         if (n == 0) return badArgs(out, name, args, &r);
-        const all = p.replace_all or for (p.edits orelse &.{}) |e| {
-            const v = e.replace_all orelse continue;
-            if (v != .bool or v.bool) if (v != .string or !std.mem.eql(u8, v.string, "false")) break true;
-        } else false;
+        var all = p.replace_all;
+        for (p.edits orelse &.{}) |e| switch (e.replace_all orelse .null) {
+            .null => {},
+            .bool => |b| all = all or b,
+            .string => |x| if (std.mem.eql(u8, x, "true")) {
+                all = true;
+            } else if (!std.mem.eql(u8, x, "false")) return badArgs(out, name, args, &r),
+            else => return badArgs(out, name, args, &r),
+        };
         if (all and n > 1) {
             out.print("replace_all takes one old_string per call, and this call has {d}. No changes were made. Send each old_string to replace everywhere in a call of its own.", .{n});
             sum(&r, name, "{s} ({d} changes)", .{ path, n });
@@ -6075,6 +6080,14 @@ test "edit replace_all" {
         try t.expect(write(f, &.{"q\nz\n"}, &out));
         try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":{s}}},{s}]}}", .{ f, q, no, z }), &out)).ok);
         try t.expectEqualStrings("Q\nZ\n", try sys.readFile(f, &fb));
+    }
+    for ([_][]const u8{ "0", "\"False\"", "[]" }) |odd| {
+        out.reset();
+        try t.expect(write(f, &.{"q\nq\n"}, &out));
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":{s}}}]}}", .{ f, q, odd }), &out)).ok);
+        try t.expect(std.mem.startsWith(u8, out.items(), "invalid arguments for edit: a field has the wrong type"));
+        try t.expectEqualStrings("q\nq\n", try sys.readFile(f, &fb));
     }
     out.reset();
     try t.expect(write(f, &.{"q\nq\nz\n"}, &out));
