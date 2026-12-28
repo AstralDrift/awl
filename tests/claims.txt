@@ -524,3 +524,13 @@ tests/tui.py | a pasted !cmd, the text before it deleted | a pasted !command or 
 tests/tui.py | from the history", t.enter(), want | the same for a pasted text cut down, opened with Tab, changed in the editor or brought back with the up arrow
 tests/tui.py | after a restart \u2191 has the item, still pasted | the same after a restart: the history file keeps what was pasted
 tests/tui.py | a session that does not say what was typed: its @file is text after a rewind | a rewind to a prompt whose session does not say what was typed brings it back as pasted text
+tests/tui.py | a script that a background job rewrote meanwhile is named and asked about again | a file that a network command names and that changed while the question stood: nothing runs, awl names it and asks again; the question says that a background job can change it
+src/named_test.zig | a file rewritten, made or removed since the question is named | the same for a file made or removed meanwhile
+src/named_test.zig | "npm --prefix=sub ci" | package.json for npm, pnpm, yarn and bun and the makefile for make are looked at too
+src/named_test.zig | "sh <fetch.sh>out; cat out" | the same for a file between two redirects; the lines beside it have a scoped npm path in an option and a file joined to a one-letter option
+tests/tui.py | under the same size and times, are asked about again | what is in the files is compared too, not only size and times
+tests/tui.py | a script rewritten while awl makes its snapshot for /undo is asked about again | the last look comes after the snapshot for /undo; a no then runs nothing
+tests/tui.py | a file that the kernel makes anew at each look needs one yes, and one too big to read is named | files of /proc and /sys do not count; the question names a file that awl does not read
+tests/tui.py | a script whose whole path is too long for awl to look at does not run | a command with a file whose path is too long for awl does not run
+src/named_test.zig | read: what is past 64 MB in all is not read | awl reads up to 64 MB for one look
+src/named_test.zig | by its file system and not by its path | a link into /proc does not count, a file reached through /proc does

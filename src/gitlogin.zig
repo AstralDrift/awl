@@ -15,12 +15,12 @@ const Gh = struct { create: bool, repo: []const u8 = "", dir: []const u8 };
 const Uses = struct { git: ?Use = null, gh: ?Gh = null, other_gh: bool = false };
 const Use = struct { push: bool, remote: []const u8 = "", dir: []const u8 };
 
-const Words = struct {
+pub const Words = struct {
     s: []const u8,
     i: usize = 0,
-    const Word = struct { text: []const u8, ends: bool = false };
+    pub const Word = struct { text: []const u8, ends: bool = false };
 
-    fn next(w: *Words, a: Allocator) Allocator.Error!?Word {
+    pub fn next(w: *Words, a: Allocator) Allocator.Error!?Word {
         while (w.i < w.s.len and (w.s[w.i] == ' ' or w.s[w.i] == '\t')) w.i += 1;
         if (w.i == w.s.len) return null;
         if (std.mem.indexOfScalar(u8, ";&|()\n`", w.s[w.i]) != null) {
