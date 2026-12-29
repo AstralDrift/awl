@@ -78,6 +78,7 @@ sandbox.test.sandbox: /undo's git has no network, whatever the session's sandbox
 sandbox.test.sandbox: AWL_SANDBOX=docker mounts what bubblewrap would: the project, the guarded files read-only, an empty read-only home with its caches
 sandbox.test.sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once; ~, the project, a path outside it, one not there or too many stop awl
 sandbox.test.sandbox: a folder of nothing but sockets is one to hide whole
+sandbox.test.sandbox: a folder removed while awl looks through it holds no second name of a file
 sandbox.test.sandbox: a guarded file replaced while it starts: started again with one watcher, and stop leaves no process and no descriptor
 sandbox.test.sandbox: a refused file is moved aside without random bytes, and never to a name made of none
 sandbox.test.sandbox: a socket the kernel lists outside /tmp and /run is hidden at any depth, unless AWL_SANDBOX_SOCKETS keeps it

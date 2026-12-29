@@ -471,7 +471,7 @@ fn namedIn(dir: i32, name: []const u8, id: [2]u64, but: []const u8, depth: usize
     defer sys.close(fd);
     var b: [4096]u8 align(8) = undefined;
     while (true) {
-        const got = sys.check(linux.getdents64(fd, &b, b.len)) catch return true;
+        const got = sys.check(linux.getdents64(fd, &b, b.len)) catch return sys.last_errno != .NOENT;
         if (got == 0) return false;
         var off: usize = 0;
         while (off < got) {
@@ -5001,7 +5001,7 @@ test "sandbox: settings of programs that commands could write" {
         .{ "@", "@/proj", "XDG_CONFIG_HOME=@/proj/c", true },
         .{ "@", "@/proj", "XDG_CONFIG_HOME=@/.cache/c", true },
         .{ "@", "@/proj", "XDG_CONFIG_HOME=/tmp/c", true },
-        .{ "@", "@/proj", "XDG_CONFIG_HOME=/run/user/7/c", true },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=/run/user/7/c", sys.exists("/run/user") },
         .{ "@", "@/proj", "XDG_CONFIG_HOME=/dev/shm/c", true },
         .{ "@", "@/proj", "XDG_CONFIG_HOME=c", true },
         .{ "@", "@/proj", "LD_LIBRARY_PATH=/usr/lib:@/proj/lib", true },
@@ -5118,6 +5118,16 @@ test "sandbox: the walk to a settings file: what commands could change on it is 
     var fb: [4200]u8 = undefined;
     try t.expect(secondName(try std.fmt.bufPrint(&fb, "{s}/own/two", .{d}))); // its other name is in the project
     try t.expect(!secondName(try std.fmt.bufPrint(&fb, "{s}/own/three", .{d}))); // in no place of commands'
+}
+
+test "sandbox: a folder removed while awl looks through it holds no second name of a file" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "gone");
+    var gone = try tmp.dir.openDir(t.io, "gone", .{});
+    defer gone.close(t.io);
+    try tmp.dir.deleteDir(t.io, "gone");
+    try t.expect(!namedIn(gone.handle, ".", .{ 1, 1 }, "", 1));
 }
 
 test "sandbox: a folder of nothing but sockets is one to hide whole" {
