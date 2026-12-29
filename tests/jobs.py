@@ -258,6 +258,9 @@ def names_what_is_left():
         assert r.rc == 130 and said and {int(x) for x in said.groups()} == {r.pid("one"), r.pid("two")}, (r.rc, r.err)
     finally:
         kill(r, "one", "two")
+    if re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", Run(bash("true"), {"content": "x"}, env={"AWL_SANDBOX": "on"}).results()[0]):
+        print("skip what a stop leaves in the sandbox: bwrap does not start here")
+        return
     r = Run(bash(two), {"content": "x"}, interrupt="two", env={"AWL_SANDBOX": "on"})
     assert r.rc == 130 and "still run" not in r.err, (r.rc, r.err)
 
