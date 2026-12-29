@@ -413,17 +413,17 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
 }
 
 pub var approve_safe = false;
-pub const approve_hint = "A command that awl knows to destroy nothing (git fetch, a read with curl, an ordinary git push that needs no login) runs without asking the user, with network: true too. Write such commands plainly, with no $ and no script around them. Others ask, an install with the network too.";
+pub const approve_hint = "A command that awl knows to destroy nothing (a read, a build, git status, git commit) runs without asking the user. With network: true, reads with curl do too, but where the mode asks, every git, every gh and every go command still does, and so does an install: set it for git only where git needs it (fetch, pull, push, clone). Write such commands plainly, with no $ and no script around them. Others ask.";
 
 pub fn parseApprove(s: []const u8) ?bool {
     if (std.ascii.eqlIgnoreCase(s, "safe")) return true;
     return if (std.ascii.eqlIgnoreCase(s, "off")) false else null;
 }
 
-fn approved(name: []const u8, text: []const u8, network: bool) ?approve.Decision {
+fn approved(name: []const u8, text: []const u8, command: approve.Kind) ?approve.Decision {
     if (!approve_safe or mode == .plan or !sandbox.on) return null;
-    const kind: approve.Kind = if (std.mem.eql(u8, name, "bash")) (if (network) .network else .command) else if (std.mem.eql(u8, name, "fetch")) .url else return null;
-    return approve.decide(kind, text, approve.here());
+    const kind: approve.Kind = if (std.mem.eql(u8, name, "bash")) command else if (std.mem.eql(u8, name, "fetch")) .url else return null;
+    return approve.decide(kind, text, approve.system);
 }
 
 fn askWhy(d: ?approve.Decision, what: []const u8, reason: []const u8) void {
@@ -454,7 +454,7 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
     if (!modeAsks(changes_files) or (changes_files and guard_ok)) return true;
     const runs_in_sandbox = std.mem.eql(u8, name, "bash") or std.mem.eql(u8, name, "agent");
     if (runs_in_sandbox and planSandboxChangesNothing()) return true;
-    const judged = if (changes_files) null else approved(name, text, sandbox.net);
+    const judged = if (changes_files) null else approved(name, text, if (sandbox.net) .always_network else .command);
     if (judged) |d| if (d.run) {
         verdict.by = .safe;
         return true;
@@ -2024,7 +2024,7 @@ fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!b
         verdict.by = .mode;
         return true;
     }
-    var judged = approved(name, cmd, true);
+    var judged = approved(name, cmd, .network);
     if (judged) |d| if (d.run and try gitlogin.needsLogin()) {
         judged = needs_login;
     };

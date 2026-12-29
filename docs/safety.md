@@ -611,35 +611,54 @@
 ## Safe commands without a question
 
 `AWL_APPROVE=safe`, or `/approve safe` in a session (off by default): a command that awl knows to destroy nothing runs
-without asking, with the network too. Only you can turn it on: nothing the model writes and no file of the project does.
+without asking, some with the network too. Only you can turn it on: nothing the model writes and no file of the project does.
 
-- *Runs:* git's reads, `git fetch`, `pull` and `clone`, `git add` and `commit`; **an ordinary `git push`**, of branches to a remote
-  that the project's git config names; `go get`, `go vet`, `go mod download` and `go mod tidy`;
-  reads with `gh` (`gh pr view`, `gh api` with GET); `curl` that only reads a public web address, and `fetch` of one; `ls`, `cat`,
-  `rg` and other reads; build and test tools, for targets and scripts with names like `build`, `test` and `lint`, and installs, as long as they do not ask for the network.
-- *Asks:* **what can run the project's own code with the network** (`make`, `npm test`, `go build`, every `cargo` command, and every install: npm, pnpm, yarn, bun, pip, uv, poetry, gem, composer, bundle, mix, mise, `go install`; also what else these tools read the project for, such as `npm view`, `npm audit`, `uv lock` and `go list`, and `--version` of yarn, pnpm, cargo and rustc.
-  The project's files say what these run and where packages come from: scripts in `package.json`, `yarnPath` in `.yarnrc.yml`, `.pnpmfile.cjs`, `-e .` in a `requirements.txt`, the registry and `git` in `.npmrc`), also while `/network on` gives it to every command;
-  git with the network where commands can write its config: another folder than the one awl started in, or a repository made since; a push in a line that clones or pushes first,
-  or, below the project's top folder, where another part of the line or a background job can change files (not seen: a process that a command left running with all of its output sent elsewhere); a push of anything but HEAD or a branch that is there or that the line makes; a forced push, one that deletes a branch, pushes a tag or goes to an address; `git reset`, `clean`, `checkout`, `rebase`; `npm publish`
-  and its like; `gh` commands that change something; requests that send data or another method than GET; `rm`, `mv`, `cp`, and output sent to a file with `>`. So does
+- *Runs:* git's reads, `git add`, `commit` and `switch`; `ls`, `cat`, `rg` and other reads; build and test tools, for targets and scripts
+  with names like `build`, `test` and `lint`, and installs, as long as they do not ask for the network.
+- *Runs with the network too:* `curl` that only reads a public web address, and `fetch` of one; `zig fetch`; `ls`, `cat`, `rg` and the like.
+- **Every git command with the network asks**, reads too, wherever it stands in the line: `git fetch`, `pull`, `push`, `clone`, and also `git status` when it asks for the network or
+  `/network on` gives it to every command. git reads the settings of the repository it runs in, and those can name programs (`core.fsmonitor`, hooks, filters), which would have the network too.
+  Every `gh` command with the network asks too, since `gh` can start git. A git command that needs no network runs unasked without it, and the question says so.
+  `git push` asks without the network as well: it changes another repository.
+  - *Where this holds:* where awl would ask. That is Supervised and Auto-accept edits, and in Auto a command that asks for the network. In Auto, the default mode, after `/network on` (or with `AWL_SANDBOX_NET=on`), and in Full access, git
+    runs without a question, with the network and with whatever programs a repository's settings name; `git push` without the network runs in Auto too.
+  - *What this costs:* `git fetch`, `pull`, `push` and `clone` ask each time. The question offers no `p` for them. Where `/network on` is why a command such as `git log`, `git status` or `git commit` asks, it does: that yes
+    is for every `git log` in this session, in any repository, with the network while it is on, and with whatever programs the settings there name. A `p` you gave before `/network on` counts then too.
+  - With `awl -p` nobody can answer, so they are refused. Fetch before you start it; or give every command the network, with `AWL_SANDBOX_NET=on` in Auto, the default mode, where git then runs without a question, whatever a
+    repository's settings name; or use Full access.
+- *Another program asks with the network* unless awl is sure which one it is. The file that `PATH` gives for its name must be a compiled program of that name (`python3` may lead to `python3.12`; `busybox`, `toybox` and `coreutils`
+  hold many), not in a folder `shims`, and commands must not be able to write or replace it, nor to put another one in a folder that `PATH` names before it. So a script
+  asks (`npm --version`, `pip list`, a `curl` that is a script), as does what a version manager chooses by a file of the project, and everything while a folder of the project, such as `.venv/bin`, or one in `/tmp`, `/dev` or `/run/user` (where fnm makes its own) stands first on `PATH`.
+  With `AWL_SANDBOX=docker` awl cannot see the image's programs, so each asks.
+  Not covered, here and for the settings below: a folder of the project that is also mounted at another place (a bind mount), and a folder that awl empties for commands, such as one in `/run` that holds only sockets.
+  Do not put such a folder on `PATH` or `LD_LIBRARY_PATH`.
+- *Every program with the network asks where commands can write the settings that programs read, or awl is not sure that they cannot:*
+  - the project is your home folder (the one in `HOME`, or the one that `/etc/passwd` has for you) or its `.config`;
+  - the home is in `/tmp`, `AWL_SANDBOX_WRITE` opens it or `~/.config`, or `HOME` is not set, so that awl does not know it;
+  - `XDG_CONFIG_HOME` or a folder of `LD_LIBRARY_PATH` is one that commands can write, or no full path (a colon at the start or the end of `LD_LIBRARY_PATH` counts as one);
+  - curl's settings (`~/.curlrc`, or `curlrc` in `~/.config` or `XDG_CONFIG_HOME`) are a link to a file that commands can write.
+
+  Otherwise commands cannot write those settings: of your home they can write only the project and the caches.
+- *Asks:* **what can run the project's own code with the network** (`make`, `npm test`, every `go` and every `cargo` command, and every install: npm, pnpm, yarn, bun, pip, uv, poetry, gem, composer, bundle, mix, mise; also what else these tools read the project for, such as `npm view`, `npm audit` and `uv lock`, and `--version` of yarn, pnpm, cargo and rustc.
+  The project's files say what these run and where packages come from: scripts in `package.json`, `yarnPath` in `.yarnrc.yml`, `.pnpmfile.cjs`, `-e .` in a `requirements.txt`, the registry and `git` in `.npmrc`, the version of Go in `go.mod`, which `go` fetches and runs, for `go version` too), also while `/network on` gives it to every command;
+  `git reset`, `clean`, `checkout`, `rebase`; `npm publish` and its like; `gh` commands that change something; requests that send data or another method than GET; `rm`, `mv`, `cp`, and output sent to a file with `>`. So does
   **everything awl does not know or cannot read with certainty**: another program or option, `$`, backquotes, `sh -c`, a
   script, a variable set before the command, `&`, an address on this machine or a private network, or one where programs could read
-  another host than awl does (`https://a.com?q=1`, with no `/` after the host; `https://a.com/?q=1` runs), an `ssh://` one with a `%` too, and a Go path with a `\` or with `..` after its host. In a chain (`&&`, `|`, `;`) every part has to
+  another host than awl does (`https://a.com?q=1`, with no `/` after the host; `https://a.com/?q=1` runs). In a chain (`&&`, `|`, `;`) every part has to
   pass. The question, or the refusal, says why.
-- *Your git login is lent only after a yes*, so what needs it asks, in Full access too, whatever else awl knows of it: a push over https or to `git@…`,
-  a fetch, pull or clone of a private repository, `gh pr create` and `gh pr view`. awl has no login to lend for the other `gh` reads: they run unasked, and fail where gh wants one. Before a
+- *Your git login is lent only after a yes*: the question about a push, fetch, pull or clone says what it can do with it, and about `gh pr create` and `gh pr view` too. awl has no login to lend for the other `gh` commands: they fail where gh wants one.
+  In Full access git runs without a question, except where it needs the login: a push over https or to `git@…`, and a fetch, pull or clone of a private repository. Before a
   fetch, pull or clone over https that awl has a login for, awl asks the host without it whether anyone may read the repository; if so, no login is needed and it runs.
 - *Unchanged:* what the sandbox refuses, guarded files, MCP calls, agents and agy, `AWL_NETWORK=off`, Plan mode. Without
   the sandbox (`AWL_SANDBOX=off`) it does nothing.
 - *With no terminal* (`awl -p`): what awl knows runs, also in Supervised and Auto-accept edits; the rest is refused, as without it.
 - *You see it:* the command's row says `ran as safe`, the session's record `"by":"safe"`, never a yes of yours, `awl log` counts them apart, the status line `approve safe`.
-- **The limit: awl reads the command, not what the command starts.** A git hook
-  or a program that your git config names runs with the network and can send anywhere what the sandbox lets it read, the project first of all, and can
+- **The limit: awl reads the command, not what the command starts.** A git command that you allow with the network runs the hooks and the programs that the repository's and your git config name, and they can send anywhere what the sandbox lets them read, the project first of all, and
   do there what your credentials in its reach allow, as with `/network on`. A plain read can carry data out too, in its address.
-  The names of the programs are taken as they are: where a folder of your `PATH` is one that commands can write (a project's `.venv/bin`), another program can stand there as `git`.
-  `git pull` and `git switch` replace a file that `.gitignore` names (a `.env`) without a word when the other side has one of that name in the repository.
-  `fetch` connects only to a public address, or asks. For `curl` and `git` awl looks the name up before they do: whoever controls the
-  name can still give them another address, or an IPv6 one, and a server can send `git` or `zig fetch` on to such an address with a redirect, a repository with a submodule. `go get`, `go vet`, `go mod download` and `go mod tidy` take addresses from `go.mod`, which awl does not read. If that is too much, leave it off.
+  `git switch` replaces a file that `.gitignore` names (a `.env`) without a word when the other side has one of that name in the repository.
+  `fetch` connects only to a public address, or asks. For `curl` awl looks the name up before it does: whoever controls the
+  name can still give it another address, or an IPv6 one, and a server can send `zig fetch` on to such an address with a redirect.
+  If that is too much, leave it off.
 
 ## Your home folder
 

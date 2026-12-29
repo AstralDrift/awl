@@ -24,6 +24,7 @@ agents.test.putSidecar: a write that fails leaves no other file
 agents.test.refreshFiles: a row read again after each write is the row a scan gives
 agents.test.the status line of a call whose name is longer than the line
 agy.test.find: an agy the model's commands can write (under /tmp, the project) is skipped
+approve_test.test.with the network a program runs unasked only when PATH leads to it alone
 auth.test.AWL_KEY_CMD: a refetch that prints and then fails leaves the key in use as it was
 auth.test.AWL_KEY_CMD: the first line, fetched again on force
 auth.test.run: Ctrl-C ends a command that closed its output and goes on
@@ -81,6 +82,7 @@ sandbox.test.sandbox: a guarded file replaced while it starts: started again wit
 sandbox.test.sandbox: a refused file is moved aside without random bytes, and never to a name made of none
 sandbox.test.sandbox: a socket the kernel lists outside /tmp and /run is hidden at any depth, unless AWL_SANDBOX_SOCKETS keeps it
 sandbox.test.sandbox: a table of mounts larger than awl reads counts as unknown
+sandbox.test.sandbox: settings of programs that commands could write
 sandbox.test.sandbox: symlinks resolve before the rule
 sandbox.test.sandbox: the walk to a settings file: what commands could change on it is found, or it is refused
 sandbox.test.watchStopped: keys that arrive while it waits for the watcher do not shorten the wait

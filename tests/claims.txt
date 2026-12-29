@@ -28,31 +28,32 @@ tests/embed.sh | AWL_NETWORK=off: network commands refused | AWL_NETWORK=off ref
 tests/embed.sh | AWL_SANDBOX_NET=on alone shares the host network | AWL_SANDBOX_NET=on gives every command the network
 tests/tui.py | /network on: a bash call reaches the host without asking | /network on, typed by the user, gives every command the network until /network off
 tests/tui.py | /network on: plan-mode commands stay offline, and run without asking | after /network on, plan-mode commands stay offline
-src/approve_test.zig | test "asks: a push that forces, deletes, tags or goes somewhere else, in every spelling" | AWL_APPROVE=safe: a push that is more than an ordinary one asks, however it is written
+src/approve_test.zig | test "with the network every git command asks, wherever it stands" | AWL_APPROVE=safe: where awl would ask, every git command with the network does, wherever it stands in the line
+src/approve_test.zig | test "a git command that needs no network: the reason says how it runs unasked" | AWL_APPROVE=safe: the question says how a git command that needs no network runs unasked
+src/approve_test.zig | test "git push asks without the network too, in every spelling" | AWL_APPROVE=safe: git push asks without the network as well
+src/approve_test.zig | test "with the network every gh command asks, wherever it stands" | AWL_APPROVE=safe: where awl would ask, every gh command with the network does, wherever it stands in the line
 src/approve_test.zig | test "asks: what changes something on GitHub or an API, writes a file or reaches this machine" | AWL_APPROVE=safe: a request that can write, and an address on this machine or a private network, asks
 src/approve_test.zig | test "with the network: an address whose host can be read in two ways asks" | AWL_APPROVE=safe: the host awl looks up is the one the program connects to; an address where that is not certain asks
 src/approve_test.zig | test "asks: what the shell would make of it, and commands that run others" | AWL_APPROVE=safe: what awl does not know or cannot read with certainty asks
-src/approve_test.zig | test "a push in the line that makes or fetches what it pushes is not judged by what is there before" | AWL_APPROVE=safe: a push in a line that clones first asks
-src/approve_test.zig | test "with the network: a git config that commands can write asks, git clone reads none" | AWL_APPROVE=safe: git with the network asks where commands can write its config
+src/approve_test.zig | test "with the network a program runs unasked only when PATH leads to it alone" | AWL_APPROVE=safe: another program asks with the network unless it is a compiled one of that name that commands cannot replace, with no folder before it on PATH that they can write, one in /tmp, /dev or /run/user among them
+src/approve_test.zig | test "with the network: each program of the line is looked up by its name, and settings that commands can write ask" | AWL_APPROVE=safe: that holds for each program of the line
+src/sandbox.zig | test "sandbox: settings of programs that commands could write" | AWL_APPROVE=safe: every program with the network asks where commands can write the settings that programs read, or awl is not sure that they cannot
+tests/tui.py | /approve safe with /network on, in Auto: git runs without a question | AWL_APPROVE=safe: in Auto with the network on for every command git runs without a question
+tests/tui.py | /approve safe with /network on: p allows git log, not git fetch | AWL_APPROVE=safe: p is offered for git log and its like, not for git fetch, pull, push and clone
 tests/tui.py | /approve safe with /network on, in Supervised: the project's own code asks | AWL_APPROVE=safe: the project's own code asks also while /network on gives every command the network
 tests/sandbox.sh | /approve safe: a push that needs the login asks, and works after a yes | AWL_APPROVE=safe: a push that needs your git login asks, and gets it only after the yes
 tests/sandbox.sh | /approve safe: a private fetch and gh pr create ask | AWL_APPROVE=safe: a fetch of a private repository and gh pr create ask
-tests/sandbox.sh | /approve safe: a fetch that needs no login runs unasked, without the login that is there | AWL_APPROVE=safe: a repository anyone may read is fetched without a question and without the login
-tests/sandbox.sh | /approve safe under -p: a push that needs a login is refused, with the reason | AWL_APPROVE=safe with no terminal: a push that needs a login is refused, with the reason
-src/approve_test.zig | test "started below the project's top folder: after a part that can change files, that folder can be a repository" | AWL_APPROVE=safe: below the project's top folder a push, or git with the network, asks after a part of the line that can change files
-src/approve_test.zig | test "below the top folder: what runs beside a push can change its folder as it runs" | AWL_APPROVE=safe: below the project's top folder a push, or git with the network, asks beside a pipe's part or a background job that can change files
-src/approve_test.zig | test "a push names a branch that is there or that the line makes" | AWL_APPROVE=safe: a push of anything but HEAD or such a branch asks
-src/approve_test.zig | test "a branch counts as made only when the push cannot run without the switch that makes it" | AWL_APPROVE=safe: a branch the line makes counts for a push only where the push cannot run without it
+tests/sandbox.sh | /approve safe in Full access: a fetch that needs no login runs unasked, without the login that is there | AWL_APPROVE=safe, Full access: a repository anyone may read is fetched without a question and without the login
+tests/sandbox.sh | /approve safe under -p: a push is refused, with the reason | AWL_APPROVE=safe with no terminal: git with the network is refused, with the reason
 src/approve_test.zig | test "in a chain every part has to pass, wherever it stands" | AWL_APPROVE=safe: in a chain every part has to pass
-src/approve_test.zig | test "the project's git config decides whether a push is an ordinary one" | AWL_APPROVE=safe: an ordinary push goes to a remote the project's git config names, and that config makes it nothing more
-tests/tui.py | /approve safe: an ordinary push runs without a question | AWL_APPROVE=safe, /approve safe: a command awl knows to destroy nothing runs without asking, with the network
-tests/tui.py | /approve safe: a forced push asks, and the question says why | AWL_APPROVE=safe: the question says why this command still asks
+tests/tui.py | /approve safe: a read with the network runs without a question | AWL_APPROVE=safe, /approve safe: a command awl knows to destroy nothing runs without asking, some with the network
+tests/tui.py | /approve safe: a push asks, and the question says why | AWL_APPROVE=safe: the question says why this command still asks
 tests/tui.py | /approve safe: Plan mode and a guarded file still ask | AWL_APPROVE=safe changes nothing in Plan mode and for guarded files
 tests/tui.py | /approve safe under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides AWL_APPROVE=safe
-tests/e2e.sh | AWL_APPROVE=safe: a name that leads to this computer is refused, for fetch and curl | AWL_APPROVE=safe: fetch connects only to a public address, or asks; the name of a curl or git address is looked up first
-src/approve_test.zig | test "with the network: what runs the project's own code asks, offline it runs" | AWL_APPROVE=safe: what can run the project's own code asks when it wants the network, an install too
+tests/e2e.sh | AWL_APPROVE=safe: a name that leads to this computer is refused, for fetch and curl | AWL_APPROVE=safe: fetch connects only to a public address, or asks; the name of a curl address is looked up first
+src/approve_test.zig | test "with the network: what runs the project's own code asks, offline it runs" | AWL_APPROVE=safe: what can run the project's own code asks when it wants the network, an install and every go command too
 src/log.zig | test "what /approve safe ran is no approval of the user's: counted apart, and in no group of --approvals" | AWL_APPROVE=safe: the record never calls such a command approved by the user
-tests/e2e.sh | AWL_APPROVE=safe: a push from a repository the model made is refused | AWL_APPROVE=safe: a push goes to a remote that was the user's to set, not one a command made
+tests/e2e.sh | AWL_APPROVE=safe where commands can write the home: every program with the network is refused | AWL_APPROVE=safe: a home in /tmp is one whose settings commands can write
 tests/e2e.sh | AWL_APPROVE=$on under -p | AWL_APPROVE=safe with no terminal: what awl knows runs, the rest is refused with the reason
 tests/tui.py | /offline: the next command is offline again | /network off (and /offline) takes the network back: the sandbox restarts offline
 tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on

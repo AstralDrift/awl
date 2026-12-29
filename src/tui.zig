@@ -2914,7 +2914,7 @@ fn approveCommand(arg: []const u8) void {
     tools.approve_safe = on;
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
     agent.pending_note.add(if (on) "[The user turned on /approve safe. " ++ tools.approve_hint ++ "]" else "[The user turned /approve safe off: the mode alone decides again which commands ask.]");
-    ui.note("approve {s}{s}", .{ if (on) "safe: fetches, reads and ordinary pushes that need no login run without asking · what can destroy or publish, and an install with the network, still asks · /approve off ends it" else "off: the mode alone decides what asks", if (on) idle else "" });
+    ui.note("approve {s}{s}", .{ if (on) "safe: reads, builds and commits run without asking, reads with curl with the network too · where the mode asks, every git, gh and go command and every install with the network still does, and so does what can destroy or publish · /approve off ends it" else "off: the mode alone decides what asks", if (on) idle else "" });
 }
 
 /// Shift-Tab (ESC [ Z): Supervised → Auto-accept edits → Auto → Plan → Supervised. It never enters

@@ -110,7 +110,7 @@ const usage =
     \\     AWL_DOCKER_PLATFORM_OK (1: run a docker image of another architecture, emulated and slow)
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
     \\     AWL_SANDBOX_HIDE=path:path (files and folders of the project hidden from the model)
-    \\     AWL_APPROVE (safe: commands awl knows to destroy nothing run without asking, the network included; docs/safety.md)
+    \\     AWL_APPROVE (safe: commands awl knows to destroy nothing run without asking; docs/safety.md)
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
     \\     AWL_REDACT (off: send credentials found in tool output to the model as they are)
     \\     AWL_VISION (0: read refuses images, for a model without vision)
