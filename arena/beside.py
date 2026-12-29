@@ -2,7 +2,7 @@
 """awl beside the Pi coding agent on one machine: size, start, time between calls, memory, CPU, first request.
 
   python3 arena/beside.py fetch DIR                  download the released programs into DIR (npm and Node needed)
-  python3 arena/beside.py run DIR --out FILE.json    measure (about 45 minutes; --quick: a short check of the script)
+  python3 arena/beside.py run DIR --out FILE.json    measure (about 35 minutes; --quick: a short check of the script)
   python3 arena/beside.py table FILE.json            print the table in docs/comparison.md from a results file
 
 No model runs. A scripted server (this file, `serve`) gives every program the same replies at the same pace, and
