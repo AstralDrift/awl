@@ -6,6 +6,108 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+## v0.12.0
+
+- **A run waits for a model server that starts again.** Once a run has had a reply, awl keeps asking a server that takes no
+  connection or answers HTTP 502, 503 or 504 for as long as `AWL_TIMEOUT` says (10 minutes by default). It gave up after 31 s,
+  less than many models take to load. A set `AWL_RETRIES` is still the exact number of retries, and a server that never
+  answered is still given up after 31 s ([docs/settings.md](docs/settings.md#all-settings)).
+- In `awl --full` the `compact` view folds finished steps into one row, `+ 2 commands, 2 thoughts`. A click opens them in place, and a click on a step
+  opens its window. What fails never folds ([docs/using.md](docs/using.md#steps-that-fold)).
+- A thought opens in a window, whole, as a tool call does: with a click on its row in `awl --full`, or with Ctrl-X and then ←
+  ([docs/using.md](docs/using.md#a-tool-call-in-a-window)).
+- `awl -p` sends its first request about 5 ms sooner, which was more than half of its start. It tried on every run whether the sandbox can start;
+  now it tries again only after a restart of the machine, or when bubblewrap or the kernel's settings for it have changed. Where the sandbox
+  does not start after all, commands are refused as before, and the next run tries it again
+  ([docs/safety.md](docs/safety.md#running-awl-in-a-benchmark-or-ci-container)).
+- The row that ends a turn names the model and the mode and says how fast the model was: `done · 3 calls · qwen3.6 · Auto · 278 tok/s`. The speed counts
+  the time the model generated, not the tools or the wait for the first token ([docs/using.md](docs/using.md#the-screen)).
+- The speed in the `behind` view no longer runs to absurd numbers when a reply arrives in one burst, and is left out when the token count is an estimate.
+- `/approve safe`: where awl would ask (Supervised, Auto-accept edits, and Auto for a command that asks for the network), every git command
+  with the network asks (`git fetch`, `pull`, `push`, `clone`, and `git status` too), as does every `gh` command, which can start git, since a
+  repository's settings can name programs that git starts. The question says so, and how a git
+  command that needs no network runs unasked. `git push` asks without the network as well. With `awl -p` they are refused: fetch before you
+  start it. A background agent waits for your answer in the agents view. In Auto with `/network on`, and in Full access, git runs without
+  this question, as before ([docs/safety.md](docs/safety.md#safe-commands-without-a-question)).
+- `/approve safe`: an install with the network asks (npm, pnpm, yarn, bun, pip, uv, poetry, gem, composer, mise,
+  `go install`), since the project's files can say what it runs. So does what else these tools read the project for, such as
+  `npm view`, `npm audit`, `uv lock`, `go build` and `go list`, and `cargo search` and `--version` of yarn, pnpm, cargo and
+  rustc. With `awl -p` they are refused where awl would ask; a background agent waits for your answer. Without the network they run as
+  before ([docs/safety.md](docs/safety.md#safe-commands-without-a-question)).
+- `/approve safe`: every `go` command with the network asks (`go get`, `go vet`, `go mod download` and `go mod tidy` too), since `go.mod`
+  can name another version of Go, which `go` then fetches and runs.
+- `/approve safe`: with the network a program runs unasked only where awl is sure that `PATH` leads to it: a script, what a version
+  manager chooses, and a name that commands could give to another program ask. All programs ask where commands can write the settings
+  that they read, or awl is not sure that they cannot, for example when the project is the home folder.
+- `/approve safe`: `curl` and `zig fetch` run without a question only when every address of the host's name is known and
+  public, IPv4 and IPv6, in `/etc/hosts` and from each of the first three nameservers in `/etc/resolv.conf`. An answer that is cut
+  off, damaged, missing or without an IPv4 address asks, and so do `ndots` above the number of dots in the name and `curl -6`.
+  Before, the first IPv4 address decided ([docs/safety.md](docs/safety.md#safe-commands-without-a-question)).
+- **A project's `AGENTS.md` that leads to a file hidden from the model is no longer sent.** The same goes for a skill or prompt file of the
+  project. A command could make such a link in a subfolder, and awl sent the file's text at its next start or to a subagent. awl names the file it left
+  out. If your project's `AGENTS.md` is a link into your home folder, `AWL_SANDBOX_HOME` with that folder brings it back
+  ([docs/safety.md](docs/safety.md)).
+- **A file system mounted while awl runs is read-only to commands**, like those that were there before, unless it is in a folder they may write. On hosts
+  that share their mounts (systemd's default) commands could write to it, also to a private one ([docs/safety.md](docs/safety.md)).
+- Where `/run/user` is there when the sandbox starts (systemd makes it at boot), all of it is hidden from commands, not only `/run/user/UID`. A login
+  while awl ran could put a new folder there that commands saw, with its sockets ([docs/safety.md](docs/safety.md)).
+- Two awls with the same pid, in containers that share one state folder, no longer use one session view: each model could read the other's
+  conversation there. An awl also no longer removes the view of one that runs in another container.
+- The binary is built with runtime checks: when a number overflows or an index is wrong, awl stops with `awl: panic: …` and exit code
+  134 instead of going on with bad memory. It is larger for that, 3.6 MB on x86_64, and takes about 1 MB more memory
+  ([docs/releasing.md](docs/releasing.md#runtime-checks)).
+- **After a failure of its own (`awl: panic: …`, exit 134) awl cleans up.** It stops the command that runs, also one of yours
+  (`!`), and the background jobs, and writes the part of the conversation that a full disk had held back, if there is room
+  again. The terminal is put back also when awl fails a second time on the way. The cause stands on a row of its own, and only
+  plain lines follow it. With `AWL_SANDBOX=off` some of what ran can go on, for example when the host process of `awl acp` fails
+  ([docs/embedding.md](docs/embedding.md)).
+- A damaged certificate or record from an https server ends only that connection, not awl: a damaged certificate is a TLS error, after
+  the handshake awl tries again as after a lost connection. fetch fails and the session goes on.
+- **`/undo` no longer passes over a turn whose commands awl did not record.** After a background job, a command in your home folder or a
+  snapshot that failed, it undid an earlier turn that you may have wanted to keep. Now the first `/undo` changes nothing and says why, and
+  the next one goes on to the turn before; `/rewind` names such commands too ([docs/safety.md](docs/safety.md)). The same holds after a
+  write over a file too big to keep, and after a command that made, changed or removed a file over 16 MB: awl names the file. When git fails at `/undo` twice, awl gives that turn up and no longer undoes an earlier one in its place.
+  It still cannot see a change to an ignored file. So when the turn that `/undo` undid was not the last one, it says so and shows you the start of its prompt.
+- `/undo` says "nothing to undo" only when that is so, no longer when git failed or no copy could be made.
+- **One git error no longer ends the recording of commands for the rest of the session**, as next to a build that makes and removes files. awl tries again
+  with the next command, stops after three failures in a row, and says when it stops and why. With `AWL_CHANGES=on` the command's result says when awl could not see what changed.
+- awl takes no more snapshots for `/undo` when the disk is almost full or a folder's store is over 2 GB, and says so. Before, they went on until
+  the disk was full.
+- `/new`, `/resume` and opening or forking another session in the agents view stop and say so when a full disk holds back the end of the
+  conversation, which they dropped before; the same again at once leaves without it.
+- **`awl -p` to a pipe or a file asks again for a reply that was cut off**, as `--output-format json` did; the run failed. So it
+  writes each reply once it is whole, not piece by piece ([docs/embedding.md](docs/embedding.md)). At a terminal nothing changes.
+- One damaged HTTP answer in the middle of a run is asked for again; the run ended with `stream failed: Http`.
+- `AWL_KEY_CMD` that fails once during a run no longer ends it, and Ctrl-C while the command runs ends the run (exit 130), which
+  went on.
+- A name server that cannot answer for a moment (SERVFAIL) is asked again after a second; awl did not start.
+- Without `AWL_MODEL`, a server that is still loading is told from one that has no model: awl says which HTTP error it answered.
+- Once the reply has begun, `AWL_TIMEOUT` also ends a request whose server sends keep-alives or empty pieces without a pause between them.
+  Before that they still count as data, since a long prompt can take longer; `AWL_DEADLINE` then ends the request, `AWL_TIMEOUT` seconds after
+  it, now also when they come without a pause ([docs/settings.md](docs/settings.md)).
+- TLS records without content no longer count as data, and a TLS handshake, the reply's headers and what follows its last piece each get
+  `AWL_TIMEOUT` as a whole. A server that sent one of these without end held awl for as long.
+- SIGINT and `AWL_DEADLINE` end an `awl -p` whose stdout or stderr is a full pipe that nobody reads. awl waited for good
+  ([docs/embedding.md](docs/embedding.md)).
+- `awl -p` started with stdin and stdout closed ends with exit 1, as nobody gets the answer. It could end with exit 0, and
+  text for stdout or stderr could go into the session file or the connection to the model server.
+- When `x` or Ctrl-C stops a command and something it started runs on in a session of its own (`setsid PROG >log`), awl says so to you and to the
+  model, with the pid of each (of more than three, the first three and how many more). It said only that the command was stopped. A process whose
+  parent has already ended (`(setsid PROG &)`) is named only in the default sandbox, and only when nothing else can have started it; with
+  `AWL_SANDBOX=off` awl cannot tell ([docs/using.md](docs/using.md)). For a command with `setsid` in it, the line that says how to stop it names this limit too.
+- Where there is no `pkill` (an image without procps), the command awl names to stop a background job now reaches everything in the job's
+  session, also what `timeout` runs there, and signals each process once. It was a `kill` that missed them.
+- A command that could not start because the sandbox got no process for it (a limit on processes) says so. The result was only `[exit 126]`.
+- awl no longer refuses to start now and then, saying that one of its settings files has a second name where commands can write, because
+  another program removed a folder in `/tmp` just as awl looked through it. Only a settings file with more than one name was affected.
+- An `AGENTS.md` that is a named pipe no longer holds up the start.
+- `write` refuses a named pipe instead of putting an ordinary file in its place, and `awl -p` keeps no old text of the files it
+  writes in memory.
+- In `awl --full` the view goes on following the newest output when finished steps fold, or when you fold a row at the end while
+  output arrives. It could stop there and show `rows · PgDn` ([docs/using.md](docs/using.md#steps-that-fold)).
+- In `awl --full` a view scrolled up keeps its place when finished steps fold, also when they took up more rows than you had scrolled.
+  It went to the newest output and followed it ([docs/using.md](docs/using.md#steps-that-fold)).
+
 ## v0.11.1
 
 - **awl works inside Zed, JetBrains IDEs and other editors that speak the Agent Client Protocol.** The editor starts `awl acp`, and
