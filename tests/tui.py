@@ -4454,8 +4454,7 @@ def narrow_code():
     for args in ((), ("--full",)):
         x = Tui([{"content": f"```bash\n{code}\n```\n```\n- a previous session stopped here, and this one goes on\n```\nthe end"}], cols=43, rows=30, args=args)
         x.send("go\r")
-        x.until("the end")
-        time.sleep(0.4)
+        x.seen("the end") if args else x.until("the end")
         rows = [r.rstrip() for r in (x.view() if args else x.plain().replace("\r", "").split("\n"))]
         at = next((i for i, r in enumerate(rows) if r.startswith("     gh auth login")), 0)
         got = "\n".join(rows[at:at + 7])

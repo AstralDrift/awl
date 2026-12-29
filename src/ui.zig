@@ -2656,14 +2656,14 @@ fn flushCode() void {
     bol = true;
     lead = true;
     const line = cbuf.items();
-    const one_row = screen.on;
+    const terminal_wraps = screen.on;
     const room = @max(@as(usize, sys.termCols()) -| 6, 8);
     const hang = codeHang(line, room);
     var colors = difft.Paint{ .st = code_state };
     var at: usize = 0;
     while (true) {
         const in = if (at > 0) hang else 0;
-        const end = if (one_row) line.len else difft.rowEnd(line, at, room - in);
+        const end = if (terminal_wraps) line.len else difft.rowEnd(line, at, room - in);
         row_buf.truncate(0);
         for (0..5 + in) |_| row_buf.byte(' ');
         _ = difft.code(&row_buf, line, at, end, std.math.maxInt(usize), code_lang, &colors, .text, .none, null, false, color);

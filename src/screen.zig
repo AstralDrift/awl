@@ -493,6 +493,12 @@ test "cells: the signs models put in tables, as tmux, kitty, foot and Ghostty dr
 /// One screen row of a line: bytes [a, b) and the last color set before a.
 const Row = struct { a: usize, b: usize, sgr: []const u8 };
 
+fn blank(s: []const u8) bool {
+    var i: usize = 0;
+    while (i < s.len) i = if (s[i] == 27) escEnd(s, i) else if (s[i] == ' ') i + 1 else return false;
+    return true;
+}
+
 /// Split `l` into rows of at most `w` columns, after a space where the row has one.
 fn wrap(l: []const u8, w: usize, hang: usize, out: []Row) []Row {
     var n: usize = 0;
@@ -523,6 +529,7 @@ fn wrap(l: []const u8, w: usize, hang: usize, out: []Row) []Row {
                 out[n] = .{ .a = a, .b = i, .sgr = row_sgr };
                 n += 1;
                 while (i < l.len and l[i] == ' ') i += 1;
+                if (blank(l[i..])) return out[0..n];
                 a = i;
                 row_sgr = sgr;
                 cols = 0;
@@ -1002,6 +1009,7 @@ test "wrap: a row filled to its edge keeps its last word, and indentation alone 
         try tt.expectEqual(@as(usize, 2), rs.len);
         for (rs, c[1..]) |x, want| try tt.expectEqualStrings(want, c[0][x.a..x.b]);
     }
+    for ([_][]const u8{ "ab cdefg  ", "\x1b[31mab cdefg \x1b[0m", "\x1b[31mab cdefg \x1b[0m \x1b[0m" }) |s| try tt.expectEqual(@as(usize, 1), wrap(s, 8, 2, &wr).len);
 }
 
 test "a block of code: a long line's later rows start under its own text" {
