@@ -388,9 +388,11 @@ noinline fn walkSettings(p: []const u8, at: *[4400]u8, make: bool) ?Settings {
     var kind: u32 = linux.S.IFDIR;
     var could = false;
     const project = fileId(root);
+    walked_empty = false;
     while (true) {
         rest = std.mem.trimStart(u8, rest, "/");
         const here = if (n == 0) "/" else at[0..n];
+        if (emptied(here)) walked_empty = true;
         // the project by another name (a bind mount): commands write here too
         if (kind == linux.S.IFDIR and project != null and !under(here, root) and std.meta.eql(fileId(here), project)) return unsure(here, two_mounts);
         if (rest.len == 0) return .{ .path = here, .kind = kind, .open = could };
@@ -4470,6 +4472,56 @@ pub fn exposed(p: []const u8) bool {
     return false;
 }
 
+var walked_empty = false;
+
+fn emptied(d: []const u8) bool {
+    return under(d, "/dev") or (ownRule(d) and (ownPath(d) or shown(d)));
+}
+
+pub noinline fn outOfReach(p: []const u8, at: *[4400]u8) ?[]const u8 {
+    if (p.len == 0 or p[0] != '/' or lock_why.len > 0) return null;
+    defer lock_why = "";
+    const e = walkSettings(p, at, false) orelse return null;
+    if (e.open or open(e.path) or walked_empty) return null;
+    if (e.kind == linux.S.IFREG and ownedBy(linux.AT.FDCWD, e.path) and secondName(e.path)) return null;
+    return if (e.kind == 0) "" else e.path;
+}
+
+fn anyInReach(folders: []const u8) bool {
+    var at: [4400]u8 = undefined;
+    var it = std.mem.splitAny(u8, folders, ":;");
+    while (it.next()) |f| if (outOfReach(f, &at) == null) return true;
+    return false;
+}
+
+fn accountHome(users: []const u8, uid: u32) []const u8 {
+    var lines = std.mem.splitScalar(u8, users, '\n');
+    while (lines.next()) |l| {
+        var f = std.mem.splitScalar(u8, l, ':');
+        for (0..2) |_| _ = f.next();
+        if ((std.fmt.parseInt(u32, f.next() orelse "", 10) catch continue) != uid) continue;
+        for (0..2) |_| _ = f.next();
+        return f.next() orelse "";
+    }
+    return "";
+}
+
+noinline fn curlOpen(d: []const u8, files: []const []const u8) bool {
+    var b: [4200]u8 = undefined;
+    for (files) |f| if (anyInReach(std.fmt.bufPrint(&b, "{s}{s}", .{ d, f }) catch return true)) return true;
+    return false;
+}
+
+pub noinline fn settingsOpen() bool {
+    var b: [64 << 10]u8 = undefined;
+    const users = sys.readFile("/etc/passwd", &b) catch "";
+    const account = accountHome(users, linux.getuid());
+    if (users.len == b.len) return true;
+    for ([_][]const u8{ sys.getenv("HOME") orelse "", if (account.len > 0) account else "/" }) |h| if (curlOpen(h, &.{ "", "/.curlrc", "/.config/curlrc" })) return true;
+    if (sys.getenv("XDG_CONFIG_HOME")) |x| if (x.len > 0 and curlOpen(x, &.{ "", "/curlrc", "/.curlrc" })) return true;
+    return if (sys.getenv("LD_LIBRARY_PATH")) |x| x.len > 0 and anyInReach(x) else false;
+}
+
 /// write/edit to this path needs the user's yes every time: the git folder and the guarded paths.
 pub fn guardedPath(abs: []const u8) bool {
     if (!enforce or root.len == 0) return false;
@@ -4911,6 +4963,66 @@ test "sandbox: environment allowlist" {
     try t.expect(!envOk("DBUS_SESSION_BUS_ADDRESS"));
     try t.expect(!envOk("SSH_AUTH_SOCK"));
     try t.expect(!envOk("AWL_KEY"));
+}
+
+test "sandbox: settings of programs that commands could write" {
+    enforce = true;
+    defer enforce = false;
+    defer testHome("", "", &.{});
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const h = try std.fmt.allocPrint(a, "/var/tmp/awl-home-{d}", .{linux.getpid()});
+    const sh = @import("undo.zig").shTest;
+    sh(try std.fmt.allocPrintSentinel(a, "rm -rf {s}; mkdir -p {s} && cd {s} && mkdir -p .config/gh .config/other .cache/c proj/c proj/lib h1 h2/.config h3 x1 x2; ln -s proj/c linked; touch h3/.curlrc; ln -s ../proj/rc h1/.curlrc; ln -s ../../proj/rc h2/.config/curlrc; ln -s ../proj/rc x1/curlrc; ln -s ../proj/rc x2/.curlrc", .{ h, h, h }, 0));
+    defer sh(std.fmt.allocPrintSentinel(a, "rm -rf {s}", .{h}, 0) catch unreachable);
+    var pb: [64 << 10]u8 = undefined;
+    const account = accountHome(try sys.readFile("/etc/passwd", &pb), linux.getuid());
+    for ([_]struct { []const u8, []const u8, []const u8, bool }{
+        .{ "@", "@/proj", "A=b", false },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=/etc/xdg", false },
+        .{ "@", "@", "A=b", true },
+        .{ "", "/srv/proj", "A=b", true },
+        .{ "/tmp/h", "/srv/proj", "A=b", true },
+        .{ "@", account, "A=b", account.len > 0 },
+        .{ "@", "@/proj", "AWL_SANDBOX_WRITE=/var", true },
+        .{ "@", "@/proj", "AWL_SANDBOX_HOME=/var", false },
+        .{ "@", "@/proj", "AWL_SANDBOX_HOME=@/.config", false },
+        .{ "@/h1", "@/proj", "A=b", true },
+        .{ "@/h1", "@/proj", "AWL_SANDBOX_HOME=/var", true },
+        .{ "@/h2", "@/proj", "A=b", true },
+        .{ "@/h3", "@/proj", "A=b", false },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=@/x1", true },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=@/x2", true },
+        .{ "@", "@/proj", "AWL_SANDBOX_WRITE=@/.config", true },
+        .{ "@", "@/.config", "A=b", true },
+        .{ "@", "@/.config/gh", "A=b", false },
+        .{ "@", "@/.config/other", "A=b", false },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=@/proj/c", true },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=@/.cache/c", true },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=/tmp/c", true },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=/run/user/7/c", true },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=/dev/shm/c", true },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=c", true },
+        .{ "@", "@/proj", "LD_LIBRARY_PATH=/usr/lib:@/proj/lib", true },
+        .{ "@", "@/proj", "LD_LIBRARY_PATH=/usr/lib;@/proj/lib", true },
+        .{ "@", "@/proj", "XDG_CONFIG_HOME=@/linked", true },
+        .{ "@", "@/proj", "LD_LIBRARY_PATH=/usr/lib:", true },
+        .{ "@", "@/proj", "LD_LIBRARY_PATH=/usr/lib;/usr/lib64", false },
+    }) |c| {
+        const own = try std.mem.replaceOwned(u8, a, c[0], "@", h);
+        const project = try std.mem.replaceOwned(u8, a, c[1], "@", h);
+        const env = [_][*:0]const u8{ try std.fmt.allocPrintSentinel(a, "HOME={s}", .{own}, 0), try a.dupeZ(u8, try std.mem.replaceOwned(u8, a, c[2], "@", h)) };
+        testHome(own, project, &env);
+        sys.envp = &env;
+        errdefer std.debug.print("home {s}, project {s}, {s}\n", .{ c[0], c[1], c[2] });
+        try t.expectEqual(c[3], settingsOpen());
+    }
+}
+
+test "accountHome: the home that the list of users names for this one" {
+    const users = "root:x:0:0:root:/root:/bin/sh\n\nx\nu:x:100:7:a,b:/home/u:/bin/sh\nv:x:10:7::/home/v\nw:x:11";
+    for ([_]struct { u32, []const u8 }{ .{ 0, "/root" }, .{ 100, "/home/u" }, .{ 10, "/home/v" }, .{ 11, "" }, .{ 7, "" } }) |c| try t.expectEqualStrings(c[1], accountHome(users, c[0]));
 }
 
 test "sandbox: a path in the kernel's table of mounts" {

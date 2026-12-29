@@ -66,7 +66,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/advisor [NAME]` | the advisor and the calls left for this prompt; NAME changes its model, `on` and `off` allow or refuse calls ([advisor.md](advisor.md)) |
 | `/mode [MODE]` | `supervised` (or `ask`), `edits`, `auto`, `full` or `plan` ([Safety](safety.md)); with no argument, the mode and what each allows; Shift-Tab cycles all but `full` |
 | `/plan [TASK]` | turn Plan mode on, and send TASK: the model plans first and asks before it changes a file ([Plan mode](#plan-mode)); in Plan mode without TASK, show the plan |
-| `/approve [safe\|off]` | `safe`: commands that awl knows to destroy nothing run without asking, with the network too: fetches, reads, an ordinary `git push` that needs no login. The others ask, an install with the network too, and the question says why. Shows it with no argument. It lasts through `/new` and `/resume` until awl exits; `AWL_APPROVE=safe` has it on from the start ([Safety](safety.md#safe-commands-without-a-question)) |
+| `/approve [safe\|off]` | `safe`: commands that awl knows to destroy nothing run without asking: reads, builds and tests, `git commit`, and with the network reads with `curl`. The others ask where the mode would ask, and the question says why: with the network every git command (`git fetch`, `pull`, `push`, `clone`), every `gh` and every `go` command, and every install. Shows it with no argument. It lasts through `/new` and `/resume` until awl exits; `AWL_APPROVE=safe` has it on from the start ([Safety](safety.md#safe-commands-without-a-question)) |
 | `/network [on\|off]` | the host network for every command this session, without asking (also `/online`, `/offline`); shows it with no argument. The sandbox restarts, ending its background jobs. Plan-mode commands stay offline. It lasts through `/new` and `/resume` until awl exits; `awl --resume` starts offline again. `AWL_NETWORK=off` refuses it ([Safety](safety.md)) |
 | `/undo` | undo the last turn's file edits, in this conversation |
 | `/copy`, `/copy code` | copy the last reply, or its last code block |
@@ -96,8 +96,9 @@ login for. The command never sees the login ([Safety](safety.md)). When a login 
   default branch, force pushes, tags, deleting a branch, changes of `.github/workflows` and other repositories are refused: do those yourself with `!`
   ([Safety](safety.md)). Each push shows a line like `pushed fix-login to github.com/you/repo (Full access)`.
   From a shallow clone nothing is pushed: run `git fetch --unshallow` first.
-- `/network on` asks nothing and lends no login: turn it off, or push yourself with `!git push`.
-- Under `/approve safe` what needs your login still asks, in Full access too.
+- `/network on` lends no login: turn it off, or push yourself with `!git push`.
+- Under `/approve safe` every git command with the network asks in Supervised and Auto-accept edits, and in Auto when it asks for the network. In Full access only what needs your login does,
+  and in Auto with `/network on` nothing does.
 - `gh pr create` and `gh pr view` work the same way, and `git push && gh pr create` is one question. Reviewers, labels, assignees
   and other `gh` commands do not get the login: run them with `!`. So do Git LFS uploads.
 

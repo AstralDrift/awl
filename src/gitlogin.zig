@@ -737,11 +737,7 @@ fn without(a: Allocator) Allocator.Error![]const u8 {
 
 fn nobody() []const u8 {
     const unasked = "awl lends a login only to a command the user said yes to, and nobody was asked about this one. Run the command yourself, or ";
-    const tools = @import("tools.zig");
-    const full = tools.mode == .full;
-    if (full and tools.approve_safe) return unasked ++ "type `/mode auto` and `/approve off` at awl's prompt, which then asks";
-    if (full) return unasked ++ "leave Full access: `/mode auto` at awl's prompt, which then asks";
-    if (tools.approve_safe) return unasked ++ "type `/approve off` at awl's prompt, which then asks";
+    if (@import("tools.zig").mode == .full) return unasked ++ "leave Full access: `/mode auto` at awl's prompt, which then asks";
     return unasked ++ "ask for it at awl's prompt, where awl can ask you";
 }
 
@@ -902,7 +898,7 @@ pub fn advice(said: []const u8, online: bool) []const u8 {
     if (gh and other_gh and reason.len == 0) return "awl lends gh a login for `gh pr create` and `gh pr view` only, whether or not the user is logged in. The user can run this gh command themselves, at awl's prompt with a leading !";
     if (!gh and !loginMissing(said)) return "";
     if (reason.len > 0) return reason;
-    if (!online and sandbox.net) return "while the network is on for every command, awl asks no question and lends no login. After `/network off` awl asks about this command, and lends it";
+    if (!online and sandbox.net) return "while the network is on for every command, awl lends no login. After `/network off` awl asks about this command, and lends it";
     if (gh) return if (online) "awl lends the login to a command line that names it: run `gh pr create` as a command of its own, with network: true" else "";
     return if (online and !wants) "awl lends the login to a command line that names it: run `git push` (fetch, pull, clone, ls-remote) as a command of its own, with network: true" else "";
 }
@@ -1484,7 +1480,7 @@ test "prepare: the question names what the login found is for, and a read stays 
     try T.expect(target == null and std.mem.indexOf(u8, why, "a login is sent over https only") != null);
 }
 
-test "nobody: the hint names each setting that keeps awl from asking, and no other" {
+test "nobody: the hint names the mode that keeps awl from asking, and no other setting" {
     const tools = @import("tools.zig");
     const saved = .{ tools.mode, tools.approve_safe };
     defer tools.mode, tools.approve_safe = saved;
@@ -1492,7 +1488,7 @@ test "nobody: the hint names each setting that keeps awl from asking, and no oth
         tools.mode, tools.approve_safe = .{ mode, safe };
         const text = nobody();
         try T.expectEqual(mode == .full, std.mem.indexOf(u8, text, "`/mode auto`") != null);
-        try T.expectEqual(safe, std.mem.indexOf(u8, text, "`/approve off`") != null);
+        try T.expect(std.mem.indexOf(u8, text, "/approve") == null);
         try T.expect(std.mem.startsWith(u8, text, "awl lends a login only to a command the user said yes to"));
     };
 }

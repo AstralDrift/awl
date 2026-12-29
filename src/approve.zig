@@ -1,34 +1,39 @@
 const std = @import("std");
+const linux = std.os.linux;
 const sandbox = @import("sandbox.zig");
 const sys = @import("sys.zig");
-const Buf = @import("buf.zig").Buf;
 
 pub const Decision = struct { run: bool, why: []const u8 = "" };
 
-pub const Repo = struct {
-    cwd: []const u8 = "",
+pub const Here = struct {
     public: *const fn ([]const u8) bool,
+    program: *const fn ([]const u8) ?[]const u8,
+    settings_open: *const fn () bool,
     network: bool = false,
-    top: bool,
-    jobs: bool,
-    guarded: *const fn () bool,
-    branch: *const fn ([]const u8) bool,
-    remote: *const fn (?[]const u8) ?[]const u8,
-    tag: *const fn ([]const u8) bool,
+    needs_none: bool = false,
 };
 
-pub const Kind = enum { command, network, url };
+pub const Kind = enum { command, network, always_network, url };
 
-pub fn decide(kind: Kind, text: []const u8, project: Repo) Decision {
-    var repo = project;
-    repo.network = kind == .network;
-    const why: ?[]const u8 = switch (kind) {
-        .command, .network => line(text, repo),
-        .url => leads(webHost(text), repo),
-    };
+pub fn decide(kind: Kind, text: []const u8, given: Here) Decision {
+    var here = given;
+    here.network = kind == .network or kind == .always_network;
+    var why: ?[]const u8 = if (kind == .url) leads(webHost(text), here) else line(text, here);
+    if (why == null and here.network and here.settings_open()) why = open_settings;
+    if (why != null and std.mem.eql(u8, why.?, git_starts)) {
+        here.network = false;
+        here.needs_none = true;
+        if (line(text, here) == null) why = if (kind == .network) git_starts ++ "; it runs unasked without network: true" else git_starts ++ "; it runs unasked while the network is off";
+    }
     return if (why) |w| .{ .run = false, .why = w } else .{ .run = true };
 }
 
+const git_starts = "git with the network can start programs that a repository names";
+const gh_starts = "gh can start git, and " ++ git_starts;
+const other_program = "another program may stand behind this name here";
+const no_program = "awl finds no program of this name on PATH";
+const open_settings = "programs may read settings here that commands can write";
+const pushes = "it changes another repository";
 const no_url = "not a public web address";
 const no_public = "its address is not known to be a public one";
 const project_code = "it can run the project's own code with the network";
@@ -40,20 +45,11 @@ const overwrites = "it can delete or overwrite files";
 const starts = "it runs other commands";
 const publishes = "it publishes, which cannot be taken back";
 const writes_api = "it can write to an API";
-const force = "a force push";
-const deletes = "it can delete branches or tags on the remote";
-const pushes_tag = "it publishes a tag";
 const other_host = "a host other than github.com";
-const other_here = "an earlier part can put another repository here";
-const other_in_pipe = "another part of the pipe can put another repository here";
-const other_job = "a background job can put another repository here";
-const foreign_config = "commands can write the git config it reads";
-
-const Before = struct { other_folder: bool = false, makes_repository: bool = false, fetches: bool = false, pushes: bool = false, changes_files: bool = false, in_pipe: bool = false, git_in_pipe: bool = false, new_branch: []const u8 = "", may_be_skipped: bool = false };
 
 const Word = struct { text: []const u8, glob: bool = false };
 
-fn line(cmd: []const u8, repo: Repo) ?[]const u8 {
+fn line(cmd: []const u8, here: Here) ?[]const u8 {
     const S = struct {
         var text: [16 << 10]u8 = undefined;
         var words: [256]Word = undefined;
@@ -69,7 +65,6 @@ fn line(cmd: []const u8, repo: Repo) ?[]const u8 {
     var brace_expands = false;
     var needs_command = true;
     var unquoted = true;
-    var before: Before = .{};
     var checked_one = false;
     var i: usize = 0;
     while (true) {
@@ -103,14 +98,12 @@ fn line(cmd: []const u8, repo: Repo) ?[]const u8 {
                 if (nw == 0) {
                     if (joins or c == ';' or (needs_command and checked_one and i >= cmd.len)) return no_read;
                 } else {
-                    if (simple(S.words[0..nw], repo, &before)) |why| return why;
+                    const name = S.words[0].text;
+                    if (simple(S.words[0..nw], here)) |why| return why;
+                    if (here.network) if (if (std.mem.eql(u8, name, "gh")) gh_starts else here.program(name)) |why| return why;
                     checked_one = true;
                     nw = 0;
                     needs_command = joins;
-                    before.in_pipe = c == '|' and next != c;
-                    if (c != '&') before.new_branch = "";
-                    if (c == ';' or c == '\n') before.may_be_skipped = false;
-                    if (c == '|' and next == c) before.may_be_skipped = true;
                 }
                 if (i >= cmd.len) return if (checked_one) null else no_read;
                 i += if (joins and next == c) 2 else 1;
@@ -204,7 +197,7 @@ fn redirect(cmd: []const u8, at: usize) ?usize {
     return if (i >= cmd.len or std.mem.indexOfScalar(u8, " \t\n;|&", cmd[i]) != null) i else null;
 }
 
-const Args = enum { none, one, files, names, script, scripts, urls, clone, remote, push, gh_repo, gh_api, new_branch };
+const Args = enum { none, one, files, names, script, scripts, urls, clone, remote, gh_repo, gh_api, new_branch };
 
 const reads_with_any_option = "cat head tail wc ls cut tr nl tac comm paste pwd stat du df basename dirname realpath readlink cmp md5sum sha1sum sha256sum grep echo true false sleep uname whoami nproc which";
 
@@ -268,7 +261,6 @@ const specs = [_]Spec{
     .{ .name = "git fetch", .args = .remote, .opts = "-q --quiet -v --verbose -a --append --all -t --tags -n --no-tags --unshallow --progress --no-progress --dry-run -j: --jobs: -4 -6 --recurse-submodules? --no-recurse-submodules" },
     .{ .name = "git pull", .args = .remote, .opts = "-q --quiet -v --verbose --ff-only --ff --no-ff --rebase -r --no-rebase --autostash --no-autostash --no-edit --tags --unshallow --stat --progress --no-progress" },
     .{ .name = "git ls-remote", .args = .remote, .opts = "-q --quiet -h --heads --branches -t --tags --refs --get-url --symref --exit-code" },
-    .{ .name = "git push", .args = .push, .opts = "-u --set-upstream -q --quiet -v --verbose --progress --no-progress --porcelain -n --dry-run" },
 
     .{ .name = "gh auth status", .args = .none, .opts = "-a --active" },
     .{ .name = "gh pr view", .args = .one, .opts = "-c --comments" ++ gh_out },
@@ -347,15 +339,15 @@ const specs = [_]Spec{
     .{ .name = "cargo tree", .project_code = true, .args = .none, .opts = "-p: --package: -i: --invert: -e: --edges: -d --duplicates --depth:" },
     .{ .name = "cargo metadata", .project_code = true, .args = .none, .opts = "--no-deps --format-version:" },
     .{ .name = "cargo search", .project_code = true, .args = .names, .opts = "--limit:" },
-    .{ .name = "go mod download", .args = .names, .one_dash_long = true, .opts = "-x -json" },
-    .{ .name = "go mod tidy", .args = .none, .one_dash_long = true, .opts = "-v -x" },
-    .{ .name = "go get", .args = .names, .one_dash_long = true, .opts = "-u -t -v -x" },
+    .{ .name = "go mod download", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-x -json" },
+    .{ .name = "go mod tidy", .project_code = true, .args = .none, .one_dash_long = true, .opts = "-v -x" },
+    .{ .name = "go get", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-u -t -v -x" },
     .{ .name = "go install", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-v -x" },
     .{ .name = "go build", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-v -x -race -tags: -mod: -p:" },
-    .{ .name = "go vet", .args = .names, .one_dash_long = true, .opts = "-v -tags: -json" },
+    .{ .name = "go vet", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-v -tags: -json" },
     .{ .name = "go test", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-v -race -short -cover -failfast -json -run: -skip: -count: -timeout: -bench: -tags: -p: -parallel:" },
     .{ .name = "go list", .project_code = true, .args = .names, .one_dash_long = true, .opts = "-m -u -json -deps -e -f: -versions" },
-    .{ .name = "go version", .args = .none },
+    .{ .name = "go version", .project_code = true, .args = .none },
     .{ .name = "zig build", .project_code = true, .args = .scripts, .one_dash_long = true, .opts = "-Doptimize? -Dtest-filter? --summary:" },
     .{ .name = "zig fetch", .args = .urls, .opts = "" },
     .{ .name = "zig version", .args = .none },
@@ -374,6 +366,7 @@ const script_names = "all build test tests check lint typecheck type-check types
 const versioned = "git gh node npm pnpm yarn bun python python3 pip uv cargo rustc go zig make cmake gcc clang curl wget jq rg ruby gem java docker";
 
 const known = [_][2][]const u8{
+    .{ "git push", pushes },
     .{ "git reset,git clean,git checkout,git restore,git switch,git stash,git rm,git rebase,git reflog,git gc,git prune,git filter-branch,git update-ref,git commit,git worktree,git submodule", discards },
     .{ "git branch,git tag,git remote", "it changes branches, tags or remotes" },
     .{ "git config", "it sets git's config" },
@@ -408,48 +401,25 @@ fn unknown(w: []const Word) []const u8 {
     return no_command;
 }
 
-fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
+fn simple(words: []Word, here: Here) ?[]const u8 {
     var w = words;
     const eq = std.mem.eql;
-    if (!before.in_pipe) before.git_in_pipe = false;
-    const beside_git = before.git_in_pipe;
     const c = w[0].text;
     if (w[0].glob) return no_read;
-    if (eq(u8, c, "cd")) {
-        if (w.len != 2 or w[1].glob or w[1].text.len == 0 or w[1].text[0] == '-') return no_read;
-        if (!eq(u8, w[1].text, ".") and !eq(u8, w[1].text, repo.cwd)) before.other_folder = true;
-        return null;
-    }
+    if (here.network and eq(u8, c, "git")) return git_starts;
+    if (eq(u8, c, "cd")) return if (w.len != 2 or w[1].glob or w[1].text.len == 0 or w[1].text[0] == '-') no_read else null;
     if (has(reads_with_any_option, c)) return null;
     if (eq(u8, c, "sed")) return printedLines(w);
-    if (w.len == 2 and eq(u8, w[1].text, "--version") and has(versioned, c)) return if (repo.network and has("yarn pnpm cargo rustc", c)) project_code else null;
-    var away = false;
-    if (eq(u8, c, "git")) {
-        while (w.len > 1 and w[1].text.len > 0 and w[1].text[0] == '-') {
-            const o = w[1].text;
-            const n: usize = if (eq(u8, o, "--no-pager") or eq(u8, o, "-P")) 1 else if (eq(u8, o, "-C") and w.len > 2) 2 else return if (std.mem.startsWith(u8, o, "-c") or std.mem.startsWith(u8, o, "--config-env")) "it sets git's config for the command" else no_option;
-            if (n == 2) {
-                if (w[2].glob) return no_read;
-                if (!eq(u8, w[2].text, ".") and !eq(u8, w[2].text, repo.cwd)) away = true;
-            }
-            w = w[n..];
-            w[0] = .{ .text = "git" };
-        }
-        away = away or before.other_folder;
-        if (begins(w, "git push") > 0) {
-            if (before.makes_repository) return "the line makes a repository first";
-            if (away) return "a push from another folder";
-            if (before.pushes) return "a login is lent for one push in a line";
-        }
-        if (!repo.top and begins(w, "git clone") == 0 and (repo.network or begins(w, "git push") > 0)) {
-            if (before.changes_files) return other_here;
-            if (repo.jobs) return other_job;
-            before.git_in_pipe = true;
-        }
-        if (repo.network and begins(w, "git clone") == 0 and begins(w, "git push") == 0 and (away or before.makes_repository or !repo.guarded())) return foreign_config;
-    }
+    if (w.len == 2 and eq(u8, w[1].text, "--version") and has(versioned, c)) return if (here.network and has("yarn pnpm cargo rustc go", c)) project_code else null;
+    if (eq(u8, c, "git")) while (w.len > 1 and w[1].text.len > 0 and w[1].text[0] == '-') {
+        const o = w[1].text;
+        const n: usize = if (eq(u8, o, "--no-pager") or eq(u8, o, "-P")) 1 else if (eq(u8, o, "-C") and w.len > 2) 2 else return if (std.mem.startsWith(u8, o, "-c") or std.mem.startsWith(u8, o, "--config-env")) "it sets git's config for the command" else no_option;
+        if (n == 2 and w[2].glob) return no_read;
+        w = w[n..];
+        w[0] = .{ .text = "git" };
+    };
     if (w.len > 2 and (eq(u8, c, "python") or eq(u8, c, "python3")) and eq(u8, w[1].text, "-m") and eq(u8, w[2].text, "pip")) {
-        if (repo.network) return project_code;
+        if (here.network) return project_code;
         w = w[2..];
     }
     if (eq(u8, w[0].text, "pip3")) w[0].text = "pip";
@@ -463,16 +433,13 @@ fn simple(words: []Word, repo: Repo, before: *Before) ?[]const u8 {
         }
     }
     const s = spec orelse return unknown(w);
-    if (arguments(s, w[n..], w, repo, before.*)) |why| return why;
-    if (s.args == .clone or s.args == .gh_repo) before.makes_repository = true;
-    if (eq(u8, s.name, "git fetch") or eq(u8, s.name, "git pull")) before.fetches = true;
-    if (eq(u8, s.name, "git push")) before.pushes = true;
-    if (changesFiles(s)) {
-        if (beside_git) return other_in_pipe;
-        before.changes_files = true;
-    }
-    if (eq(u8, s.name, "git switch") or eq(u8, s.name, "git checkout")) before.new_branch = if (away or before.may_be_skipped) "" else branchMade(w[n..]);
-    return null;
+    if (here.needs_none and usesNetwork(s)) return git_starts;
+    return arguments(s, w[n..], w, here);
+}
+
+fn usesNetwork(s: *const Spec) bool {
+    if (std.mem.startsWith(u8, s.name, "git ")) return (s.args == .clone or s.args == .remote) and !std.mem.eql(u8, s.name, "git remote get-url");
+    return !has("diff date sort uniq file tree jq rg find mkdir touch", s.name);
 }
 
 fn printedLines(w: []const Word) ?[]const u8 {
@@ -481,27 +448,6 @@ fn printedLines(w: []const Word) ?[]const u8 {
     if (s.len < 2 or s[s.len - 1] != 'p' or std.mem.indexOfNone(u8, s, "0123456789,$p;") != null) return overwrites;
     for (w[3..]) |x| if (x.text.len > 0 and (x.text[0] == '-' or (x.glob and std.mem.indexOfScalar(u8, "*?[", x.text[0]) != null))) return no_option;
     return null;
-}
-
-fn branchMade(rest: []const Word) []const u8 {
-    var only: []const u8 = "";
-    for (rest, 1..) |x, after| {
-        const o = x.text;
-        if (has("-c --create -b", o)) return if (after < rest.len) rest[after].text else "";
-        if (std.mem.startsWith(u8, o, "--create=")) return o["--create=".len..];
-        if (std.mem.startsWith(u8, o, "-c") or std.mem.startsWith(u8, o, "-b")) return o[2..];
-        if (has("-q --quiet", o)) continue;
-        if (only.len > 0 or std.mem.startsWith(u8, o, "-")) return "";
-        only = o;
-    }
-    return only;
-}
-
-fn changesFiles(s: *const Spec) bool {
-    if (s.args == .new_branch or s.args == .clone or s.args == .gh_repo) return true;
-    for ([_][]const u8{ "git pull", "git switch" }) |n| if (std.mem.eql(u8, s.name, n)) return true;
-    const program = s.name[0 .. std.mem.indexOfScalar(u8, s.name, ' ') orelse s.name.len];
-    return !has("git gh curl jq rg find diff date sort uniq file tree", program);
 }
 
 const Opt = enum { flag, value, joined };
@@ -519,11 +465,11 @@ fn option(s: *const Spec, name: []const u8) ?Opt {
     return null;
 }
 
-fn arguments(s: *const Spec, rest: []const Word, all: []const Word, repo: Repo, before: Before) ?[]const u8 {
+fn arguments(s: *const Spec, rest: []const Word, all: []const Word, here: Here) ?[]const u8 {
     const S = struct {
         var plain: [256][]const u8 = undefined;
     };
-    if (s.project_code and repo.network) return project_code;
+    if (s.project_code and here.network) return project_code;
     var np: usize = 0;
     var seen: Seen = .{};
     var ended = false;
@@ -542,7 +488,6 @@ fn arguments(s: *const Spec, rest: []const Word, all: []const Word, repo: Repo, 
             continue;
         }
         const no = switch (s.args) {
-            .push => pushOption(t),
             .urls => curlOption(t),
             else => no_option,
         };
@@ -576,7 +521,7 @@ fn arguments(s: *const Spec, rest: []const Word, all: []const Word, repo: Repo, 
         if (std.mem.startsWith(u8, s.name, "gh ") and (std.mem.eql(u8, name, "-R") or std.mem.eql(u8, name, "--repo")) and !onGitHub(value orelse "")) return other_host;
         if (seen.take(s.args, name, value orelse "")) |why| return why;
     }
-    return plainWords(s, S.plain[0..np], seen, all, repo, before);
+    return plainWords(s, S.plain[0..np], seen, all, here);
 }
 
 const Seen = struct {
@@ -616,21 +561,6 @@ const Seen = struct {
     }
 };
 
-fn goModule(x: []const u8, repo: Repo) bool {
-    if (std.mem.indexOfScalar(u8, x, '\\') != null) return false;
-    const host = x[0 .. std.mem.indexOfAny(u8, x, "/@") orelse x.len];
-    if (std.mem.startsWith(u8, x, "/") or std.mem.eql(u8, host, ".") or std.mem.eql(u8, host, "..")) return true;
-    if (climbs(x)) return false;
-    if (std.mem.eql(u8, host, "...") or std.mem.indexOfAny(u8, host, ".:") == null or (host.len == x.len and std.mem.endsWith(u8, x, ".go"))) return true;
-    return publicHost(host) and repo.public(host);
-}
-
-fn climbs(x: []const u8) bool {
-    var parts = std.mem.splitAny(u8, x, "/@");
-    while (parts.next()) |p| if (std.mem.eql(u8, p, "..")) return true;
-    return false;
-}
-
 fn onGitHub(x: []const u8) bool {
     if (std.mem.startsWith(u8, x, "https://github.com/")) return true;
     return std.mem.indexOfScalar(u8, x, ':') == null and std.mem.count(u8, x, "/") < 2;
@@ -642,24 +572,13 @@ fn curlOption(t: []const u8) []const u8 {
     return no_option;
 }
 
-fn pushOption(t: []const u8) []const u8 {
-    if (t[1] != '-') {
-        if (std.mem.indexOfScalar(u8, t, 'f') != null) return force;
-        return if (std.mem.indexOfScalar(u8, t, 'd') != null) deletes else no_option;
-    }
-    if (std.mem.startsWith(u8, t, "--forc")) return force;
-    for ([_][]const u8{ "--d", "--mi", "--pru" }) |x| if (std.mem.startsWith(u8, t, x)) return deletes;
-    return if (std.mem.startsWith(u8, t, "--t") or std.mem.startsWith(u8, t, "--fol")) pushes_tag else no_option;
-}
-
-fn plainWords(s: *const Spec, p: []const []const u8, seen: Seen, all: []const Word, repo: Repo, before: Before) ?[]const u8 {
+fn plainWords(s: *const Spec, p: []const []const u8, seen: Seen, all: []const Word, here: Here) ?[]const u8 {
     if (std.mem.startsWith(u8, s.name, "gh ") and s.args == .one) for (p) |x| {
         const place = std.mem.startsWith(u8, s.name, "gh repo ") or std.mem.indexOf(u8, x, "://") != null;
         if (place and !onGitHub(x)) return other_host;
     };
     switch (s.args) {
-        .files => {},
-        .names => if (repo.network and s.one_dash_long) for (p) |x| if (!goModule(x, repo)) return no_public,
+        .files, .names => {},
         .none => if (p.len > 0) return unknown(all),
         .one => if (p.len > 1) return unknown(all),
         .script, .scripts => {
@@ -668,17 +587,17 @@ fn plainWords(s: *const Spec, p: []const []const u8, seen: Seen, all: []const Wo
         },
         .urls => {
             if (p.len == 0) return no_url;
-            for (p) |x| if (leads(webHost(x), repo)) |why| return why;
+            for (p) |x| if (leads(webHost(x), here)) |why| return why;
         },
         .clone => {
             if (p.len == 0 or p.len > 2) return no_url;
-            if (leads(repoHost(p[0]), repo)) |why| return why;
+            if (leads(repoHost(p[0]), here)) |why| return why;
         },
         .gh_repo => if (p.len == 0 or p.len > 2 or !onGitHub(p[0])) return other_host,
         .remote => if (p.len > 0) {
             if (!remoteName(p[0])) {
                 const host = repoHost(p[0]) orelse return "not a remote or a web address";
-                if (leads(host, repo)) |why| return why;
+                if (leads(host, here)) |why| return why;
             }
             for (p[1..]) |r| if (r.len == 0 or r[0] == '+' or std.mem.indexOfScalar(u8, r, ':') != null) return "it can overwrite a branch";
         },
@@ -687,30 +606,6 @@ fn plainWords(s: *const Spec, p: []const []const u8, seen: Seen, all: []const Wo
             if (p.len != 1 or std.mem.indexOf(u8, p[0], "://") != null) return no_url;
             if (seen.fields and !seen.get) return writes_api;
         },
-        .push => return push(p, repo, before),
-    }
-    return null;
-}
-
-fn push(p: []const []const u8, repo: Repo, before: Before) ?[]const u8 {
-    if (p.len > 0 and !remoteName(p[0])) return "a push to an address, not to a remote of the project";
-    const refs = if (p.len > 0) p[1..] else p;
-    for (refs) |r| {
-        if (r.len > 0 and r[0] == '+') return force;
-        if (r.len > 0 and r[0] == ':') return deletes;
-    }
-    if (repo.remote(if (p.len > 0) p[0] else null)) |why| return why;
-    for (refs) |r| {
-        var it = std.mem.splitScalar(u8, r, ':');
-        var n: usize = 0;
-        while (it.next()) |side| : (n += 1) {
-            const b = if (std.mem.startsWith(u8, side, "refs/heads/")) side["refs/heads/".len..] else side;
-            if (b.len == 0 or n == 2) return no_read;
-            for (b) |c| if (!(std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "._/-", c) != null)) return "a ref awl does not know";
-            if (std.mem.startsWith(u8, b, "refs/") or std.mem.startsWith(u8, b, "tags/") or std.mem.eql(u8, b, "tag") or repo.tag(b)) return pushes_tag;
-            const is_branch = n > 0 or b.len < side.len or std.mem.eql(u8, b, "HEAD") or std.mem.eql(u8, b, before.new_branch) or repo.branch(b);
-            if (!is_branch) return if (before.fetches) pushes_tag else "a ref awl does not know";
-        }
     }
     return null;
 }
@@ -721,9 +616,9 @@ fn remoteName(x: []const u8) bool {
     return true;
 }
 
-fn leads(host: ?[]const u8, repo: Repo) ?[]const u8 {
+fn leads(host: ?[]const u8, here: Here) ?[]const u8 {
     const h = host orelse return no_url;
-    return if (repo.network and !repo.public(h)) no_public else null;
+    return if (here.network and !here.public(h)) no_public else null;
 }
 
 fn webHost(u: []const u8) ?[]const u8 {
@@ -793,83 +688,31 @@ fn repoHost(u: []const u8) ?[]const u8 {
     return if (publicHost(rest[0..colon])) rest[0..colon] else null;
 }
 
-const no_repo = "awl cannot tell where the push goes";
-
-fn sets(config: []const u8, key: []const u8) bool {
-    var at: usize = 0;
-    while (std.ascii.indexOfIgnoreCasePos(config, at, key)) |i| {
-        at = i + key.len;
-        if (i > 0 and std.mem.indexOfScalar(u8, " \t\r\n]", config[i - 1]) == null) continue;
-        const rest = std.mem.trimStart(u8, config[at..], " \t\r");
-        if (rest.len == 0 or std.mem.indexOfScalar(u8, "=\n#;", rest[0]) != null) return true;
+fn realProgram(name: []const u8) ?[]const u8 {
+    if (has("cd echo false pwd true", name)) return null;
+    if (sandbox.backend == .docker) return other_program;
+    var folders = std.mem.splitScalar(u8, sys.getenv("PATH") orelse return no_program, ':');
+    while (folders.next()) |f| {
+        var pb: [4200]u8 = undefined;
+        var at: [4400]u8 = undefined;
+        if (f.len == 0) return other_program;
+        const path = std.fmt.bufPrint(&pb, "{s}/{s}", .{ f, name }) catch return other_program;
+        const real = sandbox.outOfReach(path, &at) orelse return other_program;
+        if (sandbox.kindOf(real) != linux.S.IFREG) continue;
+        var zb: [4200]u8 = undefined;
+        if (linux.errno(linux.access(sys.z(&zb, real), linux.X_OK)) != .SUCCESS) continue;
+        return if (isItself(name, path, real)) null else other_program;
     }
-    return false;
+    return no_program;
 }
 
-pub fn pushIn(config: []const u8, remote: ?[]const u8) ?[]const u8 {
-    for ([_][]const u8{ "[include", "worktreeconfig", "reftable" }) |x| if (std.ascii.indexOfIgnoreCase(config, x) != null) return no_repo;
-    if (sets(config, "push") or sets(config, "mirror")) return "the project's git config changes what a push does";
-    if (sets(config, "followtags")) return pushes_tag;
-    const none = "not a remote this project has";
-    var at: usize = 0;
-    while (std.mem.indexOfPos(u8, config, at, "[remote \"")) |i| {
-        at = i + "[remote \"".len;
-        const name = config[at .. std.mem.indexOfScalarPos(u8, config, at, '"') orelse return none];
-        if (remote == null or std.mem.eql(u8, name, remote.?)) return null;
-    }
-    return none;
+fn isItself(name: []const u8, path: []const u8, real: []const u8) bool {
+    for ([_][]const u8{ path, real }) |p| if (std.mem.indexOf(u8, p, "/shims/") != null) return false;
+    const base = std.fs.path.basename(real);
+    const rest = std.mem.cutPrefix(u8, base, name);
+    if (!has("busybox toybox coreutils", base) and (rest == null or std.mem.indexOfNone(u8, rest.?, "0123456789.-") != null)) return false;
+    var b: [4]u8 = undefined;
+    return !sandbox.hidden(real) and std.mem.eql(u8, sys.readFile(real, &b) catch return false, "\x7fELF");
 }
 
-fn ownRepository() ?[]const u8 {
-    if (sandbox.gitdir.len == 0) return no_repo;
-    var dir: []const u8 = @import("tools.zig").workdir();
-    var pb: [4200]u8 = undefined;
-    while (!std.mem.eql(u8, dir, sandbox.root)) {
-        for ([_][]const u8{ ".git", "HEAD" }) |x| if (sandbox.kindOf(std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, x }) catch return no_repo) != 0) return no_repo;
-        dir = std.fs.path.dirname(dir) orelse return no_repo;
-    }
-    return null;
-}
-
-fn guardedRemote(remote: ?[]const u8) ?[]const u8 {
-    if (ownRepository()) |why| return why;
-    var pb: [4200]u8 = undefined;
-    var b: [64 << 10]u8 = undefined;
-    const config = sys.readFile(std.fmt.bufPrint(&pb, "{s}/config", .{sandbox.gitdir}) catch return no_repo, &b) catch return no_repo;
-    return if (config.len == b.len) no_repo else pushIn(config, remote);
-}
-
-pub fn refIn(refs: []const u8, comptime kind: []const u8, name: []const u8) bool {
-    var it = std.mem.splitScalar(u8, refs, '\n');
-    while (it.next()) |l| if (std.mem.indexOf(u8, l, " refs/" ++ kind ++ "/")) |i| if (std.mem.eql(u8, l[i + " refs/".len + kind.len + 1 ..], name)) return true;
-    return false;
-}
-
-fn isGuarded() bool {
-    return ownRepository() == null;
-}
-
-fn isBranch(name: []const u8) bool {
-    return refThere("heads", name);
-}
-
-fn isTag(name: []const u8) bool {
-    return refThere("tags", name);
-}
-
-fn refThere(comptime kind: []const u8, name: []const u8) bool {
-    const unknown_ref = !std.mem.eql(u8, kind, "heads");
-    var pb: [4600]u8 = undefined;
-    const there = sandbox.kindOf(std.fmt.bufPrint(&pb, "{s}/refs/" ++ kind ++ "/{s}", .{ sandbox.gitdir, name }) catch return unknown_ref);
-    if (there == std.os.linux.S.IFREG or (there != 0 and unknown_ref)) return true;
-    const file = std.fmt.bufPrint(&pb, "{s}/packed-refs", .{sandbox.gitdir}) catch return unknown_ref;
-    if (sandbox.kindOf(file) == 0) return false;
-    var b = Buf.init(16 << 20);
-    defer b.free();
-    const refs = sys.readFile(file, b.extend(b.cap)) catch return unknown_ref;
-    return if (refs.len == b.cap) unknown_ref else refIn(refs, kind, name);
-}
-
-pub fn here() Repo {
-    return .{ .cwd = @import("tools.zig").workdir(), .top = std.mem.eql(u8, @import("tools.zig").workdir(), sandbox.root), .jobs = @import("tools.zig").shellJobs() > 0, .public = leadsToPublic, .guarded = isGuarded, .branch = isBranch, .remote = guardedRemote, .tag = isTag };
-}
+pub const system: Here = .{ .public = leadsToPublic, .program = realProgram, .settings_open = sandbox.settingsOpen };
