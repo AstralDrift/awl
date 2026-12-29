@@ -1808,12 +1808,73 @@ pub fn gitFile(buf: []u8, name: []const u8) []const u8 {
 /// this project alone (too many sockets to hide, AWL_SANDBOX_HIDE) is still said in its refusal.
 pub fn unusable() ?[]const u8 {
     if (chosen or backend != .bwrap) return null;
-    const b = blocked() orelse return null;
+    const key = if (enforce and !missing) whatDecidesIfBwrapStarts() else null;
+    if (key) |k| if (startedBefore(k)) return null;
+    const b = blocked() orelse {
+        if (key) |k| rememberStart(k);
+        return null;
+    };
     if (b.kind == .missing) return "the model's commands run in a bubblewrap sandbox and /usr/bin/bwrap is missing (install bubblewrap)";
     const S = struct {
         var text: [600]u8 = undefined;
     };
     return std.fmt.bufPrint(&S.text, "the model's commands run in a bubblewrap sandbox, which cannot start here ({s}{s})", .{ b.why, ubuntu(b.why) }) catch "the model's commands run in a bubblewrap sandbox, which cannot start here";
+}
+
+fn whatDecidesIfBwrapStarts() ?u64 {
+    var h = std.hash.Wyhash.init(1);
+    var b: [4096]u8 = undefined;
+    h.update(sys.readFile("/proc/sys/kernel/random/boot_id", &b) catch return null);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(linux.AT.FDCWD, bwrap, 0, linux.STATX.BASIC_STATS, &st)) != .SUCCESS) return null;
+    for ([_]u64{ st.ino, st.dev_major, st.dev_minor, st.size, st.mode, st.uid, @bitCast(st.ctime.sec), st.ctime.nsec, linux.getuid(), linux.getgid(), @intFromBool(net) }) |n| h.update(std.mem.asBytes(&n));
+    for ([_][]const u8{ "user", "mnt", "pid", "net", "ipc" }) |ns| {
+        var nb: [40]u8 = undefined;
+        h.update(readLink(std.fmt.bufPrint(&nb, "/proc/self/ns/{s}", .{ns}) catch return null, &b) orelse return null);
+    }
+    var lines = std.mem.splitScalar(u8, sys.readFile("/proc/self/status", &b) catch return null, '\n');
+    while (lines.next()) |l| for ([_][]const u8{ "Cap", "NoNewPrivs:", "Seccomp" }) |w| if (std.mem.startsWith(u8, l, w)) h.update(l);
+    for ([_][]const u8{
+        "/proc/self/attr/current",
+        "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+        "/proc/sys/kernel/unprivileged_userns_clone",
+        "/proc/sys/user/max_user_namespaces",
+        "/proc/sys/user/max_mnt_namespaces",
+        "/proc/sys/user/max_pid_namespaces",
+        "/proc/sys/user/max_net_namespaces",
+        "/proc/sys/user/max_ipc_namespaces",
+    }) |f| {
+        const this_kernel_has_none = "-";
+        h.update(sys.readFile(f, &b) catch this_kernel_has_none);
+        h.update("\n");
+    }
+    return h.final();
+}
+
+fn fileCommandsCannotReach(b: *[4200]u8) ?[:0]const u8 {
+    if (sessions.len == 0) return null;
+    return std.fmt.bufPrintSentinel(b, "{s}/.sandbox-starts", .{sessions}, 0) catch null;
+}
+
+fn startedBefore(key: u64) bool {
+    var pb: [4200]u8 = undefined;
+    var b: [32]u8 = undefined;
+    var kb: [16]u8 = undefined;
+    const last = sys.readFile(fileCommandsCannotReach(&pb) orelse return false, &b) catch return false;
+    return std.mem.eql(u8, last, std.fmt.bufPrint(&kb, "{x:0>16}", .{key}) catch return false);
+}
+
+fn rememberStart(key: u64) void {
+    var pb: [4200]u8 = undefined;
+    var kb: [16]u8 = undefined;
+    const fd = sys.open(fileCommandsCannotReach(&pb) orelse return, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .NOFOLLOW = true, .CLOEXEC = true }, 0o600) catch return;
+    defer sys.close(fd);
+    sys.writeAll(fd, std.fmt.bufPrint(&kb, "{x:0>16}", .{key}) catch return) catch forgetStart();
+}
+
+fn forgetStart() void {
+    var pb: [4200]u8 = undefined;
+    _ = linux.unlink(fileCommandsCannotReach(&pb) orelse return);
 }
 
 pub const Blocked = struct { kind: enum { missing, ubuntu, docker, other }, why: []const u8 };
@@ -2714,7 +2775,10 @@ pub fn ready() ?[]const u8 {
         }
         if (!unstarted) return why;
         failed += 1;
-        if (givesUp(failed, why)) return why;
+        if (givesUp(failed, why)) {
+            forgetStart();
+            return why;
+        }
     }
 }
 
