@@ -97,11 +97,18 @@ workflow artifact, kept 14 days. A nightly scheduled run adds the rest of the su
 2. Run the whole CI on that `main` commit, as a push there tests only the sandbox on aarch64
    (`gh workflow run ci.yml --ref main`), and wait for it to finish green
    (`gh run list -w ci.yml -b main -e workflow_dispatch -L 1`).
-3. Tag that commit and push the tag:
+3. On GitHub: Actions, "Cut release", "Run workflow" (`gh workflow run cut-release.yml`). It tags the newest commit of
+   `main`, or the one you name, with the version in its `build.zig.zon`, and starts the Release workflow on the tag.
+   It makes no tag when the version is out already, when CI has not passed, or when the commit holds changes that are
+   not in the version's section of `CHANGELOG.md`: name the version PR's commit then, or put them in with another PR.
+
+   By hand, which does the same without those checks, on the commit that CI passed:
 
        git checkout main && git pull --ff-only
        git tag -a vX.Y.Z -m "awl vX.Y.Z"
        git push origin vX.Y.Z
+
+   Not with "Draft a new release" on GitHub: the Release workflow makes the release, and fails when there is one.
 
 4. The Release workflow checks the tag against `build.zig.zon`, checks the commit is on
    `main` and that `lint`, both `test` and `sandbox` jobs and each part of the suite passed on it, builds both binaries on two

@@ -143,18 +143,18 @@ def ci():
 if looks(".github/workflows/ci.yml"):
     ci()
 
-# release.yml: its gate, run against a stub `gh`, passes when every job passed and stops when any one is missing,
+# release.yml: its gate (scripts/ci_passed.sh), run against a stub `gh`, passes when every job passed and stops when any one is missing,
 # failed or skipped. The push to main leaves an aarch64 check on the commit for which only the sandbox was tested there: the gate asks
 # for the aarch64 parts of the suite by name.
 def release():
     rel = read(".github/workflows/release.yml")
     step = rel[rel.index("name: CI passed on the tagged commit"):]
-    gate = re.sub(r"^ {10}", "", re.search(r"run: \|\n((?: {10}.*\n)+)", step).group(1), flags=re.M)
+    gate = re.search(r"^        run: (.*)$", step, re.M).group(1)
     want = ["lint"] + ["%s (%s)" % (j, o) for o in ("ubuntu-24.04", "ubuntu-24.04-arm") for j in ("test", "sandbox")]
     want += ["suite (%s, %s)" % (o, p) for o in ("ubuntu-24.04", "ubuntu-24.04-arm") for p in PARTS]
     def passes(jobs):
         env = dict(os.environ, JOBS="\n".join(jobs), GITHUB_REPOSITORY="o/r", SHA="0", GITHUB_REF_NAME="v0")
-        return subprocess.run(["bash", "-ec", 'gh() { printf "%s\\n" "$JOBS"; }\n' + gate], env=env, capture_output=True).returncode == 0
+        return subprocess.run(["bash", "-ec", 'gh() { printf "%s\\n" "$JOBS"; }; export -f gh\n' + gate], cwd=root, env=env, capture_output=True).returncode == 0
     if not passes([j + "=success" for j in want]):
         bad.append("release.yml: the gate wants a job that ci.yml does not have")
     for gone in want:
@@ -178,14 +178,14 @@ PY
 
 if check "$HERE/.."; then echo "ok  every end-to-end check is in a part, and every part is a job the merge and the release wait for"; else echo "FAIL a check or a part is lost (above)"; rc=1; fi
 
-rejects() { # rejects NAME FILE SED TEXT: with that edit the check fails and says TEXT
+rejects() { # rejects NAME FILE SED TEXT [SIDE]: with that edit the check (of SIDE, else of FILE) fails and says TEXT
   local out
   rm -rf "$T/t" && mkdir -p "$T/t/.github/workflows"
-  mkdir "$T/t/tests" "$T/t/arena" && cp "$HERE"/*.{sh,py} "$T/t/tests/"
+  mkdir "$T/t/tests" "$T/t/arena" "$T/t/scripts" && cp "$HERE/../scripts/ci_passed.sh" "$T/t/scripts/" && cp "$HERE"/*.{sh,py} "$T/t/tests/"
   for f in "$HERE"/../arena/test_*; do : >"$T/t/arena/${f##*/}"; done # their names are all it reads
   cp "$HERE"/../.github/workflows/{ci,release}.yml "$T/t/.github/workflows/"
   sed -i "$3" "$T/t/$2"
-  if out=$(check "$T/t" "$2" 2>&1); then
+  if out=$(check "$T/t" "${5:-$2}" 2>&1); then
     echo "FAIL $1: not noticed"
     rc=1
   else
@@ -225,8 +225,9 @@ rejects "a nightly sandbox without aarch64" $ci '/^  sandbox:/,/^  ubuntu:/s/"ub
 rejects "a nightly run that takes no aarch64" $ci "s/github.event_name == 'schedule' || //" "on schedule the suite job runs on"
 rejects "no nightly run" $ci '/^  schedule:/,/cron:/d' "nothing runs on schedule"
 rejects "no run by hand" $ci '/^  workflow_dispatch:/d' "nothing runs on workflow_dispatch"
-rejects "a release that does not wait for a part" .github/workflows/release.yml 's/ "suite (ubuntu-24.04-arm, tui)"//' "passes without 'suite (ubuntu-24.04-arm, tui)'"
-rejects "a release that takes a skipped job for a passed one" .github/workflows/release.yml 's/"$job=success"/-e & -e "$job=skipped"/' "passes without 'sandbox (ubuntu-24.04-arm)'"
+rejects "a release that does not wait for a part" scripts/ci_passed.sh 's/ "suite (ubuntu-24.04-arm, tui)"//' "passes without 'suite (ubuntu-24.04-arm, tui)'" .github/workflows/release.yml
+rejects "a release that takes a skipped job for a passed one" scripts/ci_passed.sh 's/"$job=success"/-e & -e "$job=skipped"/' "passes without 'sandbox (ubuntu-24.04-arm)'" .github/workflows/release.yml
+rejects "a release that does not ask for CI" .github/workflows/release.yml 's/run: scripts.ci_passed.sh .*/run: true/' "passes without 'lint'"
 rejects "the notes of v0.5.1 with those of v0.5.10" .github/workflows/release.yml 's/\$2 == tag/index($2, tag) == 1/' "the notes of v0.5.1 are not its section"
 
 # verify.sh runs a suite for each file that it uses, also one that only another helper names (zig and python3 are stubs)

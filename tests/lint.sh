@@ -253,6 +253,7 @@ selftest tests/attribution_test.sh "attribution check rejects what it should"
 # changelog/: a file that cannot go into CHANGELOG.md would stop the release
 if python3 scripts/changelog.py --check; then ok "every file in changelog/ can go into CHANGELOG.md"; else fail "a file in changelog/ is not entries (changelog/README.md)"; fi
 selftest tests/changelog_test.sh "the changelog loses no entry"
+selftest tests/cut_release_test.sh "a release is tagged only when it is ready"
 
 if [ "${CI:-}" != true ] && ! cmp -s tests/push_check.sh "$(git rev-parse --git-common-dir)/hooks/awl/push_check.sh"; then
   echo "skip lint and unit tests before a push (not installed, or out of date, in this clone; tests/attribution.sh --install)"

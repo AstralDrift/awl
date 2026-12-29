@@ -1,0 +1,44 @@
+name: Cut release
+
+# The button for step 3 of "Cutting a release" (docs/releasing.md): Actions, Cut release, Run workflow. It tags a commit
+# of main with the version in its build.zig.zon and starts the Release workflow on the tag, which publishes.
+# scripts/cut_release.sh refuses a commit that is not ready, before there is a tag.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit of main to release (empty: the newest)"
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  cut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the tag
+      checks: read # did CI pass
+      actions: write # start the Release workflow
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Run from main
+        run: '[ "$GITHUB_REF" = refs/heads/main ] || { echo "choose the branch main, not $GITHUB_REF_NAME"; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check the commit, tag it and push the tag
+        id: cut
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: scripts/cut_release.sh ${COMMIT:+"$COMMIT"}
+      # GitHub starts no workflow for a tag that a workflow pushed, unless asked to
+      - name: Start the Release workflow on the tag
+        env:
+          TAG: ${{ steps.cut.outputs.tag }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" ||
+            { echo "$TAG is pushed, but its release did not start: Actions, Release, Run workflow, and choose the tag $TAG"; exit 1; }
+          echo "$TAG is tagged and its release is building: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/release.yml" | tee -a "$GITHUB_STEP_SUMMARY"
