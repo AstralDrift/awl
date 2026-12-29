@@ -299,13 +299,26 @@
   It acts in each folder through a handle opened without following links, so a link swapped in
   meanwhile does not move it outside the working directory. What it wrote back stays in that repository for 7 days
   (`refs/undo/*`). If git fails, nothing changes; if it fails again on the next `/undo`, or in a rewind, what that turn's commands
-  changed stays, and the rest is undone. One undo reads at most
+  changed stays, and the rest is undone. An `/undo` that puts nothing back says so and does not go on to an earlier turn in the same step. One undo reads at most
   256 MB from it. Not tracked: without `git`, when the working directory is your home
   folder, `/` or holds awl's state folder, files over 16 MB and files that
   commands cannot read (`/undo` names both), files inside a nested git repository, what a background job changes after the turn's last command, for the rest of the session once a snapshot takes
   over 5 s (the session's first: the folder is then skipped for a day, as no command of that
-  session had run yet) or 2 s (later ones), and in `-p` runs. `/undo` says once
-  when the session does not track commands.
+  session had run yet) or 2 s (later ones), and in `-p` runs. When git cannot make a record, awl tries again with the next command, and after three
+  such failures in a row it makes no more in that session. It also makes no more when the disk with its state folder is almost full: under
+  500 MB free, or under a tenth of a disk smaller than 5 GB. It looks at
+  this before the session's first record and after each one, so a single large record can still fill the disk. The same holds when the
+  repository of that folder has over 2 GB; awl looks at the size now and then, so it can be somewhat more. awl says so and why when it
+  stops. What is recorded can still be undone while there is room for the copies that `/undo` makes and for git.
+  **After a turn that ran a command awl did not record** (one of the above, or one that goes on in the background), the
+  first `/undo` changes nothing and says why; the next one undoes the turn before. If awl has a record of a part of that turn, `/undo` puts that part back
+  and says that a command was not recorded. `/rewind` says it too. The same holds for a file over 16 MB, and awl names it: when awl wrote it and could
+  not keep what was there, and when a command made, changed or removed it. For that awl compares the size and the time of the last change of such files before
+  and after each command, so what a background job writes to a big log while a later command runs counts for that command's turn too. The turn
+  can still be undone; when it changed nothing else, `/undo` stops there once and names the log, once for all such turns in a row. awl does not notice when a command changed only
+  what it cannot see, such as an ignored file or one in a nested repository: `/undo` then goes on to the turn before.
+  Whenever the turn it undid was not the last one, `/undo` says so and shows the start of that turn's prompt, on the screen only: the model
+  is not told it, as the prompt can come from a conversation that you deleted or rewound.
 - **Four permission modes**, least to most allowed. `/mode NAME` picks one (Shift-Tab cycles all but Full access); `AWL_MODE` sets
   the first (the value in brackets; the name works too: `supervised`, `auto-accept-edits`, `full-access`).
 

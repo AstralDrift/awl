@@ -571,7 +571,7 @@ else
   unnested "a file system mounted while awl runs (no unshare -Urm)"
 fi
 
-# awl's own temp files: write to a FIFO does not hang (/undo snapshots the old content first),
+# awl's own temp files: write to a FIFO does not hang and leaves it a FIFO,
 # and the AWL_SUMMARY temp file is not written through a planted link.
 P5=$W/proj5
 mkdir -p "$P5"
@@ -579,7 +579,7 @@ git -C "$P5" init -q
 mkfifo "$P5/p.fifo"
 echo keep >"$H2/.bashrc_probe"
 got=$(tool_run "$P5" '{"name":"write","arguments":{"path":"p.fifo","content":"now a file"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
-[ ! -p "$P5/p.fifo" ] && [ "$(cat "$P5/p.fifo" 2>/dev/null)" = "now a file" ] && ok "write over a FIFO replaces it and does not hang" || bad "write over a FIFO" "$got"
+[ -p "$P5/p.fifo" ] && grep -q "is not a regular file" <<<"$got" && ok "write to a FIFO is refused and does not hang" || bad "write over a FIFO" "$got"
 got=$(tool_run "$P5" "$(bash_call 'ln -s "'"$H2"'/.bashrc_probe" "sum.json.tmp$(cat "'"$W"'/tpid")" && echo INSIDE-planted')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SUMMARY="$P5/sum.json")
 grep -q INSIDE-planted <<<"$got" && [ "$(cat "$H2/.bashrc_probe")" = keep ] && [ ! -L "$P5/sum.json" ] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$P5/sum.json" 2>/dev/null && ok "AWL_SUMMARY: a link planted at its temp name is not written through" || bad "AWL_SUMMARY temp link" "$(head -c 100 "$H2/.bashrc_probe"); $got"
 
@@ -2069,12 +2069,13 @@ boxed="[ \"\$($ns)\" != '$($ns)' ] || exit; " # (never on the host's own process
 got=$(tool_run "$PK" "$(bash_call "$ns >ns"),$job,$(bash_call "$boxed"'pkill sleep; pkill -9 sleep; kill 1; kill -9 1; for i in 1 2 3; do (sleep 0.1 &); done; sleep 0.5; echo INSIDE-pkill'),$(bash_call "${boxed}[ \"\$($ns)\" = \"\$(cat ns)\" ] && pgrep -x tail >/dev/null && echo INSIDE-kept; ps -eo stat= | grep -q Z && echo ESCAPED-zombie; kill -9 -1; echo INSIDE-killall"),$(bash_call "[ \"\$($ns)\" = \"\$(cat ns)\" ] && echo INSIDE-same")" HOME="$H2" XDG_STATE_HOME="$W/state2")
 grep -q INSIDE-pkill <<<"$got" && grep -q INSIDE-kept <<<"$got" && ! grep -q ESCAPED-zombie <<<"$got" && ok "pkill sleep and signals to its first process do not end the sandbox or a job in it" || bad "pkill sleep" "$got"
 grep -q INSIDE-killall <<<"$got" && grep -q INSIDE-same <<<"$got" && ok "kill -9 -1 ends the processes in the sandbox, not the sandbox" || bad "kill -9 -1" "$got"
-printf '[{"tool_calls":[%s,%s]},{"tool_calls":[%s],"delay":2},{"content":"ok"}]' "$(bash_call "$ns >ns; echo INSIDE-one")" "$job" "$(bash_call 'echo INSIDE-two')" >"$W/held.json"
+printf '[{"tool_calls":[%s,%s]},{"tool_calls":[%s],"until":"%s"},{"content":"ok"}]' "$(bash_call "$ns >ns; echo INSIDE-one")" "$job" "$(bash_call 'echo INSIDE-two')" "$W/ended" >"$W/held.json"
 serve "$W/held.json"
 (cd "$PK" && HOME="$H2" XDG_STATE_HOME="$W/state2" timeout 60 "$AWL" -p go >/dev/null 2>"$W/held.err") &
 HPID=$!
 asked 2
 for p in /proc/[0-9]*; do [ "$(readlink "$p/ns/pid" 2>/dev/null)" = "$(cat "$PK/ns")" ] && grep -q '^NSpid:.*[[:space:]]1$' "$p/status" && kill -9 "${p#/proc/}"; done
+touch "$W/ended"
 wait $HPID
 stop
 got=$(python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG")

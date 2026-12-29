@@ -24,7 +24,7 @@ var seq: [96]u8 = undefined;
 var seq_n: usize = 0;
 var cr = false; // a bare '\r': what follows rewrites the line
 
-pub var scroll: usize = 0; // rows the view is moved up from the bottom
+var scroll: usize = 0; // rows the view is moved up from the bottom
 const Point = struct { l: usize, a: usize, b: usize }; // a cell: its line, and its bytes [a, b) in that line
 var anchor: ?Point = null; // where the drag started
 var head: Point = undefined; // where the pointer is now
@@ -35,6 +35,7 @@ var unseen: usize = 0; // lines added while scrolled up
 /// below it or however the lines wrap now. `moved`: rows scrolled since that frame.
 var hold: ?[2]usize = null;
 var moved: isize = 0;
+var scrolled_up = false;
 
 /// The colors in force where the text goes on. A terminal keeps them over a line end; here each line stands alone,
 /// so a new line starts with them.
@@ -153,7 +154,7 @@ fn replace(first: usize, after: usize, rows: []const u8, of: []const u8) bool {
 }
 
 fn keepTopRow(old_end: usize, new_end: usize, more_lines: usize) void {
-    if (hold == null and shown_fill > 0) hold = .{ shown[shown_fill - 1].l, shown[shown_fill - 1].r.a };
+    if (scroll == 0 and moved == 0 and shown_fill > 0 and new_end > old_end) hold = .{ shown[shown_fill - 1].l, shown[shown_fill - 1].r.a };
     const top = if (hold) |*h| h else return;
     if (top[0] >= old_end) top[0] +%= more_lines else if (top[0] >= new_end) top.* = .{ new_end - 1, 0 };
 }
@@ -409,6 +410,7 @@ pub fn all() []const u8 {
 
 pub fn scrollBy(rows: isize) void {
     moved_by_hand = true;
+    if (rows > 0) scrolled_up = true;
     if (hold != null) { // `scroll` is as old as the last frame: collect() moves from the text itself
         moved += rows;
         return;
@@ -425,6 +427,11 @@ pub fn toEnd() void {
     unseen = 0;
     hold = null;
     moved = 0;
+    scrolled_up = false;
+}
+
+pub fn follows() bool {
+    return scroll == 0 and !scrolled_up;
 }
 
 pub fn cells(c: []const u8) usize {
@@ -539,10 +546,13 @@ var foot_cut: usize = 0;
 /// pulled back so the first page shows.
 fn collect(view: usize, w: usize, rows: []Slot) usize {
     const room = @min(view, rows.len);
+    const held = hold;
     if (hold) |h| {
         const up = @as(isize, @intCast(rowsFrom(h, w) -| room)) + moved;
+        const waits_for_text_below = up <= 0 and moved == 0 and scrolled_up;
         if (up > 0) scroll = @intCast(up) else toEnd();
-        hold = null;
+        hold = if (waits_for_text_below) h else null;
+        scrolled_up = scrolled_up or waits_for_text_below;
         moved = 0;
     }
     var got: usize = 0; // rows passed so far, from the bottom
@@ -578,11 +588,15 @@ fn collect(view: usize, w: usize, rows: []Slot) usize {
         const top = got -| room;
         if (top < scroll) {
             scroll = top;
-            if (scroll == 0) unseen = 0;
+            if (scroll == 0) {
+                unseen = 0;
+                hold = held;
+            }
             return collect(view, w, rows);
         }
     }
     if (scroll > 0 and fill > 0) hold = .{ rows[fill - 1].l, rows[fill - 1].r.a };
+    if (hold == null) scrolled_up = false;
     return fill;
 }
 
@@ -731,7 +745,7 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
             drawRow(b, x.l, x.r.a, x.r.b);
         }
         b.add("\x1b[0m");
-        if (r == 0 and scroll > 0) { // where we are, top right
+        if (r == 0 and !follows()) { // where we are, top right
             var tb: [64]u8 = undefined;
             const t = if (unseen > 0) std.fmt.bufPrint(&tb, " ↓ {d} new · PgDn ", .{unseen}) catch "" else std.fmt.bufPrint(&tb, " ↑ {d} rows · PgDn ", .{scroll}) catch "";
             const tw = std.unicode.utf8CountCodepoints(t) catch t.len;
@@ -1227,6 +1241,70 @@ test "scrolled up, the top row stays put: wrapped new lines, a growing line, a r
     reset();
 }
 
+test "at the end the view follows when rows fold and more comes before the next frame, and stays when a click opens rows" {
+    for ([_]isize{ 0, 1, 9 }) |up| {
+        for ([_]bool{ true, false }) |last| {
+            reset();
+            defer reset();
+            var b: [16]u8 = undefined;
+            for (0..20) |i| feed(try std.fmt.bufPrint(&b, "l{d}\n", .{i}));
+            feed("\x1b[=4oone\n\x1b[=5otwo\n\x1b[=6othree\n\x1b[=0o");
+            if (!last) markFold("7;2");
+            if (!last) feed("four\n");
+            scrollBy(up);
+            const top = topText(4, 40);
+            shown_fill = collect(4, 40, &shown);
+            if (last) try tt.expect(foldLast(&.{ 4, 5, 6 }, 7, "folded\n")) else setFold(7, "folded\n", .folded);
+            for (0..9) |i| feed(try std.fmt.bufPrint(&b, "new{d}\n", .{i}));
+            try tt.expectEqualStrings(if (up == 0) "new5" else top, topText(4, 40));
+            if (up > 0) continue;
+            shown_fill = collect(4, 40, &shown);
+            setFold(7, "one\ntwo\nthree\nfour\nfive\n", .open);
+            feed("new9\n");
+            try tt.expectEqualStrings("new5", topText(4, 40));
+        }
+    }
+}
+
+test "scrolled up by fewer rows than a fold takes away: the top row comes back and stays, a row opened at the end does not hold the view" {
+    for ([_][]const u8{ "stay", "end", "down", "up", "click" }) |then| {
+        reset();
+        defer reset();
+        var b: [16]u8 = undefined;
+        for (0..20) |i| feed(try std.fmt.bufPrint(&b, "l{d}\n", .{i}));
+        feed("\x1b[=4oone\n\x1b[=5otwo\n\x1b[=6othree\n\x1b[=0o");
+        _ = topText(4, 40);
+        const click = std.mem.eql(u8, then, "click");
+        if (click) {
+            markFold("7;0");
+            feed("tail\n");
+            shown_fill = collect(4, 40, &shown);
+            setFold(7, "a\nb\nc\n", .open);
+            _ = topText(4, 40);
+            try tt.expect(!follows());
+            setFold(7, "folded\n", .folded);
+        } else {
+            scrollBy(2);
+            try tt.expectEqualStrings("l17", topText(4, 40));
+            try tt.expect(foldLast(&.{ 4, 5, 6 }, 7, "folded\n"));
+        }
+        try tt.expectEqualStrings(if (click) "one" else "l17", topText(4, 40));
+        try tt.expectEqual(click, follows());
+        if (std.mem.eql(u8, then, "end")) toEnd();
+        if (std.mem.eql(u8, then, "down")) scrollBy(-1);
+        if (std.mem.eql(u8, then, "up")) scrollBy(1);
+        _ = topText(4, 40);
+        for (0..9) |i| {
+            feed(try std.fmt.bufPrint(&b, "new{d}\n", .{i}));
+            _ = topText(4, 40);
+        }
+        const stays = std.mem.eql(u8, then, "stay");
+        const up = std.mem.eql(u8, then, "up");
+        try tt.expectEqualStrings(if (stays) "l17" else if (up) "l16" else "new5", topText(4, 40));
+        try tt.expectEqual(!stays and !up, follows());
+    }
+}
+
 test "the end of a reply line of 30,000 characters shows in a wide window" {
     reset();
     defer reset();
@@ -1357,4 +1435,38 @@ test "one row further down sends one row; a row that may wrap sends the one unde
     o.truncate(0);
     change(&o, &fs[0], &fs[1], 8);
     try t.expect(std.mem.endsWith(u8, o.items(), "\x1b[9;1H\x1b[0m\x1b[Kfoot\x1b[10;1H\x1b[0m\x1b[Kfoot"));
+}
+
+test "a click opens a row in place, also while the view waits for text below a row further down" {
+    reset();
+    defer reset();
+    var b: [16]u8 = undefined;
+    for (0..12) |i| feed(try std.fmt.bufPrint(&b, "l{d}\n", .{i}));
+    markFold("9;0");
+    feed("old fold\n");
+    feed("mid\nmid2\n");
+    feed("\x1b[=4oone\n\x1b[=5otwo\n\x1b[=6othree\n\x1b[=0o");
+    _ = topText(4, 40);
+    scrollBy(1);
+    try tt.expectEqualStrings("mid", topText(4, 40));
+    try tt.expect(foldLast(&.{ 4, 5, 6 }, 7, "folded\n"));
+    shown_fill = collect(4, 40, &shown);
+    try tt.expectEqualStrings("old fold", topText(4, 40));
+    setFold(9, "a\nb\nc\nd\ne\n", .open);
+    try tt.expectEqualStrings("a", topText(4, 40));
+}
+
+test "scrolling further up while the view waits does not make it follow, where the whole text fits the window too" {
+    reset();
+    defer reset();
+    feed("l0\nl1\n\x1b[=4oone\n\x1b[=5otwo\n\x1b[=6othree\n\x1b[=0o");
+    _ = topText(4, 40);
+    scrollBy(1);
+    try tt.expectEqualStrings("l0", topText(4, 40));
+    try tt.expect(foldLast(&.{ 4, 5, 6 }, 7, "folded\n"));
+    try tt.expectEqualStrings("l0", topText(4, 40));
+    try tt.expect(!follows());
+    scrollBy(1);
+    _ = topText(4, 40);
+    try tt.expect(!follows());
 }

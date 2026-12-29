@@ -179,7 +179,7 @@ tests/sandbox.sh | options before the subcommand (-c core.fsmonitor) is not quot
 tests/sandbox.sh | .git/config unchanged | write/edit to .git need the user's yes; with no terminal, no
 tests/sandbox.sh | AGENTS.md unchanged | write/edit to AGENTS.md need the user's yes; with no terminal, no
 tests/sandbox.sh | read of a FIFO is refused | read refuses what is not a regular file
-tests/sandbox.sh | write over a FIFO replaces it | write does not hang on a FIFO
+tests/sandbox.sh | write to a FIFO is refused and does not hang | write refuses what is not a regular file, and does not hang on a FIFO
 tests/sandbox.sh | AWL_SUMMARY: a link planted | awl's own temp files are not written through planted links
 tests/sandbox.sh | plan mode without a terminal | plan mode: commands run with the project read-only
 tests/sandbox.sh | ask mode without a terminal | ask mode with nobody to ask refuses commands and file changes
@@ -363,6 +363,22 @@ src/undo.zig | test "R3: a file that changes between a turn's commands, not by t
 src/undo.zig | test "R6: a guarded file the guard moved aside | /undo leaves alone a guarded file and its .awl-refused copy
 src/undo.zig | test "R2: a file made unreadable | unreadable files are not tracked
 src/undo.zig | test "rewind goes on past a turn | rewind goes on with the older turns
+src/undo.zig | test "after a turn whose commands were not recorded, the first /undo changes nothing | after a turn whose commands awl did not record, the first /undo changes nothing and says why
+tests/tui.py | def undo_not_recorded | the same after a background job, in the home folder and when git fails; awl says it when it stops recording commands
+src/undo.zig | test "a turn of which only a later command was not recorded | /undo of a turn of which one command was not recorded puts back the rest and says so
+src/undo.zig | test "a rewind names the commands since then | /rewind says when commands since then were not recorded
+src/undo.zig | test "git add that fails once is tried again; | one snapshot that git cannot make does not end the recording, three in a row do
+src/undo.zig | test "a git that a signal ends is a failure like others | a git that is killed once does not end the recording, three in a row do
+src/undo.zig | test "git add that fails slowly | a git error that also takes long is a git error: no folder is skipped for a day, and only three in a row end the recording
+src/undo.zig | test "/undo never goes on to an earlier turn in the same step | an /undo that puts nothing back says so and never goes on to an earlier turn by itself
+src/undo.zig | test "a write over a file too big to keep, then a command on it | after a write over a file too big to keep, /undo names the file and says only that what was there does not come back
+src/undo.zig | test "a command that makes, changes or removes a file over 16 MB | after a command that made, changed or removed a file over 16 MB, the first /undo changes nothing and names the file
+src/undo.zig | test "a big file that a background job goes on writing | a big log that a background job writes counts for the turns whose commands ran meanwhile: they can be undone, and /undo names the log once
+src/undo.zig | test "when /undo undoes a turn that is not the last one | /undo shows the start of the prompt of a turn that was not the last one
+tests/tui.py | the prompt of a deleted conversation stays on the screen | the start of a prompt that /undo shows does not reach the model or the session file
+src/undo.zig | test "how much of a disk must be free | under 500 MB free, or under a tenth of a disk smaller than 5 GB
+src/undo.zig | test "a first snapshot is not taken on an almost full disk | awl looks at the free space before the first record, and gives the disk as the reason when a record fails on a full one
+src/undo.zig | test "a full store or an almost full disk | no snapshots any more on an almost full disk or with over 2 GB of them, and what was recorded can still be undone
 src/undo.zig | test "a snapshot over its time limit stops tracking for this session only | for the rest of the session once a snapshot takes over 5 s
 src/undo.zig | test "X4: a file that cannot be read is left alone, and what it was is kept" | a file that cannot be read stays, and /undo says so
 src/undo.zig | test "X6: a blob missing from the shadow repository: nothing changes | if git fails, /undo changes nothing
