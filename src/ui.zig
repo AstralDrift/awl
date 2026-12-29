@@ -1678,15 +1678,8 @@ pub var plan_hidden = false; // Ctrl-T: the checklist folds into a count on the 
 
 /// Items finished (done or skipped) and in all.
 fn planCounts() [2]usize {
-    var c = [2]usize{ 0, 0 };
-    var it = std.mem.splitScalar(u8, plan.items(), '\n');
-    while (it.next()) |l| switch (progress.itemOf(l) orelse continue) {
-        .done, .skipped => for (&c) |*x| {
-            x.* += 1;
-        },
-        else => c[1] += 1,
-    };
-    return c;
+    const c = progress.counts(plan.items());
+    return .{ c.finished, c.all };
 }
 const progress = @import("progress.zig");
 
@@ -2997,16 +2990,9 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
     const for_approval = asked and (@import("tools.zig").mode == .ask or @import("tools.zig").isGuarded(path));
     if (sink) |k| k.change(path, old, new, for_approval);
     const was = old orelse "";
-    const full = 1 << 20;
-    var from: usize = 0;
-    var ends: usize = 0;
-    if (was.len > full or new.len > full) {
-        const same = std.mem.indexOfDiff(u8, was, new) orelse return;
-        from = if (std.mem.lastIndexOfScalar(u8, was[0..same -| (64 << 10)], '\n')) |i| i + 1 else 0;
-        while (ends < @min(was.len, new.len) - same and was[was.len - 1 - ends] == new[new.len - 1 - ends]) ends += 1;
-        ends -|= 64 << 10;
-        if (ends > 0) ends = if (std.mem.indexOfScalar(u8, was[was.len - ends ..], '\n')) |i| ends - i - 1 else 0;
-    }
+    const changed = difft.changedPart(was, new) orelse return;
+    const from = changed.from;
+    const ends = changed.ends;
     dropChange();
     change = .{
         .path = path,

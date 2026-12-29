@@ -3203,7 +3203,7 @@ def sub_view():
         os.write(fx, b"\x1b[D")
         until("agents & sessions")
         scr, go, kid = view(start)
-        check("← view: the running subagent, indented, right under its parent", go is not None and kid == go + 1 and "◆ 1 running" in scr[0], "\n".join(scr[:8]))
+        check("← view: the running subagent, indented, right under its parent", go is not None and kid == go + 2 and "this session · step 1 · agent" in scr[go + 1] and "step 1 · " in scr[kid + 1] and "◆ 1 running" in scr[0], "\n".join(scr[:8]))
         os.write(fx, b"\x1b[B")  # down to it
         start = len(out[0])
         os.write(fx, b"\r")
@@ -3225,7 +3225,7 @@ def sub_view():
         os.write(fx, b"\x1b[D")
         until("agents & sessions")
         scr, go, kid = view(start)
-        check("after the turn: the finished subagent is still under its parent, not a session of its own", go is not None and kid == go + 1 and sum("look around the repo" in l for l in scr[:R - 2]) == 1, "\n".join(scr[:8]))
+        check("after the turn: the finished subagent is still under its parent, not a session of its own", go is not None and kid == go + 2 and "at your prompt" in scr[go + 1] and "done in " in scr[kid + 1] and sum("look around the repo" in l for l in scr[:R - 2]) == 1, "\n".join(scr[:8]))
     finally:
         os.kill(px, signal.SIGKILL)
         os.waitpid(px, 0)
@@ -3291,6 +3291,16 @@ class Tui:
         while time.time() < end:
             v = self.view()
             if any(re.search(pat, r) for r in v):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def listed(self, title, under, t=6.0):
+        """Until a session or job of the agents view has `title` in its first row and `under` in the row below it."""
+        end = time.time() + t
+        while time.time() < end:
+            v = self.view()
+            if any(re.search(title, a) and re.search(under, b) for a, b in zip(v, v[1:])):
                 return True
             time.sleep(0.05)
         return False
@@ -3748,24 +3758,24 @@ def child_ends():
     x.send("go\r")
     x.until("carried on")
     x.send("\x1b[D")
-    check("\u2190 view: a failed subagent is failed, with the reason", x.seen(r"\u2514 \u2717 agent: one that fails +failed: model error: HTTP 400"), "\n".join(x.view()[:8]))
-    check("\u2190 view: one that answered is done", x.seen(r"\u2514 \u2713 agent: one that works +done in 0s"), "\n".join(x.view()[:8]))
+    check("\u2190 view: a failed subagent is failed, with the reason", x.listed(r"\u2514 \u2717 agent: one that fails +", "^         failed: model error: HTTP 400"), "\n".join(x.view()[:8]))
+    check("\u2190 view: one that answered is done", x.listed(r"\u2514 \u2713 agent: one that works +", "^         done in 0s"), "\n".join(x.view()[:8]))
     x.close()
     x = Tui([{"tool_calls": [ask("one on a silent server")]}, {"delay": 30, "content": "late"}, {"content": "carried on"}], AWL_TIMEOUT="1", AWL_RETRIES="0")
     x.send("go\r")
     x.until("carried on")
     x.send("\x1b[D")
-    check("\u2190 view: a subagent whose server went silent timed out", x.seen(r"\u2514 \u2717 agent: one on a silent server +timed out after 1s: no "), "\n".join(x.view()[:8]))
+    check("\u2190 view: a subagent whose server went silent timed out", x.listed(r"\u2514 \u2717 agent: one on a silent server +", "^         timed out after 1s: no "), "\n".join(x.view()[:8]))
     x.close()
     x = Tui([{"tool_calls": [ask("a hung one", background=True)]}, {"content": "it runs"}, {"for": "a hung one", "delay": 90, "content": "late"}, {"content": "heard"}])
     x.send("go\r")
     ran = x.until("it runs", 20)
     x.send("\x1b[D")
-    ran = ran and x.seen(r"agent: a hung one +step 1", 20)
+    ran = ran and x.listed("agent: a hung one +", "^         step 1", 20)
     x.send("\x1b[B")
-    ran = ran and x.seen(r"\u258c.*agent: a hung one +step 1", 20)  # selected
+    ran = ran and x.listed(r"\u258c.*agent: a hung one +", "step 1", 20)  # selected
     x.send("x")
-    check("\u2190 view: a hung background subagent is stopped with x, and says so", ran and x.seen(r"\u2514 \u25a0 agent: a hung one +stopped after", 20), "\n".join(x.view()[:8]))
+    check("\u2190 view: a hung background subagent is stopped with x, and says so", ran and x.listed(r"\u2514 \u25a0 agent: a hung one +", "stopped after", 20), "\n".join(x.view()[:8]))
     x.close()
     x = Tui([{"status": 400, "content": "boom"}])
     x.send("/bg write a summary\r")
@@ -3840,16 +3850,16 @@ def job_view():
     x.seen("ready   token=")
     x.seen("\u2717 echo out; exit 3")
     v = "\n".join(x.view())
-    check("\u2190 view: the jobs, running time, exit code", re.search(r"\u258c \S printf .* running \d+s", v) is not None and re.search(r"\u2717 echo out; exit 3 +exit 3 after 0s", v) is not None, v)
+    check("\u2190 view: the jobs, running time, exit code", x.listed(r"^ \u258c \S printf ", r"^     running \d+s") and x.listed(r"^   \u2717 echo out; exit 3 ", "^     exit 3 after 0s"), v)
     check("\u2190 view: a job's output, the credential withheld, no control codes", "ready   token=[REDACTED]" in v and "A1b2C3" not in v and b"\x1b[32mready" not in x.out, v)
     had = len(x.reqs())
     x.send("x", 0.3)
     asked = x.seen("stop background job 1 and the processes in its session")
     x.send("n", 0.5)
-    check("x asks first; any other key lets it run", asked and x.seen(r"\u258c \S printf .* running") and (procs(4), procs(5)) == ("1", "1"), "\n".join(x.view()))
+    check("x asks first; any other key lets it run", asked and x.listed(r"^ \u258c \S printf ", "^     running ") and (procs(4), procs(5)) == ("1", "1"), "\n".join(x.view()))
     x.send("x", 0.3)
     x.send("y")
-    check("x, y: the job is stopped and says by whom", x.seen(r"\u258c \u25a0 printf .* you stopped it after"), "\n".join(x.view()))
+    check("x, y: the job is stopped and says by whom", x.listed(r"^ \u258c \u25a0 printf ", "^     you stopped it after"), "\n".join(x.view()))
     check("\u2026its whole session is gone, the other job runs on", (procs(4), procs(5), procs(6)) == ("0", "0", "1"), (procs(4), procs(5), procs(6)))
     x.send("\x1b", 1.0)
     check("a stopped job starts no turn of its own", len(x.reqs()) == had, (had, len(x.reqs())))
@@ -3870,7 +3880,7 @@ def job_view():
     x.send("\x1b[A", 0.4)
     x.send("x", 0.3)
     x.send("y")
-    check("what a command left running is stopped too", x.seen(r"\u25a0 sleep .* you stopped it after") and procs(4) == "0", "\n".join(x.view()))
+    check("what a command left running is stopped too", x.listed(r"^ [\u258c ] \u25a0 sleep ", "^     you stopped it after") and procs(4) == "0", "\n".join(x.view()))
     open(os.path.join(x.d, "stopped"), "w").close()  # the turn goes on after the stop, however long that took
     x.send("\x1b")
     x.until("turn over", 12)
@@ -3888,7 +3898,7 @@ def job_view():
         x.send("x", 0.3)
         asked = x.seen("stop background job 44 and the processes in its session")
         x.send("y")
-        check("44 jobs: the newest is in the list, and x stops it", asked and x.seen(r"\u25a0 sleep 7%d43.* you stopped it after" % n)
+        check("44 jobs: the newest is in the list, and x stops it", asked and x.listed(r"^ [\u258c ] \u25a0 sleep 7%d43" % n, "^     you stopped it after")
               and subprocess.run(["pgrep", "-fc", "^sleep 7%d[0-9][0-9][.]25$" % n], capture_output=True, text=True).stdout.strip() == "43", "\n".join(x.view()))
     finally:
         x.close()
@@ -3951,7 +3961,7 @@ ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0)
         x.send("\x1b[A", 0.4)
         x.send("x", 0.3)
         x.send("y")
-        check("x: a job whose first thread has ended gets SIGTERM (sandbox %s)" % box, x.seen(r"\u25a0 exec .* you stopped it after") and os.path.exists(at("clean")), "\n".join(x.view()))
+        check("x: a job whose first thread has ended gets SIGTERM (sandbox %s)" % box, x.listed(r"^ [\u258c ] \u25a0 exec ", "^     you stopped it after") and os.path.exists(at("clean")), "\n".join(x.view()))
         x.close()
 
 
@@ -3977,7 +3987,7 @@ def stopped_setsid():
         x.send("\x1b[A", 0.4)
         x.send("x", 0.3)
         x.send("y")
-        check("x stops a job that is setsid PROG (sandbox %s)" % box, x.seen(r"\u25a0 cd .* you stopped it after") and len(began) == 1 and not beating(0), (began, "\n".join(x.view())))
+        check("x stops a job that is setsid PROG (sandbox %s)" % box, x.listed(r"^ [\u258c ] \u25a0 cd ", "^     you stopped it after") and len(began) == 1 and not beating(0), (began, "\n".join(x.view())))
         x.send("\x1b", 0.5)
         x.send("again\r")
         began = beating(1)
@@ -4138,7 +4148,7 @@ def killed_in_a_turn():
     turn[0]["content"] = "left at its prompt"
     saved_session(x, "20260101-000000-2", turn, live=json.dumps({**live, "state": "idle", "doing": ""}) + "\n")
     x.send("\x1b[D", 0.3)
-    check("\u2190 view: an awl killed in the middle of a turn ended unexpectedly, it does not run", x.seen(r"\u2717 build it all +ended unexpectedly", 3), "\n".join(x.view()[:8]))
+    check("\u2190 view: an awl killed in the middle of a turn ended unexpectedly, it does not run", x.listed(r"\u2717 build it all +", "^     ended unexpectedly", 3), "\n".join(x.view()[:8]))
     check("\u2190 view: one killed at its prompt is a saved session", x.seen(r"\u25cb left at its prompt", 3), "\n".join(x.view()[:8]))
     x.close()
 
@@ -6150,6 +6160,69 @@ agents_view()
 many_agents_end()
 
 
+def glance_rows():
+    """The second row of a session in the \u2190 view: how far its checklist is, the lines it changed and the pull request it
+    opened, while it runs, after it ended, when it goes on in another process, and after /undo."""
+    def call(name, **args):
+        return {"tool_calls": [{"name": name, "arguments": args}]}
+
+    def todo(*done):
+        return call("todo", items=[{"text": w, "status": s} for w, s in zip(("read it", "add the tests", "ship it"), done)])
+
+    wait = "while [ ! -e %s ]; do sleep 0.05; done"
+    bin_ = tempfile.mkdtemp()
+    with open(os.path.join(bin_, "gh"), "w") as f:
+        f.write("#!/bin/sh\necho 'Creating pull request for topic into main'\necho https://github.com/o/r/pull/528\n")
+    os.chmod(f.name, 0o755)
+    x = Tui([call("bash", command="git init -q -b topic/parser . && " + wait % "go1"), todo("done", "doing", "pending"),
+             call("write", path="a.txt", content="one\ntwo\nthree\n"), call("edit", path="a.txt", old_string="two\n", new_string="TWO\nmore\n"),
+             call("bash", command="gh pr create --fill"), call("bash", command="echo https://github.com/o/r/pull/9; " + wait % "go2"), {"content": "all said"},
+             call("edit", path="a.txt", old_string="three\n", new_string=""), {"content": "went on"},
+             call("write", path="b.txt", content="b\n"), {"content": "mine is done"}],
+            cols=100, AWL_SANDBOX="off", AWL_CTX="131072", PATH=bin_ + ":" + os.environ["PATH"])
+    try:
+        x.send("/bg port the parser\r")
+        x.until("background agent started")
+        x.send("\x1b[D")
+        check("a session's second row: the step while there is no checklist", x.listed("port the parser", r"^     step 1 \u00b7 bash git init"), "\n".join(x.view()))
+        open(os.path.join(x.d, "go1"), "w").close()
+        check("... then the checklist's item, the lines it changed and its own pull request, not one a command names",
+              x.listed("port the parser", r"^     1 of 3 \u00b7 add the tests +\+5 \u22121 \u00b7 #528 *$"), "\n".join(x.view()))
+        x.send("\x1b[A")
+        check("the preview: the step too, files, branch, context and the whole link", all(x.seen(p) for p in (
+            r"^ *step 6 \u00b7 bash echo", r"^ *\+5 \u22121 in 1 file$", "^ *branch topic/parser$", r"^ *context \d+% \(\d+k of \d+k\)$", "^ *https://github.com/o/r/pull/528$")), "\n".join(x.view()))
+        open(os.path.join(x.d, "go2"), "w").close()
+        ended = r"^     done in \S+ \u00b7 1 file changed \u00b7 1 of 3 +\+%d \u2212%d \u00b7 #528 *$"
+        check("after its end: how long it took, and the same", x.listed("\u2713 port the parser", ended % (5, 1)), "\n".join(x.view()))
+        x.send("m")
+        x.seen("message \u203a")
+        x.send("go on\r")
+        check("continued by another process: it counts on", x.listed("\u2713 port the parser", ended % (5, 2)), "\n".join(x.view()))
+        x.send("\x1b", 0.3)
+        x.out = b""
+        x.send("write b\r")
+        x.until("mine is done")
+        x.send("\x1b[D")
+        check("the session at the prompt: its changes", x.listed("write b", r"^     at your prompt +\+1 \u22120 *$"), "\n".join(x.view()))
+        x.send("\x1b", 0.3)
+        x.out = b""
+        x.send("/undo\r")
+        x.until("b.txt")
+        x.send("\x1b[D")
+        check("... and none after /undo", x.listed("write b", r"^     at your prompt *$"), "\n".join(x.view()))
+        x.send("\x1b", 0.3)
+        x.out = b""
+        x.send("/new\r")
+        x.until("new conversation")
+        x.send("\x1b[D")
+        check("a saved conversation: how long its last turn took", x.listed("\u25cb write b", r"^     last turn \d+s *$"), "\n".join(x.view()))
+    finally:
+        x.close()
+
+
+glance_rows()
+
+
 def bg_answer_latency():
     """A background agent waiting for approval wakes when `.answer` lands, not on a 300 ms poll.
     The dashboard writes that file by rename (`putSidecar`); a plain write is the other path."""
@@ -7263,13 +7336,13 @@ def fork_copy():
     t.send("\x1b[D")
     check("the agents view: the fork by its title, and where it is from in the preview", t.seen(r"fix the parser \(fork\)") and t.seen(r"^ *fork of \u201cfix the parser\u201d"), "\n".join(t.view()))
     t.send("r\x15another way\r", 0.3)
-    t.seen(r"another way +at your prompt")
+    t.listed("another way", "^     at your prompt")
     t.send("\x1b", 0.4)
     check("the original goes on by itself", t.back(old) and t.say("and here", "in the original"), t.plain()[-300:])
     sent = [m["content"] for m in t.reqs()[-1]["messages"][1:]]
     check("... without what the fork said", sent == ["fix the parser", "first answer", "and here"], sent)
     t.send("\x1b[D")
-    check("the agents view: a renamed fork says so in its row", t.seen(r"another way +fork of \u201cfix the parser\u201d"), "\n".join(t.view()))
+    check("the agents view: a renamed fork says so in its row", t.listed("^   \u25cb another way", "^     fork of \u201cfix the parser\u201d"), "\n".join(t.view()))
     t.close()
     env_ = dict(env, XDG_STATE_HOME=os.path.join(t.d, "state"), NO_COLOR="1", COLUMNS="200")
     listed = subprocess.run([AWL, "log", "--json"], env=env_, capture_output=True, text=True).stdout.splitlines()
@@ -7306,7 +7379,7 @@ def fork_long_name():
     t.say("why does the parser drop the last field of a line that ends in a comma, and since when does it", "ok")
     t.fork()
     t.send("\x1b[D")
-    check("the agents view at 80 columns: a long name is cut before (fork)", t.seen(r"why does the parser .*\u2026 \(fork\) +at your prompt"), "\n".join(t.view()))
+    check("the agents view at 80 columns: a long name is cut before (fork)", t.listed(r"why does the parser .*\u2026 \(fork\) +now", "^     at your prompt"), "\n".join(t.view()))
     t.send("\x1b", 0.4)
     t.out = b""
     t.send("/resume\r")
@@ -12745,7 +12818,7 @@ def view_while_busy():
         check(tag + "← opens it again", t.until("agents & sessions", 1.5), t.out[-300:])
         t.out = b""
         # the turn ended: the view shows this session idle again, the request done, and no reply line printed under it
-        check(tag + "the stream completes while the view is open", t.until("this session \u00b7", 6) and len(t.reqs()) == 1, csi.sub(b"", t.out)[-300:])
+        check(tag + "the stream completes while the view is open", t.until("\u25cf this session \u00b7", 6) and len(t.reqs()) == 1, csi.sub(b"", t.out)[-300:])
         t.idle(0.5)
         check(tag + "the view stays up after the turn, its output held", b"\x1b[?1049l" not in t.out and b"line 29 of the reply\r\n" not in t.out and "── ".encode() not in t.out, t.out[-200:])
         t.out = b""
@@ -12765,7 +12838,7 @@ def view_while_busy():
     t.until("line 05")
     t.send(b"\x1b[D")
     t.until("agents & sessions", 1.5)
-    t.until("this session \u00b7", 6)
+    t.until("\u25cf this session \u00b7", 6)
     t.idle(0.3)
     t.send(b"\x1b")
     t.until("── ", 3)

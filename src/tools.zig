@@ -867,7 +867,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
         ui.toolInput(path);
         if (cannotBePath(path, out) or outside(path, out)) return r;
-        const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
+        const was: ?Map = if (ui.oneshot and !agents.enabled) null else mapFile(path) catch null;
         defer if (was) |m| m.deinit();
         if (showsBefore(path)) ui.diff(path, if (was) |m| m.bytes else null, content, true);
         if (try guarded(name, path, out)) return r;
@@ -876,6 +876,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         r.ok = saved.done(path, write(path, &.{content}, out));
         if (r.ok) files_changed.note(path);
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
+        if (r.ok) glance.edited(if (was) |m| m.bytes else "", content);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
     } else if (tool == .edit) {
         const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: ?std.json.Value = null };
@@ -942,11 +943,13 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return r;
         };
         sum(&r, name, "{d}/{d} done", .{ n.done, n.of });
+        glance.checklist(out.items()[own_at..]);
         r.ok = true;
         r.open_items = n.of - n.done;
     } else if (tool == .bash) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
         defer {
+            glance.commandRan(p.command.v, out.items()[@min(own_at, out.len)..]);
             tellPushes(out);
             gitlogin.drop();
         }
@@ -1778,6 +1781,7 @@ const sandbox = @import("sandbox.zig");
 const summary = @import("summary.zig");
 const session = @import("session.zig");
 const agents = @import("agents.zig");
+const glance = @import("glance.zig");
 
 pub fn workdir() []const u8 {
     const last_known = struct {
@@ -3592,6 +3596,7 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
     }
     if (!write(path, &.{body.items()}, out)) return false;
     ui.diff(path, m.bytes, body.items(), false);
+    glance.edited(m.bytes, body.items());
     out.print("replaced {d} occurrences in {s}", .{ count, path });
     if (count > ns) out.print(" (the first {d} shown)", .{ns});
     showChanged(body.items(), spans[0..ns], out);
@@ -3787,6 +3792,7 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
     }
     if (!write(path, &.{now.items()}, out)) return false;
     ui.diff(path, bytes, now.items(), false);
+    glance.edited(bytes, now.items());
     var spans: [max_edits]Span = undefined;
     var shift: isize = 0; // where each change is in the new text
     for (ord[0..pairs.len], 0..) |k, j| {
@@ -3915,7 +3921,7 @@ fn hadRead(gitpath: []const u8) bool {
     return false;
 }
 
-fn startOf(s: []const u8, b: []u8) usize {
+pub fn startOf(s: []const u8, b: []u8) usize {
     const l = agents.cutUtf8(s, b.len);
     @memcpy(b[0..l.len], l);
     const whole = l.len - if (l.len < s.len) redact.edge(l) else 0; // no half of a key

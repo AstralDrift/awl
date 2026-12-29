@@ -877,6 +877,7 @@ pub fn restartCopy(upto: u32) bool {
         append(line);
         if (parser.msg(line)) |m| _ = viewAdd(lines, m);
     }
+    @import("agents.zig").linesCopied();
     if (on_start) |start| start("rewind"); // after the copied lines, so they keep their numbers
     return true;
 }

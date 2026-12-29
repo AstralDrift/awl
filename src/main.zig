@@ -810,6 +810,7 @@ test {
     _ = @import("diff.zig");
     _ = @import("ledger.zig");
     _ = @import("progress.zig");
+    _ = @import("glance_test.zig");
     _ = @import("buf.zig");
     _ = @import("redact.zig");
     _ = @import("http.zig");

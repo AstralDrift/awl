@@ -19,6 +19,7 @@ agents.test.finalOf: a run's end record is its state; none is a killed one
 agents.test.inbox: a message it has no room for is refused, and what it holds is read whole
 agents.test.inbox: a message sent while the agent takes its inbox is not lost
 agents.test.inbox: what a take left behind is read first, and a held lock is waited for only so long
+agents.test.keptOf: the newest counts a session's file has, and how its last turn ended
 agents.test.poll: past 256 agents one that finished is told once
 agents.test.putSidecar: a write that fails leaves no other file
 agents.test.refreshFiles: a row read again after each write is the row a scan gives

@@ -15,6 +15,7 @@ const llm = @import("llm.zig");
 const screen = @import("screen.zig");
 const fit = @import("fit.zig");
 const agents = @import("agents.zig");
+const glance = @import("glance.zig");
 const dash = @import("dash.zig");
 const prompts = @import("prompts.zig");
 const propose = @import("propose.zig");
@@ -2483,8 +2484,11 @@ fn isImagePath(w: []const u8) bool {
 }
 
 fn filesBack(files: usize) void {
+    glance.undone(@import("undo.zig").newest());
+    agents.write();
     const w = session.event(.undo, sys.wallMs()) orelse return;
     w.print(",\"files\":{d}", .{files});
+    glance.now().add(w, .over);
     session.eventEnd();
 }
 

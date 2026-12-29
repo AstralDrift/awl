@@ -174,10 +174,10 @@ not take wait in memory and are written, in their place, once there is room. Lin
 | `effort` | when `/effort` changes the session's effort | `from`, `to` (empty: the default, from `--effort`, `AWL_REASONING` or the profile), `step` (model replies so far) |
 | `retry` | when a reply had no text and no tool call (and no background job ended while awl waited for one) and the same request goes again | `reason` (empty), `n` (1 or 2: the count in a row; a third empty reply writes none and the run fails) |
 | `job` | when awl sees that a background job or agent ended | `job` (its number), `agent: true` for an agent, `end` (exited, stopped), `exit` (an agent: 0 done, 1 failed) |
-| `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many) |
+| `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many); `plus` and the rest as in `end` |
 | `shell` | when your own `!` command ended | `ms`, `ok`. Never the command: it may hold a password. awl writes its text and output only with your next prompt, which the model gets |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
-| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`. awl v0.9.0 and v0.10.0 could also write `doubts_settled`, `doubts_guessed`, `doubts_open`, `doubts`, `doubts_left_out` and `changed_late` there, which are passed over now, and `added`, text that awl put at the end of the answer, which the timeline shows |
+| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; in the TUI, background agents and subagents also `plus` and `minus` (lines that `write` and `edit` added and removed in this conversation so far), and where they apply `plan_done` and `plan_of` (the checklist's items), `ctx` and `ctx_of` (tokens in the context, and its size), `branch`, `pr` (the link of the pull request a command opened). awl v0.9.0 and v0.10.0 could also write `doubts_settled`, `doubts_guessed`, `doubts_open`, `doubts`, `doubts_left_out` and `changed_late` there, which are passed over now, and `added`, text that awl put at the end of the answer, which the timeline shows |
 
 `status` is one of: `ok`; `failed` (bash: `exit` ≠ 0); `timeout` (with `job` when the command goes on
 in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says
