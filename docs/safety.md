@@ -656,8 +656,14 @@ without asking, some with the network too. Only you can turn it on: nothing the 
 - **The limit: awl reads the command, not what the command starts.** A git command that you allow with the network runs the hooks and the programs that the repository's and your git config name, and they can send anywhere what the sandbox lets them read, the project first of all, and
   do there what your credentials in its reach allow, as with `/network on`. A plain read can carry data out too, in its address.
   `git switch` replaces a file that `.gitignore` names (a `.env`) without a word when the other side has one of that name in the repository.
-  `fetch` connects only to a public address, or asks. For `curl` awl looks the name up before it does: whoever controls the
-  name can still give it another address, or an IPv6 one, and a server can send `zig fetch` on to such an address with a redirect.
+  For `curl` and `zig fetch` awl looks the name up first, and asks unless it is certain that every address of the name, IPv4 and IPv6, is a public one:
+  - Each of the first three nameservers in `/etc/resolv.conf` has to answer in full and to give an IPv4 address. A silent one costs 2 s, and then the command asks. One that this computer has no route to is left out, as long as another one answers. An IPv6 one makes every name ask where the kernel has no IPv6 at all.
+  - No line of `/etc/hosts` may give the name another address. A line of over 4,095 bytes in either file makes every name ask. So does one of these `nameserver` lines that begins with a blank or ends as on Windows (CR LF), whose address awl cannot read, or whose interface (`fe80::1%eth0`) is not there.
+  - `ndots` (in `/etc/resolv.conf` or `RES_OPTIONS`) above the number of dots in the name asks: programs try other names first then. With `ndots:5`, usual in Kubernetes, nearly every name asks.
+  - A very large answer asks: over 512 bytes, some 28 IPv4 or 16 IPv6 addresses.
+  - awl looks at these two files and nameservers only. Where the `hosts` line of `/etc/nsswitch.conf` names another source (`myhostname`, `resolve`, `mdns4`), `curl` can get an address from there that awl does not see, such as a local one for this computer's own name.
+
+  Whoever controls the name can still give `curl` and `zig fetch` another address afterwards, and a server can send `zig fetch` on to such an address with a redirect. `fetch` itself connects only to a public address, or asks.
   If that is too much, leave it off.
 
 ## Your home folder

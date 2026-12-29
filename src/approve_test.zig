@@ -121,7 +121,7 @@ test "runs: reading the web and files, with the network too" {
         "curl 'https://example.com/@a/b'",
         "curl https://example.com/a*",
         "curl -sS 'https://example.com/a?b=c&d=e' | jq '.[$x]'",
-        "curl -X GET https://example.com",
+        "curl -4 -X GET https://example.com",
         "curl -s -o /dev/null -w '%{http_code}' https://example.com",
         "curl -I https://example.com 2>&1 | head -5",
         "cat a.txt | grep -v 'x$' | wc -l",
@@ -397,6 +397,8 @@ test "asks: what changes something on GitHub or an API, writes a file or reaches
         .{ "curl -O https://a.com/f", no_option },
         .{ "curl -w '%output{f}x' https://a.com", "it writes to a file" },
         .{ "curl -x http://p https://a.com", no_option },
+        .{ "curl -6 https://a.com", no_option },
+        .{ "curl -s6 https://a.com", no_option },
         .{ "curl --next https://a.com", no_option },
         .{ "curl -G -d a=b https://a.com", no_option },
         .{ "curl a.com", no_url },
@@ -573,6 +575,16 @@ test "with the network: a name that leads inside asks, a redirect cannot be foll
 test "publicIp: this computer, private, link-local, shared and reserved addresses are not" {
     for ([_][4]u8{ .{ 127, 0, 0, 1 }, .{ 0, 0, 0, 0 }, .{ 10, 1, 2, 3 }, .{ 172, 16, 0, 1 }, .{ 172, 31, 9, 9 }, .{ 192, 168, 1, 1 }, .{ 169, 254, 169, 254 }, .{ 100, 64, 0, 1 }, .{ 100, 127, 0, 1 }, .{ 198, 19, 0, 1 }, .{ 224, 0, 0, 1 }, .{ 255, 255, 255, 255 } }) |ip| try t.expect(!approve.publicIp(ip));
     for ([_][4]u8{ .{ 1, 1, 1, 1 }, .{ 172, 15, 0, 1 }, .{ 172, 32, 0, 1 }, .{ 192, 167, 1, 1 }, .{ 100, 63, 0, 1 }, .{ 100, 128, 0, 1 }, .{ 169, 253, 0, 1 }, .{ 198, 20, 0, 1 }, .{ 223, 1, 1, 1 } }) |ip| try t.expect(approve.publicIp(ip));
+}
+
+test "publicIp6: only global addresses, and an IPv4 address inside is judged as one" {
+    const ip6 = struct {
+        fn f(text: []const u8) !bool {
+            return approve.publicIp6((try std.Io.net.Ip6Address.parse(text, 0)).bytes);
+        }
+    }.f;
+    for ([_][]const u8{ "::", "::1", "::101:101", "fd00::1", "fc00::1", "fe80::1", "fec0::1", "ff02::1", "100::1", "2001::1", "2001:1ff::1", "2001:db8::1", "2002:101:101::1", "3fff::1", "3fff:fff::1", "4000::1", "1fff::1", "5f00::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1", "64:ff9b::a00:1", "64:ff9b::7f00:1", "64:ff9b:1::101:101", "64:ff9b::1:101:101" }) |x| try t.expect(!try ip6(x));
+    for ([_][]const u8{ "2000::1", "2001:200::1", "2001:4860:4860::8888", "2001:db7::1", "2001:db9::1", "2003::1", "2606:4700:4700::1111", "3fff:1000::1", "3ffe::1", "::ffff:1.1.1.1", "64:ff9b::101:101" }) |x| try t.expect(try ip6(x));
 }
 
 test "tree reads the letters behind -L as options, so -L1o FILE would write FILE" {

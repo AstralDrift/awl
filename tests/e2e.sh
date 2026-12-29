@@ -1786,6 +1786,63 @@ print(" | ".join("HOST-NET" if x.startswith(os.readlink("/proc/self/ns/net")) el
   else
     skip "AWL_APPROVE=safe: a name that leads here (no awl-e2e.test in /etc/hosts)"
   fi
+  # /approve safe looks at every address of a name, here with nameservers of its own (one of them IPv6 where there is that)
+  # on a network without a way out, so that the first nameserver is left out, and with a long /etc/hosts:
+  # each answer is made of the name's first label (4: a public IPv4 address, p: a private one, 6 and u: the same in IPv6,
+  # c: cut off, d: damaged, f: the server fails, s: no answer, 2: the second server adds a private one, h: /etc/hosts does)
+  if unshare -Urnm true 2>/dev/null; then
+    cat >"$W/names.py" <<'EOF2'
+import select, socket, struct
+up = []
+print("nameserver 10.9.9.9")
+for family, ip in (socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1"), (socket.AF_INET, "127.0.0.2"):
+    if len(up) < 2:
+        try:
+            s = socket.socket(family, socket.SOCK_DGRAM)
+            s.bind((ip, 53))
+            up.append(s)
+            print("nameserver", ip)
+        except OSError: # no IPv6 on this machine
+            assert family == socket.AF_INET6, "no nameserver"
+print("# up", flush=True)
+rr = lambda t, d: b"\xc0\x0c" + struct.pack(">HHIH", t, 1, 60, len(d)) + d
+v4, v6 = {"4": "1.1.1.1", "p": "10.0.0.1"}, {"6": "2606:4700::1", "u": "fd00::1"}
+while True:
+    s = select.select(up, [], [])[0][0]
+    q, a = s.recvfrom(512)
+    label, t = q[13:13 + q[12]].decode(), q[-3]
+    if "s" in label and t == 28:
+        continue
+    r = [rr(1, socket.inet_aton(v4[c])) for c in label if c in v4] if t == 1 else [rr(28, socket.inet_pton(socket.AF_INET6, v6[c])) for c in label if c in v6]
+    if "2" in label and s is up[1] and t == 1:
+        r.append(rr(1, socket.inet_aton("10.0.0.1")))
+    n = len(r) + ("d" in label)
+    s.sendto(q[:2] + bytes([0x83 if "c" in label else 0x81, 0x82 if "f" in label else 0x80]) + q[4:6] + struct.pack(">HHH", n, 0, 0) + q[12:] + b"".join(r), a)
+EOF2
+    names="44 46 6 4p p4 42 4h 4u u c4 d4 f4 s4 x"
+    python3 -c '
+import json, sys
+print(json.dumps([{"tool_calls": [{"name": "bash", "arguments": {"command": f"curl -sS -m 2 http://{n}.awl-e2e.net/", "network": True}} for n in sys.argv[1:]]}, {"content": "end"}]))' $names >"$W/names.json"
+    { echo '127.0.0.1 localhost'; seq -f '0.0.0.0 ads%g.awl-e2e.net' 5000; echo '10.0.0.1 4h.awl-e2e.net'; } >"$W/names.hosts"
+    got=$(cd "$W/safe" && HERE=$HERE W=$W AWL=$AWL AWL_APPROVE=safe unshare -Urnm bash -c '
+      . "$HERE/lib.sh"
+      ip link set lo up
+      python3 "$W/names.py" >"$W/names.conf" &
+      dns=$!
+      for _ in $(seq 250); do grep -q up "$W/names.conf" && break; sleep 0.02; done
+      mount --bind "$W/names.conf" /etc/resolv.conf && mount --bind "$W/names.hosts" /etc/hosts || exit
+      serve "$W/names.json"
+      PATH=/usr/bin:/bin timeout -k 1 60 "$AWL" -p go >"$W/names.out" 2>&1
+      python3 -c "
+import json, sys
+m = json.loads(open(sys.argv[1]).readlines()[-1])[\"messages\"]
+print(*(\"asks\" if \"its address is not known to be a public one\" in x[\"content\"] else \"runs\" if \"curl: \" in x[\"content\"] else x[\"content\"] for x in m if x[\"role\"] == \"tool\"))" "$LOG"
+      stop
+      kill $dns')
+    [ "$got" = "runs runs asks asks asks asks asks asks asks asks asks asks asks asks" ] && ok "AWL_APPROVE=safe: curl runs unasked only when every address of the name is known and public ($names)" || bad "AWL_APPROVE=safe: every address of a name" "$names: '$got' $(tail -n 5 "$W/names.out")"
+  else
+    skip "AWL_APPROVE=safe: every address of a name (needs unprivileged user namespaces)"
+  fi
   # where commands can write the home (here one in /tmp), they can write the settings that programs read
   echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"readlink /proc/self/ns/net","network":true}}]},{"content":"end"}]' >"$W/openhome.json"
   serve "$W/openhome.json"

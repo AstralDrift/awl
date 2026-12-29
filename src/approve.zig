@@ -289,7 +289,7 @@ const specs = [_]Spec{
     .{ .name = "gh search repos", .args = .files, .opts = gh_search },
     .{ .name = "gh api", .args = .gh_api, .opts = "-X: --method: -H: --header: -f: --raw-field: -F: --field: --paginate --slurp -q: --jq: -t: --template: --cache: -i --include --silent" },
 
-    .{ .name = "curl", .args = .urls, .opts = "-s --silent -S --show-error -f --fail --fail-with-body -I --head -i --include -v --verbose -N --no-buffer -4 -6 -g --globoff --compressed -m: --max-time: --connect-timeout: --retry: --retry-delay: --retry-max-time: --retry-all-errors --retry-connrefused --max-redirs: -A: --user-agent: -H: --header: -X: --request: -o: --output: -w: --write-out: -r: --range: --no-progress-meter --http1.1 --http2" },
+    .{ .name = "curl", .args = .urls, .opts = "-s --silent -S --show-error -f --fail --fail-with-body -I --head -i --include -v --verbose -N --no-buffer -4 -g --globoff --compressed -m: --max-time: --connect-timeout: --retry: --retry-delay: --retry-max-time: --retry-all-errors --retry-connrefused --max-redirs: -A: --user-agent: -H: --header: -X: --request: -o: --output: -w: --write-out: -r: --range: --no-progress-meter --http1.1 --http2" },
 
     .{ .name = "npm install", .project_code = true, .args = .names, .opts = npm_add },
     .{ .name = "npm i", .project_code = true, .args = .names, .opts = npm_add },
@@ -668,9 +668,20 @@ pub fn whereIp(ip: [4]u8) []const u8 {
     };
 }
 
+pub fn publicIp6(ip: [16]u8) bool {
+    const mapped = [_]u8{0} ** 10 ++ [_]u8{ 0xff, 0xff };
+    const nat64 = [_]u8{ 0, 0x64, 0xff, 0x9b } ++ [_]u8{0} ** 8;
+    if (std.mem.eql(u8, ip[0..12], &mapped) or std.mem.eql(u8, ip[0..12], &nat64)) return publicIp(ip[12..16].*);
+    return switch (std.mem.readInt(u16, ip[0..2], .big)) {
+        0x2001 => ip[2] >= 2 and !(ip[2] == 0x0d and ip[3] == 0xb8),
+        0x2002 => false,
+        0x3fff => ip[2] >= 0x10,
+        else => ip[0] & 0xe0 == 0x20,
+    };
+}
+
 fn leadsToPublic(host: []const u8) bool {
-    const ip = @import("dns.zig").resolve(host) catch return false;
-    return publicIp(ip orelse return false);
+    return @import("dns.zig").everyAddressIs(host, publicIp6) catch false;
 }
 
 fn repoHost(u: []const u8) ?[]const u8 {
