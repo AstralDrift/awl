@@ -312,7 +312,7 @@ fn scrollKey(s: []const u8) bool {
         screen.scrollBy(page);
     } else if (std.mem.eql(u8, s, "6~")) {
         screen.scrollBy(-page);
-    } else if (screen.scroll > 0 and (std.mem.eql(u8, s, "F") or std.mem.eql(u8, s, "4~"))) { // End
+    } else if (!screen.follows() and (std.mem.eql(u8, s, "F") or std.mem.eql(u8, s, "4~"))) { // End
         screen.toEnd();
     } else if (mouseOf(s)) |m| {
         const x = m.x;

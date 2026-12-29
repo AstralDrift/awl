@@ -6395,6 +6395,38 @@ def steps_open():
 steps_open()
 
 
+def steps_fold_view():
+    """Steps that fold while the view is at the end leave it there; a view scrolled up keeps its top row, also when the fold takes away more rows than that."""
+    lines = lambda name, n: "\n\n".join("%s %02d" % (name, i) for i in range(n))
+    for name, up, steps in (("at the end", b"", 2), ("scrolled up", b"\x1b[5~", 2), ("scrolled up a little", b"\x1b[<64;10;3M" * 2, 10)):
+        calls = [bash_calls("echo %d" % i) for i in range(1, steps)] + [bash_calls("sleep 2; echo last")]
+        s = Window([{"content": lines("early", 30)}, *calls, {"content": lines("late", 30), "pace": 0.02}], AWL_FULL="1", AWL_VIEW="compact", AWL_MODE="auto")
+        os.write(s.fd, b"go\r")
+        s.sees("\u2500\u2500 done", "early 29")
+        os.write(s.fd, b"more\r")
+        runs = s.sees("run      echo 1", "sleep 2")
+        if up:
+            s.press(up, 0.1)
+        top = s.rows()[0][:40].rstrip()
+        out = [s.out]
+        ended = back_at_prompt(s.fd, out, s.d, len(s.out))
+        s.out = out[0]
+        s.until("\0", 0.3)
+        r = s.rows()
+        if up:
+            check("steps fold, %s: the top row stays while the reply comes" % name, runs and ended and "early" in top and r[0].startswith(top) and "PgDn" in r[0] and not s.row("late 29"), (top, r))
+            s.press(b"\x1b[F")
+        check("steps fold, %s: %s" % (name, "End shows the end of the reply" if up else "the view follows the reply to its end"), runs and ended and s.sees("late 29") and not s.row("PgDn"), r)
+        for _ in range(8):
+            if not s.row("+ %d commands" % steps):
+                s.press(b"\x1b[5~", 0.1)
+        check("steps fold, %s: the steps did fold" % name, s.row("+ %d commands" % steps) and not s.row("echo 1"), s.rows())
+        s.end()
+
+
+steps_fold_view()
+
+
 def call_window_waits():
     """Ctrl-X and a click open no call while awl waits for the user, whatever it asks, nor at the next key after the answer."""
     write = {"tool_calls": [{"name": "write", "arguments": {"path": "AGENTS.md", "content": "x\n"}}]}
