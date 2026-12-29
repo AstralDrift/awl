@@ -6237,6 +6237,14 @@ class Window(Drive):
             self.until("\0", 0.05)
         return all(self.row(x) for x in texts)
 
+    def ended(self, t=6.0):
+        """The turn is over and its rows stay where they are: as it ends, the prompt closes up to its last row and the rows above move down."""
+        end = time.time() + t
+        below = lambda: next((b for a, b in zip(self.rows(), self.rows()[1:]) if "\u2500\u2500 done" in a), "")
+        while not below().startswith(" \u203a") and time.time() < end:
+            self.until("\0", 0.05)
+        return below().startswith(" \u203a")
+
     def press(self, k, t=0.3):
         os.write(self.fd, k)
         self.until("\0", t)
@@ -6367,7 +6375,7 @@ def steps_open():
 
     s = Window([*turns[:3], *turns[3:]], AWL_FULL="1", AWL_VIEW="compact", AWL_MODE="auto")
     os.write(s.fd, b"go\r")
-    shut = s.sees("\u2500\u2500 done", " + 2 commands, 2 thoughts")
+    shut = s.ended() and s.sees(" + 2 commands, 2 thoughts")
     check("steps fold: once the model writes, its commands and thoughts are one row", shut and not s.row("echo one") and not s.row("thought  "), s.rows())
     s.click(6, s.row("+ 2 commands"))
     check("steps fold: a click opens them in place, thoughts too", s.sees(" - 2 commands, 2 thoughts", "run      echo one", "thought  A quick look.", "run      echo two") and s.row("echo two") < s.row("Both are there."), s.rows())
