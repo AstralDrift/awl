@@ -13,7 +13,7 @@ model. Say it "owl".*
 - **Use the model you want.** awl works with any OpenAI-compatible server: a model on your own GPU, or a hosted API.
 - **Fewer questions.** Commands run in a sandbox, so awl doesn't ask before each one. It asks when a command
   needs the network.
-- **Little to install.** One program of about 3.6 MB, plus bubblewrap for the sandbox. No telemetry.
+- **Little to install.** One program of under 4 MB, plus bubblewrap for the sandbox. No telemetry.
 
 ## 86.4% on Terminal-Bench 2.1, with a 30B model on one graphics card
 
@@ -112,33 +112,26 @@ The sandbox has limits:
 
 ## How it compares
 
-**The program itself, awl v0.7.0 and Pi 1.11.0 on one machine, without a model:**
+**The program itself, awl v0.11.1 and Pi 1.12.0 on one machine, without a model:**
 
 | | awl | Pi |
 |---|---:|---:|
-| Size, with what it needs | **1.5 MB** | 125 MB |
-| Start to the first request | **8 ms** | 308 ms |
-| Between model calls, after a short command | **4.6 ms** | 8.0 ms |
-| Between model calls, after reading a file | **0.9 ms** | 6.8 ms |
-| Memory, waiting for you | **1.4 MB** | 89 MB |
-| Memory, peak in a run of 100 calls | **12 MB** | 121 MB |
-| CPU time of that run | **1.1 s** | 5.0 s |
+| Size, with what it needs | **2.0 MB** | 125 MB |
+| Start to the first request | **6 ms** | 275 ms |
+| Between model calls, after a short command | **3.4 ms** | 5.6 ms |
+| Between model calls, after reading a file | **0.6 ms** | 4.5 ms |
+| Memory, waiting for you | **1.8 MB** | 89 MB |
+| Memory, peak in a run of 100 calls | **13 MB** | 120 MB |
+| CPU time of that run | **0.8 s** | 3.9 s |
 
-awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. The first request is about
-equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes. awl has grown since: the program is
-about 3.6 MB now, half of it checks that run with it, and it holds 2.7 MB while it waits for you ([why](docs/releasing.md#runtime-checks)).
+awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. Pi's first request is
+shorter: 1,143 tokens, awl's 1,439. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
+
+The next release checks itself while it runs, which makes it larger ([why](docs/releasing.md#runtime-checks)). A build of it, measured in the
+same run: 3.7 MB, 7 ms to the first request, 2.6 MB while it waits for you, 14 MB at its peak, the rest about the same.
 
 [docs/comparison.md](docs/comparison.md) has how each number was measured, and older, smaller tests beside Oppi, goose
 and OpenCode.
-
-**awl v0.8.0, checked before its release** on 22 tasks, one run each, with Muse Glimmer 1.5: no crash and no hang.
-[Details](docs/comparison.md#the-check-before-v080).
-
-| Tasks from | Run | Solved |
-|---|---:|---:|
-| SWE-bench Multilingual | 10 | 9 |
-| Terminal-Bench 4.1 | 4 | 2 |
-| DeepSWE | 8 | 6 |
 
 ## More
 
