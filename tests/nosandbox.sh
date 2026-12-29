@@ -144,6 +144,8 @@ for mode in "$@"; do
       [ "$(cat "$W/again/rc1" "$W/again/rc2")" = "0
 0" ] && [ -s "$W/again/kept" ] && [ "$(wc -l <"$LOG")" = 3 ] && ok "a sandbox that started is not tried again before the next run's first request" || bad "remembered start" "$(wc -l <"$LOG") requests; $at"
       [ ! -e "$W/proj/ran" ] && grep -q 'the sandbox did not start' "$LOG" && [ ! -s "$W/again/still" ] && [ "$(cat "$W/again/rc3")" = 2 ] && grep -q 'stopped before its first request' "$W/again/3" && ok "a remembered start that no longer holds: the command is refused, and the run after it stops before its first request" || bad "a remembered start that no longer holds" "$at"
+    elif [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+      echo "n/a  a remembered start: Ubuntu's protection refuses unshare -Urm; other CI jobs run this"
     else
       skip "blocked: no mount over /proc keeps bubblewrap from starting here (unshare -Urm)"
     fi
