@@ -141,7 +141,7 @@ tmux's folder (`/tmp/tmux-<uid>`, made if it is not there) is always such an emp
 terminals outside the sandbox.
 
 Under `/run` awl hides every socket the user running it could connect to, at `/run/NAME` down to
-`/run/A/B/C/NAME` (and all of `/run/user/<uid>`): the host's services, such as docker, the system bus,
+`/run/A/B/C/NAME` (and all of `/run/user`): the host's services, such as docker, the system bus,
 systemd-resolved (which answers DNS for a command that has no network), tailscaled, cups, a database's
 socket. A link there to a socket kept outside `/run` and `/tmp` hides that socket, and a folder the user
 can enter but not list, or that holds nothing but sockets, is hidden whole (unless `AWL_SANDBOX_SOCKETS`

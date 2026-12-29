@@ -5,6 +5,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
+const sandbox = @import("sandbox.zig");
 const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 
@@ -260,14 +261,17 @@ fn scan(head: ?*Buf, dir: []const u8, listed: ?*[2]usize) void {
     for (byName(names.items(), &order)) |folder| {
         var pb: [1024]u8 = undefined;
         const path = std.fmt.bufPrint(&pb, "{s}/{s}/SKILL.md", .{ dir, folder }) catch continue;
-        if (@import("sandbox.zig").userHidden(path)) continue; // AWL_SANDBOX_HIDE: not listed, not read
+        if (sandbox.userHidden(path)) continue; // AWL_SANDBOX_HIDE: not listed, not read
         var fb: [4096]u8 = undefined; // the frontmatter sits at the top
-        const fd = sys.open(path, .{ .CLOEXEC = true }, 0) catch continue;
+        const fd = sandbox.openInstructions(path, sandbox.whoseSkill(path)) catch |e| {
+            if (head != null and e == error.Hidden) note("skill {s}: not loaded, it leads to a file that is hidden from the model", .{path});
+            continue;
+        };
         var st: linux.Statx = undefined;
         const id: [2]u64 = if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .INO = true }, &st)) == .SUCCESS) .{ @as(u64, st.dev_major) << 32 | st.dev_minor, st.ino } else .{ 0, 0 };
         const text = fb[0 .. sys.read(fd, &fb) catch 0];
         sys.close(fd);
-        if (head != null) @import("sandbox.zig").showSkill(path[0 .. path.len - "/SKILL.md".len]);
+        if (head != null) sandbox.showSkill(path[0 .. path.len - "/SKILL.md".len]);
         var db: [1024]u8 = undefined;
         var m = parse(text, &db) orelse continue;
         if (m.name.len == 0) m.name = folder; // the Agent Skills layout: the folder names it

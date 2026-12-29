@@ -1497,24 +1497,37 @@ pub fn begin() void {
 }
 
 fn hasEnded(pid_fd: i32) bool {
+    return endsWithin(pid_fd, 0);
+}
+
+fn endsWithin(pid_fd: i32, ms: i32) bool {
     var pf = [1]linux.pollfd{.{ .fd = pid_fd, .events = linux.POLL.IN, .revents = 0 }};
-    return pid_fd >= 0 and sys.poll(&pf, 1, 0) == 1;
+    return pid_fd >= 0 and sys.poll(&pf, 1, ms) == 1;
 }
 
 /// Only the sandbox's own processes are in it: nothing a finished command left.
-fn idle() bool {
+pub fn idle() bool {
     if (holder == 0 or hasEnded(pidfd)) return true;
-    const now = firstKids() orelse return false;
+    var first: linux.pid_t = 0;
+    const now = firstKids(&first) orelse return false;
     return table >= 0 and now == kids;
 }
 
 /// The children of the sandbox's first process, which gets every process whose parent ended.
 var init_pid: u32 = 0;
 var kids: u64 = 0; // when it started
-fn firstKids() ?u64 {
+var own_child: linux.pid_t = 0;
+
+pub fn reaper() ?struct { pid: linux.pid_t, own_child: linux.pid_t } {
+    if (!on or backend != .bwrap or table < 0) return null;
+    return .{ .pid = @intCast(init_pid), .own_child = own_child };
+}
+
+fn firstKids(first: *linux.pid_t) ?u64 {
     var pb: [64]u8 = undefined;
     var b: [4096]u8 = undefined;
     const text = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/task/{d}/children", .{ init_pid, init_pid }) catch unreachable, &b) catch return null;
+    first.* = std.fmt.parseInt(linux.pid_t, std.mem.sliceTo(text, ' '), 10) catch 0;
     return std.hash.Wyhash.hash(0, text);
 }
 
@@ -2000,7 +2013,8 @@ fn options(a: *Args, with_net: bool) void {
     maskTmpSockets(a);
     var rb: [64]u8 = undefined;
     const run_user = std.fmt.bufPrint(&rb, "/run/user/{d}", .{linux.getuid()}) catch "/run/user";
-    if (sys.exists(run_user)) a.addAll(&.{ "--tmpfs", a.zs.z(run_user) });
+    const also_a_later_login = "/run/user";
+    if (sys.exists(also_a_later_login)) a.addAll(&.{ "--tmpfs", also_a_later_login, "--tmpfs", a.zs.z(run_user) });
     if (closed) a.addAll(&.{ "--tmpfs", a.zs.z(home) });
     if (closed) gitIdentity(a); // (adds its ignore files to `mounts`)
     for (mounts[0..n_mounts]) |m| if (!m.rw) a.bindAt("--ro-bind", m.real, m.at);
@@ -2358,8 +2372,6 @@ fn maskTmpSockets(a: *Args) void {
 /// `whole`: a folder of nothing but sockets (tmux's, an ssh agent's) is hidden whole, one mount
 /// however many sockets it holds (not /tmp or /run themselves).
 fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) void {
-    var ub: [64]u8 = undefined;
-    const run_user = std.fmt.bufPrint(&ub, "/run/user/{d}", .{linux.getuid()}) catch "";
     var zb: [1024]u8 = sys.unfilled(1024);
     const dfd_rc = linux.open(sys.z(&zb, dir), .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
     if (linux.errno(dfd_rc) != .SUCCESS) {
@@ -2418,7 +2430,7 @@ fn scanSockets(a: *Args, dir: []const u8, depth: u8, mine: bool, whole: bool) vo
                 var nb: [256]u8 = undefined;
                 if (if (mine) linux.errno(linux.faccessat(dfd, sys.z(&nb, name), linux.W_OK, 0)) != .SUCCESS else unixsock.dead(dfd, sys.z(&nb, name), 10)) continue;
                 a.addAll(&.{ "--ro-bind", "/dev/null", a.zs.z(p) });
-            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and std.mem.eql(u8, p, run_user))) scanSockets(a, p, depth - 1, mine, true);
+            } else if (kind == linux.DT.DIR and depth > 0 and !(mine and std.mem.eql(u8, p, "/run/user"))) scanSockets(a, p, depth - 1, mine, true);
         }
     }
 }
@@ -2753,17 +2765,21 @@ fn build() ?[]const u8 {
         for (guarded, had, links, &away) |g, h, l, *x| {
             if (h and !x.* and l.len == 0) x.* = !made(g, guardedAt(&ab, g) orelse continue);
         }
-        const died = holder != 0 and hasEnded(pidfd) and watcherVerdict() == 0;
+        var mounts_are = lookAtMounts(.command_starts);
+        const one_that_is_ending_cannot_be_entered: i32 = if (mounts_are == .late_writable) 100 else 0;
+        const died = holder != 0 and endsWithin(pidfd, one_that_is_ending_cannot_be_entered) and watcherVerdict() == 0;
         if (died) {
             ended = .died;
             stop();
+            mounts_are = .sound;
         }
-        const gone_mount = lost();
+        const gone_mount = mounts_are == .guard_lost;
         const new_term = holder != 0 and terms(null, -1);
-        if (stale or gone_mount or new_term) {
+        if (stale or mounts_are != .sound or new_term) {
             if (watch_pid != 0) watchReap(1);
+            const late = watch_fired == 7 or mounts_are == .late_writable;
             const term = watch_fired == 5 or if (gone_mount) termCovered(lostAt(), false) else new_term;
-            if (table >= 0 and !quiet) ended = if (!term) if (gone_mount) .replaced else .restarted else if (watch_noted) .no else .terminal;
+            if (table >= 0 and !quiet) ended = if (term or late) if (watch_noted) .no else if (late) .mounted else .terminal else if (gone_mount) .replaced else .restarted;
             stop();
         }
         stale = false;
@@ -3011,7 +3027,7 @@ var table_sum: u64 = 0;
 var table_was: @import("buf.zig").Buf = .init(16 << 20); // what it said when the sandbox started
 var guards: @import("buf.zig").Buf = .init(1 << 20); // the guarded paths then, links followed too, each ended by a 0
 /// ready() ended a sandbox that did not have a guarded file read-only (else the watcher does).
-pub var ended: enum { no, restarted, replaced, terminal, died } = .no;
+pub var ended: enum { no, restarted, replaced, terminal, died, mounted } = .no;
 
 fn readTable(b: *@import("buf.zig").Buf) void {
     b.len = 0;
@@ -3108,12 +3124,8 @@ test "MountsById: a mount's line is found by its whole id, in any order" {
 /// mount, and one renamed away takes it along; commands could then write what is at the path. awl's process
 /// outside learns it from here. A mount whose path is gone too guards nothing, unless it is one a command may not
 /// make (a worktree or a cache the user removed; made anew, it counts). `lost_at` gets the path.
-fn lost() bool {
-    if (table < 0) return false;
-    var b: @import("buf.zig").Buf = .init(16 << 20);
-    defer b.free();
-    readTable(&b);
-    const sum = tableSum(&b);
+fn lost(b: *const @import("buf.zig").Buf) bool {
+    const sum = tableSum(b);
     if (sum == table_sum) return false;
     if (shared) |s| s.n = 0;
     if (b.len == 0) return true; // unknown: closed, not open
@@ -3197,7 +3209,7 @@ fn settle(a: *const Args, files: u64) ?[]const u8 {
         readTable(&table_was);
         table_sum = tableSum(&table_was);
         init_pid = std.fmt.parseInt(u32, std.mem.sliceTo(info[@min(at, info.len)..], '\n'), 10) catch 0;
-        kids = firstKids() orelse 0;
+        kids = firstKids(&own_child) orelse 0;
         guards.len = 0;
         for (guarded) |g| {
             var gb: [4200]u8 = undefined;
@@ -3210,9 +3222,12 @@ fn settle(a: *const Args, files: u64) ?[]const u8 {
             if (linux.errno(m) == .SUCCESS) shared = @ptrFromInt(m);
         }
     }
-    if (table >= 0 and table_sum != 0 and files == boundSum(a)) return null;
+    if (table >= 0) keepAskedWritable(a);
+    const mounts_are = lookAtMounts(.sandbox_starts);
+    if (table >= 0 and table_sum != 0 and files == boundSum(a) and mounts_are == .sound) return null;
     stop();
     unsettled = true;
+    if (mounts_are == .late_writable) return "the sandbox did not start: awl could not make a file system that was mounted meanwhile read-only in it";
     return "the sandbox did not start: awl cannot tell which of its files are read-only (/proc, or a file that changes all the time)";
 }
 
@@ -3325,13 +3340,218 @@ fn reopened(fd: i32) usize {
 }
 
 fn lookAll(ino: i32) void {
-    if (lost()) {
+    const found = lookAtMounts(.table_changed);
+    if (found != .sound) {
         const mounts_went_with_the_sandbox = hasEnded(3);
         if (mounts_went_with_the_sandbox) linux.exit_group(0);
-        watchKill(if (termCovered(lostAt(), false)) 5 else 4);
+        watchKill(if (found == .late_writable) 7 else if (termCovered(lostAt(), false)) 5 else 4);
     }
     if (cameBack(ino)) watchKill(6);
     if (terms(null, ino)) watchKill(5);
+}
+
+const When = enum { sandbox_starts, table_changed, command_starts };
+
+fn lookAtMounts(when: When) enum { sound, guard_lost, late_writable } {
+    if (table < 0) return .sound;
+    var b: @import("buf.zig").Buf = .init(16 << 20);
+    defer b.free();
+    readTable(&b);
+    if (lost(&b)) return .guard_lost;
+    return if (lateMountsReadOnly(b.items(), when)) .sound else .late_writable;
+}
+
+var asked_writable: @import("buf.zig").Buf = .init(16 << 20);
+
+fn keepAskedWritable(a: *const Args) void {
+    asked_writable.len = 0;
+    var ab: [4200]u8 = undefined;
+    var lines = std.mem.splitScalar(u8, table_was.items(), '\n');
+    while (lines.next()) |l| {
+        const at = writableMount(l, &ab) orelse continue;
+        if (under(at, "/dev") or commandsMayWrite(at) or asksFor(a, at)) asked_writable.print("{s}\n", .{l});
+    }
+}
+
+fn asksFor(a: *const Args, at: []const u8) bool {
+    for ([_]bool{ false, true }) |through_links| for (a.v[0..a.n], 0..) |x, i| {
+        const how = std.mem.span(x.?);
+        const to = i + (if (std.mem.eql(u8, how, "--bind")) @as(usize, 2) else if (std.mem.eql(u8, how, "--tmpfs") or std.mem.eql(u8, how, "--proc")) 1 else continue);
+        if (to >= a.n) continue;
+        const p = std.mem.span(a.v[to].?);
+        var rb: [4096]u8 = undefined;
+        if (std.mem.eql(u8, if (through_links) resolve(p, &rb) else p, at)) return true;
+    };
+    return false;
+}
+
+var late_sum: u64 = 0;
+var late_out_of_reach = false;
+
+fn lateMountsReadOnly(text: []const u8, when: When) bool {
+    const sum = std.hash.Wyhash.hash(0, text);
+    const seen = when != .sandbox_starts and late_sum == sum and !(late_out_of_reach and when == .command_starts);
+    if (backend != .bwrap or seen) return true;
+    late_sum = sum;
+    late_out_of_reach = false;
+    var ab: [4200]u8 = undefined;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| {
+        if (lateMount(l, &ab) != null) break;
+    } else return true;
+    const pid_rc = linux.fork();
+    if (linux.errno(pid_rc) != .SUCCESS) return false;
+    if (pid_rc == 0) {
+        _ = linux.setsid();
+        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
+        enterToMount(@intCast(init_pid));
+        lines.reset();
+        var code: u8 = 0;
+        while (lines.next()) |l| switch (if (lateMount(l, &ab)) |at| setReadOnly(at, l) else continue) {
+            .done => {},
+            .out_of_reach => code = 2,
+            .too_old_for_it => if (when != .sandbox_starts) linux.exit_group(1),
+            .failed => linux.exit_group(1),
+        };
+        linux.exit_group(code);
+    }
+    const child: linux.pid_t = @intCast(pid_rc);
+    const pfd = linux.pidfd_open(child, 0);
+    if (linux.errno(pfd) != .SUCCESS) return false;
+    defer sys.close(@intCast(pfd));
+    var pf = [1]linux.pollfd{.{ .fd = @intCast(pfd), .events = linux.POLL.IN, .revents = 0 }};
+    if (sys.poll(&pf, 1, 2000) != 1) {
+        _ = linux.kill(child, .KILL);
+        return false;
+    }
+    var status: u32 = 0;
+    _ = linux.wait4(child, &status, 0, null);
+    late_out_of_reach = status == 2 << 8;
+    return status == 0 or late_out_of_reach;
+}
+
+fn writableMount(l: []const u8, buf: *[4200]u8) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, l, ' ');
+    for (0..4) |_| _ = it.next();
+    const raw = it.next() orelse return null;
+    if (!std.mem.startsWith(u8, it.next() orelse return null, "rw") or raw.len > buf.len) return null;
+    @memcpy(buf[0..raw.len], raw);
+    return unescape(buf[0..raw.len]);
+}
+
+fn lateMount(l: []const u8, buf: *[4200]u8) ?[]const u8 {
+    const at = writableMount(l, buf) orelse return null;
+    const place = commandsMayWrite(at);
+    var asked = std.mem.splitScalar(u8, asked_writable.items(), '\n');
+    while (asked.next()) |x| if (sameButForWhatItIsMountedOn(x, l) or (place and sameButForWhatItIsMountedOn(ofTheMount(x), ofTheMount(l)))) return null;
+    return if (inGuarded(at) or guarding(at) or !place) at else null;
+}
+
+fn sameButForWhatItIsMountedOn(was: []const u8, now: []const u8) bool {
+    var a = std.mem.splitScalar(u8, was, ' ');
+    var b = std.mem.splitScalar(u8, now, ' ');
+    if (!std.mem.eql(u8, a.first(), b.first())) return false;
+    _ = a.next();
+    _ = b.next();
+    return std.mem.eql(u8, a.rest(), b.rest());
+}
+
+fn ofTheMount(l: []const u8) []const u8 {
+    var n: usize = 0;
+    for (0..6) |_| n = std.mem.indexOfScalarPos(u8, l, n + 1, ' ') orelse return l;
+    return l[0..n];
+}
+
+fn inGuarded(at: []const u8) bool {
+    var it = std.mem.splitScalar(u8, guards.items(), 0);
+    while (it.next()) |g| if (under(at, g)) return true;
+    return locked(at);
+}
+
+fn commandsMayWrite(at: []const u8) bool {
+    if (ro_root and (under(at, root) or under(at, gitdir))) return false;
+    for (mounts[0..n_mounts]) |m| if (m.rw and under(at, m.at)) return true;
+    return rawWritable(at) or under(at, gitdir);
+}
+
+test "lateMount: a mount awl did not ask for is to be read-only outside the folders commands write, whatever its propagation or number" {
+    enforce = true;
+    defer enforce = false;
+    defer testHome("", "", &.{});
+    testHome("/home/u", "/home/u/p", &.{});
+    gitdir = "/home/u/p/.git";
+    defer gitdir = "";
+    guards.print("/home/u/p/.agents\x00/home/u/p/.config/mise.toml\x00", .{});
+    defer guards.len = 0;
+    const S = struct {
+        var a: Args = .{};
+    };
+    S.a = .{};
+    S.a.addAll(&.{ "--tmpfs", "/run/user/7" });
+    table_was.add("30 1 0:5 / / ro master:1 - ext4 /dev/a rw\n" ++
+        "31 30 0:6 / /run/user/7 rw,nosuid - tmpfs tmpfs rw,uid=7\n" ++
+        "32 30 0:5 /home/u/p /home/u/p rw,nosuid master:1 - ext4 /dev/a rw\n" ++
+        "33 30 0:7 / /shut/in rw - tmpfs none rw\n" ++
+        "34 30 0:8 / /mnt ro - tmpfs none rw\n");
+    defer table_was.len = 0;
+    keepAskedWritable(&S.a);
+    defer asked_writable.len = 0;
+    var b: [4200]u8 = undefined;
+    for ([_][]const u8{
+        "31 30 0:6 / /run/user/7 rw,nosuid - tmpfs tmpfs rw,uid=7",
+        "31 40 0:6 / /run/user/7 rw,nosuid - tmpfs tmpfs rw,uid=7",
+        "32 40 0:5 /home/u/p /home/u/p rw,nosuid master:1 - ext4 /dev/a rw",
+        "32 30 0:5 /home/u/p /home/u/p rw,nosuid master:9 - ext4 /dev/a rw,commit=30",
+        "34 30 0:8 / /mnt ro - tmpfs none rw",
+        "40 30 0:9 / /mnt ro,relatime - tmpfs none rw",
+        "40 32 0:9 / /home/u/p/in rw - tmpfs none rw",
+        "40 30 0:9 / /tmp/x rw - tmpfs none rw",
+        "",
+    }) |l| try t.expect(lateMount(l, &b) == null);
+    for ([_][2][]const u8{
+        .{ "33 30 0:7 / /shut/in rw - tmpfs none rw", "/shut/in" },
+        .{ "40 30 0:9 / /mnt rw - tmpfs none rw", "/mnt" },
+        .{ "40 30 0:9 / /mnt rw master:3 - tmpfs none rw", "/mnt" },
+        .{ "40 30 0:9 / /mnt rw - tmpfs none ro", "/mnt" },
+        .{ "41 40 0:9 / /mnt/a\\040b rw - tmpfs none rw", "/mnt/a b" },
+        .{ "34 30 0:8 / /mnt rw - tmpfs none rw", "/mnt" },
+        .{ "31 30 0:6 / /run/user/7 rw,nosuid - tmpfs tmpfs rw,uid=8", "/run/user/7" },
+        .{ "40 32 0:9 / /home/u/p/.agents/skills rw - tmpfs none rw", "/home/u/p/.agents/skills" },
+        .{ "40 32 0:9 / /home/u/p/.config rw - tmpfs none rw", "/home/u/p/.config" },
+    }) |c| try t.expectEqualStrings(c[1], lateMount(c[0], &b).?);
+    ro_root = true;
+    defer ro_root = false;
+    for ([_][]const u8{ "/home/u/p/in", "/home/u/p/.git/x" }) |at| {
+        var lb: [100]u8 = undefined;
+        try t.expectEqualStrings(at, lateMount(try std.fmt.bufPrint(&lb, "40 32 0:9 / {s} rw - tmpfs none rw", .{at}), &b).?);
+    }
+}
+
+fn setReadOnly(at: []const u8, line: []const u8) enum { done, out_of_reach, too_old_for_it, failed } {
+    const MOUNT_ATTR_RDONLY = 1;
+    const attr: extern struct { set: u64, clr: u64 = 0, propagation: u64 = 0, userns_fd: u64 = 0 } = .{ .set = MOUNT_ATTR_RDONLY };
+    const covered = .done;
+    var zb: [4200]u8 = undefined;
+    const rc = linux.openat(linux.AT.FDCWD, sys.z(&zb, at), .{ .PATH = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
+    switch (linux.errno(rc)) {
+        .SUCCESS => {},
+        .NOENT, .NOTDIR => return covered,
+        .ACCES => return .out_of_reach,
+        else => return .failed,
+    }
+    const fd: i32 = @intCast(rc);
+    defer sys.close(fd);
+    const nothing_its_server_is_asked_for: linux.STATX = .{};
+    var st = std.mem.zeroes(linux.Statx);
+    const AT_STATX_DONT_SYNC = 0x4000;
+    _ = linux.statx(fd, "", linux.AT.EMPTY_PATH | AT_STATX_DONT_SYNC, nothing_its_server_is_asked_for, &st);
+    if (st.mask.MNT_ID and st.mnt_id != std.fmt.parseInt(u64, std.mem.sliceTo(line, ' '), 10) catch 0) return covered;
+    return switch (linux.errno(linux.syscall5(.mount_setattr, @intCast(fd), @intFromPtr(""), linux.AT.EMPTY_PATH, @intFromPtr(&attr), @sizeOf(@TypeOf(attr))))) {
+        .SUCCESS => .done,
+        .INVAL => covered,
+        .NOSYS => .too_old_for_it,
+        else => .failed,
+    };
 }
 
 /// The kernel gives this user no more watches: the watcher looks every 50 ms instead. (A folder that is not
@@ -3924,6 +4144,16 @@ pub fn leaderEnds(pid_fd: i32, cmd: [*:0]const u8) void {
     sys.close(pid_fd);
 }
 
+fn noProcess(e: linux.E) []const u8 {
+    const start = "awl: the command did not run: the sandbox could not start a process for it (";
+    const end = "). You can run it again\n";
+    return switch (e) {
+        .AGAIN => start ++ "AGAIN: a limit on the number of processes is reached" ++ end,
+        .NOMEM => start ++ "NOMEM: the sandbox ended, or no memory is left" ++ end,
+        else => start ++ "fork failed" ++ end,
+    };
+}
+
 /// In a forked child: run argv inside the session sandbox (after ready()). Never returns.
 pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const u8, cwd: [*:0]const u8, pid_fd: i32) noreturn {
     if (backend == .docker) docker.execClient(argv, env, cwd, pid_fd, cname.s(), own_holder);
@@ -3935,7 +4165,10 @@ pub fn execIn(argv: [*:null]const ?[*:0]const u8, env: [*:null]const ?[*:0]const
         linux.exit_group(126);
     }
     const pid_rc = linux.fork();
-    if (linux.errno(pid_rc) != .SUCCESS) linux.exit_group(126);
+    if (linux.errno(pid_rc) != .SUCCESS) {
+        sys.show(2, noProcess(linux.errno(pid_rc)));
+        linux.exit_group(126);
+    }
     if (pid_rc == 0) {
         if (pid_fd >= 0) {
             _ = linux.setsid();
@@ -4169,7 +4402,7 @@ pub fn realPath(abs: []const u8, out: []u8) struct { text: []const u8, leads_the
     }
 }
 
-fn sameFile(fd: i32, path: [*:0]const u8) bool {
+pub fn sameFile(fd: i32, path: [*:0]const u8) bool {
     var st: [2]linux.Statx = undefined;
     const at = linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .INO = true }, &st[0]);
     if (linux.errno(at) != .SUCCESS) return linux.errno(at) != .NOENT;
@@ -4261,6 +4494,51 @@ pub fn hidden(abs: []const u8) bool {
     var rb: [4096]u8 = undefined;
     const p = resolve(abs, &rb);
     return inHide(p) or (enforce and ruleHidden(p));
+}
+
+pub const Opened = struct { fd: i32, size: u64 };
+
+pub fn openShown(path: []const u8) (sys.Error || error{ IsDir, NotRegular, Hidden })!Opened {
+    // NONBLOCK: a named pipe with no writer would otherwise block the open forever (Ctrl-C is masked)
+    const fd = try sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
+    errdefer sys.close(fd);
+    var st: linux.Statx = undefined;
+    _ = try sys.check(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .TYPE = true }, &st));
+    if (linux.S.ISDIR(st.mode)) return error.IsDir;
+    if (!linux.S.ISREG(st.mode)) return error.NotRegular;
+    // The rule is checked on the file the kernel opened: "link/../x" is not the lexical x.
+    var rb: [4096]u8 = undefined;
+    if (fdPath(fd, &rb)) |real| {
+        if (hidden(real)) return error.Hidden;
+    } else if (enforce) return error.Hidden;
+    return .{ .fd = fd, .size = st.size };
+}
+
+pub const Whose = enum { users, projects };
+
+pub fn openInstructions(path: []const u8, whose: Whose) !i32 {
+    return switch (whose) {
+        .users => sys.open(path, .{ .CLOEXEC = true }, 0),
+        .projects => (try openShown(path)).fd,
+    };
+}
+
+pub fn whoseSkill(path: []const u8) Whose {
+    var b: [4200]u8 = undefined;
+    const users = home.len > 0 and under(path, inHome(&b, "/.agents/skills") orelse "");
+    return if (under(path, root) and !users) .projects else .users;
+}
+
+test "whoseSkill: the skills in the user's own folder are the user's also where that is in the project" {
+    defer testHome("", "", &.{});
+    for ([_][]const u8{ "/home/u/p", "/home/u/.agents", "/home/u" }) |project| {
+        testHome("/home/u", project, &.{});
+        try t.expectEqual(.users, whoseSkill("/home/u/.agents/skills/s/SKILL.md"));
+    }
+    testHome("/home/u", "/home/u/.agents", &.{});
+    try t.expectEqual(.projects, whoseSkill("/home/u/.agents/.agents/skills/s/SKILL.md"));
+    testHome("", "/", &.{});
+    try t.expectEqual(.projects, whoseSkill("/.agents/skills/s/SKILL.md"));
 }
 
 /// hidden() but for AWL_SANDBOX_HIDE: `p` (resolved) is hidden from commands by the sandbox's own rules.
@@ -5095,7 +5373,7 @@ test "sandbox: a table of mounts larger than awl reads counts as unknown" {
     if (pid == 0) {
         var b: @import("buf.zig").Buf = .init(16 << 20);
         readTable(&b);
-        linux.exit_group(if (b.len == 0 and lost()) 0 else 1);
+        linux.exit_group(if (b.len == 0 and lookAtMounts(.command_starts) == .guard_lost) 0 else 1);
     }
     var st: u32 = 0;
     for (0..1000) |_| {

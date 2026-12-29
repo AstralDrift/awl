@@ -577,7 +577,13 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   the full screen) under the same check as a running command's live lines, control codes left out. Of a log over
   64 KB it reads the last 64 KB and leaves out the first 16 KB of those: they may be the rest of a key (one longer than that could still show its end). `x` asks, then stops the job
   with every process in its session (also what `timeout` runs there, and PROG when the command ends with a plain `setsid PROG`,
-  but nothing else that called `setsid`): SIGTERM, and SIGKILL after half a second. The status line and the state line
+  but nothing else that called `setsid`): SIGTERM, and SIGKILL after half a second. If something the command started runs on in
+  a session of its own, the view and the model's note name its pid until it ends (of more than three, the first three and how many more);
+  after Ctrl-C on a running command a line on the screen and the model's result name it. A process whose parent has already ended
+  (`(setsid PROG &)`, or a script that starts a server and returns) no longer shows which command it came from. awl names it only in the default sandbox,
+  and only when nothing else can have started it: no other job and nothing an earlier command left ran when the command began,
+  and no other command had started when the process did. Otherwise, and always with `AWL_SANDBOX=off`, it runs on without a word.
+  With `AWL_SANDBOX=docker` awl names none of these. The status line and the state line
   count the jobs that run.
 - ← also opens the view while a turn runs (with nothing typed ahead). The turn keeps going behind
   it: this session shows as running, and its output is printed when you leave the view. `esc`
@@ -612,7 +618,7 @@ talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 |---|---|
 | `~/.local/state/awl/sessions/<time>.jsonl` | one file per conversation: the messages, and between them records of when each prompt, request and tool call happened, how it ended and who decided (`awl log` reads them back, [log.md](log.md)). Credentials in tool output are `[REDACTED]` ([safety.md](safety.md)). Readable by you only. Kept until you delete it (`⌫` in the ← view) |
 | next to a session: `.title`, `.live`, `.log`, `.inbox`, `.answer`, `.why`, `.plan.md` | the name you gave it; a running awl's status (locked, so a crashed agent never shows as running); a background agent's output, the messages sent to it, the answers to its questions, and what its model says about the one that waits; the latest plan the model proposed, credentials `[REDACTED]` as in the session ([Plan mode](#plan-mode)) |
-| `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit |
+| `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit (`view-<pid>-2.txt` when an awl in another container that shares the folder has the first) |
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
 | `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days (of a link: its target as text, in `<name>.link-target`). What you put there yourself stays |
 | `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |

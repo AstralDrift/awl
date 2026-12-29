@@ -1221,7 +1221,8 @@ fn jobLook(j: *const JobView, buf: []u8) Look {
         const quiet = at > 0 and q >= agents.quiet_min;
         return .{ .icon = spinFrame(), .color = ui.accent(), .word = "running", .detail = std.fmt.bufPrint(buf, "running {s}{s}{s}", .{ took, if (quiet) " · no output for " else "", if (quiet) dur(q, &qb) else "" }) catch "" };
     }
-    if (j.stopped) return .{ .icon = "■", .color = ui.yellow(), .word = "stopped", .detail = std.fmt.bufPrint(buf, "you stopped it after {s}", .{took}) catch "" };
+    var left_b: [160]u8 = undefined;
+    if (j.stopped) return .{ .icon = "■", .color = ui.yellow(), .word = "stopped", .detail = std.fmt.bufPrint(buf, "you stopped it after {s}{s}", .{ took, j.left.but(&left_b) }) catch "" };
     if (j.held) return .{ .icon = "✓", .color = ui.muted(), .word = "ended", .detail = std.fmt.bufPrint(buf, "ended after {s}", .{took}) catch "" };
     return .{ .icon = if (j.code == 0) "✓" else "✗", .color = if (j.code == 0) ui.green() else ui.red(), .word = std.fmt.bufPrint(buf[80..], "exit {d}", .{j.code}) catch "", .detail = std.fmt.bufPrint(buf[0..80], "exit {d} after {s}", .{ j.code, took }) catch "" };
 }
@@ -1310,12 +1311,15 @@ fn jobKey(k: Key, j: *const JobView) bool {
 }
 
 fn stopSelected() void {
-    switch (tools.stopJob(stop_id)) {
-        .stopped => flash(false, "job {d} stopped · the model is told with its next tool result or your next prompt", .{stop_id}),
+    const how = tools.stopJob(stop_id);
+    jobs = tools.jobViews(&jobs_b);
+    const left = if (jobAt(stop_id)) |j| j.left else tools.Left{};
+    var left_b: [160]u8 = undefined;
+    switch (how) {
+        .stopped => flash(false, "job {d} stopped{s} · the model is told with its next tool result or your next prompt", .{ stop_id, left.but(&left_b) }),
         .ended => flash(true, "job {d} had already ended", .{stop_id}),
         .left => flash(true, "job {d}: not all of it has ended yet; it may have started something in a session of its own", .{stop_id}),
     }
-    jobs = tools.jobViews(&jobs_b);
     rebuild();
 }
 
