@@ -196,6 +196,8 @@ tests/nosandbox.sh | refused "no bubblewrap, AWL_SANDBOX=on" | without /usr/bin/
 tests/nosandbox.sh | refused "sandbox cannot start, AWL_SANDBOX=on" | when bubblewrap cannot start, commands are refused; awl never runs them unsandboxed on its own
 tests/nosandbox.sh | stopped "no bubblewrap" | with AWL_SANDBOX unset, awl -p stops before its first request without /usr/bin/bwrap: exit 2, the reason and the ways on, in the JSON result and the summary too
 tests/nosandbox.sh | stopped "sandbox cannot start" | with AWL_SANDBOX unset, awl -p stops before its first request when bubblewrap cannot start, with bubblewrap's reason
+tests/nosandbox.sh | a sandbox that started is not tried again | awl -p tries bubblewrap before its first request only until it has started once, while what it depends on stays the same
+tests/nosandbox.sh | a remembered start that no longer holds | where bubblewrap no longer starts though it did before, commands are refused, and the next awl -p stops before its first request
 tests/nosandbox.sh | AWL_MODE=edits: the run goes on | Supervised and Auto-accept edits refuse every command under -p, so they do not stop for the sandbox
 tests/nosandbox.sh | read/write still follow the path rules | without a working sandbox read/write keep their rules
 tests/nosandbox.sh | AWL_SANDBOX=off: the environment allowlist still applies | AWL_SANDBOX=off turns the sandbox off but not the environment allowlist

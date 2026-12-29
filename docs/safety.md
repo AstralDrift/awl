@@ -881,7 +881,12 @@ mode first tries bubblewrap alone (the sandbox's namespaces, `/proc` and `/dev`,
 nothing) and, when it is missing or does not start, stops before its first request: exit status 2, and one
 line on stderr that says why (`/usr/bin/bwrap is missing`, or what bubblewrap said) and names the ways on.
 `--output-format json`'s `error` and `AWL_SUMMARY`'s carry the same line. Before, the run went on with
-every command refused and spent its time limit failing. The session sandbox itself still starts at the
+every command refused and spent its time limit failing. A try that went well is not made again until
+the machine restarts or something it depends on changes: the `bwrap` program, the namespaces, limits and
+capabilities awl runs with, or the kernel's settings for user namespaces. awl keeps a note of it in its
+session folder (`.sandbox-starts`), which commands cannot see or change. What awl cannot see beforehand, such as an AppArmor profile that
+was taken out, then shows at the first command: it is refused, and the next `awl -p` tries again before its first
+request. The note never lets a command run without the sandbox. The session sandbox itself still starts at the
 first command, and what stops it there for this project alone (too many sockets to hide, a problem with
 `AWL_SANDBOX_HIDE`) is still said in each refusal. Supervised and Auto-accept edits refuse every command
 under `-p` anyway, so they do not stop.
