@@ -661,6 +661,31 @@ EOF2
 [ -d "$W/chstate/awl/sessions/undo" ] && ok "AWL_CHANGES=on under -p: trees are taken" || bad "AWL_CHANGES on trees" "no undo repository"
 stop
 
+# awl's repository for the snapshots is lost: each result says that its changes are not known, stderr when awl gives up
+for d in "$W"/chstate/awl/sessions/undo/*/objects; do mv "$d" "$d.lost"; done
+cat >"$W/chlost.json" <<'EOF2'
+[{"tool_calls":[{"name":"bash","arguments":{"command":"echo 1 >l1"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo 2 >l2"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo 3 >l3"}}]},
+ {"tool_calls":[{"name":"bash","arguments":{"command":"echo 4 >l4"}}]},
+ {"content":"lost done"}]
+EOF2
+serve "$W/chlost.json"
+out=$(cd "$W/chon" && AWL_CHANGES=on XDG_STATE_HOME=$W/chstate "$AWL" -p go 2>"$W/chlost.err")
+PYTHONPATH=$HERE python3 - "$LOG" "$out" "$W/chlost.err" <<'EOF2' && ok "AWL_CHANGES=on, snapshots fail: the results say that the changes are not known, and awl says when it stops" || bad "AWL_CHANGES snapshots fail" "$out $(cat "$W/chlost.err")"
+import budget, json, sys
+r = [json.loads(l) for l in open(sys.argv[1])]
+assert sys.argv[2] == "lost done", sys.argv[2]
+t = [budget.strip(x["content"]) for x in r[-1]["messages"] if x["role"] == "tool"]
+for x in t[:2]:
+    assert x.endswith("[awl could not see which files it changed]"), t
+assert t[2].endswith("[awl could not see which files it changed, and does not look after later commands]"), t
+assert "awl could not see" not in t[3], t
+err = " ".join(open(sys.argv[3]).read().split())
+assert err.count("awl no longer records what commands change in this session: git could not snapshot the working directory") == 1, err
+EOF2
+stop
+
 # a background job: -p waits for it and asks again, so this script has a reply after the job notice
 mkdir -p "$W/chbg" "$W/chbgstate"
 cat >"$W/chbg.json" <<'EOF2'

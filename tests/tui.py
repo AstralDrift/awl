@@ -7410,17 +7410,20 @@ def undo_after_deletion():
         x.close()
 
     for how in ("here", "in another awl"):
-        t = Forks([write_call("notes.txt", "one"), {"content": "r1"}, {"content": "r2"}], AWL_SANDBOX="off")
+        t = Forks([write_call("notes.txt", "one"), {"content": "r1"}, {"content": "r2"}, {"content": "r3"}], AWL_SANDBOX="off")
         t.put("notes.txt", "the user's own")
-        t.say("p1", "r1")
+        t.say("p1 hunter2", "r1")
         old = t.files()[0]
         t.say("/new", "new conversation\x1b")
         t.say("p2", "r2")
         x = t if how == "here" else beside(t)
         asked = x.delete("p1 ")
         gone = ask in asked and not os.path.exists(old)
-        t.say("/undo", "restored notes.txt")
+        named = t.say("/undo", "this undid an earlier turn, not the last one: p1 hunter2")
         check("the only conversation that changed a file is deleted %s: /undo puts the file back" % how, gone and t.text("notes.txt") == "the user's own", (gone, asked[-400:], t.plain()[-300:]))
+        t.say("p3", "r3")
+        last = json.dumps(t.reqs()[-1]["messages"])
+        check("... and the prompt of a deleted conversation stays on the screen: not in the next request, not in a session file", named and "from an earlier turn, not from the last one, were reverted" in last and "restored notes.txt" in last and "hunter2" not in last and not any("hunter2" in open(p).read() for p in t.files()), (named, last[-500:]))
         if x is not t:
             x.close()
         t.close()
@@ -7675,13 +7678,124 @@ def undo_without_git():
     t.say("/undo", "restored x")
     check("another conversation ran a command and awl's repository is lost: /undo puts a written file back at once", len(lost) == 1 and t.text("x") == "the user's own", (lost, t.plain()[-300:]))
     t.back(two)
-    first = t.say("/undo", "nothing was changed. /undo tries it again")
-    second = t.say("/undo", "that stays as it is")
+    first = t.say("/undo", "nothing was changed. /undo tries it again") and "nothing to undo" not in t.plain()
+    second = t.say("/undo", "that stays as it is") and "nothing to undo" not in t.plain()
     check("... what the command changed stays, and awl says so", first and second and t.text("y") == "b" and t.say("/undo", "nothing to undo") and "could not undo" not in t.plain(), t.plain()[-400:])
     t.close()
 
 
 undo_without_git()
+
+
+def undo_not_recorded():
+    """After a turn whose commands awl did not record, the first /undo changes no file and says why; the next one goes on to the turn before."""
+    def lost_repo(t):
+        lost = glob.glob(os.path.join(t.sess, "undo", "*", "objects"))
+        os.rename(lost[0], lost[0] + ".lost")
+
+    in_project = ("sh", "-c", "HOME=$PWD exec \"$0\" \"$@\"", AWL)
+    for how, call, why, kw, before in (
+            ("a background job", {"command": "rm notes; sleep 60", "background": True}, "it went on in the background", {}, None),
+            ("a command that leaves a process behind", {"command": "(sleep 1; rm notes; sleep 60) & true"}, "it went on in the background", {}, None),
+            ("a command in the home folder", {"command": "rm notes"}, "the working directory is your home folder", {"run": in_project, "HOME": tempfile.mkdtemp()}, None),
+            ("a command while awl's repository is lost", {"command": "rm notes"}, "git could not snapshot the working directory", {}, lost_repo)):
+        state = tempfile.mkdtemp()
+        t = Forks([bash_calls("true"), {"content": "r0"}, write_call("good", "v2"), {"content": "r1"},
+                   {"tool_calls": [{"name": "bash", "arguments": call}]}, {"content": "r2"}, {"content": "r3"}], AWL_SANDBOX="off", XDG_STATE_HOME=state, **kw)
+        t.sess = os.path.join(state, "awl", "sessions")
+        t.put("good", "v1")
+        t.put("notes", "mine")
+        t.say("p0", "r0")
+        t.say("p1", "r1")
+        if before:
+            before(t)
+        t.say("p2", "r2")
+        end = time.time() + 8
+        while t.text("notes") is not None and time.time() < end:
+            time.sleep(0.05)
+        first = t.say("/undo", "nothing was undone: /undo again undoes the turn before it")
+        check("/undo after %s: no file is changed, and awl says why" % how, first and t.text("notes") is None and t.text("good") == "v2" and "a command ran that awl did not record (%s)" % why in " ".join(t.plain().split()) and "nothing to undo" not in t.plain(), (t.text("good"), t.plain()[-400:]))
+        check("... and /undo again undoes the turn before", t.say("/undo", "restored good") and t.text("good") == "v1", t.plain()[-300:])
+        t.close()
+
+    t = Forks([write_call("good", "v2"), {"content": "r1"}, write_call("big", "small"), {"content": "r2"}], AWL_SANDBOX="off")
+    t.put("good", "v1")
+    t.put("big", "x" * (17 << 20))
+    t.say("p1", "r1")
+    t.say("p2", "r2")
+    first = t.say("/undo", "nothing was undone: /undo again undoes the turn before it")
+    check("/undo after a write over a file too big to keep: no file is changed, and awl says why", first and t.text("big") == "small" and t.text("good") == "v2" and "what was there before awl wrote it could not be kept (over 16 MB, not readable, or no room left for it) and does not come back: big" in " ".join(t.plain().split()), (t.text("good"), t.plain()[-400:]))
+    check("... and /undo again undoes the turn before that write", t.say("/undo", "restored good") and t.text("good") == "v1", t.plain()[-300:])
+    t.close()
+
+    t = Forks([write_call("good", "v2"), {"content": "r1"}, write_call("big", "small"), bash_calls("echo mid >big"), {"content": "r2"}], cols=300, AWL_SANDBOX="off", XDG_STATE_HOME=tempfile.mkdtemp())
+    t.put("big", "x" * (17 << 20))
+    t.say("p1", "r1")
+    t.say("p2", "r2")
+    t.say("/undo", "does not come back: big")
+    said = t.plain()
+    check("a write over a file too big to keep, then a command on it: /undo puts back awl's text and does not say that the file stays as it is", t.text("big") == "small" and "restored big" in said and "stays as it is" not in said and t.text("good") == "v2", (t.text("big"), said[-500:]))
+    t.close()
+
+    t = Forks([write_call("good", "v2"), {"content": "r1"}, bash_calls("echo small >big"), {"content": "r2"}, bash_calls("echo n2 >ign"), {"content": "r3"}, bash_calls("echo n3 >ign"), {"content": "r4"},
+               write_call("good", "v3"), {"content": "r5"}, bash_calls("echo n4 >ign"), {"content": "r6"}], cols=300, AWL_SANDBOX="off", XDG_STATE_HOME=tempfile.mkdtemp())
+    t.put("good", "v1")
+    t.put("big", "x" * (17 << 20))
+    t.put(".gitignore", "ign\n")
+    for i, p in enumerate(("make it v2", "shrink the big one", "write what is ignored", "again")):
+        t.say(p, "r%d" % (i + 1))
+    stopped = t.say("/undo", "nothing was undone: /undo again undoes the turn before it")
+    check("/undo after a command that overwrote a file over 16 MB: no file is changed, and awl names it", stopped and t.text("good") == "v2" and "so it may not be as it was before: big" in " ".join(t.plain().split()), (t.text("good"), t.plain()[-500:]))
+    check("... and /undo again undoes the turn before and says which one it was", t.say("/undo", "this undid an earlier turn, not the last one: make it v2") and t.text("good") == "v1", t.plain()[-300:])
+    t.say("the one with v3", "r5")
+    t.say("only ignored", "r6")
+    check("/undo after a turn that changed only an ignored file names the turn that it undid", t.say("/undo", "this undid an earlier turn, not the last one: the one with v3") and t.text("good") == "v1" and t.text("ign") == "n4\n", t.plain()[-300:])
+    t.close()
+
+    writer = "while sleep 0.02; do echo line >>log; done"
+    t = Forks([{"tool_calls": [{"name": "bash", "arguments": {"command": writer, "background": True}}]}, {"content": "r1"}, bash_calls("sleep 0.3; printf v2 >good"), {"content": "r2"}, bash_calls("sleep 0.3"), {"content": "r3"}, bash_calls("sleep 0.3"), {"content": "r4"}], cols=300, AWL_SANDBOX="off", XDG_STATE_HOME=tempfile.mkdtemp())
+    t.put("good", "v1")
+    t.put("log", "x" * (17 << 20))
+    for i in range(4):
+        t.say("p%d" % i, "r%d" % (i + 1))
+    line = "so it may not be as it was before: log"
+    stopped = t.say("/undo", "nothing was undone: /undo again undoes the turn before it")
+    check("a job goes on writing a file over 16 MB: the first /undo names the file once for all turns that changed nothing else", stopped and t.plain().count(line) == 1 and t.text("good") == "v2", t.plain()[-500:])
+    check("... and the next one undoes the turn before them", t.say("/undo", "restored good") and t.text("good") == "v1", t.plain()[-300:])
+    t.close()
+
+    state = tempfile.mkdtemp()
+    t = Forks([bash_calls("true"), {"content": "r0"}, *[bash_calls("echo ran %d" % i) for i in range(5)], {"content": "r1"}], AWL_SANDBOX="off", XDG_STATE_HOME=state)
+    t.sess = os.path.join(state, "awl", "sessions")
+    t.say("p0", "r0")
+    lost_repo(t)
+    t.say("p1", "r1")
+    said = " ".join(t.plain().split())
+    line = "awl no longer records what commands change in this session, so /undo cannot put it back: git could not snapshot the working directory"
+    check("awl says when it stops recording commands: at the third in a row that it could not record, and once", said.count(line) == 1 and said.index("echo ran 1") < said.index(line) < said.index("echo ran 3"), said[-900:])
+    t.close()
+
+    s = Window([write_call("good", "v2"), {"content": "r0"}, bash_calls("true"), {"content": "r1"}, *[bash_calls("echo ran %d" % i) for i in range(4)], {"content": "r2"}], AWL_FULL="1", AWL_VIEW="compact", AWL_MODE="auto", AWL_SANDBOX="off")
+    os.write(s.fd, b"p0\r")
+    s.sees("r0")
+    os.write(s.fd, b"p1\r")
+    s.sees("r1")
+    s.sess = os.path.join(s.d + ".state", "awl", "sessions")
+    lost_repo(s)
+    os.write(s.fd, b"p2\r")
+    s.until("\u25cf r2")
+    s.press(b"\x1b[6~")
+    check("in full screen, where finished steps fold, the line that recording has stopped stays", s.sees("awl no longer records what commands change"), s.rows())
+    s.say("/undo", "undoes the turn before it")
+    s.press(b"\x1b[6~")
+    check("... and so does what /undo says of such a turn", s.sees("a command ran that awl did not record", "nothing was undone: /undo again undoes the turn before it"), s.rows())
+    s.say("/undo", "removed good")
+    s.press(b"\x1b[6~")
+    check("... and the next one takes away the file that the turn before made", s.sees("removed good"), s.rows())
+    s.end()
+
+
+undo_not_recorded()
 
 
 def undo_big():
@@ -8060,6 +8174,64 @@ def rewind_full_disk():
 
 
 rewind_full_disk()
+
+
+def leave_full_disk():
+    """/new and /resume while a full disk holds back the end of the conversation: refused once, and done when it is asked again at once."""
+    import resource
+    for how in ("/new", "/resume 1"):
+        t = Forks([{"content": "r1"}, {"content": "second"}, {"content": "third"}, {"content": "fourth"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL), AWL_SANDBOX="off")
+        saved_session(t, "20260101-000000-1", [{"role": "user", "content": "an older one"}])
+        t.say("hello", "r1")
+        ours = [f for f in t.files() if "20260101" not in f]
+        n = [f for f in reversed(t.files()) if '"role":"user"' in open(f).read()].index(os.path.join(t.sess, "20260101-000000-1.jsonl")) + 1
+        ask = how.replace("1", str(n))
+        done = "new conversation" if how == "/new" else "resumed 1 message"
+
+        def limit(n):
+            resource.prlimit(t.pid, resource.RLIMIT_FSIZE, (n, resource.RLIM_INFINITY))
+        limit(os.path.getsize(ours[0]) + 30)
+        t.say("while full", "second")
+        refused = t.say(ask, "not done: the end of this conversation is not saved")
+        check("%s on a full disk: refused while the end of the conversation is not saved" % how, refused and done not in t.plain() and "second" not in open(ours[0]).read(), t.plain()[-300:])
+        check("... and the conversation goes on", t.say("more", "third") and "while full" in str(t.reqs()[-1]["messages"]), t.plain()[-300:])
+        check("... %s is refused again after more was said, and done when it is asked twice in a row" % how, t.say(ask, "not done: the end") and t.say(ask, done), t.plain()[-300:])
+        t.close()
+
+        t = Forks([{"content": "r1"}, {"content": "second"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL), AWL_SANDBOX="off")
+        saved_session(t, "20260101-000000-1", [{"role": "user", "content": "an older one"}])
+        t.say("hello", "r1")
+        ours = [f for f in t.files() if "20260101" not in f]
+        limit(os.path.getsize(ours[0]) + 30)
+        t.say("while full", "second")
+        t.say(ask, "not done: the end")
+        limit(resource.RLIM_INFINITY)
+        went = t.say(ask, done)
+        said = [json.loads(x).get("content") for x in open(ours[0])]
+        check("... with room again %s goes on, and the conversation it left is whole" % how, went and [x for x in said if x in ("hello", "r1", "while full", "second")] == ["hello", "r1", "while full", "second"], (said, t.plain()[-300:]))
+        t.close()
+
+    t = Forks([{"content": "r1"}, {"content": "second"}], run=("sh", "-c", "trap '' XFSZ; exec \"$0\" \"$@\"", AWL), AWL_SANDBOX="off")
+    saved_session(t, "20260101-000000-1", [{"role": "user", "content": "an older one"}])
+    t.say("hello", "r1")
+    before = t.files()
+    ours = [f for f in before if "20260101" not in f]
+    limit(os.path.getsize(ours[0]) + 30)
+    t.say("while full", "second")
+    t.send("\x1b[D")
+    t.seen("an older one")
+    t.send("/an older one\r", 0.3)
+    t.send("f")
+    refused = t.seen("not forked: this conversation's end is not saved")
+    check("f in the agents view on another session, on a full disk: refused before a copy is made", refused and t.files() == before, (t.files(), "\n".join(t.view())))
+    t.out = b""
+    t.send("f")
+    check("... and f again at once forks it, into one new file", t.until("forked \u00b7 ") and len(t.files()) == len(before) + 1, (t.files(), t.plain()[-300:]))
+    limit(resource.RLIM_INFINITY)
+    t.close()
+
+
+leave_full_disk()
 
 
 def prompt_commands():

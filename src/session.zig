@@ -122,6 +122,16 @@ pub fn savedWhole() bool {
     return !lost or (fd >= 0 and late.len == 0);
 }
 
+var warned_unsaved: ?[2]u32 = null;
+
+pub fn asksBeforeLosingItsEnd() bool {
+    if (fd < 0 or savedWhole()) return false;
+    const now = [2]u32{ opened, lines };
+    if (warned_unsaved) |w| if (std.mem.eql(u32, &w, &now)) return false;
+    warned_unsaved = now;
+    return true;
+}
+
 fn notSaved() void {
     if (lost) return;
     lost = true;

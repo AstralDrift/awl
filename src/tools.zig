@@ -497,14 +497,24 @@ const Saved = struct {
     whole: bool,
 
     fn done(s: Saved, path: []const u8, changed: bool) bool {
-        if (!changed) undo.forget(s.from) else if (!s.whole) ui.note("{s}: /undo cannot put back what was there (over 16 MB, or no regular file)", .{path});
+        if (!changed) undo.forget(s.from) else if (!s.whole) {
+            undo.notKept(path);
+            ui.note("{s}: /undo cannot put back what was there (" ++ undo.why_not_kept ++ ")", .{path});
+        }
         return changed;
     }
 };
 
 fn save(path: []const u8) Saved {
     const from = undo.mark();
+    if (ui.oneshot and sys.exists(path)) return .{ .from = from, .whole = true };
     return .{ .from = from, .whole = undo.snapshot(path) };
+}
+
+fn trackingStopped() bool {
+    const why = undo.stopNews() orelse return false;
+    ui.note("awl no longer records what commands change in this session{s}: {s}", .{ if (ui.oneshot) "" else ", so /undo cannot put it back", why });
+    return true;
 }
 
 /// A command the user typed with `!`: no approval, same output limits as bash.
@@ -998,17 +1008,20 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             if (!again) break;
             if (!try askNetwork(name, p.command.v, agreed.?.judged, null, out) or !sandboxReady(out)) return r;
         }
+        var stopped = trackingStopped();
         var before: [40]u8 = undefined;
         const have_before = note and undo.copyLast(&before);
         if (track or note) treeSeen(0);
         if (p.background) {
             r.ok = startJob(cmd, out);
+            if (track and r.ok) undo.notRecorded(undo.in_background);
             return r;
         }
         var tracked_after = false;
         defer if (track and !tracked_after) { // Cancel: still record the tree
             undo.shellAfter();
             treeSeen(1);
+            _ = trackingStopped();
         };
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
@@ -1045,13 +1058,15 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (track) {
             undo.shellAfter();
             tracked_after = true;
+            if (summary.ran == .background or verdict.job != null) undo.notRecorded(undo.in_background);
         } else if (have_before) undo.noteSnap();
         if (track or have_before) treeSeen(1);
-        if (have_before) {
-            var after: [40]u8 = undefined;
+        stopped = trackingStopped() or stopped;
+        var after: [40]u8 = undefined;
+        if (have_before and undo.copyLast(&after)) {
             changes_at = out.len;
-            if (undo.copyLast(&after)) undo.appendChanges(out, &before, &after, &hadRead);
-        }
+            undo.appendChanges(out, &before, &after, &hadRead);
+        } else if (note and (stopped or undo.tracks())) out.print("\n[awl could not see which files it changed{s}]", .{if (stopped) ", and does not look after later commands" else ""});
     } else if (tool == .agent) {
         const turn_t0 = sys.nowNs();
         const p = std.json.parseFromSliceLeaky(struct { prompt: ?Str = null, session: ?Str = null, background: bool = false, stop: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -3234,7 +3249,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     const there = linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true, .TYPE = true, .UID = true, .GID = true }, &st)) == .SUCCESS;
     const old_file = there and linux.S.ISREG(st.mode);
     if (there and linux.S.ISDIR(st.mode)) return errMsg(out, "write", path, error.IsDir);
-    if (there and !old_file and (was != null or !linux.S.ISFIFO(st.mode))) return errMsg(out, "write", path, error.NotRegular);
+    if (there and !old_file) return errMsg(out, "write", path, error.NotRegular);
     if (old_file and was == null) fmode = st.mode & 0o7777;
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
@@ -5835,6 +5850,35 @@ test "a write or an edit that is refused or fails leaves nothing to undo" {
     try t.expectEqual(undo.current(), undo.newest());
 }
 
+test "under -p the text that a write replaces is not kept in memory, and a write that fails takes the folders it made away" {
+    const was = ui.oneshot;
+    defer ui.oneshot = was;
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var pb: [200]u8 = undefined;
+    const old = try std.fmt.bufPrint(&pb, "{s}/big", .{d});
+    var out = Buf.init(4 << 20);
+    defer out.free();
+    @memset(out.extend(1 << 20), 'x');
+    try t.expect(write(old, &.{out.items()}, &out));
+    undo.newTurn();
+    const start = undo.mark();
+    ui.oneshot = false;
+    undo.forget(save(old).from);
+    try t.expectEqual(start, undo.mark());
+    try t.expect(save(old).whole and undo.mark() > start + (1 << 20));
+    undo.forget(start);
+    ui.oneshot = true;
+    try t.expect(save(old).whole);
+    try t.expectEqual(start, undo.mark());
+    var nb: [200]u8 = undefined;
+    const new = try std.fmt.bufPrint(&nb, "{s}/made/in/x", .{d});
+    const saved = save(new);
+    try t.expect(mkdirs(new, 0o755));
+    try t.expect(!saved.done(new, false));
+    try t.expect(!sys.exists(try std.fmt.bufPrint(&nb, "{s}/made", .{d})));
+}
+
 test "edit and read on a CRLF file" {
     var db: [64]u8 = undefined;
     const d = tmpdir(&db);
@@ -6016,7 +6060,7 @@ test "read: no line of a private key, wherever it starts or stops; the numbers s
     try t.expect(std.mem.startsWith(u8, out.items(), "200→" ++ line));
 }
 
-test "write: the file keeps its mode whatever the umask, a pipe is replaced, and a socket and what is no path are not" {
+test "write: the file keeps its mode whatever the umask, and a pipe, a socket and what is no path are not written" {
     var b: [64]u8 = undefined;
     const p = try std.fmt.bufPrintZ(&b, "/tmp/awl-keeps-{d}", .{linux.getpid()});
     defer _ = linux.unlink(p);
@@ -6032,21 +6076,12 @@ test "write: the file keeps its mode whatever the umask, a pipe is replaced, and
         _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .MODE = true }, &st);
         try t.expectEqual(perm, st.mode & 0o7777);
     }
-    _ = linux.unlink(p);
-    _ = linux.mknodat(linux.AT.FDCWD, p, linux.S.IFIFO | 0o600, 0);
-    try t.expect(write(p, &.{"three"}, &out));
-    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
-    try t.expect(linux.S.ISREG(st.mode));
-    _ = linux.unlink(p);
-    _ = linux.mknodat(linux.AT.FDCWD, p, linux.S.IFSOCK | 0o600, 0);
-    out.reset();
-    try t.expect(!write(p, &.{"three"}, &out));
-    try t.expect(std.mem.indexOf(u8, out.items(), "is not a regular file") != null);
-    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
-    try t.expect(linux.S.ISSOCK(st.mode));
     for ([_]u32{ linux.S.IFSOCK, linux.S.IFIFO }) |kind| {
         _ = linux.unlink(p);
         _ = linux.mknodat(linux.AT.FDCWD, p, kind | 0o600, 0);
+        out.reset();
+        try t.expect(!write(p, &.{"three"}, &out));
+        try t.expect(std.mem.indexOf(u8, out.items(), "is not a regular file") != null);
         try t.expect(!writeAs(p, &.{"as it was"}, .{ .file = 0o640, .folders = 0o755 }, &out));
         _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true, .MODE = true }, &st);
         try t.expectEqual(kind, st.mode & linux.S.IFMT);

@@ -136,12 +136,14 @@ tools.test.spawn: output, exit code, truncation, timeout kills grandchild
 tools.test.spawn: progress frames collapse in the tail too, so they do not push real lines out of it
 tools.test.spawn: the rest of a private key whose start the omission cut goes too
 tools.test.stopJob: the whole group of the job, nothing else; the model is told once, and not woken for it
+tools.test.under -p the text that a write replaces is not kept in memory, and a write that fails takes the folders it made away
 tools.test.undo gives back owner, group and setuid of a written file, and without the right to it no setuid and no group's permissions
 tools.test.undo's writes go through no link
 tools.test.undo's writes: a missing file and its folders get the permissions they had, one that is there none it had not
 tools.test.write, read, edit
-tools.test.write: the file keeps its mode whatever the umask, a pipe is replaced, and a socket and what is no path are not
+tools.test.write: the file keeps its mode whatever the umask, and a pipe, a socket and what is no path are not written
 ui.test.awl -p on a terminal: the reply's control bytes and C1 controls are left out, also split across pieces
+undo.test./undo never goes on to an earlier turn in the same step: not when git fails twice, not after a mark, not when nothing of a turn could be put back
 undo.test.1: git never runs in a nested repository, even with a gitlink left in the index
 undo.test.2: undo never removes what was there before the turn but outside its first tree
 undo.test.3: bytes come back as they were, whatever .gitattributes says
@@ -160,20 +162,29 @@ undo.test.X1: a file in a folder made unreadable between turns is left out, not 
 undo.test.X4: a file that cannot be read is left alone, and what it was is kept
 undo.test.X6: a blob missing from the shadow repository: nothing changes
 undo.test.X7: an object in the shadow repository that is not what its name says: nothing changes
+undo.test.a big file that a background job goes on writing: every turn can be undone, and /undo names the file once per step
+undo.test.a command that makes, changes or removes a file over 16 MB: /undo stops at its turn and names the file
 undo.test.a copy goes through no link: not in the copies' folder, not in a name a command chose, not in an old folder of copies
 undo.test.a file edited in many turns is held once, and each /undo gives the bytes of its turn back
 undo.test.a file named two ways in one turn is saved once: /undo puts back the turn's start
 undo.test.a file that a command changed first: what a later command or write met there is kept
 undo.test.a file that a command turned into a pipe is left alone, said, and what it was is in a copy; as a file again it is tracked
+undo.test.a first snapshot is not taken on an almost full disk, and one that fails there gives the disk as the reason
 undo.test.a first snapshot over its time limit, before any command ran, skips the folder for a day
 undo.test.a folder a command replaced with a file comes back whole (its files are not unreadable)
 undo.test.a folder a command replaced with a link to an unreadable folder comes back
 undo.test.a folder that is made again for a written file: said when it may not be as it was
+undo.test.a full store or an almost full disk stops the snapshots with the reason, and what was recorded can still be undone
 undo.test.a git project's packed files are copied, not compressed again: the tree is the same, with a filter, UTF-16 and line ends too
+undo.test.a git that a signal ends is a failure like others: recording goes on, and only three in a row stop it
+undo.test.a rewind names the commands since then that were not recorded, and each conversation only its own
 undo.test.a session hands its index to the next one, and leftovers of a session that is gone are removed
 undo.test.a snapshot over its time limit stops tracking for this session only
 undo.test.a text held as pieces is whole in the copies that /undo makes
+undo.test.a turn of which only a later command was not recorded: /undo puts back the rest and names that command
 undo.test.a turn's commands: undo restores an edited and a deleted file, removes a created one and its folder, once with an edit
+undo.test.a write over a file too big to keep, then a command on it: /undo names the file and does not say that it stays
+undo.test.after a turn whose commands were not recorded, the first /undo changes nothing and says so, and the next one goes on
 undo.test.conversations that edit the same files undo their turns in any order, and every other turn keeps its bytes
 undo.test.copied from the project's packs: no text of a hidden file, though the files copied are deltas of such
 undo.test.copied from the project's packs: only what the working directory holds and nothing hidden, also in a linked worktree
@@ -181,6 +192,8 @@ undo.test.copies are private, in awl's state folder, and removed a week after aw
 undo.test.each conversation undoes its own turns, and keeps a copy of what another changed since
 undo.test.every text that a turn met in a file and awl's write did not leave there is on disk or in a named copy
 undo.test.files a turn's new .gitignore hides are named, not left behind silently
+undo.test.git add that fails once is tried again; one snapshot that fails keeps tracking on and the index, three in a row stop it, and that is news once
+undo.test.git add that fails slowly until the time is over is an error of git, not a folder that is too big, at the first snapshot too
 undo.test.permissions: a file an edit saved and a command then deleted comes back with its own, its folder too
 undo.test.permissions: a saved file's folders count together, the ones above the project not
 undo.test.permissions: what a command deleted or made again comes back no wider than it was, its folders too
@@ -195,6 +208,7 @@ undo.test.undo restores the newest turn, then the one before
 undo.test.what a command changed or deleted comes back with its setuid and setgid bits, and for root with its owner and group
 undo.test.what a deleted conversation changed is undone in the one that is open
 undo.test.what a first tree leaves out is kept in the shadow repository, not in the undo log
+undo.test.when /undo undoes a turn that is not the last one, it names that turn by its prompt
 undo.test.when git fails twice, what commands changed stays and the rest is undone, by a rewind at once
 undo.test.when no copy can be kept the file stays, and /undo can be repeated
 undo.test.with the undo log full a file is not saved, and no record is cut short

@@ -34,6 +34,33 @@ pub fn newTurn() void {
     turn += 1;
     const here = seen(session.path);
     owners.add(std.mem.asBytes(&here));
+    prompts.add(std.mem.asBytes(&@as([]const u8, "")));
+}
+
+var texts = Buf.init(64 << 20);
+var prompts = Buf.init(64 << 20);
+
+fn promptOf(tn: u32) *[]const u8 {
+    const all: [][]const u8 = @alignCast(std.mem.bytesAsSlice([]const u8, prompts.items()));
+    return &all[tn - 1];
+}
+
+fn held(text: []const u8) []const u8 {
+    const kept = texts.extend(text.len);
+    @memcpy(kept, text[0..kept.len]);
+    return kept;
+}
+
+pub fn turnBegan(prompt: []const u8) void {
+    promptOf(turn).* = held(@import("fit.zig").row(prompt, 60));
+}
+
+pub var earlier_turn: []const u8 = "";
+
+fn isLast(tn: u32) bool {
+    var last = turn;
+    while (!mine(last)) last -= 1;
+    return tn == last;
 }
 
 const File = struct { id: u64, saved: bool, n: usize, b: [512]u8 };
@@ -183,7 +210,53 @@ pub fn undoFrom(from: u32, write: Write, out: *Buf) usize {
         n += undoTurn(tn, write, out, true);
         if (newest() == tn) break;
     }
+    _ = sayMissed(from, out, .forget);
     return n;
+}
+
+const Missed = struct { turn: u32, why: []const u8, path: []const u8 = "" };
+var missed = Buf.init(16 << 20);
+pub const in_background = "it went on in the background";
+pub const why_not_kept = "over 16 MB, not readable, or no room left for it";
+const text_not_kept = "what was there before awl wrote it could not be kept (" ++ why_not_kept ++ ") and does not come back";
+const big_changed = "not recorded (it is or was over 16 MB): new, changed or gone after a command, so it may not be as it was before";
+
+pub fn notRecorded(why: []const u8) void {
+    missed.add(std.mem.asBytes(&Missed{ .turn = turn, .why = why }));
+}
+
+pub fn notKept(path: []const u8) void {
+    var kb: [4096]u8 = undefined;
+    missed.add(std.mem.asBytes(&Missed{ .turn = turn, .why = text_not_kept, .path = held(gitName(path, &kb)) }));
+}
+
+fn sayMissed(from: u32, out: *Buf, then: enum { forget, keep }) bool {
+    const all: []Missed = @alignCast(std.mem.bytesAsSlice(Missed, missed.items()));
+    const start = out.len;
+    var said: usize = 0;
+    var more = false;
+    var kept: usize = 0;
+    for (all) |m| {
+        const told_now = m.turn >= from and mine(m.turn);
+        if (!told_now or then == .keep) {
+            all[kept] = m;
+            kept += 1;
+        }
+        if (!told_now) continue;
+        const line_at = out.len;
+        if (m.path.len > 0) out.print("{s}: {s}\n", .{ m.why, asText(m.path) }) else out.print("a command ran that awl did not record ({s}): what it changed may still be there\n", .{m.why});
+        const is_said = std.mem.indexOf(u8, out.items()[start..line_at], out.items()[line_at..]) != null;
+        if (is_said or said == list_max) out.truncate(line_at) else said += 1;
+        more = more or !is_said and said == list_max and out.len == line_at;
+    }
+    if (more) out.add("and more\n");
+    missed.truncate(kept * @sizeOf(Missed));
+    return said > 0;
+}
+
+pub fn notUndone(from: u32, out: *Buf) void {
+    notTracked(out);
+    _ = sayMissed(from, out, .keep);
 }
 
 const hdr_len = 23;
@@ -590,15 +663,27 @@ fn slotOf(h: u32, size: usize) usize {
 /// number of files restored or removed (0: nothing to undo). When git fails before anything
 /// changed, nothing changes and the turn stays (see shellUndo).
 pub fn undo(write: Write, out: *Buf) usize {
+    earlier_turn = "";
     notTracked(out);
-    while (true) {
-        const tn = newest();
-        if (tn == 0) return 0;
-        const n = undoTurn(tn, write, out, false);
-        if (n > 0 or git_failed != tn or newest() == tn) return n;
-    }
+    const tn = newest();
+    const passed_over = sayMissed(tn + 1, out, .forget);
+    nothing_there = tn == 0 and !passed_over;
+    if (passed_over) return stopsBefore(tn, out);
+    if (tn == 0) return 0;
+    const n = undoTurn(tn, write, out, false);
+    if (n > 0 and !isLast(tn)) earlier_turn = promptOf(tn).*;
+    const next = newest();
+    if (next == tn) return n;
+    _ = sayMissed(if (n > 0) tn else next + 1, out, .forget);
+    return if (n > 0) n else stopsBefore(next, out);
 }
 
+fn stopsBefore(tn: u32, out: *Buf) usize {
+    out.add(if (tn > 0) "nothing was undone: /undo again undoes the turn before it\n" else "nothing was undone\n");
+    return 0;
+}
+
+pub var nothing_there = false;
 var git_failed: u32 = 0;
 
 pub fn notTracked(out: *Buf) void {
@@ -606,11 +691,8 @@ pub fn notTracked(out: *Buf) void {
         out.print("(changes made by commands are not tracked in this session: {s})\n", .{shell_why});
         shell_said = true;
     }
-    if (skipped.len > skipped_said) {
-        var it = std.mem.splitScalar(u8, skipped.items()[skipped_said .. skipped.len - 1], 0);
-        while (it.next()) |p| out.print("not tracked (over 16 MB): {s}\n", .{asText(p)});
-        skipped_said = skipped.len;
-    }
+    for (bigFiles()[big_said..]) |b| out.print("not tracked (over 16 MB): {s}\n", .{asText(b.path)});
+    big_said = bigFiles().len;
     if (unread.len > unread_said) {
         var it = std.mem.splitScalar(u8, unread.items()[unread_said .. unread.len - 1], 0);
         var n: usize = 0;
@@ -756,15 +838,29 @@ var env_b: [8][700]u8 = undefined;
 var env: [16:null]?[*:0]const u8 = @splat(null);
 const env_index = 2;
 var lock_fd: i32 = -1; // shared while the session runs; a session that gets it alone prunes
-/// Files left out of tracking this session (over 16 MB), NUL-separated; /undo names them once.
-var skipped = Buf.init(1 << 20);
-var skipped_said: usize = 0;
+var big_files = Buf.init(64 << 20);
+var big_said: usize = 0;
 var unread = Buf.init(1 << 20);
 var unread_said: usize = 0;
 /// For tests: runs between opening a file's folder and acting in it.
 var race_hook: ?*const fn () void = null;
 
+var stop_is_news = false;
+const git_error = "git could not snapshot the working directory";
+
+pub fn tracks() bool {
+    return shell == .on;
+}
+
+pub fn stopNews() ?[]const u8 {
+    if (!stop_is_news) return null;
+    stop_is_news = false;
+    shell_said = true;
+    return shell_why;
+}
+
 fn stopShell(why: []const u8) void {
+    stop_is_news = stop_is_news or shell == .on;
     shell = .off;
     shell_why = why;
     last_tree_ok = false;
@@ -1057,6 +1153,9 @@ fn spawnWait(dir: i32, argv: []const [*:0]const u8) void {
 /// into `out` (if given; a full `out` is a failure). The exit code, or null if it could not
 /// run, filled `out` or was still running at `deadline` (then killed). Its stdin is the file `in`.
 var timed_out = false; // a git call ran past its deadline (and was killed)
+var git_errors: u32 = 0;
+const git_errors_max = 3;
+const more_tries = 2;
 
 fn runGit(args: []const [*:0]const u8, in: ?[*:0]const u8, out: ?*Buf, deadline: u64) ?u8 {
     var argv: [12:null]?[*:0]const u8 = @splat(null);
@@ -1118,19 +1217,64 @@ fn runGit(args: []const [*:0]const u8, in: ?[*:0]const u8, out: ?*Buf, deadline:
     if (failed) _ = linux.kill(pid, .KILL);
     var status: u32 = 0;
     while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
-    if (failed) { // git leaves its lock when killed; the index is this session's own
+    const code: ?u8 = if (failed or !linux.W.IFEXITED(status)) null else linux.W.EXITSTATUS(status);
+    if (code == null or code.? > 128) { // git leaves its lock when killed; the index is this session's own
         var lb: [700]u8 = undefined;
         _ = linux.unlink(own(&lb, "index.lock"));
-        return null;
     }
-    return if (linux.W.IFEXITED(status)) linux.W.EXITSTATUS(status) else null;
+    return code;
 }
 
-/// The working directory as a tree (its 40 hex digits). On failure or over the time limit,
-/// the session stops tracking commands and its index is dropped (nothing half-done is reused).
+var store_most: u64 = 2 << 30;
+const measure_every = 16;
+var measured: u32 = 0;
+var free_when_measured: u64 = 0;
+
+fn leastFree(disk: u64) u64 {
+    return @min(500 << 20, disk / 10);
+}
+
+const Disk = struct { size: u64, free: u64 };
+var disk_of_a_test: ?Disk = null;
+
+fn stateDisk() ?Disk {
+    if (disk_of_a_test) |disk| return disk;
+    var zb: [700]u8 = undefined;
+    var st: [32]u64 = undefined;
+    if (linux.errno(linux.syscall2(.statfs, @intFromPtr(sys.z(&zb, shadow).ptr), @intFromPtr(&st))) != .SUCCESS) return null;
+    const block_size, const blocks, const free_blocks, const fragment_size = .{ st[1], st[2], st[4], st[9] };
+    const unit = if (fragment_size > 0) fragment_size else block_size;
+    return .{ .size = blocks *| unit, .free = free_blocks *| unit };
+}
+
+fn diskFull() ?[]const u8 {
+    const disk = stateDisk() orelse return null;
+    return if (disk.free < leastFree(disk.size)) "the disk with awl's state folder is almost full" else null;
+}
+
+fn storeFull() ?[]const u8 {
+    const free = (stateDisk() orelse return null).free;
+    defer measured +%= 1;
+    if (measured % measure_every != 0 and free +| store_most / 8 > free_when_measured) return null;
+    free_when_measured = free;
+    var o = Buf.init(4096);
+    defer o.free();
+    if (runGit(&.{ "count-objects", "-v" }, null, &o, sys.nowNs() + next_ms * std.time.ns_per_ms) != 0) return null;
+    var kib: u64 = 0;
+    var lines = std.mem.tokenizeScalar(u8, o.items(), '\n');
+    while (lines.next()) |l| for ([_][]const u8{ "size: ", "size-pack: ", "size-garbage: " }) |key| if (std.mem.startsWith(u8, l, key)) {
+        kib += std.fmt.parseInt(u64, l[key.len..], 10) catch 0;
+    };
+    return if (kib << 10 > store_most) "what awl keeps for /undo of this folder is over 2 GB; a new session here cleans it up, once no other awl is open in this folder" else null;
+}
+
 fn tree(tb: *[40]u8) bool {
     // the git sandbox first: its start (up to 20 s) is not the snapshot's time
     if (sandbox.on) if (sandbox.gitReady(shadow)) |why| {
+        stopShell(why);
+        return false;
+    };
+    if (first_snap) if (diskFull()) |why| {
         stopShell(why);
         return false;
     };
@@ -1139,33 +1283,42 @@ fn tree(tb: *[40]u8) bool {
     timed_out = false;
     const deadline = start + @as(u64, if (first_snap) first_ms else next_ms) * std.time.ns_per_ms;
     const was_first = first_snap;
-    first_snap = false;
+    var git_gave_an_error = false;
     var o = Buf.init(4096);
     defer o.free();
     var pb: [700]u8 = undefined;
     var qb: [700]u8 = undefined;
     if (leaveOut(deadline, false)) {
         // exit 1: a file it could not read (no permission) is left out
-        const add = runGit(&.{ "add", "-A", "--ignore-errors" }, null, null, deadline);
+        var add = runGit(&.{ "add", "-A", "--ignore-errors" }, null, null, deadline);
+        for (0..more_tries) |_| if (add != null and add.? > 1) {
+            git_gave_an_error = true;
+            add = runGit(&.{ "add", "-A", "--ignore-errors" }, null, null, deadline);
+        };
         if (add != null and add.? <= 1 and (add.? == 0 or leaveOut(deadline, true)) and runGit(&.{"write-tree"}, null, &o, deadline) == 0) {
             const h = std.mem.trimEnd(u8, o.items(), "\n");
             if (h.len == 40) {
                 @memcpy(tb, h);
                 @memcpy(&last_tree, h);
                 last_tree_ok = true;
+                first_snap = false;
+                git_errors = 0;
                 // the next session starts from this index (a hard link, renamed into place)
                 _ = linux.unlink(own(&qb, "next"));
                 if (linux.errno(linux.link(own(&pb, "index"), own(&qb, "next"))) == .SUCCESS) _ = linux.rename(own(&qb, "next"), inShadow(&pb, "index"));
+                if (diskFull() orelse storeFull()) |why| stopShell(why);
                 return true;
             }
         }
     }
-    _ = linux.unlink(own(&pb, "index"));
     // the session's first snapshot, before any of its commands ran (none could have made it
     // slow): sessions in the next day skip this folder rather than wait as long
-    if (was_first and timed_out) _ = writeFile(inShadow(&pb, "too-big"), "", false);
+    const too_slow = timed_out and !git_gave_an_error;
+    if (was_first and too_slow and git_errors == 0) _ = writeFile(inShadow(&pb, "too-big"), "", false);
     last_tree_ok = false;
-    stopShell(if (timed_out) "a snapshot of the working directory took too long (it is too big)" else "git could not snapshot the working directory");
+    git_errors += 1;
+    if (too_slow) stopShell("a snapshot of the working directory took too long (it is too big)") else if (diskFull()) |why| stopShell(why) else if (git_errors >= git_errors_max) stopShell(git_error);
+    if (shell == .off) _ = linux.unlink(own(&pb, "index"));
     return false;
 }
 
@@ -1184,14 +1337,15 @@ fn deniedWithoutCaps(p: []const u8) bool {
 fn leaveOut(deadline: u64, git_failed_some: bool) bool {
     var o = Buf.init(256 << 20);
     defer o.free();
-    if (runGit(&.{ "ls-files", "-z", "-o", "-m", "--exclude-standard" }, null, &o, deadline) != 0) return false;
+    if (runGit(&.{ "ls-files", "-z", "-t", "-o", "-m", "--exclude-standard" }, null, &o, deadline) != 0) return false;
     var ex = Buf.init(16 << 20);
     defer ex.free();
     var rm = Buf.init(16 << 20);
     defer rm.free();
     var it = std.mem.splitScalar(u8, o.items(), 0);
-    while (it.next()) |p| {
-        if (p.len == 0) continue;
+    while (it.next()) |tagged| {
+        if (tagged.len < 3) continue;
+        const p = tagged[2..];
         const nested = p[p.len - 1] == '/';
         if (!nested) {
             // unreadable (or its folder is): add would keep the index's old entry for it, and undo
@@ -1206,12 +1360,10 @@ fn leaveOut(deadline: u64, git_failed_some: bool) bool {
                 unread.add(p);
                 unread.byte(0);
             }
-            if (pr != .unreadable and !inList(skipped.items(), p)) {
-                skipped.add(p);
-                skipped.byte(0);
-            }
+            const undo_has_its_text = tagged[0] != '?';
+            if (pr == .big and !isListed(p)) big_files.add(std.mem.asBytes(&Big{ .path = held(p), .seen = if (undo_has_its_text) lookAt(p) else .{} }));
         }
-        if (!excludeLine(&ex, p) or ex.full() or rm.full()) return false;
+        if (!excludeLine(&ex, p) or ex.full() or rm.full() or texts.full()) return false;
     }
     var pb: [700]u8 = undefined;
     if (ex.len > 0 and !writeFile(own(&pb, "exclude"), ex.items(), true)) return false;
@@ -1277,6 +1429,35 @@ fn inList(list: []const u8, p: []const u8) bool {
     var it = std.mem.splitScalar(u8, list, 0);
     while (it.next()) |e| if (std.mem.eql(u8, e, p)) return true;
     return false;
+}
+
+const Look = struct { size: u64 = 0, sec: i64 = 0, nsec: u32 = 0 };
+const Big = struct { path: []const u8, seen: Look };
+
+fn bigFiles() []Big {
+    return @alignCast(std.mem.bytesAsSlice(Big, big_files.items()));
+}
+
+fn isListed(p: []const u8) bool {
+    for (bigFiles()) |b| if (std.mem.eql(u8, b.path, p)) return true;
+    return false;
+}
+
+fn lookAt(p: []const u8) Look {
+    var ab: [8200]u8 = undefined;
+    var st: linux.Statx = undefined;
+    const path = std.fmt.bufPrintZ(&ab, "{s}/{s}", .{ work, p }) catch return .{};
+    if (linux.errno(linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .SIZE = true, .MTIME = true }, &st)) != .SUCCESS) return .{};
+    return .{ .size = st.size, .sec = st.mtime.sec, .nsec = st.mtime.nsec };
+}
+
+fn lookAtBigFiles(when: enum { before, after }) void {
+    for (bigFiles()) |*b| {
+        const now = lookAt(b.path);
+        if (std.meta.eql(now, b.seen)) continue;
+        if (when == .after) missed.add(std.mem.asBytes(&Missed{ .turn = turn, .why = big_changed, .path = b.path }));
+        b.seen = now;
+    }
 }
 
 const Left = std.StringHashMapUnmanaged(void);
@@ -1410,17 +1591,27 @@ fn modesOf(p: *Plan, rec: usize) Modes {
     return m;
 }
 
+var before_recorded = false;
+
 pub fn shellBefore() void {
+    before_recorded = false;
     if (shell == .unknown) shellInit();
     commandStarts();
     if (shell != .on) return;
     var tb: [40]u8 = undefined;
     if (!tree(&tb)) return;
-    if (shellRec(turn)) |o| if (!live(at(o)) and std.mem.eql(u8, at(o).bytes[40..80], &tb)) return;
+    lookAtBigFiles(.before);
+    if (shellRec(turn)) |o| if (!live(at(o)) and std.mem.eql(u8, at(o).bytes[40..80], &tb)) {
+        before_recorded = true;
+        return;
+    };
     var lo = Buf.init(256 << 20);
     defer lo.free();
     const deadline = sys.nowNs() + next_ms * std.time.ns_per_ms;
-    if (runGit(&.{ "ls-files", "-z", "-t", "-o", "-c", "--directory" }, null, &lo, deadline) != 0) return stopShell("git could not list what the snapshot leaves out");
+    if (runGit(&.{ "ls-files", "-z", "-t", "-o", "-c", "--directory" }, null, &lo, deadline) != 0) {
+        if (lo.full() or sys.nowNs() >= deadline) stopShell("git could not list what the snapshot leaves out");
+        return;
+    }
     // an empty folder is kept as "dir": it was there, but nothing in it was
     var it = std.mem.splitScalar(u8, lo.items(), 0);
     var w: usize = 0;
@@ -1444,23 +1635,25 @@ pub fn shellBefore() void {
     std.mem.writeInt(u32, bytes[80..84], left_seq, .little);
     var lb: [700]u8 = undefined;
     const rec = Rec{ .turn = turn, .kind = .shell, .path = "", .bytes = &bytes, .end = 0 };
-    if (!writeFile(leftFile(&lb, rec), lo.items()[0..w], false)) return stopShell("could not write to the shadow repository");
+    if (!writeFile(leftFile(&lb, rec), lo.items()[0..w], false)) return stopShell(diskFull() orelse "could not write to the shadow repository");
     const modes = modesFile(&lb, rec);
     if (!recordModes(tracked, modes, deadline)) _ = linux.unlink(modes);
     if (log.cap - log.len < hdr_len + bytes.len) return;
     addHeader(.shell, 0, bytes.len, .{ .file = 0, .folders = 0 });
     log.add(&bytes);
+    before_recorded = true;
 }
 
 /// After a command: where the turn's stretch of commands has got to.
 pub fn shellAfter() void {
-    if (shell != .on) return;
-    const o = shellRec(turn) orelse {
-        last_tree_ok = false;
-        return;
-    };
     var tb: [40]u8 = undefined;
-    if (tree(&tb)) @memcpy(log.items()[o + hdr_len + 40 ..][0..40], &tb);
+    const rec = if (before_recorded and shell == .on) shellRec(turn) else null;
+    if (rec) |o| if (tree(&tb)) {
+        lookAtBigFiles(.after);
+        return @memcpy(log.items()[o + hdr_len + 40 ..][0..40], &tb);
+    };
+    last_tree_ok = false;
+    notRecorded(if (shell == .off) shell_why else git_error);
 }
 
 /// Snapshot the working directory for a change note, without recording an /undo tree.
@@ -2780,13 +2973,17 @@ const Fix = struct {
         work = work_b[0..f.d.len :0];
         git = sys.systemTool("git", &git_b) orelse return error.SkipZigTest;
         log.reset();
-        skipped.reset();
-        skipped_said = 0;
+        big_files.reset();
+        big_said = 0;
         unread.reset();
         unread_said = 0;
         first_snap = true;
         last_tree_ok = false;
         shell = .unknown;
+        git_errors = 0;
+        measured = 0;
+        stop_is_news = false;
+        missed.reset();
         unlock();
         var sb: [128]u8 = undefined;
         setup(try std.fmt.bufPrint(&sb, "{s}.state", .{f.d}));
@@ -2970,6 +3167,7 @@ test "1: git never runs in a nested repository, even with a gitlink left in the 
     const info = try std.fmt.bufPrintZ(&cb, "160000,{s},sub", .{std.mem.trimEnd(u8, head, "\n")});
     try t.expectEqual(@as(?u8, 0), runGit(&.{ "update-index", "--add", "--cacheinfo", info }, null, null, sys.nowNs() + std.time.ns_per_s));
     f.sh("echo again >sub/x");
+    for (1..git_errors_max) |_| try t.expect(!tree(&tb) and shell == .on);
     try t.expect(!tree(&tb) and shell == .off);
     try t.expect(!f.has("ran"));
     var ib: [700]u8 = undefined;
@@ -3407,7 +3605,8 @@ test "when git fails twice, what commands changed stays and the rest is undone, 
             try t.expect(std.mem.indexOf(u8, out.items(), "; nothing was changed. /undo tries it again") != null);
             if (how == .back) git = works;
             try t.expectEqual(@as(usize, if (how == .back) 1 else 0), undo(&fakeWrite, &out));
-            try t.expectEqual(how == .twice, std.mem.indexOf(u8, out.items(), stays) != null);
+            try t.expectEqual(how == .twice, std.mem.indexOf(u8, out.items(), stays ++ "nothing was undone: /undo again undoes the turn before it\n") != null);
+            if (how == .twice) try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
             try t.expectEqual(@as(usize, if (how == .back) 2 else 1), undo(&fakeWrite, &out));
             try t.expectEqualStrings("mine", try f.read("file", &rb));
             try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
@@ -3419,6 +3618,191 @@ test "when git fails twice, what commands changed stays and the rest is undone, 
         git = works;
         shell = .on;
     }
+}
+
+test "/undo never goes on to an earlier turn in the same step: not when git fails twice, not after a mark, not when nothing of a turn could be put back" {
+    var f = Fix{};
+    try f.init("onestep");
+    defer f.deinit();
+    const works = git;
+    defer git = works;
+    var out = Buf.init(8192);
+    defer out.free();
+    var pb: [200]u8 = undefined;
+    var rb: [64]u8 = undefined;
+    const goes_on = "nothing was undone: /undo again undoes the turn before it\n";
+    for ([_]enum { git_fails, git_fails_and_a_mark, a_mark_between, git_back_but_all_left_alone, file_too_big }{ .git_fails, .git_fails_and_a_mark, .a_mark_between, .git_back_but_all_left_alone, .file_too_big }) |how| {
+        f.sh("rm -rf good notes; printf v1 >good; printf mine >notes");
+        newTurn();
+        try change(f.path("good", &pb), "v2");
+        if (how == .a_mark_between) {
+            newTurn();
+            notRecorded(in_background);
+        }
+        newTurn();
+        if (how == .file_too_big) notKept("big") else command(&f, "rm notes");
+        if (how == .git_fails_and_a_mark) notRecorded(in_background);
+        out.reset();
+        if (how != .file_too_big) {
+            git = "/nonexistent/git";
+            try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+            try t.expect(!nothing_there and std.mem.endsWith(u8, out.items(), "/undo tries it again, and undoes the rest of that turn if it still fails\n"));
+            if (how == .git_back_but_all_left_alone) {
+                git = works;
+                f.sh("mkdir notes");
+            }
+            out.reset();
+        }
+        try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+        git = works;
+        try t.expectEqualStrings("v2", try f.read("good", &rb));
+        try t.expect(!nothing_there and std.mem.endsWith(u8, out.items(), goes_on));
+        try t.expectEqual(how == .git_fails_and_a_mark or how == .a_mark_between, std.mem.indexOf(u8, out.items(), "did not record (" ++ in_background ++ ")") != null);
+        try t.expectEqual(how == .file_too_big, std.mem.indexOf(u8, out.items(), text_not_kept ++ ": big\n") != null);
+        out.reset();
+        try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("v1", try f.read("good", &rb));
+        try t.expectEqualStrings("restored good\n", out.items());
+    }
+    f.sh("rm -rf notes; printf mine >notes");
+    command(&f, "rm notes");
+    git = "/nonexistent/git";
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    out.reset();
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    try t.expect(!nothing_there and newest() == 0);
+    try t.expect(std.mem.endsWith(u8, out.items(), "\nnothing was undone\n"));
+    out.reset();
+    notRecorded(in_background);
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    try t.expect(!nothing_there and std.mem.endsWith(u8, out.items(), "\nnothing was undone\n"));
+    out.reset();
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    try t.expect(nothing_there and out.len == 0);
+}
+
+test "a write over a file too big to keep, then a command on it: /undo names the file and does not say that it stays" {
+    var f = Fix{};
+    try f.init("bigwrite");
+    defer f.deinit();
+    var out = Buf.init(8192);
+    defer out.free();
+    var pb: [200]u8 = undefined;
+    var rb: [64]u8 = undefined;
+    const big = f.path("big", &pb);
+    for ([_]bool{ false, true }) |seen_as_big| {
+        f.sh("truncate -s 17M big");
+        newTurn();
+        if (seen_as_big) command(&f, "true");
+        try t.expect(!snapshot(big));
+        notKept(big);
+        try t.expect(fakeWrite(big, &.{"small"}, null, &out));
+        wrote(big, &.{"small"});
+        command(&f, "printf mid >big");
+        out.reset();
+        _ = undo(&fakeWrite, &out);
+        try t.expectEqualStrings(if (seen_as_big) "mid" else "small", try f.read("big", &rb));
+        try t.expectEqual(!seen_as_big, std.mem.indexOf(u8, out.items(), "restored big (a copy of what was there: ") != null);
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, out.items(), "what was there before awl wrote it could not be kept (over 16 MB, not readable, or no room left for it) and does not come back: big\n"));
+        try t.expectEqual(seen_as_big, std.mem.indexOf(u8, out.items(), big_changed ++ ": big\n") != null);
+        try t.expect(std.mem.indexOf(u8, out.items(), "stays") == null);
+    }
+}
+
+test "a command that makes, changes or removes a file over 16 MB: /undo stops at its turn and names the file" {
+    var f = Fix{};
+    try f.init("bigcommand");
+    defer f.deinit();
+    var out = Buf.init(64 << 10);
+    defer out.free();
+    var pb: [200]u8 = undefined;
+    var rb: [64]u8 = undefined;
+    for ([_][]const u8{ "printf small >big", "truncate -s 18M big", "rm big", "truncate -s 17M other", "touch -d 2001-01-01 big", "for i in $(seq 1 130); do truncate -s 17M n$i; done" }, 0..) |cmd, i| {
+        f.sh("rm -f other; truncate -s 17M big; printf v1 >good");
+        newTurn();
+        try change(f.path("good", &pb), "v2");
+        newTurn();
+        command(&f, cmd);
+        newTurn();
+        command(&f, "true");
+        out.reset();
+        try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("v2", try f.read("good", &rb));
+        try t.expectEqual(@as(usize, if (i == 5) list_max else 1), std.mem.count(u8, out.items(), big_changed));
+        try t.expectEqual(i == 5, std.mem.indexOf(u8, out.items(), "\nand more\n") != null);
+        if (i < 5) try t.expect(std.mem.indexOf(u8, out.items(), if (i == 3) big_changed ++ ": other\n" else big_changed ++ ": big\n") != null);
+        try t.expect(std.mem.endsWith(u8, out.items(), "nothing was undone: /undo again undoes the turn before it\n"));
+        try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("v1", try f.read("good", &rb));
+    }
+    f.sh("printf old >log");
+    newTurn();
+    command(&f, "truncate -s 17M log");
+    out.reset();
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expectEqualStrings("old", try f.read("log", &rb));
+    try t.expect(std.mem.indexOf(u8, out.items(), big_changed) == null);
+}
+
+test "a big file that a background job goes on writing: every turn can be undone, and /undo names the file once per step" {
+    var f = Fix{};
+    try f.init("biglog");
+    defer f.deinit();
+    var out = Buf.init(8192);
+    defer out.free();
+    var rb: [64]u8 = undefined;
+    f.sh("truncate -s 17M log; printf 0 >good");
+    for ([_][]const u8{ "printf 1 >good", "true", "true", "printf 2 >good", "true" }) |cmd| {
+        newTurn();
+        shellBefore();
+        f.sh("echo line >>log");
+        f.sh(cmd);
+        shellAfter();
+        f.sh("echo line >>log");
+    }
+    for ([_]struct { usize, []const u8 }{ .{ 0, "2" }, .{ 1, "1" }, .{ 0, "1" }, .{ 1, "0" } }) |want| {
+        out.reset();
+        try t.expectEqual(want[0], undo(&fakeWrite, &out));
+        try t.expectEqualStrings(want[1], try f.read("good", &rb));
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, out.items(), big_changed ++ ": log\n"));
+    }
+    newTurn();
+    command(&f, "true");
+    f.sh("echo mine >>log");
+    command(&f, "true");
+    out.reset();
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    try t.expect(nothing_there and out.len == 0);
+}
+
+test "when /undo undoes a turn that is not the last one, it names that turn by its prompt" {
+    var f = Fix{};
+    try f.init("whichturn");
+    defer f.deinit();
+    const conversation_was = session.path;
+    defer session.path = conversation_was;
+    session.path = "/which-turn.jsonl";
+    var out = Buf.init(8192);
+    defer out.free();
+    f.sh("printf ign >.gitignore; printf 0 >good");
+    for ([_][2][]const u8{ .{ "make\x1b[2J it\n1", "printf 1 >good" }, .{ "a long prompt " ** 9, "printf 2 >good" }, .{ "only an ignored file", "echo x >ign" } }) |turn_of| {
+        newTurn();
+        turnBegan(turn_of[0]);
+        command(&f, turn_of[1]);
+    }
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expectEqualStrings("a long prompt a long prompt a long prompt a long prompt a l\u{2026}", earlier_turn);
+    try t.expect(std.mem.indexOf(u8, out.items(), "a long") == null);
+    out.reset();
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expect(std.mem.startsWith(u8, earlier_turn, "make") and std.mem.indexOfAny(u8, earlier_turn, "\x1b\n") == null);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, out.items(), "\n"));
+    newTurn();
+    turnBegan("the last one");
+    command(&f, "printf 3 >good");
+    out.reset();
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expectEqualStrings("", earlier_turn);
 }
 
 test "what a first tree leaves out is kept in the shadow repository, not in the undo log" {
@@ -3702,6 +4086,289 @@ test "a snapshot over its time limit stops tracking for this session only" {
     Fix.unlock();
     setup(try std.fmt.bufPrint(&sb, "{s}.state", .{f.d})); // the next session
     try t.expectEqual(.on, shell);
+}
+
+const FailingGit = struct {
+    works: [:0]const u8,
+    b: [200]u8 = undefined,
+
+    fn start(g: *FailingGit, f: *Fix, adds_that_fail: usize) !void {
+        try g.startWith(f, adds_that_fail, "$1", "add", "exit 128");
+    }
+    fn startWith(g: *FailingGit, f: *Fix, fail: usize, arg: []const u8, is: []const u8, end: []const u8) !void {
+        g.works = git;
+        var cb: [900]u8 = undefined;
+        shTest(try std.fmt.bufPrintZ(&cb, "echo {d} >{s}.state/left; printf '%s\\n' '#!/bin/sh' 'if [ \"{s}\" = {s} ]; then read n <{s}.state/left; [ $n -gt 0 ] && echo $((n - 1)) >{s}.state/left && {s}; fi' 'exec {s} \"$@\"' >{s}.state/git; chmod +x {s}.state/git", .{ fail, f.d, arg, is, f.d, f.d, end, git, f.d, f.d }));
+        git = try std.fmt.bufPrintZ(&g.b, "{s}.state/git", .{f.d});
+    }
+    fn stop(g: *const FailingGit) void {
+        git = g.works;
+    }
+};
+const every_try = 1 + more_tries;
+
+test "after a turn whose commands were not recorded, the first /undo changes nothing and says so, and the next one goes on" {
+    var f = Fix{};
+    try f.init("missed");
+    defer f.deinit();
+    var out = Buf.init(8192);
+    defer out.free();
+    var pb: [200]u8 = undefined;
+    var rb: [64]u8 = undefined;
+    for ([_]enum { before, after, untracked, background }{ .before, .after, .untracked, .background }) |how| {
+        f.sh("printf v1 >good; printf notes >notes");
+        newTurn();
+        try change(f.path("good", &pb), "v2");
+        var failing: FailingGit = undefined;
+        for (0..2) |_| {
+            newTurn();
+            if (how == .untracked) shell = .off;
+            shell_why = "a test";
+            if (how == .before) try failing.start(&f, every_try);
+            shellBefore();
+            if (how == .before) failing.stop();
+            f.sh("rm -f notes");
+            if (how == .after) try failing.start(&f, every_try);
+            if (how == .background) notRecorded(in_background) else shellAfter();
+            if (how == .after) failing.stop();
+        }
+        out.reset();
+        try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("v2", try f.read("good", &rb));
+        try t.expect(std.mem.endsWith(u8, out.items(), "nothing was undone: /undo again undoes the turn before it\n"));
+        const why = switch (how) {
+            .before, .after => git_error,
+            .untracked => "a test",
+            .background => in_background,
+        };
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, out.items(), "a command ran that awl did not record ("));
+        try t.expect(std.mem.indexOf(u8, out.items(), why) != null);
+        try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("v1", try f.read("good", &rb));
+        try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+        try t.expect(nothing_there);
+        shell = .on;
+    }
+}
+
+test "a turn of which only a later command was not recorded: /undo puts back the rest and names that command" {
+    var f = Fix{};
+    try f.init("later");
+    defer f.deinit();
+    var out = Buf.init(8192);
+    defer out.free();
+    var pb: [200]u8 = undefined;
+    var rb: [64]u8 = undefined;
+    for ([_]bool{ true, false }) |before_fails| {
+        f.sh("printf v1 >good; printf seen >seen; printf mine >notes");
+        newTurn();
+        try change(f.path("good", &pb), "v2");
+        newTurn();
+        command(&f, "rm seen; printf one >notes");
+        var failing: FailingGit = undefined;
+        if (before_fails) try failing.start(&f, every_try);
+        shellBefore();
+        if (before_fails) failing.stop() else try failing.start(&f, every_try);
+        f.sh("printf two >notes");
+        shellAfter();
+        if (!before_fails) failing.stop();
+        out.reset();
+        try t.expectEqual(@as(usize, 2), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("seen", try f.read("seen", &rb));
+        try t.expectEqualStrings("mine", try f.read("notes", &rb));
+        try t.expectEqualStrings("two", try copyNamed(&out, "restored notes (a copy of what was there: ", &rb));
+        try t.expectEqualStrings("v2", try f.read("good", &rb));
+        try t.expectEqual(@as(usize, 1), std.mem.count(u8, out.items(), "a command ran that awl did not record (" ++ git_error ++ ")"));
+        try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("v1", try f.read("good", &rb));
+    }
+}
+
+test "a rewind names the commands since then that were not recorded, and each conversation only its own" {
+    var f = Fix{};
+    try f.init("missedrewind");
+    defer f.deinit();
+    const conversation_was = session.path;
+    defer session.path = conversation_was;
+    var out = Buf.init(8192);
+    defer out.free();
+    var pb: [200]u8 = undefined;
+    session.path = "/the-one.jsonl";
+    newTurn();
+    const from = turn;
+    try change(f.path("good", &pb), "v1");
+    newTurn();
+    notRecorded(in_background);
+    session.path = "/the-other.jsonl";
+    newTurn();
+    try change(f.path("other", &pb), "v1");
+    try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    try t.expect(std.mem.indexOf(u8, out.items(), "did not record") == null);
+    session.path = "/the-one.jsonl";
+    notUndone(from, &out);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, out.items(), "did not record (" ++ in_background ++ ")"));
+    out.reset();
+    try t.expectEqual(@as(usize, 1), undoFrom(from, &fakeWrite, &out));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, out.items(), "did not record (" ++ in_background ++ ")"));
+    try t.expect(!f.has("good"));
+    out.reset();
+    try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+    try t.expectEqualStrings("", out.items());
+}
+
+test "git add that fails once is tried again; one snapshot that fails keeps tracking on and the index, three in a row stop it, and that is news once" {
+    var f = Fix{};
+    try f.init("giterror");
+    defer f.deinit();
+    f.sh("echo one >a.txt");
+    var tb: [40]u8 = undefined;
+    var pb: [700]u8 = undefined;
+    var failing: FailingGit = undefined;
+    try failing.start(&f, more_tries);
+    try t.expect(tree(&tb) and shell == .on);
+    failing.stop();
+    try failing.start(&f, every_try * (git_errors_max - 1));
+    f.sh("echo two >a.txt");
+    for (1..git_errors_max) |_| {
+        try t.expect(!tree(&tb) and shell == .on);
+        try t.expect(sys.exists(own(&pb, "index")));
+    }
+    try t.expect(tree(&tb) and shell == .on);
+    failing.stop();
+    try failing.start(&f, every_try * git_errors_max);
+    defer failing.stop();
+    for (0..git_errors_max) |_| {
+        try t.expect(stopNews() == null);
+        try t.expect(!tree(&tb));
+    }
+    try t.expectEqual(.off, shell);
+    try t.expectEqualStrings(git_error, stopNews().?);
+    try t.expect(stopNews() == null);
+}
+
+test "a git that a signal ends is a failure like others: recording goes on, and only three in a row stop it" {
+    var f = Fix{};
+    try f.init("gitkilled");
+    defer f.deinit();
+    f.sh("echo one >a.txt");
+    var tb: [40]u8 = undefined;
+    var pb: [700]u8 = undefined;
+    try t.expect(tree(&tb));
+    var failing: FailingGit = undefined;
+    try failing.startWith(&f, git_errors_max - 1, "$1", "add", "kill -9 $$");
+    f.sh("echo two >a.txt");
+    for (1..git_errors_max) |_| try t.expect(!tree(&tb) and shell == .on and sys.exists(own(&pb, "index")));
+    try t.expect(tree(&tb) and shell == .on);
+    failing.stop();
+    try failing.startWith(&f, 1, "$1", "add", ": >$GIT_INDEX_FILE.lock && exit 137");
+    try t.expect(tree(&tb));
+    failing.stop();
+    try failing.startWith(&f, 1, "$5", "-c", "kill -9 $$");
+    newTurn();
+    shellBefore();
+    try t.expect(!before_recorded and shell == .on);
+    shellBefore();
+    try t.expect(before_recorded);
+    failing.stop();
+    try failing.startWith(&f, git_errors_max, "$1", "add", "kill -9 $$");
+    defer failing.stop();
+    for (1..git_errors_max) |_| try t.expect(!tree(&tb) and shell == .on);
+    try t.expect(!tree(&tb) and shell == .off);
+    try t.expectEqualStrings(git_error, stopNews().?);
+}
+
+test "git add that fails slowly until the time is over is an error of git, not a folder that is too big, at the first snapshot too" {
+    var f = Fix{};
+    try f.init("slowerror");
+    defer f.deinit();
+    const saved = .{ git, first_ms };
+    defer git, first_ms = saved;
+    var cb: [900]u8 = undefined;
+    var gb: [200]u8 = undefined;
+    var pb: [700]u8 = undefined;
+    var tb: [40]u8 = undefined;
+    shTest(try std.fmt.bufPrintZ(&cb, "printf '%s\\n' '#!/bin/sh' 'if [ \"$1\" = add ]; then if /bin/mkdir {s}.state/once; then /bin/sleep 0.1; else /bin/rmdir {s}.state/once; /bin/sleep 3; fi; exit 128; fi' 'exec {s} \"$@\"' >{s}.state/git; chmod +x {s}.state/git", .{ f.d, f.d, git, f.d, f.d }));
+    first_ms = 2000;
+    for ([_]bool{ true, false }) |first| {
+        git = try std.fmt.bufPrintZ(&gb, "{s}.state/git", .{f.d});
+        for (1..git_errors_max) |_| {
+            first_snap = first;
+            try t.expect(!tree(&tb));
+            try t.expect(timed_out);
+            try t.expectEqual(.on, shell);
+            try t.expect(!sys.exists(inShadow(&pb, "too-big")));
+        }
+        first_snap = first;
+        try t.expect(!tree(&tb) and shell == .off);
+        try t.expectEqualStrings(git_error, stopNews().?);
+        try t.expect(!sys.exists(inShadow(&pb, "too-big")));
+        git = saved[0];
+        shell = .on;
+        try t.expect(tree(&tb));
+    }
+}
+
+test "how much of a disk must be free: 500 MB, or a tenth of a disk under 5 GB" {
+    const mb = 1 << 20;
+    for ([_][2]u64{ .{ 1 << 40, 500 }, .{ 5_000 * mb, 500 }, .{ 3_000 * mb, 300 }, .{ 60 * mb, 6 } }) |c| try t.expectEqual(c[1] * mb, leastFree(c[0]));
+}
+
+test "a first snapshot is not taken on an almost full disk, and one that fails there gives the disk as the reason" {
+    var f = Fix{};
+    try f.init("fulldisk");
+    defer f.deinit();
+    f.sh("echo one >a.txt");
+    var tb: [40]u8 = undefined;
+    var pb: [700]u8 = undefined;
+    const almost_full = Disk{ .size = 60 << 20, .free = 5 << 20 };
+    defer disk_of_a_test = null;
+    disk_of_a_test = almost_full;
+    try t.expect(!tree(&tb) and shell == .off and first_snap);
+    try t.expect(std.mem.indexOf(u8, stopNews().?, "almost full") != null);
+    try t.expect(!sys.exists(own(&pb, "index")));
+    disk_of_a_test = null;
+    shell = .on;
+    try t.expect(tree(&tb));
+    var failing: FailingGit = undefined;
+    try failing.start(&f, every_try);
+    defer failing.stop();
+    disk_of_a_test = almost_full;
+    try t.expect(!tree(&tb) and shell == .off);
+    try t.expect(std.mem.indexOf(u8, stopNews().?, "almost full") != null);
+}
+
+test "a full store or an almost full disk stops the snapshots with the reason, and what was recorded can still be undone" {
+    var f = Fix{};
+    try f.init("room");
+    defer f.deinit();
+    const saved = store_most;
+    defer store_most, disk_of_a_test = .{ saved, null };
+    var out = Buf.init(8192);
+    defer out.free();
+    var rb: [64]u8 = undefined;
+    for ([_][]const u8{ "over 2 GB", "almost full" }) |why| {
+        f.sh("printf one >a.txt; printf keep >b.txt");
+        newTurn();
+        shellBefore();
+        f.sh("printf two >a.txt");
+        try t.expectEqual(.on, shell);
+        measured = 0;
+        if (std.mem.eql(u8, why, "over 2 GB")) store_most = 0 else disk_of_a_test = .{ .size = 10_000 << 20, .free = 499 << 20 };
+        shellAfter();
+        try t.expectEqual(.off, shell);
+        try t.expect(std.mem.indexOf(u8, stopNews().?, why) != null);
+        newTurn();
+        command(&f, "rm b.txt");
+        out.reset();
+        try t.expectEqual(@as(usize, 0), undo(&fakeWrite, &out));
+        try t.expect(!nothing_there and std.mem.indexOf(u8, out.items(), why) != null);
+        try t.expectEqualStrings("two", try f.read("a.txt", &rb));
+        try t.expectEqual(@as(usize, 1), undo(&fakeWrite, &out));
+        try t.expectEqualStrings("one", try f.read("a.txt", &rb));
+        store_most, disk_of_a_test = .{ saved, null };
+        shell = .on;
+    }
 }
 
 test "X1: a file in a folder made unreadable between turns is left out, not written back with its old bytes" {

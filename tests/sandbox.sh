@@ -397,7 +397,7 @@ got=$(tool_run "$P4" "$calls" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=ask
 got=$(tool_run "$P4" "$calls" HOME="$H2" XDG_STATE_HOME="$W/state2")
 [ -e "$P4/bash.txt" ] && [ -e "$P4/write.txt" ] && ok "auto mode (the default): the same calls go through" || bad "auto mode" "$(ls "$P4"); $got"
 
-# awl's own temp files: write to a FIFO does not hang (/undo snapshots the old content first),
+# awl's own temp files: write to a FIFO does not hang and leaves it a FIFO,
 # and the AWL_SUMMARY temp file is not written through a planted link.
 P5=$W/proj5
 mkdir -p "$P5"
@@ -405,7 +405,7 @@ git -C "$P5" init -q
 mkfifo "$P5/p.fifo"
 echo keep >"$H2/.bashrc_probe"
 got=$(tool_run "$P5" '{"name":"write","arguments":{"path":"p.fifo","content":"now a file"}}' HOME="$H2" XDG_STATE_HOME="$W/state2")
-[ ! -p "$P5/p.fifo" ] && [ "$(cat "$P5/p.fifo" 2>/dev/null)" = "now a file" ] && ok "write over a FIFO replaces it and does not hang" || bad "write over a FIFO" "$got"
+[ -p "$P5/p.fifo" ] && grep -q "is not a regular file" <<<"$got" && ok "write to a FIFO is refused and does not hang" || bad "write over a FIFO" "$got"
 got=$(tool_run "$P5" "$(bash_call 'ln -s "'"$H2"'/.bashrc_probe" "sum.json.tmp$(cat "'"$W"'/tpid")" && echo INSIDE-planted')" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_SUMMARY="$P5/sum.json")
 grep -q INSIDE-planted <<<"$got" && [ "$(cat "$H2/.bashrc_probe")" = keep ] && [ ! -L "$P5/sum.json" ] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$P5/sum.json" 2>/dev/null && ok "AWL_SUMMARY: a link planted at its temp name is not written through" || bad "AWL_SUMMARY temp link" "$(head -c 100 "$H2/.bashrc_probe"); $got"
 
