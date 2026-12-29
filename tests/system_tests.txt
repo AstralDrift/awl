@@ -46,6 +46,7 @@ http.test.Retry-After and retry-after-ms: the wait a refused request asks for
 http.test.a connection that died without a word is given up only when the server takes a new one
 http.test.a damaged response is read or refused, and its body is never longer than what was sent
 http.test.a response reads the same wherever the network splits it
+http.test.past the limit what is there is still read, but not for long; a head and what follows the last chunk have the limit as a whole
 image.test.capture: Ctrl-C stops a poppler run (int), never a clipboard read
 image.test.capture: a tool that closes its output and goes on ends at the time limit
 listing.test.a descriptor passed to another process's end is the same open file; none is none; none from an end that is gone
@@ -101,6 +102,7 @@ sys.test.a descriptor of the caller's is kept and marked, with close_range and w
 sys.test.poll and nap take as long as asked, whatever signals arrive meanwhile
 terminal.test.terminal: an ESC held at the end of a full read is given with what comes next
 tls.test.a certificate that ends too early fails the handshake; the next one starts afresh, and nothing is read from the failed one
+tls.test.records without content are not data: the handshake ends after the limit, not with the server
 tls.test.tls: a CA file that holds only expired roots, or only certificates that end too early, is no bundle
 tools.test.AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox
 tools.test.Log: what a full disk does not take is marked where it is missing, once there is room for the mark

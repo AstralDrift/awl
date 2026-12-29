@@ -90,20 +90,22 @@ const max_probes = 127;
 pub const Limits = struct {
     idle: i32,
     until: u64,
+    whole_from: u64,
 
     pub fn forCall(left_ms: ?u64) Limits {
         const was = now();
-        idle_ms = 30_000;
+        idle_ms, whole_from = .{ 30_000, 0 };
         const ms: u64 = @min(120_000, @max(left_ms orelse 120_000, 1000));
         until = sys.nowNs() + ms * std.time.ns_per_ms;
         return was;
     }
     pub fn now() Limits {
-        return .{ .idle = idle_ms, .until = until };
+        return .{ .idle = idle_ms, .until = until, .whole_from = whole_from };
     }
     pub fn restore(was: Limits) void {
         idle_ms = was.idle;
         until = was.until;
+        whole_from = was.whole_from;
     }
 };
 
@@ -114,6 +116,26 @@ pub fn giveUpAfter(from: u64) void {
 
 pub fn tooLate() bool {
     return until != 0 and sys.nowNs() >= until;
+}
+
+pub var whole_from: u64 = 0;
+
+fn idleLeft() i32 {
+    if (idle_ms < 0 or whole_from == 0) return idle_ms;
+    return @intCast(@as(u64, @intCast(idle_ms)) -| (sys.nowNs() - whole_from) / std.time.ns_per_ms);
+}
+
+var take_what_is_there_ms: u32 = 1000;
+
+fn heldPastTheLimit() bool {
+    const S = struct {
+        var limit: u64 = 0;
+        var noticed: u64 = 0;
+    };
+    if (!tooLate()) return false;
+    const t = sys.nowNs();
+    if (S.limit != until) S.limit, S.noticed = .{ until, t };
+    return t - S.noticed >= @as(u64, take_what_is_there_ms) * std.time.ns_per_ms;
 }
 
 fn patience(ms: i32) i32 {
@@ -173,12 +195,13 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
 
 pub fn recv(fd: sys.fd_t, buf: []u8) Error!usize {
     sys.quickAck(fd);
+    if (heldPastTheLimit() or (whole_from != 0 and idleLeft() == 0)) return error.Timeout;
     try ready(fd, linux.POLL.IN);
     return sys.read(fd, buf) catch error.Closed;
 }
 
 fn ready(fd: sys.fd_t, events: i16) Error!void {
-    const total = patience(idle_ms);
+    const total = patience(idleLeft());
     const from = sys.nowNs();
     var second: sys.fd_t = -1;
     defer if (second >= 0) sys.close(second);
@@ -418,6 +441,10 @@ pub const Response = struct {
     }
 
     pub fn readHead(self: *Response) Error!void {
+        if (self.pos == self.end and !try self.fill()) return error.Closed;
+        const was = whole_from;
+        whole_from = sys.nowNs();
+        defer whole_from = was;
         const st = try self.rawLine();
         if (st.len < 12 or !std.mem.startsWith(u8, st, "HTTP/1.")) return error.Http;
         self.status = std.fmt.parseInt(u16, st[9..12], 10) catch return error.Http;
@@ -459,6 +486,9 @@ pub const Response = struct {
             const n = std.fmt.parseInt(usize, std.mem.trim(u8, hex, " "), 16) catch return error.Http;
             if (n == 0) {
                 self.done = true;
+                const was = whole_from;
+                whole_from = sys.nowNs();
+                defer whole_from = was;
                 // the trailer section ends with an empty line: read it too, so a kept connection starts clean
                 while (self.rawLine()) |l| {
                     if (l.len == 0) break;
@@ -669,6 +699,57 @@ fn becomeAdminOfOwnNetwork() !void {
     @memcpy(lo.ifrn.name[0..2], "lo");
     lo.ifru.flags.UP = true;
     _ = try sys.check(linux.ioctl(s, linux.SIOCSIFFLAGS, @intFromPtr(&lo)));
+}
+
+test "past the limit what is there is still read, but not for long; a head and what follows the last chunk have the limit as a whole" {
+    const was = Limits.now();
+    defer was.restore();
+    defer take_what_is_there_ms = 1000;
+    take_what_is_there_ms = 40;
+    var ends: [2]i32 = undefined;
+    _ = try sys.check(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &ends));
+    defer for (ends) |end| sys.close(end);
+    var rest: [32]u8 = undefined;
+    until, idle_ms, whole_from = .{ 0, 60_000, sys.nowNs() - 59_900 * std.time.ns_per_ms };
+    try std.testing.expectError(error.Timeout, recv(ends[0], &rest));
+    try std.testing.expect(sys.nowNs() - whole_from < 90 * std.time.ns_per_s);
+    whole_from = 0;
+
+    for ([_]struct { i32, bool }{ .{ 60_000, true }, .{ -1, true }, .{ 0, false } }) |c| {
+        idle_ms = c[0];
+        for ([_][2][]const u8{ .{ "HTTP/1.1 200 OK\r\nA: ", "b\r\n\r\n" }, .{ "HTTP/1.", "1 200 OK\r\n\r\n" }, .{ "0\r\nA: ", "b\r\n\r\n" } }, 0..) |parts, i| {
+            var r = Response{ .fd = ends[0], .chunked = i == 2, .left = 0 };
+            defer {
+                r.fd = -1;
+                r.deinit();
+            }
+            @memcpy(r.buf[0..parts[0].len], parts[0]);
+            r.end = parts[0].len;
+            try sys.writeAll(ends[1], parts[1]);
+            if (i == 2) {
+                try std.testing.expectEqual(null, try r.body());
+                try std.testing.expectEqual(c[1], !r.close);
+            } else if (c[1]) try r.readHead() else try std.testing.expectError(error.Timeout, r.readHead());
+            try std.testing.expectEqual(0, whole_from);
+            if (!c[1]) try std.testing.expectEqual(parts[1].len, try recv(ends[0], &rest));
+        }
+    }
+
+    idle_ms = was.idle;
+    try sys.writeAll(ends[1], "x" ** 64);
+    var b: [1]u8 = undefined;
+    const start = sys.nowNs();
+    until = start - 1;
+    try std.testing.expectEqual(1, try recv(ends[0], &b));
+    while (recv(ends[0], &b)) |_| {
+        try std.testing.expect(sys.nowNs() - start < 5 * std.time.ns_per_s);
+        try sys.writeAll(ends[1], "x");
+    } else |e| try std.testing.expectEqual(error.Timeout, e);
+    try std.testing.expect(sys.nowNs() - start >= 40 * std.time.ns_per_ms);
+    until += 1;
+    try std.testing.expectEqual(1, try recv(ends[0], &b));
+    until = 0;
+    try std.testing.expectEqual(1, try recv(ends[0], &b));
 }
 
 test "a connection that died without a word is given up only when the server takes a new one" {
