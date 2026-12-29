@@ -38,7 +38,9 @@ dash.test.the preview of a session written with a key in it withholds the key
 dash.test.the preview's rows are kept between frames, and made again for another width or a longer session
 dash.test.y deletes the session the question was about, or nothing
 dns.test.dns: no query goes out without a random id
-dns.test.dns: strangers' replies, a silent server, a slow one that no other answers for, a lost packet, and a server that refuses, says no or cannot look now
+dns.test.dns: strangers' replies, a silent server, a slow one that no other answers for, a lost packet, and a server that refuses, says no or cannot look now, for one address and for every address
+dns.test.every address: a nameserver without a way there is left out, one that is refused otherwise is not
+dns.test.every address: the zone of a nameserver is an interface, by its name or its number
 docker.test.docker: no container name without random bytes
 docker.test.docker: prepare refuses the other architecture's image that `docker image inspect` names
 herdr.test.herdr: a state is sent once, a lost report again a second later, and release ends it
