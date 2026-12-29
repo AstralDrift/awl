@@ -55,6 +55,24 @@ if grep -nE 'fn .*linux\.SIG\b.*callconv\(\.c\)' src/*.zig | grep -vE '^src/cont
   fail "a signal handler set as it is (write it as fn (linux.SIG) void and set &contain.handler(it), or handlerWithInfo)"
 else ok "signal handlers go through src/contain.zig"; fi
 
+# After a panic awl writes one fixed text that puts the terminal back, whatever state awl was in: `everything_off` in
+# src/tui.zig. A mode that awl sets anywhere must be set back there, or a crash leaves it on.
+if modes=$(python3 - <<'PY'
+import glob, re, sys
+src = {f: open(f, encoding="utf-8").read() for f in glob.glob("src/*.zig")}
+off = re.search(r"^const everything_off = (.*);$", src["src/tui.zig"], re.M)[1]
+off += re.search(r"^pub const mouse_off = (.*);$", src["src/screen.zig"], re.M)[1] * ("screen.mouse_off" in off)
+back = dict(re.findall(r"\\x1b\[\?(\d+)([hl])", off))
+KEYS = {r"\\x1b\[[>=]\d+(?:;\d+)*u": r"\x1b[<u", r"\\x1b\[>4;": r"\x1b[>4m", r"\\x1b\[\d q": r"\x1b[0 q", r"\\x1b=": r"\x1b>"}  # keyboard modes, the cursor's shape
+bad = set()
+for t in src.values():
+    bad |= {"?" + m for many in re.findall(r"\\x1b\[\?([\d;]+)[hl]", t) for m in many.split(";") if m not in back}
+    bad |= {found for on, end in KEYS.items() if end not in off for found in re.findall(on, t)}
+print(" ".join(sorted(bad)))
+sys.exit(bool(bad))
+PY
+); then ok "a crash leaves no terminal mode on"; else fail "a terminal mode that everything_off in src/tui.zig does not set back: $modes"; fi
+
 # A file's tests run only if main.zig's test block imports it (agent.zig's never ran).
 t=0
 for f in src/*.zig; do

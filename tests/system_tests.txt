@@ -52,7 +52,7 @@ http.test.past the limit what is there is still read, but not for long; a head a
 image.test.capture: Ctrl-C stops a poppler run (int), never a clipboard read
 image.test.capture: a tool that closes its output and goes on ends at the time limit
 listing.test.a descriptor passed to another process's end is the same open file; none is none; none from an end that is gone
-main.test.a panic puts the terminal back once, in awl's own process alone, and says the first cause
+main.test.after a panic each step runs once in awl's own process alone, whatever panics on the way, and the first cause is said
 mcp.test.a real server: start, list, call, a crash reported; stop leaves no process
 mcp.test.call: an error message of any length is cut at the size cap
 mcp.test.config: servers run in the folder of the file a linked config resolves to
@@ -143,6 +143,7 @@ tools.test.spawn: held output takes no job's place, however much; killJobs stops
 tools.test.spawn: output, exit code, truncation, timeout kills grandchild
 tools.test.spawn: progress frames collapse in the tail too, so they do not push real lines out of it
 tools.test.spawn: the rest of a private key whose start the omission cut goes too
+tools.test.stopForeground ends whatever spawn runs, the model's command or the user's or another program
 tools.test.stopJob: each session of its own that runs on is named, in the view and to the model, until it ends
 tools.test.stopJob: the whole group of the job, nothing else; the model is told once, and not woken for it
 tools.test.under -p the text that a write replaces is not kept in memory, and a write that fails takes the folders it made away

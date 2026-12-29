@@ -438,6 +438,7 @@ fn requestDraw() void {
 }
 
 pub fn drawNow() void {
+    if (crashed) return;
     const f = redraw orelse return;
     if (holding) {
         draw_pending = true;
@@ -938,7 +939,7 @@ pub var prompt_rows: ?*const fn (*Buf, usize) usize = null;
 pub var step_aside: ?*const fn () void = null;
 
 fn zoned() bool {
-    return color and (busy or live) and !oneshot and !quiet and capture == null and !screen.on and !holding;
+    return !crashed and color and (busy or live) and !oneshot and !quiet and capture == null and !screen.on and !holding;
 }
 
 fn liveUp(cols: usize) usize {
@@ -4249,6 +4250,7 @@ pub fn note(comptime f: []const u8, a: anytype) void {
 
 /// `short`: project paths read as relative (not for the banner, which names the project).
 pub fn noteAs(short: bool, comptime f: []const u8, a: anytype) void {
+    if (crashed) return plainNote(f, a);
     begin();
     if (!oneshot) sep(.row) else put(muted());
     print_buf.truncate(0);
@@ -4260,6 +4262,17 @@ pub fn noteAs(short: bool, comptime f: []const u8, a: anytype) void {
     put(reset());
     put("\n");
     flush();
+}
+
+pub var crashed = false;
+
+fn plainNote(comptime f: []const u8, a: anytype) void {
+    const S = struct {
+        var mem: [2][64 << 10]u8 = undefined;
+    };
+    arg_buf, print_buf = .{ .{ .base = &S.mem[0], .cap = S.mem[0].len }, .{ .base = &S.mem[1], .cap = S.mem[1].len } };
+    print_buf.print(f ++ "\n", shownArgs(a));
+    sys.show(sys.stderr, print_buf.items());
 }
 
 pub fn warn(comptime f: []const u8, a: anytype) void {

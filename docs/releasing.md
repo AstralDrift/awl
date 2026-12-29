@@ -48,8 +48,8 @@ first bytes and that its build-id is that hash.
 
 ## Runtime checks
 
-awl is built with Zig's runtime checks on (ReleaseSafe). When a number overflows or an index lies outside its buffer, awl stops with one
-line, `awl: panic: …`, and exit code 134; without the checks it would go on with a wrong number or with memory that is not
+awl is built with Zig's runtime checks on (ReleaseSafe). When a number overflows or an index lies outside its buffer, awl stops with the
+line `awl: panic: …`, after which a note or two can follow, and exit code 134; without the checks it would go on with a wrong number or with memory that is not
 its own. The conversation is in its session file as far as it came: `awl -c` in the same
 folder goes on with it.
 

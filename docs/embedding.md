@@ -47,7 +47,7 @@ the model gets says why (see [Tool results](#tool-results)).
 | 1 | The run stopped early: it hit the step limit (`AWL_MAX_STEPS`), the model could not be reached or kept failing after retries, or it wrote its tool calls as text three times in a row (the server's tool-call parser did not read them), or three replies in a row were stopped for repeating themselves (`AWL_REPEAT`). At the step limit awl first asks for one last report with tools off. |
 | 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL` (also while the server answers HTTP 503 because it still loads one), a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, or a session another awl holds. |
 | 130 | SIGINT: the running command was stopped and the run ended. |
-| 134 | awl itself failed (a panic); the message is on stderr. Please report it. |
+| 134 | awl itself failed (a panic); the message is on stderr. The command that ran and the background jobs were stopped. Outside the sandbox (`AWL_SANDBOX=off`) two things can go on: what the command in front had started in a session of its own (`setsid`), and any of them if awl fails again on the way. Please report it. |
 
 awl handles SIGINT only. SIGTERM and SIGKILL end it at once, and the session file then ends wherever
 the run had reached. Background jobs the model started are stopped when awl exits, unless it is

@@ -88,6 +88,12 @@ fires "a second reader of the terminal" "the terminal is read past src/terminal.
 echo 'fn planted(_: linux.SIG) callconv(.c) void { wake(); }' >>src/terminal.zig
 fires "a signal handler that a contained call could catch a panic of" "a signal handler set as it is"
 
+echo 'const planted = "\x1b[?1003h";' >>src/dash.zig
+fires "a terminal mode that a crash leaves on" "everything_off in src/tui.zig does not set back: ?1003"
+
+echo 'const planted = "\x1b[>1u";' >>src/dash.zig
+fires "a keyboard mode that a crash leaves on" "everything_off in src/tui.zig does not set back: \x1b[>1u"
+
 sed -i '/_ = @import("jint.zig");/d' src/main.zig
 fires "a file whose tests are not in the test build" "jint.zig has tests but main.zig"
 

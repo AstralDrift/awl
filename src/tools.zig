@@ -1744,7 +1744,7 @@ fn stopBg(id: usize, out: *Buf) bool {
 pub fn stopBgAll() void {
     for (&bg) |*b| if (b.id != 0) {
         halt(&b.sub);
-        endSub(&b.sub, null);
+        if (!ui.crashed) endSub(&b.sub, null);
         b.id = 0;
     };
 }
@@ -4728,6 +4728,12 @@ fn pipesOf(pid: linux.pid_t) [2]u64 {
 const Groups = struct {
     b: Buf = Buf.init(1 << 20),
 
+    var mem: [2][64 << 10]u8 align(@alignOf(linux.pid_t)) = undefined;
+
+    fn ready(which: enum { sent, sids }) Groups {
+        const m = &mem[@intFromEnum(which)];
+        return .{ .b = .{ .base = m, .cap = m.len } };
+    }
     fn all(g: *const Groups) []align(1) const linux.pid_t {
         return std.mem.bytesAsSlice(linux.pid_t, g.b.items());
     }
@@ -4798,8 +4804,7 @@ pub fn stopJob(id: usize) Stop {
         apart.seekOrphans(&sids, j.alone_until);
         for (apart.sessions.all()) |sid| left_by.add(std.mem.asBytes(&LeftBy{ .job = id, .session = sid, .start = Apart.leaderStart(sid) }));
     }
-    var sent = Groups{};
-    defer sent.b.free();
+    var sent = Groups.ready(.sent);
     const nap = linux.timespec{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
     var left = true;
     for (0..25) |_| {
@@ -5047,13 +5052,11 @@ pub fn killJobs() void {
     }
     stopBgAll();
     if (endedJobs()) return;
-    var sids = Groups{};
-    defer sids.b.free();
+    var sids = Groups.ready(.sids);
     for (jobs) |*j| if (j.pid != 0 and ownSession(j)) {
         for (j.sids()) |sid| _ = sids.add(sid);
     };
-    var sent = Groups{};
-    defer sent.b.free();
+    var sent = Groups.ready(.sent);
     for (0..10) |_| {
         const left = signalSessions(sids.all(), jobs, .TERM, &sent);
         if (endedJobs() and !left) return;
@@ -5249,6 +5252,58 @@ const Tail = struct {
 };
 var log_seq: usize = 0;
 
+const InFront = struct {
+    pid: linux.pid_t = 0,
+    inner: i32 = -1,
+    said: Said = .{},
+    kind: Kind,
+    direct: bool,
+
+    fn hear(c: *InFront) void {
+        if (c.inner >= 0) c.said = saidPids(c.inner);
+    }
+
+    fn reap(c: *const InFront, status: *u32) void {
+        while (linux.errno(linux.wait4(c.pid, status, 0, null)) == .INTR) {}
+    }
+
+    fn stop(c: *const InFront, status: *u32, apart: ?*Apart) void {
+        const pid = c.pid;
+        const by_itself = (c.kind == .agent or c.kind == .agy) and interrupt(pid, status);
+        if (!by_itself) {
+            const lead = c.said.lead orelse if (c.inner >= 0 and !c.direct) findProc(.parent, pid) else null;
+            const sids = sessionsOf(pid, lead orelse 0, !c.direct) ++ .{pid};
+            if (apart) |a| a.seek(pid, &sids, no_end);
+            // The group, and the process itself: a Ctrl-C that was already pending when the child
+            // was forked gets here before the child has made its own session, and a kill of a
+            // group that does not exist yet reaches nothing (awl then waited, frozen, for the
+            // command to end by itself).
+            _ = linux.kill(-sids[0], .KILL);
+            _ = linux.kill(pid, .KILL);
+            var sent = Groups.ready(.sent);
+            for (0..20) |_| {
+                sent.b.reset();
+                if (!signalSessions(&sids, &.{}, .KILL, &sent)) break;
+                sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+            }
+            c.reap(status);
+            if (apart) |a| a.seekOrphans(&sids, spawn_alone_until);
+        }
+        const group = c.said.lead orelse pid;
+        if (noProcess(group)) _ = linux.kill(-group, .KILL); // whatever joined the group in between
+    }
+};
+var in_front: ?*InFront = null;
+
+pub fn stopForeground() void {
+    const c = in_front orelse return;
+    in_front = null;
+    if (c.pid == 0) return;
+    if (!c.direct) c.hear();
+    var status: u32 = 0;
+    c.stop(&status, null);
+}
+
 /// fork+execve `argv` in its own process group with stdout+stderr on one pipe.
 /// Keeps the first and last 32 KB (bash: 8 KB + 12 KB, with the full output saved to a log
 /// file whose path is reported when anything was cut). Timeout or Ctrl-C kills the whole group.
@@ -5295,6 +5350,9 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     };
     sandbox.foreground(model);
     defer sandbox.foreground(false);
+    var command = InFront{ .kind = kind, .direct = direct };
+    in_front = &command;
+    defer in_front = null;
     // A subagent was forked by startSub; here awl only reads its answer and waits.
     const forked: linux.pid_t = if (sub) |x| x.pid else blk: {
         if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
@@ -5306,13 +5364,17 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         };
         break :blk @intCast(pid_rc);
     };
+    command.pid = forked;
     if (sub) |x| p[0] = x.fd;
     if (p[1] >= 0) sys.close(p[1]);
     defer sys.close(p[0]);
     if (pp[1] >= 0) sys.close(pp[1]);
     defer if (pp[0] >= 0) sys.close(pp[0]);
-    var said = if (direct and pp[0] >= 0) saidPids(pp[0]) else Said{};
+    command.inner = pp[0];
+    if (direct) command.hear();
+    const said = &command.said;
     const pid = if (direct) said.command(forked) else forked;
+    command.pid = pid;
 
     const head_cap: usize = if (kind == .bash) 8 * 1024 else if (kind == .agy or kind == .find) out.cap - out.len else out_cap / 2;
     const tail_cap: usize = if (kind == .bash) 12 * 1024 else tail_ring.len;
@@ -5443,36 +5505,14 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     end.flush(); // a last line with no \n
     const tn = end.n;
     var dropped = end.dropped;
-    if (!direct and pp[0] >= 0 and (timed_out or cancelled or held)) said = saidPids(pp[0]);
+    if (!direct and (timed_out or cancelled or held)) command.hear();
     const adopted = timed_out and adoptable and adoptJob(pid, said.lead orelse 0, if (eof) null else p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
-    var reaped = false;
-    if (kill_it and (kind == .agent or kind == .agy)) reaped = interrupt(pid, &status);
     var apart = Apart{};
     defer apart.sessions.b.free();
-    var sids = [_]linux.pid_t{pid} ** 3;
-    if (kill_it and !reaped) {
-        const lead = said.lead orelse if (pp[0] >= 0 and !direct) findProc(.parent, pid) else null;
-        sids = sessionsOf(pid, lead orelse 0, !direct) ++ .{pid};
-        if (kind == .bash and !own_sandbox) apart.seek(pid, &sids, no_end);
-        // The group, and the process itself: a Ctrl-C that was already pending when the child
-        // was forked gets here before the child has made its own session, and a kill of a
-        // group that does not exist yet reaches nothing (awl then waited, frozen, for the
-        // command to end by itself).
-        _ = linux.kill(-sids[0], .KILL);
-        _ = linux.kill(pid, .KILL);
-        var sent = Groups{};
-        defer sent.b.free();
-        for (0..20) |_| {
-            sent.b.reset();
-            if (!signalSessions(&sids, &.{}, .KILL, &sent)) break;
-            sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
-        }
-    }
-    if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
-    if (kill_it) apart.seekOrphans(&sids, spawn_alone_until);
-    if (kill_it and noProcess(said.lead orelse pid)) _ = linux.kill(-(said.lead orelse pid), .KILL); // whatever joined the group in between
+    if (kill_it) command.stop(&status, if (kind == .bash and !own_sandbox) &apart else null) else if (!adopted) command.reap(&status);
+    in_front = null;
     const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
     const kept = (held or escaped) and holdOutput(said.lead orelse pid, p[0], log, log_path, argv);
     if (eof or (!adopted and !kept)) log.finish();
@@ -7095,6 +7135,46 @@ test "Tail: lines and frames of any length give the same bytes as a copy of one 
         try t.expectEqual(head, out.len);
         try t.expectEqualSlices(u8, S.line[0..pend], tail_line[0..r.pend_n]);
         try t.expectEqualSlices(u8, S.ring[0..@min(one_n, cap)], tail_ring[0..@min(one_n, cap)]);
+    }
+}
+
+test "stopForeground ends whatever spawn runs, the model's command or the user's or another program" {
+    const Forked = struct {
+        var to: i32 = 0;
+        fn stops() void {
+            const pid = findProc(.parent, linux.getpid()) orelse return;
+            sys.writeAll(to, std.mem.asBytes(&pid)) catch linux.exit_group(1);
+            stopForeground();
+            linux.exit_group(0);
+        }
+    };
+    const was_on = sandbox.on;
+    defer sandbox.on = was_on;
+    sandbox.on = false;
+    const a = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "exec sleep 71.5" };
+    for ([_]Kind{ .bash, .bash, .agy, .find }, 0..) |kind, i| {
+        var p: [2]i32 = undefined;
+        _ = try sys.check(linux.pipe2(&p, .{ .CLOEXEC = true }));
+        const child: linux.pid_t = @intCast(try sys.check(linux.fork()));
+        if (child == 0) {
+            Forked.to = p[1];
+            sys.tick = &Forked.stops;
+            var out = Buf.init(1 << 20);
+            const ended = spawn(&a, 5000, &out, kind, i == 0, null) catch false;
+            linux.exit_group(if (ended) 2 else 3);
+        }
+        sys.close(p[1]);
+        var pid: linux.pid_t = 0;
+        const n = try sys.read(p[0], std.mem.asBytes(&pid));
+        sys.close(p[0]);
+        var status: u32 = 0;
+        _ = try sys.check(linux.wait4(child, &status, 0, null));
+        defer if (pid > 1) {
+            _ = linux.kill(-pid, .KILL);
+        };
+        try t.expectEqual(@sizeOf(linux.pid_t), n);
+        try t.expectEqual(0, status);
+        try t.expect(noProcess(pid));
     }
 }
 
