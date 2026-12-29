@@ -287,7 +287,8 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 
 - `/resume` lists the conversations started in this folder, `/resume N` opens one, `awl -c`
   continues the newest, `awl -r FILE` opens a session file; each shows the last prompt and the reply to it.
-  `/new` starts over. Prompt history is
+  `/new` starts over. When a full disk holds back the end of the conversation, `/new`, `/resume` and
+  opening or forking another session in the agents view stop and say so; the same again at once leaves without it. Prompt history is
   kept across sessions.
 - `awl log` (in a shell) lists every project's conversations, `awl log SESSION` prints one as a
   timeline: [log.md](log.md).
@@ -297,7 +298,9 @@ does not show live, nor do lines that hold only a hash until another kind of lin
 - `/undo` puts back the files the last turn wrote, edited or changed with commands; repeat it to go
   further back ([safety.md](safety.md) says what commands' changes it covers). If a file holds a text
   that is not awl's own, such as an edit you made since, `/undo` first makes a copy of it and names the copy
-  (for many files: how many, and the folder that holds them).
+  (for many files: how many, and the folder that holds them). If the last turn ran a command that awl did not record, or changed
+  a file over 16 MB, the first `/undo` changes nothing and says why; the next one goes on to the turn before. When the turn it undid
+  was not the last one, `/undo` shows you, not the model, the start of that turn's prompt.
 - `/diff` shows every uncommitted change, new files included, colored, then the files changed and
   the lines added and removed. Control bytes in changed files show as `^X`.
 - `@path` attaches a small text file to the message. Tab completes the name, and picks from the
@@ -465,7 +468,9 @@ read with `read` is marked `(you read it)`. The note says the files changed whil
 because you may be editing too. Ignored files are left out, as `/undo`'s trees leave them out.
 
 Plan-mode commands and background jobs get no note. Under `-p` awl takes the trees only when
-this setting is on, so a benchmark can measure it. `/undo` still tracks commands only in the
+this setting is on, so a benchmark can measure it. When a tree fails, the result says `[awl could not see which
+files it changed]`. Where awl takes no trees at all, there is no note: without `git`, in your home folder and the other
+places that [safety.md](safety.md) names as not tracked, and after awl has said that it stopped. `/undo` still tracks commands only in the
 TUI. Off by default until an A/B shows it saves requests without losing tasks.
 
 ## Files changed since the model read them

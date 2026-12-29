@@ -1532,6 +1532,10 @@ fn begin(text: []const u8, by: []const u8, prompt: marked.Text) void {
     named.trial = named.window > 0 and !named.sure;
     startTurnUse(text);
     undo.newTurn();
+    var plain = Buf.init(prompt.bytes.len * 2);
+    defer plain.free();
+    prompt.addPlain(&plain);
+    undo.turnBegan(if (plain.len > 0) plain.items() else text);
     const first = n_msgs;
     addTyped(text, by, prompt);
     if (n_starts < starts.len) {

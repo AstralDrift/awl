@@ -543,6 +543,10 @@ fn key(k: Key) ?Action {
                     flash(true, "that session is still working: fork when its turn ends", .{});
                     return null;
                 }
+                if (!isThis(x) and session.asksBeforeLosingItsEnd()) {
+                    flash(true, "not forked: this conversation's end is not saved (full disk); f again leaves it", .{});
+                    return null;
+                }
                 const p = fork(if (isThis(x)) session.path else src, &open_b) catch |e| {
                     flash(true, "{s}", .{session.whyNoFork(e)});
                     return null;

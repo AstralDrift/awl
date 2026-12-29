@@ -2495,7 +2495,14 @@ fn commandOf(text: []const u8) ?*const Cmd {
     return null;
 }
 
+fn losesUnsavedEnd() bool {
+    const asks = session.asksBeforeLosingItsEnd();
+    if (asks) ui.note("not done: the end of this conversation is not saved (the disk is full), and leaving it now would lose it; make room and try again, or do it again at once to leave without it", .{});
+    return asks;
+}
+
 fn cmdNew(_: []const u8, _: marked.Text) bool {
+    if (losesUnsavedEnd()) return false;
     agent.clear();
     tools.endPrefixes();
     ui.clearPlan();
@@ -2575,12 +2582,14 @@ fn cmdUndo(_: []const u8, _: marked.Text) bool {
     defer o.free();
     const n = tools.undoLast(&o);
     const list = std.mem.trimEnd(u8, o.items(), "\n");
-    if (n == 0) {
+    if (@import("undo.zig").nothing_there) {
         ui.note("nothing to undo{s}{s}{s}", .{ if (@import("undo.zig").elsewhere()) " in this conversation" else "", ui.asIs(if (list.len > 0) "\n" else ""), ui.eachLine(list) });
     } else {
-        ui.note("{s}", .{ui.eachLine(list)});
+        const earlier = @import("undo.zig").earlier_turn;
+        ui.note("{s}{s}{s}", .{ ui.eachLine(list), ui.asIs(if (earlier.len > 0) "\nthis undid an earlier turn, not the last one: " else ""), earlier });
+        if (n == 0) return false;
         filesBack(n);
-        agent.pending_note.print("[The user ran /undo. Your file changes from the newest turn that changed files were reverted:\n{s}\nA file it calls restored is as it was before that turn; you may not be able to open the copies it names.]", .{list});
+        agent.pending_note.print("[The user ran /undo. Your file changes from {s} were reverted:\n{s}\nA file it calls restored is as it was before that turn; you may not be able to open the copies it names.]", .{ if (earlier.len > 0) "an earlier turn, not from the last one," else "the newest turn that changed files", list });
     }
     return false;
 }
@@ -2953,6 +2962,7 @@ fn openSession(p: []const u8, how: enum { saved, forked, forked_here }) void {
         tools.endPrefixes();
         return ui.note("forked · /resume has the original · both use the same project files", .{});
     } else |e| return if (e == error.Busy) ui.note("{s}", .{session.busyNote(p, &bb)}) else ui.err("cannot open {s}", .{p});
+    if (losesUnsavedEnd()) return;
     var ob: [512]u8 = undefined; // the conversation to go back to if `p` cannot be opened
     const old = ob[0..session.path.len];
     @memcpy(old, session.path);
@@ -4400,7 +4410,7 @@ const Editor = struct {
             agent.pending_note.print("[The user rewound the conversation to here. Files you changed after this point were kept as they are now; read before you edit.]", .{});
             var o = Buf.init(1 << 20);
             defer o.free();
-            if (!changed) @import("undo.zig").notTracked(&o);
+            if (!changed) @import("undo.zig").notUndone(turn, &o);
             if (o.len > 0) ui.note("{s}", .{ui.asIs(std.mem.trimEnd(u8, o.items(), "\n"))});
         }
         if (original) {
