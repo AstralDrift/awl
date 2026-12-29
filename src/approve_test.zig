@@ -253,7 +253,7 @@ test "with the network a program runs unasked only when PATH leads to it alone" 
         .{ "PATH=@/p/empty:@/bin", "curl", other },
         .{ "PATH=@/p/none:@/bin", "curl", other },
         .{ "PATH=/tmp:@/bin", "curl", other },
-        .{ "PATH=/run/user/7/x/bin:@/bin", "curl", other },
+        .{ "PATH=/run/user/7/x/bin:@/bin", "curl", if (sys.exists("/run/user")) other else null },
         .{ "PATH=/dev/shm/none:@/bin", "curl", other },
         .{ "PATH=/dev/shm/awl-#", "curl", other },
         .{ "PATH=@/bin:/dev/shm/none", "curl", null },
