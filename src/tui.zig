@@ -82,6 +82,15 @@ pub fn restore() void {
     }
     out("\x1b[?1004l\x1b[?25h\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
+    title_on = false;
+}
+
+const everything_off = "\x1b\\\x1b[?2026l\x1b7\x1b[r\x1b8\x1b[?1049l" ++ screen.mouse_off ++ "\x1b[?2004l\x1b[?1004l\x1b[?7h\x1b[?25h\x1b]8;;\x1b\\\x1b[0m\r\n\x1b[J";
+
+pub fn everythingOff() void {
+    if (!have_orig or !terminal.inFront()) return;
+    _ = linux.ioctl(sys.stdin, linux.T.CSETS, @intFromPtr(&orig));
+    sys.show(sys.stdout, if (title_on) everything_off ++ "\x1b[23;2t" else everything_off);
 }
 
 const listing = @import("listing.zig");

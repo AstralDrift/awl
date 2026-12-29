@@ -3257,7 +3257,8 @@ class Tui:
             os.chdir(self.d)
             os.execvpe(run[0], [*run, *args], dict(env, AWL_URL=url, **{"XDG_STATE_HOME": os.path.join(self.d, "state"), "AWL_MODE": "auto", **extra}))
         fcntl.ioctl(self.f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        threading.Thread(target=self.drain, daemon=True).start()
+        self.reader = threading.Thread(target=self.drain, daemon=True)
+        self.reader.start()
         self.until("\u203a ")
 
     def drain(self):
@@ -13259,6 +13260,159 @@ echo "$*" >> {reads}; cat {sel}
     gone(p_, f_)
     srv_.kill()
     srv_.stdout.close()
+
+
+def after_a_panic():
+    """awl's own failure, caused from outside: `prlimit` leaves it no memory, and the next buffer that it needs is a panic."""
+    import resource
+    n = os.getpid()
+    fails_at = b"awl: panic: mmap\r\n"
+
+    def left():
+        return subprocess.run(["pgrep", "-af", "^sleep [56]%d[.]25$" % n], capture_output=True, text=True).stdout
+
+    def both():
+        """Whether the command and the job run."""
+        end = time.time() + 8
+        while left().count("\n") < 2 and time.time() < end:
+            time.sleep(0.05)
+        return left().count("\n") == 2
+
+    def little(pid):
+        size = next(int(l.split()[1]) << 10 for l in open("/proc/%d/status" % pid) if l.startswith("VmSize"))
+        resource.prlimit(pid, resource.RLIMIT_AS, (size, resource.RLIM_INFINITY))
+
+    def ends(t, pid, key):
+        """Its exit status once `key` made it panic."""
+        little(pid)
+        t.send(key)
+        status = None
+        end = time.time() + 8
+        while pid == t.pid and status is None and time.time() < end:
+            time.sleep(0.02)
+            status = (lambda p, st: os.waitstatus_to_exitcode(st) if p else None)(*os.waitpid(pid, os.WNOHANG))
+        t.until("panic: mmap\r\n", 3)
+        return status
+
+    def left_on(out):
+        """The modes that awl set and did not set back, by the last word on each."""
+        last = {m: v for m, v in re.findall(rb"\x1b\[\?(\d+)([hl])", out)}
+        return [m for m, v in last.items() if v != (b"h" if m in (b"25", b"7") else b"l")]
+
+    def as_new(f):
+        a, b = pty.openpty()
+        try:
+            return termios.tcgetattr(f)[:4] == termios.tcgetattr(b)[:4]
+        finally:
+            os.close(a)
+            os.close(b)
+
+    def turns(command):
+        return [bash_calls({"command": "sleep 5%d.25" % n, "background": True}), bash_calls(command), {"content": "never"}]
+
+    def stopped(how, t, key, ran, says=()):
+        """What each of them leaves: the terminal as it was, the cause and `says` as the last of the screen, and nothing that runs."""
+        try:
+            status = ends(t, t.pid, key)
+            t.reader.join(3)  # to the end: nobody has the terminal any more
+            rows = [r.strip() for r in rows_of(t.out, 30, 160) if r.strip()]
+            at = next((i for i, r in enumerate(rows) if "panic" in r), 0)
+            check(how + "awl ends with 134 and says the cause once, on a row of its own", status == 134 and t.out.count(b"panic") == 1 and rows[at] == "awl: panic: mmap", (status, t.out[-400:]))
+            after = t.out[t.out.rfind(fails_at) + len(fails_at):]
+            check(how + "nothing is drawn after the cause" + (", and the note is all that follows" if says else ""), b"\x1b" not in after and after.count(b"\n") == len(says) and all(s in after for s in says), after)
+            check(how + "the terminal is as it was", as_new(t.f) and not left_on(t.out) and t.out.count(b"\x1b[22;2t") == t.out.count(b"\x1b[23;2t") == 1, (left_on(t.out), t.out[-400:]))
+            check(how + "nothing that awl started goes on", ran and left() == "", (ran, left()))
+        finally:
+            subprocess.run(["pkill", "-9", "-f", "^sleep [56]%d[.]25$" % n])
+            t.srv.kill()
+
+    asleep = "sleep 6%d.25" % n
+    for full, box, command in ((0, "off", "setsid -w " + asleep), (1, "off", asleep), (0, "", "echo rules >AGENTS.md; " + asleep), (1, "", "echo rules >AGENTS.md; " + asleep)):
+        t = Tui(turns(command), AWL_FULL=str(full), AWL_SANDBOX=box)
+        t.send("go\r")
+        ran = both() and t.until("step 2")
+        t.send("my draft")
+        ran = ran and t.until("draft")
+        stopped("after a panic, %s, AWL_SANDBOX=%s: " % ("full screen" if full else "inline", box or "unset"), t, "\x1b[D", ran, () if box else (b"AGENTS.md was not there and appeared",))
+        if not box:
+            check("... and that file was moved aside", os.path.exists(os.path.join(t.d, "AGENTS.md.awl-refused")) and not os.path.exists(os.path.join(t.d, "AGENTS.md")), os.listdir(t.d))
+
+    for full, box in ((0, ""), (1, "off")):
+        t = Tui([{"content": "never"}], AWL_FULL=str(full), AWL_SANDBOX=box)
+        t.send("!sleep 5%d.25 & %s\r" % (n, asleep))
+        stopped("after a panic while a command of the user's runs, %s, AWL_SANDBOX=%s: " % ("full screen" if full else "inline", box or "unset"), t, "\x1b[D", both())
+
+    answers = [{"delay": 20, "content": "never"}] * 2  # awl's own reply and its subagent's
+    t = Tui([bash_calls({"command": "sleep 5%d.25 & %s" % (n, asleep), "background": True}), {"tool_calls": [{"name": "agent", "arguments": {"prompt": "count", "background": True}}]}, *answers], AWL_SANDBOX="off")
+    t.send("go\r")
+    stopped("after a panic beside a background agent: ", t, "\x1b[D", both() and t.until("step 3") and len(t.reqs()) >= 4)
+
+    t = Tui([{"delay": 1.5, **bash_calls("echo ran")}, {"content": "never"}], run=("bash", "--norc", "--noprofile", "-i"), AWL=AWL, PS1="sh\u203a ", INPUTRC="/dev/null", AWL_SANDBOX="off")
+    t.send('"$AWL"; echo status-$?\r')
+    t.until("\x1b[?1004h")
+    awl = int(subprocess.run(["pgrep", "-P", str(t.pid)], capture_output=True, text=True).stdout.split()[0])
+    t.send("go\r")
+    t.until("WORKING")
+    t.send("\x1a")
+    t.until("Stopped")
+    t.out = b""
+    t.send("bg\r", 0.3)
+    ends(t, awl, "")
+    check("after a panic in the background of a shell: the cause, and no mode of the shell's line is touched", fails_at in t.out and b"\x1b[?2004l\x1b[?1004l\x1b[?7h" not in t.out and b"\x1b[J" not in t.out[t.out.rfind(b"panic") - 40:], t.out[-400:])
+    t.close()
+
+    a, b = pty.openpty()
+    sp = os.path.join(tempfile.mkdtemp(), "s.json")
+    json.dump(turns(asleep), open(sp, "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
+    p = subprocess.Popen([AWL, "-p", "go"], cwd=os.path.dirname(sp), env=dict(env, AWL_URL="http://127.0.0.1:" + srv.stdout.readline().decode().strip(), AWL_MODE="auto", AWL_SANDBOX="off", XDG_STATE_HOME=os.path.dirname(sp)), stdin=b, stdout=b, stderr=b)
+    try:
+        ran = both()
+        little(p.pid)
+        subprocess.run(["pkill", "-f", "^sleep 6%d[.]25$" % n])
+        status = p.wait(8)
+        said = os.read(a, 65536)
+        check("after a panic of awl -p at a terminal: exit 134, the cause and nothing for the terminal", status == 134 and said.endswith(fails_at) and b"\x1b[?" not in said, (status, said))
+        check("... and its background job is stopped", ran and left() == "", left())
+    finally:
+        subprocess.run(["pkill", "-9", "-f", "^sleep [56]%d[.]25$" % n])
+        os.close(a)
+        os.close(b)
+        srv.kill()
+
+    if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode:
+        print("skip after a panic: a full disk (no user namespaces for a small tmpfs)")
+        return
+    # the disk is full until `room` is there; what is on it goes away with the last process that sees it, so it is copied
+    disk = """mkdir state && mount -t tmpfs -o size=64k tmpfs state && head -c 32000 /dev/zero >state/filler
+(trap '' HUP; until [ -e room ]; do sleep 0.05; done; rm state/filler; touch made; until [ -e over ]; do sleep 0.05; done; cp state/awl/sessions/*.jsonl part; mv part copy) &
+exec "$0" "$@\""""
+    reply = "".join("line %d of the reply\n" % i for i in range(1800))
+    t = Tui([{"content": reply}], run=("unshare", "-Urm", "sh", "-c", disk, AWL), AWL_SANDBOX="off")
+    t.send("go\r")
+    held = t.until("not being saved", 8) and t.until("line 1799 of")
+    at = lambda name: os.path.join(t.d, name)
+
+    def there(name):
+        end = time.time() + 5
+        while not os.path.exists(at(name)) and time.time() < end:
+            time.sleep(0.02)
+        return os.path.exists(at(name))
+    open(at("room"), "w").close()
+    room = there("made")
+    status = ends(t, t.pid, "\x1b[D")
+    open(at("over"), "w").close()
+    kept = open(at("copy")).read() if there("copy") else ""
+    lines = [x for x in kept.split("\n") if '"role":"assistant"' in x]
+    try:
+        whole = len(lines) == 1 and kept.endswith("\n") and json.loads(lines[0])["content"].strip() == reply.strip()
+    except ValueError:
+        whole = False
+    check("after a panic: what a full disk had held back is in the session file, now that there is room", held and room and status == 134 and whole, (held, room, status, len(kept), kept[-200:]))
+    t.srv.kill()
+
+
+after_a_panic()
 
 
 def quit_signals():

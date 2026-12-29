@@ -28,7 +28,7 @@ pub const panic = std.debug.FullPanic(panicked);
 pub const std_options: std.Options = .{ .enable_segfault_handler = false, .signal_stack_size = null };
 var own_pid: linux.pid_t = 0;
 var first_panic: ?[]const u8 = null;
-var put_back: *const fn () void = &tui.restore;
+var after_panic: []const *const fn () void = &.{ &tui.restore, &tui.everythingOff, &sayCause, &session.writeLate, &tools.stopForeground, &tools.killJobs };
 fn panicked(msg: []const u8, from: ?usize) noreturn {
     if (first_panic == null) contain.goBack(msg);
     if (@import("builtin").mode == .Debug) std.debug.defaultPanic(msg, from);
@@ -36,15 +36,19 @@ fn panicked(msg: []const u8, from: ?usize) noreturn {
 }
 
 fn shortPanic(msg: []const u8, _: ?usize) noreturn {
-    const cause = first_panic orelse msg;
-    if (first_panic == null) {
-        first_panic = msg;
-        if (linux.getpid() == own_pid) put_back();
+    ui.crashed = true;
+    if (linux.getpid() != own_pid) after_panic = if (first_panic == null) &.{&sayCause} else &.{};
+    first_panic = first_panic orelse msg;
+    while (after_panic.len > 0) {
+        const step = after_panic[0];
+        after_panic = after_panic[1..];
+        step();
     }
-    sys.writeAll(sys.stderr, "awl: panic: ") catch {};
-    sys.writeAll(sys.stderr, cause) catch {};
-    sys.writeAll(sys.stderr, "\n") catch {};
     sys.exit(134);
+}
+
+fn sayCause() void {
+    for ([_][]const u8{ "awl: panic: ", first_panic.?, "\n" }) |s| sys.show(sys.stderr, s);
 }
 
 fn notSaved() void {
@@ -185,7 +189,6 @@ fn takeArg(arg: [*:0]const u8) []const u8 {
 }
 
 pub fn main(init: std.process.Init.Minimal) u8 {
-    own_pid = linux.getpid();
     sys.exit(run(init));
 }
 
@@ -208,6 +211,7 @@ fn run(init: std.process.Init.Minimal) u8 {
 
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "acp")) return @import("acphost.zig").main(argv[2..], version);
 
+    own_pid = linux.getpid();
     var prompt: ?[]const u8 = null;
     var resume_path: ?[]const u8 = null;
     var cont = false;
@@ -746,12 +750,33 @@ pub fn gatewayKey(buf: []u8) ?[]const u8 {
     return if (k.len > 0) k else null;
 }
 
-fn panicsToo() void {
-    sys.writeAll(sys.stderr, "restored\n") catch unreachable;
-    shortPanic("second", null);
+fn panicking(comptime name: []const u8) fn () void {
+    return struct {
+        fn step() void {
+            sys.show(sys.stderr, name ++ "\n");
+            shortPanic("not the first", null);
+        }
+    }.step;
 }
 
-test "a panic puts the terminal back once, in awl's own process alone, and says the first cause" {
+test "after a panic each step runs once in awl's own process alone, whatever panics on the way, and the first cause is said" {
+    const Child = struct {
+        fn panics() void {
+            const pid = linux.fork();
+            if (pid == 0) shortPanic("in a child", null);
+            var status: u32 = 0;
+            _ = linux.wait4(@intCast(pid), &status, 0, null);
+            if (linux.W.EXITSTATUS(status) == 134) sys.show(sys.stderr, "forked\n");
+        }
+        fn notes() void {
+            ui.drawNow();
+            ui.note("moved {s}, {d}", .{ "a\x1b[Jb", 7 });
+            ui.raw("a row");
+        }
+        fn draws() void {
+            sys.show(sys.stderr, "drawn\n");
+        }
+    };
     for ([_]bool{ true, false }) |own| {
         var p: [2]i32 = undefined;
         _ = try sys.check(linux.pipe2(&p, .{ .CLOEXEC = true }));
@@ -760,15 +785,17 @@ test "a panic puts the terminal back once, in awl's own process alone, and says 
         if (pid == 0) {
             _ = linux.dup2(p[1], sys.stderr);
             own_pid = if (own) linux.getpid() else linux.getppid();
-            put_back = &panicsToo;
+            _ = linux.dup2(p[1], sys.stdout);
+            ui.quiet, ui.color, ui.busy, ui.redraw = .{ false, true, true, &Child.draws };
+            after_panic = &.{ &panicking("restored"), &sayCause, &panicking("written"), &Child.panics, &Child.notes, &panicking("stopped") };
             shortPanic("first", null);
         }
         sys.close(p[1]);
-        var b: [64]u8 = undefined;
+        var b: [128]u8 = undefined;
         const said = b[0..try sys.fill(p[0], &b)];
         var status: u32 = 0;
         _ = try sys.check(linux.wait4(@intCast(pid), &status, 0, null));
-        try std.testing.expectEqualStrings(if (own) "restored\nawl: panic: first\n" else "awl: panic: first\n", said);
+        try std.testing.expectEqualStrings(if (own) "restored\nawl: panic: first\nwritten\nforked\nmoved a [Jb, 7\na row\x1b[0m\nstopped\n" else "awl: panic: first\n", said);
         try std.testing.expectEqual(134, linux.W.EXITSTATUS(status));
     }
 }
