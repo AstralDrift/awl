@@ -133,9 +133,6 @@ same run: 3.7 MB, 7 ms to the first request, 2.6 MB while it waits for you, 14 M
 [docs/comparison.md](docs/comparison.md) has how each number was measured, and older, smaller tests beside Oppi, goose
 and OpenCode.
 
-**On all 113 tasks of DeepSWE v1.0**, with the same 4-bit Muse Glimmer 1.5, awl v0.8.0 solved 63.7% in one run; Pi's three published
-runs average 67.8%. One run is too few to say which is better. [Details](docs/comparison.md#all-of-deepswe-beside-pis-published-result).
-
 ## More
 
 - **Use it:** [every key and command](docs/using.md), [settings and MCP servers](docs/settings.md),
