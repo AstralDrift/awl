@@ -830,6 +830,7 @@ test {
     _ = @import("tools_test.zig");
     _ = @import("gonames_test.zig");
     _ = @import("calls_test.zig");
+    _ = @import("ui_test.zig");
     _ = @import("callview_test.zig");
     _ = @import("screen_test.zig");
     _ = @import("acp_test.zig");

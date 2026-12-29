@@ -1893,6 +1893,7 @@ pub var stop: ?*const fn () bool = null;
 
 /// The last run, for the summary line and notifications.
 pub var run_secs: f64 = 0;
+var run_speed: @import("log.zig").Speed = .{};
 
 /// One run: from a prompt until the model stops, is stopped or fails. Its `end` record says how.
 pub fn run() Outcome {
@@ -1902,6 +1903,7 @@ pub fn run() Outcome {
     const halted = stopped or (!addMcpTools() and stop != null) or (if (stop) |f| f() else false);
     const files0 = tools.files_changed.n;
     const used0 = token_use;
+    run_speed = .{};
     var o = if (halted) notStarted() else runSteps();
     if (o == .failed and answerKept(false)) o = answerStands(@import("summary.zig").lastError());
     const printed = put_off and ui.oneshot;
@@ -1918,7 +1920,13 @@ pub fn run() Outcome {
         .cancelled => .stopped,
         .max_steps => .steps,
         inline else => |x| @field(ui.End, @tagName(x)),
-    }, run_secs, tools.files_changed.n - files0, std.fmt.bufPrint(&lb, "context {d}.{d}k{s} · {s}", .{ used / 1000, used % 1000 / 100, of, usageShort(token_use.since(used0), &ub) }) catch "");
+    }, run_secs, tools.files_changed.n - files0, .{
+        .model = cfg.model,
+        .mode = tools.modeName(tools.mode),
+        .rate = run_speed.rate(),
+        .context = std.fmt.bufPrint(&lb, "context {d}.{d}k{s}", .{ used / 1000, used % 1000 / 100, of }) catch "",
+        .tokens = usageShort(token_use.since(used0), &ub),
+    });
     if (session.event(.end, sys.wallMs())) |w| {
         w.print(",\"outcome\":\"{s}\",\"ms\":{d}", .{ @tagName(o), (sys.nowNs() - t0) / std.time.ns_per_ms });
         if (o == .failed) {
@@ -3548,6 +3556,10 @@ var req_purpose: []const u8 = "";
 fn requestRecord(t_wall: i64, t0: u64, use: ?Usage, err: ?llm.Error) void {
     const used: Usage = use orelse .{};
     const got = turn.first_ns > t0;
+    const hidden = turn.reasoning_bytes < turn.reasoning_tokens;
+    if (got and used.estimated == 0 and !std.mem.eql(u8, req_purpose, "ask")) {
+        run_speed.add((sys.nowNs() - t0) / std.time.ns_per_ms, (turn.first_ns - t0) / std.time.ns_per_ms, (turn.last_ns - t0) / std.time.ns_per_ms, used.output, hidden);
+    }
     ui.requestFacts(.{
         .purpose = req_purpose,
         .in = used.input,
@@ -3558,6 +3570,7 @@ fn requestRecord(t_wall: i64, t0: u64, use: ?Usage, err: ?llm.Error) void {
         .ms = (sys.nowNs() - t0) / std.time.ns_per_ms,
         .first_ms = if (got) (turn.first_ns - t0) / std.time.ns_per_ms else null,
         .last_ms = if (got) (turn.last_ns - t0) / std.time.ns_per_ms else 0,
+        .hidden = hidden,
         .failed = if (err) |e| @errorName(e) else null,
     });
     const w = session.event(.request, t_wall) orelse return;
@@ -3573,7 +3586,7 @@ fn requestRecord(t_wall: i64, t0: u64, use: ?Usage, err: ?llm.Error) void {
         // a token): the first token streamed is not the first generated, so the viewer times it whole.
         if (turn.reasoning_tokens > 0) {
             w.print(",\"reasoning_tokens\":{d}", .{turn.reasoning_tokens});
-            if (turn.reasoning_bytes < turn.reasoning_tokens) w.add(",\"reasoning_hidden\":true");
+            if (hidden) w.add(",\"reasoning_hidden\":true");
         }
     }
     if (err) |e| {

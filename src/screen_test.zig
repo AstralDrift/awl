@@ -19,7 +19,7 @@ fn end(was: bool) void {
 
 fn transcriptWithoutColors() []const u8 {
     const S = struct {
-        var b: [1 << 16]u8 = undefined;
+        var b: [1 << 20]u8 = undefined;
     };
     const all = screen.all();
     var n: usize = 0;
@@ -170,4 +170,194 @@ test "each line keeps its call when a long prompt over it opens and folds" {
         for ([_]u32{ 0, 7, 7, 0, 0 }, n - 5..) |id, l| try t.expectEqual(id, screen.ownerOf(l));
         if (i < 4) ui.toggleFold(no);
     }
+}
+
+fn settleEarlier() void {
+    const tools = @import("tools.zig");
+    const S = struct {
+        var b = @import("buf.zig").Buf.init(4 << 20);
+    };
+    tools.said_to = null;
+    tools.verdict = .{};
+    tools.notes.truncate(0);
+    ui.busy = false;
+    ui.capture = &S.b;
+    defer ui.capture = null;
+    ui.tool("bash", "");
+    ui.toolOutput("", true, 0);
+    S.b.truncate(0);
+}
+
+const Compact = struct {
+    was: bool,
+    view: ui.View,
+    think: ui.ThinkView,
+
+    fn begin() Compact {
+        settleEarlier();
+        const c = Compact{ .was = start(), .view = ui.view, .think = ui.think_view };
+        ui.setView(.compact);
+        ui.above = .blank;
+        ui.newTurn();
+        return c;
+    }
+
+    fn done(c: Compact) void {
+        ui.gap();
+        ui.busy = false;
+        ui.setView(c.view);
+        ui.think_view = c.think;
+        ui.above = .blank;
+        @import("steps.zig").forget();
+        end(c.was);
+    }
+};
+
+fn step(name: []const u8, text: []const u8, out: []const u8, ok: bool) void {
+    ui.tool(name, text);
+    ui.toolOutput(out, ok, 0);
+}
+
+fn say(text: []const u8) void {
+    ui.content(text);
+    ui.endMessage();
+}
+
+fn expectRows(want: []const u8) !void {
+    var b: [1 << 16]u8 = undefined;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, transcriptWithoutColors(), '\n');
+    while (it.next()) |l| {
+        const r = std.mem.trimEnd(u8, l, " ");
+        @memcpy(b[n..][0..r.len], r);
+        b[n + r.len] = '\n';
+        n += r.len + 1;
+    }
+    try t.expectEqualStrings(want, b[0 .. n - 1]);
+}
+
+fn lineWith(what: []const u8) !usize {
+    var it = std.mem.splitScalar(u8, transcriptWithoutColors(), '\n');
+    var i: usize = 0;
+    while (it.next()) |l| : (i += 1) if (std.mem.indexOf(u8, l, what) != null) return i;
+    return error.NotShown;
+}
+
+fn foldAt(what: []const u8) !usize {
+    return screen.foldOn(try lineWith(what)) orelse error.NotFolded;
+}
+
+test "compact, full screen: finished steps fold into one row when text comes, and open in place with their calls" {
+    const c = Compact.begin();
+    defer c.done();
+    say("Look first.");
+    step("bash", "make one", "", true);
+    ui.reasoning("Then the second one.");
+    step("bash", "make two", "", true);
+    try has("run      make one");
+    try t.expect(std.mem.indexOf(u8, transcriptWithoutColors(), "thought") == null);
+    say("Both are built.");
+    const folded = " ● Look first.\n\n + 2 commands, 1 thought\n\n ● Both are built.\n";
+    try expectRows(folded);
+    const no = try foldAt("2 commands");
+    for (0..3) |_| {
+        ui.toggleFold(no);
+        try expectRows(" ● Look first.\n\n - 2 commands, 1 thought\n ✓ run      make one\n · thought  Then the second one.\n ✓ run      make two\n\n ● Both are built.\n");
+        const kept = @import("calls.zig");
+        for ([_][]const u8{ "make one", "Then the second one.", "make two" }) |what| {
+            const id = screen.ownerOf(try lineWith(what));
+            const call = kept.get(kept.index(id) orelse return error.NoCall);
+            try t.expectEqualStrings(what, if (call.thought) call.output else call.input);
+        }
+        try t.expectEqual(0, screen.ownerOf(try lineWith("2 commands")));
+        try t.expectEqual(0, screen.ownerOf(try lineWith("Both are built")));
+        ui.toggleFold(no);
+        try expectRows(folded);
+    }
+}
+
+test "compact, full screen: a failure and a lone step stay as they are, and end the stretch before them" {
+    const c = Compact.begin();
+    defer c.done();
+    step("read", "a.zig", "x", true);
+    step("bash", "rg x", "a.zig:1", true);
+    step("bash", "make", "it broke\n[exit 2]", false);
+    step("bash", "make again", "", true);
+    say("Done.");
+    try has(" + 1 read, 1 search");
+    try has(" ✗ run      make ");
+    try has("     it broke");
+    try has(" ✓ run      make again");
+    const broke = try lineWith("it broke");
+    const again = try lineWith("make again");
+    try t.expect(try lineWith("1 read") < broke);
+    try t.expect(broke < again);
+}
+
+test "compact, full screen: text that streams after a fold is not cut when it turns out to be a remark" {
+    const c = Compact.begin();
+    defer c.done();
+    ui.busy = true;
+    step("bash", "one", "", true);
+    step("bash", "two", "", true);
+    ui.content("Now the ");
+    ui.toggleFold(try foldAt("2 commands"));
+    ui.content("**next** part.");
+    step("bash", "three", "", true);
+    ui.reasoning("Nearly there.");
+    say("All of it is in.");
+    try has("Now the next part.");
+    try expectRows(" - 2 commands\n ✓ run      one\n ✓ run      two\n\n   Now the next part.\n\n + 1 command, 1 thought\n\n ● All of it is in.\n");
+}
+
+test "steps fold in the compact view of full screen alone, and not when the view changes on the way" {
+    for ([_]ui.View{ .normal, .detailed, .behind, .compact }) |v| {
+        const c = Compact.begin();
+        defer c.done();
+        step("bash", "one", "", true);
+        if (v != .compact) ui.setView(v);
+        step("bash", "two", "", true);
+        if (v != .compact) ui.setView(.compact);
+        say("Done.");
+        const folded = std.mem.indexOf(u8, transcriptWithoutColors(), "+ 2 commands") != null;
+        try t.expectEqual(v == .compact, folded);
+        try t.expectEqual(v != .compact, std.mem.indexOf(u8, transcriptWithoutColors(), "run      two") != null);
+    }
+}
+
+test "leaving full screen every folded stretch is printed open, and prompts are folded" {
+    const c = Compact.begin();
+    defer c.done();
+    ui.userEcho(.{ .bytes = nine });
+    ui.toggleFold(try newestFold());
+    for (0..3) |i| {
+        step("bash", ([_][]const u8{ "a1", "b1", "c1" })[i], "", true);
+        step("bash", ([_][]const u8{ "a2", "b2", "c2" })[i], "", true);
+        say("Next.");
+    }
+    try t.expect(std.mem.indexOf(u8, transcriptWithoutColors(), "run      a1") == null);
+    ui.toggleFold(try foldAt("2 commands"));
+    ui.openSteps();
+    ui.closeFolds();
+    for ([_][]const u8{ "a1", "a2", "b1", "b2", "c1", "c2" }) |what| try has(what);
+    try has("Show more");
+    try t.expect(std.mem.indexOf(u8, transcriptWithoutColors(), "+ 2 commands") == null);
+}
+
+test "a steps fold outlasts any number of prompts, and with no fold left the steps stay printed" {
+    const c = Compact.begin();
+    defer c.done();
+    step("bash", "one", "", true);
+    step("bash", "two", "", true);
+    say("Done.");
+    const no = try foldAt("2 commands");
+    for (0..screen.max_folds) |_| ui.userEcho(.{ .bytes = nine });
+    ui.toggleFold(no);
+    try has("run      two");
+    step("bash", "three", "", true);
+    step("bash", "four", "", true);
+    say("Done.");
+    const four = try lineWith("run      four");
+    try t.expectEqual(null, screen.foldOn(four - 2));
+    try t.expectEqual(try lineWith("run      three") + 1, four);
 }

@@ -186,6 +186,7 @@ fn enterFull() void {
 /// Back to the normal screen, and print there what was shown, so it stays in the scrollback.
 fn leaveFull() void {
     if (!screen.on) return;
+    ui.openSteps();
     ui.closeFolds();
     screen.on = false;
     ui.redraw = null;

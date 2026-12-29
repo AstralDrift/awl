@@ -48,7 +48,14 @@ const out = dash.out;
 
 pub fn newest() u32 {
     if (ui.runningCall()) |c| return c.id;
-    return if (calls.beside(calls.count(), .before)) |i| calls.get(i).id else 0;
+    var thought: u32 = 0;
+    var i = calls.count();
+    while (calls.beside(i, .before)) |k| : (i = k) {
+        const c = calls.get(k);
+        if (!c.thought) return c.id;
+        if (thought == 0) thought = c.id;
+    }
+    return thought;
 }
 
 pub fn show(id: u32) bool {
@@ -147,6 +154,7 @@ fn labels(name: []const u8) Names {
     if (eq(u8, name, "propose_plan")) return .{ "plan", "answer" };
     if (eq(u8, name, "fetch")) return .{ "address", "text" };
     if (eq(u8, name, "todo")) return .{ "progress", "plan" };
+    if (eq(u8, name, "thought")) return .{ "", "thought" };
     return .{ "arguments", "result" };
 }
 
@@ -376,7 +384,7 @@ fn title(b: *Buf, w: usize) void {
         .mark = call.mark.get(),
         .role = call.role,
         .verb = call.verb.get(),
-        .text = std.fmt.bufPrint(&pb, "call {d} of {d}", .{ at[0], at[1] }) catch "",
+        .text = std.fmt.bufPrint(&pb, "step {d} of {d}", .{ at[0], at[1] }) catch "",
         .text_role = .quiet,
         .result = &.{.{ .s = if (running) "running" else call.result.get(), .role = if (call.role == .bad or call.role == .you) call.role else .quiet }},
         .ms = call.ms,

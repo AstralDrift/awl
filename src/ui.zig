@@ -340,14 +340,58 @@ fn styBold(r: look.Role) []const u8 {
 pub const Entry = enum { blank, row, open };
 pub var above: Entry = .blank;
 fn sep(next: Entry) void {
+    closeSteps();
+    stepsApart(next);
+}
+
+fn stepsApart(next: Entry) void {
     if (said_end) settleSaid(.answer);
     if (above != .blank and !(above == .row and next == .row)) put("\n");
     above = next;
 }
 
+const steps = @import("steps.zig");
+
+fn foldsSteps() bool {
+    return screen.on and view == .compact and color and capture == null and !oneshot;
+}
+
+fn closeSteps() void {
+    defer steps.reset();
+    if (!foldsSteps() or !steps.worthFolding()) return;
+    stash(sys.stdout);
+    const no = calls_kept.nextNo();
+    steps.keep(no);
+    var b = Buf.init(64 << 10);
+    defer b.free();
+    var owners = Buf.init(64);
+    defer owners.free();
+    if (!steps.draw(no, false, color, sys.termCols(), &b, &owners) or !screen.foldLast(steps.onScreen(), no, b.items())) steps.dropLast();
+}
+
+fn toggleSteps(no: usize, open: bool) bool {
+    var b = Buf.init(2 << 20);
+    defer b.free();
+    var owners = Buf.init(4 * steps.max_steps + 4);
+    defer owners.free();
+    if (!steps.draw(no, open, color, sys.termCols(), &b, &owners)) return false;
+    screen.setSteps(no, b.items(), owners.items(), open);
+    return true;
+}
+
+pub fn openSteps() void {
+    stash(sys.stdout);
+    var i: usize = 0;
+    while (steps.numberAt(i)) |no| : (i += 1) {
+        if (!screen.isOpen(no)) _ = toggleSteps(no, true);
+    }
+    steps.forget();
+}
+
 pub fn gap() void {
     if (oneshot) return;
     begin();
+    closeSteps();
     if (above == .blank) return;
     put("\n");
     above = .blank;
@@ -557,6 +601,7 @@ pub fn viewThink(v: View) ThinkView {
 
 pub fn setView(v: View) void {
     view = v;
+    steps.reset();
     setThink(viewThink(v));
     draft_changed = true;
 }
@@ -593,6 +638,7 @@ var think_text: fit.Stream = .{};
 
 /// A new turn: forget the last one's thoughts.
 pub fn newTurn() void {
+    steps.reset();
     thoughts.reset();
     thought_n = 0;
     thought_open = false;
@@ -1506,9 +1552,17 @@ fn stateLine(b: *Buf, w: usize) void {
     ruled(b, @min(ledger.measure(w + 1), @as(usize, if (sys.termRows() > 8) 103 else 40)), word, role, true, if (s.len > 0) s[" · ".len..] else "", time);
 }
 
+fn ruledRoom(m: usize) usize {
+    return m -| @as(usize, if (m < 24) 1 else 10);
+}
+
+fn ruledHead(word: []const u8, chip: bool) usize {
+    return word.len + @as(usize, if (chip) 5 else 9);
+}
+
 fn ruled(b: *Buf, m: usize, word: []const u8, role: look.Role, chip: bool, about: []const u8, clock: []const u8) void {
     const time = if (m < 24) "" else clock;
-    const most = m -| @as(usize, if (m < 24) 1 else 10);
+    const most = ruledRoom(m);
     var l = Buf.init(4096);
     defer l.free();
     if (chip) l.print("  {s} {s} {s}", .{ look.chip(role), word, reset() }) else l.print("   {s}── {s}{s}", .{ sty(.faint), styBold(role), word });
@@ -1784,12 +1838,35 @@ fn endThinking() void {
     if (think_view == .full and !bol) put("\n");
     bol = true;
     think_text = .{};
+    row_id = keepThought(ms);
+    defer endRows();
+    const shows = (ms >= 1000 or think_view == .full) and !(view == .compact and think_view == .off);
+    if (foldsSteps() and !shows) {
+        var b = Buf.init(64 << 10);
+        defer b.free();
+        ledger.row(&b, thoughtRow(ms, false), sys.termCols());
+        if (row_id != 0 and !steps.add(.{ .kind = .thought, .id = row_id, .row = b.items(), .ms = ms, .printed = false })) closeSteps();
+    }
     if (view == .compact and think_view == .off) return; // the timer line showed that it thinks
     if (ms < 1000 and think_view != .full) return;
     const hint = think_view != .full and !thought_hinted and !think_chosen;
     thought_hinted = thought_hinted or hint;
+    if (foldsSteps() and think_view != .full) return printStep(thoughtRow(ms, hint), .thought, 0, 0);
     if (think_view != .full) sep(.row);
-    printRow(.{ .verb = "thought", .text = if (think_view == .peek) gist.newest() else "", .text_role = .quiet, .italic = true, .result = if (hint) &.{.{ .s = "Ctrl-O shows more" }} else &.{}, .ms = ms });
+    printRow(thoughtRow(ms, hint));
+}
+
+fn thoughtRow(ms: u64, hint: bool) ledger.Row {
+    const text = if (think_view == .peek or foldsSteps()) gist.newest() else "";
+    return .{ .verb = "thought", .text = text, .text_role = .quiet, .italic = true, .result = if (hint) &.{.{ .s = "Ctrl-O shows more" }} else &.{}, .ms = ms, .color = color };
+}
+
+fn printStep(r: ledger.Row, kind: steps.Kind, plus: usize, minus: usize) void {
+    stepsApart(.row);
+    printRow(r);
+    const step_ = steps.Step{ .kind = kind, .id = row_id, .row = row_buf.items(), .ms = r.ms orelse 0, .plus = plus, .minus = minus };
+    if (steps.add(step_)) return;
+    steps.reset();
 }
 
 pub var started = false; // has this message printed any text yet
@@ -1838,6 +1915,20 @@ fn KeptUpTo(comptime most: usize) type {
 var long_prompts: KeptUpTo(screen.max_folds) = .{};
 
 const calls_kept = @import("calls.zig");
+
+fn keepThought(ms: u64) u32 {
+    const all = std.mem.trimEnd(u8, thoughts.items()[thought_at..], " \t\r\n");
+    if (all.len == 0) return 0;
+    var b = Buf.init(2 * calls_kept.thought_cap);
+    defer b.free();
+    b.add(cut(all, calls_kept.thought_cap));
+    if (redact.on) b.truncate(redact.scan(b.items()).len);
+    const own = b.len;
+    if (all.len > calls_kept.thought_cap) b.print("\n[the first {d} KB of {d}; /think last prints all of it until the next turn]", .{ calls_kept.thought_cap >> 10, all.len >> 10 });
+    const id = calls_kept.nextId();
+    _ = calls_kept.add(.{ .id = id, .name = .of("thought"), .verb = .of("thought"), .mark = .of("·"), .ms = ms, .thought = true, .output = b.items(), .own = .{ 0, own } }, false);
+    return id;
+}
 
 pub fn keepPrompt(text: []const u8) void {
     _ = calls_kept.add(.{ .output = text }, false);
@@ -1902,6 +1993,7 @@ pub fn content(s0: []const u8) void {
     endThinking();
     if (first and !oneshot) {
         if (said_on) settleSaid(.answer);
+        closeSteps();
         said_above = above;
         if (color and busy and capture == null) {
             stash(sys.stdout);
@@ -3076,8 +3168,16 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     const whole = r.more.len > 0 and inFull();
     var open = whole or (inFull() and (total > 0 or std.mem.trim(u8, notes_, "\n").len > 0)) or (!ok and !none) or (mine and total > 0);
     if (change != null) open = whole or change_rows.len > 0 else if (ok and !mine and notices(own) > 0) open = true;
-    sep(if (open) .open else .row);
-    printRow(r);
+    if (foldsSteps() and !open and !mine) {
+        const c = if (change) |*x| x.facts else difft.Facts{};
+        if (stepKind(name, r.verb)) |k| printStep(r, k, c.plus, c.minus) else {
+            sep(.row);
+            printRow(r);
+        }
+    } else {
+        sep(if (open) .open else .row);
+        printRow(r);
+    }
     if (whole) {
         var it = std.mem.splitScalar(u8, std.mem.trim(u8, tool_text.items(), "\n"), '\n');
         while (it.next()) |l| outLine(l, .quiet, true);
@@ -3131,6 +3231,16 @@ pub fn toolOutput(text: []const u8, ok: bool, ms: u64) void {
     var i: usize = 0;
     while (it.next()) |l| : (i += 1) if (std.mem.indexOfScalar(usize, lines_, i) != null) outLine(l, .text, false);
     if (total > lines_.len) more(lines_.len, total, keepCall(r, text, body, ok, true)) else _ = keepCall(r, text, body, ok, false);
+}
+
+fn stepKind(name: []const u8, verb: []const u8) ?steps.Kind {
+    const eq = std.mem.eql;
+    if (eq(u8, name, "question") or eq(u8, name, "propose_plan")) return null;
+    if (eq(u8, name, "edit") or eq(u8, name, "write")) return .edit;
+    if (eq(u8, name, "bash")) return if (eq(u8, verb, "search")) .search else .command;
+    if (eq(u8, name, "read")) return .read;
+    if (eq(u8, name, "agent")) return .subagent;
+    return .call;
 }
 
 fn more(shown: usize, total: usize, no: usize) void {
@@ -3274,7 +3384,7 @@ fn outRow(s: []const u8, w: usize) []const u8 {
 
 /// Behind the scenes, after a model request: its tokens, the share the server had cached, how full the
 /// context is, the time to the first token and in all, and the speed between the first and the last.
-pub fn requestFacts(r: struct { purpose: []const u8, in: u64, cached: u64, out: u64, estimated: bool, limit: u64, ms: u64, first_ms: ?u64, last_ms: u64, failed: ?[]const u8 }) void {
+pub fn requestFacts(r: struct { purpose: []const u8, in: u64, cached: u64, out: u64, estimated: bool, limit: u64, ms: u64, first_ms: ?u64, last_ms: u64, hidden: bool, failed: ?[]const u8 }) void {
     if (view != .behind or oneshot) return;
     begin();
     const tokens = @import("agent.zig").fmtTokens;
@@ -3288,7 +3398,7 @@ pub fn requestFacts(r: struct { purpose: []const u8, in: u64, cached: u64, out: 
     if (r.out > 0) o.print("  {s}{s} out", .{ about, tokens(r.out, &tb) });
     if (r.limit > 0 and r.in > 0) o.print("  context {d}%", .{(r.in + r.out) * 100 / r.limit});
     if (r.first_ms) |f| o.print("  first {d:.2}s", .{@as(f64, @floatFromInt(f)) / 1e3});
-    if (r.first_ms) |f| if (r.out > 1 and r.last_ms > f) o.print("  {d} tok/s", .{r.out * 1000 / (r.last_ms - f)});
+    if (r.first_ms) |f| if (!r.estimated) if (@import("log.zig").tokRate(r.ms, f, r.last_ms, r.out, r.hidden)) |v| o.print("  {d} tok/s", .{v});
     sep(.row);
     printRow(.{ .role = if (r.failed != null) .you else .quiet, .verb = if (r.purpose.len > 0 and r.purpose.len < 9) r.purpose else "model", .text = o.items(), .text_role = .quiet, .ms = r.ms });
     flush();
@@ -3303,7 +3413,30 @@ fn cut(s: []const u8, w: usize) []const u8 {
 
 pub const End = enum { done, stopped, failed, steps, deadline, budget };
 
-pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
+pub const By = struct {
+    model: []const u8 = "",
+    mode: []const u8 = "",
+    rate: ?u64 = null,
+    context: []const u8 = "",
+    tokens: []const u8 = "",
+
+    pub fn add(by: By, b: *Buf, room: usize) void {
+        var rb: [32]u8 = undefined;
+        const rate = if (by.rate) |v| std.fmt.bufPrint(&rb, "{d} tok/s", .{v}) catch "" else "";
+        const name = by.model[if (std.mem.lastIndexOfScalar(u8, by.model, '/')) |i| i + 1 else 0..];
+        var items = [_][]const u8{ fit.row(name, 32), by.mode, rate, by.context, by.tokens };
+        const model, const mode, const context = .{ 0, 1, 3 };
+        const start = b.len;
+        for ([_]?usize{ mode, context, model, null }) |least| {
+            b.truncate(start);
+            for (items) |x| if (x.len > 0) b.print("{s}{s}", .{ if (b.len > 0) " · " else "", x });
+            if (cellsOf(b.items()) <= room) return;
+            items[least orelse return] = "";
+        }
+    }
+};
+
+pub fn status(end: End, secs: f64, files: usize, by: By) void {
     if (oneshot) return;
     begin();
     var b = Buf.init(4096);
@@ -3316,20 +3449,27 @@ pub fn status(end: End, secs: f64, files: usize, extra: []const u8) void {
         b.print("{s}plan {d} of {d}", .{ if (b.len > 0) " · " else "", c[0], c[1] });
     }
     plan_moved = false;
-    if (view == .behind and extra.len > 0) b.print("{s}{s}", .{ if (b.len > 0) " · " else "", extra });
-    var tb: [16]u8 = undefined;
-    const time = if (secs < 9.95) ledger.secs(&tb, @intFromFloat(secs * 1000)) else ledger.clock(&tb, @intFromFloat(secs + 0.5));
-    var o = Buf.init(8192);
-    defer o.free();
     const good = end == .done;
-    ruled(&o, ledger.measure(sys.termCols()), switch (end) {
+    const word = switch (end) {
         .done => "done",
         .stopped => "STOPPED",
         .failed => "FAILED",
         .steps => "OUT OF STEPS",
         .deadline => "OUT OF TIME",
         .budget => "OUT OF TOKENS",
-    }, if (good) .ok else if (end == .failed) .bad else .you, !good, b.items(), time);
+    };
+    const m = ledger.measure(sys.termCols());
+    var shown = by;
+    if (view != .behind) {
+        shown.context = "";
+        shown.tokens = "";
+    }
+    shown.add(&b, ruledRoom(m) -| ruledHead(word, !good));
+    var tb: [16]u8 = undefined;
+    const time = if (secs < 9.95) ledger.secs(&tb, @intFromFloat(secs * 1000)) else ledger.clock(&tb, @intFromFloat(secs + 0.5));
+    var o = Buf.init(8192);
+    defer o.free();
+    ruled(&o, m, word, if (good) .ok else if (end == .failed) .bad else .you, !good, b.items(), time);
     retryOver(null);
     over = true;
     sep(.open);
@@ -3411,9 +3551,10 @@ pub fn lastCodeBlock(s: []const u8) ?[]const u8 {
 }
 
 pub fn expand(no: usize) void {
-    if (if (no > 0) long_prompts.find(no) else if (calls_kept.count() == 0 and long_prompts.n > 0) long_prompts.n - 1 else null) |i| return printPrompt(long_prompts.get(i), 0);
-    if (no == 0 and calls_kept.count() == 0) return note("no tool output yet", .{});
-    const c = if (no == 0) calls_kept.get(calls_kept.count() - 1) else calls_kept.numbered(no) orelse return note("no output {d}: it was not cut, or is too old", .{no});
+    const last = calls_kept.newestCall();
+    if (if (no > 0) long_prompts.find(no) else if (last == null and long_prompts.n > 0) long_prompts.n - 1 else null) |i| return printPrompt(long_prompts.get(i), 0);
+    if (no == 0 and last == null) return note("no tool output yet", .{});
+    const c = if (no == 0) calls_kept.get(last.?) else calls_kept.numbered(no) orelse return note("no output {d}: it was not cut, or is too old", .{no});
     begin();
     const diff_ = if (no > 0 or c.ok) c.cut_diff else "";
     const t = if (diff_.len > 0) diff_ else c.output;
@@ -3918,6 +4059,7 @@ fn echo(typed: marked.Text, in_full: bool) void {
 }
 
 fn openPrompt() void {
+    closeSteps();
     if (above != .blank) put("\n");
     above = .open;
 }
@@ -3931,6 +4073,7 @@ fn printPrompt(text: []const u8, fold: usize) void {
 
 pub fn toggleFold(no: usize) void {
     stash(sys.stdout);
+    if (toggleSteps(no, !screen.isOpen(no))) return;
     const i = long_prompts.find(no) orelse return note("this prompt is too old to open", .{});
     const text = long_prompts.get(i);
     const open = !screen.isOpen(no);
@@ -4027,6 +4170,7 @@ fn endPromptRow(b: *Buf, n: usize) void {
 /// One line printed as given (it carries its own colors).
 pub fn raw(s: []const u8) void {
     begin();
+    closeSteps();
     above = if (s.len == 0) .blank else .row;
     put(s);
     put(reset());

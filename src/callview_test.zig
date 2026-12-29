@@ -217,14 +217,14 @@ test "older and newer calls, to the one that runs; it becomes the finished call,
     ui.tool("bash", "third");
     const id = callview.newest();
     try tt.expect(callview.show(id));
-    try tt.expect(std.mem.indexOf(u8, rowOf(80, 24, 1), "call 3 of 3") != null and std.mem.indexOf(u8, rowOf(80, 24, 1), "running") != null);
+    try tt.expect(std.mem.indexOf(u8, rowOf(80, 24, 1), "step 3 of 3") != null and std.mem.indexOf(u8, rowOf(80, 24, 1), "running") != null);
     try key(.right);
     try key(.left);
     try tt.expectEqualStrings("   second", rowOf(80, 24, 3));
     try key(.left);
     try key(.left);
     try tt.expectEqualStrings("   first", rowOf(80, 24, 3));
-    try tt.expect(std.mem.indexOf(u8, rowOf(80, 24, 1), "call 1 of 3") != null);
+    try tt.expect(std.mem.indexOf(u8, rowOf(80, 24, 1), "step 1 of 3") != null);
     for (0..2) |_| try key(.right);
     try tt.expectEqualStrings("   third", rowOf(80, 24, 3));
     ui.toolOutput("finished", true, 0);
@@ -233,4 +233,79 @@ test "older and newer calls, to the one that runs; it becomes the finished call,
     calls.clear();
     try tt.expectEqualStrings("   finished", rowOf(80, 24, 6));
     try tt.expect(callview.feed(.esc) and callview.feed(.{ .ctrl = 24 }) and callview.feed(.{ .char = 'q' }));
+}
+
+fn think(text: []const u8) void {
+    ui.reasoning(text);
+    ui.endMessage();
+}
+
+test "a thought is a step of the window: the arrows reach it, whole, and its button copies it" {
+    const was = ui.color;
+    ui.color = true;
+    defer ui.color = was;
+    start();
+    defer stop();
+    ui.newTurn();
+    ui.tool("bash", "ls");
+    ui.toolOutput("a", true, 0);
+    think("\nStage the new file.\n\nThen remove\x1b[31m the old one.\n");
+    ui.tool("bash", "pwd");
+    ui.toolOutput("b", true, 0);
+    think("All is committed.");
+    try tt.expect(callview.show(callview.newest()));
+    try tt.expect(std.mem.indexOf(u8, rowOf(80, 24, 1), "step 3 of 4") != null and std.mem.indexOf(u8, rowOf(80, 24, 1), "run") != null);
+    try key(.left);
+    try tt.expect(std.mem.startsWith(u8, rowOf(80, 24, 1), " · thought  step 2 of 4"));
+    try tt.expect(std.mem.startsWith(u8, rowOf(80, 24, 2), " ── thought · 3 lines ─"));
+    try tt.expectEqualStrings("   Stage the new file.", rowOf(80, 24, 3));
+    try tt.expectEqualStrings("   Then remove the old one.", rowOf(80, 24, 5));
+    var clip: [256]u8 = undefined;
+    try tt.expectEqualStrings("Stage the new file.\n\nThen remove the old one.", try clickOn("o copy", 80, 24, &clip));
+    try key(.right);
+    try key(.right);
+    try tt.expectEqualStrings("   All is committed.", rowOf(80, 24, 3));
+}
+
+test "with no call yet the window opens on the last thought, and /expand prints outputs, never a thought" {
+    const was = ui.color;
+    ui.color = true;
+    defer ui.color = was;
+    start();
+    defer stop();
+    ui.newTurn();
+    try tt.expectEqual(0, callview.newest());
+    think("first");
+    think("the later thought");
+    try tt.expect(callview.show(callview.newest()));
+    try tt.expectEqualStrings("   the later thought", rowOf(80, 24, 3));
+    said.truncate(0);
+    ui.expand(0);
+    try tt.expect(said.len > 0 and std.mem.indexOf(u8, said.items(), "the later thought") == null);
+    ui.tool("bash", "ls");
+    ui.toolOutput("the listing", true, 0);
+    think("third");
+    said.truncate(0);
+    ui.expand(0);
+    try tt.expect(std.mem.indexOf(u8, said.items(), "the listing") != null and std.mem.indexOf(u8, said.items(), "third") == null);
+}
+
+test "a very long thought keeps its start and says so, and the calls before it stay" {
+    const was = ui.color;
+    ui.color = true;
+    defer ui.color = was;
+    start();
+    defer stop();
+    ui.newTurn();
+    ui.tool("bash", "ls");
+    ui.toolOutput("the listing", true, 0);
+    const call = callview.newest();
+    const long = try tt.allocator.alloc(u8, 1 << 20);
+    defer tt.allocator.free(long);
+    @memset(long, 'x');
+    think(long);
+    const c = calls.get(calls.count() - 1);
+    try tt.expectEqual(calls.thought_cap, c.own[1]);
+    try tt.expect(std.mem.indexOf(u8, c.output[c.own[1]..], "the first 256 KB of 1024") != null);
+    try tt.expect(callview.show(call));
 }
