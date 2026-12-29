@@ -555,6 +555,24 @@ and background agents. It updates live, groups what needs you first (**Needs you
 **Sessions**), and previews the selected one: its state, any question it is waiting on, and the
 end of its conversation. Wide terminals show the preview beside the list, narrow ones below it.
 
+       RUNNING
+     ▌ ⠹ port the parser                              12m 3s
+         4 of 7 · add the tests               +104 −4 · #528
+
+       SESSIONS
+       ○ README stats section                             2h
+         last turn 9m 40s                      +31 −2 · #527
+
+- **The second row of a session** says how far it is: the items finished in the model's checklist and the one in work
+  (without a checklist the step and what runs), what it wants to do when it needs you, how it ended, or how long
+  its last turn took. On the right stand the lines it added and removed, and its pull request. On a narrow list the
+  lines go first, then the pull request. A session with nothing to say has no second row.
+- **The preview** adds the step beside a checklist item, the branch, how full the context is, and the pull request's link.
+- **What is counted:** lines, by awl's own `write` and `edit`; what a shell command changed is not in them, and what
+  `/undo` puts back goes from them. The pull request is the last one that a command with `pr create` or `mr create`
+  (`gh`, `glab`) printed: awl asks no server, so it does not say whether it is open or merged, and one made on the
+  website or by an MCP tool is not shown. The branch is the one after the last command. Conversations from an awl
+  before this one, and runs of plain `awl -p`, have none of these.
 - **Background agents** run on their own while you keep working: `n` in the view, or `/bg TASK`
   at the prompt. Each is a separate `awl --bg` process with its own sandbox, using the current
   model and mode ([what it inherits](safety.md)). It keeps running if you close awl. It sends a desktop notification when it asks a question,

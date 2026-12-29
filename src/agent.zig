@@ -1954,6 +1954,7 @@ pub fn run() Outcome {
             w.add(",\"error\":");
             bufm.str(w, @import("summary.zig").lastError());
         }
+        if (@import("agents.zig").enabled) @import("glance.zig").now().add(w, .over);
         session.eventEnd();
     }
     return o;

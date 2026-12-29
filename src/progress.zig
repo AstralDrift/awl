@@ -29,6 +29,17 @@ pub fn list(b: *Buf, result: []const u8) void {
     }
 }
 
+pub const Counts = struct { finished: usize = 0, all: usize = 0 };
+pub fn counts(items: []const u8) Counts {
+    var c = Counts{};
+    var it = std.mem.splitScalar(u8, items, '\n');
+    while (it.next()) |l| if (itemOf(l)) |i| {
+        c.all += 1;
+        c.finished += @intFromBool(i == .done or i == .skipped);
+    };
+    return c;
+}
+
 pub const Step = struct { at: usize, text: []const u8 };
 pub fn current(items: []const u8) ?Step {
     var it = std.mem.splitScalar(u8, items, '\n');

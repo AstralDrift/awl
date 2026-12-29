@@ -15,6 +15,7 @@ const tools = @import("tools.zig");
 const Buf = @import("buf.zig").Buf;
 const fit = @import("fit.zig");
 const marked = @import("marked.zig");
+const glance = @import("glance.zig");
 const bufm = @import("buf.zig");
 
 const LOCK_SH = 1;
@@ -63,6 +64,8 @@ fn lockOwn(f: sys.fd_t) bool {
 pub fn begin() void {
     if (!enabled or session.path.len == 0) return;
     end();
+    var was: Info = .{};
+    glance.begin(if (readLive(session.path, &was) and was.facts.known) was.facts else keptOf(session.path).facts);
     live_path = sidecar(session.path, ".live", &live_path_b);
     const f = sys.open(live_path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600) catch return;
     if (!lockOwn(f)) { // another awl has it
@@ -84,6 +87,12 @@ pub fn begin() void {
     set(if (kind == .tui) .idle else .running);
 }
 
+pub fn linesCopied() void {
+    if (!enabled) return;
+    glance.begin(keptOf(session.path).facts);
+    write();
+}
+
 /// The session file is being closed. A TUI's or a subagent's status file goes away; a background
 /// agent's stays with its final state, for the dashboard.
 pub fn end() void {
@@ -100,6 +109,7 @@ pub fn set(s: State) void {
     if (s == .running and state != .running and state != .waiting) {
         run_t0 = sys.wallSec();
         cur_step = 0;
+        glance.newRun();
     }
     if (s != .waiting) now_ask = "";
     if (s != .running and s != .waiting) now_doing = "";
@@ -145,15 +155,17 @@ fn writeSoon() void {
     write(); // one small pwrite per step or tool call
 }
 
-fn write() void {
+pub fn write() void {
     if (live_fd < 0) return;
     wrote = sys.nowNs();
     var b = Buf.init(8192 + now_ask.len * 6); // an escaped byte is at most 6
     defer b.free();
-    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"at\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"explains\":1,\"doing\":", .{
+    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"at\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"explains\":1", .{
         linux.getpid(),                                         @tagName(kind),        @tagName(state), cur_step, since,                                       sys.wallSec(),
         if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n, tok_in,          tok_out,  @intFromBool(focus == .in and kind == .tui),
     });
+    glance.now().add(&b, .running);
+    b.add(",\"doing\":");
     bufm.str(&b, now_doing);
     b.add(",\"ask\":");
     bufm.str(&b, now_ask);
@@ -679,6 +691,7 @@ pub const Info = struct {
     tout: u64 = 0,
     focused: bool = false, // a TUI whose terminal has the focus
     explains: bool = false,
+    facts: glance.Facts = .{},
     doing_b: [160]u8 = undefined,
     doing_n: usize = 0,
     ask_b: [400]u8 = undefined,
@@ -713,7 +726,7 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     const p = sidecar(jsonl, ".live", &pb);
     const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
     defer sys.close(f);
-    var b: [2048]u8 = undefined;
+    var b: [6144]u8 = undefined;
     const n = sys.read(f, &b) catch return false;
     const j = b[0..n];
     if (n < 10 or j[0] != '{') return false;
@@ -731,6 +744,7 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     out.tout = @intCast(@max(num(j, "tout"), 0));
     out.focused = num(j, "focused") == 1;
     out.explains = num(j, "explains") == 1;
+    out.facts = glance.Facts.read(j);
     out.ask_n = field(j, "ask", &out.ask_b).len;
     out.doing_n = field(j, "doing", &out.doing_b).len;
     return true;
@@ -1076,6 +1090,11 @@ pub fn finalOf(jsonl: []const u8, started: bool) Final {
         if (started) out.state = .failed;
         return out;
     }
+    return endOf(line, tools.sub_ms);
+}
+
+fn endOf(line: []const u8, parent_stops_at_ms: u64) Final {
+    var out: Final = .{};
     out.ms = @intCast(@max(num(line, "ms"), 0));
     var eb: [1200]u8 = undefined;
     const err = cutUtf8(withheld(&eb, field(line, "error", &eb)), out.why_b.len);
@@ -1086,7 +1105,7 @@ pub fn finalOf(jsonl: []const u8, started: bool) Final {
     const eq = std.mem.eql;
     out.state = if (eq(u8, o, "done")) .done else if (eq(u8, o, "deadline")) .timed_out else if (eq(u8, o, "cancelled"))
         // its parent stops a subagent at its time limit as a user would, with SIGINT: only the time tells
-        (if (out.ms + 2000 >= tools.sub_ms) .timed_out else .stopped)
+        (if (out.ms + 2000 >= parent_stops_at_ms) .timed_out else .stopped)
     else if (std.mem.indexOf(u8, out.why(), "(AWL_TIMEOUT)") != null) .timed_out else .failed;
     if (eq(u8, o, "max_steps") and out.why_n == 0) {
         const m = "it reached its step limit (AWL_MAX_STEPS)";
@@ -1094,6 +1113,59 @@ pub fn finalOf(jsonl: []const u8, started: bool) Final {
         out.why_n = m.len;
     }
     return out;
+}
+
+pub const Kept = struct { facts: glance.Facts = .{}, last: Final = .{} };
+
+pub fn keptOf(jsonl: []const u8) Kept {
+    var kept: Kept = .{};
+    const f = sys.open(jsonl, .{ .CLOEXEC = true }, 0) catch return kept;
+    defer sys.close(f);
+    const size = linux.lseek(f, 0, linux.SEEK.END);
+    if (linux.errno(size) != .SUCCESS) return kept;
+    var b: [64 << 10]u8 = undefined;
+    const n = sys.check(linux.pread(f, &b, b.len, @intCast(size -| b.len))) catch return kept;
+    var last_known = false;
+    var lines = std.mem.splitBackwardsScalar(u8, b[0..n], '\n');
+    while (lines.next()) |line| {
+        const ended = std.mem.startsWith(u8, line, "{\"awl\":\"end\"");
+        if (!last_known) {
+            last_known = ended or std.mem.startsWith(u8, line, "{\"awl\":\"prompt\"");
+            if (ended) kept.last = endOf(line, std.math.maxInt(u64));
+        }
+        if (!kept.facts.known and (ended or std.mem.startsWith(u8, line, "{\"awl\":\"undo\""))) kept.facts = glance.Facts.read(line);
+        if (last_known and kept.facts.known) return kept;
+    }
+    return kept;
+}
+
+test "keptOf: the newest counts a session's file has, and how its last turn ended" {
+    const t = std.testing;
+    var pb: [64]u8 = undefined;
+    const p = try std.fmt.bufPrint(&pb, "/tmp/awl-kept-{d}.jsonl", .{linux.getpid()});
+    var zb: [80]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    const first = "{\"awl\":\"end\",\"outcome\":\"done\",\"ms\":5000,\"plus\":9,\"minus\":1,\"plan_done\":1,\"plan_of\":2,\"branch\":\"b\"}\n";
+    const prompt = "{\"awl\":\"prompt\"}\n{\"role\":\"user\",\"content\":\"{\\\"awl\\\":\\\"end\\\",\\\"plus\\\":7\"}\n";
+    for ([_]struct { []const u8, ?u32, State, u64 }{
+        .{ first, 9, .done, 5000 },
+        .{ first ++ "{\"awl\":\"undo\",\"files\":1,\"plus\":0,\"minus\":0}\n", 0, .done, 5000 },
+        .{ first ++ prompt, 9, .idle, 0 },
+        .{ first ++ prompt ++ "{\"awl\":\"end\",\"outcome\":\"cancelled\",\"ms\":1900000}\n", 9, .stopped, 1_900_000 },
+        .{ "{\"awl\":\"end\",\"outcome\":\"done\",\"ms\":7}\n", null, .done, 7 },
+        .{ prompt, null, .idle, 0 },
+    }) |c| {
+        const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
+        try sys.writeAll(f, "{\"awl\":\"0.1.0\"}\n");
+        try sys.writeAll(f, c[0]);
+        sys.close(f);
+        const got = keptOf(p);
+        errdefer std.debug.print("{s}\n", .{c[0]});
+        try t.expectEqual(c[1] != null, got.facts.known);
+        try t.expectEqual(c[1] orelse 0, got.facts.plus);
+        try t.expectEqual(c[2], got.last.state);
+        try t.expectEqual(c[3], got.last.ms);
+    }
 }
 
 test "finalOf: a key in a run's error is withheld, also where the shown part ends" {
