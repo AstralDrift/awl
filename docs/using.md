@@ -129,6 +129,8 @@ A click opens them in place, each with its own row, the thoughts too, and a clic
 it opens [its window](#a-tool-call-in-a-window). The time is the sum of its rows' times. A step that
 failed or that you refused, a question, a warning and a shown diff never fold. Leaving full screen prints every step, as the
 terminal's scrollback cannot open a row. After 1024 long prompts and folded rows the steps that follow stay open.
+If you scrolled up and the fold leaves less than a screen of text below what you read, the end shows at first (`↑ 0 rows`). As output
+arrives, the view stops with the same row at the top; End follows the output instead.
 
 ### A tool call in a window
 
