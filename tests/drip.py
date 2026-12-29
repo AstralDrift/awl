@@ -13,6 +13,9 @@ Prints its port. The model list is whole, but for the kind list. A model request
   error  HTTP 500 with a body that comes byte by byte
   head   header lines without end
   flood  header lines without end and without a pause
+  line   one header line without end, a byte every 0.2 s
+  rush   one word, then comments without a pause
+  last   no word, and after the last chunk header lines without end and without a pause
   dead   the first request's connection takes no packet any more, as after a lost NAT entry; the next one gets a reply
   page   (GET) a line of text every 0.2 s
   list   the model list byte by byte
@@ -60,12 +63,17 @@ def handle(c):
             forever(lambda: c.sendall(b" "))
         c.sendall(body)
         return
+    def headers():
+        c.sendall(b"HTTP/1.1 200 OK\r\n")
+        if kind == "line":
+            forever(lambda: c.sendall(b"x"))
+        while kind == "flood":
+            c.sendall(b"X-More: 1\r\n" * 2000)
+        forever(lambda: c.sendall(b"X-More: 1\r\n"))
+
     if get:
         if kind in ("head", "flood"):
-            c.sendall(b"HTTP/1.1 200 OK\r\n")
-            while kind == "flood":
-                c.sendall(b"X-More: 1\r\n" * 2000)
-            forever(lambda: c.sendall(b"X-More: 1\r\n"))
+            headers()
         c.sendall(OK % b"text/plain")
         forever(lambda: chunk(b"tick\n"))
     n = int(next(x for x in head.split(b"\r\n") if x.lower().startswith(b"content-length:")).split(b":")[1])
@@ -80,7 +88,13 @@ def handle(c):
     if kind == "error":
         c.sendall(b"HTTP/1.1 500 Err\r\nContent-Length: 4000\r\n\r\n")
         forever(lambda: c.sendall(b"x"))
+    if kind in ("head", "flood", "line"):
+        headers()
     c.sendall(OK % b"text/event-stream")
+    if kind == "last":
+        c.sendall(b"0\r\n")
+        while True:
+            c.sendall(b"X-More: 1\r\n" * 2000)
     if kind == "slow":
         for _ in range(15):
             ping()
@@ -106,6 +120,8 @@ def handle(c):
         if kind != "done":
             c.sendall(b"0\r\n\r\n")
             return
+    while kind == "rush":
+        c.sendall(b"8\r\n: ping\n\n\r\n" * 500)
     if kind == "empty":
         forever(lambda: delta({"content": ""}))
     if kind == "calls":

@@ -17,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 SEQUENCE, BIT_STRING, OID = 0x30, 0x03, 0x06
 HANDSHAKE, APPLICATION, ALERT, CHANGE_CIPHER = 22, 23, 21, 20
@@ -186,8 +188,8 @@ class Over(Exception):
 class Sealed:
     """One direction's keys, for either version"""
 
-    def __init__(self, version, key, iv):
-        self.version, self.key, self.iv, self.seq = version, key, iv, 0
+    def __init__(self, version, key, iv, secret=b""):
+        self.version, self.key, self.iv, self.seq, self.secret = version, key, iv, 0, secret
 
     def nonce(self):
         n = int.from_bytes(self.iv, "big") ^ self.seq
@@ -206,6 +208,13 @@ class Sealed:
         sealed = crypt(self.key, nonce, text)
         return head + sealed + tag(self.key, nonce, sealed, extra)
 
+    def renew(self):
+        """A key update: the record, after which these keys are the next ones"""
+        b = self.seal(HANDSHAKE, message(KEY_UPDATE, b"\0"))
+        secret = expand(self.secret, b"traffic upd", b"", 32)
+        self.__init__(self.version, expand(secret, b"key", b"", 32), expand(secret, b"iv", b"", 12), secret)
+        return b
+
     def open(self, body):
         text = crypt(self.key, self.nonce(), body[:-16])
         return text.rstrip(b"\0")[:-1] if self.version == "1.3" else text
@@ -213,7 +222,8 @@ class Sealed:
 
 class Connection:
     """`plan` changes what is sent: plan.chain the certificates, plan.message a message before it goes into the transcript,
-    plan.record the record it is sent in, plan.wire the bytes at the end, and plan.after gives records to send after the handshake"""
+    plan.record the record it is sent in (or many, one after the other), plan.wire the bytes at the end, and plan.after gives
+    records to send after the handshake and between the parts of the answer"""
 
     def __init__(self, sock, version, keys, plan):
         self.sock, self.version, self.keys, self.plan = sock, version, keys, plan
@@ -233,7 +243,8 @@ class Connection:
         return head[0], self.take(struct.unpack(">H", head[3:])[0])
 
     def send(self, b):
-        self.sock.sendall(self.plan.wire(b))
+        for part in [b] if isinstance(b, bytes) else b:
+            self.sock.sendall(self.plan.wire(part))
 
     def flight(self, *parts):
         """(name, kind of message, body) each through the plan and into the transcript"""
@@ -284,7 +295,7 @@ class Connection:
         master = mac(expand(handshake, b"derived", sha(b""), 32), bytes(32))
 
         def keys(secret):
-            return Sealed("1.3", expand(secret, b"key", b"", 32), expand(secret, b"iv", b"", 12))
+            return Sealed("1.3", expand(secret, b"key", b"", 32), expand(secret, b"iv", b"", 12), secret)
         client, server = (expand(handshake, side + b" hs traffic", sha(self.said), 32) for side in (b"c", b"s"))
         inward, outward = keys(client), keys(server)
         chain = b"".join(u24(len(c)) + c + b"\0\0" for c in self.plan.chain(self.keys.chain))
@@ -414,6 +425,57 @@ AFTER = {
         "a key update without its byte": lambda keys: [keys.seal(HANDSHAKE, message(KEY_UPDATE, b""))],
     },
 }
+
+
+class Endless(Plan):
+    """Records without a byte of the answer, for as long as awl listens: `where` a record of the handshake, or how many times
+    plan.after is asked before (0 after the handshake, 1 before the answer, 2 in it)"""
+
+    def __init__(self, where, piece, pause, sent):
+        super().__init__()
+        self.where, self.piece, self.pause, self.sent, self.asked = where, piece, pause, sent, -1
+
+    def again(self, keys):
+        while True:
+            yield self.piece(keys) if self.pause else b"".join(self.piece(keys) for _ in range(100))
+            self.sent.append(1)
+            time.sleep(self.pause)
+
+    def record(self, name, seal, keys=None):
+        return self.again(keys) if name == self.where else seal()
+
+    def after(self, keys):
+        self.asked += 1
+        return self.again(keys) if self.asked == self.where else []
+
+
+def without_text(keys):
+    return keys.seal(APPLICATION, b"")
+
+
+class Slow(Plan):
+    """The answer in one record whose four parts take 3.2 s to arrive"""
+    pace = .8
+
+    def record(self, name, seal, keys=None):
+        return self.trickle(seal()) if name == "answer" else seal()
+
+    def trickle(self, b):
+        for i in range(0, len(b), len(b) // 4 + 1):
+            time.sleep(self.pace)
+            yield b[i:i + len(b) // 4 + 1]
+
+
+ENDLESS = [
+    ("in the handshake, records without a message", "1.2", "certificate", lambda _: bytes([HANDSHAKE]) + b"\3\3\0\0"),
+    ("in the handshake, records without a message", "1.3", "extensions", lambda keys: keys.seal(HANDSHAKE, b"")),
+    ("after the handshake, records without text", "1.2", 0, without_text),
+    ("after the handshake, records without text", "1.3", 0, without_text),
+    ("before the answer, new keys", "1.3", 1, lambda keys: keys.renew()),
+    ("before the answer, tickets", "1.3", 1, lambda keys: keys.seal(HANDSHAKE, message(TICKET, b"t" * 40))),
+    ("in the answer, records without text", "1.2", 2, without_text),
+    ("in the answer, records without text", "1.3", 2, without_text),
+]
 
 
 def cases():
@@ -563,6 +625,13 @@ def model(head):
     return http(f"data: {piece}\n\ndata: [DONE]\n\n".encode(), b"text/event-stream")
 
 
+def two_pieces(head):
+    if head.startswith(b"GET"):
+        return model(head)
+    piece = json.dumps({"choices": [{"index": 0, "delta": {"content": "x" * 600}}]})
+    return http(f"data: {piece}\n\ndata: {piece}\n\n".encode(), b"text/event-stream")
+
+
 class Server:
     """Listens on a port of its own; every connection gets a new plan. `whole` counts the answers sent to their end."""
 
@@ -593,9 +662,9 @@ class Server:
         self.sock.close()
 
 
-def run(awl, folder, keys, url, **settings):
+def run(awl, folder, keys, url, limit=60, **settings):
     env = dict(PATH=os.environ["PATH"], HOME=folder, AWL_URL=url, AWL_CA_FILE=keys.ca, AWL_RETRIES="0", AWL_SANDBOX="off", AWL_TIMEOUT="2", AWL_MODEL="m", **settings)
-    p = subprocess.run([awl, "-p", "hi"], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    p = subprocess.run([awl, "-p", "hi"], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit)
     return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
 
 
@@ -614,6 +683,11 @@ def with_p(awl, folder, keys):
         code, out, err = run(awl, folder, keys, f"https://localhost:{s.port}")
         s.close()
         check(code == 0 and out.strip() == "all is well", f"TLS {v}: unchanged, awl -p has its answer", (code, out, err))
+    for v in VERSIONS:
+        s = Server(v, keys, Slow)
+        code, out, err = run(awl, folder, keys, f"https://localhost:{s.port}")
+        s.close()
+        check(code == 0 and out.strip() == "all is well", f"TLS {v}: a record that arrives slowly, in more than AWL_TIMEOUT: awl -p has its answer", (code, out, err))
     for name, v, plan, in_handshake in cases():
         s = Server(v, keys, plan)
         code, out, err = run(awl, folder, keys, f"https://localhost:{s.port}")
@@ -622,6 +696,25 @@ def with_p(awl, folder, keys):
         if not in_handshake:
             want = 1, f"the model server at localhost:{s.port} closed the connection"
         check(code == want[0] and want[1] in err and s.met > 0, f"TLS {v}: {name}: awl -p says so and ends as for any error", (code, out, err))
+
+
+def without_end(awl, folder, keys):
+    """AWL_TIMEOUT is 2 s here, for the list of models and for the request: each run has to end by itself, soon after 4 s"""
+
+    def one(case):
+        name, v, where, what, pause = case
+        sent = []
+        s = Server(v, keys, lambda: Endless(where, what, pause, sent), two_pieces)
+        began = time.monotonic()
+        try:
+            code, out, err = run(awl, folder, keys, f"https://localhost:{s.port}", 20)
+        except subprocess.TimeoutExpired:
+            code, out, err = "no end", "", ""
+        s.close()
+        return f"TLS {v}: {name}, {'one by one' if pause else 'without a pause'}: awl -p gives up after AWL_TIMEOUT", (code, round(time.monotonic() - began, 1), len(sent), out[-300:], err)
+    with ThreadPoolExecutor(4) as pool:
+        for name, seen in pool.map(one, [(*c, pause) for pause in (.05, 0) for c in ENDLESS]):
+            check(seen[0] == 1 and seen[1] < 12 and seen[2] > 9 and "no data from the model" in seen[4], name, seen)
 
 
 def with_fetch(awl, folder, keys):
@@ -684,6 +777,7 @@ def main():
             at_random(o.awl, folder, keys, o.runs, o.seed)
         else:
             with_p(o.awl, folder, keys)
+            without_end(o.awl, folder, keys)
             with_fetch(o.awl, folder, keys)
     sys.exit(bad > 0)
 

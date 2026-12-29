@@ -126,6 +126,9 @@ pub fn connect(s: i32, host: []const u8) Error!void {
         detail = sys.no_random;
         return error.Tls;
     };
+    const was = http.whole_from;
+    http.whole_from = sys.nowNs();
+    defer http.whole_from = was;
     const made = contained(Client.init, .{
         &sock_in, &sock_out,
         Client.Options{
@@ -179,6 +182,8 @@ pub fn pending() usize {
 
 /// Some decrypted bytes into `dest` (at least one, blocking for the next record); 0 at the end of the stream.
 pub fn read(dest: []u8) Error!usize {
+    const was = http.whole_from;
+    defer http.whole_from = was;
     return (contained(decrypted, .{dest}) catch return error.Closed) catch |e| switch (e) {
         error.EndOfStream => 0,
         error.ReadFailed => socket_error orelse error.Closed,
@@ -187,7 +192,14 @@ pub fn read(dest: []u8) Error!usize {
 
 fn decrypted(dest: []u8) std.Io.Reader.Error!usize {
     const r = &client.reader;
-    if (r.buffered().len == 0) try r.fill(1);
+    const was = http.whole_from;
+    const from = if (was != 0) was else sys.nowNs();
+    while (r.buffered().len == 0) {
+        const had = sock_in.buffered().len;
+        try r.fillMore();
+        const part_of_a_record = sock_in.buffered().len > had;
+        http.whole_from = if (part_of_a_record) was else from;
+    }
     const have = r.buffered();
     const n = @min(have.len, dest.len);
     @memcpy(dest[0..n], have[0..n]);
@@ -250,6 +262,7 @@ test "a certificate that ends too early fails the handshake; the next one starts
 }
 
 fn readsPastItsEnd(r: *std.Io.Reader, _: *std.Io.Writer, _: std.Io.Limit) std.Io.Reader.StreamError!usize {
+    http.whole_from = 1;
     return r.buffer[r.buffer.len + r.end];
 }
 
@@ -264,12 +277,34 @@ test "a panic while a record is read ends that connection alone: one loaded afte
     client.reader = .{ .vtable = &.{ .stream = readsPastItsEnd }, .buffer = &tls_in, .seek = 0, .end = 0 };
     var b: [8]u8 = undefined;
     try std.testing.expectError(error.Closed, read(&b));
+    try std.testing.expectEqual(0, http.whole_from);
     client.reader.end = 4;
     try std.testing.expectEqual(0, pending());
     try std.testing.expectError(error.Closed, read(&b));
     load(s, -1);
     try std.testing.expectEqual(4, pending());
     try std.testing.expectEqualStrings("next", b[0..try read(&b)]);
+}
+
+test "records without content are not data: the handshake ends after the limit, not with the server" {
+    const saved = .{ bundle, bundle_loaded, http.Limits.now() };
+    defer {
+        bundle, bundle_loaded = .{ saved[0], saved[1] };
+        saved[2].restore();
+    }
+    bundle, bundle_loaded = .{ .empty, true };
+    for ([_]struct { i32, Error }{ .{ 0, error.Timeout }, .{ 60_000, error.Closed }, .{ -1, error.Closed } }) |c| {
+        http.idle_ms = c[0];
+        var ends: [2]i32 = undefined;
+        _ = try sys.check(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &ends));
+        defer sys.close(ends[0]);
+        try sys.writeAll(ends[1], "\x16\x03\x03\x00\x00" ** 9);
+        _ = linux.shutdown(ends[1], linux.SHUT.WR);
+        defer sys.close(ends[1]);
+        try std.testing.expectError(c[1], connect(ends[0], "127.0.0.1"));
+        try std.testing.expectEqual(0, http.whole_from);
+        broken = false;
+    }
 }
 
 test "a connection that another one replaced while it waited is over" {

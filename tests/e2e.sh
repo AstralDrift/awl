@@ -2771,6 +2771,11 @@ list|list|1|9000|$gone|AWL_MODEL=|a model list that never ends is given up
 done|done|0|1900|hello||keep-alives after [DONE] do not hold the run
 slow|slow|0|9000|hello|AWL_DEADLINE=2|keep-alives hold a request until its reply begins, and the deadline does not cut it
 words|words|0|9000|w5 hello||a slow reply that takes longer is not cut
+head|head|1|5000|$gone||header lines without end do not hold a request
+line|line|1|5000|$gone||one header line without end does not hold a request
+flood|flood|1|5000|$gone||header lines without end and without a pause do not hold a request
+rush|rush|1|6000|$gone||keep-alives without a pause do not hold a reply that has begun
+last|last|1|5000|||lines without end after the last piece do not hold the run
 EOF
 for x in "${drips[@]}"; do
   IFS='|' read -r p n say <<<"$x"
