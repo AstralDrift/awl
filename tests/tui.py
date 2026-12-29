@@ -3984,6 +3984,72 @@ def stopped_setsid():
 stopped_setsid()
 
 
+def still_runs():
+    """A stop that does not reach what setsid started names each session that runs on: two with bash still their
+    parent, and in the sandbox one whose parent has ended. Without it awl cannot tell whose that is."""
+    beat = "setsid bash -c 'while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/} >out.txt 2>&1"
+    for box in "off", "on":
+        n = 2 if box == "off" else 3
+        beats = "cd . && { %s%s & %s & wait; }" % ("(%s &); " % beat if n == 3 else "", beat, beat)
+        x = Tui([{"tool_calls": [{"name": "bash", "arguments": {"command": beats, "background": True}}]}, {"content": "it runs"},
+                 {"tool_calls": [{"name": "bash", "arguments": {"command": beats}}]}, {"content": "turn over"}, {"content": "bye"}], cols=220, AWL_SANDBOX=box)
+
+        def session_of(pid):
+            try:
+                return os.getsid(int(pid))
+            except ProcessLookupError:
+                return None
+
+        def beating(n):
+            """Those that lead their session already."""
+            end = time.time() + 5
+            while len(left := [p for p in subprocess.run(["pgrep", "-f", ">>beats; .* %s$" % os.path.basename(x.d)], capture_output=True, text=True).stdout.split() if session_of(p) == int(p)]) != n and time.time() < end:
+                time.sleep(0.05)
+            return left
+
+        def named(before, text, after=""):
+            """The pids `text` names."""
+            some = re.findall(before + r"but pids? ([\d, and]+), (?:each )?in a session of its own, still runs?" + after, text)
+            return some and sorted(re.findall(r"\d+", some[-1]))
+
+        def in_view(want):
+            end = time.time() + 6
+            while (got := named(r"\u25a0 you stopped it after \S+, ", "\n".join(x.view()))) != sorted(want) and time.time() < end:
+                time.sleep(0.05)
+            return got == sorted(want)
+        x.send("go\r")
+        first = beating(n)
+        x.seen("it runs")
+        x.send("\x1b[D", 0.5)
+        x.send("\x1b[A", 0.4)
+        x.send("x", 0.3)
+        x.send("y")
+        check("x: each session that runs on is named in the view (sandbox %s)" % box, len(first) == n and in_view(first) and beating(n) == first, (first, "\n".join(x.view())))
+        os.kill(int(first[0]), 9)
+        check("once one of them ends, the view names those that are left (sandbox %s)" % box, in_view(first[1:]), (first, "\n".join(x.view())))
+        for pid in first[1:]:
+            os.kill(int(pid), 9)
+        check("and once all have, none (sandbox %s)" % box, x.seen(r"\u25a0 you stopped it after \S+ \u00b7") and not beating(0), "\n".join(x.view()))
+        x.send("\x1b", 0.5)
+        x.send("again\r")
+        second = beating(n)
+        x.send("\x03")
+        x.until("the command was stopped, ")
+        check("Ctrl-C: the screen names each by the pid the user can kill (sandbox %s)" % box, len(second) == n and named("the command was stopped, ", x.plain()) == sorted(second), (second, x.plain()[-600:]))
+        x.send("and now\r")
+        x.until("bye")
+        told = [m["content"] for m in x.reqs()[-1]["messages"] if m["role"] in ("tool", "user")]
+        inside = [open("/proc/%s/status" % p).read().split("NSpid:")[1].split("\n")[0].split()[-1] for p in second]
+        after_ctrl_c = [sorted(re.findall(r"\d+", m[1])) for t in told if (m := re.search(r"\[pids ([\d, and]+), each in a session of its own, still run\]\n\[interrupted by user\]", t))]
+        check("the model reads it after Ctrl-C, with the pids its commands see (sandbox %s)" % box, after_ctrl_c == [sorted(inside)], (inside, told))
+        for pid in beating(n):
+            os.kill(int(pid), 9)
+        x.close()
+
+
+still_runs()
+
+
 def saved_session(x, name, lines, meta=None, **sidecars):
     """A session file `x` did not write, with what stands beside it (live=..., title=...)."""
     os.makedirs(x.sess, exist_ok=True)

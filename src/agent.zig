@@ -827,7 +827,7 @@ fn addAgentsMd(cwd: []const u8) void {
     var used: usize = 0;
     var cb: [4200]u8 = undefined;
     const cfg_dir = sys.configPath(&cb, "awl");
-    if (cfg_dir.len > 0) addAgentsFile(cfg_dir, &used, off);
+    if (cfg_dir.len > 0) addAgentsFile(cfg_dir, .users, &used, off);
     const user_bytes = used;
     defer project_agents_md = used > user_bytes;
     // The project's files are text whoever wrote the repository put in front of the model: they
@@ -847,8 +847,15 @@ fn addAgentsMd(cwd: []const u8) void {
     var k = n;
     while (k > 0) {
         k -= 1;
-        addAgentsFile(cwd[0..ends[k]], &used, why);
+        if (!usersConfig(cwd[0..ends[k]])) addAgentsFile(cwd[0..ends[k]], .projects, &used, why);
     }
+}
+
+fn usersConfig(dir: []const u8) bool {
+    var cb: [4200]u8 = undefined;
+    var rb: [4096]u8 = undefined;
+    const d = sys.configPath(&cb, "awl");
+    return d.len > 0 and std.mem.eql(u8, sandbox.resolve(d, &rb), dir);
 }
 
 /// How many project AGENTS.md (or GEMINI.md) files addAgentsMd would load: one for each folder
@@ -862,13 +869,12 @@ pub fn projectAgentsFiles(root: []const u8, cwd: []const u8) usize {
     var k: usize = 0;
     while (k < 64) : (k += 1) {
         const sep: []const u8 = if (d.len > 0 and d[d.len - 1] == '/') "" else "/";
-        for ([_][]const u8{ "AGENTS.md", "GEMINI.md" }) |name| {
+        if (!usersConfig(d)) for ([_][]const u8{ "AGENTS.md", "GEMINI.md" }) |name| {
             const p = std.fmt.bufPrint(&pb, "{s}{s}{s}", .{ d, sep, name }) catch break;
-            if (!sandbox.userHidden(p) and sys.exists(p)) {
-                n += 1;
-                break;
-            }
-        }
+            sys.close(sandbox.openInstructions(p, .projects) catch continue);
+            n += 1;
+            break;
+        };
         if (d.len <= root.len) break;
         const i = std.mem.lastIndexOfScalar(u8, d, '/') orelse break;
         d = if (i == 0) cwd[0..1] else d[0..i];
@@ -881,7 +887,13 @@ fn leftOut(p: []const u8, why: []const u8) void {
     if (!tools.subagent) ui.note("{s} is not sent to the model: {s}", .{ p, why });
 }
 
-fn addAgentsFile(dir: []const u8, used: *usize, why: []const u8) void {
+fn readAgents(p: []const u8, whose: sandbox.Whose, fb: []u8) ![]const u8 {
+    const fd = try sandbox.openInstructions(p, whose);
+    defer sys.close(fd);
+    return fb[0..try sys.fill(fd, fb)];
+}
+
+fn addAgentsFile(dir: []const u8, whose: sandbox.Whose, used: *usize, why: []const u8) void {
     var fb: [32768]u8 = undefined;
     var pb: [4200]u8 = undefined;
     const sep: []const u8 = if (dir.len > 0 and dir[dir.len - 1] == '/') "" else "/";
@@ -895,8 +907,12 @@ fn addAgentsFile(dir: []const u8, used: *usize, why: []const u8) void {
             if (hidden) continue;
             return;
         }
-        const t = sys.readFile(p, &fb) catch {
-            if (sys.exists(p)) leftOut(p, "cannot be read");
+        const t = readAgents(p, whose, &fb) catch |e| {
+            if (sys.exists(p)) leftOut(p, switch (e) {
+                error.Hidden => "it leads to a file that is hidden from the model",
+                error.NotRegular => "it is not a regular file",
+                else => "cannot be read",
+            });
             continue;
         };
         var hb: [4300]u8 = undefined;

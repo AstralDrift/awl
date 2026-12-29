@@ -93,6 +93,7 @@ session.test.lockPid: the pid that holds a flock on a real file, on this filesys
 session.test.newChild: without a first line to copy no file is made
 session.test.newFile: the process number in a name has seven digits, so names of one second sort by it
 session.test.usageSince: a count too large for any model adds up to more, never to less
+session.test.view: one that another awl holds is not emptied, taken or removed, whatever its pid; one nobody holds is
 sys.test.a descriptor of the caller's is kept and marked, with close_range and without, whatever its number
 sys.test.poll and nap take as long as asked, whatever signals arrive meanwhile
 terminal.test.terminal: an ESC held at the end of a full read is given with what comes next
@@ -135,6 +136,7 @@ tools.test.spawn: held output takes no job's place, however much; killJobs stops
 tools.test.spawn: output, exit code, truncation, timeout kills grandchild
 tools.test.spawn: progress frames collapse in the tail too, so they do not push real lines out of it
 tools.test.spawn: the rest of a private key whose start the omission cut goes too
+tools.test.stopJob: each session of its own that runs on is named, in the view and to the model, until it ends
 tools.test.stopJob: the whole group of the job, nothing else; the model is told once, and not woken for it
 tools.test.undo gives back owner, group and setuid of a written file, and without the right to it no setuid and no group's permissions
 tools.test.undo's writes go through no link

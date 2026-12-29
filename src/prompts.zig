@@ -10,6 +10,7 @@ const std = @import("std");
 const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
 const skills = @import("skills.zig");
+const sandbox = @import("sandbox.zig");
 const marked = @import("marked.zig");
 const fit = @import("fit.zig");
 
@@ -66,9 +67,9 @@ fn usable(name: []const u8) bool {
 }
 
 /// Append file `p` whole to `out`; false when it cannot be opened.
-fn readAll(p: []const u8, out: *Buf) bool {
-    if (@import("sandbox.zig").userHidden(p)) return false; // AWL_SANDBOX_HIDE: never into a message
-    const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
+fn readAll(p: []const u8, whose: sandbox.Whose, out: *Buf) bool {
+    if (sandbox.userHidden(p)) return false; // AWL_SANDBOX_HIDE: never into a message
+    const f = sandbox.openInstructions(p, whose) catch return false;
     defer sys.close(f);
     while (true) {
         const dst = out.extend(1 << 16);
@@ -83,11 +84,11 @@ pub fn load(root: []const u8, name: []const u8, out: *Buf) bool {
     if (!usable(name)) return false;
     var b1: [4200]u8 = undefined;
     var b2: [4200]u8 = undefined;
-    for (dirs(root, &b1, &b2)) |d| {
+    for (dirs(root, &b1, &b2), [_]sandbox.Whose{ .projects, .users }) |d, whose| {
         if (d.len == 0) continue;
         var pb: [4400]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.md", .{ d, name }) catch continue;
-        if (readAll(p, out)) return true;
+        if (readAll(p, whose, out)) return true;
     }
     for (builtin) |bi| if (std.mem.eql(u8, bi.name, name)) {
         out.add(bi.body);
@@ -253,7 +254,7 @@ pub fn skillsStarting(prompt: marked.Text, cursor: usize, only_typed: bool, foun
 fn addBlock(sk: skills.Skill, out: *Buf) ?[]const u8 {
     var t = Buf.init(1 << 20);
     defer t.free();
-    if (!readAll(sk.path, &t)) return ": cannot read its SKILL.md";
+    if (!readAll(sk.path, sandbox.whoseSkill(sk.path), &t)) return ": cannot read its SKILL.md";
     if (t.full()) return ": SKILL.md is 1 MiB or more";
     out.add(block_open);
     xml(out, sk.name);

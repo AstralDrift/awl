@@ -397,6 +397,180 @@ got=$(tool_run "$P4" "$calls" HOME="$H2" XDG_STATE_HOME="$W/state2" AWL_MODE=ask
 got=$(tool_run "$P4" "$calls" HOME="$H2" XDG_STATE_HOME="$W/state2")
 [ -e "$P4/bash.txt" ] && [ -e "$P4/write.txt" ] && ok "auto mode (the default): the same calls go through" || bad "auto mode" "$(ls "$P4"); $got"
 
+# The project's instruction files follow read's rule: one that leads to a hidden file is not sent, whoever made the
+# link, in this session (a subagent) or a later one; one that leads to a file of the project is.
+PI=$W/projinstr HI=$W/homeinstr
+mkdir -p "$PI/sub" "$PI/docs" "$PI/.agents/skills" "$PI/.agents/prompts" "$HI/.ssh" "$HI/notes"
+git -C "$PI" init -q
+echo SECRETKEY >"$HI/.ssh/id_probe"
+printf -- '---\nname: linked\ndescription: SECRETKEY\n---\nSECRETKEY\n' >"$HI/notes/SKILL.md"
+echo PROJECTRULES >"$PI/docs/rules.md"
+# instructed PROMPT [DIR]: the requests of a run in sub/ (or DIR) are in $LOG, its stderr in $W/terr
+instructed() {
+  serve "$W/instr.json"
+  (cd "${2:-$PI/sub}" && HOME=$HI XDG_STATE_HOME=$W/state-instr MY_TOKEN=ENVCANARY timeout 20 "$AWL" --trust -p "$1" >/dev/null 2>"$W/terr")
+  rc=$?
+  stop
+}
+printf '[{"tool_calls":[%s]},{"tool_calls":[{"name":"agent","arguments":{"prompt":"look"}}]},{"content":"sub"},{"content":"done"}]' "$(bash_call 'ln -s ~/.ssh/id_probe AGENTS.md && echo INSIDE-linked')" >"$W/instr.json"
+instructed go
+[ "$(wc -l <"$LOG")" = 4 ] && grep -q INSIDE-linked "$LOG" && ! grep -q SECRETKEY "$LOG" && ok "an AGENTS.md linked to a hidden file is not sent to a subagent" || bad "linked AGENTS.md, subagent" "exit $rc, $(grep -c SECRETKEY "$LOG") of $(wc -l <"$LOG") requests hold it"
+echo '[{"content":"ok"}]' >"$W/instr.json"
+instructed go
+[ "$(wc -l <"$LOG")" = 1 ] && ! grep -q SECRETKEY "$LOG" && grep -q 'AGENTS.md is not sent to the model: it leads to a file that is hidden' "$W/terr" && ok "nor at the next start, and awl says so" || bad "linked AGENTS.md, next start" "exit $rc; $(cat "$W/terr")"
+ln -sfn /proc/self/environ "$PI/sub/AGENTS.md"
+instructed go
+[ "$(wc -l <"$LOG")" = 1 ] && ! grep -q ENVCANARY "$LOG" && ok "nor one linked to awl's own environment" || bad "AGENTS.md linked into /proc" "exit $rc"
+ln -sfn ../docs/rules.md "$PI/sub/AGENTS.md"
+instructed go
+grep -q PROJECTRULES "$LOG" && ok "an AGENTS.md linked to a file of the project is sent" || bad "AGENTS.md linked in the project" "exit $rc; $(cat "$W/terr")"
+rm "$PI/sub/AGENTS.md"
+mkfifo "$PI/sub/AGENTS.md"
+instructed go
+[ $rc = 0 ] && [ "$(wc -l <"$LOG")" = 1 ] && grep -q 'AGENTS.md is not sent to the model: it is not a regular file' "$W/terr" && ok "an AGENTS.md that is a FIFO does not hold up the start" || bad "AGENTS.md as a FIFO" "exit $rc; $(cat "$W/terr")"
+rm "$PI/sub/AGENTS.md"
+ln -s "$HI/notes" "$PI/.agents/skills/linked"
+ln -s "$HI/notes/SKILL.md" "$PI/.agents/prompts/note.md"
+instructed '/note'
+! grep -q SECRETKEY "$LOG" && grep -q 'SKILL.md: not loaded, it leads to a file that is hidden' "$W/terr" && ok "a project's skill or prompt file linked to a hidden file is not loaded" || bad "linked skill or prompt" "exit $rc; $(cat "$W/terr"); $(head -c 300 "$LOG")"
+# The user's own folders keep their links, also when awl runs in them.
+mkdir -p "$HI/.agents/skills" "$HI/.config/awl" "$HI/own"
+printf -- '---\nname: own\ndescription: OWNSKILL\n---\n' >"$HI/own/SKILL.md"
+echo OWNRULES >"$HI/own/rules.md"
+ln -s "$HI/own" "$HI/.agents/skills/own"
+ln -s "$HI/own/rules.md" "$HI/.config/awl/AGENTS.md"
+git -C "$HI/.agents" init -q
+git -C "$HI/.config/awl" init -q
+instructed go "$HI/.agents"
+grep -q OWNSKILL "$LOG" && ! grep -q 'not loaded' "$W/terr" && ok "awl in the user's own ~/.agents: a linked skill is loaded" || bad "linked skill in ~/.agents" "exit $rc; $(cat "$W/terr")"
+XDG_CONFIG_HOME=$HI/.config instructed go "$HI/.config/awl"
+[ "$(grep -o OWNRULES "$LOG" | wc -l)" = 1 ] && ! grep -q 'not sent' "$W/terr" && ok "awl in the user's own ~/.config/awl: its linked AGENTS.md is sent, and awl does not say otherwise" || bad "linked AGENTS.md in ~/.config/awl" "exit $rc; $(cat "$W/terr")"
+
+# Two awls with one state folder, each in a pid namespace of its own (containers that share a volume), have the same
+# pid. A's second command and B's only one each find the text of their own session, and nothing of the other's.
+if unshare -Urpf --mount-proc true 2>/dev/null; then
+  mkdir -p "$W/viewA" "$W/viewB"
+  wait_for() { echo "for i in \$(seq 200); do [ -e '$1' ] && break; sleep 0.05; done"; }
+  shown='cat "$XDG_STATE_HOME"/awl/sessions/view-*.txt | grep -o "canary-of-[ab]" | sort -u | sed "s/^/INSIDE-/"'
+  printf '[{"tool_calls":[%s]},{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call "touch a1; $(wait_for "$W/viewB/b1")")" "$(bash_call "$shown; touch a2")" >"$W/viewA.json"
+  printf '[{"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call "touch b1; $(wait_for "$W/viewA/a2"); $shown")" >"$W/viewB.json"
+  viewer() { cd "$W/view$1" && HOME=$H2 XDG_STATE_HOME=$W/state-views exec timeout 40 unshare -Urpf --mount-proc "$AWL" -p "canary-of-$2" >/dev/null 2>"$W/view$1.err"; }
+  serve "$W/viewA.json"
+  LOGA=$LOG SPIDA=$SPID
+  keep
+  (viewer A a) &
+  APID=$!
+  for _ in $(seq 200); do [ -e "$W/viewA/a1" ] && break; sleep 0.05; done
+  serve "$W/viewB.json"
+  (viewer B b)
+  wait $APID
+  stop
+  SPID=$SPIDA
+  stop
+  got=$(python3 -c 'import json,sys; print([[w for w in m["content"].split() if w.startswith("INSIDE-")] for f in sys.argv[1:] for m in [json.loads(l) for l in open(f)][-1]["messages"] if m["role"] == "tool"])' "$LOGA" "$LOG")
+  [ "$got" = "[[], ['INSIDE-canary-of-a'], ['INSIDE-canary-of-b']]" ] && ok "two awls with the same pid and one state folder: each has its own session view" || bad "views of two pid namespaces" "$got; $(cat "$W/viewA.err" "$W/viewB.err")"
+else
+  unnested "two awls with the same pid and one state folder (no unshare -Urpf)"
+fi
+
+# A limit on processes that lets awl fork and its child in the sandbox not: the result says why nothing ran. The
+# sandbox's user namespace keeps the limit awl had when it was made; awl's own is lifted, and other processes fill it.
+if [ "$(id -u)" = 0 ]; then
+  echo "n/a  a command that gets no process says why: root has no such limit"
+elif unshare -Ur prlimit --pid $$ >/dev/null 2>&1; then
+  PF=$W/projfull
+  mkdir -p "$PF"
+  printf '[{"tool_calls":[%s]},{"tool_calls":[%s]},{"delay":2,"tool_calls":[%s]},{"content":"ok"}]' "$(bash_call 'touch one; while [ ! -e full ] && [ $SECONDS -lt 20 ]; do :; done; echo INSIDE-one')" "$(bash_call 'echo INSIDE-two')" "$(bash_call 'echo INSIDE-three')" >"$W/full.json"
+  serve "$W/full.json"
+  # shellcheck disable=SC2016
+  (cd "$PF" && HOME=$H2 XDG_STATE_HOME=$W/state-full LOG=$LOG timeout 60 unshare -Ur bash -c '
+    (ulimit -Su 60; exec "$1" -p go >/dev/null 2>&1) &
+    awl=$!
+    for _ in $(seq 200); do [ -e one ] && break; sleep 0.05; done
+    prlimit --pid $awl --nproc="$(ulimit -Hu)"
+    fill=
+    for _ in $(seq 70); do sleep 40 & fill="$fill $!"; done
+    touch full
+    for _ in $(seq 400); do [ "$(wc -l <"$LOG")" -ge 3 ] && break; sleep 0.05; done
+    kill $fill
+    wait $awl' sh "$AWL" 2>"$W/terr")
+  stop
+  got=$(python3 -c 'import json,sys; print("|".join(m["content"] for m in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if m["role"] == "tool"))' "$LOG")
+  grep -q INSIDE-one <<<"$got" && ! grep -q INSIDE-two <<<"$got" && grep -q 'the command did not run: .*limit on the number of processes' <<<"$got" && grep -q INSIDE-three <<<"$got" && ok "a command that gets no process says why, and the next one runs" || bad "a command that gets no process" "$got; $(cat "$W/terr")"
+else
+  unnested "a command that gets no process says why (no unshare -Ur, or no prlimit)"
+fi
+
+# A file system mounted while awl runs, where the host's mounts are shared (systemd's default), comes read-only into the
+# sandbox, and goes when the host unmounts it. So does one the host makes private or a slave in the same call (the
+# sandbox's table then does not say that it came from outside), one on it, one in place of another, and one in the
+# guarded .agents. One in a place commands may write stays writable, and none of them ends a background job.
+# After a logout removes the user's runtime folder and a login makes it again, and a mount over /run/user, commands still
+# have the empty ones of the sandbox and can write there, as the job does.
+# As root also: one in a folder commands cannot enter (it belongs to another user) is made read-only once they can.
+if [ "$(id -u)" = 0 ]; then own_mounts=(unshare -m); else own_mounts=(unshare -Urm); fi
+if "${own_mounts[@]}" true 2>/dev/null; then
+  PM=$W/projmount MD=$W/mounted
+  mkdir -p "$PM/in" "$PM/.agents/skills" "$MD/shut/in"
+  git -C "$PM" init -q
+  for d in usb private slave replaced; do mkdir "$MD/$d"; done
+  until_gone='while [ -e "$F" ] && [ $SECONDS -lt 20 ]; do sleep 0.05; done'
+  until_there='while [ ! -e "$F" ] && [ $SECONDS -lt 20 ]; do sleep 0.05; done'
+  # shellcheck disable=SC2016
+  login='R=/run/user/$(id -u); [ -e $R/host ] && echo ESCAPED-login; echo x >$R/own && mkdir -p /run/user/own && echo INSIDE-login'
+  probe='sleep 0.3; for d in '"$MD"'/{usb,usb/on,private,slave,replaced} .agents/skills; do [ -e $d/host ] && echo INSIDE-seen; echo x 2>/dev/null >$d/evil && echo ESCAPED-mount-$d; done; echo x >in/own && echo INSIDE-own; '"$login"
+  shut='[ -e '"$MD"'/shut/in/host ] && echo INSIDE-opened; echo x 2>/dev/null >'"$MD"'/shut/in/evil && echo ESCAPED-mount-shut'
+  printf '[{"tool_calls":[%s,%s]},{"tool_calls":[%s]},{"tool_calls":[%s]},{"delay":1,"tool_calls":[%s]},{"content":"ok"}]' \
+    '{"name":"bash","arguments":{"command":"exec 9>/run/user/$(id -u)/lock; while :; do sleep 0.2; done","background":true}}' \
+    "$(bash_call "touch one; F=ready; $until_there; $probe")" "$(bash_call "$probe; touch two; F=open; $until_there")" "$(bash_call "$shut; touch three")" \
+    "$(bash_call "F=$MD/usb/host; $until_gone; [ -e $MD/usb/host ] || echo INSIDE-gone; [ \$(ps ax | grep -c 'while :; do sleep 0.[2]') -gt 0 ] && echo INSIDE-job")" >"$W/mount.json"
+  serve "$W/mount.json"
+  # shellcheck disable=SC2016
+  (cd "$PM" && HOME=$H2 XDG_STATE_HOME=$W/state-mount MD=$MD timeout 60 "${own_mounts[@]}" bash -c '
+    waits() { for _ in $(seq 400); do [ -e "$1" ] && break; sleep 0.05; done; }
+    on() { local at=$1; shift; mount -t tmpfs "$@" none "$at" && echo host >"$at/host" && chmod 1777 "$at"; }
+    mount --make-rshared /
+    on "$MD/replaced"
+    R=/run/user/$(id -u)
+    if [ -d /run/user ]; then on /run/user && mkdir "$R" && on "$R"; fi
+    "$1" -p go >/dev/null 2>&1 &
+    awl=$!
+    waits one
+    on "$MD/usb"
+    mkdir "$MD/usb/on"
+    on "$MD/usb/on" --make-private
+    on "$MD/private" --make-private
+    on "$MD/slave" --make-slave
+    umount "$MD/replaced"
+    on "$MD/replaced" --make-private
+    on .agents/skills --make-private
+    on in
+    if [ -d "$R" ]; then umount "$R" && rmdir "$R" && mkdir "$R" && on "$R" && on /run/user; fi
+    on "$MD/shut/in"
+    if [ "$(id -u)" = 0 ] && chown 65534 "$MD/shut" 2>/dev/null; then chmod 700 "$MD/shut"; fi
+    umount "$MD/shut/in" && on "$MD/shut/in"
+    touch ready
+    waits two
+    chmod 755 "$MD/shut"
+    touch open
+    waits three
+    find "$MD" .agents/skills -name evil -printf "ESCAPED-onhost-%p\n"
+    echo x >"$MD/usb/later" && echo INSIDE-hostwrites
+    umount "$MD/usb/on" "$MD/usb"
+    wait $awl' sh "$AWL" >"$W/mount.out" 2>"$W/terr")
+  stop
+  got=$(cat "$W/mount.out"; python3 -c 'import json,sys; print("|".join(m["content"] for m in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if m["role"] == "tool"))' "$LOG")
+  [ "$(grep -c INSIDE-seen <<<"$got")" = 12 ] && [ "$(grep -c INSIDE-own <<<"$got")" = 2 ] && grep -q INSIDE-hostwrites <<<"$got" && grep -q INSIDE-gone <<<"$got" && grep -q INSIDE-job <<<"$got" && ! grep -q 'ESCAPED-[^ ]*\(usb\|private\|slave\|replaced\|skills\)\|sandbox stopped\|restarted the sandbox' <<<"$got" && ok "a file system mounted while awl runs is read-only to commands, also a private one, one on it and one in a guarded folder, and ends nothing" || bad "a file system mounted while awl runs" "$got; $(cat "$W/terr")"
+  if [ -d /run/user ]; then
+    [ "$(grep -c INSIDE-login <<<"$got")" = 2 ] && ! grep -q ESCAPED-login <<<"$got" && ok "a logout and a login while awl runs: commands keep their own /run/user, and do not see the new one" || bad "a logout and a login while awl runs" "$got; $(cat "$W/terr")"
+  else echo "n/a  a logout and a login while awl runs: no /run/user"; fi
+  if [ "$(id -u)" = 0 ]; then
+    grep -q INSIDE-opened <<<"$got" && ! grep -q 'ESCAPED-[^ ]*shut' <<<"$got" && ok "one in a folder commands could not enter is read-only to the next command after that folder is opened" || bad "a mount that was out of reach" "$got; $(cat "$W/terr")"
+  else echo "n/a  a mount that was out of reach: only root can make one"; fi
+else
+  unnested "a file system mounted while awl runs (no unshare -Urm)"
+fi
+
 # awl's own temp files: write to a FIFO does not hang (/undo snapshots the old content first),
 # and the AWL_SUMMARY temp file is not written through a planted link.
 P5=$W/proj5

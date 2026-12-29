@@ -183,7 +183,7 @@ for how, k in ("background: true", {"background": True}), ("past its timeout", {
 
 # `timeout` makes a process group of its own; with a command after it bash stays its parent
 BEATS = "cd . && timeout 600 bash -c 'trap \"touch clean; exit\" TERM; touch up; while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}; echo end"
-STOP = r"""eval "$(grep -o 'top it with: [a-z]* -[-s] -*[0-9][0-9, -]*\|top it with: kill [0-9][0-9]*' log | tail -1 | cut -d: -f2)"; sleep 0.5; a=$(wc -c <beats); sleep 0.5; echo "beats $(($(wc -c <beats) - a))" """
+STOP = r"""eval "$(grep -o 'top it with: [a-z]* -[-s] -*[0-9][0-9, -]*\|top it with: for s in .*/dev/null\|top it with: kill [0-9][0-9]*' log | tail -1 | cut -d: -f2)"; sleep 0.5; a=$(wc -c <beats); sleep 0.5; echo "beats $(($(wc -c <beats) - a))" """
 
 
 def beating(r):
@@ -235,6 +235,11 @@ for box in "off", "on":
         seen = []
         r = Run(bash(beats), {"content": "x"}, interrupt="up", during=lambda r, pid: seen.extend(beating(r)), env=env)
         assert r.rc == 130 and seen and not beating(r), (r.rc, seen, "goes on after Ctrl-C")
+        for k in {"background": True}, {"timeout": 1}:
+            r = Run(bash(f"{beats} >out.txt 2>&1", **k), up("up"), bash(STOP), FAIL, env=env)
+            for pid in beating(r):
+                os.kill(int(pid), signal.SIGKILL)
+            assert re.search(r"top it with: .*what setsid started can be in a session of its own, which this does not reach", r.results()[0]), r.results()
         r = Run(bash(f"{beats} >/dev/null 2>&1 & sleep 90", background=True), up("up"), bash(STOP), FAIL, env=env)
         try:
             assert re.search(r"beats [1-9]", r.results()[2]) and bool(beating(r)) == (box == "off"), (r.results(), "setsid PROG & got away")
@@ -244,15 +249,44 @@ for box in "off", "on":
     checks.append((f"a command that ends with setsid PROG: awl waits for PROG, gives its exit code and stops it; with & it gets away (sandbox {box})", ends_in_setsid))
 
 
-@check("where the commands have no pkill, or busybox's, which takes one session, awl names kill")
+@check("Ctrl-C on a command: awl names each session that runs on without it, and none that ends with the sandbox")
+def names_what_is_left():
+    two = f"setsid {S} one >/dev/null 2>&1 & while [ ! -e one ]; do sleep 0.05; done; setsid {S} two >/dev/null 2>&1 & sleep 90"
+    r = Run(bash(two), {"content": "x"}, interrupt="two")
+    try:
+        said = re.search(r"the command was stopped, but pids (\d+) and (\d+), each in a session of its own, still run\n", r.err)
+        assert r.rc == 130 and said and {int(x) for x in said.groups()} == {r.pid("one"), r.pid("two")}, (r.rc, r.err)
+    finally:
+        kill(r, "one", "two")
+    r = Run(bash(two), {"content": "x"}, interrupt="two", env={"AWL_SANDBOX": "on"})
+    assert r.rc == 130 and "still run" not in r.err, (r.rc, r.err)
+
+
+for box in "off", "on":
+    def without_pkill(box=box):
+        path = tempfile.mkdtemp(dir=W)
+        for d in "/usr/bin", "/bin":
+            for name in os.listdir(d):
+                if name not in ("pkill", "pgrep") and not os.path.lexists(f"{path}/{name}"):
+                    os.symlink(f"{d}/{name}", f"{path}/{name}")
+        for k in {"background": True}, {"timeout": 1}:
+            r = Run(bash(f"{S} same & {BEATS}", **k), up("up", "same"), bash(STOP), FAIL, env={"AWL_SANDBOX": box, "PATH": path})
+            if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):
+                return
+            assert "beats 0\n" in r.results()[2] and r.terms("same") == 1, (k, r.results(), "SIGTERMs", r.terms("same"))
+    checks.append((f"where there is no pkill, the command awl names stops the whole session, each process with one signal (sandbox {box})", without_pkill))
+
+
+@check("where the commands have no pkill, or busybox's, which takes one session, awl names a loop over /proc")
 def no_pkill():
+    each = r"for s in /proc/.* case \$4 in "
     os.mkdir(f"{W}/busy")
     shutil.copy("/bin/true", f"{W}/busy/busybox")
     os.symlink("busybox", f"{W}/busy/pkill")
-    for box, path, stop in ("off", "/nonexistent", "kill -- -"), ("on", "/nonexistent", "kill -- -"), ("off", f"{W}/busy", "pkill -s "):
+    for box, path, stop in ("off", "/nonexistent", each + r"(\d+)\|\1\)"), ("on", "/nonexistent", each + r"(\d+)\|\1\)"), ("off", f"{W}/busy", r"pkill -s \d+\b"):
         env = {"AWL_SANDBOX": box, "PATH": path}
         r = Run(bash("/bin/sleep 5", background=True), bash("/bin/sleep 5", timeout=1), bash("/usr/bin/setsid /bin/sleep 5", background=True), FAIL, env=env)
-        for x, how in zip(r.results(), (stop + r"\d+\b(?! -)", stop + r"\d+\b(?! -)", r"kill -- -\d+ -\d+")):
+        for x, how in zip(r.results(), (stop, stop, each + r"(\d+)\|(?!\1\))\d+\)")):
             assert re.search("top it with: " + how, x) or box == "on" and x.startswith("not run: "), (box, path, x)
 
 

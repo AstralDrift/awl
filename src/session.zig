@@ -572,9 +572,26 @@ fn viewReset() void {
     const d = dir(&db) orelse return;
     mkdirs(d);
     pruneViews(d);
-    view_path = std.fmt.bufPrint(&view_b, "{s}/view-{d}.txt", .{ d, linux.getpid() }) catch return;
-    view_fd = sys.open(view_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .APPEND = true, .CLOEXEC = true }, 0o600) catch -1;
-    if (view_fd < 0) view_path = "";
+    view_fd = openView(d, linux.getpid()) catch return;
+}
+
+fn openView(d: []const u8, pid: linux.pid_t) !sys.fd_t {
+    errdefer view_path = "";
+    for (1..1000) |n| {
+        view_path = try if (n == 1) std.fmt.bufPrint(&view_b, "{s}/view-{d}.txt", .{ d, pid }) else std.fmt.bufPrint(&view_b, "{s}/view-{d}-{d}.txt", .{ d, pid, n });
+        const f = try sys.open(view_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600);
+        errdefer sys.close(f);
+        const another_awl_has_it = linux.errno(linux.flock(f, LOCK_EX | LOCK_NB)) == .AGAIN;
+        var zb: [520]u8 = undefined;
+        const removed_meanwhile = !@import("sandbox.zig").sameFile(f, sys.z(&zb, view_path));
+        if (another_awl_has_it or removed_meanwhile) {
+            sys.close(f);
+            continue;
+        }
+        _ = try sys.check(linux.ftruncate(f, 0));
+        return f;
+    }
+    return error.Exists;
 }
 
 pub fn viewWhole() bool {
@@ -586,10 +603,10 @@ pub fn viewWhole() bool {
 /// At exit: the view is a copy, the session file stays.
 pub fn dropView() void {
     if (view_fd < 0) return;
-    sys.close(view_fd);
-    view_fd = -1;
     var zb: [520]u8 = undefined;
     _ = linux.unlink(sys.z(&zb, view_path));
+    sys.close(view_fd);
+    view_fd = -1;
     view_path = "";
 }
 
@@ -607,9 +624,15 @@ fn pruneViews(d: []const u8) void {
             const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
             off += e.reclen;
             if (!std.mem.startsWith(u8, name, "view-") or !std.mem.endsWith(u8, name, ".txt")) continue;
-            const pid = std.fmt.parseInt(i32, name[5 .. name.len - 4], 10) catch continue;
-            if (linux.errno(linux.kill(pid, @enumFromInt(0))) != .SRCH) continue;
+            var parts = std.mem.splitScalar(u8, name[5 .. name.len - 4], '-');
+            const pid = std.fmt.parseInt(i32, parts.first(), 10) catch continue;
+            const always_locked_by_its_awl = parts.next() != null;
+            if (!always_locked_by_its_awl and linux.errno(linux.kill(pid, @enumFromInt(0))) != .SRCH) continue;
             var zb: [300]u8 = undefined;
+            const f = linux.openat(dfd, sys.z(&zb, name), .{ .CLOEXEC = true, .NOFOLLOW = true, .NONBLOCK = true }, 0);
+            if (linux.errno(f) != .SUCCESS) continue;
+            defer sys.close(@intCast(f));
+            if (linux.errno(linux.flock(@intCast(f), LOCK_EX | LOCK_NB)) == .AGAIN) continue;
             _ = linux.unlinkat(dfd, sys.z(&zb, name), 0);
         }
     }
@@ -1464,6 +1487,38 @@ test "view: a tool result names its call when ids are long and differ only past 
     try std.testing.expectEqualStrings("bash {}", p.msg("{\"role\":\"tool\",\"tool_call_id\":\"" ++ id ++ "b\",\"content\":\"x\"}").?.of.?.name);
     try std.testing.expectEqualStrings("read {}", p.msg("{\"role\":\"tool\",\"tool_call_id\":\"" ++ id ++ "a\",\"content\":\"x\"}").?.of.?.name);
     try std.testing.expect(p.msg("{\"role\":\"tool\",\"tool_call_id\":\"" ++ id ++ "\",\"content\":\"x\"}").?.of == null);
+}
+
+test "view: one that another awl holds is not emptied, taken or removed, whatever its pid; one nobody holds is" {
+    const t = std.testing;
+    var db: [64]u8 = undefined;
+    const d = std.fmt.bufPrint(&db, "/tmp/awl-views-{d}", .{linux.getpid()}) catch unreachable;
+    mkdirs(d);
+    const saved = .{ view_b, view_path };
+    defer view_b, view_path = saved;
+    const nobody = std.math.maxInt(i32);
+    const in_use = try openView(d, nobody);
+    try sys.writeAll(in_use, "theirs");
+    const own = try openView(d, nobody);
+    var pb: [2][80]u8 = undefined;
+    const theirs = std.fmt.bufPrint(&pb[0], "{s}/view-{d}.txt", .{ d, nobody }) catch unreachable;
+    const second = std.fmt.bufPrint(&pb[1], "{s}/view-{d}-2.txt", .{ d, nobody }) catch unreachable;
+    try t.expectEqualStrings(second, view_path);
+    try sys.writeAll(own, "old text of mine");
+    pruneViews(d);
+    try t.expect(sys.exists(theirs) and sys.exists(second));
+    var fb: [32]u8 = undefined;
+    try t.expectEqualStrings("theirs", try sys.readFile(theirs, &fb));
+    sys.close(in_use);
+    const taken_over = try openView(d, nobody);
+    try t.expectEqualStrings(theirs, view_path);
+    try t.expectEqual(@as(u64, 0), size(theirs));
+    sys.close(taken_over);
+    sys.close(own);
+    pruneViews(d);
+    try t.expect(!sys.exists(theirs) and !sys.exists(second));
+    var zb: [80]u8 = undefined;
+    try t.expectEqual(linux.E.SUCCESS, linux.errno(linux.rmdir(sys.z(&zb, d))));
 }
 
 test "Content: a string, or parts with their text joined and images marked" {

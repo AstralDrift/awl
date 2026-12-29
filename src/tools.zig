@@ -2396,6 +2396,11 @@ fn hideStopped(out: ?*Buf) void {
         if (note) terminalNote();
         return;
     }
+    if (why == 7) {
+        if (out) |o| tell(o, "\n[sandbox stopped: a file system was mounted outside the sandbox, and awl could not make it read-only in it; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox, where it is read-only]\n", .{});
+        if (note) mountedNote();
+        return;
+    }
     if (why != 3) {
         if (out) |o| tell(o, "\n[sandbox stopped: a file that is read-only to commands (AGENTS.md, skills, git config or hooks, mise configs, awl's settings) was saved, moved or removed outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox]\n", .{});
         if (note and why == 4) replacedNote(); // (6: sweepGuarded says it)
@@ -2403,6 +2408,10 @@ fn hideStopped(out: ?*Buf) void {
     }
     if (out) |o| tell(o, "\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n", .{});
     if (note) ui.note("AWL_SANDBOX_HIDE: a hidden path changed: awl stopped the sandbox (the running command and background jobs); a command running then could have read the new contents", .{});
+}
+
+fn mountedNote() void {
+    ui.note("a file system was mounted while a command or background job was running, and awl could not make it read-only for them: awl ended them, and the next command has it read-only; until then one could write to it", .{});
 }
 
 fn terminalNote() void {
@@ -2457,10 +2466,15 @@ fn sandboxReady(out: *Buf) bool {
     if (sandbox.ended != .no) {
         var n: usize = 0;
         for (jobs) |j| n += @intFromBool(j.pid != 0);
-        const term = sandbox.ended == .terminal;
         const its_jobs_are_reaped_already = sandbox.ended == .died;
-        if (n > 0 or its_jobs_are_reaped_already) tell(out, "[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{if (term) "Herdr or tmux made a new control socket outside it" else if (sandbox.ended == .died) "its first process ended" else "a file that is read-only to commands changed outside it"});
-        if (term) terminalNote();
+        if (n > 0 or its_jobs_are_reaped_already) tell(out, "[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{switch (sandbox.ended) {
+            .terminal => "Herdr or tmux made a new control socket outside it",
+            .died => "its first process ended",
+            .mounted => "a file system was mounted outside it, and awl could not make it read-only in it",
+            else => "a file that is read-only to commands changed outside it",
+        }});
+        if (sandbox.ended == .terminal) terminalNote();
+        if (sandbox.ended == .mounted) mountedNote();
         if (sandbox.ended == .replaced) replacedNote();
         sandbox.ended = .no;
     }
@@ -2820,19 +2834,10 @@ const mapped = struct {
 };
 
 fn mapFile(path: []const u8) !Map {
-    // NONBLOCK: a named pipe with no writer would otherwise block the open forever (Ctrl-C is masked)
-    const fd = try sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
+    const st = try sandbox.openShown(path);
+    const fd = st.fd;
     var in_use = false;
     defer if (!in_use) sys.close(fd);
-    var st: linux.Statx = undefined;
-    _ = try sys.check(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .TYPE = true }, &st));
-    if (linux.S.ISDIR(st.mode)) return error.IsDir;
-    if (!linux.S.ISREG(st.mode)) return error.NotRegular;
-    // The rule is checked on the file the kernel opened: "link/../x" is not the lexical x.
-    var rb: [4096]u8 = undefined;
-    if (sandbox.fdPath(fd, &rb)) |real| {
-        if (sandbox.hidden(real)) return error.Hidden;
-    } else if (sandbox.enforce) return error.Hidden;
     mapped.cut = false;
     if (st.size == 0) return readUnsized(fd);
     const rc = try sys.check(linux.mmap(null, st.size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0));
@@ -3920,6 +3925,7 @@ const Job = struct {
     cmd_n: usize = 0,
     lead: linux.pid_t = 0,
     stopped: bool = false, // by the user, in the ← view
+    alone_until: u64 = 0,
     end: u64 = 0, // when awl saw that it had ended (0: it runs); reapJobs tells the model later
     code: u32 = 0,
     status: ?u32 = null,
@@ -3977,6 +3983,7 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     };
     const lfd, const path = newLog(&slot.log, "job{d}.log", &job_seq, tee_flags) catch |e| return errMsg(out, "background", std.mem.sliceTo(&slot.log, 0), e);
     sandbox.begin();
+    const alone_until = startsAlone();
     var p: [2]i32 = undefined;
     _ = sys.check(linux.pipe2(&p, .{ .CLOEXEC = true })) catch |e| {
         sys.close(lfd);
@@ -4029,14 +4036,14 @@ fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     }
     const pid = if (sandbox.on) @as(linux.pid_t, @intCast(pid_rc)) else said.command(@intCast(pid_rc));
     const shown = said.shown orelse pid;
-    var stop_b: [64]u8 = undefined;
+    var stop_b: [192]u8 = undefined;
     const c = std.mem.span(cmd);
-    slot.* = .{ .pid = pid, .drain = drainer.?, .told = told, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .lead = said.lead orelse 0, .t0 = sys.nowNs() };
+    slot.* = .{ .pid = pid, .alone_until = alone_until, .drain = drainer.?, .told = told, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .lead = said.lead orelse 0, .t0 = sys.nowNs() };
     slot.command(c);
     summary.ran = .{ .background = job_seq };
     // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
     const life = if (jobs_outlive) " only if this run fails, is stopped or runs out of steps or time; after a normal end it goes on" else if (sandbox.on) ", like anything started in the sandbox; if it must keep running, report how to start it" else "; detach what must keep running instead (setsid, all I/O redirected)";
-    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: {s}", .{ job_seq, shown, path, life, said.stopWith(&stop_b, "kill -- -", shown) });
+    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: {s}{s}", .{ job_seq, shown, path, life, said.stopWith(&stop_b, "kill -- -", shown), missedByIt(c) });
     return true;
 }
 
@@ -4052,15 +4059,20 @@ const Said = struct {
         return pid;
     }
 
-    fn stopWith(said: *const Said, b: *[64]u8, kill_it: []const u8, shown: linux.pid_t) []const u8 {
+    fn stopWith(said: *const Said, b: *[192]u8, kill_it: []const u8, shown: linux.pid_t) []const u8 {
         if (sandbox.on and sandbox.backend == .docker) return std.fmt.bufPrint(b, "{s}{d}", .{ kill_it, shown }) catch unreachable;
         const sid = said.session orelse shown;
         const pkill = inPath("pkill", sys.getenv("PATH") orelse "");
-        if (sid == shown) return std.fmt.bufPrint(b, "{s}{d}", .{ if (pkill != .none) "pkill -s " else "kill -- -", shown }) catch unreachable;
+        if (sid == shown and pkill != .none) return std.fmt.bufPrint(b, "pkill -s {d}", .{shown}) catch unreachable;
         if (pkill == .full) return std.fmt.bufPrint(b, "pkill -s {d},{d}", .{ sid, shown }) catch unreachable;
-        return std.fmt.bufPrint(b, "kill -- -{d} -{d}", .{ sid, shown }) catch unreachable;
+        const each_process_once = "for s in /proc/[0-9]*/stat; do read -r l <$s && set -- ${{l##*) }} && case $4 in {d}|{d}) kill ${{l%% *}};; esac; done 2>/dev/null";
+        return std.fmt.bufPrint(b, each_process_once, .{ sid, shown }) catch unreachable;
     }
 };
+
+fn missedByIt(cmd: []const u8) []const u8 {
+    return if (std.mem.indexOf(u8, cmd, "setsid") != null) " (what setsid started can be in a session of its own, which this does not reach: stop that by its own pid)" else "";
+}
 
 fn saidPids(fd: i32) Said {
     var b: [64]u8 = undefined;
@@ -4283,11 +4295,32 @@ fn inode(fd: i32) u64 {
 fn addJob(slot: *Job, pid: linux.pid_t, grp: linux.pid_t, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) void {
     job_seq += 1;
     const cmd: []const u8 = if (argv[0] != null and argv[1] != null and argv[2] != null) std.mem.span(argv[2].?) else "command";
-    slot.* = .{ .pid = pid, .grp = grp, .id = job_seq, .session = session.here(), .log_n = @min(log_path.len, slot.log.len), .t0 = spawn_t0 };
+    slot.* = .{ .pid = pid, .alone_until = spawn_alone_until, .grp = grp, .id = job_seq, .session = session.here(), .log_n = @min(log_path.len, slot.log.len), .t0 = spawn_t0 };
     @memcpy(slot.log[0..slot.log_n], log_path[0..slot.log_n]);
     slot.command(cmd);
 }
 var spawn_t0: u64 = 0; // when the command spawn runs started
+var spawn_alone_until: u64 = 0;
+
+const no_end = std.math.maxInt(u64);
+
+fn startsAlone() u64 {
+    if (!sandbox.on) return 0;
+    var alone = sandbox.idle();
+    const now = bootTicks();
+    for (jobs) |*j| {
+        alone = alone and (j.pid == 0 or j.grp != 0 or j.end != 0);
+        j.alone_until = @min(j.alone_until, now);
+    }
+    return if (alone) no_end else 0;
+}
+
+fn bootTicks() u64 {
+    const user_hz = 100;
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.BOOTTIME, &ts);
+    return @as(u64, @intCast(ts.sec)) * user_hz + @as(u64, @intCast(ts.nsec)) / (std.time.ns_per_s / user_hz);
+}
 
 pub fn sessionCopied(from: u32, upto: u32) void {
     for (jobs) |*j| j.session.copied(from, upto);
@@ -4319,7 +4352,8 @@ pub fn reapJobs(out: *Buf, held: bool) void {
         settleLog(j);
         const note = logNote(j);
         if (j.stopped) {
-            out.print("[background job {d} ({s}) was stopped by the user; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n], note });
+            var lb: [160]u8 = undefined;
+            out.print("[background job {d} ({s}) was stopped by the user{s}; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], leftBy(j.id).asCommandsSeeIt().but(&lb), j.log[0..j.log_n], note });
         } else if (j.grp != 0) {
             out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n], note });
         } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n], note });
@@ -4475,7 +4509,7 @@ fn endOf(pid: linux.pid_t) ?u32 {
     return if (si.code == 1) st & 0xff else 128 + (st & 0x7f); // CLD_EXITED, else a signal's number
 }
 
-pub const JobView = struct { id: usize, cmd: []const u8, log: []const u8, t0: u64, end: u64, code: u32, stopped: bool, held: bool };
+pub const JobView = struct { id: usize, cmd: []const u8, log: []const u8, t0: u64, end: u64, code: u32, stopped: bool, left: Left, held: bool };
 
 /// The shell jobs, oldest first: those that run and the last ones that ended. Their text is good until the next tool call.
 pub fn jobViews(out: []JobView) []JobView {
@@ -4483,7 +4517,7 @@ pub fn jobViews(out: []JobView) []JobView {
     var n: usize = 0;
     for ([_][]Job{ &past, jobs }) |list| for (list) |*j| {
         if (j.pid == 0) continue;
-        const v: JobView = .{ .id = j.id, .cmd = j.line[0..j.line_n], .log = j.log[0..j.log_n], .t0 = j.t0, .end = j.end, .code = j.code, .stopped = j.stopped, .held = j.grp != 0 };
+        const v: JobView = .{ .id = j.id, .cmd = j.line[0..j.line_n], .log = j.log[0..j.log_n], .t0 = j.t0, .end = j.end, .code = j.code, .stopped = j.stopped, .left = leftBy(j.id), .held = j.grp != 0 };
         if (n == out.len) {
             if (out[0].id > v.id) continue;
             std.mem.copyForwards(JobView, out[0 .. n - 1], out[1..n]);
@@ -4511,7 +4545,7 @@ const Procs = struct {
     got: usize = 0,
     off: usize = 0,
 
-    const Proc = struct { pid: linux.pid_t, parent: linux.pid_t, group: linux.pid_t, session: linux.pid_t, dead: bool };
+    const Proc = struct { pid: linux.pid_t, parent: linux.pid_t, group: linux.pid_t, session: linux.pid_t, dead: bool, start: u64 };
 
     fn open() ?Procs {
         return .{ .d = sys.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return null };
@@ -4527,21 +4561,26 @@ const Procs = struct {
             const e: *align(1) linux.dirent64 = @ptrCast(&p.b[p.off]);
             p.off += e.reclen;
             const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&p.b[p.off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
-            const pid = std.fmt.parseInt(linux.pid_t, nm, 10) catch continue;
-            var pb: [32]u8 = undefined;
-            var sb: [512]u8 = undefined;
-            const st = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}) catch continue, &sb) catch continue;
-            const at = std.mem.lastIndexOfScalar(u8, st, ')') orelse continue; // PID (COMM) STATE PPID PGRP …
-            var it = std.mem.tokenizeScalar(u8, st[at + 1 ..], ' ');
-            const state = it.next() orelse continue;
-            const ppid = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
-            const pgrp = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
-            const sid = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
-            for (0..13) |_| _ = it.next();
-            const threads = std.fmt.parseInt(u32, it.next() orelse continue, 10) catch continue;
-            const first_ended = state[0] == 'Z' or state[0] == 'X';
-            return .{ .pid = pid, .parent = ppid, .group = pgrp, .session = sid, .dead = first_ended and threads <= 1 };
+            return of(std.fmt.parseInt(linux.pid_t, nm, 10) catch continue) orelse continue;
         }
+    }
+
+    fn of(pid: linux.pid_t) ?Proc {
+        var pb: [32]u8 = undefined;
+        var sb: [512]u8 = undefined;
+        const st = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}) catch return null, &sb) catch return null;
+        const at = std.mem.lastIndexOfScalar(u8, st, ')') orelse return null; // PID (COMM) STATE PPID PGRP …
+        var it = std.mem.tokenizeScalar(u8, st[at + 1 ..], ' ');
+        const state = it.next() orelse return null;
+        const ppid = std.fmt.parseInt(linux.pid_t, it.next() orelse return null, 10) catch return null;
+        const pgrp = std.fmt.parseInt(linux.pid_t, it.next() orelse return null, 10) catch return null;
+        const sid = std.fmt.parseInt(linux.pid_t, it.next() orelse return null, 10) catch return null;
+        for (0..13) |_| _ = it.next();
+        const threads = std.fmt.parseInt(u32, it.next() orelse return null, 10) catch return null;
+        _ = it.next();
+        const start = std.fmt.parseInt(u64, it.next() orelse return null, 10) catch return null;
+        const first_ended = state[0] == 'Z' or state[0] == 'X';
+        return .{ .pid = pid, .parent = ppid, .group = pgrp, .session = sid, .dead = first_ended and threads <= 1, .start = start };
     }
 };
 
@@ -4554,6 +4593,105 @@ fn findProc(comptime by: enum { parent, session, output }, id: if (by == .output
         .output => writesTo(p.pid, id),
     }) return p.pid;
     return null;
+}
+
+const Apart = struct {
+    sessions: Groups = .{},
+
+    fn seek(a: *Apart, top: linux.pid_t, own: []const linux.pid_t, started_before: u64) void {
+        var mem = Buf.init(1 << 26);
+        defer mem.free();
+        var procs = Procs.open() orelse return;
+        defer sys.close(procs.d);
+        while (procs.next()) |p| mem.add(std.mem.asBytes(&p));
+        var below = Groups{};
+        defer below.b.free();
+        var more = below.add(top);
+        while (more) {
+            more = false;
+            for (@as([]const Procs.Proc, @alignCast(std.mem.bytesAsSlice(Procs.Proc, mem.items())))) |p| {
+                if (!below.has(p.parent) or !below.add(p.pid)) continue;
+                more = true;
+                if (!p.dead and p.start < started_before and p.session != top and std.mem.indexOfScalar(linux.pid_t, own, p.session) == null) _ = a.sessions.add(p.session);
+            }
+        }
+    }
+
+    fn seekOrphans(a: *Apart, own: []const linux.pid_t, alone_until: u64) void {
+        if (alone_until == 0) return;
+        const reaper = sandbox.reaper() orelse return;
+        var b: [8]linux.pid_t = undefined;
+        @memcpy(b[0..own.len], own);
+        b[own.len] = reaper.own_child;
+        a.seek(reaper.pid, b[0 .. own.len + 1], alone_until);
+    }
+
+    fn left(a: *const Apart) Left {
+        var l = Left{};
+        for (a.sessions.all()) |sid| l.add(runsIn(sid, leaderStart(sid)) orelse continue);
+        return l;
+    }
+
+    fn leaderStart(sid: linux.pid_t) u64 {
+        return if (Procs.of(sid)) |p| p.start else 0;
+    }
+
+    fn runsIn(sid: linux.pid_t, start: u64) ?linux.pid_t {
+        if (Procs.of(sid)) |p| if (p.start != start) return null else if (p.session == sid and !p.dead) return sid;
+        return findProc(.session, sid);
+    }
+};
+
+pub const Left = struct {
+    named: [3]linux.pid_t = undefined,
+    n: usize = 0,
+
+    fn add(l: *Left, pid: linux.pid_t) void {
+        if (l.n < l.named.len) l.named[l.n] = pid;
+        l.n += 1;
+    }
+
+    fn asCommandsSeeIt(l: Left) Left {
+        var seen = l;
+        for (seen.named[0..@min(l.n, l.named.len)]) |*pid| pid.* = innerPid(pid.*);
+        return seen;
+    }
+
+    pub fn but(l: Left, b: *[160]u8) []const u8 {
+        if (l.n == 0) return "";
+        var w = std.Io.Writer.fixed(b);
+        l.write(&w) catch unreachable;
+        return w.buffered();
+    }
+
+    fn write(l: Left, w: *std.Io.Writer) !void {
+        try w.writeAll(if (l.n == 1) ", but pid " else ", but pids ");
+        const names = l.named[0..@min(l.n, l.named.len)];
+        for (names, 0..) |pid, i| try w.print("{s}{d}", .{ if (i == 0) "" else if (i + 1 == l.n) " and " else ", ", pid });
+        if (l.n > names.len) try w.print(" and {d} more", .{l.n - names.len});
+        try w.writeAll(if (l.n == 1) ", in a session of its own, still runs" else ", each in a session of its own, still run");
+    }
+};
+
+const LeftBy = struct { job: usize, session: linux.pid_t, start: u64 };
+var left_by = Buf.init(1 << 20);
+
+fn leftBy(job: usize) Left {
+    var l = Left{};
+    for (@as([]LeftBy, @alignCast(std.mem.bytesAsSlice(LeftBy, left_by.items())))) |*x| if (x.job == job) {
+        if (Apart.runsIn(x.session, x.start)) |pid| l.add(pid) else x.job = 0;
+    };
+    return l;
+}
+
+fn innerPid(pid: linux.pid_t) linux.pid_t {
+    var pb: [32]u8 = undefined;
+    var sb: [4096]u8 = undefined;
+    const st = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/status", .{pid}) catch return pid, &sb) catch return pid;
+    const at = std.mem.indexOf(u8, st, "\nNSpid:") orelse return pid;
+    const line = std.mem.sliceTo(st[at + 1 ..], '\n');
+    const last = std.mem.lastIndexOfAny(u8, line, " \t") orelse return pid;
+    return std.fmt.parseInt(linux.pid_t, line[last + 1 ..], 10) catch pid;
 }
 
 fn writesTo(pid: linux.pid_t, pipe: u64) bool {
@@ -4578,8 +4716,11 @@ const Groups = struct {
     fn all(g: *const Groups) []align(1) const linux.pid_t {
         return std.mem.bytesAsSlice(linux.pid_t, g.b.items());
     }
+    fn has(g: *const Groups, id: linux.pid_t) bool {
+        return std.mem.indexOfScalar(linux.pid_t, @alignCast(g.all()), id) != null;
+    }
     fn add(g: *Groups, id: linux.pid_t) bool {
-        if (std.mem.indexOfScalar(linux.pid_t, @alignCast(g.all()), id) != null) return false;
+        if (g.has(id)) return false;
         g.b.add(std.mem.asBytes(&id));
         return true;
     }
@@ -4635,6 +4776,13 @@ pub fn stopJob(id: usize) Stop {
     if (!ownSession(j)) return .left;
     const which: *const [1]Job = j;
     const sids = j.sids();
+    var apart = Apart{};
+    defer apart.sessions.b.free();
+    apart.seek(j.pid, &sids, no_end);
+    defer {
+        apart.seekOrphans(&sids, j.alone_until);
+        for (apart.sessions.all()) |sid| left_by.add(std.mem.asBytes(&LeftBy{ .job = id, .session = sid, .start = Apart.leaderStart(sid) }));
+    }
     var sent = Groups{};
     defer sent.b.free();
     const nap = linux.timespec{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
@@ -4667,6 +4815,88 @@ fn goneSoon(comptime alive: fn (linux.pid_t) bool, pid: linux.pid_t) bool {
         sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
     }
     return true;
+}
+
+test "stopJob: each session of its own that runs on is named, in the view and to the model, until it ends" {
+    ui.quiet = true;
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    _ = try run("bash", "{\"command\":\"setsid sleep 36 >/dev/null 2>&1 & setsid sleep 37 >/dev/null 2>&1 & sleep 38\",\"background\":true}", &out);
+    const j = for (jobs) |*j| {
+        if (j.pid != 0) break j;
+    } else unreachable;
+    const limit = sys.nowNs() + 5 * std.time.ns_per_s;
+    const both = while (true) {
+        try t.expect(sys.nowNs() < limit);
+        var a = Apart{};
+        defer a.sessions.b.free();
+        a.seek(j.pid, &j.sids(), no_end);
+        if (a.left().n == 2) break a.left().named[0..2].*;
+        sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+    };
+    const id = j.id;
+    try t.expectEqual(Stop.stopped, stopJob(id));
+    var vb: [40]JobView = undefined;
+    var v = jobViews(&vb);
+    try t.expectEqual(2, v[v.len - 1].left.n);
+    try t.expectEqualSlices(linux.pid_t, &both, v[v.len - 1].left.named[0..2]);
+    out.reset();
+    reapJobs(&out, true);
+    var wb: [200]u8 = undefined;
+    try t.expect(std.mem.indexOf(u8, out.items(), try std.fmt.bufPrint(&wb, " was stopped by the user, but pids {d} and {d}, each in a session of its own, still run; output in ", .{ both[0], both[1] })) != null);
+    var lb: [160]u8 = undefined;
+    const x: *LeftBy = @ptrCast(@alignCast(left_by.items().ptr + left_by.len - @sizeOf(LeftBy)));
+    const was = x.*;
+    x.start -= 1;
+    const another_program_has_that_pid_now = try std.fmt.bufPrint(&wb, ", but pid {d}, in a session of its own, still runs", .{if (was.session == both[0]) both[1] else both[0]});
+    try t.expectEqualStrings(another_program_has_that_pid_now, jobViews(&vb)[0].left.but(&lb));
+    x.* = was;
+    _ = linux.kill(both[0], .KILL);
+    try t.expect(goneSoon(procAlive, both[0]));
+    v = jobViews(&vb);
+    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, ", but pid {d}, in a session of its own, still runs", .{both[1]}), v[0].left.but(&lb));
+    _ = linux.kill(both[1], .KILL);
+    try t.expect(goneSoon(procAlive, both[1]));
+    try t.expectEqualStrings("", jobViews(&vb)[0].left.but(&lb));
+    var zb: [64]u8 = undefined;
+    _ = linux.unlink(sys.z(&zb, try std.fmt.bufPrint(&wb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), id })));
+}
+
+test "Left: the first three pids by name, and how many more" {
+    var b: [160]u8 = undefined;
+    var l = Left{};
+    try t.expectEqualStrings("", l.but(&b));
+    l.add(5);
+    try t.expectEqualStrings(", but pid 5, in a session of its own, still runs", l.but(&b));
+    l.add(6);
+    l.add(7);
+    try t.expectEqualStrings(", but pids 5, 6 and 7, each in a session of its own, still run", l.but(&b));
+    l.add(8);
+    try t.expectEqualStrings(", but pids 5, 6, 7 and 1 more, each in a session of its own, still run", l.but(&b));
+    @memset(&l.named, std.math.maxInt(linux.pid_t));
+    l.n = std.math.maxInt(usize);
+    try t.expect(std.mem.endsWith(u8, l.but(&b), " still run"));
+}
+
+test "a process that a stop left is certain to be the command's only until the next command starts beside it" {
+    const was = .{ sandbox.on, spawn_alone_until };
+    defer sandbox.on, spawn_alone_until = was;
+    var ab: [96]u8 = undefined;
+    const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "true" };
+    sandbox.on = false;
+    try t.expectEqual(0, startsAlone());
+    sandbox.on = true;
+    spawn_alone_until = startsAlone();
+    try t.expectEqual(no_end, spawn_alone_until);
+    const j = freeSlot().?;
+    defer j.pid = 0;
+    addJob(j, linux.getpid(), 0, try std.fmt.bufPrint(&ab, "/tmp/none", .{}), &argv);
+    const before = bootTicks();
+    try t.expectEqual(0, startsAlone());
+    try t.expect(j.alone_until >= before and j.alone_until <= bootTicks());
+    j.alone_until = 7;
+    _ = startsAlone();
+    try t.expectEqual(7, j.alone_until);
 }
 
 test "stopJob: the whole group of the job, nothing else; the model is told once, and not woken for it" {
@@ -5019,6 +5249,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     const own_sandbox = model and sandbox.on and (net_once or ro_once);
     const direct = kind == .bash and !(model and sandbox.on);
     if (kind == .agy) sandbox.acting() else if (model and !ro_once) sandbox.begin();
+    spawn_alone_until = if (model and kind == .bash and !own_sandbox) startsAlone() else 0;
     const host_net = model and (net_once or (sandbox.net and !(ro_once and net_by_user)));
     const Command = struct {
         argv: [*:null]const ?[*:0]const u8,
@@ -5203,9 +5434,13 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var status: u32 = 0;
     var reaped = false;
     if (kill_it and (kind == .agent or kind == .agy)) reaped = interrupt(pid, &status);
+    var apart = Apart{};
+    defer apart.sessions.b.free();
+    var sids = [_]linux.pid_t{pid} ** 3;
     if (kill_it and !reaped) {
         const lead = said.lead orelse if (pp[0] >= 0 and !direct) findProc(.parent, pid) else null;
-        const sids = sessionsOf(pid, lead orelse 0, !direct) ++ .{pid};
+        sids = sessionsOf(pid, lead orelse 0, !direct) ++ .{pid};
+        if (kind == .bash and !own_sandbox) apart.seek(pid, &sids, no_end);
         // The group, and the process itself: a Ctrl-C that was already pending when the child
         // was forked gets here before the child has made its own session, and a kill of a
         // group that does not exist yet reaches nothing (awl then waited, frozen, for the
@@ -5221,6 +5456,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         }
     }
     if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
+    if (kill_it) apart.seekOrphans(&sids, spawn_alone_until);
     if (kill_it and noProcess(said.lead orelse pid)) _ = linux.kill(-(said.lead orelse pid), .KILL); // whatever joined the group in between
     const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
     const kept = (held or escaped) and holdOutput(said.lead orelse pid, p[0], log, log_path, argv);
@@ -5247,8 +5483,8 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (kind == .bash) said_to = out.len;
     if (adopted) {
         const shown = said.shown orelse pid;
-        var stop_b: [64]u8 = undefined;
-        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: {s}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", said.stopWith(&stop_b, "kill ", shown) });
+        var stop_b: [192]u8 = undefined;
+        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: {s}{s}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", said.stopWith(&stop_b, "kill ", shown), missedByIt(std.mem.span(argv[2].?)) });
         if (kind == .bash) summary.ran = .{ .background = job_seq };
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
@@ -5257,6 +5493,13 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (log.fd >= 0 and dropped == 0 and !kept) {
         var zb: [96]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log_path), 0);
+    }
+    const left = apart.left();
+    if (left.n > 0) {
+        var lb: [160]u8 = undefined;
+        out.print("\n[{s}]", .{left.asCommandsSeeIt().but(&lb)[", but ".len..]});
+        const ends_with_awl_now = cancelled and ui.oneshot and sandbox.on;
+        if (!ends_with_awl_now) ui.note("the command was stopped{s}", .{left.but(&lb)});
     }
     if (cancelled) {
         if (kind == .bash) summary.ran = .interrupted;

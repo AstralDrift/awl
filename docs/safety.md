@@ -4,7 +4,7 @@
   run in one sandbox per session. They see the filesystem read-only and can write only to the project
   (git root or cwd), `/tmp`, build caches and `AWL_SANDBOX_WRITE` dirs. Hidden from them: your home folder, but for the project and the few
   things a build needs ([below](#your-home-folder)), awl's session files (all but this run's
-  view, read-only), `/run/user` (D-Bus, Hyprland, keyring
+  view, read-only, which no other awl uses, also when both have the same pid in containers that share the state folder), `/run/user` (D-Bus, Hyprland, keyring
   sockets), sockets under `/tmp` (two levels deep; one that no process holds any more, over ten seconds old, is left as it is: nothing can answer on it), the host's service sockets under `/run` (every one you could connect to when the sandbox starts, three folders deep, and any folder there you can enter but not list: docker, the system bus, and systemd-resolved, which would otherwise answer DNS for a command with no network; `AWL_SANDBOX_SOCKETS=path:path` keeps named ones), every other socket outside `/tmp`, `/run` and the project that the kernel lists with a path (`/proc/net/unix`) and that you could connect to, at any depth (lxd's and incus's under `/var`, which give root to their group; not SSSD's name lookups in `/var/lib/sss/pipes`; the project's own sockets too where the project holds `~/.config`), other processes, and any environment variable not on
   a short allowlist (names with TOKEN, KEY, SECRET, PASS, AUTH, ... never pass). They get none of the
   descriptors that whoever started awl left open. They cannot create user namespaces, and cannot use the kernel keyring: `add_key`, `keyctl` and `request_key` fail with EPERM, for
@@ -134,6 +134,20 @@
     (a daemon on another machine or in a VM), a replaced file is writable to commands until awl is started again.
 - Other limit: an `AGENTS.md` in a subfolder is guarded for write/edit only (a command can still create or
   change one).
+- **Instruction files follow the rule of `read`.** A project's `AGENTS.md`, `GEMINI.md`, skill or prompt file that is a link to a file
+  hidden from the model, or that is not a regular file, is left out, whoever made the link; for an `AGENTS.md` and a hidden skill awl says so. A link to a file that commands
+  can read works as before. If your project's `AGENTS.md` is a link to a file in your home folder, `AWL_SANDBOX_HOME` with that file's
+  folder brings it back. Your own `~/.config/awl/AGENTS.md`, prompts and skills may be links to anywhere, also when awl runs in
+  those folders. When it runs in `~/.agents`, commands can write your skills there, and awl follows a link they make as if it were yours.
+- **A file system mounted while awl runs** (a USB stick, a network share) comes read-only to commands, like the rest of the file system,
+  unless it is in a folder they may write; one in or over a guarded path there is read-only too. Where the host shares its mounts with the
+  sandbox, as with systemd, it appears there within a moment, and goes when you unmount it. It does not matter whether the mount itself is shared, private or a slave.
+  A command that runs at that moment has some milliseconds in which it can write to it. When awl cannot make it read-only (a command
+  already has a file open there for writing, or a Linux before 5.12), it ends the sandbox and says so, and the next command has it read-only.
+  One in a folder that commands cannot enter is left as it is, and awl looks at it again before each command: if that folder is opened while a
+  command or background job runs, they can write to it until the next command starts. One that lands below a mount of the sandbox's own
+  stays out of reach and changes nothing: commands keep their own empty `/run/user` when you log out and in again, also when you first log in while awl runs. That needs a
+  `/run/user` when the sandbox starts; systemd makes it at boot.
 - **No network unless you say yes.** Commands share a private localhost (a dev server started in the
   background is reachable from the next command) but nothing beyond it. When the model needs the
   internet it sets `network: true` on one bash call, or calls `fetch` with a URL; awl shows the command or
