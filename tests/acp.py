@@ -244,6 +244,7 @@ def cancels():
         r = e.prompt(s, "three")
         check("a cancel ends a question nobody answered", r["result"] == {"stopReason": "cancelled"} and len(e.asked) == 1 and not (e.project / "a.txt").exists(), (r, e.asked))
         n = e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "four"}])
+        e.until(lambda: e.text().endswith("slow"))
         second = e.prompt(s, "five")
         e.cancel(s)
         check("a second prompt in a turn is refused, and a cancel stops the model", second["error"]["code"] == -32600 and e.wait(n)["result"] == {"stopReason": "cancelled"}, (second, e.answers[n]))

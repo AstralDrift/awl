@@ -11,6 +11,7 @@ SCRIPT is a list of turns, served in order (the last one repeats):
 "drop": the connection is closed with no reply. "cut": N, a chunked stream of the first N events (a list
 index: -3 keeps all but the finish, usage and [DONE]), then the connection closes mid-reply. With "end": "reset"
 both end in a TCP reset (a server or proxy that was killed), and a "cut" with "end": "clean" ends the body as a whole one ends, one with "end": "damaged" with a chunk size that is no number.
+"hang": all but the finish, usage and [DONE], and then nothing more on an open connection.
 "running": true, a usage chunk with no choices after each piece of the text, as servers that count while they stream send.
 "hold": the turn is served again to every request that arrives within that many seconds of its first
 serving, like a rate limit window that has not reset.
@@ -293,6 +294,10 @@ def handle(conn, cid=0):
                 time.sleep(0.2)  # the client reads what was sent before the reset throws it away
             conn.close()
             return False
+        if turn.get("hang"):
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + b"".join(events(turn, req.get("model", ""), parts=True)[:-3]))
+            time.sleep(60)
+            return False
         if turn.get("pace") and mode == "chunked":
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
             for part in events(turn, req.get("model", ""), parts=True):
@@ -312,8 +317,6 @@ def handle(conn, cid=0):
             send(conn, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(data) + data)
         else:
             send(conn, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + data)
-        if turn.get("hang"):
-            time.sleep(60)
         return True
     except (BrokenPipeError, ConnectionResetError):
         return False
