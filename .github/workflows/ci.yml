@@ -5,8 +5,8 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # nightly: the slow and network-heavy jobs (Ubuntu 26.04, every release build, containers,
-    # Arch) run here and by hand, not on each pull request, so mirror and registry outages do not block a merge
+    # nightly: the end-to-end suite on aarch64 and the slow and network-heavy jobs (Ubuntu 26.04, every release build,
+    # containers) run here and by hand, not on each pull request, so mirror and registry outages do not block a merge
     - cron: "17 6 * * *"
   workflow_dispatch:
 
@@ -41,8 +41,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # x86_64 and aarch64; nightly also Ubuntu 26.04
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
+        # x86_64; nightly and by hand also aarch64 and Ubuntu 26.04
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]' || '["ubuntu-24.04"]') }}
         part: [core, tui]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -66,10 +66,13 @@ jobs:
           echo "127.0.0.1 awl-e2e.test" | sudo tee -a /etc/hosts
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: Unit tests (Debug, runtime safety checks on)
         if: matrix.part == 'core'
         run: zig build test
+      - name: Unit tests in other orders and time zones, and what each costs
+        if: matrix.part == 'core'
+        run: zig build test-report
       - name: Budgets (peak RSS, startup; size and idle RSS reported)
         if: matrix.part == 'core'
         run: |
@@ -98,52 +101,46 @@ jobs:
       - name: Offline arena proxy test
         if: matrix.part == 'core'
         run: python3 arena/test_proxy.py "$PWD/zig-out/bin/awl"
-      - name: Offline arena statistics test
-        if: matrix.part == 'core'
-        run: python3 arena/test_stats.py
-      - name: Offline arena frontier score test
-        if: matrix.part == 'core'
-        run: python3 arena/test_frontier.py
-      - name: Offline arena Harbor report test (every attempt, the leaderboard's scoring)
-        if: matrix.part == 'core'
-        run: python3 arena/test_tb_report.py
-      - name: Offline arena evolve test (the tokens objective, settings per state, --k)
-        if: matrix.part == 'core'
-        run: python3 arena/test_evolve.py
-      - name: Offline arena mine test (failure detectors on fixture sessions)
-        if: matrix.part == 'core'
-        run: python3 arena/test_mine.py
-      - name: Offline arena desire-path report test
-        if: matrix.part == 'core'
-        run: python3 arena/test_paths.py
-      - name: Offline arena guard test (evolve evidence scan, canary, isolation, trial egress overlay)
-        if: matrix.part == 'core'
-        run: python3 arena/test_guard.py
-      - name: Offline arena night test (overnight.sh and sweep.sh against stubs)
-        if: matrix.part == 'core'
-        run: bash arena/test_night.sh
 
-  # The name the ruleset for main requires, for all parts together. It runs whatever happened to
-  # them (a skipped job would count as passed) and fails unless every one passed.
+  # `test (ubuntu-24.04)` is the name the ruleset for main requires, for all parts together. It runs whatever
+  # happened to them (a skipped job would count as passed) and fails unless every one passed.
   test:
     needs: suite
     if: always()
     strategy:
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-26.04"]' || '["ubuntu-24.04"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Every part of the suite passed
         run: '[ "${{ needs.suite.result }}" = success ]'
 
+  # The same for aarch64, which the ruleset requires too. Its sandbox suites run on every event, its parts of the
+  # suite nightly and by hand. So it always runs, and passes only when the sandbox job on aarch64 reached its last
+  # step: one that failed, was skipped or is not in the matrix leaves that output empty.
+  arm:
+    name: test (ubuntu-24.04-arm)
+    needs: [suite, sandbox]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: The sandbox suites passed on aarch64
+        run: '[ "${{ needs.sandbox.outputs.arm }}" = passed ]'
+      - name: Every part of the suite passed
+        run: '[ "${{ needs.suite.result }}" = success ]'
+
+  # The sandbox is where the two architectures differ most (system call numbers, seccomp), so both run on every change
   sandbox:
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04","ubuntu-24.04-arm","ubuntu-26.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    outputs:
+      arm: ${{ steps.arm.outputs.result }} # for the arm job: only the aarch64 job sets it, so the others cannot stand in for it
+    timeout-minutes: 30 # 7 as a rule; a slow package mirror has taken 14 more
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -163,13 +160,17 @@ jobs:
           # the sandbox test puts a stand-in user bus in /run/user/<uid> to prove it is hidden
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: Sandbox escape tests; sandbox off and sandbox unable to start
         run: zig build sandbox
       - name: Docker sandbox tests (AWL_SANDBOX=docker)
         run: |
           docker pull -q ubuntu:24.04
           bash tests/docker.sh zig-out/bin/awl
+      - name: Every step above passed on aarch64 (keep this last)
+        id: arm
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: echo "result=passed" >>"$GITHUB_OUTPUT"
 
   # Ubuntu as people have it, its user namespace protection left on, with the profile
   # docs/ubuntu.md has them load.
@@ -189,7 +190,7 @@ jobs:
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
           [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: Blocked, awl says so and names docs/ubuntu.md; then the steps of that page
         run: |
           if bwrap --ro-bind / / true; then echo 'bubblewrap is not blocked here'; exit 1; fi
@@ -262,7 +263,7 @@ jobs:
           sudo ln -sf "$(command -v fdfind)" /usr/bin/fd
           sudo mkdir -p "/run/user/$(id -u)" && sudo chown "$(id -u)" "/run/user/$(id -u)"
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: awl's sandbox suites, with no set-up and the protection on
         run: |
           [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
@@ -283,7 +284,7 @@ jobs:
         with:
           install_args: zig
       - name: Build
-        run: zig build -Doptimize=ReleaseSmall
+        run: zig build
       - name: Stock Ubuntu 24.04 (AppArmor blocks bubblewrap) refuses commands, never runs them unsandboxed
         run: |
           sudo apt-get -o Acquire::Retries=5 update -q
@@ -306,9 +307,13 @@ jobs:
           # uid 0 keeps its capabilities across exec: the bounding set must be empty in the sandbox
           docker run --rm --privileged -e CI=true -v "$PWD":/work "${zig[@]}" -w /work ubuntu:24.04 bash -ec "$deb; mkdir -p /run/user/0; PATH=/opt/zig:\$PATH bash tests/sandbox.sh zig-out/bin/awl"
 
-  # Arch (the developer's desktop is Arch-based). x86_64 only: there is no arm64 image.
+  # Arch, which Omarchy is made from: every suite, on every change. The ruleset for main does not require it, so a
+  # package mirror that is down blocks no merge. x86_64 only: there is no arm64 image.
   arch:
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, tui, sandbox]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -316,13 +321,11 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: zig
-      - run: zig build -Doptimize=ReleaseSmall
-      - name: The full sandbox suite on Arch Linux
+      - run: zig build
+      - name: This part's suites on Arch Linux
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          mkdir -p .zig-cache
-          # with the toolchains the sandbox test builds with: cargo, npm, go, and this job's Zig at /opt/zig
-          docker run --rm --privileged -e CI=true -v "$PWD":/work -v "$(mise where zig)":/opt/zig:ro -w /work archlinux:latest bash -ec 'pacman -Sy --noconfirm bubblewrap python git ripgrep fd util-linux curl iproute2 procps-ng tmux diffutils rust go npm >/dev/null; useradd -m tester; u=$(id -u tester); mkdir -p /run/user/$u; chown tester /run/user/$u; chmod -R a+rwX .zig-cache; su tester -c "PATH=/opt/zig:$PATH bash tests/sandbox.sh zig-out/bin/awl && bash tests/nosandbox.sh zig-out/bin/awl"'
+          bash tests/arch.sh ${{ matrix.part }} "$(mise where zig)"
 
   # Every commit on main gets downloadable release binaries (zig build release; same
   # flags as a release, but the Zig comes from mise, not release.sh's checked download).

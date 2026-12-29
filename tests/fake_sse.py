@@ -10,7 +10,8 @@ SCRIPT is a list of turns, served in order (the last one repeats):
 "error": a 200 stream whose only event is {"error": that object}, as gateways report a failure mid-stream.
 "drop": the connection is closed with no reply. "cut": N, a chunked stream of the first N events (a list
 index: -3 keeps all but the finish, usage and [DONE]), then the connection closes mid-reply. With "end": "reset"
-both end in a TCP reset (a server or proxy that was killed), and a "cut" with "end": "clean" ends the body as a whole one ends.
+both end in a TCP reset (a server or proxy that was killed), and a "cut" with "end": "clean" ends the body as a whole one ends, one with "end": "damaged" with a chunk size that is no number.
+"hang": all but the finish, usage and [DONE], and then nothing more on an open connection.
 "running": true, a usage chunk with no choices after each piece of the text, as servers that count while they stream send.
 "hold": the turn is served again to every request that arrives within that many seconds of its first
 serving, like a rate limit window that has not reset.
@@ -37,7 +38,11 @@ tenth of o200k_base for code, prose, JSON at any indent, logs and tables padded 
 --digit N counts N per digit and capital, --bpt N one token per N bytes instead; an image counts --image tokens either way. --usage 0 reports no usage,
 --usage some only in every third reply, --usage new only the tokens after what the request shares with the one before (some servers leave cached
 tokens out), and --strict 1 also refuses a request whose tokens and max_tokens together pass N.
+--refuse TEXT: what a refusal says; {window}, {n} the prompt's tokens, {m} max_tokens, {cut} where a server that counts no further than it must stops.
+--shrink K,M: after K requests the window is M (a server started again with less).
 With --log each request then has "_tokens" and "_refused".
+--alternate 1 refuses, with HTTP 400 and no turn used, what the chat templates of Mistral-Nemo and Ministral-3 (as llama.cpp has them) raise on: user messages and
+replies without tool calls that do not take turns, from a user message on ("alternate").
 """
 import json
 import os
@@ -54,7 +59,7 @@ named = [t for t in script if "for" in t]
 script = [t for t in script if "for" not in t]
 opt = {"--port": "0", "--log": "", "--split": "0", "--mode": "chunked", "--ctx": "0", "--comments": "0", "--models": "",
        "--cert": "", "--key": "", "--keepalive": "0", "--caps": "", "--pair": "0", "--raw": "",
-       "--window": "0", "--bpt": "0", "--words": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
+       "--window": "0", "--bpt": "0", "--words": "0", "--digit": "1", "--image": "300", "--usage": "1", "--strict": "0", "--alternate": "0", "--shrink": "", "--refuse": "This model's maximum context length is {window} tokens. Your request has {n} tokens."}  # --cert/--key: serve HTTPS with this certificate
 for i in range(1, len(args), 2):
     opt[args[i]] = args[i + 1]
 split = int(opt["--split"])
@@ -63,6 +68,7 @@ served = 0
 cache = b""  # the prompt before this one (--usage new)
 held = {}  # script index -> when it was first served ("hold")
 lock = threading.Lock()
+asked_so_far = 0  # requests that were counted (--shrink)
 
 
 def shared(a, b):
@@ -132,6 +138,13 @@ def count(body):
     return int(dense * float(opt["--digit"])) + (len(b) - dense) * 2 // 7 + images * int(opt["--image"])
 
 
+def alternate(messages):
+    """Whether the roles take turns as those templates count them: tool results, replies with calls and a first system message are left out."""
+    m = messages[messages[0]["role"] == "system":]
+    roles = [x["role"] for x in m if x["role"] == "user" or x["role"] == "assistant" and not x.get("tool_calls")]
+    return all((r == "user") == (i % 2 == 0) for i, r in enumerate(roles))
+
+
 def fill(turn, body):
     """Placeholders in a turn, taken from the request's tool results and user messages: "$VIEW" (the
     session view's path, the newest mention), "$ELIDED_OFFSET" / "$ELIDED_LIMIT" (from the first elided tool output),
@@ -167,7 +180,7 @@ def send(conn, data):
 
 def handle(conn, cid=0):
     """Serve one request; False when the client closed the connection first."""
-    global served, cache
+    global served, cache, asked_so_far
     try:
         buf = b""
         while b"\r\n\r\n" not in buf:
@@ -221,12 +234,21 @@ def handle(conn, cid=0):
                     break
                 served += 1  # the window is over: this request gets the next turn
             extra, window = {}, int(opt["--window"])
+            asked_so_far += 1
+            if opt["--shrink"]:
+                after, less = map(int, opt["--shrink"].split(","))
+                window = less if asked_so_far > after else window
             n = count(rest) if window else 0
             if window:
-                over = n + (req.get("max_tokens") or 0) * int(opt["--strict"]) > window
+                asked_for = req.get("max_tokens") or 0
+                over = n + asked_for * int(opt["--strict"]) > window
                 extra = {"_tokens": n, "_refused": over}
-            if window and over:  # refused: no turn used
-                turn = {"status": 400, "content": opt["--refuse"].format(window=window, n=n)}
+            if opt["--alternate"] == "1" and not alternate(req["messages"]):
+                turn = {"status": 400, "content": "After the optional system message, conversation roles must alternate user/assistant/user/assistant/..."}
+                if mine:
+                    named.append(mine)
+            elif window and over:  # refused: no turn used
+                turn = {"status": 400, "content": opt["--refuse"].format(window=window, n=n, m=asked_for, cut=min(n, window - asked_for + 1))}
                 if mine:
                     named.append(mine)
             else:
@@ -266,9 +288,15 @@ def handle(conn, cid=0):
                 conn.sendall(b"%x\r\n" % len(part) + part + b"\r\n")
             if turn.get("end") == "clean":
                 conn.sendall(b"0\r\n\r\n")
+            if turn.get("end") == "damaged":
+                conn.sendall(b"zz\r\n")
             if turn.get("end") == "reset":
                 time.sleep(0.2)  # the client reads what was sent before the reset throws it away
             conn.close()
+            return False
+        if turn.get("hang"):
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + b"".join(events(turn, req.get("model", ""), parts=True)[:-3]))
+            time.sleep(60)
             return False
         if turn.get("pace") and mode == "chunked":
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
@@ -289,8 +317,6 @@ def handle(conn, cid=0):
             send(conn, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\n\r\n" % len(data) + data)
         else:
             send(conn, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + data)
-        if turn.get("hang"):
-            time.sleep(60)
         return True
     except (BrokenPipeError, ConnectionResetError):
         return False

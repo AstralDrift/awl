@@ -6,7 +6,6 @@
 //! bubblewrap's list into Docker's. The project is at its own path inside, so paths mean the same
 //! to the model, its commands and read/write/edit.
 //!   --network=none (bridge with AWL_SANDBOX_NET=on or /network on) --read-only --cap-drop=ALL
-//!   --security-opt=no-new-privileges --init --pull=never, the image pinned to its ID at start,
 //!   --memory = --memory-swap, --cpus, --pids-limit, --ulimit fsize, /tmp the host's (as the
 //!   bubblewrap sandbox; AWL_SANDBOX_TMP: a private tmpfs of that size, as Berry's), --user uid:gid,
 //!   binds rprivate and not recursive (Docker 25+), no daemon socket and no home folder but what
@@ -457,6 +456,7 @@ pub fn start(argv: [*:null]const ?[*:0]const u8) ?Holder {
         _ = linux.dup2(pin[0], 0);
         _ = linux.dup2(pout[1], 1);
         _ = linux.dup2(pout[1], 2);
+        sys.on_quit = null;
         sys.drainSignals();
         sys.unblockAll();
         var env: [64]?[*:0]const u8 = undefined;
@@ -489,7 +489,7 @@ pub const Mnt = struct {
 };
 
 pub const Mounts = struct {
-    v: [1024]Mnt = undefined,
+    v: [4096]Mnt = undefined,
     n: usize = 0,
     overflow: bool = false,
 
@@ -674,7 +674,7 @@ pub fn runArgv(a: *sandbox.Args, mounts: *const Mounts, name: []const u8, with_n
         return "the sandbox did not start: a path it would show or hide has a line break in its name (Docker cannot mount it); rename it";
     if (self_copy.len == 0 or !sys.exists(self_copy)) return "the sandbox did not start: awl's copy of itself for Docker (in .awl-docker in its state folder) is gone; restart awl";
     var nb: [64]u8 = undefined;
-    a.addAll(&.{ cli, "run", "-i", "--rm", "--pull=never", "--init", "--log-driver=none", "--name", a.zs.z(name) });
+    a.addAll(&.{ cli, "run", "-i", "--rm", "--pull=never", "--log-driver=none", "--name", a.zs.z(name) });
     a.add(if (with_net) "--network=bridge" else "--network=none");
     a.addAll(&.{ "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--ipc=private", "--shm-size=64m" });
     const mem = std.fmt.bufPrint(&nb, "{d}m", .{config.memory_mb}) catch unreachable;
@@ -837,10 +837,14 @@ fn fail(msg: []const u8) noreturn {
 
 // ---- inside the container: awl as the entrypoint and as each command's runner ----
 
-/// `awl sandbox-hold`: the container's first process (after Docker's init). Says it is ready
-/// once every mount is in place, then waits for its stdin to close (awl gone, or stop()).
+fn letKernelReapOrphans() bool {
+    const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+    return linux.errno(linux.sigaction(.CHLD, &ignore, null)) == .SUCCESS;
+}
+
 pub fn holdMain() u8 {
     _ = linux.prctl(@intFromEnum(linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
+    if (!letKernelReapOrphans()) return 126;
     if (!sandbox.restrict()) return 126;
     sys.writeAll(1, "ready\n") catch return 1;
     var b: [256]u8 = undefined;
@@ -850,18 +854,19 @@ pub fn holdMain() u8 {
     }
 }
 
-/// The framed input's child (execMain `f`): the frames on stdin into `out_fd`, the command's
-/// stdin. Stdin is read all the time and what the command has not taken yet is kept (up to
-/// 256 MB, then its input ends early): Docker passes on stdin's end, awl's lifeline, only after
-/// what came before it, so a command that stops reading must not stop this child reading.
-fn forward(out_fd: i32) noreturn {
+fn takesTextNow(fd: i32) bool {
+    var pf = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.OUT, .revents = 0 }};
+    return (sys.check(sys.poll(&pf, 1, 0)) catch 0) > 0 and pf[0].revents & linux.POLL.OUT != 0;
+}
+
+const most_unread_input = 256 << 20;
+fn forward(out_fd: i32, cut_fd: i32) noreturn {
     var out = out_fd;
     _ = linux.fcntl(out, linux.F.SETFL, @as(u32, @bitCast(linux.O{ .ACCMODE = .WRONLY, .NONBLOCK = true })));
-    const cap: usize = 256 << 20;
-    const q_rc = linux.mmap(null, cap, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
+    const q_rc = linux.mmap(null, most_unread_input, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
     if (linux.errno(q_rc) != .SUCCESS) linux.exit_group(0);
     const q: [*]u8 = @ptrFromInt(q_rc);
-    var head: usize = 0; // q[head..tail]: input the command has not taken yet
+    var head: usize = 0;
     var tail: usize = 0;
     var hdr: [4]u8 = undefined;
     var got: usize = 0; // bytes of the current frame's header
@@ -876,7 +881,8 @@ fn forward(out_fd: i32) noreturn {
         var pf = [_]linux.pollfd{ .{ .fd = 0, .events = linux.POLL.IN, .revents = 0 }, .{ .fd = if (out >= 0 and head < tail) out else -1, .events = linux.POLL.OUT, .revents = 0 } };
         if (linux.errno(sys.poll(&pf, 2, -1)) != .SUCCESS) continue;
         if (pf[1].revents != 0) {
-            const rc = linux.write(out, q + head, tail - head);
+            const at = head % most_unread_input;
+            const rc = linux.write(out, q + at, @min(tail - head, most_unread_input - at));
             switch (linux.errno(rc)) {
                 .SUCCESS => {
                     head += rc;
@@ -907,14 +913,18 @@ fn forward(out_fd: i32) noreturn {
             }
             const k = @min(left, d.len);
             if (out >= 0) {
-                if (tail + k > cap) { // over the cap: the input ends here
+                if (tail + k - head > most_unread_input) {
+                    if (takesTextNow(2)) sys.writeAll(2, "awl: the command left more than 256 MB of its input unread, which is all that awl keeps for it in the container: it was ended, without the rest\n") catch linux.exit_group(0);
+                    sys.writeAll(cut_fd, "x") catch linux.exit_group(0);
                     ended = true;
                     head, tail = .{ 0, 0 };
-                    sys.close(out);
                     out = -1;
                     break;
                 }
-                @memcpy(q[tail..][0..k], d[0..k]);
+                const at = tail % most_unread_input;
+                const before_the_end = @min(k, most_unread_input - at);
+                @memcpy(q[at..][0..before_the_end], d[0..before_the_end]);
+                @memcpy(q[0 .. k - before_the_end], d[before_the_end..k]);
                 tail += k;
             }
             left -= k;
@@ -958,7 +968,7 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
             sys.close(data[0]);
             sys.close(done[0]);
             blockPipe(); // a command that stops reading its input is no reason to end
-            forward(data[1]);
+            forward(data[1], done[1]);
         }
         sys.close(data[1]);
         sys.close(done[1]);
@@ -997,6 +1007,7 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
         sys.writeAll(sync[1], "x") catch {};
         sys.close(sync[1]);
     }
+    var cut = false;
     if (life) {
         const pfd_rc = linux.pidfd_open(child, 0);
         const pfd: i32 = if (linux.errno(pfd_rc) == .SUCCESS) @intCast(pfd_rc) else -1;
@@ -1011,12 +1022,13 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
             if (pfd < 0) {
                 var st: u32 = 0;
                 const rc = linux.wait4(child, &st, 1, null); // WNOHANG
-                if (linux.errno(rc) == .SUCCESS and rc == @as(usize, @intCast(child))) return code(st);
+                if (linux.errno(rc) == .SUCCESS and rc == @as(usize, @intCast(child))) return if (cut) 126 else code(st);
             }
             if (open and pf[0].revents != 0) {
                 var b: [64]u8 = undefined;
                 const r = sys.read(watch, &b) catch 0;
-                if (r == 0) { // awl's waiter is gone: so is the command, with what it started
+                cut = framed and r > 0;
+                if (r == 0 or cut) { // awl's waiter is gone: so is the command, with what it started
                     // TERM first, as awl gives its jobs when it exits, then KILL
                     _ = linux.kill(-child, .TERM);
                     _ = linux.kill(child, .TERM);
@@ -1033,7 +1045,7 @@ pub fn execMain(args: []const [*:0]const u8, envp: [*:null]const ?[*:0]const u8)
     }
     var st: u32 = 0;
     while (linux.errno(linux.wait4(child, &st, 0, null)) == .INTR) {}
-    return code(st);
+    return if (cut) 126 else code(st);
 }
 
 fn readFull(fd: i32, buf: []u8) bool {

@@ -2,8 +2,8 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize_arg = b.option(std.builtin.OptimizeMode, "optimize", "Default ReleaseSmall (Debug for `zig build test`)");
-    const optimize = optimize_arg orelse .ReleaseSmall;
+    const optimize_arg = b.option(std.builtin.OptimizeMode, "optimize", "Default ReleaseSafe (Debug for `zig build test`)");
+    const optimize = optimize_arg orelse .ReleaseSafe; // about twice ReleaseSmall's size, for a build that stops at an overflow or a bad index
     const release = optimize != .Debug;
 
     // `awl --version` prints the version from build.zig.zon and the commit it was built from:
@@ -12,9 +12,9 @@ pub fn build(b: *std.Build) void {
     const opts = b.addOptions();
     opts.addOption([]const u8, "version", @import("build.zig.zon").version);
     opts.addOption([]const u8, "commit", b.option([]const u8, "commit", "Commit shown by --version (default: git rev-parse HEAD)") orelse gitCommit(b));
-    // A/B variants for the arena (arena/notes/2026-11-01-less-but-better.md): a binary without the
+    // A/B variants for benchmarks: a binary without the
     // skills index or without the todo tool, run through AWL_BIN against the default build. These
-    // two options go once the arena has decided.
+    // two options go once that is decided.
     opts.addOption(bool, "no_skills", b.option(bool, "no_skills", "Variant: no Agent Skills index in the system prompt") orelse false);
     opts.addOption(bool, "no_todo", b.option(bool, "no_todo", "Variant: no todo tool") orelse false);
 
@@ -31,7 +31,7 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "awl", .root_module = mod });
     b.installArtifact(exe);
 
-    // zig build release: the published binaries. Baseline CPU and ReleaseSmall whatever
+    // zig build release: the published binaries. Baseline CPU and ReleaseSafe whatever
     // -Dtarget/-Dcpu/-Doptimize say, so the bytes depend only on the source and the Zig
     // version (scripts/release.sh pins it). zig-out/release/awl-linux-{x86_64,aarch64}.
     // Beside each, awl-linux-<arch>.debug: the same link with its symbols and DWARF, for
@@ -45,7 +45,7 @@ pub fn build(b: *std.Build) void {
         const rel_mod = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux, .cpu_model = .baseline }),
-            .optimize = .ReleaseSmall,
+            .optimize = .ReleaseSafe,
             .strip = false,
             .unwind_tables = .none,
             .single_threaded = true,
@@ -67,8 +67,7 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run.addArgs(args);
     b.step("run", "Run awl").dependOn(&run.step);
 
-    // Unit tests build in Debug unless -Doptimize says otherwise: ReleaseSmall turns off the
-    // overflow, bounds and `unreachable` checks, so a bug a test hits would pass silently.
+    // Unit tests build in Debug unless -Doptimize says otherwise: it compiles faster, and a panic prints a stack trace.
     const test_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -81,8 +80,24 @@ pub fn build(b: *std.Build) void {
     // test stops the build: the runner would run none and pass.
     const filters = b.option([]const []const u8, "test-filter", "Run only the unit tests whose file.test.name has this text") orelse &.{};
     for (filters) |f| if (!namesTest(b, f)) std.process.fatal("-Dtest-filter={s}: no unit test in src has that in its file.test.name", .{f});
-    const tests = b.addTest(.{ .root_module = test_mod, .filters = filters });
-    b.step("test", "Unit tests (Debug: runtime safety checks on)").dependOn(&b.addRunArtifact(tests).step);
+    const test_step = b.step("test", "Unit tests (Debug: runtime safety checks on)");
+    // Without a filter, for the time: undo's tests, those of tools and every other file's are programs that run side by
+    // side. Those of sandbox run before them: one looks through all of /tmp, where the others make and remove folders.
+    const parts: []const []const []const u8 = if (filters.len > 0) &.{filters} else &.{ &.{"sandbox.test."}, &.{"undo.test."}, &.{"tools.test."}, otherTests(b, &.{ "sandbox.zig", "undo.zig", "tools.zig" }) };
+    const runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("tests/runner.zig"), .mode = .server }; // what it holds a test to: its first lines
+    var first: ?*std.Build.Step = null;
+    for (parts) |part| {
+        const tests = b.addRunArtifact(b.addTest(.{ .root_module = test_mod, .filters = part, .test_runner = runner }));
+        if (first) |f| tests.step.dependOn(f) else first = &tests.step;
+        test_step.dependOn(&tests.step);
+    }
+
+    // Not in `zig build test`: the unit tests in other orders and time zones, and what each costs (tests/test_report.py)
+    const report = b.addSystemCommand(&.{ "python3", "tests/test_report.py" });
+    report.addArtifactArg(b.addTest(.{ .root_module = test_mod, .filters = filters, .test_runner = runner }));
+    if (b.args) |args| report.addArgs(args);
+    report.has_side_effects = true;
+    b.step("test-report", "What each unit test costs, and those that depend on their order or time zone").dependOn(&report.step);
 
     // zig build types: awl compiled in Debug with no code written out, for the compile errors alone
     const types_exe = b.addExecutable(.{ .name = "awl-types", .root_module = test_mod });
@@ -109,6 +124,27 @@ pub fn build(b: *std.Build) void {
     nosbx.addArtifactArg(exe);
     nosbx.step.dependOn(&sbx.step);
     b.step("sandbox", "Sandbox escape checks against tests/fake_sse.py").dependOn(&nosbx.step);
+}
+
+/// A filter for the tests of each file of src/ but those in `without`
+fn otherTests(b: *std.Build, without: []const []const u8) []const []const u8 {
+    const io = b.graph.io;
+    var list: std.ArrayList([]const u8) = .empty;
+    var dir = b.build_root.handle.openDir(io, "src", .{ .iterate = true }) catch |e| std.process.fatal("src: {t}", .{e});
+    defer dir.close(io);
+    var it = dir.iterate();
+    next: while (it.next(io) catch |e| std.process.fatal("src: {t}", .{e})) |e| {
+        if (e.kind == .directory) std.process.fatal("src/{s}: `zig build test` looks for tests in src alone, so those in a folder would not run", .{e.name});
+        if (!std.mem.endsWith(u8, e.name, ".zig")) continue;
+        for (without) |w| if (std.mem.eql(u8, e.name, w)) continue :next;
+        list.append(b.allocator, b.fmt("{s}.test.", .{e.name[0 .. e.name.len - 4]})) catch @panic("OOM");
+    }
+    std.mem.sort([]const u8, list.items, {}, struct {
+        fn less(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.less); // a folder's order differs between machines, and the filters are part of the cache's key
+    return list.items;
 }
 
 /// Whether a test in src/*.zig has `text` in the name the runner gives it: file.test.name

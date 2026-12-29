@@ -416,6 +416,40 @@ fn crlf(s: []const u8) bool {
     return std.mem.count(u8, s, "\n") == std.mem.count(u8, s, "\r\n");
 }
 
+pub fn changedPart(old: []const u8, new: []const u8) ?struct { from: usize, ends: usize } {
+    const full = 1 << 20;
+    if (old.len <= full and new.len <= full) return .{ .from = 0, .ends = 0 };
+    const same = std.mem.indexOfDiff(u8, old, new) orelse return null;
+    const from = if (std.mem.lastIndexOfScalar(u8, old[0..same -| (64 << 10)], '\n')) |i| i + 1 else 0;
+    var ends: usize = 0;
+    while (ends < @min(old.len, new.len) - same and old[old.len - 1 - ends] == new[new.len - 1 - ends]) ends += 1;
+    ends -|= 64 << 10;
+    if (ends > 0) ends = if (std.mem.indexOfScalar(u8, old[old.len - ends ..], '\n')) |i| ends - i - 1 else 0;
+    return .{ .from = from, .ends = ends };
+}
+
+pub fn count(old: []const u8, new: []const u8) Facts {
+    var f = Facts{};
+    const changed = changedPart(old, new) orelse return f;
+    const was = old[changed.from .. old.len - changed.ends];
+    const is = new[changed.from .. new.len - changed.ends];
+    var xb = Buf.init((std.mem.count(u8, was, "\n") + 2) * 4);
+    defer xb.free();
+    var yb = Buf.init((std.mem.count(u8, is, "\n") + 2) * 4);
+    defer yb.free();
+    const x = split(was, &xb);
+    const y = split(is, &yb);
+    var ob = Buf.init((x.n() + y.n() + 1) * @sizeOf(Op));
+    defer ob.free();
+    var w = Walk{ .x = x, .y = y, .ops = &ob };
+    w.run();
+    for (@as([*]align(1) const Op, @ptrCast(ob.items().ptr))[0 .. ob.len / @sizeOf(Op)]) |op| {
+        f.plus += @intFromBool(op.kind == .add);
+        f.minus += @intFromBool(op.kind == .del);
+    }
+    return f;
+}
+
 pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
     var xb = Buf.init((std.mem.count(u8, old, "\n") + 2) * 4);
     defer xb.free();

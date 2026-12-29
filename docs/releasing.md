@@ -24,11 +24,11 @@ Releases (tags `vX.Y.Z`) attach `awl-linux-x86_64`, `awl-linux-aarch64` and `SHA
 (`sha256sum` format). These names and that format stay as they are. The bytes depend only on the
 source and the Zig version, so you can rebuild a release and compare:
 
-    git checkout v0.8.0
+    git checkout v0.12.0
     scripts/release.sh    # fetches Zig 0.16.0 from ziglang.org, checks its sha256, runs `zig build release`
     cat zig-out/release/SHA256SUMS
 
-`zig build release` builds both binaries with Zig 0.16.0, ReleaseSmall, `-Dcpu=baseline`, static
+`zig build release` builds both binaries with Zig 0.16.0, ReleaseSafe, `-Dcpu=baseline`, static
 with no libc. That gives the same bytes as `zig build -Dtarget=<arch>-linux -Dcpu=baseline` and as
 a cross build from any host. A plain `zig build` targets your own CPU, so its bytes differ.
 `awl --version` prints the version and commit (`awl X.Y.Z (COMMIT)`); without git the build has
@@ -46,31 +46,69 @@ may not match when the `.debug` is from another build. In the Release workflow's
 `tests/check.sh` checks on each runner, before upload, that the binary is the `.debug` file's
 first bytes and that its build-id is that hash.
 
+## Runtime checks
+
+awl is built with Zig's runtime checks on (ReleaseSafe). When a number overflows or an index lies outside its buffer, awl stops with the
+line `awl: panic: …`, after which a note or two can follow, and exit code 134; without the checks it would go on with a wrong number or with memory that is not
+its own. The conversation is in its session file as far as it came: `awl -c` in the same
+folder goes on with it.
+
+A failed check inside the TLS client of Zig's standard library, which reads what a server sends before awl knows who the
+server is, ends that connection and not awl (`src/contain.zig`). During the handshake it is a TLS error, as a wrong
+certificate is: `awl -p` says so and ends, fetch fails and the session goes on. After the handshake the connection counts as closed by the
+server, and awl tries again as after any lost connection. A damaged certificate in a CA file is passed over. A check that
+fails in awl's own code while it waits for that server, or in a signal handler, still stops awl. Only failed checks are
+caught, not a crash of another kind.
+
+Measured on 2026-12-28 on one x86_64 machine, the same source built both ways:
+
+| | with the checks | without (ReleaseSmall) |
+|---|---:|---:|
+| Program, a plain `zig build` | 3,749,536 bytes | 1,972,368 bytes |
+| Start, all but the network | 1.7 ms | 1.2 ms |
+| Memory, idle | 2.7 MB | 1.8 MB |
+| Memory, peak over 50 turns | 4.5 MB | 3.1 MB |
+| Between model calls, with two commands in the sandbox | 6.3 ms | 6.2 ms |
+| CPU time of a turn that reads a small file | 0.23 ms | 0.18 ms |
+
+Zig fills a `var x: [N]u8 = undefined` when the checks are on. Where that takes time, `sys.unfilled(N)` leaves the
+buffer as it is; its bounds are checked all the same.
+
 ## Checks
 
 | Command | What it checks | Where it runs |
 |---|---|---|
-| `zig build lint` | `zig fmt`, the `== {}` and test-import rules, the Zig version matches in its four places, no arena/LOG.md promise older than two weeks, shellcheck, ruff (pyflakes), actionlint | CI `lint` job; locally, `mise install` gives the pinned tools |
-| `zig build test` | unit tests in Debug (overflow, bounds and `unreachable` checks on) | CI on x86_64 and aarch64 |
-| `zig build check` | static binary, startup under 3 ms, peak RSS under 8 MB; a release binary with no unwind tables, and with its `.debug` file from the same link and a build-id from its bytes; reports size and idle RSS (size is not a gate) | CI, numbers in each run's summary; the Release workflow, on the binaries it publishes |
-| `zig build e2e`, `zig build sandbox` | end-to-end, TUI, embedder contract, sandbox escapes, sandbox off or unable to start, against `tests/fake_sse.py`. A check that cannot run fails under `CI=true` instead of skipping. | CI on Ubuntu 24.04 (x86_64, aarch64) for the host build; the same suites on the release binary on `main`, nightly, and by hand. Nightly also 26.04. Needs Linux and bubblewrap. WSL and macOS are not in CI. |
-| CI `platforms` job | the sandbox suite as root; commands refused on a stock Ubuntu 24.04, in an unprivileged container, and without bubblewrap | CI, nightly and by hand; `arch` runs the sandbox suite on Arch Linux |
+| `zig build lint` | `zig fmt`, the `== {}` and test-import rules, the Zig version matches in its four places, shellcheck, ruff (pyflakes), actionlint | CI `lint` job; locally, `mise install` gives the pinned tools |
+| `zig build test` | unit tests in Debug (overflow, bounds and `unreachable` checks on) | CI on x86_64; on aarch64 nightly and by hand |
+| `zig build check` | static binary, startup under 3 ms, peak RSS under 8 MB; a release binary with runtime checks and no unwind tables, and with its `.debug` file from the same link and a build-id from its bytes; reports size and idle RSS (size is not a gate) | CI, numbers in each run's summary; the Release workflow, on the binaries it publishes |
+| `zig build e2e`, `zig build sandbox` | end-to-end, TUI, embedder contract, sandbox escapes, sandbox off or unable to start, against `tests/fake_sse.py`. A check that cannot run fails under `CI=true` instead of skipping. | CI on Ubuntu 24.04 (x86_64; on aarch64 the sandbox on every change, the rest nightly and by hand) for the host build; the same suites on the release binary on `main`, nightly, and by hand. Nightly also 26.04. Needs Linux and bubblewrap. WSL and macOS are not in CI. |
+| CI `platforms` job | the sandbox suite as root; commands refused on a stock Ubuntu 24.04, in an unprivileged container, and without bubblewrap | CI, nightly and by hand |
+| `tests/arch.sh core`, `tui`, `sandbox` | every suite in an Arch Linux container (needs Docker) | CI `arch` jobs, on every change; not required for a merge or a release |
 
 Every push to `main` also uploads `awl-<commit>` (both binaries, their `.debug` files and `SHA256SUMS`) as a
-workflow artifact, kept 14 days. A nightly scheduled run adds the slow and network-heavy jobs
-(Ubuntu 26.04, every release build, containers, Arch) and catches runner image changes.
+workflow artifact, kept 14 days. A nightly scheduled run adds the rest of the suite on aarch64 and the slow and network-heavy jobs
+(Ubuntu 26.04, every release build, containers) and catches runner image changes.
 
 ## Cutting a release
 
 1. In a PR, set `.version` in `build.zig.zon` to the new version (semver; before 1.0 a
    minor bump may break things), and run `python3 scripts/changelog.py vX.Y.Z`: it moves the entries
    that wait into that version's section of `CHANGELOG.md`. Merge the PR once CI is green.
-2. Wait for CI on that `main` commit to finish green (`gh run list -b main -L 1`).
-3. Tag that commit and push the tag:
+2. Run the whole CI on that `main` commit, as a push there tests only the sandbox on aarch64
+   (`gh workflow run ci.yml --ref main`), and wait for it to finish green
+   (`gh run list -w ci.yml -b main -e workflow_dispatch -L 1`).
+3. On GitHub: Actions, "Cut release", "Run workflow" (`gh workflow run cut-release.yml`). It tags the newest commit of
+   `main`, or the one you name, with the version in its `build.zig.zon`, and starts the Release workflow on the tag.
+   It makes no tag when the version is out already, when CI has not passed, or when the commit holds changes that are
+   not in the version's section of `CHANGELOG.md`: name the version PR's commit then, or put them in with another PR.
+
+   By hand, which does the same without those checks, on the commit that CI passed:
 
        git checkout main && git pull --ff-only
        git tag -a vX.Y.Z -m "awl vX.Y.Z"
        git push origin vX.Y.Z
+
+   Not with "Draft a new release" on GitHub: the Release workflow makes the release, and fails when there is one.
 
 4. The Release workflow checks the tag against `build.zig.zon`, checks the commit is on
    `main` and that `lint`, both `test` and `sandbox` jobs and each part of the suite passed on it, builds both binaries on two
@@ -83,7 +121,7 @@ workflow artifact, kept 14 days. A nightly scheduled run adds the slow and netwo
 
 If the gate fails because CI was still running, re-run the workflow from the Actions tab
 once CI is green. CI runs on the last commit of each push to `main`, and a queued run is
-cancelled when a newer push arrives, so a commit can be on `main` with no CI result: run CI on
+cancelled when a newer push arrives, so a commit can be on `main` with no CI result, and one that only a push tested has none for the suite on aarch64: run CI on
 the tag (`gh workflow run ci.yml --ref vX.Y.Z`), then re-run the Release workflow.
 
 A bad tag: delete the release and the tag, fix on `main`, and use the next patch version; never
@@ -103,6 +141,11 @@ three places in `release.yml`. `zig build lint` fails until they agree.
 These live on GitHub, not in the repo:
 
 - Ruleset for `main`: require a pull request, require the `lint`, `test (ubuntu-24.04)` and
-  `test (ubuntu-24.04-arm)` checks, block force-pushes and deletion. The two `sandbox` jobs are not
-  required for a merge, so look at them before one; the Release workflow's gate does require them.
+  `test (ubuntu-24.04-arm)` checks, block force-pushes and deletion. On a pull request `test (ubuntu-24.04-arm)`
+  says that `sandbox (ubuntu-24.04-arm)` ran and passed, not that the end-to-end suite did: that runs on aarch64
+  nightly and by hand. GitHub takes a required check that was skipped for a passed one, so neither `test` job
+  may ever be skipped. `sandbox (ubuntu-24.04)` and `ubuntu` are not required for a merge, so look at
+  them before one; the Release workflow's gate does require `sandbox`, on both architectures.
 - Ruleset for tags `v*`: block deletion and updates, so a published tag cannot move.
+- Private vulnerability reporting: on. [SECURITY.md](../SECURITY.md) sends people there.
+- Secret scanning and push protection: on.

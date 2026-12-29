@@ -14,7 +14,7 @@ shift
 mkdir -p "$HERE/../.zig-cache"
 W=$(mktemp -d -p "$(realpath "$HERE/../.zig-cache")")
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_RSS AWL_AGENTS AWL_MODE AWL_SANDBOX AWL_SANDBOX_NET AWL_SANDBOX_WRITE AWL_NETWORK
+unset ${!AWL_@}
 export XDG_STATE_HOME=$W/state XDG_CONFIG_HOME=/nonexistent HOME=$W/home PROBE_SECRET_TOKEN=hunter2
 export XDG_RUNTIME_DIR=$W/run # awl writes nothing to the real /run/user/UID
 pass=0
@@ -114,6 +114,9 @@ for mode in "$@"; do
       # in a container it is the container that forbids namespaces, and the page would not help
       if [ ! -e /.dockerenv ] && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
         grep -q 'docs/ubuntu.md' "$W/err" && ok "blocked by Ubuntu's AppArmor: awl names the set-up page" || bad "Ubuntu hint" "$(cat "$W/err")"
+        (cd "$W/proj" && "$AWL" setup </dev/null >"$W/out" 2>&1)
+        rc=$?
+        [ $rc = 1 ] && grep -q "^fix  sandbox   Ubuntu's AppArmor keeps bubblewrap from starting (" "$W/out" && if grep -q '^VERSION_ID="24.04"' /etc/os-release; then grep -qx ' *sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict' "$W/out"; else grep -q 'docs/ubuntu.md$' "$W/out"; fi && ok "blocked by Ubuntu's AppArmor: awl setup prints the commands that load the profile" || bad "awl setup, Ubuntu's AppArmor" "rc=$rc $(cat "$W/out")"
       fi
       got=$(tool_run AWL_SANDBOX=on)
       refused "sandbox cannot start (this host), AWL_SANDBOX=on" 'not run: the sandbox did not start'
@@ -121,6 +124,30 @@ for mode in "$@"; do
       echo "n/a  blocked: Ubuntu's profile lets bubblewrap start and refuses unshare -Ur; other CI jobs run this"
     else
       skip "blocked: cannot forbid nested user namespaces here (unshare -Ur)"
+    fi
+    # A try that went well is not made again (the first request comes sooner), and is forgotten once the session sandbox
+    # does not start. A mount over a file in /proc keeps bubblewrap from a /proc of its own, which awl does not see beforehand.
+    # shellcheck disable=SC2016
+    again='"$0" -p one >"$1/1" 2>&1; echo $? >"$1/rc1"; cp "$XDG_STATE_HOME/awl/sessions/.sandbox-starts" "$1/kept"
+      mount --bind /dev/null /proc/cpuinfo || exit 9
+      "$0" -p two >"$1/2" 2>&1; echo $? >"$1/rc2"; ls "$XDG_STATE_HOME/awl/sessions/.sandbox-starts" >"$1/still" 2>/dev/null
+      "$0" -p three >"$1/3" 2>&1; echo $? >"$1/rc3"'
+    # shellcheck disable=SC2016
+    if unshare -Urm sh -c '/usr/bin/bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true && mount --bind /dev/null /proc/cpuinfo && ! /usr/bin/bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true' 2>/dev/null; then
+      rm -f "$W/proj/ran" "$XDG_STATE_HOME/awl/sessions/.sandbox-starts"
+      mkdir -p "$W/again"
+      printf '[{"content":"ok"},{"tool_calls":[{"name":"bash","arguments":{"command":"echo x >ran"}}]},{"content":"ok"},{"content":"not reached"}]' >"$W/tool.json"
+      serve "$W/tool.json"
+      (cd "$W/proj" && unshare -Urm sh -c "$again" "$AWL" "$W/again")
+      stop
+      at="$(cd "$W/again" && head -n 5 rc1 kept rc2 still rc3 1 2 3)"
+      [ "$(cat "$W/again/rc1" "$W/again/rc2")" = "0
+0" ] && [ -s "$W/again/kept" ] && [ "$(wc -l <"$LOG")" = 3 ] && ok "a sandbox that started is not tried again before the next run's first request" || bad "remembered start" "$(wc -l <"$LOG") requests; $at"
+      [ ! -e "$W/proj/ran" ] && grep -q 'the sandbox did not start' "$LOG" && [ ! -s "$W/again/still" ] && [ "$(cat "$W/again/rc3")" = 2 ] && grep -q 'stopped before its first request' "$W/again/3" && ok "a remembered start that no longer holds: the command is refused, and the run after it stops before its first request" || bad "a remembered start that no longer holds" "$at"
+    elif [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+      echo "n/a  a remembered start: Ubuntu's protection refuses unshare -Urm; other CI jobs run this"
+    else
+      skip "blocked: no mount over /proc keeps bubblewrap from starting here (unshare -Urm)"
     fi
     ;;
   missing)

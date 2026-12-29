@@ -308,7 +308,7 @@ pub fn capture(argv: [*:null]const ?[*:0]const u8, in_fd: i32, jail: bool, int: 
             _ = linux.dup2(@intCast(devnull), 2);
             sys.unblockAll();
             var env: [1024]?[*:0]const u8 = undefined;
-            if (c.jail) sandbox.execIn(c.argv, sandbox.envp(sys.envp, &env), "/", -1, false);
+            if (c.jail) sandbox.execIn(c.argv, sandbox.envp(sys.envp, &env), "/", -1);
             _ = linux.execve(c.argv[0].?, c.argv, sys.childEnvp(sys.envp, &env));
             linux.exit_group(127);
         }

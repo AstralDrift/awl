@@ -1,6 +1,7 @@
 #!/bin/sh
 # Budget gate. Usage: tests/check.sh [path/to/awl]
 set -eu
+HERE=$(dirname "$0")
 B=${1:-zig-out/bin/awl}
 fail() { echo "CHECK FAIL: $*"; exit 1; }
 ok() { echo "ok  $*"; }
@@ -22,6 +23,8 @@ ok "static"
 if file "$B" | grep -q 'not stripped'; then
   echo "skip unwind tables and short panic (Debug build)"
 else
+  grep -q 'integer overflow' "$B" || fail "no runtime checks in a release binary (build.zig: ReleaseSafe)"
+  ok "runtime checks"
   # A program header, not a section: the shipped awl-linux-* file has no section headers.
   if command -v readelf >/dev/null; then
     ! readelf -lW "$B" | grep -q GNU_EH_FRAME || fail "unwind tables (PT_GNU_EH_FRAME) in a release binary"
@@ -95,9 +98,7 @@ else
   echo "skip startup (no hyperfine)"
 fi
 
-if [ -x tests/peak.sh ]; then
-  peak=$(tests/peak.sh "$B")
-  [ "$peak" -le 8192 ] || fail "peak RSS ${peak} KB > 8 MB"
-  ok "peak RSS ${peak} KB (50-turn scripted session)"
-fi
+peak=$(bash "$HERE/peak.sh" "$B") && [ -n "$peak" ] || fail "no number from tests/peak.sh: the peak RSS is not checked"
+[ "$peak" -le 8192 ] || fail "peak RSS ${peak} KB > 8 MB"
+ok "peak RSS ${peak} KB (50-turn scripted session)"
 echo "CHECK PASS"

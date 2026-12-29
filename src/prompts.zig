@@ -10,6 +10,7 @@ const std = @import("std");
 const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
 const skills = @import("skills.zig");
+const sandbox = @import("sandbox.zig");
 const marked = @import("marked.zig");
 const fit = @import("fit.zig");
 
@@ -66,9 +67,9 @@ fn usable(name: []const u8) bool {
 }
 
 /// Append file `p` whole to `out`; false when it cannot be opened.
-fn readAll(p: []const u8, out: *Buf) bool {
-    if (@import("sandbox.zig").userHidden(p)) return false; // AWL_SANDBOX_HIDE: never into a message
-    const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
+fn readAll(p: []const u8, whose: sandbox.Whose, out: *Buf) bool {
+    if (sandbox.userHidden(p)) return false; // AWL_SANDBOX_HIDE: never into a message
+    const f = sandbox.openInstructions(p, whose) catch return false;
     defer sys.close(f);
     while (true) {
         const dst = out.extend(1 << 16);
@@ -83,11 +84,11 @@ pub fn load(root: []const u8, name: []const u8, out: *Buf) bool {
     if (!usable(name)) return false;
     var b1: [4200]u8 = undefined;
     var b2: [4200]u8 = undefined;
-    for (dirs(root, &b1, &b2)) |d| {
+    for (dirs(root, &b1, &b2), [_]sandbox.Whose{ .projects, .users }) |d, whose| {
         if (d.len == 0) continue;
         var pb: [4400]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "{s}/{s}.md", .{ d, name }) catch continue;
-        if (readAll(p, out)) return true;
+        if (readAll(p, whose, out)) return true;
     }
     for (builtin) |bi| if (std.mem.eql(u8, bi.name, name)) {
         out.add(bi.body);
@@ -253,7 +254,7 @@ pub fn skillsStarting(prompt: marked.Text, cursor: usize, only_typed: bool, foun
 fn addBlock(sk: skills.Skill, out: *Buf) ?[]const u8 {
     var t = Buf.init(1 << 20);
     defer t.free();
-    if (!readAll(sk.path, &t)) return ": cannot read its SKILL.md";
+    if (!readAll(sk.path, sandbox.whoseSkill(sk.path), &t)) return ": cannot read its SKILL.md";
     if (t.full()) return ": SKILL.md is 1 MiB or more";
     out.add(block_open);
     xml(out, sk.name);
@@ -262,7 +263,7 @@ fn addBlock(sk: skills.Skill, out: *Buf) ?[]const u8 {
     out.add("\">\nReferences are relative to ");
     xml(out, sk.path[0 .. sk.path.len - "/SKILL.md".len]);
     out.add(".\n\n");
-    out.add(std.mem.trim(u8, split(lf(t.items())).body, blank));
+    out.add(std.mem.trim(u8, split(lf(t.items()), &.{}).body, blank));
     out.add("\n</skill>\n\n");
     return if (out.full()) ": too much for one message" else null;
 }
@@ -393,14 +394,16 @@ pub fn expandLine(root: []const u8, marked_text: marked.Text, out: *Buf, desc: *
     var raw = Buf.init(1 << 20);
     defer raw.free();
     if (!prefixed and load(root, name, &raw)) {
-        const s = split(raw.items());
+        const saved = lf(raw.items());
+        var fb: [1024]u8 = undefined;
+        const s = split(saved, &fb);
         try addBlocks(marked_text, end, out);
         var args = Buf.init(text.len);
         defer args.free();
         (marked.Text{ .bytes = std.mem.trim(u8, text[end..], " \t\n") }).addPlain(&args);
         expand(s.body, args.items(), out);
         desc.add(s.description);
-        return if (builtIn(name, raw.items())) .builtin else .prompt;
+        return if (builtIn(name, saved)) .builtin else .prompt;
     }
     var it = Mentions{ .text = text };
     const m = it.next();
@@ -440,18 +443,12 @@ pub fn builtIn(name: []const u8, text: []const u8) bool {
 }
 
 /// The body without its front matter, and the description from it ("" when none).
-pub fn split(text: []const u8) struct { body: []const u8, description: []const u8 } {
+pub fn split(text: []const u8, folded: []u8) struct { body: []const u8, description: []const u8 } {
     if (!std.mem.startsWith(u8, text, "---\n")) return .{ .body = text, .description = "" };
     const end = std.mem.indexOf(u8, text[4..], "\n---") orelse return .{ .body = text, .description = "" };
-    const fm = text[4 .. 4 + end];
     var rest = text[4 + end + 4 ..];
     if (std.mem.startsWith(u8, rest, "\n")) rest = rest[1..];
-    var desc: []const u8 = "";
-    var it = std.mem.splitScalar(u8, fm, '\n');
-    while (it.next()) |l| if (std.mem.startsWith(u8, l, "description:")) {
-        desc = std.mem.trim(u8, l[12..], " \"'");
-    };
-    return .{ .body = rest, .description = desc };
+    return .{ .body = rest, .description = if (skills.parse(text, folded)) |m| m.desc else "" };
 }
 
 /// `body` with $ARGUMENTS and $1..$9 filled from `args`; with neither, the arguments are added
@@ -547,7 +544,8 @@ fn add(out: *Buf, root: []const u8, name: []const u8) void {
     var t = Buf.init(1 << 20);
     defer t.free();
     if (!load(root, name, &t)) return;
-    const d = split(t.items()).description;
+    var fb: [1024]u8 = undefined;
+    const d = split(lf(t.items()), &fb).description;
     // A project's prompt is untrusted: its name and description reach /help, so control bytes show as ?.
     var cb: [80]u8 = undefined;
     var db: [80]u8 = undefined;
@@ -568,10 +566,28 @@ test "expand fills arguments" {
 }
 
 test "front matter gives the description" {
-    const s = split("---\ndescription: \"say hi\"\nx: 1\n---\nhello $ARGUMENTS\n");
+    var fb: [64]u8 = undefined;
+    const s = split("---\ndescription: \"say hi\"\nx: 1\n---\nhello $ARGUMENTS\n", &fb);
     try std.testing.expectEqualStrings("say hi", s.description);
     try std.testing.expectEqualStrings("hello $ARGUMENTS\n", s.body);
-    try std.testing.expectEqualStrings("plain", split("plain").body);
+    try std.testing.expectEqualStrings("plain", split("plain", &fb).body);
+}
+
+test "a saved prompt's description may be folded text, and its file may have Windows line endings" {
+    const t = std.testing;
+    for ([_][2][]const u8{
+        .{ "---\ndescription: >\n  look at the diff\n  and say what breaks\nx: 1\n---\nbody\n", "look at the diff and say what breaks" },
+        .{ "---\r\ndescription: |\r\n  one\r\n  two\r\n---\r\nbody\r\n", "one two" },
+        .{ "---\r\ndescription: plain words\r\n---\r\nbody\r\n", "plain words" },
+        .{ "---\nx: 1\n---\nbody\n", "" },
+    }) |c| {
+        var raw: [128]u8 = undefined;
+        var fb: [64]u8 = undefined;
+        @memcpy(raw[0..c[0].len], c[0]);
+        const s = split(lf(raw[0..c[0].len]), &fb);
+        try t.expectEqualStrings("body\n", s.body);
+        try t.expectEqualStrings(c[1], s.description);
+    }
 }
 
 test "cachedList: built once per root and trust state, list() stays fresh" {
@@ -622,7 +638,7 @@ test "xml attribute escaping" {
 
 test "a skill's body: CRLF front matter dropped, `$` left alone" {
     var raw = "---\r\nname: x\r\n---\r\nawk '{print $1}' \"$2\" $ARGUMENTS\r\n".*;
-    const body = std.mem.trim(u8, split(lf(&raw)).body, " \t\r\n");
+    const body = std.mem.trim(u8, split(lf(&raw), &.{}).body, " \t\r\n");
     try std.testing.expectEqualStrings("awk '{print $1}' \"$2\" $ARGUMENTS", body);
 }
 

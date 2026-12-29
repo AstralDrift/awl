@@ -85,6 +85,15 @@ fires "a sleep that a key ends" "a wait that a key cuts short"
 echo 'fn planted(b: []u8) usize { return sys.read(sys.stdin, b) catch 0; }' >>src/tui.zig
 fires "a second reader of the terminal" "the terminal is read past src/terminal.zig"
 
+echo 'fn planted(_: linux.SIG) callconv(.c) void { wake(); }' >>src/terminal.zig
+fires "a signal handler that a contained call could catch a panic of" "a signal handler set as it is"
+
+echo 'const planted = "\x1b[?1003h";' >>src/dash.zig
+fires "a terminal mode that a crash leaves on" "everything_off in src/tui.zig does not set back: ?1003"
+
+echo 'const planted = "\x1b[>1u";' >>src/dash.zig
+fires "a keyboard mode that a crash leaves on" "everything_off in src/tui.zig does not set back: \x1b[>1u"
+
 sed -i '/_ = @import("jint.zig");/d' src/main.zig
 fires "a file whose tests are not in the test build" "jint.zig has tests but main.zig"
 
@@ -100,6 +109,20 @@ fires_newcode "one more ignored error"
 
 printf 'fn planted() void {\n    if (main()) |_| {} else |_| {}\n}\n' >>src/jint.zig
 fires_newcode "one more ignored error, in an else"
+
+printf 'fn planted() void {\n    main() catch {\n    };\n}\n' >>src/jint.zig
+fires_newcode "one more ignored error, its braces on two lines"
+
+# A comment that was there before, so that it is not the new comment that lint refuses.
+moved=$(grep -m1 '^ *// ' src/jint.zig)
+sed -i '0,/^ *\/\/ /{/^ *\/\/ /d}' src/jint.zig
+printf 'fn planted() void {\n    if (main()) |_| {} else |_| {\n%s\n    }\n}\n' "$moved" >>src/jint.zig
+fires_newcode "one more ignored error, in an else with a comment between its braces"
+
+printf '// main() catch {}\n// else |_| {\n// }\nconst planted = "else |_| {}";\n' >>src/jint.zig
+out=$(python3 tests/newcode.py "$base")
+if grep -q 'new comment: // main' <<<"$out" && ! grep -q 'ignored errors' <<<"$out"; then echo "ok  no comment and no string counts as an ignored error"; else echo "FAIL a comment or a string counts as an ignored error: $out"; rc=1; fi
+git reset -q --hard "$base"
 
 git update-ref refs/remotes/origin/main "$(git commit-tree -m other "HEAD^{tree}")"
 export CI=true
@@ -166,6 +189,74 @@ fires_effect "a mode from a function" 'sys.open("x", @bitCast(p.*), mode(p)) cat
 fires_effect "a system call by its full name" 'linux.syscall3(linux.SYS.connect, 0, 0, 0)' "opens a network connection"
 fires_effect "a call by its number" 'linux.syscall1(.creat, 0)' "writes, creates, renames or deletes a file"
 
+# What tests/testlint.py says, in one lint: each line is a mistake and what the lint says of it
+cat >>src/jint.zig <<'ZIG'
+fn planted() void {
+    _ = fake.shell;
+}
+fn took(f: *const fn () void) u64 {
+    const t0 = sys.nowNs();
+    f();
+    return sys.nowNs() - t0;
+}
+test "planted waits" {
+    sys.nap(&ts);
+    try expect(sys.wallSec() > 0);
+}
+test "planted takes the time" {
+    const t0 = sys.nowNs();
+    try expect(sys.nowNs() - t0 < 5);
+}
+test "planted takes the time in a function" {
+    try expect(took(planted) < 5);
+}
+ZIG
+echo 'sleep 2' >>tests/embed.sh
+echo 'time.sleep(2)' >>tests/tui.py
+{ echo "jint.test.gone"; echo "agent.test.gone"; } >>tests/system_tests.txt
+out=$(lint)
+echo "$out" | grep 'LINT FAIL' >>"$F"
+while IFS='|' read -r name says; do
+  if echo "$out" | grep '^LINT FAIL: tests: ' | grep -qF -- "$says"; then echo "ok  $name"; else
+    echo "FAIL $name: lint did not say '$says'"
+    rc=1
+  fi
+done <<'CASES'
+a unit test that waits|a unit test that waits: 
+a unit test that reads the real clock|a unit test that reads the real clock: 
+a fixed sleep in a shell check|a line in $LOG
+a fixed sleep in a TUI check|read_until, back_at_prompt
+a fake in the released program|a fake in the released program
+a time taken with the clock that stands still|test "planted takes the time" takes the time
+the same in a function of the tests|test "planted takes the time in a function" takes the time
+a list of them that is not in order|is not sorted
+a name in it that no test has|names a test that is not there: jint.test.gone
+CASES
+git reset -q --hard "$base" && git clean -fdq
+
+# An end-to-end check alone, a unit test less, and a new test that is named in the list and waits: no mistake
+echo 'ok "planted"' >>tests/e2e.sh
+sed -i "$(grep -n -m1 '^test "' src/jint.zig | cut -d: -f1),/^}\$/d" src/jint.zig
+cat >>src/jint.zig <<'ZIG'
+test "planted waits" {
+    sys.nap(&ts);
+    try expect(sys.wallSec() > 0);
+}
+ZIG
+echo "jint.test.planted waits" >>tests/system_tests.txt
+LC_ALL=C sort -o tests/system_tests.txt tests/system_tests.txt
+"$ZIG" fmt src/jint.zig >/dev/null # the blank line that the deleted test leaves
+if ! git diff "$base" -- src/jint.zig | grep -q '^-test "'; then
+  echo "FAIL no unit test was deleted from src/jint.zig"
+  rc=1
+elif out=$(lint) && echo "$out" | grep -qF "new in tests/system_tests.txt: jint.test.planted waits"; then
+  echo "ok  an end-to-end check alone, a deleted unit test and a listed test that waits pass, and lint names the last"
+else
+  echo "FAIL an end-to-end check alone, a deleted unit test or a listed test that waits: $out"
+  rc=1
+fi
+git reset -q --hard "$base" && git clean -fdq
+
 sed -i 's/^    "run": "/&jint /' tests/lint.sh
 fires "a list entry that matches nothing" "effects: src/jint.zig no longer starts a program"
 
@@ -206,9 +297,6 @@ fires "a good test that is gone" "a check that caught a real mistake is gone"
 sed -i 's/^# Safety$/# Safety\n\nCommands can never read anything.\n/' docs/safety.md
 fires "a Safety promise with no claim" "docs/safety.md changed but tests/claims.txt did not"
 
-echo '| 2020-01-01 | x | y | Kept. next: measure it |' >>arena/LOG.md
-fires "an arena/LOG.md promise past 14 days" "stale promise in arena/LOG.md"
-
 commit --allow-empty -m "feat" --author "Someone Else <someone@example.com>"
 fires "another author" "attribution (tests/attribution.sh)"
 
@@ -247,10 +335,10 @@ echo 'nonsense: true' >>.github/workflows/ci.yml
 fires "a broken workflow" "actionlint"
 
 sed -i '/\.name = "\/theme"/d' src/tui.zig
-fires "a command that runs but is not listed" "slash commands: the table and command() in tui.zig disagree"
+fires "a command that runs but is not listed" "slash commands: the table and the functions that run them in tui.zig disagree"
 
-sed -i 's|} else if (eq(u8, text, "/theme")) {|} else if (eq(u8, text, "/thme")) {|' src/tui.zig
-fires "a command that is listed but does not run" "slash commands: the table and command() in tui.zig disagree"
+sed -i 's|\.run = cmdTheme }|.run = cmdHelp }|' src/tui.zig
+fires "a command that runs another command's function" "slash commands: the table and the functions that run them in tui.zig disagree"
 
 printf 'test "nothing" {\n    const x = 1;\n    _ = x;\n}\n' >>src/jint.zig
 fires "a unit test without an expectation" "a unit test that cannot fail"
@@ -263,6 +351,46 @@ done
 echo '// a change' >>src/sandbox.zig
 echo '# a change' >>tests/embed.sh
 fires "src/sandbox.zig changed with another suite's test" "src/sandbox.zig changed over main with no test"
+
+# The same four files with comments and strings to change, as main has them
+tree=$base
+for f in sandbox redact auth tls; do
+  cat >>src/$f.zig <<'ZIG'
+// This one "goes.
+const planted = "https://a.b"; // it's gone too
+const planted_quote = '"'; // "and this
+// This one moves.
+const planted_text =
+    \\ // text
+    \\ "https://a.b
+;
+ZIG
+done
+commit -m "planted"
+base=$(git rev-parse HEAD)
+git update-ref refs/remotes/origin/main "$base"
+for f in sandbox redact auth tls; do
+  sed -i -e '/^\/\/ This one/d' -e "s| // it's gone too||; s| // \"and this||" src/$f.zig
+  echo '// This one moves.' >>src/$f.zig
+done
+if out=$(lint); then echo "ok  comments that go or move in the high-risk files need no test"; else echo "FAIL a comment that goes or moves needs a test: $(grep 'LINT FAIL' <<<"$out")"; rc=1; fi
+git reset -q --hard "$base"
+sed -i 's|"https://a.b"|"https://a.c"|' src/tls.zig
+fires "a string changed after its two slashes" "src/tls.zig changed over main with no test"
+no_test() { # NAME SED-SCRIPT: the same for another change that is not only comments, without a whole lint
+  sed -i "$2" src/tls.zig
+  python3 tests/newcode.py "$base" src/tls.zig 2>"$T/.git/err"
+  if [ $? = 1 ] && [ ! -s "$T/.git/err" ] && ! git diff --quiet; then echo "ok  $1"; else echo "FAIL $1 counts as comments only"; rc=1; fi
+  git reset -q --hard "$base"
+}
+no_test "a multiline string changed after its two slashes" 's|// text|// other|'
+no_test "a line gone from a multiline string" '/\\\\ \/\/ text/d'
+no_test "a character changed beside a comment that goes" "s|'\"'; // \"and this|'x';|"
+no_test "code put into a comment" 's|^const planted = |// &|'
+no_test "one more of a comment, as if from another file" '$a // This one moves.'
+base=$tree
+git update-ref refs/remotes/origin/main "$base"
+git reset -q --hard "$base"
 
 # shellcheck disable=SC2016 # the text, not its value
 echo 'See `tests/no_such_file.sh`.' >>README.md

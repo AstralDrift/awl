@@ -12,10 +12,8 @@ pub const version = 1;
 pub var path: ?[]const u8 = null;
 pub var steps: usize = 0; // model replies received
 
-var names: [16][32]u8 = undefined; // tool name -> calls; more than 16 names share the last slot
-var name_n: [16]u8 = undefined;
-var counts: [16]usize = .{0} ** 16;
-var n_names: usize = 0;
+const Tool = struct { name: [32]u8, len: usize, calls: usize };
+var tool_mem = Buf.init(@sizeOf(Tool) << 16);
 var cmds = Buf.init(64 << 20); // the "commands" array's entries, comma-separated
 var err_b: [1024]u8 = undefined; // the sandbox's (main.zig sandboxGate) runs to about 800
 var err_n: usize = 0;
@@ -67,17 +65,49 @@ pub fn call(name: []const u8, args: []const u8, result: []const u8) void {
     ran = .not_run;
 }
 
+fn tools() []Tool {
+    return @alignCast(std.mem.bytesAsSlice(Tool, tool_mem.items()));
+}
+
 fn count(name: []const u8) void {
     const k = @min(name.len, 32);
-    for (0..n_names) |i| if (std.mem.eql(u8, names[i][0..name_n[i]], name[0..k])) {
-        counts[i] += 1;
+    for (tools()) |*x| if (std.mem.eql(u8, x.name[0..x.len], name[0..k])) {
+        x.calls += 1;
         return;
     };
-    const i = @min(n_names, names.len - 1);
-    @memcpy(names[i][0..k], name[0..k]);
-    name_n[i] = @intCast(k);
-    counts[i] += 1;
-    n_names = @min(n_names + 1, names.len);
+    var new = Tool{ .name = undefined, .len = k, .calls = 1 };
+    @memcpy(new.name[0..k], name[0..k]);
+    tool_mem.add(std.mem.asBytes(&new));
+}
+
+fn toolCalls(o: *Buf) void {
+    o.byte('{');
+    for (tools(), 0..) |*x, i| {
+        if (i > 0) o.byte(',');
+        bufm.str(o, x.name[0..x.len]);
+        o.print(":{d}", .{x.calls});
+    }
+    o.byte('}');
+}
+
+test "tool_calls: every name has its own count, cut at 32 bytes" {
+    var o = Buf.init(1 << 16);
+    defer o.free();
+    var want = Buf.init(1 << 16);
+    defer want.free();
+    tool_mem.reset();
+    defer tool_mem.reset();
+    for (0..2) |_| for (0..20) |i| {
+        var b: [8]u8 = undefined;
+        count(try std.fmt.bufPrint(&b, "tool{d}", .{i}));
+    };
+    count("n" ** 32 ++ "one");
+    count("n" ** 32 ++ "two");
+    toolCalls(&o);
+    want.byte('{');
+    for (0..20) |i| want.print("\"tool{d}\":2,", .{i});
+    want.print("\"{s}\":2}}", .{"n" ** 32});
+    try std.testing.expectEqualStrings(want.items(), o.items());
 }
 
 /// Why a bash call did not run, from the result the model got (one of the refusals in
@@ -108,19 +138,15 @@ pub const Status = enum { done, step_limit, deadline, budget, error_, cancelled 
 /// to write is ignored: the run's own exit status stands.
 pub fn write(status: Status, exit: u8, session: []const u8, files: anytype, awl: []const u8) void {
     const p = path orelse return;
-    var o = Buf.init(cmds.len + 64 * 1024);
+    var o = Buf.init(cmds.len + 6 * tool_mem.len + 64 * 1024);
     defer o.free();
     o.print("{{\"version\":{d},\"awl\":", .{version});
     bufm.str(&o, awl);
     o.add(",\"status\":\"");
     o.add(if (status == .error_) "error" else @tagName(status));
-    o.print("\",\"exit\":{d},\"steps\":{d},\"tool_calls\":{{", .{ exit, steps });
-    for (0..n_names) |i| {
-        if (i > 0) o.byte(',');
-        bufm.str(&o, names[i][0..name_n[i]]);
-        o.print(":{d}", .{counts[i]});
-    }
-    o.add("},\"commands\":[");
+    o.print("\",\"exit\":{d},\"steps\":{d},\"tool_calls\":", .{ exit, steps });
+    toolCalls(&o);
+    o.add(",\"commands\":[");
     o.add(cmds.items());
     o.add("],\"files_written\":[");
     for (0..files.n) |i| {

@@ -4,6 +4,7 @@
 //! de-chunked line by line.
 const std = @import("std");
 const linux = std.os.linux;
+const fake = @import("fake.zig");
 const sys = @import("sys.zig");
 const dns = @import("dns.zig");
 const tls = @import("tls.zig");
@@ -49,7 +50,7 @@ pub fn parseUrl(s0: []const u8) Error!Url {
         u.name = s[0..i];
     }
     if (u.name.len == 0) return error.BadUrl;
-    if (std.mem.eql(u8, u.name, "localhost")) return u;
+    if (std.ascii.eqlIgnoreCase(u.name, "localhost")) return u;
     if (dns.parseIp(u.name)) |ip| {
         u.ip = ip;
         return u;
@@ -62,6 +63,7 @@ pub fn parseUrl(s0: []const u8) Error!Url {
 /// Look up a host name once (/etc/hosts, then the resolv.conf nameservers). Addresses pass through.
 pub fn resolve(u: *Url) Error!void {
     if (!u.named) return;
+    if (fake.on) if (fake.wire) |*w| return w.lookUp(u);
     u.ip = try dns.resolve(u.name) orelse return error.Resolve;
 }
 
@@ -76,6 +78,7 @@ pub var idle_ms: i32 = 600_000;
 /// Connecting: a dropped SYN would otherwise block ~2 minutes per attempt with Ctrl-C ignored.
 pub const connect_ms: i32 = 15_000;
 pub var until: u64 = 0;
+pub var at_most: u64 = 0;
 
 pub var may_replace_dead = false;
 var mute_is_dead_ms: u32 = 30_000;
@@ -87,29 +90,52 @@ const max_probes = 127;
 pub const Limits = struct {
     idle: i32,
     until: u64,
+    whole_from: u64,
 
     pub fn forCall(left_ms: ?u64) Limits {
         const was = now();
-        idle_ms = 30_000;
+        idle_ms, whole_from = .{ 30_000, 0 };
         const ms: u64 = @min(120_000, @max(left_ms orelse 120_000, 1000));
         until = sys.nowNs() + ms * std.time.ns_per_ms;
         return was;
     }
     pub fn now() Limits {
-        return .{ .idle = idle_ms, .until = until };
+        return .{ .idle = idle_ms, .until = until, .whole_from = whole_from };
     }
     pub fn restore(was: Limits) void {
         idle_ms = was.idle;
         until = was.until;
+        whole_from = was.whole_from;
     }
 };
 
 pub fn giveUpAfter(from: u64) void {
     if (idle_ms >= 0) until = from + @as(u64, @intCast(idle_ms)) * std.time.ns_per_ms;
+    if (at_most != 0) until = if (until == 0) at_most else @min(until, at_most);
 }
 
 pub fn tooLate() bool {
     return until != 0 and sys.nowNs() >= until;
+}
+
+pub var whole_from: u64 = 0;
+
+fn idleLeft() i32 {
+    if (idle_ms < 0 or whole_from == 0) return idle_ms;
+    return @intCast(@as(u64, @intCast(idle_ms)) -| (sys.nowNs() - whole_from) / std.time.ns_per_ms);
+}
+
+var take_what_is_there_ms: u32 = 1000;
+
+fn heldPastTheLimit() bool {
+    const S = struct {
+        var limit: u64 = 0;
+        var noticed: u64 = 0;
+    };
+    if (!tooLate()) return false;
+    const t = sys.nowNs();
+    if (S.limit != until) S.limit, S.noticed = .{ until, t };
+    return t - S.noticed >= @as(u64, take_what_is_there_ms) * std.time.ns_per_ms;
 }
 
 fn patience(ms: i32) i32 {
@@ -169,16 +195,18 @@ pub fn waitFor(fd: sys.fd_t, events: i16, timeout_ms: i32) Error!bool {
 
 pub fn recv(fd: sys.fd_t, buf: []u8) Error!usize {
     sys.quickAck(fd);
+    if (heldPastTheLimit() or (whole_from != 0 and idleLeft() == 0)) return error.Timeout;
     try ready(fd, linux.POLL.IN);
     return sys.read(fd, buf) catch error.Closed;
 }
 
 fn ready(fd: sys.fd_t, events: i16) Error!void {
-    const total = patience(idle_ms);
+    const total = patience(idleLeft());
     const from = sys.nowNs();
     var second: sys.fd_t = -1;
     defer if (second >= 0) sys.close(second);
     var tries: u32 = 0;
+    var worked = false;
     while (true) {
         const gone = (sys.nowNs() - from) / std.time.ns_per_ms;
         const left: u64 = if (total < 0) look_ms else @as(u64, @intCast(total)) -| gone;
@@ -189,11 +217,16 @@ fn ready(fd: sys.fd_t, events: i16) Error!void {
         if (!may_replace_dead or !info.mute()) {
             if (second >= 0) sys.close(second);
             second = -1;
+            worked = false;
             continue;
         }
         if (second >= 0) {
             const state = if (tcpInfo(second)) |i| i.state else 0;
-            if (state == tcp_established) {
+            const worked_at_the_last_look = worked;
+            worked = worked or state == tcp_established or state == tcp_closed_by_peer;
+            if (worked) {
+                const first_may_answer_a_probe = !worked_at_the_last_look;
+                if (first_may_answer_a_probe) continue;
                 may_replace_dead = false;
                 resetUnsent(fd);
                 return error.Lost;
@@ -209,6 +242,7 @@ fn ready(fd: sys.fd_t, events: i16) Error!void {
 
 const tcp_established = 1;
 const tcp_syn_sent = 2;
+const tcp_closed_by_peer = 8;
 
 const TcpInfo = extern struct {
     state: u8,
@@ -271,6 +305,10 @@ pub fn sendAll(fd: sys.fd_t, data: []const u8) Error!void {
 
 /// A connected socket; for https the TLS handshake is done (tls.detail says why when it fails).
 pub fn connect(u: Url) Error!sys.fd_t {
+    if (fake.on) if (fake.wire) |*w| {
+        try w.dial(u);
+        return -1;
+    };
     const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
     errdefer sys.close(fd);
     var addr = linux.sockaddr.in{ .port = std.mem.nativeToBig(u16, u.port), .addr = @bitCast(u.ip) };
@@ -297,7 +335,12 @@ pub fn connect(u: Url) Error!sys.fd_t {
     return fd;
 }
 
-fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
+pub fn flush(u: Url) Error!void {
+    if (u.tls and !(fake.on and fake.wire != null)) try tls.flush();
+}
+
+pub fn writeOut(fd: sys.fd_t, u: Url, data: []const u8) Error!void {
+    if (fake.on) if (fake.wire) |*w| return w.send(data);
     if (u.tls) try tls.writeAll(data) else try sendAll(fd, data);
 }
 
@@ -325,7 +368,7 @@ pub fn send(fd: sys.fd_t, u: Url, method: []const u8, path: []const u8, key: ?[]
     }
     try writeOut(fd, u, "\r\n");
     for (body) |b| try writeOut(fd, u, b);
-    if (u.tls) try tls.flush();
+    try flush(u);
 }
 
 pub const Response = struct {
@@ -348,6 +391,7 @@ pub const Response = struct {
     // How long the server asks to wait before the next request (Retry-After in seconds, or retry-after-ms,
     // which wins, as in the OpenAI and Anthropic SDKs). A date form is not read: the caller's backoff applies.
     retry_ms: ?u64 = null,
+    on_header: ?*const fn (name: []const u8, value: []const u8) void = null,
 
     fn fill(self: *Response) Error!bool {
         if (self.pos == self.end) {
@@ -358,13 +402,13 @@ pub const Response = struct {
             self.end -= self.pos;
             self.pos = 0;
         }
-        const n = if (self.tls) try tls.read(self.buf[self.end..]) else try recv(self.fd, self.buf[self.end..]);
+        const n = if (fake.on and fake.wire != null) try fake.wire.?.read(self.buf[self.end..]) else if (self.tls) try tls.read(self.buf[self.end..]) else try recv(self.fd, self.buf[self.end..]);
         self.end += n;
         return n > 0;
     }
 
     /// A raw CRLF line from the wire (headers, chunk sizes). Short lines only.
-    fn rawLine(self: *Response) Error![]const u8 {
+    pub fn rawLine(self: *Response) Error![]const u8 {
         while (true) {
             if (std.mem.indexOfScalar(u8, self.buf[self.pos..self.end], '\n')) |i| {
                 const l = self.buf[self.pos .. self.pos + i];
@@ -397,6 +441,10 @@ pub const Response = struct {
     }
 
     pub fn readHead(self: *Response) Error!void {
+        if (self.pos == self.end and !try self.fill()) return error.Closed;
+        const was = whole_from;
+        whole_from = sys.nowNs();
+        defer whole_from = was;
         const st = try self.rawLine();
         if (st.len < 12 or !std.mem.startsWith(u8, st, "HTTP/1.")) return error.Http;
         self.status = std.fmt.parseInt(u16, st[9..12], 10) catch return error.Http;
@@ -409,6 +457,7 @@ pub const Response = struct {
             const c = std.mem.indexOfScalar(u8, h, ':') orelse continue;
             const name = h[0..c];
             const val = std.mem.trim(u8, h[c + 1 ..], " \t");
+            if (self.on_header) |f| f(name, val);
             if (std.ascii.eqlIgnoreCase(name, "transfer-encoding") and std.ascii.indexOfIgnoreCase(val, "chunked") != null) self.chunked = true;
             if (std.ascii.eqlIgnoreCase(name, "content-length")) self.left = std.fmt.parseInt(usize, val, 10) catch null;
             if (std.ascii.eqlIgnoreCase(name, "connection")) self.close = std.ascii.indexOfIgnoreCase(val, "close") != null;
@@ -437,6 +486,9 @@ pub const Response = struct {
             const n = std.fmt.parseInt(usize, std.mem.trim(u8, hex, " "), 16) catch return error.Http;
             if (n == 0) {
                 self.done = true;
+                const was = whole_from;
+                whole_from = sys.nowNs();
+                defer whole_from = was;
                 // the trailer section ends with an empty line: read it too, so a kept connection starts clean
                 while (self.rawLine()) |l| {
                     if (l.len == 0) break;
@@ -527,6 +579,7 @@ test "parseUrl" {
     try std.testing.expectEqualStrings("/api/v1", h.base);
     const hp = try parseUrl("https://localhost:8443");
     try std.testing.expect(hp.tls and !hp.named and hp.port == 8443 and hp.ip[0] == 127);
+    try std.testing.expect(!(try parseUrl("http://LocalHost:8080/")).named);
     try std.testing.expectError(error.BadUrl, parseUrl("ftp://x"));
     try std.testing.expectError(error.BadUrl, parseUrl("http://bad_host"));
     try std.testing.expectError(error.BadUrl, parseUrl("http://:80"));
@@ -569,6 +622,35 @@ test "a response reads the same wherever the network splits it" {
             try std.testing.expectEqual(@as(u16, 200), try linesOf(&.{ wire[0..k], wire[k..] }, &got));
             try std.testing.expectEqualStrings(want, got.items());
         }
+    }
+}
+
+test "a damaged response is read or refused, and its body is never longer than what was sent" {
+    const line = "data: {\"a\":1}\n\n";
+    const head = "HTTP/1.1 200 OK\r\n";
+    const wires = [_][]const u8{
+        head ++ "Transfer-Encoding: chunked\r\n\r\n" ++ ("f\r\n" ++ line ++ "\r\n") ** 20 ++ "0\r\n\r\n",
+        head ++ "Content-Length: 300\r\n\r\n" ++ line ** 20,
+    };
+    var got = Buf.init(4096);
+    defer got.free();
+    for (wires) |wire| {
+        try std.testing.expectEqual(200, try linesOf(&.{wire}, &got));
+        try std.testing.expectEqualStrings(line ** 20, got.items());
+        var prng = std.Random.DefaultPrng.init(4);
+        var read: usize = 0;
+        const tries = 200;
+        for (0..tries) |_| {
+            var b: [512]u8 = undefined;
+            const sent = fake.damage(prng.random(), wire, &b);
+            got.reset();
+            if (linesOf(&.{sent}, &got)) |_| {
+                try std.testing.expect(sent.len + "0\r\n\r\n".len > wire.len);
+                read += 1;
+            } else |e| try std.testing.expect(e == error.Http or e == error.Closed);
+            try std.testing.expect(got.len <= sent.len);
+        }
+        try std.testing.expect(read > 0 and read < tries);
     }
 }
 
@@ -619,11 +701,76 @@ fn becomeAdminOfOwnNetwork() !void {
     _ = try sys.check(linux.ioctl(s, linux.SIOCSIFFLAGS, @intFromPtr(&lo)));
 }
 
+test "past the limit what is there is still read, but not for long; a head and what follows the last chunk have the limit as a whole" {
+    const was = Limits.now();
+    defer was.restore();
+    defer take_what_is_there_ms = 1000;
+    take_what_is_there_ms = 40;
+    var ends: [2]i32 = undefined;
+    _ = try sys.check(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &ends));
+    defer for (ends) |end| sys.close(end);
+    var rest: [32]u8 = undefined;
+    until, idle_ms, whole_from = .{ 0, 60_000, sys.nowNs() - 59_900 * std.time.ns_per_ms };
+    try std.testing.expectError(error.Timeout, recv(ends[0], &rest));
+    try std.testing.expect(sys.nowNs() - whole_from < 90 * std.time.ns_per_s);
+    whole_from = 0;
+
+    for ([_]struct { i32, bool }{ .{ 60_000, true }, .{ -1, true }, .{ 0, false } }) |c| {
+        idle_ms = c[0];
+        for ([_][2][]const u8{ .{ "HTTP/1.1 200 OK\r\nA: ", "b\r\n\r\n" }, .{ "HTTP/1.", "1 200 OK\r\n\r\n" }, .{ "0\r\nA: ", "b\r\n\r\n" } }, 0..) |parts, i| {
+            var r = Response{ .fd = ends[0], .chunked = i == 2, .left = 0 };
+            defer {
+                r.fd = -1;
+                r.deinit();
+            }
+            @memcpy(r.buf[0..parts[0].len], parts[0]);
+            r.end = parts[0].len;
+            try sys.writeAll(ends[1], parts[1]);
+            if (i == 2) {
+                try std.testing.expectEqual(null, try r.body());
+                try std.testing.expectEqual(c[1], !r.close);
+            } else if (c[1]) try r.readHead() else try std.testing.expectError(error.Timeout, r.readHead());
+            try std.testing.expectEqual(0, whole_from);
+            if (!c[1]) try std.testing.expectEqual(parts[1].len, try recv(ends[0], &rest));
+        }
+    }
+
+    idle_ms = was.idle;
+    try sys.writeAll(ends[1], "x" ** 64);
+    var b: [1]u8 = undefined;
+    const start = sys.nowNs();
+    until = start - 1;
+    try std.testing.expectEqual(1, try recv(ends[0], &b));
+    while (recv(ends[0], &b)) |_| {
+        try std.testing.expect(sys.nowNs() - start < 5 * std.time.ns_per_s);
+        try sys.writeAll(ends[1], "x");
+    } else |e| try std.testing.expectEqual(error.Timeout, e);
+    try std.testing.expect(sys.nowNs() - start >= 40 * std.time.ns_per_ms);
+    until += 1;
+    try std.testing.expectEqual(1, try recv(ends[0], &b));
+    until = 0;
+    try std.testing.expectEqual(1, try recv(ends[0], &b));
+}
+
 test "a connection that died without a word is given up only when the server takes a new one" {
+    const server = struct {
+        fn startClosingIdle(l: sys.fd_t, first_after_ms: i32) sys.Error!linux.pid_t {
+            const pid = try sys.check(linux.fork());
+            if (pid > 0) return @intCast(pid);
+            var after_ms = first_after_ms;
+            while (true) {
+                const new: sys.fd_t = @intCast(sys.check(linux.accept4(l, null, null, linux.SOCK.CLOEXEC)) catch linux.exit_group(1));
+                var none: [0]linux.pollfd = .{};
+                _ = sys.poll(&none, 0, after_ms);
+                after_ms = 0;
+                sys.close(new);
+            }
+        }
+    };
     const pid = try sys.check(linux.fork());
     if (pid == 0) {
         becomeAdminOfOwnNetwork() catch linux.exit_group(no_namespace);
-        deadConnections() catch |e| {
+        deadConnections(server.startClosingIdle) catch |e| {
             std.debug.print("{s}\n", .{@errorName(e)});
             linux.exit_group(1);
         };
@@ -635,7 +782,7 @@ test "a connection that died without a word is given up only when the server tak
     try std.testing.expectEqual(0, st);
 }
 
-fn deadConnections() !void {
+fn deadConnections(startClosingIdle: *const fn (sys.fd_t, i32) sys.Error!linux.pid_t) !void {
     const was = .{ Limits.now(), mute_is_dead_ms, look_ms, may_replace_dead };
     defer {
         was[0].restore();
@@ -646,10 +793,12 @@ fn deadConnections() !void {
     until = 0;
     idle_ms = 1500;
     mute_is_dead_ms = 200;
-    look_ms = 100;
-    const Case = struct { say: []const u8, dead: bool = true, network_down: bool = false, may_replace_dead: bool = true, want: Error };
+    const look_ms_in_tests = 100;
+    look_ms = look_ms_in_tests;
+    const Case = struct { say: []const u8, dead: bool = true, network_down: bool = false, may_replace_dead: bool = true, closes_idle: bool = false, want: Error };
     for ([_]Case{
         .{ .say = "dead, and the server takes a new one", .want = error.Lost },
+        .{ .say = "dead, and the server closes a new one that sends nothing", .closes_idle = true, .want = error.Lost },
         .{ .say = "dead, but this request replaced one before", .may_replace_dead = false, .want = error.Timeout },
         .{ .say = "no new connection opens either", .network_down = true, .want = error.Timeout },
         .{ .say = "the server has the request and thinks", .dead = false, .want = error.Timeout },
@@ -671,9 +820,80 @@ fn deadConnections() !void {
         try sendAll(fd, "request");
         var b: [8]u8 = undefined;
         errdefer std.debug.print("{s}\n", .{c.say});
+        const closer = if (c.closes_idle) try startClosingIdle(l, look_ms_in_tests * 3 / 2) else 0;
+        defer if (closer > 0) {
+            _ = linux.kill(closer, .KILL);
+            var st: u32 = 0;
+            _ = linux.wait4(closer, &st, 0, null);
+        };
         try std.testing.expectError(c.want, recv(fd, &b));
         try std.testing.expectEqual(c.may_replace_dead and c.want != error.Lost, may_replace_dead);
         const still_sends_the_request = tcpInfo(fd).?.state == tcp_established;
         try std.testing.expectEqual(c.want != error.Lost, still_sends_the_request);
     }
+}
+
+test "fuzz: parseUrl and waitMs reach their branches and stay safe" {
+    var prng = std.Random.DefaultPrng.init(0x12345678);
+    const rnd = prng.random();
+    const schemes = [_][]const u8{ "http://", "https://", "ftp://", "", "HTTP://", "//" };
+    const hosts = [_][]const u8{ "example.com", "a.b.c", "localhost", "127.0.0.1", "10.0.0.1", "-", "x_y", "", "h-h" };
+    const tails = [_][]const u8{ "", "/v1", "/openai", "/run/7", "/", ":443", ":0", ":99999", ":8x", ":65535/v1" };
+    var buf: [320]u8 = undefined;
+    var ok: usize = 0;
+    var bad: usize = 0;
+    var parsed: usize = 0;
+    var rejected: usize = 0;
+    var i: usize = 0;
+    while (i < 30_000) : (i += 1) {
+        var len: usize = 0;
+        if (rnd.boolean()) {
+            len = rnd.intRangeAtMost(usize, 0, buf.len);
+            rnd.bytes(buf[0..len]);
+        } else {
+            const parts = [_][]const u8{
+                schemes[rnd.intRangeLessThan(usize, 0, schemes.len)],
+                hosts[rnd.intRangeLessThan(usize, 0, hosts.len)],
+                tails[rnd.intRangeLessThan(usize, 0, tails.len)],
+            };
+            for (parts) |p| {
+                const take = @min(p.len, buf.len - len);
+                @memcpy(buf[len..][0..take], p[0..take]);
+                len += take;
+                if (rnd.intRangeAtMost(u8, 0, 7) == 0 and len < buf.len) {
+                    buf[len] = rnd.int(u8);
+                    len += 1;
+                }
+            }
+        }
+        if (parseUrl(buf[0..len])) |u| {
+            try std.testing.expect(u.name.len > 0);
+            try std.testing.expect(u.base.len > 0);
+            ok +%= 1;
+        } else |_| {
+            bad +%= 1;
+        }
+        if (Response.waitMs(buf[0..@min(len, 40)], 1000)) |_| {
+            parsed +%= 1;
+        } else {
+            rejected +%= 1;
+        }
+        if (rnd.intRangeAtMost(u8, 0, 3) == 0) {
+            var db: [12]u8 = undefined;
+            const dn = rnd.intRangeAtMost(usize, 1, db.len);
+            for (db[0..dn]) |*c| c.* = '0' + rnd.intRangeAtMost(u8, 0, 9);
+            if (Response.waitMs(db[0..dn], 1000)) |_| {
+                parsed +%= 1;
+            } else {
+                rejected +%= 1;
+            }
+        }
+    }
+    std.mem.doNotOptimizeAway(ok);
+    std.mem.doNotOptimizeAway(bad);
+    try std.testing.expect(i == 30_000);
+    try std.testing.expect(ok > 1000);
+    try std.testing.expect(bad > 1000);
+    try std.testing.expect(parsed > 1000);
+    try std.testing.expect(rejected > 100);
 }

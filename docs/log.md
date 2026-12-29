@@ -23,7 +23,7 @@ The list shows, per session: when it started (your time zone), how long it spann
 the model, prompts, tool calls, files written, tokens, the first prompt, and what went wrong, each
 kind that happened: `[2 failed, 1 timed out, 1 refused, 1 declined, stopped mid-run]` (a background job that ended with another code than 0 is one that failed). The timeline shows each prompt, each model reply with its thinking, each tool
 call with its arguments, output, status and duration, every question awl asked and the answer, and
-ends with a summary (commands run and failed, refusals, approvals, network approvals, files
+ends with a summary (commands run and failed, refusals, your own approvals, network approvals, apart from them what `/approve safe` ran, files
 written, tokens) and where the time went: `time: model 2.6s (1.3s to first tokens) · tools 4.5s (4.1s waiting for you) · retry waits 3.0s · other 1.1s`. Retry waits (shown when there were some) run from a failed request's end to the next request; other is awl itself, cutting context, anything not a request, a call or a retry wait. `first tokens unknown` when a reply was recorded without `ttft_ms` (before awl kept it; an empty reply, `ttft_ms: null`, does not count), `first visible tokens` when a reply's reasoning was not streamed, and `other unknown` when a run has no end record (killed): its requests and calls count, its duration does not. A `/compact` typed between runs is in no run: its summary request (and any retry wait) shows on its own line, `outside runs: /compact summaries 3.0s`, not in model. `--json`: `model_ms`, `first_token_ms`, `tool_ms`, `approval_ms`, `retry_ms`, `other_ms`, `compact_ms` (`null` where the text says unknown). Plain text, no pager: pipe it. Colors only on a terminal, never with `NO_COLOR`.
 Whatever a session holds is printed as text: a control character in it (an escape sequence in a
 command's output, in a tool or model name) shows as `?` or a space and never reaches your terminal.
@@ -122,7 +122,8 @@ with `…` when cut; a path keeps its end (`…/src/a.zig`). Under 72 columns a 
 ### Across sessions
 
 `awl log --approvals [DIR]` reads every session in the usual folder, or in `DIR`.
-`--here`, a day, `--since` and `-n` still narrow which files it opens.
+`--here`, a day, `--since`, `-g` and `-n` still narrow which files it opens.
+`--json` prints one object per line, by `type`: `approvals` (the totals), then each `group`, `candidate` and `refusal`.
 It prints three sections.
 
 1. **approvals.** Each `approval` record pairs with the tool call that follows it.
@@ -130,6 +131,7 @@ It prints three sections.
    The prefix is the same first word or two the TUI offers for `p`.
    File and guarded calls group by path pattern (`lib/a.zig` becomes `lib/*.zig`).
    Network calls group by host.
+   Plans (`propose_plan`) are one group.
    Each group shows the count, the yes and no totals, and the median wait.
    Yes is `yes`, `always` or `prefix`.
    The header is the wait summed over those records.
@@ -156,33 +158,33 @@ written as each thing happens, one write each (a crash loses at most the line be
 Records are never sent to the model. When the file cannot be made or written (no permission, a full
 disk), awl goes on and says once that the conversation is not being saved; lines a full disk does
 not take wait in memory and are written, in their place, once there is room. Lines that still wait when the conversation ends
-(`/clear`, `/new`, another session opened, awl itself ends) are tried once more, then lost. A record too long for its 64 KB buffer is left out, never cut; only `typed` may be longer.
+(`/clear`, `/new`, another session opened, awl itself ends) are tried once more, then lost; `/new` and `/resume` first stop and say so. A record too long for its 64 KB buffer is left out, never cut; only `typed` may be longer.
 
 | Record | Written | Fields |
 |---|---|---|
 | `start` | when a process creates, resumes or rewinds the file | `how` (new, resume, rewind), `version`, `commit`, `pid`, `ui` (tui, print, bg, sub), `endpoint` (scheme and host; no path, query or key), `cwd` (the folder this process runs in: `awl -r` may open the file from another), `model`, `profile`, `mode`, `sandbox` (on, off, missing), `network` (ask, on, off), `window`, `system_bytes`, `elide`, `reset_at`, `git_branch`, `git_commit` (the project's, in a repository), `instructions` (last; what the process gave the model or left out, up to 24 KB of it: objects with `as` (system, append, agents, skills), `file` (empty: built in), `bytes`, `state` (sent, out), then `why` for one left out, `hash` of the text of a file that was sent, and for a skills folder `found`, `listed` and `names`, the first 40) |
 | `prompt` | before a user message | `by`: user, steer (typed while the agent worked), parent (a subagent's, from the agent that started it) or awl (a note awl wrote: a cut-off reply, the step limit, a summary); `note_lines`: how many lines at the start of the message are awl's (what you did with `/undo`, `/mode` or `!`, a background job that ended), 0 when none |
 | `typed` | after a user message sent from the terminal interface | `typed`: the prompt as you typed and pasted it, for a rewind ([embedding.md](embedding.md)) |
-| `request` | per model request, each retry included; before the assistant message it produced | `ms`, `ttft_ms` (until the first thinking, text or call arrived: connecting, the server's queue and reading the prompt; `null` when none did), `last_ms` (until the last one), `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `reasoning_tokens` (of `out`, when the server counts it; `reasoning_hidden: true` when less than a byte a token was streamed), `purpose` (summary, report), `error`, `http`, `detail` when it failed |
+| `request` | per model request, each retry included; before the assistant message it produced | `ms`, `ttft_ms` (until the first thinking, text or call arrived: connecting, the server's queue and reading the prompt; `null` when none did), `last_ms` (until the last one), `model` (the one asked, so `/model` shows), `in`, `out`, `cached` (tokens, as the server counted; `estimated: true` when it sent none), `reasoning_tokens` (of `out`, when the server counts it; `reasoning_hidden: true` when less than a byte a token was streamed), `purpose` (summary, report, ask: the user asked about a call that waits for a yes), `error`, `http`, `detail` when it failed |
 | `tool` | before a tool result | `ms` (the wait for an approval included), `tool`, `id` (the `tool_call_id` of its result; left out over 256 bytes), `status`, `exit` (bash), `job`, `net: true` (ran with the network), `early` (an agent call started with the agent calls before it: ms from its start to its turn, so it ran `early` + `ms` if it had not ended by then, at most `early` otherwise), `then` (an `AWL_PLAN` step of the bash call before it: its number from 1; it made no request of its own, and its record follows its call's result, which holds its output: `awl log` shows it inside that result, and counts it in its totals as a call of its own; in `--json` it is a `tool` event with empty `arguments` and `output`), `by`, `tree_before`, `tree_after` (bash: the project's files as git tree ids of awl's own repository, where awl took them: in the full-screen interface for `/undo`, elsewhere with `AWL_CHANGES=on`) |
-| `approval` | when a question is answered | `for` (command, file, guarded, network, mcp), `answer` (yes, no, always, prefix, stop), `prefix`, `ms` (the wait), `by` |
-| `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on") |
+| `approval` | when a question is answered | `for` (command, file, guarded, network, mcp, plan, question), `answer` (yes, no, always, prefix, stop; answered for a question of the model's, which counts as no approval), `prefix`, `ms` (the wait), `asked` (how often the user asked the model about it, when they did), `by` |
+| `mode` | when the mode changes | `mode` (the `AWL_MODE` value: `ask`, `edits`, `auto`, `full`, `plan`), `by` (user for `/mode` or Shift-Tab, approval for "all from now on" and an approved plan) |
 | `network` | when `/network` turns the host network on or off for commands | `network` (on, off), `by` (user) |
 | `model` | when `/model` or Ctrl-P switches models | `from`, `to`, `step` (model replies so far, so a run can be split at the switch) |
 | `effort` | when `/effort` changes the session's effort | `from`, `to` (empty: the default, from `--effort`, `AWL_REASONING` or the profile), `step` (model replies so far) |
 | `retry` | when a reply had no text and no tool call (and no background job ended while awl waited for one) and the same request goes again | `reason` (empty), `n` (1 or 2: the count in a row; a third empty reply writes none and the run fails) |
 | `job` | when awl sees that a background job or agent ended | `job` (its number), `agent: true` for an agent, `end` (exited, stopped), `exit` (an agent: 0 done, 1 failed) |
-| `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many) |
+| `undo` | when `/undo`, or `/rewind` with files, put files back | `files` (how many); `plus` and the rest as in `end` |
 | `shell` | when your own `!` command ended | `ms`, `ok`. Never the command: it may hold a password. awl writes its text and output only with your next prompt, which the model gets |
 | `context` | when context is cut | `action` (elide, reset, summary), `outputs` or `dropped`, `tokens` left |
-| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error` |
+| `end` | when a run ends | `outcome` (done, cancelled, failed, max_steps, deadline, budget), `ms`, `error`; in the TUI, background agents and subagents also `plus` and `minus` (lines that `write` and `edit` added and removed in this conversation so far), and where they apply `plan_done` and `plan_of` (the checklist's items), `ctx` and `ctx_of` (tokens in the context, and its size), `branch`, `pr` (the link of the pull request a command opened). awl v0.9.0 and v0.10.0 could also write `doubts_settled`, `doubts_guessed`, `doubts_open`, `doubts`, `doubts_left_out` and `changed_late` there, which are passed over now, and `added`, text that awl put at the end of the answer, which the timeline shows |
 
 `status` is one of: `ok`; `failed` (bash: `exit` ≠ 0); `timeout` (with `job` when the command goes on
 in the background); `background` (started as a job); `interrupted`; `refused` (not run: `by` says
 whether the sandbox, the mode, a setting such as `AWL_NETWORK=off`, or having no terminal to ask in
 decided); `declined` (the user said no); `invalid` (bad arguments); `unknown` (no such tool);
 `skipped` (not run: you stopped the run at its question, or at an earlier call); `cut` (the reply ended inside the call). `by` on a call
-that ran says who let it: `user` (asked, yes), `mode` (auto), `prefix` (a prefix allowed earlier).
+that ran says who let it: `user` (asked, yes), `mode` (auto), `prefix` (a prefix allowed earlier), `safe` (`/approve safe` or `AWL_APPROVE=safe`: nobody was asked).
 
 **Stopped mid-run.** An `end` record is written when a run returns, Ctrl-C included. When awl
 itself is stopped during a run (killed, its terminal closed, the machine off) there is none, and

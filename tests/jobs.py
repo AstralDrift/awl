@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """awl -p without a sandbox (AWL_SANDBOX=off): what it stops at its end, and what it says goes on (#232).
 Usage: tests/jobs.py [path/to/awl] [part of a check's name]"""
+import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import budget
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AWL = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "zig-out/bin/awl")
@@ -115,8 +121,8 @@ class Run:
         json.dump(turns, open(f"{self.d}/script.json", "w"))
         srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", f"{self.d}/log"], stdout=subprocess.PIPE, text=True)
         e = {x: v for x, v in os.environ.items() if not x.startswith("AWL_")}
-        e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_STATE_HOME=f"{self.d}/state", XDG_CONFIG_HOME="/nonexistent",
-                 HOME=self.d, AWL_AGY="off", **{"AWL_SANDBOX": "off", "AWL_DEADLINE": "14", **(env or {})})
+        e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_CONFIG_HOME="/nonexistent",
+                 HOME=self.d, AWL_AGY="off", **{"XDG_STATE_HOME": f"{self.d}/state", "AWL_SANDBOX": "off", "AWL_DEADLINE": "14", **(env or {})})
         try:
             p = subprocess.Popen([*wrap, AWL, "-p", "go", *args], cwd=self.d, env=e, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, **k)
             if interrupt or during:
@@ -175,6 +181,118 @@ for how, k in ("background: true", {"background": True}), ("past its timeout", {
     checks.append((f"a run that fails stops a job's server in a session of its own ({how})", own))
 
 
+# `timeout` makes a process group of its own; with a command after it bash stays its parent
+BEATS = "cd . && timeout 600 bash -c 'trap \"touch clean; exit\" TERM; touch up; while :; do echo x >>beats; sleep 0.05; done' ${PWD##*/}; echo end"
+STOP = r"""eval "$(grep -o 'top it with: [a-z]* -[-s] -*[0-9][0-9, -]*\|top it with: for s in .*/dev/null\|top it with: kill [0-9][0-9]*' log | tail -1 | cut -d: -f2)"; sleep 0.5; a=$(wc -c <beats); sleep 0.5; echo "beats $(($(wc -c <beats) - a))" """
+
+
+def beating(r):
+    """The process that writes this run's beats, if it is still there after a second."""
+    end = time.time() + 1
+    while left := subprocess.run(["pgrep", "-f", f">>beats; .* {os.path.basename(r.d)}$"], capture_output=True, text=True).stdout.split():
+        if time.time() > end:
+            break
+        time.sleep(0.02)
+    return left
+
+
+for box in "off", "on":
+    def whole(box=box):
+        for k in {"background": True}, {"timeout": 1}:
+            for last in [bash(STOP)], []:  # the command awl names, else the end of the run
+                r = Run(bash(BEATS, **k), up("up"), *last, FAIL, env={"AWL_SANDBOX": box})
+                if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):
+                    return
+                said = r.results()
+                assert not last or "beats 0\n" in said[2], (k, said[0], said[2])
+                assert not beating(r) and os.path.exists(f"{r.d}/clean"), (k, "the end of the run", bool(last), os.path.exists(f"{r.d}/clean"))
+                assert r.rc == 1 and re.search(r"top it with: pkill -s \d+$", budget.strip(said[0]).rstrip("]")), (k, r.rc, said[0])
+        seen = []
+        r = Run(bash(BEATS), {"content": "x"}, interrupt="up", during=lambda r, pid: seen.extend(beating(r)), env={"AWL_SANDBOX": box})
+        assert r.rc == 130 and seen and not beating(r), (r.rc, seen, "goes on after Ctrl-C")
+    checks.append((f"a command with `timeout` in it is stopped whole: by the command awl names, the run's end and Ctrl-C (sandbox {box})", whole))
+
+
+for box in "off", "on":
+    def ends_in_setsid(box=box):
+        env = {"AWL_SANDBOX": box}
+        ends = "setsid bash -c 'sleep 0.3; echo late; exit 7'", "true; setsid bash -c 'sleep 0.3; echo late; exit 7' # why", "setsid bash -c 'kill -SEGV $$'", f"{sys.executable} -c 'import os; os.setsid(); print(5)'"
+        said = Run(*[bash(c) for c in ends], {"content": "x"}, env=env).results()
+        said = [budget.strip(x) for x in said]
+        if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", said[0]):
+            print("skip setsid PROG in the sandbox: bwrap does not start here")
+            return
+        r = Run(bash("sleep 50 & trap 'kill -- -$$' EXIT; echo hi # no setsid"), {"content": "x"}, env=env)
+        assert r.results()[0].startswith("hi\n\n[exit 143]"), (r.results(), "a command that stops its own group")
+        assert said == ["late\n\n[exit 7]"] * 2 + ["\n[exit 139]", "5"], said
+        beats = BEATS.replace("timeout 600", "setsid").replace("; echo end", "")
+        for k in {"background": True}, {"timeout": 1}:
+            for last in [bash(STOP)], []:
+                r = Run(bash(beats, **k), up("up"), *last, FAIL, env=env)
+                said = r.results()
+                assert not last or "beats 0\n" in said[2] and "[exit" not in said[2], (k, said[0], said[2])
+                assert r.rc == 1 and not beating(r) and os.path.exists(f"{r.d}/clean"), (k, "the end of the run", bool(last), r.rc, os.path.exists(f"{r.d}/clean"))
+        seen = []
+        r = Run(bash(beats), {"content": "x"}, interrupt="up", during=lambda r, pid: seen.extend(beating(r)), env=env)
+        assert r.rc == 130 and seen and not beating(r), (r.rc, seen, "goes on after Ctrl-C")
+        for k in {"background": True}, {"timeout": 1}:
+            r = Run(bash(f"{beats} >out.txt 2>&1", **k), up("up"), bash(STOP), FAIL, env=env)
+            for pid in beating(r):
+                os.kill(int(pid), signal.SIGKILL)
+            assert re.search(r"top it with: .*what setsid started can be in a session of its own, which this does not reach", r.results()[0]), r.results()
+        r = Run(bash(f"{beats} >/dev/null 2>&1 & sleep 90", background=True), up("up"), bash(STOP), FAIL, env=env)
+        try:
+            assert re.search(r"beats [1-9]", r.results()[2]) and bool(beating(r)) == (box == "off"), (r.results(), "setsid PROG & got away")
+        finally:
+            for pid in beating(r):
+                os.kill(int(pid), signal.SIGKILL)
+    checks.append((f"a command that ends with setsid PROG: awl waits for PROG, gives its exit code and stops it; with & it gets away (sandbox {box})", ends_in_setsid))
+
+
+@check("Ctrl-C on a command: awl names each session that runs on without it, and none that ends with the sandbox")
+def names_what_is_left():
+    two = f"setsid {S} one >/dev/null 2>&1 & while [ ! -e one ]; do sleep 0.05; done; setsid {S} two >/dev/null 2>&1 & sleep 90"
+    r = Run(bash(two), {"content": "x"}, interrupt="two")
+    try:
+        said = re.search(r"the command was stopped, but pids (\d+) and (\d+), each in a session of its own, still run\n", r.err)
+        assert r.rc == 130 and said and {int(x) for x in said.groups()} == {r.pid("one"), r.pid("two")}, (r.rc, r.err)
+    finally:
+        kill(r, "one", "two")
+    if re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", Run(bash("true"), {"content": "x"}, env={"AWL_SANDBOX": "on"}).results()[0]):
+        print("skip what a stop leaves in the sandbox: bwrap does not start here")
+        return
+    r = Run(bash(two), {"content": "x"}, interrupt="two", env={"AWL_SANDBOX": "on"})
+    assert r.rc == 130 and "still run" not in r.err, (r.rc, r.err)
+
+
+for box in "off", "on":
+    def without_pkill(box=box):
+        path = tempfile.mkdtemp(dir=W)
+        for d in "/usr/bin", "/bin":
+            for name in os.listdir(d):
+                if name not in ("pkill", "pgrep") and not os.path.lexists(f"{path}/{name}"):
+                    os.symlink(f"{d}/{name}", f"{path}/{name}")
+        for k in {"background": True}, {"timeout": 1}:
+            r = Run(bash(f"{S} same & {BEATS}", **k), up("up", "same"), bash(STOP), FAIL, env={"AWL_SANDBOX": box, "PATH": path})
+            if box == "on" and re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):
+                return
+            assert "beats 0\n" in r.results()[2] and r.terms("same") == 1, (k, r.results(), "SIGTERMs", r.terms("same"))
+    checks.append((f"where there is no pkill, the command awl names stops the whole session, each process with one signal (sandbox {box})", without_pkill))
+
+
+@check("where the commands have no pkill, or busybox's, which takes one session, awl names a loop over /proc")
+def no_pkill():
+    each = r"for s in /proc/.* case \$4 in "
+    os.mkdir(f"{W}/busy")
+    shutil.copy("/bin/true", f"{W}/busy/busybox")
+    os.symlink("busybox", f"{W}/busy/pkill")
+    for box, path, stop in ("off", "/nonexistent", each + r"(\d+)\|\1\)"), ("on", "/nonexistent", each + r"(\d+)\|\1\)"), ("off", f"{W}/busy", r"pkill -s \d+\b"):
+        env = {"AWL_SANDBOX": box, "PATH": path}
+        r = Run(bash("/bin/sleep 5", background=True), bash("/bin/sleep 5", timeout=1), bash("/usr/bin/setsid /bin/sleep 5", background=True), FAIL, env=env)
+        for x, how in zip(r.results(), (stop, stop, each + r"(\d+)\|(?!\1\))\d+\)")):
+            assert re.search("top it with: " + how, x) or box == "on" and x.startswith("not run: "), (box, path, x)
+
+
 @check("a run that fails stops what a background command left in a session of its own when it ended")
 def ended():
     r = Run(bash(f"setsid {S} own & echo started", background=True), up("own"), bash("sleep 0.5"), FAIL)
@@ -214,14 +332,14 @@ def many():
 
 @check("a job in two sessions that goes on: the command awl names stops both")
 def two():
-    r = Run(bash(f"setsid {S} a & setsid {S} b & {S} c & echo x"), up("a", "b", "c"), bash(f"setsid {S} d & {S} e", background=True), up("d", "e"), {"content": "kept"}, env=BRIEF)
-    assert r.rc == 0 and all(alive(r.pid(n)) for n in "abcde"), r.err[-300:]
+    r = Run(bash(f"setsid {S} a & setsid {S} b & {S} c & echo x"), up("a", "b", "c"), bash(f"setsid {S} d & timeout 90 {S} f >/dev/null 2>&1 & {S} e", background=True), up("d", "e", "f"), {"content": "kept"}, env=BRIEF)
+    assert r.rc == 0 and all(alive(r.pid(n)) for n in "abcdef"), r.err[-300:]
     said = r.names()
     assert len(said) == 2, r.err[-600:]
-    for (_, pid, stop), names in zip(said, ("abc", "de")):
+    for (_, pid, stop), names in zip(said, ("abc", "def")):
         assert alive(int(pid)), pid
         subprocess.run(["bash", "-c", stop], check=True)
-        assert all(gone(r.pid(n)) and r.terms(n) == 1 for n in names), (stop, [(n, alive(r.pid(n)), r.terms(n)) for n in names])
+        assert all(gone(r.pid(n)) and (r.terms(n) == 1 or n == "f" and r.terms(n) > 0) for n in names), (stop, [(n, alive(r.pid(n)), r.terms(n)) for n in names])
 
 
 @check("a job that holds its output by another descriptor alone is told, with no command to stop it")
@@ -258,9 +376,18 @@ def others():
 
 @check("commands do not get a descriptor awl's caller gave it, as docs/embedding.md says")
 def inherited():
+    kept = []
     with open(f"{W}/s.py") as f:
-        r = Run(bash(f"ls /proc/self/fd | tr '\\n' ' '; [ -e /proc/self/fd/{f.fileno()} ] && echo given"), {"content": "x"}, pass_fds=[f.fileno()])
-    assert r.rc == 0 and "given" not in r.results()[0], r.results()
+        n = fcntl.fcntl(f, fcntl.F_DUPFD, 100)
+    try:
+        r = Run(bash(f"[ -e /proc/self/fd/{n} ] && echo given; echo ran; touch up; sleep 1"), {"content": "x"}, pass_fds=[n],
+                env={"AWL_KEY_CMD": f"[ -e /proc/$$/fd/{n} ] && touch key-given; touch key-ran; echo token-of-this-test"},
+                during=lambda r, pid: kept.append(os.path.exists(f"/proc/{pid}/fd/{n}")))
+    finally:
+        os.close(n)
+    assert r.rc == 0 and "ran" in r.results()[0] and "given" not in r.results()[0], r.results()
+    assert kept == [True], "awl itself lost it"
+    assert os.path.exists(f"{r.d}/key-ran") and not os.path.exists(f"{r.d}/key-given"), "AWL_KEY_CMD got it"
 
 
 @check("what 34 finished background commands left running takes no job's place, goes on, and is stopped by a run that fails")
@@ -297,7 +424,7 @@ def full():
     stopped(r, "slow")
 
 
-GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: kill "
+GONE = r"still running after 1 s: it continues as background job 1 \(pid \d+\); it closed this output or sent it elsewhere, so /tmp/awl-\S+\.log gets no more of it; stop it with: pkill -s \d+\]"
 
 
 @check("a command past its timeout that sent its output elsewhere: the result says so, nothing copies it, and it is a job like any other")
@@ -340,10 +467,13 @@ def no_awl():
 
 BIG = "echo FIRST LINE; yes 0123456789abcdefghijklmnopqrstuvwxyz | head -c 93000000; echo; sleep 1; echo FINAL RESULT 42"
 CUT = b"\n[awl: the middle of this output is left out here; its last 32 MB follow]\n"
-for how, turn in (("background: true", bash(BIG, background=True)), ("left with &", bash(f"(sleep 0.5; {BIG}) & echo x")),
+SANDBOX = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-all", "true"], stderr=subprocess.DEVNULL).returncode == 0 if shutil.which("bwrap") else False
+if not SANDBOX:
+    print("skip jobs in the sandbox: bwrap does not start here")
+for how, turn in (("background: true", bash(BIG, background=True)), *[("background: true, sandboxed", bash(BIG, background=True))] * SANDBOX, ("left with &", bash(f"(sleep 0.5; {BIG}) & echo x")),
                   ("past its timeout", bash(BIG, timeout=1)), ("a command that ends", bash(BIG))):
     def big(turn=turn, how=how):
-        r = Run(turn, bash("sleep 4; echo x"), bash("true"), {"content": "done"}, env={"AWL_DEADLINE": "30"})
+        r = Run(turn, bash("sleep 4; echo x"), bash("true"), {"content": "done"}, env={"AWL_DEADLINE": "30", "AWL_SANDBOX": "on" if "sandboxed" in how else "off"})
         log = re.search(r"(/tmp/awl-\S+?\.log)", r.results()[0]).group(1)
         size = os.stat(log)
         with open(log, "rb") as f:
@@ -365,11 +495,57 @@ def growing():
     assert "until the job ends, its newest output is not here at the end" in said and "\nFINAL RESULT 42\n" in said, said
 
 
+if SANDBOX:
+    @check("a sandboxed job's end is told with its exit code; what it left running still writes to the log, and ends with awl")
+    def left_in_sandbox():
+        r = Run(bash("(sleep 1.5; echo LATE; exec sleep 60) & echo begun; sleep 0.5; exit 3", background=True), bash("sleep 0.9; echo waited"), bash("sleep 1.5"), {"content": "x"}, env={"AWL_SANDBOX": "on"})
+        said = r.results()
+        log = re.search(r"output goes to (\S+\.log)\.", said[0]).group(1)
+        assert "exited with code 3; output in" in said[2] and open(log).read() == "begun\nLATE\n", (said, open(log).read())
+        os.unlink(log)
+        end = time.time() + 2
+        while copiers(r.d) and time.time() < end:
+            time.sleep(0.02)
+        assert not copiers(r.d), "its log's copier is still there"
+
+
 @check("a job whose log was deleted goes on, and its end says so")
 def deleted():
     r = Run(bash(f"{S} own & sleep 2; seq 100000", background=True), up("own"), bash("rm /tmp/awl-$PPID-job1.log; sleep 2.5"), bash("true"), FAIL)
     assert any("exited with code 0; output in /tmp/" in x and "(deleted since: that output is lost)]" in x for x in r.results()), r.results()
     stopped(r, "own")
+
+
+class Page(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"the page\n")
+
+    def log_message(self, *a):
+        pass
+
+
+@check("with the first names of its logs taken, as in a container restarted with its /tmp, a job starts, a command past its timeout goes on and fetch saves its page; a link there is not followed")
+def taken():
+    web = HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    fetch = {"tool_calls": [{"name": "fetch", "arguments": {"url": f"http://127.0.0.1:{web.server_port}/"}}]}
+    names = ('for n in job1.log 1.log 1.txt; do ln -s "$PWD/bait" /tmp/awl-$$-$n; done; '
+             'for i in $(seq 2 60); do for n in job$i.log $i.log; do : >/tmp/awl-$$-$n; done; [ $i -gt 20 ] || : >/tmp/awl-$$-$i.txt; done; echo $$ >pid; exec "$@"')
+    r = Run(fetch, bash("echo from the job", background=True), bash("echo begun; sleep 1.5; echo went on", timeout=1), bash("sleep 1; cat /tmp/awl-$PPID-job61.log /tmp/awl-$PPID-61.log"),
+            {"content": "x"}, wrap=("sh", "-c", names, "sh"), env={"AWL_MODE": "full"})
+    web.shutdown()
+    web.server_close()
+    try:
+        said = r.results()
+        assert f"saved in /tmp/awl-{r.pid('pid')}-21.txt]\n1→the page" in said[0], said[0]
+        assert "started background job 61 " in said[1] and "still running after 1 s: it continues as background job 62" in said[2], said[1:3]
+        assert "from the job\nbegun\nwent on\n" in said[3] and not os.path.exists(f"{r.d}/bait"), said[3]
+    finally:
+        for n in os.listdir("/tmp"):
+            if n.startswith(f"awl-{r.pid('pid')}-"):
+                os.unlink(f"/tmp/{n}")
 
 
 # awl with a /tmp of its own of that size (a mount of the test's own, in a user namespace)
@@ -393,14 +569,15 @@ if subprocess.run([*SMALL, "true"], cwd=W, stderr=subprocess.DEVNULL).returncode
         assert seen and "(part of it is missing: the disk was full)]" in said and "[awl: the disk was full: some output is missing here]" in said, said
         stopped(r, "amp", "slow", "job")
 
-    for box in "off", "on":
-        def refilled(box=box):
-            r = Run(bash("cat /dev/zero >/tmp/fill 2>/dev/null; echo filled"), bash("seq 60000; touch full; until [ -e room ]; do sleep 0.05; done; echo AFTER", timeout=1),
-                    bash("rm /tmp/fill; touch room; sleep 0.5"), bash("cat $(ls /tmp/awl-*.log | sort -V | head -n 2)"), FAIL, env={"AWL_SANDBOX": box}, wrap=SMALL)
+    for box, how in ("off", {"timeout": 1}), ("on", {"timeout": 1}), ("on", {"background": True}):
+        def refilled(box=box, how=how):
+            r = Run(bash("cat /dev/zero >/tmp/fill 2>/dev/null; echo filled"), bash("seq 60000; touch full; until [ -e room ]; do sleep 0.05; done; echo AFTER", **how),
+                    bash("until [ -e full ]; do sleep 0.05; done; rm /tmp/fill; touch room; sleep 0.5"), bash("cat $(ls /tmp/awl-*.log | sort -V | head -n 2)"), FAIL, env={"AWL_SANDBOX": box}, wrap=SMALL)
             said = "\n".join(r.results())
             assert "exited with code 0; output in /tmp/" in said and "(part of it is missing: the disk was full)]" in said, said[-1500:]
             assert "[awl: the disk was full: some output is missing here]\nAFTER\n" in r.results()[3], r.results()[3]
-        checks.append((f"a command past its timeout whose log got nothing until /tmp had room again: the file and the notice say so (AWL_SANDBOX={box})", refilled))
+        what = "a background job" if "background" in how else "a command past its timeout"
+        checks.append((f"{what} whose log got nothing until /tmp had room again: the file and the notice say so (AWL_SANDBOX={box})", refilled))
     @check("the disk is full for a while: the result says which parts of the output are in the log, and they are")
     def refilled_parts():
         def lines(n):
@@ -590,7 +767,68 @@ def stands_reset():
     r = Run(used(bash("sleep 1.5", background=True), 3000), used(bash("seq 9000"), 3200), used(bash("seq 9000 18000"), 9000), used(DONE, 16900), EMPTY, env={**SUM, "AWL_CTX": "20000"}, **JSON)
     kept(r, "All done.")
     a = r.asked()
-    assert len(a) == 7 and "exited with code 0" in a[4][-1]["content"] and a[4][2]["content"].startswith("[Context reset"), [(m["role"], m["content"][:300]) for m in a[-1][1:]]
+    assert len(a) == 7 and "exited with code 0" in a[4][-1]["content"] and "\n\n[Context reset" in a[4][1]["content"], [(m["role"], m["content"][:300]) for m in a[-1][1:]]
+
+
+@check("an answer, a job's end, then the stop point, the budget or an error at once: the answer stands")
+def stands_at_once():
+    job = bash("sleep 0.5", background=True)
+    for turns, env, why in (((DONE, FAIL), LONG, "HTTP 400: no"), (({**DONE, "usage": {"prompt_tokens": 60000, "completion_tokens": 10}},), {**LONG, "AWL_BUDGET_TOKENS": "61000"}, "AWL_BUDGET_TOKENS"),
+                            (({**DONE, "delay": 3.8},), {"AWL_DEADLINE": "4"}, "AWL_DEADLINE")):
+        r = Run(job, *turns, env={**SUM, **env}, **JSON)
+        kept(r, "All done.")
+        assert f"no other reply came ({why}); the answer before it stands" in r.err and "asking again" not in r.err, (why, r.err[-500:])
+
+
+@check("an answer, a job's end, a reply of thinking alone cut at a limit, for a loop or with a call that is not sent back, then empty replies: the answer stands")
+def stands_thought():
+    job, call = bash("sleep 0.5", background=True), '<tool_call>{"name": "bash", "arguments": {"command": "ls"}}</tool_call>'
+    loop = "The same passage of thought again, word for word, about parsers and the way they read their input text. " * 3 + "\n"
+    for thought, env, said in (({"reasoning": "hm", "finish": "length"}, {}, "cut off at the token limit while thinking"), ({"reasoning": "hm hm " * 3000}, {"AWL_THINK_MAX": "1024"}, "(AWL_THINK_MAX)"),
+                               ({"reasoning": loop * 60}, {}, "reasoning kept repeating"), ({"reasoning": call}, {"AWL_KEEP_REASONING": "0"}, "sent an empty reply")):
+        r = Run(job, DONE, {"content": "", **thought}, EMPTY, env={**SUM, **LONG, **env}, **JSON)
+        kept(r, "All done.")
+        assert said in r.err and r.err.count("asking again") == 2, (said, r.err[-500:])
+    r = Run(job, DONE, {"content": "", "reasoning": loop * 60}, env={**SUM, **LONG}, **JSON)
+    kept(r, "All done.")
+    r = Run(job, DONE, {"content": "", "reasoning": call}, EMPTY, env=LONG, **JSON)
+    assert r.rc == 1 and "wrote a bash call as text" in r.err and "written as text" in r.asked()[4][-1]["content"], (r.rc, r.err[-500:])
+
+
+@check("an answer that stands is what awl --sub prints")
+def stands_sub():
+    job, env = bash("sleep 0.5", background=True), {**LONG, "AWL_SANDBOX": "on"}  # without a sandbox a subagent runs no command
+    for after in (EMPTY,), (EMPTY, FAIL), (FAIL,):
+        r = Run(job, DONE, *after, env=env, args=("--sub",))
+        if re.match(r"not run: .*(the sandbox did not start|bwrap is missing)", r.results()[0]):  # no job, so nothing comes after the answer
+            assert (r.rc, r.out.strip(), len(r.asked())) == (0, "All done.", 2), (r.rc, r.out, r.err[-500:])
+            continue
+        assert "exited with code 0" in r.asked()[2][-1]["content"], r.asked()[-1][-1]
+        assert r.rc == 0 and r.out.strip() == "All done.", (after, r.rc, r.out, r.err[-500:])
+
+
+@check("a session that is not saved: Ctrl-C in the summary ends the run with no other request, and the summary is not the response")
+def summary_stop():
+    def used(turn, n):
+        return {**turn, "usage": {"prompt_tokens": n, "completion_tokens": 500}}
+
+    def stop(r, pid):
+        end = time.time() + 20
+        while '"tool_choice": "none"' not in open(f"{r.d}/log").read() and time.time() < end:
+            time.sleep(0.02)
+        os.kill(pid, signal.SIGINT)
+    env = {**LONG, "XDG_STATE_HOME": "/dev/null", "AWL_CTX": "20000"}
+    first, fill = used(bash("touch up; sleep 2", background=True), 2000), [used(bash("seq 2000"), 2500), used(bash("seq 2000 4000"), 5000)]
+    summary = {"content": "SUMMARY: the goal is X, the parser is half ported."}
+    long = {"status": 400, "content": "This model's maximum context length is 20000 tokens. Your request has 21000 tokens."}
+    for turns in (used(bash("true"), 16900),), (used(DONE, 16900),), (used(DONE, 12000), long):
+        r = Run(first, *fill, *turns, {**summary, "delay": 5}, FAIL, during=stop, env=env, **JSON)
+        j, asks = json.loads(r.out), [json.loads(x) for x in open(f"{r.d}/log")]
+        assert r.rc == 130 and j["status"] == "CANCELLED" and "SUMMARY" not in j["response"], (turns, r.rc, j, r.err[-500:])
+        assert len(asks) == 4 + len(turns) and asks[-1].get("tool_choice") == "none", (turns, len(asks))
+    r = Run(first, *fill, used(bash("true"), 16900), summary, FAIL, env=env, **JSON)
+    j = json.loads(r.out)
+    assert r.rc == 1 and j["status"] == "ERROR" and "SUMMARY" not in j["response"] and "SUMMARY" in r.asked()[-1][1]["content"], (r.rc, j, r.err[-500:])
 
 
 def one(c):

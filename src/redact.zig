@@ -1274,11 +1274,11 @@ test "a scan takes time in line with its input, whatever is in it" {
 }
 /// What `scan` takes, and what is asked of a text cut short; the shorter of two runs, as another process may hold one up.
 fn scanTimes(b: []u8, p: []const u8) [2]u64 {
-    const sys = @import("sys.zig");
+    const fake = @import("fake.zig");
     var best: [2]u64 = @splat(std.math.maxInt(u64));
     for (0..2) |_| for (&best, 0..) |*x, part| {
         for (b, 0..) |*c, i| c.* = p[i % p.len];
-        const t0 = sys.nowNs();
+        const t0 = fake.cpuNs();
         if (part == 0) {
             _ = scan(b);
         } else {
@@ -1286,7 +1286,7 @@ fn scanTimes(b: []u8, p: []const u8) [2]u64 {
             _ = lead(b);
             _ = scanPart(b, .{ .open = true });
         }
-        x.* = @min(x.*, sys.nowNs() - t0);
+        x.* = @min(x.*, fake.cpuNs() - t0);
     };
     return best;
 }
@@ -1555,4 +1555,54 @@ test "wholeMarkers: a cut never goes through a marker" {
     try t.expectEqualStrings("abcde[REDACTED]", wholeMarkers("abcde[REDACTED]fg", 15));
     try t.expectEqualStrings("abcde[REDACTED]f", wholeMarkers("abcde[REDACTED]fg", 16));
     try t.expectEqualStrings("abcde[REDACTED]fg", wholeMarkers("abcde[REDACTED]fg", 17));
+}
+
+test "fuzz: scan and scanPart reach the replacing code and stay safe" {
+    var prng = std.Random.DefaultPrng.init(0x0C0FFEE);
+    const rnd = prng.random();
+    const secrets = [_][]const u8{ stripe, google, gitlab, hf, npm, ghp, jw, pem_key, aws_id };
+    var buf: [512]u8 = undefined;
+    var cp: [512]u8 = undefined;
+    var found: usize = 0;
+    var shortened: usize = 0;
+    var i: usize = 0;
+    while (i < 30_000) : (i += 1) {
+        var len: usize = undefined;
+        if (rnd.boolean()) {
+            const pre = rnd.intRangeAtMost(usize, 0, 48);
+            rnd.bytes(buf[0..pre]);
+            len = pre;
+            buf[len] = ' ';
+            len += 1;
+            const sec = secrets[rnd.intRangeLessThan(usize, 0, secrets.len)];
+            const take = @min(sec.len, buf.len - len - 1);
+            @memcpy(buf[len..][0..take], sec[0..take]);
+            len += take;
+            buf[len] = '\n';
+            len += 1;
+            const post = @min(rnd.intRangeAtMost(usize, 0, 48), buf.len - len);
+            rnd.bytes(buf[len..][0..post]);
+            len += post;
+        } else {
+            len = rnd.intRangeAtMost(usize, 0, buf.len);
+            rnd.bytes(buf[0..len]);
+        }
+        @memcpy(cp[0..len], buf[0..len]);
+        const a = scan(cp[0..len]);
+        try std.testing.expect(a.len <= len);
+        try std.testing.expect(a.start <= a.len);
+        found += a.hits;
+        if (a.len < len) shortened +%= 1;
+        @memcpy(cp[0..len], buf[0..len]);
+        const from = rnd.intRangeAtMost(usize, 0, len);
+        const b = scanPart(cp[0..len], .{ .open = rnd.boolean(), .from = from });
+        try std.testing.expect(b.len <= len);
+        try std.testing.expect(b.start <= b.len);
+        try std.testing.expect(b.sure <= b.len);
+        found += b.hits;
+    }
+    std.mem.doNotOptimizeAway(found);
+    try std.testing.expect(i == 30_000);
+    try std.testing.expect(found > 1000);
+    try std.testing.expect(shortened > 500);
 }

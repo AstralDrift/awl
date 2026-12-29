@@ -122,7 +122,8 @@ relinked() {
   wait $apid
   stop
   after=$(state)
-  grep -q INSIDE-two "$LOG" && [ "$now" = "$after" ] && grep -q '^AGENTS.md was .* Look at ' "$W/relinked.err" && ok "a guarded link the user changes while a background job runs stays as they leave it: $name" || bad "a guarded link the user changes: $name" "as left: $now; after: $after; $(cat "$W/relinked.err")"
+  got=$(python3 -c 'import json,sys; print("\n".join(x["content"] for x in [json.loads(l) for l in open(sys.argv[1])][-1]["messages"] if x["role"] == "tool"))' "$LOG")
+  grep -q INSIDE-two <<<"$got" && [ "$now" = "$after" ] && grep -q '^AGENTS.md was .* Look at ' "$W/relinked.err" && ok "a guarded link the user changes while a background job runs stays as they leave it: $name" || bad "a guarded link the user changes: $name" "as left: $now; after: $after; $(cat "$W/relinked.err"); $got"
 }
 
 # kept NAME FILE AWAY BACK [during]: FILE, the user's own, goes with AWAY (or was never there) and is there again after

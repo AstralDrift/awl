@@ -14,6 +14,9 @@ const agents = @import("agents.zig");
 const summary = @import("summary.zig");
 const auth = @import("auth.zig");
 const herdr = @import("herdr.zig");
+const settings = @import("settings.zig");
+const acp = @import("acp.zig");
+const contain = @import("contain.zig");
 
 const build_options = @import("build_options");
 pub const version = build_options.version;
@@ -21,14 +24,31 @@ pub const version = build_options.version;
 pub const version_line = version ++ " (" ++ build_options.commit[0..@min(7, build_options.commit.len)] ++ ")";
 
 // Release builds drop std's stack-trace machinery (DWARF, ELF, Io): it was most of the binary.
-pub const panic = if (@import("builtin").mode == .Debug) std.debug.FullPanic(std.debug.defaultPanic) else std.debug.FullPanic(shortPanic);
+pub const panic = std.debug.FullPanic(panicked);
 pub const std_options: std.Options = .{ .enable_segfault_handler = false, .signal_stack_size = null };
+var own_pid: linux.pid_t = 0;
+var first_panic: ?[]const u8 = null;
+var after_panic: []const *const fn () void = &.{ &tui.restore, &tui.everythingOff, &sayCause, &session.writeLate, &tools.stopForeground, &tools.killJobs };
+fn panicked(msg: []const u8, from: ?usize) noreturn {
+    if (first_panic == null) contain.goBack(msg);
+    if (@import("builtin").mode == .Debug) std.debug.defaultPanic(msg, from);
+    shortPanic(msg, from);
+}
+
 fn shortPanic(msg: []const u8, _: ?usize) noreturn {
-    tui.restore();
-    sys.writeAll(sys.stderr, "awl: panic: ") catch {};
-    sys.writeAll(sys.stderr, msg) catch {};
-    sys.writeAll(sys.stderr, "\n") catch {};
+    ui.crashed = true;
+    if (linux.getpid() != own_pid) after_panic = if (first_panic == null) &.{&sayCause} else &.{};
+    first_panic = first_panic orelse msg;
+    while (after_panic.len > 0) {
+        const step = after_panic[0];
+        after_panic = after_panic[1..];
+        step();
+    }
     sys.exit(134);
+}
+
+fn sayCause() void {
+    for ([_][]const u8{ "awl: panic: ", first_panic.?, "\n" }) |s| sys.show(sys.stderr, s);
 }
 
 fn notSaved() void {
@@ -43,11 +63,14 @@ const about =
     \\
     \\  awl                             work with it in this folder
     \\  awl -p "explain this project"   one answer, then exit
+    \\  awl setup                       check this machine, and keep your model server's address and key
     \\
     \\
 ;
 const usage =
     \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--deadline S] [--budget-tokens N] [--full]
+    \\       awl setup                   what awl needs here, what is missing and the step for it (awl setup -h)
+    \\       awl acp [OPTION] …          work for an editor (Zed, JetBrains) over the Agent Client Protocol (docs/acp.md)
     \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
     \\  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
     \\  -c          continue the latest session started in this directory; also --continue
@@ -65,7 +88,8 @@ const usage =
     \\  --sub       run as a subagent (the agent tool starts these), the prompt on stdin or -p: only the final reply on stdout
     \\  --version   print "awl VERSION (COMMIT)": the build's version and git commit
     \\  quota [doctor] [--window 24h|7d|30d] [--json]  what your model accounts used and have left (docs/quota.md)
-    \\env: AWL_URL (http:// or https://, name or address; gcp: Vertex AI in the accounts file's project)
+    \\env, or a line each in ~/.config/awl/settings (the environment wins; AWL_SETTINGS=off: the file is not read):
+    \\     AWL_URL (http:// or https://, name or address; gcp: Vertex AI in the accounts file's project)
     \\     AWL_ACCOUNTS (the accounts file for /quota and AWL_URL=gcp, or off; default ~/.config/awl/accounts.json)
     \\     AWL_CA_FILE (PEM bundle for https) AWL_KEY_CMD (prints a token; run again when it expires)
     \\     AWL_AGY (the agy tool: path to Antigravity's agy CLI, or off; docs/agy.md) AWL_AGY_MODEL AWL_AGY_MODELS
@@ -90,6 +114,7 @@ const usage =
     \\     AWL_DOCKER_PLATFORM_OK (1: run a docker image of another architecture, emulated and slow)
     \\     AWL_SANDBOX_HOME=path:path (more of your home folder that the model may read)
     \\     AWL_SANDBOX_HIDE=path:path (files and folders of the project hidden from the model)
+    \\     AWL_APPROVE (safe: commands awl knows to destroy nothing run without asking; docs/safety.md)
     \\     AWL_NETWORK (off: refuse commands that ask for the network, without asking anyone)
     \\     AWL_REDACT (off: send credentials found in tool output to the model as they are)
     \\     AWL_VISION (0: read refuses images, for a model without vision)
@@ -106,6 +131,7 @@ const usage =
     \\     AWL_VIEW (compact, normal, detailed or behind: how much of the work shows; Ctrl-O cycles)
     \\     AWL_THINK_VIEW (off, peek or full: how much reasoning shows; default: the view's)
     \\     AWL_THINK_ROWS (reasoning rows at most in peek, 0: off; default: from the window's height)
+    \\     AWL_ANIMATE (off: the marks of what runs stand still)
     \\     AWL_ELIDE (on: trim old tool outputs from 60%; default off, so the cache prefix lasts to the reset)
     \\     AWL_RESET_AT=N (context reset at N% of the window, 50 to 95; default 85)
     \\     AWL_DEBUG_KEYS=FILE (log raw input, escaped: for keyboard / paste problems)
@@ -115,6 +141,8 @@ const usage =
     \\     AWL_TITLE (off: leave the terminal title alone) NO_COLOR (any value: no colors)
     \\
 ;
+
+pub const help = about ++ usage;
 
 /// A numeric setting: unset gives `default`; anything but a whole number is exit 2.
 fn num(comptime name: []const u8, comptime T: type, default: T) T {
@@ -145,6 +173,7 @@ fn die(comptime f: []const u8, a: anytype) noreturn {
     if (sys.on_quit) |back| back();
     herdr.release();
     ui.err(f, a);
+    acp.failedToStart();
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
     sys.exit(2);
 }
@@ -164,19 +193,25 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 }
 
 fn run(init: std.process.Init.Minimal) u8 {
+    sys.fillClosedStandard();
+    sys.keepInherited();
     tui.bigBuffersLazy();
     sys.envp = @ptrCast(init.environ.block.slice);
     const argv = init.args.vector;
     sys.argv = argv;
 
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "setup")) return @import("setup.zig").main(argv[2..]);
     // `awl log …` reads session files and needs nothing else: no model, no sandbox, no terminal setup.
-    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return @import("log.zig").main(argv[2..]);
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return if (settings.stopsCommand(agent.projectRoot(tools.workdir()))) 2 else @import("log.zig").main(argv[2..]);
     // Inside a Docker sandbox (AWL_SANDBOX=docker), awl is the container's first process and each command's runner.
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "sandbox-hold")) return @import("docker.zig").holdMain();
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "sandbox-exec")) return @import("docker.zig").execMain(argv[2..], init.environ.block.slice.ptr);
     // `awl quota …` reads the accounts' usage APIs: nothing else either.
-    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "quota")) return @import("quota.zig").main(argv[2..]);
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "quota")) return if (settings.stopsCommand(agent.projectRoot(tools.workdir()))) 2 else @import("quota.zig").main(argv[2..]);
 
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "acp")) return @import("acphost.zig").main(argv[2..], version);
+
+    own_pid = linux.getpid();
     var prompt: ?[]const u8 = null;
     var resume_path: ?[]const u8 = null;
     var cont = false;
@@ -237,10 +272,12 @@ fn run(init: std.process.Init.Minimal) u8 {
             trust = true;
         } else if (eq(u8, a, "--sub")) {
             tools.subagent = true;
+        } else if (eq(u8, a, "--acp-session")) {
+            acp.on = true;
         } else if (eq(u8, a, "--idle-rss")) {
             idle = true;
         } else if (eq(u8, a, "-h") or eq(u8, a, "--help")) {
-            sys.writeAll(sys.stdout, about ++ usage) catch {};
+            sys.writeAll(sys.stdout, help) catch {};
             return 0;
         } else {
             sys.writeAll(sys.stderr, usage) catch {};
@@ -252,11 +289,20 @@ fn run(init: std.process.Init.Minimal) u8 {
         return 2;
     }
 
+    if (acp.on) {
+        if (prompt != null or resume_path != null or cont or bg or typed or tools.subagent or json) {
+            sys.show(sys.stderr, usage);
+            return 2;
+        }
+        if (!acp.takeRequest()) return 2;
+        resume_path = acp.resumes();
+    }
+
     var stdin_b = Buf.init(1 << 30);
     if ((tools.subagent or typed) and prompt == null) { // the agent tool sends the prompt on stdin: no argv limit, not in /proc/PID/cmdline
         while (true) {
             const dst = stdin_b.extend(1 << 16);
-            const n = sys.read(0, dst) catch 0;
+            const n = sys.read(0, dst) catch |e| die("the prompt on stdin broke off ({s}): not started", .{@errorName(e)});
             stdin_b.truncate(stdin_b.len - (dst.len - n));
             if (n == 0) break;
         }
@@ -267,28 +313,33 @@ fn run(init: std.process.Init.Minimal) u8 {
         sys.writeAll(sys.stderr, usage) catch {};
         return 2;
     }
+    const cwd = tools.workdir();
+    settings.load(agent.projectRoot(cwd));
     if (prompt != null and !bg and !tools.subagent) summary.path = sys.getenv("AWL_SUMMARY"); // the summary is the parent's
     sys.setupSignals();
     tools.detect();
     ui.oneshot = prompt != null;
+    sys.stderr_can_be_given_up = ui.oneshot;
     ui.json_out = json or tools.subagent; // a subagent's replies stay off stdout until the last one
-    agents.enabled = prompt == null or bg or tools.subagent; // plain -p (scripts, benchmarks) leaves no status file
+    agents.enabled = (prompt == null and !acp.on) or bg or tools.subagent; // plain -p (scripts, benchmarks) leaves no status file
     agents.kind = if (bg) .bg else if (tools.subagent) .sub else .tui;
     ui.color = !ui.oneshot and sys.isatty(sys.stdout);
     // no-color.org: any non-empty NO_COLOR turns hues off.
     ui.no_color = if (sys.getenv("NO_COLOR")) |v| v.len > 0 else false;
     @import("look.zig").mono = ui.no_color;
     ui.loadTheme();
+    if (settings.trouble.len > 0) die("{s}", .{settings.trouble});
+    if (settings.unused.len > 0) ui.note("{s}", .{settings.unused});
 
-    const cwd = tools.workdir();
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
+    @import("gitlogin.zig").remember();
     const mcp = @import("mcp.zig");
     mcp.hide(); // awl's settings are locked, or known not to be, before any of them is read
     @import("agy.zig").find(); // after the sandbox: an agy the model's commands can write is skipped
 
     const quota = @import("quota.zig");
     quota.load(); // after the sandbox: an accounts file the model's commands can write is not read
-    var url_s = sys.getenv("AWL_URL") orelse "http://127.0.0.1:12434";
+    var url_s = sys.getenv("AWL_URL") orelse settings.default_url;
     if (std.mem.eql(u8, url_s, "gcp")) url_s = quota.vertexUrl() orelse {
         var hb = Buf.init(4096);
         quota.setupHint(&hb);
@@ -301,10 +352,11 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (!auth.init(agent.cfg.url, &agent.cfg.key, gatewayKey(&key_b))) die("no token for {s}: {s}", .{ agent.cfg.url.name, auth.detail });
     // Numeric settings: a value that is not a whole number is a mistake, not a default (exit 2,
     // like a bad AWL_MODE), so an embedder's typo cannot run 10000 steps or 65536 tokens unnoticed.
-    llm.think_max = 4 * num("AWL_THINK_MAX", usize, 0);
+    llm.think_max = 4 *| num("AWL_THINK_MAX", usize, 0);
     agent.max_steps = num("AWL_MAX_STEPS", usize, agent.default_max_steps);
     if (agent.max_steps == 0) die("AWL_MAX_STEPS must be at least 1", .{});
     agent.max_retries = num("AWL_RETRIES", u32, 5);
+    agent.retries_set = sys.getenv("AWL_RETRIES") != null;
     agent.reset_at = num("AWL_RESET_AT", u64, 85);
     if (agent.reset_at < 50 or agent.reset_at > 95) die("AWL_RESET_AT must be 50 to 95 (percent of the window)", .{});
     _ = num("AWL_MAX_TOKENS", u32, 65536); // agent.zig reads it again (0: no cap)
@@ -331,11 +383,13 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_PLAN")) |s| @import("plan.zig").on = std.mem.eql(u8, s, "on");
     if (sys.getenv("AWL_CHANGES")) |s| @import("undo.zig").changes_on = std.mem.eql(u8, s, "on");
     if (sys.getenv("AWL_REPEAT")) |s| llm.repeat_on = !std.mem.eql(u8, s, "off");
+    agent.ask_names = prompt != null and !bg and !tools.subagent;
     agent.keep_reasoning = if (sys.getenv("AWL_KEEP_REASONING")) |s| (if (std.mem.eql(u8, s, "off")) 0 else if (std.mem.eql(u8, s, "on")) std.math.maxInt(usize) else num("AWL_KEEP_REASONING", usize, 0)) else std.math.maxInt(usize);
     if (sys.getenv("AWL_SWITCH_REASONING")) |s| {
         if (std.mem.eql(u8, s, "keep")) agent.switch_drop = false else if (std.mem.eql(u8, s, "drop")) agent.switch_drop = true else die("AWL_SWITCH_REASONING must be keep or drop, not \"{s}\"", .{s});
     }
     if (sys.getenv("AWL_THINK_ROWS") != null) ui.think_rows = @min(num("AWL_THINK_ROWS", usize, 0), 64);
+    if (sys.getenv("AWL_ANIMATE")) |v| @import("look.zig").animate = !std.mem.eql(u8, v, "off");
     if (sys.getenv("AWL_VIEW")) |v| ui.view = std.meta.stringToEnum(ui.View, v) orelse die("AWL_VIEW must be compact, normal, detailed or behind, not \"{s}\"", .{v});
     ui.think_view = ui.viewThink(ui.view); // AWL_THINK_ROWS=0: the timer only
     if (sys.getenv("AWL_THINK_VIEW")) |v| {
@@ -345,6 +399,9 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_FULL")) |s| tui.start_full = tui.start_full or std.mem.eql(u8, s, "1");
     if (sys.getenv("AWL_MODE")) |s| tools.mode = tools.parseMode(s) orelse die("AWL_MODE must be ask (supervised), edits, auto, full or plan", .{});
     if (skip_perms) tools.mode = .auto;
+    if (sys.getenv("AWL_APPROVE")) |s| if (s.len > 0) {
+        tools.approve_safe = tools.parseApprove(s) orelse die("AWL_APPROVE must be safe or off, not \"{s}\"", .{s});
+    };
     advisorSettings();
 
     // A repository's own AGENTS.md, skills (.agents/skills) and prompt files are text its authors
@@ -358,6 +415,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     mcp.timeout_ms = @as(u64, @max(num("AWL_MCP_TIMEOUT", u32, 60), 1)) * 1000;
     // Under -p nobody can approve a call, so in any mode but Full access no server starts.
     if (prompt != null and !bg and tools.mode != .full) mcp.off_why = "awl -p in a mode other than Full access: nobody can approve a call, so no server starts" else if (!tools.subagent) mcp.load(agent.projectRoot(cwd));
+    if (acp.on) acp.addServers();
 
     // The system prompt's files, before any request; after mcp.hide(), which keeps awl's config folder from commands.
     if (agent.loadPrompt()) |why| die("{s}", .{why});
@@ -374,7 +432,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         sys.settle = &slowServer;
         sys.settle_at = sys.nowNs() + std.time.ns_per_s;
     }
-    if (prompt == null) tui.takeKeys();
+    if (prompt == null and !acp.on) tui.takeKeys();
     var no_server = false;
     const later = prompt == null and want != null and sys.isatty(sys.stdin) and sys.isatty(sys.stdout) and @import("listing.zig").ask(agent.cfg, want.?, &listed);
     const info: ?llm.ModelInfo = if (later) null else llm.pickModel(agent.cfg, want, &model_b) catch |e| switch (e) {
@@ -393,6 +451,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     const ctx_override = num("AWL_CTX", u64, 0); // the server did not say, or said it for another model
     if (ctx_override > 0) agent.setWindow(ctx_override);
     tools.jobs_outlive = prompt != null and !bg and !tools.subagent and !@import("sandbox.zig").on;
+    tools.interactive = acp.on or prompt == null and sys.isatty(sys.stdin) and sys.isatty(sys.stdout);
     agent.init(cwd);
     defer tools.killJobs();
     ui.cwd = cwd; // main's buffer lives as long as the program
@@ -486,7 +545,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         return rc;
     }
     defer session.close(); // a TUI's status file goes with it
-    return tui.repl();
+    return if (acp.on) acp.serve() else tui.repl();
 }
 
 /// Whether the project's AGENTS.md, skills and prompt files load (skills.project_trusted): --trust,
@@ -531,6 +590,11 @@ noinline fn trustExisting(root: []const u8, na: usize, ask: bool) void {
     }
 }
 
+pub fn typedLine(buf: []u8) ?[]const u8 {
+    const got = sys.read(sys.stdin, buf) catch 0;
+    return if (got == 0) null else std.mem.trim(u8, buf[0..got], " \t\r\n");
+}
+
 /// Ask whether the project's `n` skills, `np` prompt files and `na` AGENTS.md files may load: y this run, a always (a line in
 /// `trust_path`; this run only when `root` holds a line break), anything else no. Before the TUI takes the terminal, so a plain
 /// line read.
@@ -548,8 +612,7 @@ fn askTrust(root: []const u8, n: usize, np: usize, na: usize, trust_path: []cons
     herdr.report(.blocked);
     defer herdr.report(.idle);
     var ab: [64]u8 = undefined;
-    const got = sys.read(sys.stdin, &ab) catch 0;
-    const a = std.mem.trim(u8, ab[0..got], " \t\r\n");
+    const a = typedLine(&ab) orelse "";
     if (a.len == 0 or (a[0] != 'y' and a[0] != 'Y' and a[0] != 'a' and a[0] != 'A')) return false;
     if ((a[0] == 'a' or a[0] == 'A') and keep and trust_path.len > 0) {
         // ~/.config, then ~/.config/awl: an existing folder is fine
@@ -637,9 +700,9 @@ noinline fn sandboxGate(json: bool) void {
     const sandbox = @import("sandbox.zig");
     if (sandbox.unlockable()) |why| {
         ui.err("awl -p stopped before its first request: {s}", .{ui.eachLine(why)});
-    } else if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan) {
-        return; // the others refuse every command under -p
-    } else ui.err("awl -p stopped before its first request: {s}, so each command would be refused. Ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{sandbox.unusable() orelse return});
+    } else if (tools.mode != .auto and tools.mode != .full and tools.mode != .plan and !tools.approve_safe) {
+        return;
+    } else ui.err("awl -p stopped before its first request: {s}, so each command would be refused. `awl setup` shows the steps to a sandbox that starts. Other ways on (docs/safety.md, \"Running awl in a benchmark or CI container\"): AWL_SANDBOX=off in a throwaway container or VM made only for this run (commands run without awl's sandbox), AWL_SANDBOX=docker (commands run in a Docker container), or AWL_SANDBOX=on (the run goes on, commands refused)", .{sandbox.unusable() orelse return});
     if (json) jsonResult(.failed, sys.nowNs());
     summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
     session.dropView();
@@ -648,10 +711,15 @@ noinline fn sandboxGate(json: bool) void {
 
 fn noModel(no_server: bool) noreturn {
     const host = agent.cfg.url.host;
-    var pb: [512]u8 = undefined;
-    const local = sys.exists("/usr/share/omarchy") or sys.exists(std.fmt.bufPrint(&pb, "{s}/.local/share/omarchy", .{sys.getenv("HOME") orelse ""}) catch "");
-    if (no_server) die("no model server at {s}. {s}, or say where yours is:\n  export AWL_URL=http://127.0.0.1:8080", .{ host, if (local) "Start a model in Omarchy Local AI" else "Start one" });
+    if (no_server) die("no model server at {s}. {s}, or say where yours is:\n  awl setup\n  (or, for this terminal: export AWL_URL=http://127.0.0.1:8080)", .{ host, startOne() });
+    if (llm.last_status >= 500) die("the server at {s} answers HTTP {d} when asked for its models", .{ host, llm.last_status });
     die("the server at {s} answers but lists no model{s}. Load one there, or name it:\n  export AWL_MODEL=NAME", .{ host, if (llm.last_status == 200) "" else " (is it a model server?)" });
+}
+
+pub fn startOne() []const u8 {
+    var pb: [512]u8 = undefined;
+    const omarchy = sys.exists("/usr/share/omarchy") or sys.exists(std.fmt.bufPrint(&pb, "{s}/.local/share/omarchy", .{sys.getenv("HOME") orelse ""}) catch "");
+    return if (omarchy) "Start a model in Omarchy Local AI" else "Start one";
 }
 
 fn noTls(why: []const u8) noreturn {
@@ -674,7 +742,7 @@ fn slowServer() void {
 }
 
 /// Omarchy Local AI keeps its gateway key here.
-fn gatewayKey(buf: []u8) ?[]const u8 {
+pub fn gatewayKey(buf: []u8) ?[]const u8 {
     const home = sys.getenv("HOME") orelse return null;
     var pb: [512]u8 = undefined;
     const p = std.fmt.bufPrint(&pb, "{s}/.local/state/omarchy/local-ai/gateway.key", .{home}) catch return null;
@@ -682,13 +750,67 @@ fn gatewayKey(buf: []u8) ?[]const u8 {
     return if (k.len > 0) k else null;
 }
 
+fn panicking(comptime name: []const u8) fn () void {
+    return struct {
+        fn step() void {
+            sys.show(sys.stderr, name ++ "\n");
+            shortPanic("not the first", null);
+        }
+    }.step;
+}
+
+test "after a panic each step runs once in awl's own process alone, whatever panics on the way, and the first cause is said" {
+    const Child = struct {
+        fn panics() void {
+            const pid = linux.fork();
+            if (pid == 0) shortPanic("in a child", null);
+            var status: u32 = 0;
+            _ = linux.wait4(@intCast(pid), &status, 0, null);
+            if (linux.W.EXITSTATUS(status) == 134) sys.show(sys.stderr, "forked\n");
+        }
+        fn notes() void {
+            ui.drawNow();
+            ui.note("moved {s}, {d}", .{ "a\x1b[Jb", 7 });
+            ui.raw("a row");
+        }
+        fn draws() void {
+            sys.show(sys.stderr, "drawn\n");
+        }
+    };
+    for ([_]bool{ true, false }) |own| {
+        var p: [2]i32 = undefined;
+        _ = try sys.check(linux.pipe2(&p, .{ .CLOEXEC = true }));
+        defer sys.close(p[0]);
+        const pid = linux.fork();
+        if (pid == 0) {
+            _ = linux.dup2(p[1], sys.stderr);
+            own_pid = if (own) linux.getpid() else linux.getppid();
+            _ = linux.dup2(p[1], sys.stdout);
+            ui.quiet, ui.color, ui.busy, ui.redraw = .{ false, true, true, &Child.draws };
+            after_panic = &.{ &panicking("restored"), &sayCause, &panicking("written"), &Child.panics, &Child.notes, &panicking("stopped") };
+            shortPanic("first", null);
+        }
+        sys.close(p[1]);
+        var b: [128]u8 = undefined;
+        const said = b[0..try sys.fill(p[0], &b)];
+        var status: u32 = 0;
+        _ = try sys.check(linux.wait4(@intCast(pid), &status, 0, null));
+        try std.testing.expectEqualStrings(if (own) "restored\nawl: panic: first\nwritten\nforked\nmoved a [Jb, 7\na row\x1b[0m\nstopped\n" else "awl: panic: first\n", said);
+        try std.testing.expectEqual(134, linux.W.EXITSTATUS(status));
+    }
+}
+
 test {
+    _ = @import("main.zig");
     _ = @import("plan.zig");
+    _ = @import("propose_test.zig");
     _ = @import("wrap.zig");
     _ = @import("lex.zig");
     _ = @import("look.zig");
     _ = @import("diff.zig");
     _ = @import("ledger.zig");
+    _ = @import("progress.zig");
+    _ = @import("glance_test.zig");
     _ = @import("buf.zig");
     _ = @import("redact.zig");
     _ = @import("http.zig");
@@ -715,8 +837,12 @@ test {
     _ = @import("prompts.zig");
     _ = @import("dns.zig");
     _ = @import("tls.zig");
+    _ = @import("contain.zig");
     _ = @import("summary.zig");
     _ = @import("auth.zig");
+    _ = @import("gitlogin.zig");
+    _ = @import("ghlogin.zig");
+    _ = @import("pushcheck.zig");
     _ = @import("agy.zig");
     _ = @import("mcp.zig");
     _ = @import("log.zig");
@@ -727,5 +853,17 @@ test {
     _ = @import("selcopy.zig");
     _ = @import("marked.zig");
     _ = @import("terminal.zig");
-    _ = @import("quota.zig");
+    _ = @import("progress_test.zig");
+    _ = @import("settings_test.zig");
+    _ = @import("setup_test.zig");
+    _ = @import("quota_test.zig");
+    _ = @import("approve_test.zig");
+    _ = @import("named_test.zig");
+    _ = @import("tools_test.zig");
+    _ = @import("gonames_test.zig");
+    _ = @import("calls_test.zig");
+    _ = @import("ui_test.zig");
+    _ = @import("callview_test.zig");
+    _ = @import("screen_test.zig");
+    _ = @import("acp_test.zig");
 }

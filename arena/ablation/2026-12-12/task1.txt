@@ -1,6 +1,0 @@
-Programs that run `awl -p` (Hearth, CI, benchmark harnesses) want to know how long a run took and which model answered. Add two fields to the JSON object awl writes to AWL_SUMMARY:
-
-- `duration_ms`: wall-clock milliseconds from awl's start to the moment the summary is written.
-- `model`: the model name awl sent its requests with.
-
-Work in this repository until it is done and its checks pass.

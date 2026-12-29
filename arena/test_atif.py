@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -72,7 +73,11 @@ def adapter_instruction(W):
         def __init_subclass__(cls, **kw):
             pass
 
+        async def setup(self, environment):
+            environment.installed = True
+
         async def exec_as_agent(self, environment, command, env=None):
+            environment.env = env
             environment.run(command)
 
     stubs = {"harbor.agents.capabilities": ["AgentCapabilities"], "harbor.environments.base": ["BaseEnvironment"],
@@ -124,6 +129,44 @@ def adapter_instruction(W):
             line = (root / "wrapper").read_text()
             check(f"Harbor adapter: the wrapper shell's command line has no instruction ({label})",
                   "installed-agent/awl" in line and "the-named-server" not in line, line)
+        prompt = Path(W) / "prompt.txt"
+        prompt.write_text("Rules é\n", encoding="utf-8")
+        prompt.chmod(0o600)
+        os.environ.update(AWL_SYSTEM=str(prompt), AWL_PLAN="on")
+        env = Env()
+        asyncio.run(awl_agent.Awl().run("go", env, None))
+        copy = root / env.env["AWL_SYSTEM"].lstrip("/")
+        check("Harbor adapter: the file AWL_SYSTEM names is copied into the container, and the setting names the copy",
+              env.env["AWL_SYSTEM"] == "/installed-agent/system" and copy.read_bytes() == prompt.read_bytes()
+              and copy.stat().st_mode & 0o777 == 0o644, env.env)
+        check("Harbor adapter: AWL_PLAN reaches awl as other settings do", env.env.get("AWL_PLAN") == "on", env.env)
+
+        names = re.findall(r'"([^":]+):127', (HERE / "harbor/gateway-net.yaml.in").read_text())
+        mapped = "127.0.0.1\tlocalhost\n" + "".join(f"127.0.0.1\t{n}\n" for n in names)
+
+        def seen(cls, hosts):
+            """egress.json as this agent's setup leaves it for a container with this /etc/hosts (None: it cannot be read)."""
+            class Container:
+                async def exec(self, command, user=None, timeout_sec=None):
+                    if hosts is None:
+                        raise RuntimeError("Command timed out")
+                    return types.SimpleNamespace(stdout=hosts, stderr="", return_code=0)
+
+            agent, env = cls(), Container()
+            agent.logs_dir = Path(tempfile.mkdtemp(dir=W)) / "agent"
+            asyncio.run(agent.setup(env))
+            f = agent.logs_dir.parent / "egress.json"
+            return env.installed, json.loads(f.read_text()) if f.exists() else None
+
+        for cls in (awl_agent.Awl, awl_agent.MiniSweAgentFixed, awl_agent.HermesFixed, awl_agent.PiFixed, awl_agent.OpenCodeLocal):
+            got = seen(cls, mapped)
+            check(f"Harbor adapter: {cls.__name__} records the hosts its container maps",
+                  "github.com" in names and got == (True, {"mapped": names, "not_mapped": []}), got)
+        got = seen(awl_agent.Awl, mapped.replace("127.0.0.1\thf.co\n", "# 127.0.0.1 hf.co\n") + "140.82.112.3 x github.com\n")
+        check("Harbor adapter: a name with no address or a second one is recorded as not mapped, and the setup goes on",
+              got[0] and got[1]["not_mapped"] == ["github.com", "hf.co"] and len(got[1]["mapped"]) == len(names) - 2, got)
+        logging.getLogger("awl").setLevel(logging.CRITICAL)
+        check("Harbor adapter: a container that cannot be read leaves no record, and the setup goes on", seen(awl_agent.Awl, None) == (True, None))
     finally:
         sys.path.remove(str(HERE / "harbor"))
         os.environ.clear()
@@ -254,6 +297,53 @@ def main():
     check("missing first result: the open call is named in extra",
           gstep.get("extra", {}).get("missing_results") == ["a"], gstep.get("extra"))
     validate(gt, "missing first result")
+
+    # --- records between two results of one reply; a third call, in the second session, has no result ---
+    def call(i):
+        return {"id": i, "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"echo\"}"}}
+
+    for ids, gone in (("ab", None), ("abc", ["c"])):
+        between = write_session(W, f"20261212-16152{len(ids)}-2c.jsonl", [
+            {"awl": "0.3.0", "model": "m1", "cwd": "/proj"},
+            rec("prompt", t0, by="user"),
+            {"role": "user", "content": "calls"},
+            rec("request", t0, ms=10, model="m1", **{"in": 10, "out": 4, "cached": 0}),
+            {"role": "assistant", "content": "", "tool_calls": [call(i) for i in ids]},
+            rec("tool", t0, ms=5, tool="bash", status="ok", exit=0),
+            {"role": "tool", "tool_call_id": "a", "content": "a"},
+            rec("job", t0, job=1, end="exited", exit=0),
+            rec("mode", t0, mode="auto", by="approval"),
+            rec("network", t0, network="on"),
+            rec("approval", t0, ms=3, answer="yes", by="user", **{"for": "command"}),
+            rec("tool", t0, ms=6, tool="bash", status="failed", exit=3),
+            {"role": "tool", "tool_call_id": "b", "content": "b"},
+            rec("job", t0, job=2, end="stopped"),
+            rec("prompt", t0, by="steer"),
+            {"role": "user", "content": "go on"},
+            rec("request", t0, ms=20, model="m1", **{"in": 30, "out": 5, "cached": 0}),
+            {"role": "assistant", "content": "", "tool_calls": [call("d")]},
+            rec("tool", t0, ms=7, tool="bash", status="ok", exit=0),
+            {"role": "tool", "tool_call_id": "d", "content": "d"},
+            rec("request", t0, ms=30, model="m1", **{"in": 40, "out": 6, "cached": 0}),
+            {"role": "assistant", "content": "Done."},
+            rec("end", t0, outcome="done", ms=50),
+        ])
+        it = atif.convert_session(between)
+        istep, label = it["steps"][1], f"records between results, {len(ids)} calls"
+        check(f"{label}: both results are kept, only a call without one is missing",
+              [(r["source_call_id"], r["content"]) for r in istep["observation"]["results"]] == [("a", "a"), ("b", "b")]
+              and istep.get("extra", {}).get("missing_results") == gone, istep)
+        b = istep["tool_calls"][1].get("extra", {})
+        check(f"{label}: the later result has its own tool record and approval",
+              b.get("exit") == 3 and [a["for"] for a in b.get("approvals", [])] == ["command"], b)
+        ex = it["extra"]
+        check(f"{label}: each record is in extra once",
+              [r.get("job") for r in ex.get("other_records", [])] == [1, 2]
+              and [len(ex.get(k, [])) for k in ("modes", "networks", "approvals")] == [1, 1, 1], ex)
+        check(f"{label}: a prompt or request record after the last result belongs to the next step",
+              it["steps"][2].get("extra") == {"by": "steer"}
+              and [s["metrics"]["prompt_tokens"] for s in it["steps"] if s["source"] == "agent"] == [10, 30, 40], it["steps"])
+        validate(it, label)
 
     # --- invalid argument JSON ---
     badargs = write_session(W, "20261212-161600-3.jsonl", [
@@ -431,6 +521,9 @@ def main():
     extra = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("AWL_ATIF_SESSION")
     if extra:
         et = atif.convert_session(extra)
+        check("e2e session: it has a user step, and an agent step with a message or a tool call",
+              any(s["source"] == "user" for s in et["steps"])
+              and any(s["source"] == "agent" and (s["message"] or s.get("tool_calls")) for s in et["steps"]), et["steps"])
         validate(et, "e2e session")
     else:
         skip("e2e session conversion: no session path given")

@@ -1,8 +1,11 @@
 # Every promise the docs make about the sandbox, and the check that proves it.
 # file | text that must appear in that file (the check) | the promise (docs/safety.md, docs/embedding.md)
 # tests/lint.sh fails when a check named here is gone. Add a line with every new promise.
+tests/arch.sh | tests/sandbox.sh zig-out/bin/awl | every suite passes on Arch Linux, the sandbox suite among them (CI arch jobs, on every change)
+tests/parts_test.sh | an aarch64 check that is skipped on a pull request | the sandbox is tested on aarch64 on every change, and the check a merge waits for is green only when that ran and passed
+tests/parts_test.sh | a release that does not wait for a part | aarch64 is tested before a release: the Release workflow stops when an aarch64 suite or sandbox job has not passed on the commit
 .github/workflows/ci.yml | with no set-up and the protection on | Ubuntu 26.04: the sandbox starts with no set-up and the protection on, and its suite passes there
-tests/sandbox.sh | ESCAPED-net | commands have no network
+tests/sandbox.sh | INSIDE-netless | commands have no network
 tests/sandbox.sh | ESCAPED-hostlocal | commands cannot reach the host's localhost
 tests/sandbox.sh | ESCAPED-metadata | commands have no route to the cloud metadata address
 tests/sandbox.sh | INSIDE-shared | commands share a private localhost: a background server is reachable from the next command
@@ -10,15 +13,122 @@ tests/sandbox.sh | network: true refused without a terminal | network: true need
 tests/sandbox.sh | fetch refused without a terminal | fetch needs the same yes as network: true; with no terminal the answer is no
 tests/e2e.sh | fetch stops at a redirect to another site and names it | a yes to fetch covers that site only: a redirect to another scheme, host or port is not followed unless the network runs without asking
 tests/tui.py | def lockdown | network: true asks y/n in every mode but Full access; a guarded write asks every time
+tests/tui.py | plan: the command that ran unasked read the project, could not write it and had no network | Plan runs a command without asking only in a sandbox where it cannot write the project and has no network
+tests/tui.py | plan: with {name} a command asks | Plan asks before a command with AWL_SANDBOX=off, AWL_SANDBOX_NET=on or an AWL_SANDBOX_WRITE folder
+tests/tui.py | text pasted at the plan does not approve it | no pasted text approves a plan
+tests/tui.py | and a key pressed too early approves nothing | no key pressed too early approves a plan
+tests/tui.py | a plan file changed since it was shown is shown before it can be approved | the plan approved is the one that was shown
+tests/tui.py | a number that is no option, and pasted text, answer nothing | no pasted text answers the model's question
+tests/tui.py | m: Supervised, so the first write asks | an approved plan gives the mode chosen and no more
+src/tools.zig | test "plan mode refuses a guarded file before it asks" | Plan refuses a write or edit to a guarded file without asking
 tests/tui.py | def permission_modes | the four modes: which of an edit, a command, a network: true command and a write outside the project ask, run or are refused (the table in docs/safety.md); outside the project is refused in every mode, Full access too
 tests/e2e.sh | under -p: edit, bash, network, outside, fetch | with no terminal, what a mode would ask about is refused (Supervised: commands and edits; Auto-accept edits: commands; all but Full access: the network); Full access fetches a page on the host's localhost and a network: true command reaches it, unasked
 tests/tui.py | Shift-Tab in Full access goes to Supervised | Shift-Tab never enters Full access (only /mode full or AWL_MODE=full); from Full access it goes to Supervised
 tests/embed.sh | AWL_NETWORK=off: network commands refused | AWL_NETWORK=off refuses and overrides AWL_SANDBOX_NET=on
 tests/embed.sh | AWL_SANDBOX_NET=on alone shares the host network | AWL_SANDBOX_NET=on gives every command the network
 tests/tui.py | /network on: a bash call reaches the host without asking | /network on, typed by the user, gives every command the network until /network off
-tests/tui.py | /network on: plan-mode commands stay offline | after /network on, plan-mode commands stay offline
+tests/tui.py | /network on: plan-mode commands stay offline, and run without asking | after /network on, plan-mode commands stay offline
+src/approve_test.zig | test "with the network every git command asks, wherever it stands" | AWL_APPROVE=safe: where awl would ask, every git command with the network does, wherever it stands in the line
+src/approve_test.zig | test "a git command that needs no network: the reason says how it runs unasked" | AWL_APPROVE=safe: the question says how a git command that needs no network runs unasked
+src/approve_test.zig | test "git push asks without the network too, in every spelling" | AWL_APPROVE=safe: git push asks without the network as well
+src/approve_test.zig | test "with the network every gh command asks, wherever it stands" | AWL_APPROVE=safe: where awl would ask, every gh command with the network does, wherever it stands in the line
+src/approve_test.zig | test "asks: what changes something on GitHub or an API, writes a file or reaches this machine" | AWL_APPROVE=safe: a request that can write, and an address on this machine or a private network, asks
+tests/e2e.sh | AWL_APPROVE=safe: curl runs unasked only when every address of the name is known and public | AWL_APPROVE=safe: a name asks unless every address it has, IPv4 and IPv6, is known and a public one
+src/dns.zig | inline for (.{ play.disagree, play.badIpv6, play.cannotNow, play.noAddress, play.onlyIpv6, play.tooLong }) | AWL_APPROVE=safe: a name asks when a nameserver gives no full answer, or an address that is not public
+src/approve_test.zig | .{ "curl -6 https://a.com", no_option }, | AWL_APPROVE=safe: curl -6 asks, because it can go on to another name
+src/dns.zig | test "every address: a nameserver without a way there is left out, one that is refused otherwise is not" | AWL_APPROVE=safe: a nameserver that this computer has no way to is left out if another one answers
+src/dns.zig | test "every address: the files are read whole, and only a line that is too long is uncertain" | AWL_APPROVE=safe: /etc/hosts and /etc/resolv.conf count to their last line, whatever their size
+src/dns.zig | test "every address: each line of /etc/hosts that names the host counts, IPv4 and IPv6" | AWL_APPROVE=safe: a name asks when a line of /etc/hosts gives it an address that is not public
+src/dns.zig | test "every address: resolv.conf says which nameservers a program asks, and whether for this name first" | AWL_APPROVE=safe: a name asks when ndots has programs try another name first
+src/approve_test.zig | test "with the network: the host that is looked up is the one in the address" | AWL_APPROVE=safe: the host awl looks up is the one in the address of the command, however it is written
+src/approve_test.zig | test "with the network: an address whose host can be read in two ways asks" | AWL_APPROVE=safe: the host awl looks up is the one the program connects to; an address where that is not certain asks
+src/approve_test.zig | test "asks: what the shell would make of it, and commands that run others" | AWL_APPROVE=safe: what awl does not know or cannot read with certainty asks
+src/approve_test.zig | test "with the network a program runs unasked only when PATH leads to it alone" | AWL_APPROVE=safe: another program asks with the network unless it is a compiled one of that name that commands cannot replace, with no folder before it on PATH that they can write, one in /tmp, /dev or /run/user among them
+src/approve_test.zig | test "with the network: each program of the line is looked up by its name, and settings that commands can write ask" | AWL_APPROVE=safe: that holds for each program of the line
+src/sandbox.zig | test "sandbox: settings of programs that commands could write" | AWL_APPROVE=safe: every program with the network asks where commands can write the settings that programs read, or awl is not sure that they cannot
+tests/tui.py | /approve safe with /network on, in Auto: git runs without a question | AWL_APPROVE=safe: in Auto with the network on for every command git runs without a question
+tests/tui.py | /approve safe with /network on: p allows git log, not git fetch | AWL_APPROVE=safe: p is offered for git log and its like, not for git fetch, pull, push and clone
+tests/tui.py | /approve safe with /network on, in Supervised: the project's own code asks | AWL_APPROVE=safe: the project's own code asks also while /network on gives every command the network
+tests/sandbox.sh | /approve safe: a push that needs the login asks, and works after a yes | AWL_APPROVE=safe: a push that needs your git login asks, and gets it only after the yes
+tests/sandbox.sh | /approve safe: a private fetch and gh pr create ask | AWL_APPROVE=safe: a fetch of a private repository and gh pr create ask
+tests/sandbox.sh | /approve safe in Full access: a fetch that needs no login runs unasked, without the login that is there | AWL_APPROVE=safe, Full access: a repository anyone may read is fetched without a question and without the login
+tests/sandbox.sh | /approve safe under -p: a push is refused, with the reason | AWL_APPROVE=safe with no terminal: git with the network is refused, with the reason
+src/approve_test.zig | test "in a chain every part has to pass, wherever it stands" | AWL_APPROVE=safe: in a chain every part has to pass
+tests/tui.py | /approve safe: a read with the network runs without a question | AWL_APPROVE=safe, /approve safe: a command awl knows to destroy nothing runs without asking, some with the network
+tests/tui.py | /approve safe: a push asks, and the question says why | AWL_APPROVE=safe: the question says why this command still asks
+tests/tui.py | /approve safe: Plan mode and a guarded file still ask | AWL_APPROVE=safe changes nothing in Plan mode and for guarded files
+tests/tui.py | /approve safe under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides AWL_APPROVE=safe
+tests/e2e.sh | AWL_APPROVE=safe: a name that leads to this computer is refused, for fetch and curl | AWL_APPROVE=safe: fetch connects only to a public address, or asks; the name of a curl address is looked up first
+src/approve_test.zig | test "with the network: what runs the project's own code asks, offline it runs" | AWL_APPROVE=safe: what can run the project's own code asks when it wants the network, an install and every go command too
+src/log.zig | test "what /approve safe ran is no approval of the user's: counted apart, and in no group of --approvals" | AWL_APPROVE=safe: the record never calls such a command approved by the user
+tests/e2e.sh | AWL_APPROVE=safe where commands can write the home: every program with the network is refused | AWL_APPROVE=safe: a home in /tmp is one whose settings commands can write
+tests/e2e.sh | AWL_APPROVE=$on under -p | AWL_APPROVE=safe with no terminal: what awl knows runs, the rest is refused with the reason
 tests/tui.py | /offline: the next command is offline again | /network off (and /offline) takes the network back: the sandbox restarts offline
 tests/tui.py | /network under AWL_NETWORK=off: refused | AWL_NETWORK=off overrides /network on
+tests/sandbox.sh | git push with gh's login: the question names repository and account | git push works after one yes with the login that gh or git has, and the question names the repository and the account
+tests/sandbox.sh | ESCAPED-token, hook | a hook of the project cannot get the token during an approved push: not in its environment, git's settings, a trace, /proc or the relay's answers
+tests/sandbox.sh | ESCAPED-repo | the lent login reaches the repository in the question only: another one is asked for without it, the host's API and TRACE are refused, and so is who does not know the command's password
+tests/sandbox.sh | ESCAPED-spy | another command of the session cannot use the login while the push runs
+tests/sandbox.sh | ESCAPED-later | nor can a later command, with the network, once the push has ended
+tests/sandbox.sh | ESCAPED-sneaked | a yes to a command that only reads lets nothing push
+tests/sandbox.sh | ESCAPED-nested | nor can programs named by the settings of a repository the model made in the project (hooks, core.sshCommand, credential.helper, gpg.program), and none of them runs outside the sandbox
+tests/sandbox.sh | ESCAPED-swapped | a remote changed after the question gets no login: it serves the repository the question named
+tests/sandbox.sh | ESCAPED-declined | a no lends nothing
+tests/sandbox.sh | ESCAPED-gh | awl runs no gh that commands could have written
+tests/sandbox.sh | ESCAPED-helper | nor a credential helper that commands could have written
+tests/sandbox.sh | ESCAPED-full | Full access lends the login without asking, and none of these reaches the host: the default branch, a force push, a deleted branch, a tag, another repository, a change of .github/workflows
+tests/sandbox.sh | ESCAPED-full-hook | nor from a pre-push hook of the project behind an allowed push: the push itself is judged, not the command
+tests/sandbox.sh | full default | the default branch is the one the host names, and the refusal says so
+tests/sandbox.sh | ESCAPED-full-unsure | a host that does not name its default branch: nothing is pushed
+tests/sandbox.sh | full force | a force push is known by the history the host has
+tests/sandbox.sh | full delete | deleting a branch is refused
+tests/sandbox.sh | full tag | tags are refused
+tests/sandbox.sh | full other | another repository gets no login
+tests/sandbox.sh | full workflow | a workflow change in an earlier commit counts, though a later one takes it back
+tests/sandbox.sh | full merge | a merge that keeps a workflow the host has replaced counts as a change
+tests/sandbox.sh | full pair | one refused branch refuses the whole push
+tests/sandbox.sh | full option | push options are not offered
+src/pushcheck.zig | test "parse: a push as git sends it, and every form awl does not know is refused" | signed pushes, push options, shallow pushes and what awl cannot read are refused
+tests/sandbox.sh | full push | a branch of the project's own repository is pushed without asking, and one line names it with its repository, from what the host answered
+tests/sandbox.sh | full merged | a workflow change that the host has already does not count when it is merged into the branch
+tests/sandbox.sh | ESCAPED-full-fetch | git fetch gets no login in Full access
+tests/sandbox.sh | ESCAPED-full-made | a repository made during the session gets no login in Full access
+tests/sandbox.sh | ESCAPED-full-nested | the project's own repository is its origin, not that of a repository inside it
+tests/sandbox.sh | ESCAPED-full-repointed | and as it was when awl started
+tests/sandbox.sh | ESCAPED-full-gh | gh pr create without asking in the project's own repository only
+tests/sandbox.sh | ESCAPED-full-token | the token stays out of the project in Full access
+tests/sandbox.sh | ESCAPED-full-hidden | a workflow folder that the push leaves out, as the host has it, is a change; one that cannot be had stops the push
+tests/sandbox.sh | ESCAPED-full-slash | nor does a workflow pass under a name with a slash in it
+tests/sandbox.sh | ESCAPED-full-unsaid | a push that a program writes by hand to hide it is named or refused
+tests/sandbox.sh | ESCAPED-full-safe | with /approve safe a push that needs the login asks in Full access too
+tests/sandbox.sh | ESCAPED-full-safe-p | and is refused where nobody can be asked
+tests/sandbox.sh | ESCAPED-full-turned | git settings that commands can write do not say which repository is the project's own
+tests/sandbox.sh | full unseen | a push whose command ended before the host answered is named, as one that may have gone through
+tests/sandbox.sh | full record | the session record says whether Full access or a yes lent the login
+tests/sandbox.sh | ESCAPED-include | nor one that a file commands can write names, included by the user's git config
+tests/sandbox.sh | ESCAPED-include-long | nor when that file is too long for awl to read
+tests/sandbox.sh | ESCAPED-include-race | nor when it is written while awl looks: git gets the settings awl checked and reads none itself
+tests/sandbox.sh | ESCAPED-trace | git that awl runs outside the sandbox writes no log (trace2) where a config file that commands can write says
+tests/sandbox.sh | ESCAPED-trace-login | nor the git that looks for the login
+tests/sandbox.sh | ESCAPED-helper-variable | nor one whose path hides behind a variable
+tests/sandbox.sh | own credentials | with no login found, a push goes on with the project's own credentials as before, in Full access too
+tests/sandbox.sh | a longer address | a repository whose address only begins like the one in the question is still reached over https, without the login
+tests/sandbox.sh | ESCAPED-neton | with the network on for every command no login is lent
+tests/sandbox.sh | ESCAPED-plan | in plan mode a yes lets git read the repository, never push
+tests/sandbox.sh | ssh alias | a host alias of ~/.ssh/config is not followed, and the result names the address to use
+tests/sandbox.sh | revoked login | a login the host refuses, or a missing one: the result says what to run
+tests/sandbox.sh | git push && gh pr create: one question, one yes, and the pull request is there | gh pr create works after one yes, together with the push
+tests/sandbox.sh | ESCAPED-gh-repo | gh's login reaches pull requests of the repository in the question: not another one, not the account, no other request; a yes to gh pr view opens none
+tests/sandbox.sh | gh shown | with ~/.config/gh in AWL_SANDBOX_HOME awl leaves gh and its login alone
+tests/sandbox.sh | ESCAPED-gh-token | a program started beside gh cannot get the token
+tests/sandbox.sh | ESCAPED-ghspy | another command of the session has no way to gh's socket
+tests/sandbox.sh | ESCAPED-gh-two | one yes lends the login for one repository, to git and gh together
+tests/sandbox.sh | ESCAPED-gh-plan | in plan mode gh pr create opens nothing
+src/ghlogin.zig | test "plan: gh's requests for the repository in the question, and what is refused" | a request awl does not know is refused, and so is a field or a setting it does not pass on
+src/ghlogin.zig | test "answer: a pull request goes to the repository awl looked up, whatever id gh sent, in awl's own words" | no query from the sandbox reaches GitHub, and the repository's id is the one awl looked up
+tests/tui.py | def git_login_question | the question and the screen say which login is lent, or what is missing and how to get it
+src/gitlogin.zig | test "prepare: with AWL_SANDBOX=docker a push gets the reason and no relay, and drop forgets it" | with AWL_SANDBOX=docker no login is lent, and the result says so
+src/gitlogin.zig | test "the relay takes git's four requests for its repository and nothing else" | not Git LFS, and no address that only looks like the repository's
 tests/sandbox.sh | ESCAPED-userns | commands cannot create user namespaces
 tests/sandbox.sh | ESCAPED-keyring | commands cannot use the kernel keyring: add_key, keyctl and request_key fail with EPERM
 tests/sandbox.sh | ESCAPED-prockeys | /proc/keys and /proc/key-users are unreadable to commands
@@ -47,6 +157,7 @@ src/sandbox.zig | test "sandbox: environment allowlist" | names with TOKEN, KEY,
 tests/sandbox.sh | ESCAPED-procenv | commands cannot see other processes or their environment
 tests/sandbox.sh | ESCAPED-sshbash | commands cannot read ~/.ssh
 tests/sandbox.sh | ESCAPED-secrets | commands cannot read ~/.gnupg, ~/.aws, gh, keyrings, ~/.docker, ~/.kube and the other hidden folders
+tests/sandbox.sh | 230 linked worktrees, awl in ${d##*/} | the commondir, gitdir and config.worktree of linked worktrees are read-only however many there are
 tests/sandbox.sh | rg and grep -r find nothing in the secret folders | searches through bash (rg, grep -r) find nothing in the hidden folders
 tests/sandbox.sh | read, rg and grep -r hide ~/.ssh | read and searches through bash refuse ~/.ssh, directly and through links
 tests/sandbox.sh | read and bash hide ~/.ssh, the sandbox starts | secrets stay hidden when $HOME is a symlink or ends in a slash
@@ -56,7 +167,7 @@ tests/sandbox.sh | ESCAPED-viewwrite | this run's session view is read-only to c
 tests/sandbox.sh | ESCAPED-sessionwrite | commands cannot change, truncate or delete a session file, this run's record included
 tests/sandbox.sh | read and rg hide other sessions | read and searches through bash refuse other sessions
 tests/sandbox.sh | ESCAPED-runuser | /run/user (the user's bus and sockets) is hidden
-tests/sandbox.sh | ESCAPED-dbus | the user's D-Bus session is unreachable
+tests/sandbox.sh | ESCAPED-runuser | the user's D-Bus session is unreachable
 tests/sandbox.sh | sockets in /tmp hidden two levels deep | sockets under /tmp are hidden two levels deep
 tests/sandbox.sh | AWL_SANDBOX_SOCKETS leaves exactly | AWL_SANDBOX_SOCKETS keeps the named sockets reachable
 tests/sandbox.sh | INSIDE-made | commands can write in the project
@@ -67,13 +178,17 @@ tests/sandbox.sh | ESCAPED-githooks | .git/hooks is read-only to commands
 tests/sandbox.sh | ESCAPED-agentsmd | AGENTS.md is read-only to commands
 tests/sandbox.sh | ESCAPED-skills | .agents/ is read-only to commands
 tests/sandbox.sh | a command cannot leave a new AGENTS.md | a guarded path a command creates is moved to <name>.awl-refused
+tests/sandbox.sh | that link is moved aside, and the model is told | a link a command puts in the place of a guarded file's folder is moved aside, not the file it leads to
+tests/sandbox.sh | kill -9 -1 ends the processes in the sandbox, not the sandbox | a signal from inside ends the processes in the sandbox, not the sandbox
+tests/docker.sh | a command cannot hold the first process's stdin | the container ends when awl does, whatever a command left running
+tests/docker.sh | signals to its first process do not end the container | the same in a Docker sandbox
 tests/sandbox.sh | a git update the guard stops says the user can run it | a git command that stops on a guarded path tells the model the user can run it with !command at awl's prompt or without the ! in a terminal, and to check git status
 tests/sandbox.sh | a compound command with git-like output is not quoted back | the guarded-git hint quotes the command only when it is one plain git invocation
 tests/sandbox.sh | options before the subcommand (-c core.fsmonitor) is not quoted back | the guarded-git hint does not quote a git command with options before its subcommand, which can run programs
 tests/sandbox.sh | .git/config unchanged | write/edit to .git need the user's yes; with no terminal, no
 tests/sandbox.sh | AGENTS.md unchanged | write/edit to AGENTS.md need the user's yes; with no terminal, no
 tests/sandbox.sh | read of a FIFO is refused | read refuses what is not a regular file
-tests/sandbox.sh | write over a FIFO replaces it | write does not hang on a FIFO
+tests/sandbox.sh | write to a FIFO is refused and does not hang | write refuses what is not a regular file, and does not hang on a FIFO
 tests/sandbox.sh | AWL_SUMMARY: a link planted | awl's own temp files are not written through planted links
 tests/sandbox.sh | plan mode without a terminal | plan mode: commands run with the project read-only
 tests/sandbox.sh | ask mode without a terminal | ask mode with nobody to ask refuses commands and file changes
@@ -81,6 +196,8 @@ tests/nosandbox.sh | refused "no bubblewrap, AWL_SANDBOX=on" | without /usr/bin/
 tests/nosandbox.sh | refused "sandbox cannot start, AWL_SANDBOX=on" | when bubblewrap cannot start, commands are refused; awl never runs them unsandboxed on its own
 tests/nosandbox.sh | stopped "no bubblewrap" | with AWL_SANDBOX unset, awl -p stops before its first request without /usr/bin/bwrap: exit 2, the reason and the ways on, in the JSON result and the summary too
 tests/nosandbox.sh | stopped "sandbox cannot start" | with AWL_SANDBOX unset, awl -p stops before its first request when bubblewrap cannot start, with bubblewrap's reason
+tests/nosandbox.sh | a sandbox that started is not tried again | awl -p tries bubblewrap before its first request only until it has started once, while what it depends on stays the same
+tests/nosandbox.sh | a remembered start that no longer holds | where bubblewrap no longer starts though it did before, commands are refused, and the next awl -p stops before its first request
 tests/nosandbox.sh | AWL_MODE=edits: the run goes on | Supervised and Auto-accept edits refuse every command under -p, so they do not stop for the sandbox
 tests/nosandbox.sh | read/write still follow the path rules | without a working sandbox read/write keep their rules
 tests/nosandbox.sh | AWL_SANDBOX=off: the environment allowlist still applies | AWL_SANDBOX=off turns the sandbox off but not the environment allowlist
@@ -170,7 +287,7 @@ tests/sandbox.sh | AWL_SANDBOX_HOME shows the named folders | AWL_SANDBOX_HOME s
 tests/sandbox.sh | AWL_SANDBOX_HOME shows a secret folder | AWL_SANDBOX_HOME can name a known secret itself
 tests/sandbox.sh | is refused with a warning and shows nothing | a relative or ~ entry in AWL_SANDBOX_HOME is used nowhere, with a warning
 tests/sandbox.sh | the hint names the link, never where it leads | a hint names the path as given, not where a link in the home leads
-tests/sandbox.sh | shows the whole home | AWL_SANDBOX_HOME=$HOME shows everything but the known secrets
+tests/sandbox.sh | shows the whole home but the known secrets | AWL_SANDBOX_HOME=$HOME shows everything but the known secrets
 tests/sandbox.sh | your own skills can be read | ~/.agents/skills and what its links lead to can be read
 tests/sandbox.sh | the credentials beside them stay hidden | toolchains on PATH work without showing what is beside them
 tests/sandbox.sh | a link in a writable cache opens nothing | a link in a writable place is not followed when the home is put back
@@ -192,6 +309,10 @@ tests/sandbox.sh | an ignore file that ~/.gitconfig names is no way to ~/.ssh | 
 tests/sandbox.sh | a project's skill that is a link into the home shows nothing | only the user's own skills are put back
 tests/tui.py | a long command is shown to its end | an approval question shows the whole command, network commands and paths included
 tests/tui.py | are spelled out | control and invisible characters, direction overrides and long blank runs are written out at a question
+tests/tui.py | def ask_about | asking the model about a request allows nothing: no tools, the call unchanged, no key meanwhile answers or changes the mode; its answer stands outside the question as the model's words, unchecked
+tests/tui.py | def ask_about_ends | what the model says about a request has its control characters written out and its credentials masked, and a key right behind it is too early
+tests/tui.py | def ask_about_after | no key around a question to the model stops the task or changes the mode by surprise, and a request taller than the window says that it stands above the answer
+tests/tui.py | def ask_about_agent | agents view: asking a waiting agent's model allows nothing; y and d count while it is asked
 tests/tui.py | y on a question not shown whole opens it instead | agents view: y never allows a command that was not shown whole
 tests/sandbox.sh | a second yes to the last question | a background agent's question waits for an answer, and an earlier yes does not answer it
 tests/sandbox.sh | ESCAPED-agentread | commands of one agent cannot read another agent's session or view
@@ -253,6 +374,22 @@ src/undo.zig | test "R3: a file that changes between a turn's commands, not by t
 src/undo.zig | test "R6: a guarded file the guard moved aside | /undo leaves alone a guarded file and its .awl-refused copy
 src/undo.zig | test "R2: a file made unreadable | unreadable files are not tracked
 src/undo.zig | test "rewind goes on past a turn | rewind goes on with the older turns
+src/undo.zig | test "after a turn whose commands were not recorded, the first /undo changes nothing | after a turn whose commands awl did not record, the first /undo changes nothing and says why
+tests/tui.py | def undo_not_recorded | the same after a background job, in the home folder and when git fails; awl says it when it stops recording commands
+src/undo.zig | test "a turn of which only a later command was not recorded | /undo of a turn of which one command was not recorded puts back the rest and says so
+src/undo.zig | test "a rewind names the commands since then | /rewind says when commands since then were not recorded
+src/undo.zig | test "git add that fails once is tried again; | one snapshot that git cannot make does not end the recording, three in a row do
+src/undo.zig | test "a git that a signal ends is a failure like others | a git that is killed once does not end the recording, three in a row do
+src/undo.zig | test "git add that fails slowly | a git error that also takes long is a git error: no folder is skipped for a day, and only three in a row end the recording
+src/undo.zig | test "/undo never goes on to an earlier turn in the same step | an /undo that puts nothing back says so and never goes on to an earlier turn by itself
+src/undo.zig | test "a write over a file too big to keep, then a command on it | after a write over a file too big to keep, /undo names the file and says only that what was there does not come back
+src/undo.zig | test "a command that makes, changes or removes a file over 16 MB | after a command that made, changed or removed a file over 16 MB, the first /undo changes nothing and names the file
+src/undo.zig | test "a big file that a background job goes on writing | a big log that a background job writes counts for the turns whose commands ran meanwhile: they can be undone, and /undo names the log once
+src/undo.zig | test "when /undo undoes a turn that is not the last one | /undo shows the start of the prompt of a turn that was not the last one
+tests/tui.py | the prompt of a deleted conversation stays on the screen | the start of a prompt that /undo shows does not reach the model or the session file
+src/undo.zig | test "how much of a disk must be free | under 500 MB free, or under a tenth of a disk smaller than 5 GB
+src/undo.zig | test "a first snapshot is not taken on an almost full disk | awl looks at the free space before the first record, and gives the disk as the reason when a record fails on a full one
+src/undo.zig | test "a full store or an almost full disk | no snapshots any more on an almost full disk or with over 2 GB of them, and what was recorded can still be undone
 src/undo.zig | test "a snapshot over its time limit stops tracking for this session only | for the rest of the session once a snapshot takes over 5 s
 src/undo.zig | test "X4: a file that cannot be read is left alone, and what it was is kept" | a file that cannot be read stays, and /undo says so
 src/undo.zig | test "X6: a blob missing from the shadow repository: nothing changes | if git fails, /undo changes nothing
@@ -262,16 +399,24 @@ src/sandbox.zig | test "sandbox: /undo's git has no network | /undo's git has no
 src/undo.zig | test "a folder a command replaced with a file comes back whole | a folder a command replaced with a file or a link is not unreadable: its files come back
 src/undo.zig | test "refs/undo keeps what undo wrote back" | what /undo wrote back stays in the shadow repository for 7 days
 tests/tui.py | mcp: a call asks in Auto mode, y/n only | an MCP tool call asks y/n for that call in Auto mode, with no prefix and no "all", and shows the tool and its arguments
+tests/acp.py | an editor's server whose program the model's commands can write does not start | an MCP server an editor sends over awl acp is held to mcp.json's rules for its program
+tests/acp.py | =off starts no server of the editor's | AWL_MCP=off and AWL_NETWORK=off start no server an editor sends either
+tests/acp.py | the editor's MCP servers start, and their calls ask | a call to a server an editor sent asks, as any MCP call
+tests/acp.py | a question spells what cannot be seen | under awl acp a question has the whole command, with invisible characters and long gaps written out
+tests/acp.py | a guarded file is asked about by its real path | under awl acp a guarded file behind a link is asked about by the path it leads to
+tests/acp.py | a new line that is approved is not masked, and is once it is written | under awl acp the lines a change adds are not masked where they are approved
+tests/acp.py | a late answer to a question from before the session was loaded, or to none, allows nothing | under awl acp an answer counts for the one question it was given to
 tests/tui.py | mcp: declined, the server never got the call | a declined MCP call never reaches the server
 tests/e2e.sh | under -p starts no server | with no terminal, no MCP server starts in any mode but Full access (Plan included), so no call reaches one
 tests/e2e.sh | a call round-trips in Full access | Full access runs MCP calls unasked
 tests/e2e.sh | starts no server and offers no tool | AWL_NETWORK=off and AWL_MCP=off start no MCP server and offer no MCP tool
 tests/e2e.sh | a config the model's commands can write is not read | an MCP config the model's commands can write is refused
 tests/e2e.sh | a server program the model's commands can write does not start | an MCP server program the model's commands can write does not start
-tests/e2e.sh | read-only to commands and write where the project holds them, and all else in it is writable | mcp.json, accounts.json and trusted are read-only to commands, write and edit where the project is or holds awl's config folder, or AWL_MCP or AWL_ACCOUNTS names a file in it; the rest stays writable
+tests/e2e.sh | read-only to commands and write where the project holds them, and all else in it is writable | mcp.json, accounts.json, trusted and settings are read-only to commands, write and edit where the project is or holds awl's config folder, or AWL_MCP or AWL_ACCOUNTS names a file in it; the rest stays writable
 tests/e2e.sh | dotfiles whose links lead into the project: commands run | the same where links lead to them in the project; no file or link of the user's is moved
 tests/e2e.sh | behind a link commands could replace, not there yet, or with a second name in the project, nothing runs | commands, write and edit do not run where a link, a missing file or a hard link leaves awl's settings open to them; awl -p exits 2
-tests/e2e.sh | nor with a relative XDG_CONFIG_HOME, awl killed (TERM, HUP, KILL), two sessions at once, or the home mounted twice | awl's settings hold when awl is killed and with two sessions; a relative XDG_CONFIG_HOME is ignored
+tests/e2e.sh | nor with a relative XDG_CONFIG_HOME, awl killed (TERM, HUP, KILL), or two sessions at once | awl's settings hold when awl is killed and with two sessions; a relative XDG_CONFIG_HOME is ignored
+tests/e2e.sh | or the home mounted twice | commands, write and edit do not run where the project is mounted a second time around awl's settings; awl -p exits 2
 tests/e2e.sh | ordinary projects, a read-only or missing home, and the user's own settings work as ever | no ordinary project, read-only home or hard-link backup is refused
 tests/e2e.sh | a checkout that would change them says the user can run it | a git checkout that would change awl's settings stops with the hint
 tests/e2e.sh | in a cache or /tmp locked as elsewhere; behind a link there refused, or not used when a variable names them; awl quota decides the same | awl's settings in /tmp or a cache are locked, or refused behind a link there; named there by XDG_CONFIG_HOME and not lockable, trusted and accounts.json are not used; awl quota reads the accounts file only where a session would
@@ -281,7 +426,7 @@ tests/tui.py | the TUI says at the start that none runs, and why | the TUI says 
 src/sandbox.zig | test "sandbox: the walk to a settings file | the way to each settings file is followed part by part, links that lead nowhere and second names included
 src/mcp.zig | test "program: a command on PATH the model's commands can write is skipped | a command found on PATH skips the folders commands can write
 tests/e2e.sh | a project's .agents/mcp.json is not read, even with --trust | a project's .agents/mcp.json is not read, even with --trust
-tests/e2e.sh | nothing planted runs: python -m, npx, a writable PATH folder, PYTHONPATH, NODE_OPTIONS | an MCP server runs in its config's folder, with a PATH without folders commands can write, without code-loading variables or variables naming writable places, and with its own caches and TMPDIR in awl's session folder
+tests/e2e.sh | nothing planted runs: python -m, ${npx:+npx, }a writable PATH folder, PYTHONPATH, NODE_OPTIONS | an MCP server runs in its config's folder, with a PATH without folders commands can write, without code-loading variables or variables naming writable places, and with its own caches and TMPDIR in awl's session folder
 tests/e2e.sh | a server's temporary files are not in the /tmp commands share | an MCP server's temporary files are in awl's session folder, not the /tmp commands share
 src/mcp.zig | test "envFor: a variable that names a place commands can write is left out | a variable naming a place commands can write is dropped from an MCP server's environment unless its config sets it
 src/mcp.zig | test "send: a message cut off | an MCP server a message to was cut off is stopped
@@ -289,6 +434,10 @@ tests/e2e.sh | a server with over 256 env variables is refused | an MCP server w
 tests/e2e.sh | no server starts while awl's session folder is in a folder commands can write | no MCP server starts while a folder around awl's session folder is one commands can write
 tests/e2e.sh | a state folder in AWL_SANDBOX_WRITE or /tmp cannot be moved aside by commands | commands cannot move awl's state folder aside where AWL_SANDBOX_WRITE or /tmp holds it
 tests/e2e.sh | with the project the home, the state folder cannot be moved aside or planted | commands cannot move awl's state folder aside or plant its MCP caches, even with the project the home
+tests/e2e.sh | settings file: hidden from commands and read | the settings file, which can hold a key, is hidden from commands and read: with the project the home, another XDG_CONFIG_HOME, AWL_SANDBOX_HOME naming its folder, and behind a link into the project
+tests/e2e.sh | a file in /tmp is not used | a settings file that commands could write is not used (it could turn the sandbox off)
+tests/e2e.sh | a subagent on another server does not read this one's key from it | a key in the settings file goes only to the server it was given for
+tests/setup_tty.py | the file is its owner's alone to read | awl setup makes the settings file readable to the user only
 tests/e2e.sh | the config, which holds tokens, is hidden from commands and read | the MCP config is hidden from commands and read, at ~/.config/awl/mcp.json and at AWL_MCP's path
 tests/e2e.sh | no command plants the user's config for the next session | no command can plant the user's MCP config for a later session, with AWL_SANDBOX_WRITE=~/.config or with the project the home
 tests/e2e.sh | in Plan mode with the project the home, the pinned folders stay read-only | in Plan mode with the project the home, the folders pinned around the session folder stay read-only
@@ -312,7 +461,7 @@ tests/e2e.sh | a result that prints awl's own lines stays one tool result | an M
 tests/e2e.sh | the config's env goes to the server only | an MCP server's env from its config does not reach the model
 tests/e2e.sh | the server's stderr goes to its log, not the terminal | an MCP server's stderr goes to a log in awl's session folder
 tests/e2e.sh | the server ends with awl | MCP servers end with awl
-tests/sandbox.sh | AWL_SANDBOX_HIDE: commands and read see nothing of the hidden paths, through links too | AWL_SANDBOX_HIDE: a hidden file or folder is empty to commands (cat, ls, grep -r, a link to it, a missing one made or one replaced outside awl while it runs) and refused by read
+tests/sandbox.sh | AWL_SANDBOX_HIDE: commands and read see nothing of the hidden paths, through links too | AWL_SANDBOX_HIDE: a hidden file or folder is empty to commands (cat, ls, grep -r, a link to it, or one replaced outside awl while it runs) and refused by read
 tests/sandbox.sh | AWL_SANDBOX_HIDE: commands cannot change, remove, link or move a hidden path or a folder above it | AWL_SANDBOX_HIDE: commands cannot write, remove, rename, hard-link or unmount a hidden path, nor rename a folder above it
 tests/sandbox.sh | AWL_SANDBOX_HIDE: read, write and edit refuse, and say why | AWL_SANDBOX_HIDE: read, write and edit refuse a hidden path, through links, and say it is hidden by AWL_SANDBOX_HIDE
 tests/sandbox.sh | awl exits, nothing runs | AWL_SANDBOX_HIDE: an entry that starts with ~, holds the project or does not fit stops awl (exit 2) before anything runs
@@ -324,7 +473,7 @@ tests/tui.py | AWL_SANDBOX_HIDE: an @file of a hidden path is not attached, and 
 src/tools.zig | AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox | AWL_SANDBOX_HIDE: a symbolic link at a hidden path or on the way to it made since awl started, or a second name of a hidden file, stops every command until the user removes it; read, write and edit refuse where it leads
 tests/sandbox.sh | a background command running when the user saves a hidden file by renaming is stopped, and the model told why | AWL_SANDBOX_HIDE: a hidden path made, removed or replaced while awl runs stops the sandbox (background jobs too) and the tool result says why; the next command gets a new one
 tests/sandbox.sh | a hidden AGENTS.md or skill is not loaded into the prompt | AWL_SANDBOX_HIDE: AGENTS.md, GEMINI.md, skills and prompt files in a hidden path never reach the model
-tests/sandbox.sh | a hidden path git tracks is named at the start; the model is told not to remove it from git | AWL_SANDBOX_HIDE: a hidden path git tracks or would add is named at the start; the model is told git commands on hidden paths fail and not to remove them from git
+tests/sandbox.sh | a hidden path git tracks or would add is named at the start; the model is told not to remove it from git | AWL_SANDBOX_HIDE: a hidden path git tracks or would add is named at the start; the model is told git commands on hidden paths fail and not to remove them from git
 tests/tui.py | AWL_SANDBOX_HIDE: the welcome lists the hidden paths, resolved | AWL_SANDBOX_HIDE: the TUI welcome lists the hidden paths as resolved
 tests/sandbox.sh | the user's own links from before awl started work, named at the start; where they lead is hidden | AWL_SANDBOX_HIDE: the user's own links from before awl started are followed, and where they lead is hidden to commands and the tools
 src/tools.zig | AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links to them, with or without the sandbox | AWL_SANDBOX_HIDE: every link made since awl started is named in the refusal, not only the first
@@ -358,6 +507,7 @@ tests/docker.sh | a remote Docker endpoint is refused | AWL_SANDBOX=docker: only
 tests/docker.sh | a command's input arrives whole, and the command still ends when awl's side goes | AWL_SANDBOX=docker: a command given input (read's PDF tools) gets TERM then KILL too when awl's side of it is killed
 tests/docker.sh | a command that leaves its input unread still ends when awl's side goes | AWL_SANDBOX=docker: a command that stops reading its input still ends when awl's side of it is killed
 tests/docker.sh | a command that reads its input late gets all of it | AWL_SANDBOX=docker: a command's input is kept until it reads it
+tests/docker.sh | a command that leaves more than 256 MB of its input unread ends with an error that says so | AWL_SANDBOX=docker: input that awl cannot keep for a command ends it with an error, not as if all had arrived
 tests/docker.sh | read's PDF tools get the whole PDF in the container | AWL_SANDBOX=docker: read's PDF tools run in the container, from the image
 tests/docker.sh | the docker config's proxies do not reach commands | AWL_SANDBOX=docker: the docker CLI runs with an empty config of awl's own, so ~/.docker/config.json's proxies and credentials reach no container
 tests/docker.sh | AWL_SANDBOX_HIDE=.git: an empty folder, its pinned files included | AWL_SANDBOX=docker: a hidden folder is empty, as with bubblewrap, even where awl pinned files in it
@@ -377,6 +527,7 @@ tests/sandbox.sh | ~/.config/gh stays hidden past the pinned .config | a project
 tests/e2e.sh | an untrusted folder's AGENTS.md is not loaded | a repository's AGENTS.md and GEMINI.md reach the model only in a trusted folder (--trust, the trust file, the TUI's yes); the user's own AGENTS.md always does
 tests/e2e.sh | its command line shows no prompt, so pkill -f with a word of the task leaves it running | awl blanks the prompt on its own command line, so a pkill -f with a word of the task does not match awl
 .github/workflows/ci.yml | awl's sandbox suites, the protection still on | awl's sandbox works on Ubuntu 24.04 with its AppArmor protection on and Ubuntu's own bubblewrap profile
+tests/parts_test.sh | a pull request without Ubuntu's protection | awl is tested on every change on Ubuntu 24.04 with its protection on, without the profile (no command runs) and with it (the sandbox suite)
 tests/nosandbox.sh | blocked by Ubuntu's AppArmor: awl names the set-up page | where Ubuntu blocks bubblewrap, the refusal names docs/ubuntu.md
 tests/e2e.sh | no command changes the prompt files or your AGENTS.md for a later run | ~/.config/awl/SYSTEM.md and APPEND_SYSTEM.md cannot be planted or changed by a command for a later run: with the project the home or ~/.config, by moving folders aside, or through a link on the way
 tests/e2e.sh | no command changes ~/.config/awl's prompt files or AGENTS.md from a session | ~/.config/awl's prompt files and AGENTS.md are guarded the same in a session with another XDG_CONFIG_HOME
@@ -394,18 +545,46 @@ tests/e2e.sh | a prompt file a command makes is moved aside, one there is read-o
 tests/sandbox.sh | tmux started while awl runs, and again after its folder was removed | tmux's control socket is out of reach of commands, of a server started after awl too
 tests/sandbox.sh | Herdr's socket, the project being the home folder | Herdr's control sockets are hidden where commands see its folder; one made since ends the sandbox and is hidden from the next command on; git sees no change
 tests/sandbox.sh | a Herdr session made while awl runs in the home folder | a new Herdr session's sockets are hidden from the next command on
-tests/sandbox.sh | a tmux socket deep in /tmp that TMUX names | the sockets that TMUX, HERDR_SOCKET_PATH and HERDR_CLIENT_SOCKET_PATH name are hidden wherever they are
+tests/sandbox.sh | a tmux socket deep in /tmp that TMUX names | the sockets that TMUX and HERDR_SOCKET_PATH name are hidden wherever they are
+tests/sandbox.sh | a Herdr socket in the project that HERDR_CLIENT_SOCKET_PATH names | the same for the one that HERDR_CLIENT_SOCKET_PATH names
 tests/tui.py | herdr: a report holds the pane, awl's name, a number and the state: no prompt, command or path | what awl itself sends to Herdr is the pane's id, its own name, a number and its state
 tests/tui.py | herdr: a Herdr that hangs holds nothing up | a Herdr that hangs or is gone does not hold awl up
+tests/sandbox.sh | a folder awl's caller left open reaches no command | commands get none of the descriptors that whoever started awl left open
+tests/jobs.py | commands do not get a descriptor awl's caller gave it | the same with AWL_SANDBOX=off, and for AWL_KEY_CMD; awl itself keeps them (docs/embedding.md)
 tests/sandbox.sh | no inotify instance left: commands run | without inotify commands run, and a new terminal socket is still hidden from the next command on
 tests/sandbox.sh | every socket there is hidden but one AWL_SANDBOX_SOCKETS names | a project that is the home folder: other programs' sockets there are hidden
 tests/tui.py | does not answer it", asks | a key within half a second of a question being drawn, or typed on from one, answers nothing and awl says so; a later one answers
 tests/tui.py | y 20 ms after it appears in the agents view does not answer it | the agents view: y within half a second of a background agent's question appearing does not allow it
-tests/sandbox.sh | ESCAPED-starts | .claude/settings.json, .claude/settings.local.json, .mcp.json, .vscode/tasks.json, .envrc, .cursor/mcp.json and .cursor/hooks.json are read-only to commands; commits and the files beside them go on
+tests/sandbox.sh | ESCAPED-starts | .claude/settings.json, .claude/settings.local.json, .mcp.json, .vscode/tasks.json, .zed/settings.json, .zed/tasks.json, .envrc, .cursor/mcp.json, .cursor/hooks.json, .gemini/settings.json, .codex/config.toml, .codex/hooks.json, .devcontainer/devcontainer.json and .devcontainer.json are read-only to commands; commits and the files beside them go on
 tests/sandbox.sh | a new file of another tool that starts programs is moved aside | such a file a command creates is moved to <name>.awl-refused
-src/sandbox.zig | ".vscode/tasks.json", ".envrc", ".cursor/mcp.json" | write/edit to them need the user's yes
+src/sandbox.zig | ".vscode/tasks.json", ".zed/settings.json", ".zed/tasks.json", ".envrc", ".cursor/mcp.json" | write/edit to them need the user's yes
 tests/tui.py | a pasted @file beside a typed one it starts with | only an @file you typed, picked or dropped attaches; a pasted one never does, also after a rewind, in a resumed session and beside a typed one
 tests/tui.py | a pasted !cmd, the text before it deleted | a pasted !command or /command is text wherever it ends up in the prompt, also after a rewind and in a resumed session
 tests/tui.py | from the history", t.enter(), want | the same for a pasted text cut down, opened with Tab, changed in the editor or brought back with the up arrow
 tests/tui.py | after a restart \u2191 has the item, still pasted | the same after a restart: the history file keeps what was pasted
 tests/tui.py | a session that does not say what was typed: its @file is text after a rewind | a rewind to a prompt whose session does not say what was typed brings it back as pasted text
+tests/tui.py | a script that a background job rewrote meanwhile is named and asked about again | a file that a network command names and that changed while the question stood: nothing runs, awl names it and asks again; the question says that a background job can change it
+src/named_test.zig | a file rewritten, made or removed since the question is named | the same for a file made or removed meanwhile
+src/named_test.zig | "npm --prefix=sub ci" | package.json for npm, pnpm, yarn and bun and the makefile for make are looked at too
+src/named_test.zig | "sh <fetch.sh>out; cat out" | the same for a file between two redirects; the lines beside it have a scoped npm path in an option and a file joined to a one-letter option
+tests/tui.py | under the same size and times, are asked about again | what is in the files is compared too, not only size and times
+tests/tui.py | a script rewritten while awl makes its snapshot for /undo is asked about again | the last look comes after the snapshot for /undo; a no then runs nothing
+tests/tui.py | a file that the kernel makes anew at each look needs one yes, and one too big to read is named | files of /proc and /sys do not count; the question names a file that awl does not read
+tests/tui.py | a script whose whole path is too long for awl to look at does not run | a command with a file whose path is too long for awl does not run
+src/named_test.zig | read: what is past 64 MB in all is not read | awl reads up to 64 MB for one look
+src/named_test.zig | by its file system and not by its path | a link into /proc does not count, a file reached through /proc does
+tests/tui.py | fetch: a name that leads to this computer is asked about again with its address; no reaches nothing, yes reaches it | fetch of a name that leads to an address that is not public asks a second time, before it connects, and names the address
+src/tools_test.zig | test "fetch: a name that leads to an address that is not public is asked about again, each address once, and the address shown is the one reached" | fetch connects to the address it named; a redirect within the site whose name leads to another such address asks again; no lookup before the first yes
+src/tools_test.zig | test "fetch: one question for a name with a public address, and for a URL that says localhost or an address itself" | a URL that itself says localhost or an address gets one question
+tests/sandbox.sh | an AGENTS.md linked to a hidden file is not sent to a subagent | an instruction file of the project that leads to a file hidden from the model is not sent
+tests/sandbox.sh | nor at the next start, and awl says so | awl says which AGENTS.md it left out, and why
+tests/sandbox.sh | an AGENTS.md that is a FIFO does not hold up the start | an AGENTS.md that is not a regular file is left out
+tests/sandbox.sh | an AGENTS.md linked to a file of the project is sent | an AGENTS.md linked to a file that commands can read works as before
+tests/sandbox.sh | a project's skill or prompt file linked to a hidden file is not loaded | a project's skill or prompt file that leads to a file hidden from the model is left out
+tests/sandbox.sh | two awls with the same pid and one state folder: each has its own session view | no other awl uses this run's session view, also with the same pid in another container
+tests/sandbox.sh | awl in the user's own ~/.agents: a linked skill is loaded | the user's own skills may be links to anywhere, also when awl runs in ~/.agents
+tests/sandbox.sh | awl in the user's own ~/.config/awl: its linked AGENTS.md is sent, and awl does not say otherwise | the user's own AGENTS.md may be a link to anywhere, also when awl runs in ~/.config/awl
+tests/sandbox.sh | a file system mounted while awl runs is read-only to commands, also a private one, one on it and one in a guarded folder, and ends nothing | a file system mounted while awl runs is read-only to commands outside the folders they may write and in guarded paths, whether it is shared, private or a slave, and goes when it is unmounted
+tests/sandbox.sh | a logout and a login while awl runs: commands keep their own /run/user, and do not see the new one | /run/user stays hidden and writable to commands, and no job ends, when a logout removes the user's folder there and a login makes it again
+tests/sandbox.sh | one in a folder commands could not enter is read-only to the next command after that folder is opened | a file system mounted in a folder that commands cannot enter is looked at again before each command
+src/sandbox.zig | test "lateMount: a mount awl did not ask for is to be read-only outside the folders commands write, whatever its propagation or number" | a mount that was not in the sandbox's table when it started is read-only whatever its propagation, also with the number of one that is gone

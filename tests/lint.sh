@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lint gate: zig fmt, project rules, Zig version pins, arena/LOG.md promises,
+# Lint gate: zig fmt, project rules, Zig version pins,
 # then the shell, Python and workflow linters.
 # Usage: tests/lint.sh [path/to/zig]   (zig build lint passes the running zig)
 # Lint tools come from mise.toml. A missing one is skipped locally and fails under CI=true.
@@ -7,6 +7,8 @@ set -eu
 cd "$(dirname "$0")/.."
 ZIG=${1:-zig}
 rc=0
+parts=$(mktemp)
+trap 'rm -f "$parts"' EXIT
 fail() { echo "LINT FAIL: $*"; rc=1; }
 ok() { echo "ok  $*"; }
 # AWL_LINT_TEST leaves tests out (1: tests/lint_test.sh; rules: the other self-tests too). On CI that is for
@@ -26,7 +28,7 @@ have() {
   return 1
 }
 
-if "$ZIG" fmt --check src build.zig build.zig.zon; then ok "zig fmt"; else fail "zig fmt: run \`zig fmt src build.zig\`"; fi
+if "$ZIG" fmt --check src tests/runner.zig build.zig build.zig.zon; then ok "zig fmt"; else fail "zig fmt: run \`zig fmt src tests/runner.zig build.zig\`"; fi
 
 # `return f() == {}` reads as "return after f" but returns true; in tui.command true
 # means quit (it made /resume quit awl). Write the call, then `return false`.
@@ -47,6 +49,29 @@ if grep -nE 'linux\.(poll|ppoll|nanosleep|clock_nanosleep|epoll_wait|epoll_pwait
 elif grep -nE 'fd = sys\.stdin, \.events|(wait|waitFor)\(sys\.stdin|read\(sys\.stdin,' src/*.zig | grep -vE '^src/main\.zig:|^src/tui\.zig:[0-9]+: +const n = sys\.read\(sys\.stdin, &chunk\) catch 0;'; then
   fail "the terminal is read past src/terminal.zig (use terminal.read and terminal.wait)"
 else ok "a key ends no wait early, and only src/terminal.zig reads the terminal"; fi
+
+# A signal can arrive within a contained call (src/contain.zig): the handler's own panic must end awl, not that call.
+if grep -nE 'fn .*linux\.SIG\b.*callconv\(\.c\)' src/*.zig | grep -vE '^src/contain\.zig:|^src/sys\.zig:[0-9]+:fn nothing\(.*\{\}$'; then
+  fail "a signal handler set as it is (write it as fn (linux.SIG) void and set &contain.handler(it), or handlerWithInfo)"
+else ok "signal handlers go through src/contain.zig"; fi
+
+# After a panic awl writes one fixed text that puts the terminal back, whatever state awl was in: `everything_off` in
+# src/tui.zig. A mode that awl sets anywhere must be set back there, or a crash leaves it on.
+if modes=$(python3 - <<'PY'
+import glob, re, sys
+src = {f: open(f, encoding="utf-8").read() for f in glob.glob("src/*.zig")}
+off = re.search(r"^const everything_off = (.*);$", src["src/tui.zig"], re.M)[1]
+off += re.search(r"^pub const mouse_off = (.*);$", src["src/screen.zig"], re.M)[1] * ("screen.mouse_off" in off)
+back = dict(re.findall(r"\\x1b\[\?(\d+)([hl])", off))
+KEYS = {r"\\x1b\[[>=]\d+(?:;\d+)*u": r"\x1b[<u", r"\\x1b\[>4;": r"\x1b[>4m", r"\\x1b\[\d q": r"\x1b[0 q", r"\\x1b=": r"\x1b>"}  # keyboard modes, the cursor's shape
+bad = set()
+for t in src.values():
+    bad |= {"?" + m for many in re.findall(r"\\x1b\[\?([\d;]+)[hl]", t) for m in many.split(";") if m not in back}
+    bad |= {found for on, end in KEYS.items() if end not in off for found in re.findall(on, t)}
+print(" ".join(sorted(bad)))
+sys.exit(bool(bad))
+PY
+); then ok "a crash leaves no terminal mode on"; else fail "a terminal mode that everything_off in src/tui.zig does not set back: $modes"; fi
 
 # A file's tests run only if main.zig's test block imports it (agent.zig's never ran).
 t=0
@@ -95,9 +120,9 @@ else ok "std lib only, no libc"; fi
 effects=$(python3 - <<'PY'
 import glob, re
 LISTS = {
-    "connect": "dns herdr http listing llm quota tools unixsock",
-    "run": "agents auth docker image listing mcp sandbox selcopy tools tui undo",
-    "write": "agents docker main mcp prompts reads sandbox session summary sys tools tui undo",
+    "connect": "dns ghlogin gitlogin herdr http listing llm quota tools unixsock",
+    "run": "agents auth docker gitlogin image listing mcp sandbox selcopy tools tui undo",
+    "write": "agents docker gitlogin main mcp prompts pushcheck reads sandbox session setup summary sys tools tui undo",
 }
 WHAT = {"connect": "opens a network connection", "run": "starts a program", "write": "writes, creates, renames or deletes a file"}
 NAMES = {
@@ -159,7 +184,7 @@ if git ls-files -ci --exclude-from=.gitignore | grep .; then
   s=1
 fi
 # shellcheck disable=SC2046
-if grep -nIE 'sk-or-v1-[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY' $(git ls-files ':!arena/tasks'); then
+if grep -nIE 'sk-or-v1-[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY' $(git ls-files); then
   fail "a credential-shaped string is tracked (a test value: build it from pieces)"
   s=1
 fi
@@ -173,7 +198,9 @@ if out=$(python3 tests/facts.py --test); then ok "the docs repeat the code's val
 
 # CI runs the end-to-end suite as parts, in jobs of their own: every check is in one, and every part is a
 # job that the merge and the release wait for.
-selftest tests/parts_test.sh "every end-to-end check is in a CI part, every part in a job"
+# Beside the checks below, which take as long; its result is under shellcheck's.
+selftest tests/parts_test.sh "every end-to-end check is in a CI part, every part in a job" >"$parts" &
+parts_pid=$!
 
 # tests/claims.txt: every sandbox promise in the docs names the check that proves it.
 # tests/good.txt: the checks that caught a real mistake, so that none goes unnoticed.
@@ -216,6 +243,15 @@ elif [ -z "$cbase" ]; then echo "skip new comments (no commit shared with main)"
 elif out=$(python3 tests/newcode.py "$cbase" 2>&1); then ok "no new comment, no new ignored error: $out"
 else echo "$out"; fail "new comments or ignored errors in src (tests/newcode.py)"; fi
 
+# No new sleep or real clock in the tests; it names the unit tests that are new in tests/system_tests.txt (tests/testlint.py).
+if [ -z "$cbase" ]; then echo "skip what the tests may not grow by (no main ref)"
+elif out=$(python3 tests/testlint.py "$cbase" 2>&1); then ok "the tests grow no bad habit: $out"
+else
+  while IFS= read -r line; do fail "tests: ${line#testlint: }"; done <<EOF
+$out
+EOF
+fi
+
 if [ ! -s docs/safety.md ]; then
   fail "no docs/safety.md (tests/lint.sh compares it with tests/claims.txt)"
 elif ! grep -q '](docs/safety.md)' README.md; then
@@ -226,34 +262,6 @@ elif [ "$(git show "$cbase:docs/safety.md" 2>/dev/null)" != "$(cat docs/safety.m
   fail "docs/safety.md changed but tests/claims.txt did not: name the check that proves the new promise"
 else ok "docs/safety.md and tests/claims.txt move together"; fi
 
-# arena/LOG.md: a decision that says "next: X" is a promise (the row is a Keep on condition that X
-# gets measured). Four October promises were never followed up. After 14 days the row fails lint:
-# edit its decision cell to say what happened (done: the row that measured it; dropped: why).
-# From day 10 it is named here without failing: twice the deadline passed on main with no
-# commit and main's CI went red; the warning lands in whatever branch runs lint that week.
-if python3 - <<'PY'
-import datetime, re, sys
-today = datetime.date.today()
-stale, soon = [], []
-for n, line in enumerate(open("arena/LOG.md"), 1):
-    if not line.startswith("| 20"):
-        continue
-    cells = line.strip().strip("|").split("|")
-    try:
-        day = datetime.date.fromisoformat(cells[0].strip()[:10])
-    except ValueError:
-        continue
-    age = (today - day).days
-    if re.search(r"\bnext:", cells[-1], re.I) and age >= 10:
-        (stale if age > 14 else soon).append("  line %d (%s, %d days): %s" % (n, day, age, cells[-1].strip()[:100]))
-if soon:
-    print("WARN arena/LOG.md promises that fail lint after day 14 (measure it, or edit the decision cell now):\n" + "\n".join(soon))
-if stale:
-    print("arena/LOG.md promises older than 14 days (edit the decision cell: what happened?):\n" + "\n".join(stale))
-sys.exit(1 if stale else 0)
-PY
-then ok "no arena/LOG.md promise older than 14 days"; else fail "stale promise in arena/LOG.md"; fi
-
 # One author: no commit, tag or commit message names anyone but the project's own identity (GitHub's
 # contributors list is built from them, and only a history rewrite takes a name back out). The same
 # script is the commit-msg and pre-push hook; its own test feeds it each thing it must reject.
@@ -263,6 +271,7 @@ selftest tests/attribution_test.sh "attribution check rejects what it should"
 # changelog/: a file that cannot go into CHANGELOG.md would stop the release
 if python3 scripts/changelog.py --check; then ok "every file in changelog/ can go into CHANGELOG.md"; else fail "a file in changelog/ is not entries (changelog/README.md)"; fi
 selftest tests/changelog_test.sh "the changelog loses no entry"
+selftest tests/cut_release_test.sh "a release is tagged only when it is ready"
 
 if [ "${CI:-}" != true ] && ! cmp -s tests/push_check.sh "$(git rev-parse --git-common-dir)/hooks/awl/push_check.sh"; then
   echo "skip lint and unit tests before a push (not installed, or out of date, in this clone; tests/attribution.sh --install)"
@@ -290,14 +299,16 @@ for v in $(sed -n 's/^| `\(AWL_[A-Z_]*\)` |.*/\1/p' docs/settings.md); do
 done
 [ $d = 1 ] || ok "every AWL_* setting is in docs/settings.md and in awl -h, and every row is a setting"
 
-# arena/tasks and arena/qa hold task fixtures with planted bugs; they are not linted.
-sh_files=$(git ls-files '*.sh' ':!arena/tasks' ':!arena/qa')
-py_files=$(git ls-files '*.py' ':!arena/tasks')
+sh_files=$(git ls-files '*.sh')
+py_files=$(git ls-files '*.py')
 [ -n "$sh_files" ] && [ -n "$py_files" ] || { fail "git ls-files found no scripts"; exit 1; }
 if have shellcheck; then
   # shellcheck disable=SC2086
   if shellcheck -S warning $sh_files; then ok shellcheck; else fail shellcheck; fi
 fi
+wait $parts_pid || true
+cat "$parts"
+if ! grep -qE '^(ok|skip) ' "$parts"; then rc=1; fi # no line at all fails too
 if have ruff; then
   # Pyflakes and syntax errors only: unused names, undefined names, bad imports.
   # shellcheck disable=SC2086
@@ -307,26 +318,27 @@ if have actionlint; then
   if actionlint; then ok actionlint; else fail actionlint; fi
 fi
 
-# The slash commands are written twice in tui.zig: the `commands` table (/help, the Tab picker, the
-# did-you-mean note) and the if-chain in command() that runs them. A command in one and not the
-# other is listed and does nothing, or works and is never shown. An alias is in a row's `.also`.
+# Each row of tui.zig's `commands` table names the function that runs it: /theme is run by cmdTheme, /copy
+# and /copy code by cmdCopy. Zig refuses a row without one, but not a row that names another command's
+# function, nor a function no row names, which is a command that works and can never be reached.
 if python3 - <<'PY'
 import re, sys
 t = open("src/tui.zig", encoding="utf-8").read()
 table = re.search(r"^const commands = \[_\]Cmd\{\n(.*?)^\};", t, re.S | re.M)
-chain = re.search(r"^fn command\(text: \[\]const u8, marked_text: marked\.Text\) \?bool \{\n(.*?)^\}", t, re.S | re.M)
-if not table or not chain:
-    print("  tui.zig: no `const commands = [_]Cmd{` table or no `fn command(text: []const u8, marked_text: marked.Text) ?bool`")
+if not table:
+    print("  tui.zig: no `const commands = [_]Cmd{` table")
     sys.exit(1)
-listed = set(re.findall(r'\.name = "(/[a-z]+)', table.group(1))) | {a for g in re.findall(r"\.also = &\.\{([^}]*)\}", table.group(1)) for a in re.findall(r"/[a-z]+", g)}
-run = set(re.findall(r'(?:eq|startsWith)\(u8, text, "(/[a-z]+)', chain.group(1)))
-bad = ["  %s is in the commands table but command() does not run it" % c for c in sorted(listed - run)]
-bad += ["  %s is run by command() but is not in the commands table" % c for c in sorted(run - listed)]
-if bad or not listed:
+rows = [r for r in table.group(1).splitlines() if r.strip()]
+named = [re.fullmatch(r'    \.\{ \.name = "/([a-z]+)(?: [a-z]+)?",.* \.run = (\w+) \},', r) for r in rows]
+bad = ["  a row this check cannot read: %s" % r.strip() for r, m in zip(rows, named) if not m]
+bad += ["  /%s is run by %s, not by cmd%s" % (m[1], m[2], m[1].capitalize()) for m in named if m and m[2] != "cmd" + m[1].capitalize()]
+made = set(re.findall(r"^fn (cmd[A-Z]\w*)\(", t, re.M))
+bad += ["  %s runs a command that is not in the table" % f for f in sorted(made - {m[2] for m in named if m})]
+if bad or not rows:
     print("\n".join(bad))
-sys.exit(1 if bad or not listed else 0)
+sys.exit(1 if bad or not rows else 0)
 PY
-then ok "every slash command is both listed and run"; else fail "slash commands: the table and command() in tui.zig disagree (see above)"; fi
+then ok "every slash command is both listed and run"; else fail "slash commands: the table and the functions that run them in tui.zig disagree (see above)"; fi
 
 # A unit test with no expectation passes whatever the code does.
 if python3 - <<'PY'
@@ -344,6 +356,7 @@ then ok "every unit test expects something"; else fail "a unit test that cannot 
 # The files a mistake in costs most: the sandbox, credential redaction, auth and TLS. A branch that
 # changes one also changes its proof: the suite that probes it, or a test or expectation in the
 # file itself. (A reviewer reads these diffs first; this puts a check beside each.)
+# Comments that only go, or move within the file, need none.
 if [ -z "$cbase" ]; then
   echo "skip high-risk files vs tests (no main ref)"
 else
@@ -351,6 +364,7 @@ else
   for pair in "src/sandbox.zig:tests/sandbox.sh tests/nosandbox.sh tests/claims.txt" "src/redact.zig:tests/e2e.sh" "src/auth.zig:tests/e2e.sh" "src/tls.zig:tests/e2e.sh"; do
     f=${pair%%:*}
     git diff --quiet "$cbase" -- "$f" && continue
+    python3 tests/newcode.py "$cbase" "$f" && continue
     # shellcheck disable=SC2086 # one path per word
     git diff --quiet "$cbase" -- ${pair#*:} || continue
     git diff "$cbase" -- "$f" | grep -qE '^\+(test "|.*\bexpect)' && continue

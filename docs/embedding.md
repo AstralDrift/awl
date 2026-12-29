@@ -10,7 +10,7 @@ release notes say so.
 
 ## Pin a release
 
-Releases attach `awl-linux-x86_64`, `awl-linux-aarch64` and `SHA256SUMS` (`sha256sum` format).
+Releases attach `awl-linux-x86_64`, `awl-linux-aarch64` (experimental) and `SHA256SUMS` (`sha256sum` format).
 These names and that format are stable. See [Rebuilding a release](releasing.md#rebuilding-a-release)
 to rebuild one and compare. `awl --version` prints one line on stdout and exits 0:
 
@@ -26,17 +26,28 @@ or not, and it does not read stdin. A step that would need a person is refused, 
 the model gets says why (see [Tool results](#tool-results)).
 
 - **stdout**: the model's text. Each reply that has text goes on its own line, and the final reply
-  comes last.
+  comes last. A pipe or a file gets each reply once it is whole, not piece by piece: one that is cut off is asked for again
+  and nothing of it is there. When every try fails, the text of the last one is printed and the run fails. A program that
+  ends awl with SIGTERM or SIGKILL does not get the reply under way. An answer that awl asked the model to go over again ([names in new Go tests](using.md#names-in-new-go-tests)) is not there but on
+  stderr; when no other comes, also when the run then fails, it is printed after all. With `--output-format json`
+  `response` has the answer that stands, and one that was put off is not printed at all: it is in the session file only. awl asks the model to give its
+  answer again in full. A program that kills awl by a time
+  limit of its own may do so while awl waits for that: `AWL_DEADLINE` ends the wait in time.
 - **stderr**: progress for people (tool lines, notes, errors). Not a stable format.
+- **Read both pipes**, or send stderr to a file. While nobody reads a full pipe, awl waits. SIGINT or `AWL_DEADLINE` ends
+  that wait, and what awl still had to write there is lost: for stdout the run fails, for stderr every later message is
+  dropped, the error at the end too.
+- **A closed stdin, stdout or stderr** is `/dev/null` to awl, open for reading only. With stdout closed nobody gets the
+  answer, so the run ends with exit 1.
 - **Exit status**:
 
 | Status | Meaning |
 |---|---|
 | 0 | The model finished: a reply with no tool calls, and stdout took all of it. When only text from before that reply is missing (a disk that was full for a while), a line on stderr says so. |
 | 1 | The run stopped early: it hit the step limit (`AWL_MAX_STEPS`), the model could not be reached or kept failing after retries, or it wrote its tool calls as text three times in a row (the server's tool-call parser did not read them), or three replies in a row were stopped for repeating themselves (`AWL_REPEAT`). At the step limit awl first asks for one last report with tools off. |
-| 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL`, a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, or a session another awl holds. |
+| 2 | Nothing ran: bad arguments (`-h` prints usage and exits 0 on stdout; an unknown flag, `-c` with `-r`, or an empty `-p` prints it on stderr), a bad setting (`AWL_URL`, `AWL_MODE`, a numeric setting that is not a whole number, `AWL_MAX_STEPS=0`), no model at `AWL_URL` and no `AWL_MODEL` (also while the server answers HTTP 503 because it still loads one), a TLS failure, `-c` with no session started in this directory, `-r` of a file awl cannot read, or a session another awl holds. |
 | 130 | SIGINT: the running command was stopped and the run ended. |
-| 134 | awl itself failed (a panic); the message is on stderr. Please report it. |
+| 134 | awl itself failed (a panic); the message is on stderr. The command that ran and the background jobs were stopped. Outside the sandbox (`AWL_SANDBOX=off`) two things can go on: what the command in front had started in a session of its own (`setsid`), and any of them if awl fails again on the way. Please report it. |
 
 awl handles SIGINT only. SIGTERM and SIGKILL end it at once, and the session file then ends wherever
 the run had reached. Background jobs the model started are stopped when awl exits, unless it is
@@ -48,13 +59,14 @@ descriptor you gave awl, so a read of awl's output ends with awl; a small proces
 its log until the job ends (stop it and the job gets a closed pipe). A run that ends any other way (an error, SIGINT, `AWL_MAX_STEPS`,
 `AWL_DEADLINE`, `AWL_BUDGET_TOKENS`) stops its jobs, and so do a sandboxed run, `--bg` and the TUI. Without a
 sandbox, `-p` and `--bg` then also stop what a command left in a session of its own (`setsid`) with its stdout or stderr
-still open. Each process gets SIGTERM once, and SIGKILL if it is still there after half a second.
+still open. awl sends each process SIGTERM once (`timeout` passes it on, so what it runs can get it more than once), and
+SIGKILL if it is still there after half a second.
 
 A log takes 64 MB at most. Of a longer output it keeps the first and the last 32 MB, with the line `[awl: the middle of
 this output is left out here; its last 32 MB follow]` between them. While such an output goes on, its last 32 MB are written
 round and round and put in order at the end; until then the last line of the file says before which byte the newest output
 is. What a full disk does not take is dropped: the job goes on, and the file (once it has room for a line) and the notice of
-the job's end say so. The log of a sandboxed `background: true` job is written by the job itself and has no such limit.
+the job's end say so.
 
 Without a sandbox awl knows such a process only by the output it was given, so these it neither stops nor names:
 
@@ -64,27 +76,31 @@ Without a sandbox awl knows such a process only by the output it was given, so t
   ends normally it says that the job goes on, with its log and no pid;
 - what runs as another user (`sudo`), whose descriptors awl cannot read.
 
-With `AWL_SANDBOX=off` the commands of `awl -p` get descriptors 0, 1 and 2 and no other, so in `awl -p 9<file` a command cannot
-read 9: give it the file's path. That holds for a command that ends in time too: awl cannot know which one will go on (at
-its timeout, or with `&`), nor take a descriptor back from it later.
+awl keeps a descriptor above 2 that you give it, such as a lock, but no program it starts gets it, with or without a sandbox: in
+`awl -p 9<file` a command cannot read 9. Give the file's path instead, also in a setting: a subagent reads `AWL_CA_FILE` too, and
+cannot open `/dev/fd/9`.
 
 ## Environment
 
-awl reads only its environment; it has no config file. An embedder sets:
+awl reads its environment, and the user's [settings file](settings.md#the-settings-file) for what the environment leaves
+out. An embedder sets:
 
 | Variable | Use |
 |---|---|
 | `AWL_URL` | OpenAI-compatible base URL, e.g. `http://127.0.0.1:8080`. awl sends `/v1/models` and `/v1/chat/completions` under it. |
 | `AWL_KEY` | Sent as `Authorization: Bearer <key>`. **When it is set, even to the empty string, awl uses it as is and never sends a key file's.** Unset, awl sends the key in `$HOME/.local/state/omarchy/local-ai/gateway.key`, only when `AWL_URL` is `localhost` or `127.*`. An embedder should always set it. |
-| `AWL_MODEL` | Model name. Unset, awl uses the first model `/v1/models` lists. |
+| `AWL_MODEL` | Model name. Unset, awl uses the first model `/v1/models` lists, and a server that is down or still loading at the start is exit 2 at once. Set, the first request is retried for about 31 s. awl reads the size of the context window only at the start, from the same list, so set `AWL_CTX` too, or start awl once the server is ready (`/health` of llama.cpp). |
+| `AWL_RETRIES` | Leave it unset for a server that may start again during a run: once the run has had a reply, awl then waits for a server that is away as long as `AWL_TIMEOUT` says (600 s by default). Set, it is the exact number of retries. [settings.md](settings.md) has the details. |
 | `AWL_MODE` | `auto` (the default), `ask`, `edits`, `full`, or `plan` (files read-only); the table in [safety.md](safety.md) has what each allows. Under `-p` nobody can approve, so what a mode would ask about is refused: `ask` refuses every command and file change (`not run: ask mode needs…`, `not written: ask mode needs…`), `edits` every command (`not run: edits mode needs…`), every mode but `full` a command with `network: true` and `fetch`, and `plan` runs bash in a sandbox of its own with the project mounted read-only (no background jobs). Use `auto` for unattended runs. |
 | `AWL_MAX_STEPS` | Model replies per run (default 10000, a guard against a run that never ends rather than a budget; set it to cap a run). |
 | `AWL_DEADLINE` | Seconds the run may take, counted from awl's start (also `--deadline S`). Set it a little under your own timeout for awl, so the run ends with its final report instead of being killed: the model sees the time left, is told to wrap up at 80% (`AWL_DEADLINE_WRAP`), and with a tenth of the time left (at most 60 s) no more tools run and awl asks for the report. The run then ends as `deadline` (exit 1). A model request under way at that point is not cut (it is given up `AWL_TIMEOUT` seconds after the deadline when no reply has begun), so leave a margin. Unset: no deadline. |
 | `AWL_BUDGET_TOKENS` | Tokens the run may use, prompts and replies, subagents included (also `--budget-tokens N`). The model sees what is used, is told to wrap up, and awl lowers each request's `max_tokens` so the run ends with its final report inside the limit, as `budget` (exit 1). When not even the first request fits, nothing is sent. `--output-format json` then also has `"budget":{"limit_tokens":N,"used_tokens":M}`, where `used_tokens` counts every request, those of a background subagent that the run's end stops too; `usage` leaves out the final report and failed tries. A `max_tokens` is then sent even with `AWL_MAX_TOKENS=0`. [settings.md](settings.md) says what is estimated. Unset: no limit. |
+| `AWL_APPROVE` | `safe`: a `network: true` command or `fetch` that awl knows to destroy nothing runs, as does such a command under `AWL_MODE=ask` and `edits`; any other is refused as without it, every git command with the network among them (`git fetch`, `pull`, `push`, `clone`: fetch before, or see [safety.md](safety.md#safe-commands-without-a-question)), and the refusal ends with `AWL_APPROVE=safe, … does not cover it: REASON.` `off` or unset: the default. Any other value: exit 2. [safety.md](safety.md#safe-commands-without-a-question) has what it covers. |
 | `AWL_NETWORK` | `off`: a command that asks for the network (`network: true`) is refused at once, with `not run: AWL_NETWORK=off: …` as its result, and `AWL_SANDBOX_NET=on` is ignored. The model is told in its system prompt. Any other value, or unset: the default (no network for commands; under `-p` a `network: true` command is refused because nobody can approve it). |
 | `AWL_SUMMARY` | A file path. When the `-p` run ends, awl writes one JSON object there saying how it went (see [Run summary](#run-summary)). |
 | `HOME` | Where awl looks for the user's files (below). |
 | `XDG_STATE_HOME` | Session files go to `$XDG_STATE_HOME/awl/sessions/`, else `$HOME/.local/state/awl/sessions/`. |
+| `AWL_SETTINGS` | `off`: awl does not read the user's [settings file](settings.md#the-settings-file). Set it for runs that must not depend on the machine they are on. |
 | `XDG_CONFIG_HOME` | User config, else `$HOME/.config`. Must be absolute: a relative one is ignored. In the project, awl makes its `awl` folder there, read-only to commands ([safety.md](safety.md)). |
 
 The model's commands get only the variables on a short allowlist (`envOk` in `src/sandbox.zig`:
@@ -125,7 +141,7 @@ tmux's folder (`/tmp/tmux-<uid>`, made if it is not there) is always such an emp
 terminals outside the sandbox.
 
 Under `/run` awl hides every socket the user running it could connect to, at `/run/NAME` down to
-`/run/A/B/C/NAME` (and all of `/run/user/<uid>`): the host's services, such as docker, the system bus,
+`/run/A/B/C/NAME` (and all of `/run/user`): the host's services, such as docker, the system bus,
 systemd-resolved (which answers DNS for a command that has no network), tailscaled, cups, a database's
 socket. A link there to a socket kept outside `/run` and `/tmp` hides that socket, and a folder the user
 can enter but not list, or that holds nothing but sockets, is hidden whole (unless `AWL_SANDBOX_SOCKETS`
@@ -186,7 +202,7 @@ the run's own exit status stands. Without the variable nothing is written. Field
 | `status` | `done` (exit 0), `step_limit` (exit 1), `deadline` (exit 1), `budget` (exit 1), `error` (exit 1 or 2), `cancelled` (exit 130). |
 | `exit` | The exit status, as in the table above. |
 | `steps` | Model replies received. |
-| `tool_calls` | An object: tool name (as the model wrote it, unknown names included, cut at 32 bytes) to how many times it was called. Past 16 different names, the last entry counts all the others under the latest one's name. |
+| `tool_calls` | An object: tool name (as the model wrote it, unknown names included, cut at 32 bytes) to how many times it was called. |
 | `commands` | One object per `bash` call, in order: `command` (the command string, or `null` when the arguments were not valid) and exactly one outcome: `exit` (code), `timed_out: true`, `interrupted: true`, `background` (the job number: started as a job, or moved to one at its timeout), or `not_run` (the first line of the refusal the model got, at most 300 bytes; see [Tool results](#tool-results)). An `AWL_PLAN` step has `then` (its number, from 1) after `command`, and follows its call's entry; `tool_calls` counts it as a `bash` call. |
 | `files_written` | Paths `write` and `edit` changed, as the model wrote them (usually relative to the working directory), each once, in first-change order; at most 64, each at most 200 bytes. Files commands changed are not known. |
 | `session` | The session file's path. |
@@ -237,18 +253,18 @@ may appear; a changed or removed one is a breaking change.
 | `start` | Once per process that writes to the file. `how`: `new`, `resume` (`-c`, `-r`) or `rewind`. `version`, `commit` (7 digits or `unknown`), `pid`, `ui` (`print` for `-p`, `tui`, `bg` for a background agent, `sub` for a subagent), `endpoint` (scheme and host only: no path, query or key), `cwd` (the folder this process runs in), `model`, `profile` (the per-model profile's match, `file`, `off` or `none`), `mode`, `sandbox` (`on`, `off`, `missing`), `network` (`ask`, `on`, `off`), `context` (`fresh`, `compact`), `window` (tokens, 0 unknown, as it is in the TUI with `AWL_MODEL` set: the server is still being asked), `system_bytes`, `elide` (`on`, `off`), `reset_at` (percent), in a git repository `git_branch` (empty when detached) and `git_commit`, and last `instructions`: an array of what the model was given or not ([log.md](log.md)), each `as`, `file`, `bytes`, `state` (`sent`, `out`), and `why`, `hash`, `found`, `listed`, `names` where they apply. |
 | `prompt` | `by`: `user`, `steer`, `parent` (a subagent's, from the agent that started it), or `awl` (a note awl wrote to the model). `note_lines`: how many lines at the start of the message are a note of awl's, before the user's words. |
 | `typed` | Right after a user message from the TUI, for `/rewind`. `typed`: the prompt as it stood in the input line. In it U+001D, U+001E and U+001F stand for an `@`, `!` and `/` that were pasted, and U+001C stands before and after a long paste. |
-| `request` | One model request; a retry is its own record. `t` is when it was sent, `ms` how long it took, `ttft_ms` how long until the first thinking, text or call arrived and `last_ms` until the last one (when none did: `"ttft_ms":null` and no `last_ms` on a reply; neither key on a failed request with no token, or on a record from before awl kept them), `model` the model asked. `in`, `out`, `cached`: tokens as the server counted them, or bytes / 4 with `estimated: true`. `reasoning_tokens`: of `out`, the reasoning tokens, when the server counts them; `reasoning_hidden: true` when it streamed less than a byte of reasoning per token, so `ttft_ms` is the first visible token, not the first generated. `purpose`: `summary` or `report` when it was not a step. On failure: `error` (awl's error name), and for a server's answer `http` and `detail`; no assistant message follows. |
+| `request` | One model request; a retry is its own record. `t` is when it was sent, `ms` how long it took, `ttft_ms` how long until the first thinking, text or call arrived and `last_ms` until the last one (when none did: `"ttft_ms":null` and no `last_ms` on a reply; neither key on a failed request with no token, or on a record from before awl kept them), `model` the model asked. `in`, `out`, `cached`: tokens as the server counted them, or bytes / 4 with `estimated: true`. `reasoning_tokens`: of `out`, the reasoning tokens, when the server counts them; `reasoning_hidden: true` when it streamed less than a byte of reasoning per token, so `ttft_ms` is the first visible token, not the first generated. `purpose`: `summary`, `report` or `ask` (the user asked about a call that waits for a yes) when it was not a step. On failure: `error` (awl's error name), and for a server's answer `http` and `detail`; no assistant message follows. |
 | `tool` | `t` when the call started, `ms` until its result (a wait for approval included), `tool`, `id` (its result's `tool_call_id`; left out over 256 bytes), `status`, and where they apply `exit` (bash exit code), `job` (the background job it became; on an `agent` call, the background agent), `net: true` (ran with the host network), `then` (an `AWL_PLAN` step of the bash call before it, its number from 1: such a record comes after its call's result, which holds the step's output, and no message of its own follows it), `by` (who decided: `user`, `mode`, `prefix`, `env`, `no_terminal`, `sandbox`, `awl`), `tree_before` and `tree_after` (bash, where awl took a snapshot around it: git tree ids; equal when no file in them changed: files git ignores, in a nested repository or over 16 MB are not in them). |
-| `approval` | A question to the user and the answer (never under `-p`): `for` (`command`, `file`, `guarded`, `network`, `mcp`), `answer` (`yes`, `no`, `always`, `prefix`, `stop`), `prefix`, `ms` waited, `by`. |
+| `approval` | A question to the user and the answer (never under `-p`): `for` (`command`, `file`, `guarded`, `network`, `mcp`, `plan`: the model's plan, where `yes` also writes a `mode` record; `question`: a question of the model's, whose `answer` is `answered` or `stop`), `answer` (`yes`, `no`, `always`, `prefix`, `stop`), `prefix`, `ms` waited, `asked` (how often the user asked the model about it, when they did), `by`. |
 | `job` | awl saw a background job or agent end: `job`, `agent: true` for an agent, `end` (`exited`, `stopped`), `exit`. |
-| `undo` | `/undo`, or `/rewind` with files, put `files` files back. |
+| `undo` | `/undo`, or `/rewind` with files, put `files` files back. `plus` and the rest as in `end`. |
 | `shell` | The user ran a `!` command: `ms`, `ok`. Never the command itself: that is only in the next prompt, when there is one. |
 | `mode` | `mode` (`ask`, `edits`, `auto`, `full`, `plan`), `by` (`user`, `approval`). |
 | `model` | A `/model` or Ctrl-P switch: `from`, `to`, `step` (model replies so far). |
 | `text_call` | The model's reply wrote a tool call as text (the server's tool-call parser missed it), so nothing ran and awl asked for the call again: `format` (`tool_call`, `tool_call+glm`, `tool_call+function`, `tool_calls+args`, `function` or `json`) and `name` (the tool it named). The `prompt` record of awl's note follows. |
-| `repeat` | A reply was stuck repeating itself (`AWL_REPEAT`): awl stopped it, kept it up to the repeated block's first copy, and told the model to go on: `in` (`reasoning`, `content`, `bash` or `args`. An oversized repeating bash command, or a call whose arguments repeat for 256 KB, drops the whole batch before dispatch) and `block` (the repeated block's length in bytes). The `prompt` record of awl's note follows. |
+| `repeat` | A reply was stuck repeating itself (`AWL_REPEAT`): awl stopped it, kept it up to the repeated block's first copy, and told the model to go on: `in` (`reasoning`, `content`, `bash` or `args`. An oversized repeating bash command, or a call whose arguments repeat for 16 KB in `bash` (256 KB in other tools, and for equal rows) or up to the token limit, drops the whole batch before dispatch) and `block` (the repeated block's length in bytes). The `prompt` record of awl's note follows. |
 | `context` | `action`: `elide` (`outputs` cut from what is sent), `reset` or `summary` (`dropped` messages); `tokens` estimated afterwards. |
-| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`, `deadline`, `budget`), `ms`, `error` when it failed. |
+| `end` | A run ended: `outcome` (`done`, `cancelled`, `failed`, `max_steps`, `deadline`, `budget`), `ms`, `error` when it failed. Not from plain `awl -p`: `plus` and `minus` (lines that `write` and `edit` added and removed in this conversation so far), and where they apply `plan_done` and `plan_of` (the checklist's items), `ctx` and `ctx_of` (tokens in the context, and its size), `branch`, `pr` (the link of the pull request a command opened). |
 
 `status`: `ok`, `failed` (a bash exit code ≠ 0 is in `exit`; another tool's error is in its result),
 `timeout`, `background`, `interrupted`, `refused`, `declined`, `invalid`, `unknown`, `skipped`, `cut`.
@@ -272,7 +288,7 @@ in Harbor). See [log.md](log.md#atif).
 ## Tool results
 
 The tools are `read`, `write`, `edit`, `bash`, `fetch`, `todo` and `agent` (a subagent in plan mode whose final reply is the result: its commands cannot write the project or the session files, but can write `/tmp`, the build caches and `AWL_SANDBOX_WRITE`; [using.md](using.md#subagents)); the model searches through `bash`.
-`advisor`, `agy`, `quota` and the tools of MCP servers are there too when they are set up. A call to a name that is not one
+`advisor`, `agy`, `quota` and the tools of MCP servers are there too when they are set up. The terminal UI has `propose_plan` and `question` as well ([using.md](using.md#plan-mode)); `awl -p` never does. A call to a name that is not one
 of the run's tools gets a result starting `unknown tool: NAME` (for `grep` and `find`, tools until
 2026-12, it goes on to point at bash; for any other, it lists the tools). The calls of one reply run one at a time, in call order, except `agent` calls next to each other, which start together after the calls before them. A `bash` call's arguments are `command`, plus optional `timeout` (seconds, default 120), `background` and `network` (booleans), and with `AWL_PLAN=on` `then` (planned steps: their results follow the call's, each under `\n\n[then N: COMMAND]\n`, and a stop ends with `[then N not run: …]`; [using.md](using.md#planned-steps-awl_plan)).
 
@@ -287,10 +303,10 @@ when the cut is inside one line); A and B are line numbers in LOG, which holds t
 | `\n[exit N]` | Exited with code N ≠ 0 (128 + signal number if killed by one). May be followed by hint lines `[PATH does not exist. …]`. |
 | `(no output)` | Exited 0 and printed nothing. Exit 0 with output has no marker. |
 | `\n[still running after N s: it continues as background job J (pid P); its output goes on in LOG. …]` | Still running at its timeout: it was not stopped, and goes on as background job J (see below). No exit status yet. When the command closed its output or sent it elsewhere (`exec >FILE 2>&1`), `it closed this output or sent it elsewhere, so LOG gets no more of it` stands in place of `its output goes on in LOG`. |
-| `\n[a process it started in the background still has this output open: what it writes goes on in LOG (background job J). …]` | Exited (any exit code is shown above it, `(no output)` is not), but something it started with `&` still has its stdout or stderr open (a server, or a quiet `sleep 60 &`). awl keeps reading that output into LOG, so the process does not stall on a full or closed pipe; it is job J (see below). However many there are, they take none of the 16 places for background jobs. awl stops its process group on exit, but not after a normal end of `awl -p` with `AWL_SANDBOX=off`. Not under `AWL_SANDBOX=docker`, where output written after the command exits is not kept. |
+| `\n[a process it started in the background still has this output open: what it writes goes on in LOG (background job J). …]` | Exited (any exit code is shown above it, `(no output)` is not), but something it started with `&` still has its stdout or stderr open (a server, or a quiet `sleep 60 &`). awl keeps reading that output into LOG, so the process does not stall on a full or closed pipe; it is job J (see below). However many there are, they take none of the 16 places for background jobs. awl stops what is in the command's process session on exit, but not after a normal end of `awl -p` with `AWL_SANDBOX=off`. Not under `AWL_SANDBOX=docker`, where output written after the command exits is not kept. |
 | `\n[timed out after N s; process group killed]` | Still running at its timeout and stopped: in Plan mode with the sandbox on, with the network allowed for this one command, or with no log file to go on in (`/tmp` cannot be written). No exit status. |
 | `\n[interrupted by user]` | Stopped by SIGINT. No exit status. |
-| `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). `\n[ran with network, allowed by full access mode]` under `AWL_MODE=full`. |
+| `\n[ran with network, approved by the user for this command only]` | Ran with the host network (TUI only). `\n[ran with network, allowed by full access mode]` under `AWL_MODE=full`, `\n[ran with network, allowed by the user's setting for commands that destroy nothing]` because of `AWL_APPROVE=safe`. |
 
 A background command's result is `started background job N (pid P); output goes to /tmp/awl-…log. …`.
 When a background job ends, the next tool result starts with one line per finished job:
@@ -343,13 +359,17 @@ A call that did not run has one of these results instead. Each opening is stable
 
 | Result starts with | Cause |
 |---|---|
-| `not run: ` | Refused before it started. Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…` (with `AWL_SANDBOX=on`; unset, `-p` stops before its first request instead, see [Environment](#environment)). |
+| `not run: ` | Refused before it started, such as a command over 128 KB, which Linux does not start (`not run: this command is N bytes long…`). Under `-p`: `not run: the network is off in the sandbox and only the user can approve…` or, with `AWL_NETWORK=off`, `not run: AWL_NETWORK=off: …` for `network: true`; `not run: the sandbox did not start: …` or `not run: awl runs the model's commands in a bubblewrap sandbox and /usr/bin/bwrap is missing…` (with `AWL_SANDBOX=on`; unset, `-p` stops before its first request instead, see [Environment](#environment)). |
 | `[not run: ` | The reply was cut off by the token limit inside this call, or (`[not run: the run's deadline is near`) the run reached the point where its deadline stops its tools (`AWL_DEADLINE`). |
 | `[skipped: ` | An earlier call in the same reply was interrupted. |
 | `not read: ` | `read` of a path the sandbox hides from the model. |
 | `not written: ` | `write`/`edit` outside the sandbox's writable paths, or to a guarded file (`.git/config`, `.git/hooks`, `AGENTS.md`, `GEMINI.md`, `.agents`, and the others [safety.md](safety.md) lists) with nobody to approve. |
 | `invalid arguments for ` | Arguments were not JSON, or a field was missing or of the wrong type. |
 | `Plan mode: ` | `AWL_MODE=plan` and the call would change a file. A plan-mode bash command that writes to the project gets the shell's own `Read-only file system` error instead. |
+| `not asked: ` | `propose_plan` or `question` was not put to the user: Plan mode is off (for a plan), there is no terminal, or the plan or question breaks its limits. |
+| `The user answered: ` | `question`: the option picked, or the words typed. |
+| `The user approved the plan` | `propose_plan`: a yes. Plan mode is off from here on; the plan follows when the user edited it. |
+| `The user did not approve the plan` | `propose_plan`: a no, followed by what the user wants changed when they said it. |
 | `too many background jobs` | 16 already run. |
 | `The user declined` | A person said no (TUI and background agents only, never `-p`). |
 | `unknown tool: ` | The model named a tool awl does not have. |

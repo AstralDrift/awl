@@ -5,7 +5,6 @@
 //! a command with the network is (tools.zig: mcpApproved), why AWL_NETWORK=off starts none, and
 //! why awl reads configs and finds programs only where the model's commands cannot write.
 //!
-//! Config, the shape Claude Desktop, Cursor and others use:
 //!   {"mcpServers": {"NAME": {"command": "npx", "args": ["-y", "pkg"], "env": {"K": "V"}}}}
 //! from AWL_MCP (a file, or off), else $XDG_CONFIG_HOME/awl/mcp.json (~/.config/awl/mcp.json). A
 //! project's .agents/mcp.json is not read: its servers would run the project's code (a script, its
@@ -189,11 +188,57 @@ pub noinline fn load(root: []const u8) void {
             note("AWL_MCP must be an absolute path or off, not \"{s}\"", .{v});
         } else if (!sandbox.plainFile(v)) {
             note("AWL_MCP={s} is not a file: no server starts", .{v});
+        } else if (!sys.exists(v)) {
+            note("AWL_MCP={s} is not there: no server starts", .{v});
         } else readFile(v);
         return;
     };
     const user = userPath(&pb);
     if (user.len > 0 and sys.exists(user)) readFile(arena().dupe(u8, user) catch return); // (no arena for no config)
+}
+
+pub fn addFromEditor(wanted: []const u8) void {
+    if (off_why.len > 0) return;
+    const a = arena();
+    var list_of = J.open(a, wanted, true) orelse return;
+    while (list_of.item()) |s| {
+        const name = nameFor(a, str(a, get(a, s, "name")) orelse continue) orelse continue;
+        var text = Buf.init(2 * s.len + 1024);
+        defer text.free();
+        text.add("{\"mcpServers\":{");
+        bufm.str(&text, name);
+        text.add(":{");
+        for ([_][]const u8{ "command", "args", "type" }, [_][]const u8{ "null", "[]", "\"stdio\"" }) |key, default| {
+            bufm.str(&text, key);
+            text.byte(':');
+            text.add(get(a, s, key) orelse default);
+            text.byte(',');
+        }
+        text.add("\"env\":{");
+        var vars = J.open(a, get(a, s, "env") orelse "[]", true);
+        var k: usize = 0;
+        while (if (vars) |*x| x.item() else null) |v| : (k += 1) {
+            if (k > 0) text.byte(',');
+            text.add(get(a, v, "name") orelse "\"\"");
+            text.byte(':');
+            text.add(get(a, v, "value") orelse "\"\"");
+        }
+        text.add("}}}}");
+        parse(a, "/the editor", a.dupe(u8, text.items()) catch return);
+    }
+    for (servers[0..n_servers]) |s| if (s.state == .failed) note("{s} does not start: {s}", .{ s.name, s.why });
+}
+
+fn nameFor(a: std.mem.Allocator, given: []const u8) ?[]const u8 {
+    const name = a.dupe(u8, given[0..@min(given.len, 32)]) catch return null;
+    for (name) |*c| if (!std.ascii.isAlphanumeric(c.*) and c.* != '-' and c.* != '_') {
+        c.* = '-';
+    };
+    for (servers[0..n_servers]) |s| if (std.mem.eql(u8, s.name, name)) {
+        note("server {s} of the editor skipped: there is one of that name", .{name});
+        return null;
+    };
+    return name;
 }
 
 fn userPath(b: []u8) []const u8 {
@@ -210,16 +255,21 @@ pub noinline fn replaceable(p: []const u8) ?[]const u8 {
 }
 
 var user_b: [4200]u8 = undefined;
+var settings_b: [4200]u8 = undefined;
+var home_settings_b: [4200]u8 = undefined;
 /// The configs hold tokens: hidden from commands and read whether or not servers start (-p,
 /// AWL_NETWORK=off, a subagent), and awl's settings locked. Before the sandbox's first command.
 pub fn hide() void {
     if (sys.getenv("AWL_MCP")) |v| if (v.len > 0 and v[0] == '/' and sandbox.plainFile(v)) {
-        sandbox.hideSecret(0, v);
+        sandbox.hideSecret(.named_mcp, v);
     };
     const user = userPath(&user_b);
     if (user.len > 0) {
-        sandbox.hideSecret(1, user);
+        sandbox.hideSecret(.mcp, user);
         sandbox.showConfig(std.fs.path.dirname(user) orelse "");
+    }
+    for ([_]sandbox.Own{ .settings, .home_settings }, [_][]const u8{ sys.configPath(&settings_b, "awl/settings"), sys.homeConfig(&home_settings_b, "awl/settings") }) |which, p| {
+        if (p.len > 0) sandbox.hideSecret(which, p);
     }
     _ = sandbox.lockSettings();
 }
@@ -267,7 +317,7 @@ fn parse(a: std.mem.Allocator, path: []const u8, text: []const u8) void {
     // where its servers run: not awl's working directory (python -m, npx, node_modules/.bin look there)
     var rb: [4096]u8 = undefined;
     const cwd = a.dupeZ(u8, std.fs.path.dirname(sandbox.resolve(path, &rb)) orelse "/") catch return;
-    tmp_sub = std.fmt.bufPrint(&tmp_b, "/mcp-tmp-{d}-{x}", .{ linux.getpid(), sys.nowNs() & 0xffffff }) catch tmp_sub;
+    if (tmp_sub.ptr != &tmp_b) tmp_sub = std.fmt.bufPrint(&tmp_b, "/mcp-tmp-{d}-{x}", .{ linux.getpid(), sys.nowNs() & 0xffffff }) catch tmp_sub;
     while (o.entry()) |e| {
         const c = e.v;
         if (std.mem.eql(u8, get(a, c, "disabled") orelse "", "true")) continue;
@@ -462,7 +512,7 @@ fn links(p: []const u8, record: bool, what: []const u8) ?[]const u8 {
                 var eb: [8400]u8 = undefined;
                 const e = std.fmt.bufPrint(&eb, "{s}\t{s}\n", .{ q, lb[0..n] }) catch continue;
                 // the records kept: not those whose link's folder is gone (an old project, a test)
-                const nb = watch_buf.?[watch_cap..];
+                const nb = watch_buf.items()[watch_cap..];
                 var k: usize = 0;
                 var it = std.mem.splitScalar(u8, old, '\n');
                 while (it.next()) |l| {
@@ -500,13 +550,12 @@ fn watchFile(i: usize, b: []u8) []const u8 {
 }
 
 const watch_cap = 1 << 20;
-var watch_buf: ?[]u8 = null; // a file read whole, then what is written back: watch_cap + a line
+var watch_buf = Buf.init(2 * watch_cap + 8400); // a file read whole, then what is written back: watch_cap + a line
 /// A watch file whole; "" when there is none (or no such place).
 fn readWatch(w: []const u8) error{Unreadable}![]const u8 {
     if (w.len == 0) return "";
-    const b = watch_buf orelse std.heap.page_allocator.alloc(u8, 2 * watch_cap + 8400) catch return error.Unreadable;
-    watch_buf = b;
-    const t = sys.readFile(w, b[0 .. watch_cap + 1]) catch |e| return if (e == error.NotFound) "" else error.Unreadable;
+    _ = watch_buf.extend(watch_buf.cap);
+    const t = sys.readFile(w, watch_buf.items()[0 .. watch_cap + 1]) catch |e| return if (e == error.NotFound) "" else error.Unreadable;
     return if (t.len > watch_cap) error.Unreadable else t;
 }
 
@@ -637,10 +686,10 @@ const loaders = [_][]const u8{ "AWL_", "PYTHON*", "VIRTUAL_ENV", "CONDA_PREFIX",
 /// awl's environment without `loaders` and without a variable that names a place the model's
 /// commands can write (an absolute path in it, or in one of its `:` parts; HOME aside), with the
 /// server's own `env` over it. Runs in the child, before exec.
-fn envFor(env: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+fn envFor(env: []const [*:0]const u8, room: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+    const buf = sys.envInChild(room, sys.envp.len + env.len + 1);
     var n: usize = 0;
     outer: for (sys.envp) |e| {
-        if (n + env.len + 1 >= buf.len) break;
         const es = std.mem.span(e);
         const eq = std.mem.indexOfScalar(u8, es, '=') orelse es.len;
         const k = es[0..eq];
@@ -664,7 +713,6 @@ fn envFor(env: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0
         n += 1;
     }
     for (env) |o| {
-        if (n + 1 >= buf.len) break;
         buf[n] = o;
         n += 1;
     }
@@ -794,7 +842,8 @@ fn cancelled(s: *Server) void {
 /// Wait for every server started to answer initialize, then ask each for its tools. Once; a server
 /// that fails is stopped, and why is noted (once, through ui.note, and in /mcp). The servers boot
 /// together, so each step's time limit is one for all; a server that answered meanwhile counts.
-pub fn ready() void {
+pub fn ready() bool {
+    const was_pending = pending;
     if (pending) {
         pending = false;
         defer scratchFree();
@@ -810,11 +859,13 @@ pub fn ready() void {
         deadline = sys.nowNs() + timeout_ms * std.time.ns_per_ms;
         for (servers[0..n_servers], 0..) |*s, i| if (s.state == .starting) list(s, i, deadline);
     }
+    sys.interrupt_taken = false;
     if (notes.len > notes_shown) {
         const ui = @import("ui.zig");
         ui.note("{s}", .{ui.eachLine(std.mem.trimEnd(u8, notes.items()[notes_shown..], "\n"))});
         notes_shown = notes.len;
     }
+    return !was_pending or !interrupted;
 }
 
 /// Has every server starting written something (its answer, or its end), within `ms`?
@@ -1358,6 +1409,19 @@ test "program: a command on PATH the model's commands can write is skipped" {
     try tst.expectError(error.Writable, program(fba_.allocator(), "sh", dir));
 }
 
+test "envFor: a server gets every variable, and its own env, however many there are" {
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    var src: [1500][*:0]const u8 = @splat("X=1");
+    src[src.len - 1] = "LAST=1";
+    sys.envp = &src;
+    var buf: [1024]?[*:0]const u8 = undefined;
+    const got = std.mem.span(envFor(&.{"TOKEN=t"}, &buf));
+    try tst.expectEqual(src.len + 1, got.len);
+    try tst.expectEqualStrings("LAST=1", std.mem.span(got[got.len - 2].?));
+    try tst.expectEqualStrings("TOKEN=t", std.mem.span(got[got.len - 1].?));
+}
+
 test "envFor: awl's environment without AWL_* and code-loading variables, the server's env over it" {
     const saved = sys.envp;
     defer sys.envp = saved;
@@ -1605,7 +1669,15 @@ test "a real server: start, list, call, a crash reported; stop leaves no process
     // pending, so it stays blocked
     var set = linux.sigemptyset();
     linux.sigaddset(&set, .PIPE);
-    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, null);
+    var mask: linux.sigset_t = undefined;
+    _ = linux.sigprocmask(linux.SIG.BLOCK, &set, &mask);
+    defer {
+        const ignored = linux.Sigaction{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+        var act: linux.Sigaction = undefined;
+        _ = linux.sigaction(.PIPE, &ignored, &act);
+        _ = linux.sigprocmask(linux.SIG.SETMASK, &mask, null);
+        _ = linux.sigaction(.PIPE, &act, null);
+    }
     var xb: [64]u8 = undefined;
     const xdg = try std.fmt.bufPrintZ(&xb, "XDG_STATE_HOME=/tmp/awl-mcp-st-{d}", .{linux.getpid()});
     const e = [_][*:0]const u8{ "PATH=/usr/bin:/bin", xdg.ptr };
@@ -1627,7 +1699,7 @@ test "a real server: start, list, call, a crash reported; stop leaves no process
     parse(fb.allocator(), "t.json", "{\"mcpServers\":{\"t\":{\"command\":\"sh\",\"args\":[\"-c\"," ++ "\"" ++ comptime jsonEsc(script) ++ "\"]}}}");
     start();
     try tst.expect(pending);
-    ready();
+    _ = ready();
     try tst.expect(servers[0].state == .ready);
     try tst.expectEqual(@as(?usize, 0), tool("t__echo"));
     var o = Buf.init(1 << 20);

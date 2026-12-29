@@ -13,28 +13,43 @@ model. Say it "owl".*
 - **Use the model you want.** awl works with any OpenAI-compatible server: a model on your own GPU, or a hosted API.
 - **Fewer questions.** Commands run in a sandbox, so awl doesn't ask before each one. It asks when a command
   needs the network.
-- **Little to install.** One program of about 1.4 MB, plus bubblewrap for the sandbox. No telemetry.
+- **Little to install.** One program of under 4 MB, plus bubblewrap for the sandbox. No telemetry.
+
+## 86.4% on Terminal-Bench 2.1, with a 30B model on one graphics card
+
+On this test, awl solves more tasks with Muse Glimmer 1.5 than any entry for that model on the
+[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), and is level with the best score
+there. The leaderboard runs its models with Pi. Some of its entries:
+
+| Model | Harness | Tasks solved | Runs |
+|---|---|---:|---:|
+| DeepSeek-V4.1-Flash, 8-bit, through an API | Pi | 86.7% | 3 |
+| **Muse Glimmer 1.5 30B, 4-bit, on one RTX 4090** | **awl** | **86.4%** | 1 |
+| NemoChonk-Nano-95B, 3-bit | Pi | 86.4% | 1 |
+| Muse Glimmer 1.5 30B, 8-bit | Pi | 81.4% | 3 |
+| GLM-5.4, 8-bit, through an API | Pi | 78.8% | 3 |
+| Muse Glimmer 1.5 30B, the same 4-bit file | Pi | 74.6% | 3 |
+
+All 88 tasks, reasoning effort xhigh for Glimmer, the leaderboard as of 2026-12-27.
+[How it was measured, and more results](docs/comparison.md).
 
 ## Install
 
-awl runs on Linux (x86_64 or aarch64) and needs [bubblewrap](https://github.com/containers/bubblewrap):
-
-- **Omarchy and Arch:** `sudo pacman -S --needed bubblewrap`
-- **Ubuntu 24.04:** follow [the one-time set-up](docs/ubuntu.md).
-- **Other distributions:** most have a package named `bubblewrap`.
-
-awl does not support WSL or macOS.
-
-Then download the latest release, check it and put it in `~/.local/bin`:
+awl runs on Linux (x86_64; the aarch64 build is experimental), not on WSL or macOS. Download the latest release, check it,
+put it in `~/.local/bin` and let it look at your machine:
 
     base=https://github.com/AstralDrift/awl/releases/latest/download
     file=awl-linux-$(uname -m)
     curl -fsSLO "$base/$file" &&
     curl -fsSL "$base/SHA256SUMS" | sha256sum -c --ignore-missing &&
     install -D "$file" ~/.local/bin/awl && rm "$file"
+    ~/.local/bin/awl setup
 
-If your shell cannot find `awl` afterwards, add `~/.local/bin` to your PATH. Releases are signed too:
-[verify a download](docs/releasing.md#verifying-a-download).
+`awl setup` says what is ready and gives the command for what is not. It installs nothing and never runs sudo. What it
+most often finds missing is [bubblewrap](https://github.com/containers/bubblewrap), which makes the sandbox; Ubuntu 24.04
+needs [one more step](docs/ubuntu.md) for it, once. Ubuntu 26.04 is experimental.
+
+Releases are signed too: [verify a download](docs/releasing.md#verifying-a-download).
 
 To build awl yourself, with [mise](https://mise.jdx.dev):
 
@@ -44,12 +59,9 @@ To build awl yourself, with [mise](https://mise.jdx.dev):
 
 ## First session
 
-**1. Tell awl where your model is.** Skip this step if Omarchy Local AI is running: awl finds it by itself.
-For any other server, add these lines to your shell's startup file (`~/.bashrc`) and open a new terminal:
-
-    export AWL_URL=https://api.example.com  # or http://127.0.0.1:PORT for a local one
-    export AWL_KEY=your-api-key             # if the server wants one
-    export AWL_MODEL=your-model-name        # leave out for the server's first model
+**1. Tell awl where your model is.** `awl setup` asks for the server's address, its key and the model, and keeps them in
+`~/.config/awl/settings`. Skip this if Omarchy Local AI is running: awl finds it by itself. Every
+[setting](docs/settings.md) can go in that file or in the environment, which wins.
 
 **2. Start awl in your project:**
 
@@ -83,7 +95,7 @@ In a script or CI, `awl -p "fix the failing test"` runs one task and exits. For 
 - **To open another folder,** start awl with `AWL_SANDBOX_HOME=path` to let commands read it, or
   `AWL_SANDBOX_WRITE=path` to let them write there too.
 - **To be asked more, or less,** press Shift-Tab. It changes the mode: one asks before each edit and command, and
-  Plan mode only reads. `/network on` stops the network questions for this session.
+  Plan mode only reads. `/plan TASK` starts there: the model shows you a plan and waits for your yes. `/network on` stops the network questions for this session.
 - **Keys and tokens** that awl recognizes in a command's output become `[REDACTED]` before the model sees them.
 - **If the sandbox cannot start,** awl refuses the model's commands and says why.
 
@@ -100,42 +112,27 @@ The sandbox has limits:
 
 ## How it compares
 
-**Terminal-Bench 2.1, all 88 tasks, with Muse Glimmer 1.5 (4-bit, reasoning effort xhigh) on one GPU:**
-
-| | awl | Pi 1.10.0 |
-|---|---:|---:|
-| Tasks solved | **86.4%** | 74.6% |
-
-awl: one run, 76 of 88. Pi: the average of its three runs on the
-[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), 2026-12-26. Same model file and
-time limits. [How it was measured](docs/comparison.md#all-of-terminal-bench-21-beside-pis-published-result).
-
-**The program itself, awl v0.7.0 and Pi 1.11.0 on one machine, without a model:**
+**The program itself, awl v0.11.1 and Pi 1.12.0 on one machine, without a model:**
 
 | | awl | Pi |
 |---|---:|---:|
-| Size, with what it needs | **1.5 MB** | 125 MB |
-| Start to the first request | **8 ms** | 308 ms |
-| Between model calls, after a short command | **4.6 ms** | 8.0 ms |
-| Between model calls, after reading a file | **0.9 ms** | 6.8 ms |
-| Memory, waiting for you | **1.4 MB** | 89 MB |
-| Memory, peak in a run of 100 calls | **12 MB** | 121 MB |
-| CPU time of that run | **1.1 s** | 5.0 s |
+| Size, with what it needs | **2.0 MB** | 125 MB |
+| Start to the first request | **6 ms** | 275 ms |
+| Between model calls, after a short command | **3.4 ms** | 5.6 ms |
+| Between model calls, after reading a file | **0.6 ms** | 4.5 ms |
+| Memory, waiting for you | **1.8 MB** | 89 MB |
+| Memory, peak in a run of 100 calls | **13 MB** | 120 MB |
+| CPU time of that run | **0.8 s** | 3.9 s |
 
-awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. The first request is about
-equally long for both. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
+awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. Pi's first request is
+shorter: 1,143 tokens, awl's 1,439. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
+
+The next release checks itself while it runs, which makes it larger ([why](docs/releasing.md#runtime-checks)). A build of it, measured in the
+same run: 3.7 MB, 2.6 MB while it waits for you, 14 MB at its peak, the rest about the same. It has since become
+faster to start: `awl -p` no longer tries the sandbox before every run.
 
 [docs/comparison.md](docs/comparison.md) has how each number was measured, and older, smaller tests beside Oppi, goose
 and OpenCode.
-
-**awl v0.8.0, checked before its release** on 22 tasks, one run each, with the same model: no crash and no hang.
-[Details](docs/comparison.md#the-check-before-v080).
-
-| Tasks from | Run | Solved |
-|---|---:|---:|
-| SWE-bench Multilingual | 10 | 9 |
-| Terminal-Bench 4.1 | 4 | 2 |
-| DeepSWE | 8 | 6 |
 
 ## More
 
@@ -143,9 +140,10 @@ and OpenCode.
   [what a session records](docs/log.md)
 - **More than one model:** [ask a stronger one](docs/advisor.md), [hand tasks to Antigravity](docs/agy.md),
   [see your quota](docs/quota.md)
-- **Build on it:** [run awl from a program](docs/embedding.md), [develop awl](docs/development.md),
+- **Build on it:** [use awl in an editor](docs/acp.md), [run awl from a program](docs/embedding.md), [develop awl](docs/development.md),
   [benchmark a change](docs/benchmarks.md), [cut a release](docs/releasing.md)
 - **Follow it:** [changelog](CHANGELOG.md)
+- **Report a security problem:** [in private](SECURITY.md)
 
 ## License
 

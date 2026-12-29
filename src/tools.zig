@@ -7,6 +7,7 @@ const bufm = @import("buf.zig");
 const Buf = bufm.Buf;
 const ui = @import("ui.zig");
 const undo = @import("undo.zig");
+const named_files = @import("named.zig");
 const reads = @import("reads.zig");
 const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
@@ -16,6 +17,9 @@ const image = @import("image.zig");
 const mcp = @import("mcp.zig");
 const redact = @import("redact.zig");
 const fit = @import("fit.zig");
+const gitlogin = @import("gitlogin.zig");
+const contain = @import("contain.zig");
+const propose = @import("propose.zig");
 
 fn opt(x: ?Str) ?[]const u8 {
     return if (x) |v| v.v else null;
@@ -27,7 +31,6 @@ fn opt(x: ?Str) ?[]const u8 {
 /// auto: commands and file changes run (in the sandbox); the network and guarded files ask.
 /// full: the network runs without asking too (fetch and network: true reach what the host can);
 /// guarded files still ask; the sandbox still confines files. Shift-Tab never enters it.
-/// plan: files are read-only and commands need approval (look, then propose).
 pub const Mode = enum { ask, edits, auto, full, plan };
 pub var mode: Mode = .auto;
 
@@ -47,7 +50,7 @@ pub fn modeDesc(m: Mode) []const u8 {
         .edits => "Auto-approve edits, ask before other actions.",
         .auto => "Commands and edits run in the sandbox without asking; the network and guarded files still ask.",
         .full => "Commands, edits and the network run without asking, including fetch and localhost; the sandbox still confines files, and guarded files still ask.",
-        .plan => "Files are read-only; commands ask and run with the project read-only.",
+        .plan => "Files are read-only; commands run with the project read-only, and the network still asks.",
     };
 }
 
@@ -88,9 +91,21 @@ fn modeAsks(changes_files: bool) bool {
         .auto, .full => false,
     };
 }
+
+fn planSandboxChangesNothing() bool {
+    const plan_commands_offline = !sandbox.net or net_by_user;
+    const other_folders_writable = if (sys.getenv("AWL_SANDBOX_WRITE")) |dirs| dirs.len > 0 else false;
+    return mode == .plan and sandbox.on and plan_commands_offline and !other_folders_writable;
+}
+
 pub const Answer = enum { yes, no, always, cancel };
 /// Set by the TUI. Without it (one-shot, pipes) what a mode would ask about is refused.
 pub var ask: ?*const fn () Answer = null;
+pub const PlanAnswer = enum { yes_in_auto, yes_in_supervised, again, cancel };
+pub var ask_plan: ?*const fn (plan: *Buf, words: *Buf) PlanAnswer = null;
+pub const max_options = 4;
+pub var ask_question: ?*const fn (question: []const u8, options: []const []const u8, answer: *Buf) bool = null;
+pub var interactive = false;
 /// How a call ended and who decided it, for the session's `tool` record (agent.zig writes it).
 /// `status` is set here only where this file knows better than "ok or failed": a refusal, a
 /// decline, bad arguments. `by`: who decided whether the call ran. user: asked and answered.
@@ -98,8 +113,8 @@ pub var ask: ?*const fn () Answer = null;
 /// earlier. env: a setting (AWL_NETWORK=off). no_terminal: nobody could be asked. sandbox: outside
 /// what the sandbox allows, or no sandbox to run in. awl: a limit of awl's own.
 pub const Status = enum { ok, failed, timeout, background, interrupted, refused, declined, invalid, unknown, skipped, cut };
-pub const By = enum { none, user, mode, prefix, env, no_terminal, sandbox, awl };
-pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, early_ms: ?u64 = null, trees: [2]?[40]u8 = .{ null, null }, job: ?usize = null } = .{};
+pub const By = enum { none, user, mode, prefix, safe, env, no_terminal, sandbox, awl };
+pub var verdict: struct { status: ?Status = null, by: By = .none, network: bool = false, login: @import("gitlogin.zig").Lent = .none, early_ms: ?u64 = null, trees: [2]?[40]u8 = .{ null, null }, job: ?usize = null } = .{};
 
 fn treeSeen(i: usize) void {
     var x: [40]u8 = undefined;
@@ -119,26 +134,112 @@ fn askFor(f: *const fn () Answer, what: []const u8, name: []const u8, text: []co
     const at = sys.wallMs();
     const t0 = sys.nowNs();
     const had = n_prefixes;
+    questions_asked = 0;
+    defer questions_asked = 0;
     const a = f();
     verdict.by = .user;
     if (a == .cancel) verdict.status = .skipped; // the run stops at the question: the call never started
-    if (session.event("approval", at)) |w| {
-        w.print(",\"ms\":{d},\"for\":\"{s}\",\"answer\":\"{s}\",\"by\":\"user\"", .{ (sys.nowNs() - t0) / std.time.ns_per_ms, what, if (n_prefixes > had) "prefix" else if (a == .cancel) "stop" else @tagName(a) });
-        if (n_prefixes > had) {
-            w.add(",\"prefix\":");
-            bufm.str(w, prefixes[had][0..prefix_len[had]]);
-        }
-        session.eventEnd();
-    }
+    const prefix = if (n_prefixes > had) prefixes[had][0..prefix_len[had]] else null;
+    recordAnswer(at, t0, what, if (prefix != null) "prefix" else if (a == .cancel) "stop" else @tagName(a), prefix);
     return a;
 }
+
+fn recordAnswer(at: i64, t0: u64, what: []const u8, answer: []const u8, prefix: ?[]const u8) void {
+    const w = session.event(.approval, at) orelse return;
+    w.print(",\"ms\":{d},\"for\":\"{s}\",\"answer\":\"{s}\",\"by\":\"user\"", .{ (sys.nowNs() - t0) / std.time.ns_per_ms, what, answer });
+    if (questions_asked > 0) w.print(",\"asked\":{d}", .{questions_asked});
+    if (prefix) |p| {
+        w.add(",\"prefix\":");
+        bufm.str(w, p);
+    }
+    session.eventEnd();
+}
+
+fn proposePlan(text: []const u8, out: *Buf) error{Cancel}!bool {
+    const agent = @import("agent.zig");
+    if (mode != .plan) {
+        out.add("not asked: Plan mode is off, so there is nothing to approve. Go on with the work.");
+        refuse(.mode);
+        return false;
+    }
+    const f = ask_plan orelse {
+        out.add("not asked: there is no terminal to approve a plan in. Give the plan as your reply.");
+        refuse(.no_terminal);
+        return false;
+    };
+    var plan = Buf.init(4 * propose.max_bytes);
+    defer plan.free();
+    plan.add(text);
+    agent.withhold(&plan);
+    const submitted = arg_fba.allocator().dupe(u8, plan.items()) catch text;
+    var words = Buf.init(1 << 20);
+    defer words.free();
+    ask_tool = "propose_plan";
+    ask_text = propose.title(submitted);
+    ask_reason = "carry out a plan";
+    const at = sys.wallMs();
+    const t0 = sys.nowNs();
+    const answer = f(&plan, &words);
+    verdict.by = .user;
+    recordAnswer(at, t0, "plan", switch (answer) {
+        .yes_in_auto, .yes_in_supervised => "yes",
+        .again => "no",
+        .cancel => "stop",
+    }, null);
+    switch (answer) {
+        .yes_in_auto, .yes_in_supervised => {
+            setMode(if (answer == .yes_in_auto) .auto else .ask, "approval");
+            agent.mode_note = "";
+            propose.sayApproved(out, answer == .yes_in_supervised, if (propose.same(plan.items(), submitted)) null else plan.items());
+            return true;
+        },
+        .again => {
+            refuse(.user);
+            propose.sayAgain(out, mode == .plan, words.items());
+            return false;
+        },
+        .cancel => {
+            verdict.status = .skipped;
+            out.add("[interrupted by user]");
+            return error.Cancel;
+        },
+    }
+}
+
+fn askQuestion(text: []const u8, options: []const []const u8, out: *Buf) error{Cancel}!bool {
+    const f = ask_question orelse {
+        out.add("not asked: there is no terminal to ask in. Decide yourself, and say what you chose in your reply.");
+        refuse(.no_terminal);
+        return false;
+    };
+    var answer = Buf.init(1 << 20);
+    defer answer.free();
+    ask_tool = "question";
+    ask_text = text;
+    ask_reason = "answer a question";
+    const at = sys.wallMs();
+    const t0 = sys.nowNs();
+    const answered = f(text, options, &answer);
+    verdict.by = .user;
+    recordAnswer(at, t0, "question", if (answered) "answered" else "stop", null);
+    if (!answered) {
+        verdict.status = .skipped;
+        out.add("[interrupted by user]");
+        return error.Cancel;
+    }
+    out.add(answer_mark);
+    out.add(answer.items());
+    return true;
+}
+
+pub const answer_mark = "The user answered: ";
 
 /// Change the mode, with a `mode` record saying who did (`by`: user for /mode, approval for the
 /// "all from now on" answer).
 pub fn setMode(m: Mode, by: []const u8) void {
     if (m == mode) return;
     mode = m;
-    const w = session.event("mode", sys.wallMs()) orelse return;
+    const w = session.event(.mode, sys.wallMs()) orelse return;
     w.print(",\"mode\":\"{s}\",\"by\":\"{s}\"", .{ @tagName(m), by });
     session.eventEnd();
 }
@@ -156,7 +257,7 @@ pub fn setNetwork(on: bool) usize {
     for (jobs) |j| n += @intFromBool(j.pid != 0 and !j.stopped and linux.errno(linux.kill(j.pid, @enumFromInt(0))) == .SUCCESS);
     sandbox.net = on;
     sandbox.stop();
-    const w = session.event("network", sys.wallMs()) orelse return n;
+    const w = session.event(.network, sys.wallMs()) orelse return n;
     w.print(",\"network\":\"{s}\",\"by\":\"user\"", .{if (on) "on" else "off"});
     session.eventEnd();
     return n;
@@ -164,6 +265,7 @@ pub fn setNetwork(on: bool) usize {
 
 /// What the pending question is about (a background agent shows it in the dashboard).
 pub var ask_reason: []const u8 = "";
+pub var questions_asked: usize = 0;
 pub var ask_why: []const u8 = "";
 /// The tool that asks, and all of what it asks for: the command, or the file's path.
 pub var ask_tool: []const u8 = "";
@@ -226,11 +328,12 @@ pub fn sessionPrefix(cmd: []const u8) []const u8 {
     return "";
 }
 
-pub fn allowPrefix(p: []const u8) void {
-    if (n_prefixes == prefixes.len or p.len == 0 or p.len > 64) return;
+pub fn allowPrefix(p: []const u8) bool {
+    if (n_prefixes == prefixes.len or p.len == 0 or p.len > 64) return false;
     @memcpy(prefixes[n_prefixes][0..p.len], p);
     prefix_len[n_prefixes] = p.len;
     n_prefixes += 1;
+    return true;
 }
 
 /// Another conversation (/new, /resume): what was allowed for the last one asks again.
@@ -242,6 +345,22 @@ fn prefixAllowed(cmd: []const u8) bool {
     const p = sessionPrefix(cmd);
     if (p.len > 0) for (0..n_prefixes) |i| if (std.mem.eql(u8, prefixes[i][0..prefix_len[i]], p)) return true;
     return false;
+}
+
+test "a prefix there is no room for is not said to be allowed, and its command still asks" {
+    defer endPrefixes();
+    endPrefixes();
+    for (0..prefixes.len) |_| try std.testing.expect(allowPrefix("make"));
+    try std.testing.expect(!allowPrefix("jq"));
+    try std.testing.expect(!prefixAllowed("jq .a x.json") and prefixAllowed("make -j8"));
+}
+
+test "a question keeps its reason behind the longest login text" {
+    defer ask_why, ask_reason = .{ "", "" };
+    const login = "It gets the network and can push to " ++ "h" ** 253 ++ "/" ++ "p" ** 1500 ++ " as octo, for this call only.";
+    askWhy(.{ .run = false, .why = "a force push" }, login, "use the network");
+    try std.testing.expectEqualStrings(login ++ " /approve safe does not cover it: a force push.", ask_why);
+    try std.testing.expectEqualStrings("use the network (a force push)", ask_reason);
 }
 
 test "command prefixes" {
@@ -263,7 +382,7 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
     }) |c| {
         try std.testing.expectEqualStrings(c[1], sessionPrefix(c[0]));
         defer endPrefixes();
-        allowPrefix(c[1]);
+        try std.testing.expect(allowPrefix(c[1]));
         try std.testing.expect(prefixAllowed(c[0]));
     }
     // a prefix allowed by name still covers none of these: their arguments are commands or are evaluated,
@@ -285,7 +404,7 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
         .{ "zig build", "zig fmt ." },         .{ "", "" },
     }) |c| {
         defer endPrefixes();
-        allowPrefix(c[0]);
+        _ = allowPrefix(c[0]);
         if (sessionPrefix(c[1]).len > 0 and !std.mem.eql(u8, sessionPrefix(c[1]), "zig fmt") or prefixAllowed(c[1])) {
             std.debug.print("p for {s} covers {s}\n", .{ c[0], c[1] });
             return error.Covered;
@@ -293,19 +412,58 @@ test "p is offered for the commands of a list, by name, and covers only plain ca
     }
 }
 
+pub var approve_safe = false;
+pub const approve_hint = "A command that awl knows to destroy nothing (a read, a build, git status, git commit) runs without asking the user. With network: true, reads with curl do too, but where the mode asks, every git, every gh and every go command still does, and so does an install: set it for git only where git needs it (fetch, pull, push, clone). Write such commands plainly, with no $ and no script around them. Others ask.";
+
+pub fn parseApprove(s: []const u8) ?bool {
+    if (std.ascii.eqlIgnoreCase(s, "safe")) return true;
+    return if (std.ascii.eqlIgnoreCase(s, "off")) false else null;
+}
+
+fn approved(name: []const u8, text: []const u8, command: approve.Kind) ?approve.Decision {
+    if (!approve_safe or mode == .plan or !sandbox.on) return null;
+    const kind: approve.Kind = if (std.mem.eql(u8, name, "bash")) command else if (std.mem.eql(u8, name, "fetch")) .url else return null;
+    return approve.decide(kind, text, approve.system);
+}
+
+fn askWhy(d: ?approve.Decision, what: []const u8, reason: []const u8) void {
+    const S = struct {
+        var why: [2048]u8 = undefined;
+        var row: [400]u8 = undefined;
+    };
+    ask_why = what;
+    ask_reason = reason;
+    const w = (d orelse return).why;
+    ask_why = std.fmt.bufPrint(&S.why, "{s}{s}/approve safe does not cover it: {s}.", .{ what, if (what.len > 0) " " else "", w }) catch what;
+    ask_reason = std.fmt.bufPrint(&S.row, "{s} ({s})", .{ reason, w }) catch reason;
+}
+
+fn refusedWhy(d: ?approve.Decision, out: *Buf) void {
+    if (d) |x| out.print(" AWL_APPROVE=safe, which runs what awl knows to destroy nothing, does not cover it: {s}.", .{x.why});
+}
+
 /// May this file change or command run? false: refused, and `out` says why.
 fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) error{Cancel}!bool {
     if (verdict.by == .none) verdict.by = .mode; // unless a guarded-file question was answered first
     if (mode == .plan and changes_files) {
-        out.add("Plan mode: files are read-only. Investigate with read and bash, then describe the change you propose; the user will switch modes to let you make it.");
+        out.add("Plan mode: files are read-only. Investigate with read and bash, then ");
+        out.add(if (interactive) "call propose_plan with the change you propose; once the user approves it, you may make it." else "describe the change you propose; the user will switch modes to let you make it.");
         refuse(.mode);
         return false;
     }
     if (!modeAsks(changes_files) or (changes_files and guard_ok)) return true;
+    const runs_in_sandbox = std.mem.eql(u8, name, "bash") or std.mem.eql(u8, name, "agent");
+    if (runs_in_sandbox and planSandboxChangesNothing()) return true;
+    const judged = if (changes_files) null else approved(name, text, if (sandbox.net) .always_network else .command);
+    if (judged) |d| if (d.run) {
+        verdict.by = .safe;
+        return true;
+    };
     const f = ask orelse {
         // nobody to ask (awl -p): a mode refuses what it would have asked about (plan's commands run read-only)
         if (mode == .plan) return true;
         out.print("not {s}: {s} mode needs the user's yes for this {s} call and there is no terminal to ask in (awl -p). The user can run with AWL_MODE=auto to allow it.", .{ if (changes_files) "written" else "run", @tagName(mode), name });
+        refusedWhy(judged, out);
         refuse(.no_terminal);
         return false;
     };
@@ -313,7 +471,8 @@ fn gate(name: []const u8, changes_files: bool, text: []const u8, out: *Buf) erro
         verdict.by = .prefix;
         return true;
     }
-    ask_reason = if (changes_files) "change a file" else "run a command";
+    askWhy(judged, "", if (changes_files) "change a file" else "run a command");
+    defer ask_why = "";
     switch (askFor(f, if (changes_files) "file" else "command", name, text)) {
         .yes => return true,
         .always => {
@@ -338,21 +497,39 @@ const Saved = struct {
     whole: bool,
 
     fn done(s: Saved, path: []const u8, changed: bool) bool {
-        if (!changed) undo.forget(s.from) else if (!s.whole) ui.note("{s}: /undo cannot put back what was there (over 16 MB, or no regular file)", .{path});
+        if (!changed) undo.forget(s.from) else if (!s.whole) {
+            undo.notKept(path);
+            ui.note("{s}: /undo cannot put back what was there (" ++ undo.why_not_kept ++ ")", .{path});
+        }
         return changed;
     }
 };
 
 fn save(path: []const u8) Saved {
     const from = undo.mark();
+    if (ui.oneshot and sys.exists(path)) return .{ .from = from, .whole = true };
     return .{ .from = from, .whole = undo.snapshot(path) };
+}
+
+fn trackingStopped() bool {
+    const why = undo.stopNews() orelse return false;
+    ui.note("awl no longer records what commands change in this session{s}: {s}", .{ if (ui.oneshot) "" else ", so /undo cannot put it back", why });
+    return true;
 }
 
 /// A command the user typed with `!`: no approval, same output limits as bash.
 pub fn userShell(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
     _ = sweepGuarded(null, false); // a background job may have made one since the last call
+    if (tooLong(cmd, out)) return false;
     const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
     return spawn(&argv, 600_000, out, .bash, false, null);
+}
+
+fn tooLong(cmd: []const u8, out: *Buf) bool {
+    const most = 32 * std.heap.pageSize() - 1;
+    if (cmd.len <= most) return false;
+    out.print("not run: this command is {d} bytes long, and Linux starts none over {d}. Put it in a script file and run that file.", .{ cmd.len, most });
+    return true;
 }
 
 /// A command of awl's own that runs git in the project: in a sandbox of its own like the
@@ -364,10 +541,12 @@ pub fn ownGit(cmd: [:0]const u8, out: *Buf) error{Cancel}!bool {
     return spawn(&argv, 600_000, out, .bash, sandbox.on, null);
 }
 
+pub const max_files = 20000;
+
 /// The project's files for the @file picker (fd: respects .gitignore), one per line.
 pub fn listFiles(out: *Buf) bool {
     if (!have_fd) return false;
-    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", "20000", "--print0" };
+    const argv = [_:null]?[*:0]const u8{ fd_path, "--type", "f", "--color", "never", "--max-results", std.fmt.comptimePrint("{d}", .{max_files + 1}), "--print0" };
     return spawn(&argv, 5_000, out, .find, false, null) catch false;
 }
 
@@ -421,64 +600,136 @@ pub fn changedHere(path: []const u8) bool {
     return @as(i128, st.mtime.sec) * std.time.ns_per_s + st.mtime.nsec >= t0_ns;
 }
 
-const schema_core =
-    \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
-    \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
-    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the network (install, git fetch or push, gh, a page); awl asks the user if it has to"}},"required":["command"]}}},
-    \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
-++ (if (with_todo) schema_todo else "");
+pub const Tool = enum {
+    read,
+    write,
+    edit,
+    bash,
+    fetch,
+    todo,
+    agent,
+    agy,
+    quota,
+    advisor,
+    propose_plan,
+    question,
+
+    fn on(tool: Tool) bool {
+        return switch (tool) {
+            .read, .write, .edit, .bash, .fetch => true,
+            .todo => with_todo,
+            .agent => !subagent,
+            .agy => !subagent and agy.path.len > 0,
+            .quota => !subagent and !sandbox.no_net and quota.gcp != null,
+            .advisor => advisorOn(),
+            .propose_plan, .question => interactive and !subagent,
+        };
+    }
+    fn text(tool: Tool) []const u8 {
+        return switch (tool) {
+            .read => schema_read,
+            .write => schema_write,
+            .edit => schema_edit,
+            .bash => schema_bash,
+            .fetch => schema_fetch,
+            .todo => schema_todo,
+            .agent => schema_agent,
+            .agy => schema_agy,
+            .quota => schema_quota,
+            .advisor => schema_advisor_a ++ schema_advisor_b,
+            .propose_plan => schema_propose_plan,
+            .question => schema_question,
+        };
+    }
+    fn required(tool: Tool) []const u8 {
+        const key = "\"required\":[";
+        const s = tool.text();
+        const at = (std.mem.lastIndexOf(u8, s, key) orelse return "") + key.len;
+        return s[at..][0..std.mem.indexOfScalar(u8, s[at..], ']').?];
+    }
+    fn named(name: []const u8) ?Tool {
+        const tool = std.meta.stringToEnum(Tool, name) orelse return null;
+        return if (tool.on()) tool else null;
+    }
+};
 const with_todo = !@import("build_options").no_todo; // -Dno_todo: an arena A/B variant (build.zig)
+const schema_read =
+    \\{"type":"function","function":{"name":"read","description":"Read a text file, a PDF or an image. The first line shown and every 10th line start with their number and an arrow (10→); the markers are not part of the file. Up to 2000 lines per call; a line over 2000 characters is cut. Without a limit, about 16 KB is shown per call. For large files, grep for what you need first, then read with offset/limit (1-based).","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}}
+;
+const schema_write =
+    \\{"type":"function","function":{"name":"write","description":"Create or overwrite a file with the given content. Creates parent directories.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}}
+;
+const schema_edit =
+    \\{"type":"function","function":{"name":"edit","description":"Replace exact text in a file. One change: old_string + new_string. Several changes in one file: edits, a list of {old_string, new_string}, each matched against the file as it was before this call; all apply or none do. Each old_string must occur exactly once; include enough context. Read the file first; leave out read's N→ line markers.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","description":"with old_string: replace every occurrence (renames)"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}}
+;
+const schema_bash =
+    \\{"type":"function","function":{"name":"bash","description":"Run a bash command in the working directory. Use it to list and search files too (ls, grep, rg, find). Returns stdout+stderr and exit code; long output keeps its first 8 KB and last 12 KB, and the full output is saved to a file named in the result. Default timeout 120 s; a command still running then is not killed: it continues as a background job and you get its output so far and its log file.","parameters":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds"},"background":{"type":"boolean","description":"start it and return at once (watchers, long test runs, a server used only during this run); output goes to a log file; you are told when it exits. awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it"},"network":{"type":"boolean","description":"the command uses the network (install, git fetch or push, gh, a page); awl asks the user if it has to"}},"required":["command"]}}}
+;
+const schema_fetch =
+    \\{"type":"function","function":{"name":"fetch","description":"Get a URL over http or https (GET, up to 5 redirects). An HTML page comes back as plain text. The text is saved to a file named in the result and shown as read shows a file (about 16 KB); read that file with offset/limit for more. The same network rules as bash with network: true.","parameters":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}}
+;
 const schema_todo =
-    \\,{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
+    \\{"type":"function","function":{"name":"todo","description":"Checklist for long tasks with several distinct steps; skip it for quick fixes. Send the whole list every time. status: pending, doing, done or skip (put the reason in text). Keep exactly one item doing. The latest list always stays in context.","parameters":{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","doing","done","skip"]}},"required":["text","status"]}}},"required":["items"]}}}
 ;
 const schema_agent =
-    \\,{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
+    \\{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
 ;
 const schema_agy =
-    \\,{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
+    \\{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
 ;
 const schema_quota =
-    \\,{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
+    \\{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
 ;
 // The advisor tool's text is the only place the model learns when to ask: the system prompt is
 // unchanged, so with no advisor set the request is byte for byte what it was.
 const schema_advisor_a =
-    \\,{"type":"function","function":{"name":"advisor","description":"Ask a stronger model for a second opinion. It sees none of this conversation: put in question the goal, what you did, what you are unsure of, and the relevant code or diff; list the key files in files (their text is attached). Ask before you call a non-trivial change done; when the work touches security (auth, crypto, permissions, sandboxing, secrets, parsing untrusted input) or code many callers depend on; when two attempts at the same problem have failed; or before a design choice that is hard to undo. Not for lookups you can do yourself. At most
+    \\{"type":"function","function":{"name":"advisor","description":"Ask a stronger model for a second opinion. It sees none of this conversation: put in question the goal, what you did, what you are unsure of, and the relevant code or diff; list the key files in files (their text is attached). Ask before you call a non-trivial change done; when the work touches security (auth, crypto, permissions, sandboxing, secrets, parsing untrusted input) or code many callers depend on; when two attempts at the same problem have failed; or before a design choice that is hard to undo. Not for lookups you can do yourself. At most
 ;
 const schema_advisor_b =
     \\ calls per prompt you get. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"question":{"type":"string"},"files":{"type":"array","items":{"type":"string"}},"session":{"type":"string"}},"required":["question"]}}}
 ;
-/// The quota tool: an account is set up, this is not a subagent, and the network is allowed.
-fn quotaOn() bool {
-    return !subagent and !sandbox.no_net and quota.gcp != null;
-}
 /// awl --sub: this awl is a subagent, and gets no agent or advisor tool of its own (one level deep), nor agy.
 pub var subagent = false;
-/// Where AWL_PLAN's `then` goes in the bash entry: after its last property.
-const then_at = blk: {
+const schema_propose_plan =
+    \\{"type":"function","function":{"name":"propose_plan","description":"Plan mode only: hand in your plan and ask the user to approve it. Call it once you have read the code involved and know what to change; not for a question that needs no change. If the user approves, you may change files at once and carry the plan out; if not, the result says what to change in it.","parameters":{"type":"object","properties":{"plan":{"type":"string","description":"the whole plan in Markdown, which the user reads on its own: a title, why, what changes in which files, the steps in order, and how the result is checked"}},"required":["plan"]}}}
+;
+const schema_question =
+    \\{"type":"function","function":{"name":"question","description":"Ask the user one question, only when the answer changes what you do and neither the request nor the code settles it, such as a choice between two designs. Never to ask for permission: awl does that. The user picks an option or types an answer of their own.","parameters":{"type":"object","properties":{"question":{"type":"string","description":"one or two sentences"},"options":{"type":"array","items":{"type":"string"},"description":"2 to 4 short answers, the one you recommend first"}},"required":["question","options"]}}}
+;
+fn placeOf(comptime s: []const u8, comptime mark: []const u8) usize {
     @setEvalBranchQuota(100_000);
-    const bash = std.mem.indexOf(u8, schema_core, "{\"name\":\"bash\"").?;
-    break :blk bash + std.mem.indexOf(u8, schema_core[bash..], "},\"required\":[\"command\"]").?;
-};
+    return comptime std.mem.indexOf(u8, s, mark).?;
+}
 const jobs_end = "awl stops background jobs when it exits: detach what must keep running instead (setsid, all I/O redirected). Nothing started in the sandbox outlives awl: there, report how to start it";
 const jobs_go_on = "a job still running when this run ends normally goes on without awl; a run that fails, is stopped or runs out of steps or time stops its jobs";
-const jobs_end_at = blk: {
-    @setEvalBranchQuota(100_000);
-    break :blk std.mem.indexOf(u8, schema_core, jobs_end).?;
-};
+const sub_runs = "reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files.";
+const sub_reads = "can only read files (commands run only in the OS sandbox, and there is none here), and returns only its final answer, so its reading costs your context nothing. For reading many files: it cannot search, so name them.";
+fn addSchema(tool: Tool, out: *Buf) void {
+    switch (tool) {
+        .agent => if (sandbox.on) out.add(schema_agent) else {
+            const at = comptime placeOf(schema_agent, sub_runs);
+            out.add(schema_agent[0..at]);
+            out.add(sub_reads);
+            out.add(schema_agent[at + sub_runs.len ..]);
+        },
+        .bash => {
+            const jobs_at = comptime placeOf(schema_bash, jobs_end);
+            const after_last_property = comptime schema_bash.len - "},\"required\":[\"command\"]}}}".len;
+            out.add(schema_bash[0..jobs_at]);
+            out.add(if (jobs_outlive) jobs_go_on else jobs_end);
+            out.add(schema_bash[jobs_at + jobs_end.len .. after_last_property]);
+            if (@import("plan.zig").on) out.add(@import("plan.zig").schema_then);
+            out.add(schema_bash[after_last_property..]);
+        },
+        .advisor => out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b }),
+        else => out.add(tool.text()),
+    }
+}
 pub fn schema(out: *Buf) void {
-    out.add(schema_core[0..jobs_end_at]);
-    out.add(if (jobs_outlive) jobs_go_on else jobs_end);
-    if (@import("plan.zig").on) {
-        out.add(schema_core[jobs_end_at + jobs_end.len .. then_at]);
-        out.add(@import("plan.zig").schema_then);
-        out.add(schema_core[then_at..]);
-    } else out.add(schema_core[jobs_end_at + jobs_end.len ..]);
-    if (!subagent) out.add(schema_agent);
-    if (!subagent and agy.path.len > 0) out.add(schema_agy);
-    if (quotaOn()) out.add(schema_quota);
-    if (advisorOn()) out.print("{s} {d}{s}", .{ schema_advisor_a, advisor.max, schema_advisor_b });
+    for (std.enums.values(Tool), 0..) |tool, i| if (tool.on()) {
+        if (i > 0) out.add(if (i <= @intFromEnum(Tool.fetch)) ",\n" else ",");
+        addSchema(tool, out);
+    };
 }
 
 /// AWL_ADVISOR*: a second model the model may ask (the advisor tool). main.zig fills it.
@@ -556,6 +807,7 @@ fn sum(r: *Result, name: []const u8, comptime f: []const u8, a: anytype) void {
         c.* = ' ';
     };
     ui.tool(name, short);
+    ui.toolInput(full.items());
 }
 
 /// Run tool `name` with JSON `args`. Output text goes to `out` (bounded), then the files the model read
@@ -593,26 +845,29 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
     own_at = out.len;
     notes.truncate(0);
     said_to = null;
+    agreed = null;
     const a = argAlloc();
     const eq = std.mem.eql;
-    const awl_tool = eq(u8, name, "read") or eq(u8, name, "write") or eq(u8, name, "edit") or eq(u8, name, "bash");
+    const tool = Tool.named(name);
+    const awl_tool = tool == .read or tool == .write or tool == .edit or tool == .bash;
     const args = if (awl_tool) aliased(args_in, a) else args_in; // an MCP tool's file_path is its own name
     var r = Result{ .ok = false };
     const opts: std.json.ParseOptions = .{ .ignore_unknown_fields = true, .allocate = .alloc_if_needed };
-    if (eq(u8, name, "read")) {
+    if (tool == .read) {
         const p = std.json.parseFromSliceLeaky(struct { path: Str, offset: ?Int(usize) = null, limit: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         sum(&r, name, "{s}", .{path});
         if (cannotBePath(path, out)) return r;
         r.ok = try read(path, if (p.offset) |o| o.v else 1, if (p.limit) |l| l.v else null, out, true);
         if (r.ok) files_read.note(path);
-    } else if (eq(u8, name, "write")) {
+    } else if (tool == .write) {
         const p = std.json.parseFromSliceLeaky(struct { path: Str, content: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         const content = p.content.v;
         sum(&r, name, "{s} ({d} lines)", .{ path, std.mem.count(u8, content, "\n") + @intFromBool(content.len > 0 and content[content.len - 1] != '\n') });
+        ui.toolInput(path);
         if (cannotBePath(path, out) or outside(path, out)) return r;
-        const was: ?Map = if (ui.oneshot) null else mapFile(path) catch null;
+        const was: ?Map = if (ui.oneshot and !agents.enabled) null else mapFile(path) catch null;
         defer if (was) |m| m.deinit();
         if (showsBefore(path)) ui.diff(path, if (was) |m| m.bytes else null, content, true);
         if (try guarded(name, path, out)) return r;
@@ -621,9 +876,10 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         r.ok = saved.done(path, write(path, &.{content}, out));
         if (r.ok) files_changed.note(path);
         if (r.ok) ui.diff(path, if (was) |m| m.bytes else null, content, false);
+        if (r.ok) glance.edited(if (was) |m| m.bytes else "", content);
         if (r.ok) out.print("wrote {d} bytes to {s}", .{ content.len, path });
-    } else if (eq(u8, name, "edit")) {
-        const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null };
+    } else if (tool == .edit) {
+        const E = struct { old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: ?std.json.Value = null };
         const p = std.json.parseFromSliceLeaky(struct { path: Str, old_string: ?Str = null, new_string: ?Str = null, old: ?Str = null, new: ?Str = null, replace_all: bool = false, edits: ?[]const E = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         const path = p.path.v;
         if (cannotBePath(path, out) or outside(path, out)) {
@@ -646,8 +902,24 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             n += 1;
         }
         if (n == 0) return badArgs(out, name, args, &r);
-        if (p.replace_all and n == 1) {
+        var all = p.replace_all;
+        for (p.edits orelse &.{}) |e| switch (e.replace_all orelse .null) {
+            .null => {},
+            .bool => |b| all = all or b,
+            .string => |x| if (std.mem.eql(u8, x, "true")) {
+                all = true;
+            } else if (!std.mem.eql(u8, x, "false")) return badArgs(out, name, args, &r),
+            else => return badArgs(out, name, args, &r),
+        };
+        if (all and n > 1) {
+            out.print("replace_all takes one old_string per call, and this call has {d}. No changes were made. Send each old_string to replace everywhere in a call of its own.", .{n});
+            sum(&r, name, "{s} ({d} changes)", .{ path, n });
+            ui.toolInput(path);
+            return r;
+        }
+        if (all) {
             sum(&r, name, "{s} (all)", .{path});
+            ui.toolInput(path);
             if (showsBefore(path) and !preview(path, pairs[0..1], true, out)) return r;
             if (try guarded(name, path, out)) return r;
             if (!try gate(name, true, path, out)) return r;
@@ -657,26 +929,40 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return r;
         }
         if (n == 1) sum(&r, name, "{s}", .{path}) else sum(&r, name, "{s} ({d} changes)", .{ path, n });
+        ui.toolInput(path);
         if (showsBefore(path) and !preview(path, pairs[0..n], false, out)) return r;
         if (try guarded(name, path, out)) return r;
         if (!try gate(name, true, path, out)) return r;
         const saved = save(path);
         r.ok = saved.done(path, editFile(path, pairs[0..n], out));
         if (r.ok) files_changed.note(path);
-    } else if (eq(u8, name, "todo")) {
+    } else if (tool == .todo) {
         const p = std.json.parseFromSliceLeaky(struct { items: []const struct { text: Str, status: Str = .{ .v = "pending" } } }, a, args, opts) catch return badArgs(out, name, args, &r);
-        var done: usize = 0;
-        for (p.items) |it| done += @intFromBool(eq(u8, it.status.v, "done") or eq(u8, it.status.v, "skip"));
-        sum(&r, name, "{d}/{d} done", .{ done, p.items.len });
-        r.ok = todo(p.items, out);
-        if (r.ok) r.open_items = p.items.len - done;
-    } else if (eq(u8, name, "bash")) {
+        const n = todo(p.items, out) orelse {
+            sum(&r, name, "not taken", .{});
+            return r;
+        };
+        sum(&r, name, "{d}/{d} done", .{ n.done, n.of });
+        glance.checklist(out.items()[own_at..]);
+        r.ok = true;
+        r.open_items = n.of - n.done;
+    } else if (tool == .bash) {
         const p = std.json.parseFromSliceLeaky(struct { command: Str, timeout: ?Int(u32) = null, background: bool = false, network: bool = false }, a, args, opts) catch return badArgs(out, name, args, &r);
+        defer {
+            glance.commandRan(p.command.v, out.items()[@min(own_at, out.len)..]);
+            tellPushes(out);
+            gitlogin.drop();
+        }
         ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{p.command.v}) else sum(&r, name, "{s}", .{p.command.v});
+        ui.toolInput(p.command.v);
         if (p.network and sandbox.no_net) {
             out.add("not run: AWL_NETWORK=off: commands cannot use the network in this session, and nobody can approve it. Do without it: use what is installed and in the project.");
             refuse(.env);
+            return r;
+        }
+        if (tooLong(p.command.v, out)) {
+            refuse(.awl);
             return r;
         }
         const online = p.network and sandbox.on and (!sandbox.net or (mode == .plan and net_by_user));
@@ -686,13 +972,17 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
                 refuse(.awl);
                 return r;
             }
+            gitlogin.prepare(p.command.v, workdir(), mode == .plan, if (sandbox.backend == .docker) .docker else if (mode == .full and !approve_safe) .full else if (ask == null) .nobody_asked else null) catch |e| {
+                out.add("[interrupted by user]");
+                return e;
+            };
             if (!try networkApproved(name, p.command.v, out)) return r;
         } else {
             ask_command = p.command.v;
             defer ask_command = "";
             if (!try gate(name, false, p.command.v, out)) return r;
         }
-        if (subagent and !sandbox.on) { // nothing would keep the project read-only, and nobody approves each command
+        if (subagent and !sandbox.on and !sandbox.missing) { // nothing would keep the project read-only, and nobody approves each command
             out.add("not run: a subagent runs commands only in the OS sandbox, which is off (AWL_SANDBOX=off). Use read.");
             refuse(.env);
             return r;
@@ -712,21 +1002,34 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         // AWL_CHANGES=on: list files this command created, changed or deleted. Skip plan-mode
         // commands and background jobs, as /undo does. Under -p, snapshot only when the setting is on.
         const note = undo.changes_on and !ro and !p.background;
-        if (track) undo.shellBefore() else if (note) undo.noteSnap();
+        while (true) {
+            if (track) undo.shellBefore() else if (note) undo.noteSnap();
+            const again = if (online) changedSince(p.command.v) catch {
+                _ = filesUnread(out);
+                return r;
+            } else false;
+            if (!again) break;
+            if (!try askNetwork(name, p.command.v, agreed.?.judged, null, out) or !sandboxReady(out)) return r;
+        }
+        var stopped = trackingStopped();
         var before: [40]u8 = undefined;
         const have_before = note and undo.copyLast(&before);
         if (track or note) treeSeen(0);
         if (p.background) {
             r.ok = startJob(cmd, out);
+            if (track and r.ok) undo.notRecorded(undo.in_background);
             return r;
         }
         var tracked_after = false;
         defer if (track and !tracked_after) { // Cancel: still record the tree
             undo.shellAfter();
             treeSeen(1);
+            _ = trackingStopped();
         };
         const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", cmd };
         net_once = online;
+        if (online) gitlogin.start(if (verdict.by == .user) .user else if (mode == .full and verdict.by == .mode) .full else .none);
+        verdict.login = gitlogin.lent_by;
         verdict.network = online; // the host network, for this command, by the user's yes
         ro_once = ro;
         defer net_once = false;
@@ -740,19 +1043,34 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (t_ms < asked and (summary.ran == .background or summary.ran == .timed_out)) tell(out, "\n[awl: that timeout was the time this run has left (AWL_DEADLINE), less a reserve for its final report]", .{});
         // git that changes AGENTS.md or skills (a reset, checkout, pull) stops on the guard
         const git = !ro and std.mem.indexOf(u8, p.command.v, "git ") != null;
-        if ((sweepGuarded(out, git) or blockedGuarded(out.items()[base..])) and git) guardedHint(out, p.command.v);
-        if (online) out.add(if (mode == .full) "\n[ran with network, allowed by full access mode]" else "\n[ran with network, approved by the user for this command only]");
+        const upstream = gitlogin.upstreamUnsaved(out.items()[base..]);
+        if ((sweepGuarded(out, git) or (!upstream and blockedGuarded(out.items()[base..]))) and git) guardedHint(out, p.command.v);
+        if (!r.ok and failedOnHiddenDockerSocket(out.items()[base..])) dockerHint(out);
+        if (upstream) out.add("\n[the push went through. Only its upstream was not saved, as .git/config is read-only here: nothing to do again; name the remote and branch in the next push or pull]");
+        tellPushes(out);
+        const advice = gitlogin.advice(out.items()[base..], online);
+        if (advice.len > 0) {
+            ui.note("no login for this command: {s}", .{advice});
+            out.print("\n[no login for this command: {s}. Tell the user, and do not look for another way to log in]", .{advice});
+        }
+        if (online) {
+            out.add(if (verdict.by == .safe) "\n[ran with network, allowed by the user's setting for commands that destroy nothing" else if (mode == .full) "\n[ran with network, allowed by full access mode" else "\n[ran with network, approved by the user for this command only");
+            gitlogin.lent(out);
+            out.add("]");
+        }
         if (track) {
             undo.shellAfter();
             tracked_after = true;
+            if (summary.ran == .background or verdict.job != null) undo.notRecorded(undo.in_background);
         } else if (have_before) undo.noteSnap();
         if (track or have_before) treeSeen(1);
-        if (have_before) {
-            var after: [40]u8 = undefined;
+        stopped = trackingStopped() or stopped;
+        var after: [40]u8 = undefined;
+        if (have_before and undo.copyLast(&after)) {
             changes_at = out.len;
-            if (undo.copyLast(&after)) undo.appendChanges(out, &before, &after, &hadRead);
-        }
-    } else if (eq(u8, name, "agent") and !subagent) {
+            undo.appendChanges(out, &before, &after, &hadRead);
+        } else if (note and (stopped or undo.tracks())) out.print("\n[awl could not see which files it changed{s}]", .{if (stopped) ", and does not look after later commands" else ""});
+    } else if (tool == .agent) {
         const turn_t0 = sys.nowNs();
         const p = std.json.parseFromSliceLeaky(struct { prompt: ?Str = null, session: ?Str = null, background: bool = false, stop: ?Int(usize) = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         if (p.stop) |id| {
@@ -763,6 +1081,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const prompt = if (p.prompt) |x| x.v else "";
         ui.backgrounded = p.background;
         if (p.background) sum(&r, name, "&{s}", .{prompt}) else sum(&r, name, "{s}", .{prompt});
+        ui.toolInput(prompt);
         const sp: ?[]const u8 = if (p.session) |x| x.v else null;
         if (agentInvalid(prompt, sp, out)) {
             verdict.status = .invalid;
@@ -782,7 +1101,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             return e;
         };
         endSub(&s, out);
-    } else if (eq(u8, name, "advisor") and advisorOn()) {
+    } else if (tool == .advisor) {
         const p = std.json.parseFromSliceLeaky(struct { question: Str, files: ?[]const Str = null, session: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.question.v});
         if (std.mem.trim(u8, p.question.v, " \t\r\n").len == 0) {
@@ -807,9 +1126,11 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         }
         var q = Buf.init(1 << 20);
         defer q.free();
+        const before_files = verdict;
         try advisorPrompt(p.question.v, p.files orelse &.{}, &q);
-        advisor.used += 1;
+        verdict = before_files;
         var s = startSub(args, q.items(), sp, out, true, 1) orelse return r;
+        advisor.used += 1;
         defer if (s.err >= 0) sys.close(s.err);
         r.ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch |e| {
             endSub(&s, null);
@@ -826,7 +1147,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         }
         while (out.len > 0 and out.items()[out.len - 1] == '\n') out.truncate(out.len - 1); // a command's last newline
         out.print("\n[advisor: {d} of {d} calls left for this prompt]", .{ advisor.max - advisor.used, advisor.max });
-    } else if (eq(u8, name, "agy") and !subagent and agy.path.len > 0) {
+    } else if (tool == .agy) {
         const p = std.json.parseFromSliceLeaky(struct { prompt: Str, conversation: ?Str = null, model: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
         // The call's own model, else the session's (/agy model, AWL_AGY_MODEL); "" is agy's default.
         const own_t = if (p.model) |x| std.mem.trim(u8, x.v, " \t\r\n") else "";
@@ -862,7 +1183,35 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         if (!try gate(name, false, shown, out)) return r;
         const av = agy.argv(a, p.prompt.v, conv, own, mode == .plan) catch return badArgs(out, name, args, &r);
         r.ok = try runAgy(a, av, model, out);
-    } else if (eq(u8, name, "quota") and quotaOn()) {
+    } else if (tool == .propose_plan) {
+        const p = std.json.parseFromSliceLeaky(struct { plan: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
+        const text = std.mem.trim(u8, p.plan.v, " \t\r\n");
+        sum(&r, name, "{s}", .{propose.title(text)});
+        ui.toolInput(text);
+        if (text.len == 0 or text.len > propose.max_bytes) {
+            out.print("not asked: the plan {s}", .{if (text.len == 0) "is empty" else "is over 32 KB: the user has to read it, so shorten it"});
+            verdict.status = .invalid;
+            return r;
+        }
+        r.ok = try proposePlan(text, out);
+    } else if (tool == .question) {
+        const p = std.json.parseFromSliceLeaky(struct { question: Str, options: []const Str }, a, args, opts) catch return badArgs(out, name, args, &r);
+        const text = std.mem.trim(u8, p.question.v, " \t\r\n");
+        sum(&r, name, "{s}", .{fit.row(text, std.math.maxInt(usize))});
+        ui.toolInput(text);
+        var options: [max_options][]const u8 = undefined;
+        var bad = text.len == 0 or text.len > 2000 or p.options.len < 2 or p.options.len > max_options;
+        if (!bad) for (p.options, options[0..p.options.len]) |o, *to| {
+            to.* = std.mem.trim(u8, o.v, " \t\r\n");
+            bad = bad or to.len == 0 or to.len > 400;
+        };
+        if (bad) {
+            out.add("not asked: a question takes at most 2000 bytes and 2 to 4 options of at most 400 bytes each, none of them empty");
+            verdict.status = .invalid;
+            return r;
+        }
+        r.ok = try askQuestion(text, options[0..p.options.len], out);
+    } else if (tool == .quota) {
         // Reads the user's own accounts with their own login and changes nothing: no approval. Its result
         // (the project's name and usage) goes to the model's server like any tool result.
         const p = std.json.parseFromSliceLeaky(struct { window: ?Str = null }, a, args, opts) catch return badArgs(out, name, args, &r);
@@ -877,7 +1226,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
             out.add("[interrupted by user]");
             return e;
         };
-    } else if (eq(u8, name, "fetch")) {
+    } else if (tool == .fetch) {
         const p = std.json.parseFromSliceLeaky(struct { url: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         sum(&r, name, "{s}", .{p.url.v});
         if (sandbox.no_net) {
@@ -902,7 +1251,7 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         out.print("unknown tool: {s}", .{name});
         verdict.status = .unknown;
         // grep and find were tools until 2026-12; a model may still call them from an old session
-        if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.") else out.add(toolList(subagent));
+        if (eq(u8, name, "grep") or eq(u8, name, "find")) out.add(". Search with bash instead: grep -rn, rg or find.") else toolList(out);
         if (eq(u8, name, "agy") and !subagent) out.add(" agy is not set up here: the user installs Antigravity's agy CLI (or sets AWL_AGY) and starts awl again.");
         if (std.mem.indexOf(u8, name, "__") != null) out.print(" MCP tools are offered only when their server started; {s}.", .{if (mcp.off_why.len > 0) mcp.off_why else "the user's /mcp shows why one did not"});
         sum(&r, name, "?", .{});
@@ -1078,20 +1427,20 @@ pub fn children(out: []Child) []Child {
 /// Whether `name` is a tool this awl offers (as run() takes it) or a connected MCP server's: for a call
 /// written as text.
 pub fn isTool(name: []const u8) bool {
-    const eq = std.mem.eql;
-    for ([_][]const u8{ "read", "write", "edit", "bash", "fetch" }) |o| if (eq(u8, o, name)) return true;
-    if (eq(u8, name, "todo")) return with_todo;
-    if (eq(u8, name, "agent")) return !subagent;
-    if (eq(u8, name, "advisor")) return advisorOn();
-    if (eq(u8, name, "agy")) return !subagent and agy.path.len > 0;
-    return mcp.tool(name) != null;
+    return Tool.named(name) != null or mcp.tool(name) != null;
 }
 
 /// The tools this awl offers, as an unknown tool's result names them: a subagent has no agent tool.
-fn toolList(sub: bool) []const u8 {
-    const l = ". The tools are read, write, edit, bash, fetch";
-    if (!sub and advisorOn()) return if (with_todo) l ++ ", todo, agent and advisor." else l ++ ", agent and advisor.";
-    return if (with_todo) (if (sub) l ++ " and todo." else l ++ ", todo and agent.") else (if (sub) l ++ "." else l ++ " and agent.");
+fn toolList(out: *Buf) void {
+    var on: [std.enums.values(Tool).len][]const u8 = undefined;
+    var n: usize = 0;
+    for (std.enums.values(Tool)) |tool| if (tool.on()) {
+        on[n] = @tagName(tool);
+        n += 1;
+    };
+    out.add(". The tools are ");
+    for (on[0..n], 0..) |name, i| out.print("{s}{s}", .{ if (i == 0) "" else if (i + 1 == n) " and " else ", ", name });
+    out.byte('.');
 }
 
 const advisor_preamble =
@@ -1139,6 +1488,15 @@ fn agentInvalid(prompt: []const u8, sess: ?[]const u8, out: *Buf) bool {
     if (session.isChild(sp, session.path)) return false;
     out.print("not run: {s} is not a subagent of this session; pass the session an agent result here named, or leave session out", .{sp});
     return true;
+}
+
+fn subEnv(ce: *agents.ChildEnv, adv: bool, share: u64) ?[*:null]const ?[*:0]const u8 {
+    const agent = @import("agent.zig");
+    const whole = agent.budget_tokens;
+    defer agent.budget_tokens = whole;
+    agent.budget_tokens = share;
+    if (adv) return agents.childEnvAt(ce, advisor.model orelse agent.cfg.model, "plan", true, advisor.server);
+    return agents.childEnv(ce, agent.cfg.model, "plan", true);
 }
 
 /// Fork the subagent for one agent call: its session file (`sess`, else a new one linked to ours),
@@ -1201,9 +1559,18 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         const e_rc = linux.memfd_create("awl-advisor-err", linux.MFD.CLOEXEC);
         if (linux.errno(e_rc) == .SUCCESS) s.err = @intCast(e_rc);
     }
-    sys.writeAll(m, prompt) catch {};
-    _ = linux.lseek(m, 0, linux.SEEK.SET);
     if (cmd == null) s.share = @import("agent.zig").subShare(k); // a command's tokens are not known
+    var ce: agents.ChildEnv = .{};
+    defer ce.free();
+    const env = if (cmd == null) subEnv(&ce, adv, s.share) else null;
+    const written = sys.writeAll(m, prompt);
+    const why: []const u8 = if (std.meta.isError(written)) "the subagent's prompt could not be passed on whole" else if (cmd != null and linux.errno(linux.access("/bin/sh", linux.X_OK)) != .SUCCESS) "AWL_ADVISOR_CMD could not start: /bin/sh is missing" else if (cmd == null and env == null) "the subagent could not start (its environment or the model name is too large)" else "";
+    if (why.len > 0) {
+        for ([_]i32{ p[0], p[1], s.err }) |f| if (f >= 0) sys.close(f);
+        out.print("not run: {s}", .{why});
+        return null;
+    }
+    _ = linux.lseek(m, 0, linux.SEEK.SET);
     const parent = linux.getpid();
     const pid_rc = linux.fork();
     if (linux.errno(pid_rc) != .SUCCESS) {
@@ -1235,11 +1602,7 @@ fn startSub(args: []const u8, prompt: []const u8, sess: ?[]const u8, out: *Buf, 
         }
         // trusted as this awl is: it gets the project's AGENTS.md and skills only when this one did
         const av = [_:null]?[*:0]const u8{ "/proc/self/exe", "--sub", "-r", file_z, if (@import("skills.zig").project_trusted) "--trust" else null };
-        var ce: agents.ChildEnv = .{};
-        const me = @import("agent.zig").cfg.model;
-        @import("agent.zig").budget_tokens = s.share; // this process is the child: childEnv passes it on
-        const env = if (adv) agents.childEnvAt(&ce, advisor.model orelse me, "plan", true, advisor.server) else agents.childEnv(&ce, me, "plan", true);
-        if (env) |e| _ = linux.execve(av[0].?, &av, e);
+        _ = linux.execve(av[0].?, &av, env.?);
         sys.writeAll(1, "the subagent could not start (its environment or the model name is too large)") catch {};
         linux.exit_group(127);
     }
@@ -1301,8 +1664,7 @@ pub fn agentRun(calls: anytype) usize {
 pub fn startAgents(rest: anytype) void {
     if (subagent) return;
     const calls = rest[0..agentRun(rest)];
-    // gate() lets an agent call pass without a question: auto and full, or plan with nobody to ask
-    if (calls.len < 2 or (modeAsks(false) and !(mode == .plan and ask == null))) return;
+    if (calls.len < 2 or (modeAsks(false) and !planSandboxChangesNothing() and !(mode == .plan and ask == null))) return;
     var scratch = Buf.init(64 << 10);
     defer scratch.free();
     for (calls, 0..) |*c, i| {
@@ -1342,7 +1704,7 @@ fn halt(s: *Sub) void {
 
 // Background agents (agent with background=true): the subagent runs while the model works on; its
 // answer is a notice like a background job's exit (reapJobs). They share the jobs' ids.
-const Bg = struct { sub: Sub = undefined, id: usize = 0, session: session.Place = .{}, what: [60]u8 = undefined, what_n: usize = 0 };
+const Bg = struct { sub: Sub = undefined, id: usize = 0, session: session.Place = .{}, what: [60]u8 = undefined, what_n: usize = 0, call: u32 = 0 };
 var bg: [8]Bg = [_]Bg{.{}} ** 8;
 
 fn keepBg(s: *Sub, prompt: []const u8, out: *Buf) bool {
@@ -1359,7 +1721,7 @@ fn keepBg(s: *Sub, prompt: []const u8, out: *Buf) bool {
     s.args = ""; // the call's arguments are freed after the call; takeSub must never match it
     verdict.job = job_seq;
     verdict.status = .background;
-    slot.* = .{ .sub = s.*, .id = job_seq, .session = session.here() };
+    slot.* = .{ .sub = s.*, .id = job_seq, .session = session.here(), .call = ui.tool_id };
     slot.what_n = startOf(prompt, &slot.what);
     for (slot.what[0..slot.what_n]) |*c| if (c.* == '\n') {
         c.* = ' ';
@@ -1385,7 +1747,7 @@ fn stopBg(id: usize, out: *Buf) bool {
 pub fn stopBgAll() void {
     for (&bg) |*b| if (b.id != 0) {
         halt(&b.sub);
-        endSub(&b.sub, null);
+        if (!ui.crashed) endSub(&b.sub, null);
         b.id = 0;
     };
 }
@@ -1402,7 +1764,7 @@ fn finishBg(b: *Bg, out: *Buf) void {
     out.add(done ++ "]\n");
     const ok = spawn(&.{null}, sub_ms, out, .agent, false, &s) catch false;
     if (!ok and out.len >= at + failed.len) @memcpy(out.items()[at..][0..failed.len], failed);
-    addEnd(.{ .id = b.id, .agent = true, .how = if (ok) .done else .failed }, b.what[0..b.what_n]);
+    addEnd(.{ .id = b.id, .agent = true, .how = if (ok) .done else .failed, .call = b.call }, b.what[0..b.what_n]);
     endSub(&s, out);
     out.add("\n");
     jobEnded(b.id, &b.session, true, @intFromBool(!ok));
@@ -1414,10 +1776,12 @@ fn bgReady(b: *const Bg) bool {
     return (sys.check(sys.poll(&f, 1, 0)) catch 0) > 0;
 }
 
+const approve = @import("approve.zig");
 const sandbox = @import("sandbox.zig");
 const summary = @import("summary.zig");
 const session = @import("session.zig");
 const agents = @import("agents.zig");
+const glance = @import("glance.zig");
 
 pub fn workdir() []const u8 {
     const last_known = struct {
@@ -1550,11 +1914,26 @@ fn guardedHint(out: *Buf, cmd: []const u8) void {
     }
 }
 
+fn failedOnHiddenDockerSocket(text: []const u8) bool {
+    for ([_][]const u8{ "Cannot connect to the Docker daemon at unix://", "failed to connect to the docker API at unix://" }) |said| {
+        var rest = text;
+        while (std.mem.indexOf(u8, rest, said)) |i| {
+            rest = rest[i + said.len ..];
+            const end = std.mem.indexOfAny(u8, rest, " \t\r\n;,\"'") orelse rest.len;
+            if (sandbox.hidesHostSocket(std.mem.trimEnd(u8, rest[0..end], ".:"))) return true;
+        }
+    }
+    return false;
+}
+
+fn dockerHint(out: *Buf) void {
+    ui.note("a command needs Docker, which the sandbox keeps from commands. To run it, run it yourself outside the sandbox, after you read it: with a leading ! at this prompt, or in a terminal", .{});
+    out.add("\n[Docker is out of reach here: the sandbox hides its socket, since whoever can use it is root on the machine. This does not say whether the daemon runs. Do not try to start or install Docker, or to get around this. Ask the user to run the same command themselves, outside the sandbox: at awl's prompt with a leading !, or in their own terminal without it.]");
+}
+
 /// Set while the user is asked about a guarded path or the network: y/n only, never "all".
 pub var asking_once = false;
 
-/// write/edit to the project's .git, AGENTS.md or .agents: the user says yes every time, in
-/// every mode; with nobody to ask, no. true: refused, and `out` says why.
 fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
     var ab: [4096]u8 = undefined;
     var nb: [4096]u8 = undefined;
@@ -1565,6 +1944,7 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
         refuse(.no_terminal);
         return true;
     };
+    if (mode == .plan) return !try gate(name, true, path, out);
     ask_why = "A guarded file: it runs outside the sandbox or instructs later sessions.";
     ask_reason = "change a guarded file (git config, hooks, other tools' settings, AGENTS.md or skills)";
     asking_once = true;
@@ -1590,6 +1970,35 @@ fn guarded(name: []const u8, path: []const u8, out: *Buf) error{Cancel}!bool {
     }
 }
 
+test "plan mode refuses a guarded file before it asks" {
+    const Asked = struct {
+        var n: usize = 0;
+        fn yes() Answer {
+            n += 1;
+            return .yes;
+        }
+    };
+    const was = .{ mode, ask, sandbox.enforce, sandbox.root };
+    defer {
+        mode = was[0];
+        ask = was[1];
+        sandbox.enforce = was[2];
+        sandbox.root = was[3];
+    }
+    mode = .plan;
+    ask = &Asked.yes;
+    sandbox.enforce = true;
+    sandbox.root = "/home/u/proj";
+    for ([_][]const u8{ "/home/u/proj/AGENTS.md", "/home/u/proj/.mcp.json" }) |path| {
+        var out = Buf.init(4096);
+        defer out.free();
+        try std.testing.expect(try guarded("write", path, &out));
+        try std.testing.expect(std.mem.startsWith(u8, out.items(), "Plan mode: files are read-only."));
+        try std.testing.expect(!guard_ok);
+    }
+    try std.testing.expectEqual(0, Asked.n);
+}
+
 /// The user approved this call's write to a guarded path (write() checks again what it opens).
 var guard_ok = false;
 
@@ -1598,37 +2007,107 @@ var net_once = false;
 /// Set for one plan-mode command: it runs in its own sandbox with the project read-only.
 var ro_once = false;
 
-/// A command that wants the network: the user approves this one call, in every mode but full
-/// (the question shows the exact command). With nobody to ask, no.
+fn tellPushes(out: *Buf) void {
+    if (gitlogin.lent_by != .full) return;
+    gitlogin.finish();
+    var all = gitlogin.told();
+    while (all.next()) |x| {
+        const what = if (x.sure) "pushed" else "may have pushed";
+        const unsure = if (x.sure) "" else "; awl did not see the host's report";
+        ui.note("{s} {s} to {s} (Full access{s})", .{ what, x.name, gitlogin.pushedTo(), unsure });
+        out.print("\n[{s} {s} to {s}, by Full access's rules{s}]", .{ what, x.name, gitlogin.pushedTo(), unsure });
+    }
+    gitlogin.pushesSaid();
+}
+
+const needs_login = approve.Decision{ .run = false, .why = "it needs your login" };
+
 fn networkApproved(name: []const u8, cmd: []const u8, out: *Buf) error{Cancel}!bool {
     if (mode == .full) {
+        if (approve_safe and sandbox.on and try gitlogin.needsLogin()) return askNetwork(name, cmd, needs_login, null, out);
         verdict.by = .mode;
         return true;
     }
+    var judged = approved(name, cmd, .network);
+    if (judged) |d| if (d.run and try gitlogin.needsLogin()) {
+        judged = needs_login;
+    };
+    if (judged) |d| if (d.run) {
+        verdict.by = .safe;
+        return true;
+    };
+    return askNetwork(name, cmd, judged, null, out);
+}
+
+var agreed: ?struct { files: []const named_files.File, judged: ?approve.Decision, changed: ?named_files.Change = null } = null;
+
+fn changedSince(cmd: []const u8) named_files.Error!bool {
+    const x = if (agreed) |*x| x else return false;
+    x.changed = named_files.changed(x.files, try named_files.read(arg_fba.allocator(), cmd, workdir(), sandbox.root));
+    return x.changed != null;
+}
+
+fn askNetwork(name: []const u8, cmd: []const u8, judged: ?approve.Decision, inside: ?http.Url, out: *Buf) error{Cancel}!bool {
     const f = ask orelse {
         out.add("not run: the network is off in the sandbox and only the user can approve a command that needs it, in a terminal session. Do without it, or ask the user to run the command with !");
+        if (judged != null) out.byte('.');
+        refusedWhy(judged, out);
         refuse(.no_terminal);
         return false;
     };
-    ask_why = "It gets the network, for this call only.";
-    ask_reason = "use the network";
     asking_once = true;
     defer {
         asking_once = false;
         ask_why = "";
     }
-    return switch (askFor(f, "network", name, cmd)) {
-        .yes, .always => true,
-        .no => blk: {
-            refuse(.user);
-            out.add("The user declined network access for this command. Do without it, or ask the user.");
-            break :blk false;
-        },
-        .cancel => blk: {
-            out.add("[interrupted by user]");
-            break :blk error.Cancel;
-        },
-    };
+    const a = arg_fba.allocator();
+    const text = if (std.mem.eql(u8, name, "bash")) cmd else "";
+    var changed = if (agreed) |x| x.changed else null;
+    while (true) {
+        const was = askAbout(a, text, judged, inside, changed) catch return filesUnread(out);
+        switch (askFor(f, "network", name, cmd)) {
+            .yes, .always => {
+                const now = named_files.read(a, text, workdir(), sandbox.root) catch return filesUnread(out);
+                changed = named_files.changed(was, now);
+                if (changed != null) continue;
+                agreed = .{ .files = was, .judged = judged };
+                return true;
+            },
+            .no => {
+                refuse(.user);
+                out.add("The user declined network access for this command. Do without it, or ask the user.");
+                return false;
+            },
+            .cancel => {
+                out.add("[interrupted by user]");
+                return error.Cancel;
+            },
+        }
+    }
+}
+
+fn askAbout(a: std.mem.Allocator, cmd: []const u8, judged: ?approve.Decision, inside: ?http.Url, changed: ?named_files.Change) named_files.Error![]const named_files.File {
+    const dir = workdir();
+    const found = try named_files.read(a, cmd, dir, sandbox.root);
+    const not_read = try named_files.reach(a, try named_files.unread(a, found), &sandbox.exposed);
+    const in_reach = if (found.len > 0 and shellJobs() > 0) try named_files.reach(a, found, &sandbox.exposed) else &.{};
+    if (inside) |u| {
+        const ip = try std.fmt.allocPrint(a, "{d}.{d}.{d}.{d}", .{ u.ip[0], u.ip[1], u.ip[2], u.ip[3] });
+        ask_why = try std.fmt.allocPrint(a, "{s} is {s}: {s}.", .{ u.name, ip, approve.whereIp(u.ip) });
+        ask_reason = try std.fmt.allocPrint(a, "fetch from {s} ({s})", .{ ip, approve.whereIp(u.ip) });
+    } else askWhy(judged, if (gitlogin.why.len > 0) gitlogin.why else "It gets the network, for this call only.", if (gitlogin.asks.len > 0) gitlogin.asks else "use the network");
+    const note = try named_files.note(a, dir, changed, in_reach, not_read);
+    if (note.len > 0) {
+        ask_why = try std.fmt.allocPrint(a, "{s} {s}.", .{ ask_why, note });
+        ask_reason = try std.fmt.allocPrint(a, "{s} ({s})", .{ ask_reason, note });
+    }
+    return found;
+}
+
+fn filesUnread(out: *Buf) bool {
+    out.add("not run: the command, or the path of a file it names, is too long for awl to check its files. Use shorter ones");
+    refuse(.awl);
+    return false;
 }
 
 /// An MCP server's tool: the server runs as the user, outside the sandbox, often with the network
@@ -1674,26 +2153,43 @@ fn mcpApproved(name: []const u8, args: []const u8, out: *Buf) error{Cancel}!bool
 fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     const was = http.Limits.forCall(@import("agent.zig").timeLeftMs()); // a stalled site ends the call, not the session
     defer was.restore();
-    const t0 = sys.nowNs();
+    var t0 = sys.nowNs();
     var late = false;
+    var cut = false;
     var ub: [2][2048]u8 = undefined;
     var url = url0;
     var raw = Buf.init(64 << 20);
     defer raw.free();
     var hops: usize = 0;
+    var reached: [6][4]u8 = undefined;
     var status: u16 = 0;
     var html = false;
     while (true) : (hops += 1) {
         const u_s = url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
-        const host_at = if (std.mem.indexOf(u8, u_s, "://")) |i| i + 3 else return fetchErr(out, url, "not an http:// or https:// URL");
-        const slash = std.mem.indexOfScalarPos(u8, u_s, host_at, '/') orelse u_s.len;
-        var u = http.parseUrl(u_s[0..slash]) catch return fetchErr(out, url, "not an http:// or https:// URL");
-        u.base = if (slash < u_s.len) u_s[slash..] else "/";
+        const site = origin(u_s);
+        if (site.len == 0) return fetchErr(out, url, "not an http:// or https:// URL");
+        var u = http.parseUrl(site) catch return fetchErr(out, url, "not an http:// or https:// URL");
+        const rest = u_s[site.len..];
+        const rooted = std.mem.startsWith(u8, rest, "/");
+        u.base = if (rooted) rest else "/";
         http.resolve(&u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.NoRandom) sys.no_random else "cannot resolve the host name");
+        const safe = verdict.by == .safe;
+        const asked = verdict.by == .user and u.named and !any_site;
+        const again = for (reached[0..hops]) |ip| {
+            if (std.mem.eql(u8, &ip, &u.ip)) break true;
+        } else false;
+        reached[hops] = u.ip;
+        if ((safe or asked) and !again and !approve.publicIp(u.ip)) {
+            var why: [80]u8 = undefined;
+            const d: approve.Decision = .{ .run = false, .why = std.fmt.bufPrint(&why, "it leads to {d}.{d}.{d}.{d}, not a public address", .{ u.ip[0], u.ip[1], u.ip[2], u.ip[3] }) catch "" };
+            if (!try askNetwork("fetch", url, if (safe) d else null, if (safe) null else u, out)) return false;
+            _ = http.Limits.forCall(@import("agent.zig").timeLeftMs());
+            t0 = sys.nowNs();
+        }
         const fd = http.connect(u) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, if (e == error.Tls) tls_detail() else "cannot connect");
         var resp = http.Response{ .fd = fd, .tls = u.tls };
         defer resp.deinit();
-        http.send(fd, u, "GET", "", null, &.{}, false) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the request failed");
+        http.send(fd, u, "GET", if (rooted) "" else rest, null, &.{}, false) catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the request failed");
         resp.readHead() catch |e| return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "no HTTP reply");
         status = resp.status;
         const loc = resp.location_b[0..resp.location_n];
@@ -1705,16 +2201,7 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
                 out.print("not fetched: {s} redirects (HTTP {d}) to {s}, which is not an http:// or https:// URL", .{ url, status, loc });
                 return false;
             }
-            // absolute only by its scheme (a query such as /login?next=https://x stays relative);
-            // "//host/path" keeps the scheme and goes to that host
-            const dest = if (web)
-                std.fmt.bufPrint(nb, "{s}", .{loc}) catch return fetchErr(out, url, "redirect URL too long")
-            else if (std.mem.startsWith(u8, loc, "//"))
-                std.fmt.bufPrint(nb, "{s}:{s}", .{ u_s[0 .. host_at - 3], loc }) catch return fetchErr(out, url, "redirect URL too long")
-            else if (std.mem.startsWith(u8, loc, "/"))
-                std.fmt.bufPrint(nb, "{s}{s}", .{ u_s[0..slash], loc }) catch return fetchErr(out, url, "redirect URL too long")
-            else
-                std.fmt.bufPrint(nb, "{s}/{s}", .{ u_s[0..if (slash < u_s.len) std.mem.lastIndexOfScalar(u8, u_s, '/').? else slash], loc }) catch return fetchErr(out, url, "redirect URL too long");
+            const dest = redirectUrl(nb, u_s, loc) catch return fetchErr(out, url, "redirect URL too long");
             if (!redirectOk(url0, dest, any_site)) {
                 out.print("not fetched: {s} redirects (HTTP {d}) to another site: {s}. The user allowed only the URL asked about; fetch the new URL to ask for it.", .{ url, status, dest });
                 return false;
@@ -1728,7 +2215,8 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
             if (late) break :blk null;
             return if (e == error.Cancel) error.Cancel else fetchErr(out, url, "the reply broke off");
         }) |b| {
-            if (raw.len + b.len > 8 << 20) break; // 8 MB is plenty of page
+            cut = raw.len + b.len > 8 << 20;
+            if (cut) break; // 8 MB is plenty of page
             raw.add(b);
             late = http.tooLate() and !resp.done;
             if (late) break;
@@ -1739,19 +2227,16 @@ fn fetch(url0: []const u8, out: *Buf, any_site: bool) error{Cancel}!bool {
     defer text.free();
     if (html) htmlText(raw.items(), &text) else text.add(raw.items());
     var pb: [64]u8 = undefined;
-    var path: []const u8 = "";
-    var fd: sys.fd_t = -1;
-    var tries: usize = 0;
-    while (fd < 0 and tries < 8) : (tries += 1) { // a planted name is skipped, never followed
-        log_seq += 1;
-        path = std.fmt.bufPrint(&pb, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch "";
-        fd = sys.open(path, log_flags, 0o600) catch -1;
-    }
-    if (fd < 0) return fetchErr(out, url, "cannot save it under /tmp");
-    sys.writeAll(fd, text.items()) catch {};
+    const fd, const path = newLog(&pb, "{d}.txt", &log_seq, log_flags) catch return fetchErr(out, url, "cannot save it under /tmp");
+    const wrote = sys.writeAll(fd, text.items());
     sys.close(fd);
+    wrote catch {
+        _ = linux.unlink(path);
+        return fetchErr(out, url, "the page came, but it could not be saved: a write under /tmp failed (is it full?)");
+    };
     out.print("[HTTP {d} from {s}; {d} bytes{s}, saved in {s}", .{ status, url, text.len, if (html) " as text" else "", path });
     if (late) out.print("; more was still coming after {d} s, so this is only the start of it", .{(sys.nowNs() - t0) / std.time.ns_per_s});
+    if (cut) out.add("; the page is longer than 8 MB, so this is only the start of it");
     out.add("]\n");
     _ = try read(path, 1, null, out, true); // an image or a PDF fetched is shown as read shows the file
     return status < 400;
@@ -1767,6 +2252,50 @@ fn hasScheme(s: []const u8) bool {
 fn origin(url: []const u8) []const u8 {
     const hb = (std.mem.indexOf(u8, url, "://") orelse return "") + 3;
     return url[0 .. std.mem.indexOfAnyPos(u8, url, hb, "/?#") orelse url.len];
+}
+
+fn redirectUrl(buf: []u8, from: []const u8, loc: []const u8) error{NoSpaceLeft}![]const u8 {
+    return withoutDots(try joinedUrl(buf, from, loc));
+}
+
+fn withoutDots(url: []u8) []const u8 {
+    const start = origin(url).len;
+    const end = std.mem.indexOfAnyPos(u8, url, start, "?#") orelse url.len;
+    const path = url[start..end];
+    var to: usize = 0;
+    var i: usize = 0;
+    while (i < path.len) {
+        const next = std.mem.indexOfScalarPos(u8, path, i + 1, '/') orelse path.len;
+        const part = path[i + 1 .. next];
+        const up = std.mem.eql(u8, part, "..");
+        if (up) to = std.mem.lastIndexOfScalar(u8, path[0..to], '/') orelse 0;
+        if (up or std.mem.eql(u8, part, ".")) {
+            if (next == path.len) {
+                path[to] = '/';
+                to += 1;
+            }
+        } else {
+            std.mem.copyForwards(u8, path[to..], path[i..next]);
+            to += next - i;
+        }
+        i = next;
+    }
+    std.mem.copyForwards(u8, url[start + to ..], url[end..]);
+    return url[0 .. start + to + url.len - end];
+}
+
+fn joinedUrl(buf: []u8, from: []const u8, loc: []const u8) error{NoSpaceLeft}![]u8 {
+    // absolute only by its scheme (a query such as /login?next=https://x stays relative);
+    // "//host/path" keeps the scheme and goes to that host
+    if (std.ascii.startsWithIgnoreCase(loc, "http://") or std.ascii.startsWithIgnoreCase(loc, "https://")) return std.fmt.bufPrint(buf, "{s}", .{loc});
+    if (loc.len > 0 and loc[0] == '#') return std.fmt.bufPrint(buf, "{s}{s}", .{ from, loc });
+    const site = origin(from);
+    if (std.mem.startsWith(u8, loc, "//")) return std.fmt.bufPrint(buf, "{s}{s}", .{ site[0 .. std.mem.indexOfScalar(u8, site, ':').? + 1], loc });
+    if (std.mem.startsWith(u8, loc, "/")) return std.fmt.bufPrint(buf, "{s}{s}", .{ site, loc });
+    const page = from[0 .. std.mem.indexOfScalar(u8, from, '?') orelse from.len];
+    if (page.len == site.len) return std.fmt.bufPrint(buf, "{s}/{s}", .{ site, loc });
+    if (std.mem.startsWith(u8, loc, "?")) return std.fmt.bufPrint(buf, "{s}{s}", .{ page, loc });
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ page[0 .. std.mem.lastIndexOfScalar(u8, page, '/').? + 1], loc });
 }
 
 /// May fetch follow a redirect from what was asked for (`first`) to `next`? Within the same site
@@ -1795,7 +2324,7 @@ fn htmlText(s: []const u8, out: *Buf) void {
     var space = false;
     while (i < s.len) {
         const c = s[i];
-        if (c == '<') {
+        if (c == '<' and i + 1 < s.len and (std.ascii.isAlphabetic(s[i + 1]) or std.mem.indexOfScalar(u8, "/!?", s[i + 1]) != null)) {
             if (std.mem.startsWith(u8, s[i..], "<!--")) {
                 i = if (std.mem.indexOfPos(u8, s, i + 4, "-->")) |e| e + 3 else s.len;
                 continue;
@@ -1862,6 +2391,19 @@ test "htmlText keeps the words, drops the markup" {
     try std.testing.expectEqualStrings("T\nFormat\nA <b> & c's page.\n  x = 1\n  y\none\nt€o &bogus; &\nk v\n", b.items());
 }
 
+test "htmlText keeps a '<' that opens no tag" {
+    for ([_][2][]const u8{
+        .{ "<p>if a < b then stop</p><p>next</p>", "if a < b then stop\nnext\n" },
+        .{ "<pre>i <= 3 << 1</pre>x <3 <b>y</b> <", "i <= 3 << 1\nx <3 y <\n" },
+        .{ "<!DOCTYPE html><?xml?><P>a</P\n>b</>c", "a\nbc\n" },
+    }) |c| {
+        var b = Buf.init(4096);
+        defer b.free();
+        htmlText(c[0], &b);
+        try std.testing.expectEqualStrings(c[1], b.items());
+    }
+}
+
 /// A command or job killed: say so when it was the sandbox's watcher (a hidden path or a guarded file
 /// changed), to the model and, once, to the user.
 fn hideStopped(out: ?*Buf) void {
@@ -1873,6 +2415,11 @@ fn hideStopped(out: ?*Buf) void {
         if (note) terminalNote();
         return;
     }
+    if (why == 7) {
+        if (out) |o| tell(o, "\n[sandbox stopped: a file system was mounted outside the sandbox, and awl could not make it read-only in it; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox, where it is read-only]\n", .{});
+        if (note) mountedNote();
+        return;
+    }
     if (why != 3) {
         if (out) |o| tell(o, "\n[sandbox stopped: a file that is read-only to commands (AGENTS.md, skills, git config or hooks, mise configs, awl's settings) was saved, moved or removed outside the sandbox; background jobs ended. Not caused by this command: run it again, and start the jobs you need again. The next command runs in a new sandbox]\n", .{});
         if (note and why == 4) replacedNote(); // (6: sweepGuarded says it)
@@ -1880,6 +2427,10 @@ fn hideStopped(out: ?*Buf) void {
     }
     if (out) |o| tell(o, "\n[sandbox stopped: a hidden path (AWL_SANDBOX_HIDE) changed; background jobs ended. The next command runs in a new sandbox]\n", .{});
     if (note) ui.note("AWL_SANDBOX_HIDE: a hidden path changed: awl stopped the sandbox (the running command and background jobs); a command running then could have read the new contents", .{});
+}
+
+fn mountedNote() void {
+    ui.note("a file system was mounted while a command or background job was running, and awl could not make it read-only for them: awl ended them, and the next command has it read-only; until then one could write to it", .{});
 }
 
 fn terminalNote() void {
@@ -1934,9 +2485,15 @@ fn sandboxReady(out: *Buf) bool {
     if (sandbox.ended != .no) {
         var n: usize = 0;
         for (jobs) |j| n += @intFromBool(j.pid != 0);
-        const term = sandbox.ended == .terminal;
-        if (n > 0) tell(out, "[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{if (term) "Herdr or tmux made a new control socket outside it" else "a file that is read-only to commands changed outside it"});
-        if (term) terminalNote();
+        const its_jobs_are_reaped_already = sandbox.ended == .died;
+        if (n > 0 or its_jobs_are_reaped_already) tell(out, "[awl restarted the sandbox: {s}; background jobs ended, start those you need again]\n", .{switch (sandbox.ended) {
+            .terminal => "Herdr or tmux made a new control socket outside it",
+            .died => "its first process ended",
+            .mounted => "a file system was mounted outside it, and awl could not make it read-only in it",
+            else => "a file that is read-only to commands changed outside it",
+        }});
+        if (sandbox.ended == .terminal) terminalNote();
+        if (sandbox.ended == .mounted) mountedNote();
         if (sandbox.ended == .replaced) replacedNote();
         sandbox.ended = .no;
     }
@@ -1945,17 +2502,22 @@ fn sandboxReady(out: *Buf) bool {
 
 fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     r.ok = false;
-    if (r.summary_n == 0) ui.tool(name, "");
+    if (r.summary_n == 0) {
+        ui.tool(name, "");
+        ui.toolInput(args);
+    }
     verdict.status = .invalid;
     const eql = std.mem.eql;
     if (!(std.json.validate(std.heap.page_allocator, args) catch false)) {
         out.print("invalid arguments for {s}: not valid JSON (was the call cut off?)", .{name});
         return r.*;
     }
-    const need: []const []const u8 = if (eql(u8, name, "write")) &.{ "path", "content" } else if (eql(u8, name, "edit") or eql(u8, name, "read")) &.{"path"} else if (eql(u8, name, "bash")) &.{"command"} else if (eql(u8, name, "todo")) &.{"items"} else if (eql(u8, name, "fetch")) &.{"url"} else if (eql(u8, name, "advisor")) &.{"question"} else if (eql(u8, name, "agy")) &.{"prompt"} else &.{};
+    const tool = std.meta.stringToEnum(Tool, name) orelse return r.*;
+    const req = tool.required();
     var mb: [96]u8 = undefined;
     var m = std.ArrayListUnmanaged(u8).initBuffer(&mb);
-    for (need) |k| {
+    var need = std.mem.tokenizeAny(u8, req, "\",");
+    while (need.next()) |k| {
         var kb: [32]u8 = undefined;
         const q = std.fmt.bufPrint(&kb, "\"{s}\"", .{k}) catch continue;
         if (std.mem.indexOf(u8, args, q) != null) continue;
@@ -1975,30 +2537,17 @@ fn badArgs(out: *Buf, name: []const u8, args: []const u8, r: *Result) Result {
     // what the tool takes, from its schema, and what the call sent that it does not
     var names: [16][]const u8 = undefined;
     var n: usize = 0;
-    var nb: [48]u8 = undefined;
-    const q = std.fmt.bufPrint(&nb, "\"name\":\"{s}\"", .{name}) catch return r.*;
-    var found = false;
-    for ([_][]const u8{ schema_core, schema_todo, schema_agent, schema_agy, schema_advisor_a }) |sc0| {
-        const i = std.mem.indexOf(u8, sc0, q) orelse continue;
-        const sc = if (sc0.ptr == schema_advisor_a.ptr) schema_advisor_b else sc0[i..]; // advisor's is in two parts
-        const p = std.mem.indexOf(u8, sc, "\"properties\":") orelse break;
-        found = true;
-        var k = Keys{ .s = sc[p + 13 ..] };
-        while (k.next()) |key| : (n += 1) {
-            if (n == names.len) break;
-            names[n] = key;
-        }
-        const rq = sc[p + 13 + k.i ..];
-        const req = rq[0 .. std.mem.indexOfScalar(u8, rq, ']') orelse 0];
-        out.print(". {s} takes ", .{name});
-        for (names[0..n], 0..) |key, j| {
-            var kb: [40]u8 = undefined;
-            const kq = std.fmt.bufPrint(&kb, "\"{s}\"", .{key}) catch key;
-            out.print("{s}{s}{s}", .{ if (j > 0) ", " else "", key, if (std.mem.indexOf(u8, req, kq) != null) " (required)" else "" });
-        }
-        break;
+    var props = Keys{ .s = tool.text()[std.mem.indexOf(u8, tool.text(), "\"properties\":").? + 13 ..] };
+    while (props.next()) |key| : (n += 1) {
+        if (n == names.len) break;
+        names[n] = key;
     }
-    if (!found) return r.*;
+    out.print(". {s} takes ", .{name});
+    for (names[0..n], 0..) |key, j| {
+        var kb: [40]u8 = undefined;
+        const kq = std.fmt.bufPrint(&kb, "\"{s}\"", .{key}) catch key;
+        out.print("{s}{s}{s}", .{ if (j > 0) ", " else "", key, if (std.mem.indexOf(u8, req, kq) != null) " (required)" else "" });
+    }
     var k = Keys{ .s = args[std.mem.indexOfScalar(u8, args, '{') orelse return r.* ..] };
     var other: usize = 0;
     while (k.next()) |key| {
@@ -2040,10 +2589,7 @@ const Keys = struct {
     }
 };
 
-/// Argument names that other harnesses' tools use (Claude Code's file_path, old_str, cmd …): read, write, edit and
-/// bash run the call as if it had used awl's own, in every object of it (edits' items too), unless that object also
-/// has awl's name, or an earlier key of it was already renamed to it. The session keeps the call as the model wrote it.
-pub const arg_aliases = [_][2][]const u8{
+const arg_aliases = [_][2][]const u8{
     .{ "file_path", "path" },      .{ "filePath", "path" },       .{ "absolute_path", "path" },      .{ "filename", "path" },
     .{ "file", "path" },           .{ "cmd", "command" },         .{ "script", "command" },          .{ "old_str", "old_string" },
     .{ "oldText", "old_string" },  .{ "old_text", "old_string" }, .{ "new_str", "new_string" },      .{ "newText", "new_string" },
@@ -2054,6 +2600,19 @@ pub const arg_aliases = [_][2][]const u8{
 fn awlName(key: []const u8) ?[]const u8 {
     for (arg_aliases) |al| if (std.mem.eql(u8, al[0], key)) return al[1];
     return null;
+}
+
+pub fn argOf(args: []const u8, name: []const u8, out: []u8) []const u8 {
+    const own = agents.field(args, name, out);
+    return if (own.len > 0) own else argByAlias(args, name, out);
+}
+
+pub fn argByAlias(args: []const u8, name: []const u8, out: []u8) []const u8 {
+    for (arg_aliases) |al| if (std.mem.eql(u8, al[1], name)) {
+        const v = agents.field(args, al[0], out);
+        if (v.len > 0) return v;
+    };
+    return "";
 }
 
 pub fn aliased(args: []const u8, a: std.mem.Allocator) []const u8 {
@@ -2256,11 +2815,12 @@ fn missingHints(out: *Buf, base: usize) void {
 
 const Map = struct {
     bytes: []const u8,
+    copy: usize = 0,
     fn deinit(m: Map) void {
         mapped.end = 0;
         if (mapped.fd >= 0) sys.close(mapped.fd);
         mapped.fd = -1;
-        if (m.bytes.len > 0) _ = linux.munmap(@ptrCast(@constCast(m.bytes.ptr)), m.bytes.len);
+        if (m.bytes.len > 0) _ = linux.munmap(@ptrCast(@constCast(m.bytes.ptr)), @max(m.bytes.len, m.copy));
     }
 };
 
@@ -2270,9 +2830,9 @@ const mapped = struct {
     var cut = false;
     var fd: sys.fd_t = -1;
     var size: u64 = 0;
-    const act = linux.Sigaction{ .handler = .{ .sigaction = &onBus }, .mask = linux.sigemptyset(), .flags = linux.SA.SIGINFO };
+    const act = linux.Sigaction{ .handler = .{ .sigaction = &contain.handlerWithInfo(onBus) }, .mask = linux.sigemptyset(), .flags = linux.SA.SIGINFO };
 
-    fn onBus(_: linux.SIG, si: *const linux.siginfo_t, _: ?*anyopaque) callconv(.c) void {
+    fn onBus(si: *const linux.siginfo_t) void {
         const page = std.mem.alignBackward(usize, @intFromPtr(si.fields.sigfault.addr), std.heap.pageSize());
         cut = page >= at and page < end and linux.errno(linux.mmap(@ptrFromInt(page), end - page, .{ .READ = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .FIXED = true }, -1, 0)) == .SUCCESS;
         if (cut) return;
@@ -2293,21 +2853,12 @@ const mapped = struct {
 };
 
 fn mapFile(path: []const u8) !Map {
-    // NONBLOCK: a named pipe with no writer would otherwise block the open forever (Ctrl-C is masked)
-    const fd = try sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0);
+    const st = try sandbox.openShown(path);
+    const fd = st.fd;
     var in_use = false;
     defer if (!in_use) sys.close(fd);
-    var st: linux.Statx = undefined;
-    _ = try sys.check(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .TYPE = true }, &st));
-    if (linux.S.ISDIR(st.mode)) return error.IsDir;
-    if (!linux.S.ISREG(st.mode)) return error.NotRegular;
-    // The rule is checked on the file the kernel opened: "link/../x" is not the lexical x.
-    var rb: [4096]u8 = undefined;
-    if (sandbox.fdPath(fd, &rb)) |real| {
-        if (sandbox.hidden(real)) return error.Hidden;
-    } else if (sandbox.enforce) return error.Hidden;
     mapped.cut = false;
-    if (st.size == 0) return .{ .bytes = &.{} };
+    if (st.size == 0) return readUnsized(fd);
     const rc = try sys.check(linux.mmap(null, st.size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, 0));
     mapped.at = rc;
     mapped.end = rc + std.mem.alignForward(usize, st.size, std.heap.pageSize());
@@ -2317,6 +2868,31 @@ fn mapFile(path: []const u8) !Map {
     in_use = true;
     _ = linux.sigaction(.BUS, &mapped.act, null);
     return .{ .bytes = @as([*]const u8, @ptrFromInt(rc))[0..st.size] };
+}
+
+fn readUnsized(fd: sys.fd_t) !Map {
+    var b = Buf.init(64 << 20);
+    errdefer b.free();
+    while (true) {
+        const had = b.len;
+        const room = b.extend(64 << 10);
+        b.len = had;
+        const n = sys.read(fd, room) catch |e| if (had > 0) 0 else return e;
+        if (n == 0) break;
+        b.len += n;
+        if (b.full()) {
+            sys.last_errno = .FBIG;
+            return error.Sys;
+        }
+    }
+    if (b.len == 0) {
+        b.free();
+        return .{ .bytes = &.{} };
+    }
+    mapped.end = 0;
+    if (mapped.fd >= 0) sys.close(mapped.fd);
+    mapped.fd = -1;
+    return .{ .bytes = b.items(), .copy = b.cap };
 }
 
 /// Without a limit, read shows at most read_budget bytes: a whole large file in context is
@@ -2338,7 +2914,7 @@ fn read(path: []const u8, offset: usize, limit: ?usize, out: *Buf, see: bool) er
     const m = mapFile(path) catch |e| return errMsg(out, "read", path, e);
     defer m.deinit();
     const b = m.bytes;
-    if (see) reads.saw(path, sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb), sig, b);
+    if (see and m.copy == 0) reads.saw(path, sandbox.resolve(sandbox.absolute(path, workdir(), &ab), &nb), sig, b);
     if (b.len == 0) {
         out.add("(empty file)");
         return true;
@@ -2682,7 +3258,7 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
     const there = linux.errno(linux.statx(dfd, sys.z(&zl, leaf), 0, .{ .MODE = true, .TYPE = true, .UID = true, .GID = true }, &st)) == .SUCCESS;
     const old_file = there and linux.S.ISREG(st.mode);
     if (there and linux.S.ISDIR(st.mode)) return errMsg(out, "write", path, error.IsDir);
-    if (there and !old_file and (was != null or !linux.S.ISFIFO(st.mode))) return errMsg(out, "write", path, error.NotRegular);
+    if (there and !old_file) return errMsg(out, "write", path, error.NotRegular);
     if (old_file and was == null) fmode = st.mode & 0o7777;
     var zt: [300]u8 = undefined;
     const fd_rc = linux.openat(dfd, sys.z(&zt, tmp), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, fmode);
@@ -2713,12 +3289,19 @@ fn writeAs(path: []const u8, parts: []const []const u8, was: ?undo.Was, out: *Bu
 const log_flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true };
 const log_cap: usize = 64 << 20;
 
+const names_tried = 1 << 16;
+
+fn newLog(name: []u8, comptime end: []const u8, seq: *usize, flags: linux.O) !struct { sys.fd_t, [:0]const u8 } {
+    for (0..names_tried) |_| { // a name a command planted (a link into $HOME) is skipped, never followed
+        seq.* += 1;
+        const path = try std.fmt.bufPrintZ(name, "/tmp/awl-{d}-" ++ end, .{ linux.getpid(), seq.* });
+        return .{ sys.open(path, flags, 0o600) catch |e| if (e == error.Exists) continue else return e, path };
+    }
+    return error.Exists;
+}
+
 pub fn keepText(text: []const u8, name: *[64]u8) ?[]const u8 {
-    const f, const path = for (0..100) |_| {
-        log_seq += 1;
-        const path = std.fmt.bufPrintZ(name, "/tmp/awl-{d}-{d}.txt", .{ linux.getpid(), log_seq }) catch return null;
-        break .{ sys.open(path, log_flags, 0o600) catch |e| if (e == error.Exists) continue else return null, path };
-    } else return null;
+    const f, const path = newLog(name, "{d}.txt", &log_seq, log_flags) catch return null;
     defer sys.close(f);
     sys.writeAll(f, text) catch {
         _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
@@ -2899,30 +3482,30 @@ test "Log: what is over 64 MB keeps its first and last 32 MB in order, read whil
 /// Results start with this; context elision keeps every message that carries it.
 pub const todo_marker = "Checklist (current):";
 
-fn todo(items: anytype, out: *Buf) bool {
+fn todo(items: anytype, out: *Buf) ?struct { done: usize, of: usize } {
     if (items.len > 50) {
         out.add("too many items (max 50); group them");
-        return false;
+        return null;
     }
-    for (items) |it| {
-        const known = for ([_][]const u8{ "pending", "doing", "done", "skip" }) |k| {
-            if (std.mem.eql(u8, it.status.v, k)) break true;
-        } else false;
-        if (!known) {
-            out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done or skip", .{ it.status.v, it.text.v });
-            return false;
+    const marks = [_][2][]const u8{ .{ "pending", "[ ]" }, .{ "doing", "[>]" }, .{ "done", "[x]" }, .{ "skip", "[-]" } };
+    const mark = struct {
+        fn of(status: []const u8, in: []const [2][]const u8) ?[]const u8 {
+            return for (in) |k| (if (std.mem.eql(u8, status, k[0])) break k[1]) else null;
         }
-    }
+    }.of;
+    for (items) |it| if (mark(it.status.v, &marks) == null) {
+        out.print("unknown status \"{s}\" for \"{s}\"; use pending, doing, done or skip", .{ it.status.v, it.text.v });
+        return null;
+    };
     out.add(todo_marker);
-    var done: usize = 0;
+    var open: usize = 0;
     for (items) |it| {
-        const eq = std.mem.eql;
-        const mark: []const u8 = if (eq(u8, it.status.v, "done")) "[x]" else if (eq(u8, it.status.v, "doing")) "[>]" else if (eq(u8, it.status.v, "skip")) "[-]" else "[ ]";
-        done += @intFromBool(eq(u8, it.status.v, "done") or eq(u8, it.status.v, "skip"));
-        out.print("\n{s} {s}", .{ mark, it.text.v });
+        const m = mark(it.status.v, &marks).?;
+        out.print("\n{s} {s}", .{ m, it.text.v });
+        open += @intFromBool(m[1] != 'x' and m[1] != '-');
     }
-    out.print("\n({d}/{d} done)", .{ done, items.len });
-    return true;
+    out.print("\n({d}/{d} done)", .{ items.len - open, items.len });
+    return .{ .done = items.len - open, .of = items.len };
 }
 
 const max_edits = 64;
@@ -3013,6 +3596,7 @@ fn replaceAll(path: []const u8, old: []const u8, new: []const u8, out: *Buf) boo
     }
     if (!write(path, &.{body.items()}, out)) return false;
     ui.diff(path, m.bytes, body.items(), false);
+    glance.edited(m.bytes, body.items());
     out.print("replaced {d} occurrences in {s}", .{ count, path });
     if (count > ns) out.print(" (the first {d} shown)", .{ns});
     showChanged(body.items(), spans[0..ns], out);
@@ -3127,6 +3711,30 @@ pub fn isGuarded(path: []const u8) bool {
 }
 var dry = false;
 
+fn sayPlaces(bytes: []const u8, old: []const u8, path: []const u8, out: *Buf) void {
+    var named: [5]usize = undefined;
+    var places: usize = 0;
+    var lines: usize = 0;
+    var line: usize = 1;
+    var last: usize = 0;
+    var seen: usize = 0;
+    var pos: usize = 0;
+    const step = if (std.mem.count(u8, bytes, old) > 1) old.len else 1;
+    while (std.mem.indexOfPos(u8, bytes, pos, old)) |i| : (pos = i + step) {
+        line += std.mem.count(u8, bytes[seen..i], "\n");
+        seen = i;
+        places += 1;
+        if (line != last) {
+            if (lines < named.len) named[lines] = line;
+            lines += 1;
+            last = line;
+        }
+    }
+    out.print("old_string matches {d} places in {s}, on line{s} ", .{ places, path, if (lines == 1) "" else "s" });
+    for (named[0..@min(lines, named.len)], 0..) |n, k| out.print("{s}{d}", .{ if (k == 0) "" else ", ", n });
+    if (lines > named.len) out.print(" and {d} more", .{lines - named.len});
+}
+
 fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool, out: *Buf) bool {
     var at: [max_edits]usize = undefined; // match offset per pair
     for (pairs, 0..) |p, k| {
@@ -3140,8 +3748,9 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
         };
         if (std.mem.indexOfPos(u8, bytes, i + 1, p.old) != null) {
             editLabel(k, pairs.len, out);
-            out.print("old_string matches {d} places in {s}. Add surrounding lines to make it unique.", .{ std.mem.count(u8, bytes, p.old), path });
-            if (pairs.len > 1) out.add(" No changes were made.");
+            sayPlaces(bytes, p.old, path, out);
+            out.add(". Add surrounding lines to make it unique, or change them all with replace_all: true");
+            out.add(if (pairs.len > 1) " in a call of its own. No changes were made." else ".");
             return false;
         }
         at[k] = i;
@@ -3183,6 +3792,7 @@ fn editIn(path: []const u8, bytes: []const u8, pairs: []const Pair, unesc: bool,
     }
     if (!write(path, &.{now.items()}, out)) return false;
     ui.diff(path, bytes, now.items(), false);
+    glance.edited(bytes, now.items());
     var spans: [max_edits]Span = undefined;
     var shift: isize = 0; // where each change is in the new text
     for (ord[0..pairs.len], 0..) |k, j| {
@@ -3311,7 +3921,7 @@ fn hadRead(gitpath: []const u8) bool {
     return false;
 }
 
-fn startOf(s: []const u8, b: []u8) usize {
+pub fn startOf(s: []const u8, b: []u8) usize {
     const l = agents.cutUtf8(s, b.len);
     @memcpy(b[0..l.len], l);
     const whole = l.len - if (l.len < s.len) redact.edge(l) else 0; // no half of a key
@@ -3334,10 +3944,12 @@ const Job = struct {
     log_n: usize = 0,
     cmd: [60]u8 = undefined,
     cmd_n: usize = 0,
-    inner: bool = false, // in awl's sandbox: the command leads a group of its own, under the waiter `pid`
+    lead: linux.pid_t = 0,
     stopped: bool = false, // by the user, in the ← view
+    alone_until: u64 = 0,
     end: u64 = 0, // when awl saw that it had ended (0: it runs); reapJobs tells the model later
     code: u32 = 0,
+    status: ?u32 = null,
     t0: u64 = 0,
     line: [300]u8 = undefined, // the command again, as much as a preview shows
     line_n: usize = 0,
@@ -3350,6 +3962,13 @@ const Job = struct {
     /// nor one the user stopped (that is told with the next tool result or prompt).
     fn awaited(j: *const Job) bool {
         return j.pid != 0 and j.grp == 0 and !j.stopped;
+    }
+    fn sids(j: *const Job) [2]linux.pid_t {
+        return if (j.grp != 0) .{ j.grp, j.grp } else sessionsOf(j.pid, j.lead, sandbox.on);
+    }
+    fn reap(j: *Job) ?u32 {
+        if (j.status == null) j.status = endedWith(j.pid);
+        return j.status;
     }
 };
 var job_mem = Buf.init(@sizeOf(Job) << 16);
@@ -3377,127 +3996,169 @@ fn tracked() bool {
     return !sandbox.on and @import("agent.zig").wait_jobs;
 }
 
-fn dropInherited() void {
-    if (linux.errno(linux.close_range(3, std.math.maxInt(linux.fd_t), .{ .UNSHARE = false, .CLOEXEC = true })) != .SUCCESS) for (3..1024) |f| {
-        _ = linux.fcntl(@intCast(f), linux.F.SETFD, linux.FD_CLOEXEC);
-    };
-}
-
 fn startJob(cmd: [*:0]const u8, out: *Buf) bool {
     const slot = (if (jobsFull()) null else freeSlot()) orelse {
         out.add("too many background jobs (16); stop one with kill first");
         refuse(.awl);
         return false;
     };
-    job_seq += 1;
-    var path = std.fmt.bufPrint(&slot.log, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), job_seq }) catch return false;
-    var lfd: sys.fd_t = -1;
-    var tries: usize = 0;
-    while (tries < 8) : (tries += 1) { // a name a command planted (a link into $HOME) is skipped, never followed
-        lfd = sys.open(path, if (tracked()) tee_flags else log_flags, 0o600) catch |e| {
-            if (e != error.Exists) return errMsg(out, "background", path, e);
-            job_seq += 1;
-            path = std.fmt.bufPrint(&slot.log, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), job_seq }) catch return false;
-            continue;
-        };
-        break;
-    }
-    if (lfd < 0) return errMsg(out, "background", path, error.Exists);
-    var drainer: linux.pid_t = 0;
-    var pipe: u64 = 0;
-    if (tracked()) {
-        var p: [2]i32 = undefined;
-        if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) {
-            sys.close(lfd);
-            return errMsg(out, "background", "pipe", error.Sys);
-        }
-        pipe = inode(p[0]);
-        const d = forkDrain(p[0], .{ .fd = lfd });
-        sys.close(p[0]);
-        sys.close(lfd);
-        lfd = p[1];
-        drainer = d orelse {
-            sys.close(lfd);
-            return errMsg(out, "background", "fork", error.Sys);
-        };
-    }
+    const lfd, const path = newLog(&slot.log, "job{d}.log", &job_seq, tee_flags) catch |e| return errMsg(out, "background", std.mem.sliceTo(&slot.log, 0), e);
     sandbox.begin();
+    const alone_until = startsAlone();
+    var p: [2]i32 = undefined;
+    _ = sys.check(linux.pipe2(&p, .{ .CLOEXEC = true })) catch |e| {
+        sys.close(lfd);
+        return errMsg(out, "background", "pipe", e);
+    };
+    const pipe = inode(p[0]);
+    const told = if (tracked()) null else toldAt(job_seq);
+    const drainer: ?linux.pid_t = if (tracked()) forkDrain(p[0], .{ .fd = lfd }) else if (detachDrain(p[0], .{ .fd = lfd }, told)) 0 else null;
+    sys.close(p[0]);
+    sys.close(lfd);
+    if (drainer == null) {
+        sys.close(p[1]);
+        return errMsg(out, "background", "fork", error.Sys);
+    }
     var pp: [2]i32 = .{ -1, -1 };
-    if (sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
+    _ = linux.pipe2(&pp, .{ .CLOEXEC = true });
     const JobCommand = struct {
         cmd: [*:0]const u8,
-        log: i32,
+        out: i32,
         inner_pid: i32,
         pub fn run(c: *const @This()) noreturn {
             _ = linux.setsid(); // own session and process group: no terminal signals, one kill stops it all
             const devnull = linux.open("/dev/null", .{}, 0);
             _ = linux.dup2(@intCast(devnull), 0);
-            _ = linux.dup2(c.log, 1);
-            _ = linux.dup2(c.log, 2);
+            _ = linux.dup2(c.out, 1);
+            _ = linux.dup2(c.out, 2);
             sys.unblockAll();
             var env: [1024]?[*:0]const u8 = undefined;
             const av = [_:null]?[*:0]const u8{ "/bin/bash", "-c", c.cmd };
             const e = sandbox.envp(sys.envp, &env);
-            if (jobs_outlive) dropInherited();
-            if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), c.inner_pid, true);
+            if (!sandbox.on) passOn(c.inner_pid, c.cmd);
+            if (sandbox.on) sandbox.execIn(&av, e, @ptrCast(workdir().ptr), c.inner_pid);
             _ = linux.execve(av[0].?, &av, e);
             linux.exit_group(127);
         }
     };
-    const pid_rc = sandbox.forkCommand(sandbox.net, &JobCommand{ .cmd = cmd, .log = lfd, .inner_pid = pp[1] });
+    const pid_rc = sandbox.forkCommand(sandbox.net, &JobCommand{ .cmd = cmd, .out = p[1], .inner_pid = pp[1] });
     _ = sys.check(pid_rc) catch |e| {
-        for ([_]i32{ lfd, pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
-        if (drainer != 0) _ = endsSoon(drainer);
+        for ([_]i32{ p[1], pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
+        if (drainer.? != 0) _ = endsSoon(drainer.?);
         return errMsg(out, "background", "fork", e);
     };
-    const pid: linux.pid_t = @intCast(pid_rc);
-    sys.close(lfd);
+    sys.close(p[1]);
     // Inside the sandbox the job has its own pid; the model needs that one to stop it.
-    var shown: linux.pid_t = pid;
-    if (sandbox.on) {
+    var said = Said{};
+    if (pp[0] >= 0) {
         sys.close(pp[1]);
-        var nb: [16]u8 = undefined;
-        const n = sys.read(pp[0], &nb) catch 0;
+        said = saidPids(pp[0]);
         sys.close(pp[0]);
-        shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
     }
+    const pid = if (sandbox.on) @as(linux.pid_t, @intCast(pid_rc)) else said.command(@intCast(pid_rc));
+    const shown = said.shown orelse pid;
+    var stop_b: [192]u8 = undefined;
     const c = std.mem.span(cmd);
-    slot.* = .{ .pid = pid, .drain = drainer, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .inner = sandbox.on and sandbox.backend == .bwrap, .t0 = sys.nowNs() };
+    slot.* = .{ .pid = pid, .alone_until = alone_until, .drain = drainer.?, .told = told, .pipe = pipe, .id = job_seq, .session = session.here(), .log = slot.log, .log_n = path.len, .lead = said.lead orelse 0, .t0 = sys.nowNs() };
     slot.command(c);
     summary.ran = .{ .background = job_seq };
     // The sandbox's pid namespace (or container) ends with awl, and a detached process with it.
     const life = if (jobs_outlive) " only if this run fails, is stopped or runs out of steps or time; after a normal end it goes on" else if (sandbox.on) ", like anything started in the sandbox; if it must keep running, report how to start it" else "; detach what must keep running instead (setsid, all I/O redirected)";
-    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: kill -- -{d}", .{ job_seq, shown, path, life, shown });
+    out.print("started background job {d} (pid {d}); output goes to {s}. You are told when it exits: do not sleep or poll for it. awl stops it on exit{s}. Stop it with: {s}{s}", .{ job_seq, shown, path, life, said.stopWith(&stop_b, "kill -- -", shown), missedByIt(c) });
     return true;
+}
+
+const Said = struct {
+    shown: ?linux.pid_t = null,
+    session: ?linux.pid_t = null,
+    lead: ?linux.pid_t = null,
+
+    fn command(said: *const Said, forked: linux.pid_t) linux.pid_t {
+        const pid = said.shown orelse return forked;
+        var status: u32 = 0;
+        if (pid != forked) while (linux.errno(linux.wait4(forked, &status, 0, null)) == .INTR) {};
+        return pid;
+    }
+
+    fn stopWith(said: *const Said, b: *[192]u8, kill_it: []const u8, shown: linux.pid_t) []const u8 {
+        if (sandbox.on and sandbox.backend == .docker) return std.fmt.bufPrint(b, "{s}{d}", .{ kill_it, shown }) catch unreachable;
+        const sid = said.session orelse shown;
+        const pkill = inPath("pkill", sys.getenv("PATH") orelse "");
+        if (sid == shown and pkill != .none) return std.fmt.bufPrint(b, "pkill -s {d}", .{shown}) catch unreachable;
+        if (pkill == .full) return std.fmt.bufPrint(b, "pkill -s {d},{d}", .{ sid, shown }) catch unreachable;
+        const each_process_once = "for s in /proc/[0-9]*/stat; do read -r l <$s && set -- ${{l##*) }} && case $4 in {d}|{d}) kill ${{l%% *}};; esac; done 2>/dev/null";
+        return std.fmt.bufPrint(b, each_process_once, .{ sid, shown }) catch unreachable;
+    }
+};
+
+fn missedByIt(cmd: []const u8) []const u8 {
+    return if (std.mem.indexOf(u8, cmd, "setsid") != null) " (what setsid started can be in a session of its own, which this does not reach: stop that by its own pid)" else "";
+}
+
+fn saidPids(fd: i32) Said {
+    var b: [64]u8 = undefined;
+    var n: usize = 0;
+    var said = Said{};
+    while (n < b.len) {
+        const k = sys.read(fd, b[n..]) catch 0;
+        if (k == 0) break;
+        n += k;
+        var it = std.mem.tokenizeAny(u8, b[0..n], " \n");
+        while (it.next()) |word| {
+            if (std.mem.cutPrefix(u8, word, sandbox.seen_by_awl)) |v| {
+                said.lead = std.fmt.parseInt(linux.pid_t, v, 10) catch null;
+            } else if (std.mem.cutScalar(u8, word, ',')) |both| {
+                said.session = std.fmt.parseInt(linux.pid_t, both[0], 10) catch continue;
+                said.shown = std.fmt.parseInt(linux.pid_t, both[1], 10) catch continue;
+            } else said.shown = std.fmt.parseInt(linux.pid_t, word, 10) catch continue;
+        }
+        if (said.shown != null and (said.lead != null or sandbox.on and sandbox.backend == .docker)) break;
+    }
+    return said;
+}
+
+fn passOn(pid_fd: i32, cmd: [*:0]const u8) void {
+    if (pid_fd < 0) return;
+    sandbox.sayLeader(pid_fd, linux.getpid());
+    sandbox.leaderEnds(pid_fd, cmd);
+}
+
+fn inPath(name: []const u8, path: []const u8) enum { none, busybox, full } {
+    var dirs = std.mem.splitScalar(u8, path, ':');
+    while (dirs.next()) |d| {
+        var b: [linux.PATH_MAX]u8 = undefined;
+        const p = std.fmt.bufPrintZ(&b, "{s}/{s}", .{ d, name }) catch continue;
+        if (d.len == 0 or linux.errno(linux.access(p, linux.X_OK)) != .SUCCESS) continue;
+        var to: [linux.PATH_MAX]u8 = undefined;
+        const n = sys.check(linux.readlink(p, &to, to.len)) catch 0;
+        return if (std.mem.endsWith(u8, to[0..n], "busybox")) .busybox else .full;
+    }
+    return .none;
 }
 
 /// Take over a command that is still running at its timeout as a background job: a drainer process keeps copying
 /// its pipe into the log file (double-forked, so init reaps it), and the job table reports its exit like any job's.
-fn adoptJob(pid: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
+fn adoptJob(pid: linux.pid_t, lead: linux.pid_t, open_pipe: ?i32, log: Log, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) bool {
     if (log.fd < 0 or log_path.len == 0) return false;
     const slot = freeSlot() orelse return false;
     const pipe_fd = open_pipe orelse {
         addJob(slot, pid, 0, log_path, argv);
+        slot.lead = lead;
         slot.lost = log.whole != null;
         return true;
     };
     if (tracked()) {
         const drainer = forkDrain(pipe_fd, log) orelse return false;
         addJob(slot, pid, 0, log_path, argv);
+        slot.lead = lead;
         slot.drain = drainer;
         slot.pipe = inode(pipe_fd);
         return true;
     }
-    const told = toldAt(job_seq);
-    const d = linux.fork();
-    if (linux.errno(d) != .SUCCESS) return false;
-    if (d == 0) {
-        if (linux.fork() != 0) linux.exit_group(0);
-        drain(pipe_fd, log, told);
-    }
-    var st: u32 = 0;
-    while (linux.errno(linux.wait4(@intCast(d), &st, 0, null)) == .INTR) {}
+    const told = toldAt(job_seq + 1);
+    if (!detachDrain(pipe_fd, log, told)) return false;
     addJob(slot, pid, 0, log_path, argv);
+    slot.lead = lead;
     slot.told = told;
     slot.pipe = inode(pipe_fd);
     return true;
@@ -3512,15 +4173,23 @@ fn holdOutput(grp: linux.pid_t, pipe_fd: i32, log: Log, log_path: []const u8, ar
 }
 
 fn forkDrain(pipe_fd: i32, log: Log) ?linux.pid_t {
-    const d = linux.fork();
-    if (linux.errno(d) != .SUCCESS) return null;
+    const d: linux.pid_t = @intCast(sys.check(linux.fork()) catch return null);
+    if (d == 0) drain(pipe_fd, log, null);
+    _ = linux.setpgid(d, d); // as the child does: a killJobs before it runs still reaches it
+    return d;
+}
+
+fn detachDrain(pipe_fd: i32, log: Log, told: ?*volatile u8) bool {
+    const d: linux.pid_t = @intCast(sys.check(linux.fork()) catch return false);
     if (d == 0) {
-        _ = linux.setpgid(0, 0); // no Ctrl-C from awl's terminal; killJobs stops it with its group
-        sys.unblockAll();
-        drain(pipe_fd, log, null);
+        const copier = linux.fork();
+        if (copier == 0) drain(pipe_fd, log, told);
+        linux.exit_group(@intCast(@intFromEnum(linux.errno(copier))));
     }
-    _ = linux.setpgid(@intCast(d), @intCast(d)); // as the child does: a killJobs before it runs still reaches it
-    return @intCast(d);
+    var st: u32 = 0;
+    while (linux.errno(linux.wait4(d, &st, 0, null)) == .INTR) {}
+    if (st != 0) sys.last_errno = @enumFromInt(st >> 8);
+    return st == 0;
 }
 
 fn hasEnded(pid: linux.pid_t) bool {
@@ -3542,10 +4211,11 @@ fn endsSoon(pid: linux.pid_t) bool {
 }
 
 fn holdRest(j: *Job) void {
-    j.grp = j.pid;
+    j.grp = if (j.grp != 0) j.grp else if (j.lead != 0) j.lead else j.pid;
     j.pid = j.drain;
     j.drain = 0;
     j.end = 0;
+    j.status = null;
 }
 
 fn settle(j: *Job) void {
@@ -3609,6 +4279,8 @@ fn logNote(j: *const Job) []const u8 {
 /// and holding awl's stdout would keep whoever reads awl's output waiting. So it keeps only the pipe and the log.
 fn drain(pipe_fd_in: i32, log_in: Log, told: ?*volatile u8) noreturn {
     sys.rename("joblog");
+    _ = linux.setpgid(0, 0); // no Ctrl-C from awl's terminal; killJobs stops it with its group
+    sys.unblockAll();
     const p_hi = linux.fcntl(pipe_fd_in, linux.F.DUPFD, 10); // above 0-2 first, so neither is lost if one is 0 or 1
     const l_hi = linux.fcntl(log_in.fd, linux.F.DUPFD, 10);
     _ = linux.dup2(@intCast(p_hi), 0); // pipe and log become 0 and 1
@@ -3644,11 +4316,32 @@ fn inode(fd: i32) u64 {
 fn addJob(slot: *Job, pid: linux.pid_t, grp: linux.pid_t, log_path: []const u8, argv: [*:null]const ?[*:0]const u8) void {
     job_seq += 1;
     const cmd: []const u8 = if (argv[0] != null and argv[1] != null and argv[2] != null) std.mem.span(argv[2].?) else "command";
-    slot.* = .{ .pid = pid, .grp = grp, .id = job_seq, .session = session.here(), .log_n = @min(log_path.len, slot.log.len), .t0 = spawn_t0 };
+    slot.* = .{ .pid = pid, .alone_until = spawn_alone_until, .grp = grp, .id = job_seq, .session = session.here(), .log_n = @min(log_path.len, slot.log.len), .t0 = spawn_t0 };
     @memcpy(slot.log[0..slot.log_n], log_path[0..slot.log_n]);
     slot.command(cmd);
 }
 var spawn_t0: u64 = 0; // when the command spawn runs started
+var spawn_alone_until: u64 = 0;
+
+const no_end = std.math.maxInt(u64);
+
+fn startsAlone() u64 {
+    if (!sandbox.on) return 0;
+    var alone = sandbox.idle();
+    const now = bootTicks();
+    for (jobs) |*j| {
+        alone = alone and (j.pid == 0 or j.grp != 0 or j.end != 0);
+        j.alone_until = @min(j.alone_until, now);
+    }
+    return if (alone) no_end else 0;
+}
+
+fn bootTicks() u64 {
+    const user_hz = 100;
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.BOOTTIME, &ts);
+    return @as(u64, @intCast(ts.sec)) * user_hz + @as(u64, @intCast(ts.nsec)) / (std.time.ns_per_s / user_hz);
+}
 
 pub fn sessionCopied(from: u32, upto: u32) void {
     for (jobs) |*j| j.session.copied(from, upto);
@@ -3656,7 +4349,7 @@ pub fn sessionCopied(from: u32, upto: u32) void {
 }
 
 fn jobEnded(id: usize, in: *const session.Place, agent: bool, exit: ?u32) void {
-    const w = session.event("job", sys.wallMs()) orelse return;
+    const w = session.event(.job, sys.wallMs()) orelse return;
     w.print(",\"job\":{d}", .{id});
     if (agent) w.add(",\"agent\":true");
     if (exit) |x| w.print(",\"end\":\"exited\",\"exit\":{d}", .{x}) else w.add(",\"end\":\"stopped\"");
@@ -3671,9 +4364,7 @@ pub fn reapJobs(out: *Buf, held: bool) void {
     seeEnds();
     for (jobs) |*j| {
         if (j.pid == 0 or j.end == 0 or (!j.awaited() and !held)) continue;
-        var status: u32 = 0;
-        const rc = linux.wait4(j.pid, &status, 1, null); // WNOHANG
-        if (linux.errno(rc) != .SUCCESS or rc == 0) continue;
+        var status = j.reap() orelse continue;
         if (j.grp != 0 and status == copy_lost << 8) {
             j.lost = true;
             status = 0;
@@ -3682,7 +4373,8 @@ pub fn reapJobs(out: *Buf, held: bool) void {
         settleLog(j);
         const note = logNote(j);
         if (j.stopped) {
-            out.print("[background job {d} ({s}) was stopped by the user; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n], note });
+            var lb: [160]u8 = undefined;
+            out.print("[background job {d} ({s}) was stopped by the user{s}; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], leftBy(j.id).asCommandsSeeIt().but(&lb), j.log[0..j.log_n], note });
         } else if (j.grp != 0) {
             out.print("[background job {d} ({s}) ended: nothing holds its output any more; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], j.log[0..j.log_n], note });
         } else out.print("[background job {d} ({s}) exited with code {d}; output in {s}{s}]\n", .{ j.id, j.cmd[0..j.cmd_n], code, j.log[0..j.log_n], note });
@@ -3767,8 +4459,17 @@ fn opMoved(p: []const u8, moved: bool) void {
 /// A held job's group (its command's pid, reaped long ago) is still the command's: no process has that pid now.
 /// Once the group empties (what held the output moved to a group of its own) its number can be a new process's,
 /// and a new group's; awl then leaves it alone.
-fn ownGroup(grp: linux.pid_t) bool {
-    return linux.errno(linux.kill(grp, @enumFromInt(0))) == .SRCH;
+fn ownSession(j: *const Job) bool {
+    return j.grp == 0 or noProcess(j.grp);
+}
+
+fn noProcess(pid: linux.pid_t) bool {
+    return linux.errno(linux.kill(pid, @enumFromInt(0))) == .SRCH;
+}
+
+fn sessionsOf(pid: linux.pid_t, lead: linux.pid_t, is_waiter: bool) [2]linux.pid_t {
+    const command = if (is_waiter and lead != 0) findProc(.parent, pid) orelse pid else pid;
+    return .{ if (lead != 0 and noProcess(lead)) lead else command, command };
 }
 
 // ---- the user's view of the shell jobs (dash.zig) ----
@@ -3778,6 +4479,7 @@ var past: [8]Job = [_]Job{.{}} ** 8; // the last ones the model was told about, 
 pub const End = struct {
     id: usize = 0,
     agent: bool = false,
+    call: u32 = 0,
     how: enum { exited, stopped, ended, done, failed } = .exited,
     code: u32 = 0,
     ms: u64 = 0,
@@ -3812,6 +4514,15 @@ fn seeEnds() void {
     };
 }
 
+fn reapEnded() bool {
+    seeEnds();
+    var left = false;
+    for (jobs) |*j| if (j.pid != 0 and (j.end == 0 or j.reap() == null)) {
+        left = true;
+    };
+    return left;
+}
+
 fn endOf(pid: linux.pid_t) ?u32 {
     var si: linux.siginfo_t = std.mem.zeroes(linux.siginfo_t);
     if (linux.errno(linux.waitid(.PID, pid, &si, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null)) != .SUCCESS or si.fields.common.first.piduid.pid != pid) return null;
@@ -3819,7 +4530,7 @@ fn endOf(pid: linux.pid_t) ?u32 {
     return if (si.code == 1) st & 0xff else 128 + (st & 0x7f); // CLD_EXITED, else a signal's number
 }
 
-pub const JobView = struct { id: usize, cmd: []const u8, log: []const u8, t0: u64, end: u64, code: u32, stopped: bool, held: bool };
+pub const JobView = struct { id: usize, cmd: []const u8, log: []const u8, t0: u64, end: u64, code: u32, stopped: bool, left: Left, held: bool };
 
 /// The shell jobs, oldest first: those that run and the last ones that ended. Their text is good until the next tool call.
 pub fn jobViews(out: []JobView) []JobView {
@@ -3827,7 +4538,7 @@ pub fn jobViews(out: []JobView) []JobView {
     var n: usize = 0;
     for ([_][]Job{ &past, jobs }) |list| for (list) |*j| {
         if (j.pid == 0) continue;
-        const v: JobView = .{ .id = j.id, .cmd = j.line[0..j.line_n], .log = j.log[0..j.log_n], .t0 = j.t0, .end = j.end, .code = j.code, .stopped = j.stopped, .held = j.grp != 0 };
+        const v: JobView = .{ .id = j.id, .cmd = j.line[0..j.line_n], .log = j.log[0..j.log_n], .t0 = j.t0, .end = j.end, .code = j.code, .stopped = j.stopped, .left = leftBy(j.id), .held = j.grp != 0 };
         if (n == out.len) {
             if (out[0].id > v.id) continue;
             std.mem.copyForwards(JobView, out[0 .. n - 1], out[1..n]);
@@ -3855,7 +4566,7 @@ const Procs = struct {
     got: usize = 0,
     off: usize = 0,
 
-    const Proc = struct { pid: linux.pid_t, parent: linux.pid_t, group: linux.pid_t, dead: bool };
+    const Proc = struct { pid: linux.pid_t, parent: linux.pid_t, group: linux.pid_t, session: linux.pid_t, dead: bool, start: u64 };
 
     fn open() ?Procs {
         return .{ .d = sys.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return null };
@@ -3871,30 +4582,137 @@ const Procs = struct {
             const e: *align(1) linux.dirent64 = @ptrCast(&p.b[p.off]);
             p.off += e.reclen;
             const nm = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&p.b[p.off - e.reclen + @offsetOf(linux.dirent64, "name")])), 0);
-            const pid = std.fmt.parseInt(linux.pid_t, nm, 10) catch continue;
-            var pb: [32]u8 = undefined;
-            var sb: [512]u8 = undefined;
-            const st = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}) catch continue, &sb) catch continue;
-            const at = std.mem.lastIndexOfScalar(u8, st, ')') orelse continue; // PID (COMM) STATE PPID PGRP …
-            var it = std.mem.tokenizeScalar(u8, st[at + 1 ..], ' ');
-            const state = it.next() orelse continue;
-            const ppid = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
-            const pgrp = std.fmt.parseInt(linux.pid_t, it.next() orelse continue, 10) catch continue;
-            return .{ .pid = pid, .parent = ppid, .group = pgrp, .dead = state[0] == 'Z' or state[0] == 'X' };
+            return of(std.fmt.parseInt(linux.pid_t, nm, 10) catch continue) orelse continue;
         }
+    }
+
+    fn of(pid: linux.pid_t) ?Proc {
+        var pb: [32]u8 = undefined;
+        var sb: [512]u8 = undefined;
+        const st = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/stat", .{pid}) catch return null, &sb) catch return null;
+        const at = std.mem.lastIndexOfScalar(u8, st, ')') orelse return null; // PID (COMM) STATE PPID PGRP …
+        var it = std.mem.tokenizeScalar(u8, st[at + 1 ..], ' ');
+        const state = it.next() orelse return null;
+        const ppid = std.fmt.parseInt(linux.pid_t, it.next() orelse return null, 10) catch return null;
+        const pgrp = std.fmt.parseInt(linux.pid_t, it.next() orelse return null, 10) catch return null;
+        const sid = std.fmt.parseInt(linux.pid_t, it.next() orelse return null, 10) catch return null;
+        for (0..13) |_| _ = it.next();
+        const threads = std.fmt.parseInt(u32, it.next() orelse return null, 10) catch return null;
+        _ = it.next();
+        const start = std.fmt.parseInt(u64, it.next() orelse return null, 10) catch return null;
+        const first_ended = state[0] == 'Z' or state[0] == 'X';
+        return .{ .pid = pid, .parent = ppid, .group = pgrp, .session = sid, .dead = first_ended and threads <= 1, .start = start };
     }
 };
 
-/// The first process in /proc that is a child of `id`, or that is in the process group `id` and not a zombie.
-fn findProc(comptime by: enum { parent, group, output }, id: if (by == .output) u64 else linux.pid_t) ?linux.pid_t {
+fn findProc(comptime by: enum { parent, session, output }, id: if (by == .output) u64 else linux.pid_t) ?linux.pid_t {
     var procs = Procs.open() orelse return null;
     defer sys.close(procs.d);
     while (procs.next()) |p| if (switch (by) {
         .parent => p.parent == id,
-        .group => p.group == id and !p.dead,
+        .session => p.session == id and !p.dead,
         .output => writesTo(p.pid, id),
     }) return p.pid;
     return null;
+}
+
+const Apart = struct {
+    sessions: Groups = .{},
+
+    fn seek(a: *Apart, top: linux.pid_t, own: []const linux.pid_t, started_before: u64) void {
+        var mem = Buf.init(1 << 26);
+        defer mem.free();
+        var procs = Procs.open() orelse return;
+        defer sys.close(procs.d);
+        while (procs.next()) |p| mem.add(std.mem.asBytes(&p));
+        var below = Groups{};
+        defer below.b.free();
+        var more = below.add(top);
+        while (more) {
+            more = false;
+            for (@as([]const Procs.Proc, @alignCast(std.mem.bytesAsSlice(Procs.Proc, mem.items())))) |p| {
+                if (!below.has(p.parent) or !below.add(p.pid)) continue;
+                more = true;
+                if (!p.dead and p.start < started_before and p.session != top and std.mem.indexOfScalar(linux.pid_t, own, p.session) == null) _ = a.sessions.add(p.session);
+            }
+        }
+    }
+
+    fn seekOrphans(a: *Apart, own: []const linux.pid_t, alone_until: u64) void {
+        if (alone_until == 0) return;
+        const reaper = sandbox.reaper() orelse return;
+        var b: [8]linux.pid_t = undefined;
+        @memcpy(b[0..own.len], own);
+        b[own.len] = reaper.own_child;
+        a.seek(reaper.pid, b[0 .. own.len + 1], alone_until);
+    }
+
+    fn left(a: *const Apart) Left {
+        var l = Left{};
+        for (a.sessions.all()) |sid| l.add(runsIn(sid, leaderStart(sid)) orelse continue);
+        return l;
+    }
+
+    fn leaderStart(sid: linux.pid_t) u64 {
+        return if (Procs.of(sid)) |p| p.start else 0;
+    }
+
+    fn runsIn(sid: linux.pid_t, start: u64) ?linux.pid_t {
+        if (Procs.of(sid)) |p| if (p.start != start) return null else if (p.session == sid and !p.dead) return sid;
+        return findProc(.session, sid);
+    }
+};
+
+pub const Left = struct {
+    named: [3]linux.pid_t = undefined,
+    n: usize = 0,
+
+    fn add(l: *Left, pid: linux.pid_t) void {
+        if (l.n < l.named.len) l.named[l.n] = pid;
+        l.n += 1;
+    }
+
+    fn asCommandsSeeIt(l: Left) Left {
+        var seen = l;
+        for (seen.named[0..@min(l.n, l.named.len)]) |*pid| pid.* = innerPid(pid.*);
+        return seen;
+    }
+
+    pub fn but(l: Left, b: *[160]u8) []const u8 {
+        if (l.n == 0) return "";
+        var w = std.Io.Writer.fixed(b);
+        l.write(&w) catch unreachable;
+        return w.buffered();
+    }
+
+    fn write(l: Left, w: *std.Io.Writer) !void {
+        try w.writeAll(if (l.n == 1) ", but pid " else ", but pids ");
+        const names = l.named[0..@min(l.n, l.named.len)];
+        for (names, 0..) |pid, i| try w.print("{s}{d}", .{ if (i == 0) "" else if (i + 1 == l.n) " and " else ", ", pid });
+        if (l.n > names.len) try w.print(" and {d} more", .{l.n - names.len});
+        try w.writeAll(if (l.n == 1) ", in a session of its own, still runs" else ", each in a session of its own, still run");
+    }
+};
+
+const LeftBy = struct { job: usize, session: linux.pid_t, start: u64 };
+var left_by = Buf.init(1 << 20);
+
+fn leftBy(job: usize) Left {
+    var l = Left{};
+    for (@as([]LeftBy, @alignCast(std.mem.bytesAsSlice(LeftBy, left_by.items())))) |*x| if (x.job == job) {
+        if (Apart.runsIn(x.session, x.start)) |pid| l.add(pid) else x.job = 0;
+    };
+    return l;
+}
+
+fn innerPid(pid: linux.pid_t) linux.pid_t {
+    var pb: [32]u8 = undefined;
+    var sb: [4096]u8 = undefined;
+    const st = sys.readFile(std.fmt.bufPrint(&pb, "/proc/{d}/status", .{pid}) catch return pid, &sb) catch return pid;
+    const at = std.mem.indexOf(u8, st, "\nNSpid:") orelse return pid;
+    const line = std.mem.sliceTo(st[at + 1 ..], '\n');
+    const last = std.mem.lastIndexOfAny(u8, line, " \t") orelse return pid;
+    return std.fmt.parseInt(linux.pid_t, line[last + 1 ..], 10) catch pid;
 }
 
 fn writesTo(pid: linux.pid_t, pipe: u64) bool {
@@ -3916,11 +4734,20 @@ fn pipesOf(pid: linux.pid_t) [2]u64 {
 const Groups = struct {
     b: Buf = Buf.init(1 << 20),
 
+    var mem: [2][64 << 10]u8 align(@alignOf(linux.pid_t)) = undefined;
+
+    fn ready(which: enum { sent, sids }) Groups {
+        const m = &mem[@intFromEnum(which)];
+        return .{ .b = .{ .base = m, .cap = m.len } };
+    }
     fn all(g: *const Groups) []align(1) const linux.pid_t {
         return std.mem.bytesAsSlice(linux.pid_t, g.b.items());
     }
+    fn has(g: *const Groups, id: linux.pid_t) bool {
+        return std.mem.indexOfScalar(linux.pid_t, @alignCast(g.all()), id) != null;
+    }
     fn add(g: *Groups, id: linux.pid_t) bool {
-        if (std.mem.indexOfScalar(linux.pid_t, @alignCast(g.all()), id) != null) return false;
+        if (g.has(id)) return false;
         g.b.add(std.mem.asBytes(&id));
         return true;
     }
@@ -3931,7 +4758,7 @@ pub fn leaveJobs() void {
     defer groups.b.free();
     var stop = Buf.init(1 << 20);
     defer stop.free();
-    for (jobs) |*j| if (j.pid != 0 and hasEnded(j.pid)) settle(j);
+    for (jobs) |*j| if (j.pid != 0 and j.reap() != null) settle(j);
     const Seen = struct { p: Procs.Proc, pipes: [2]u64 };
     var mem = Buf.init(1 << 26);
     defer mem.free();
@@ -3946,14 +4773,14 @@ pub fn leaveJobs() void {
         groups.b.reset();
         stop.reset();
         var pid: ?linux.pid_t = if (j.grp == 0) j.pid else null;
-        if (j.grp != 0 and ownGroup(j.grp)) for (seen) |x| if (x.p.group == j.grp and !x.p.dead) {
-            pid = x.p.pid;
-            break;
+        const sids = j.sids();
+        if (ownSession(j)) for (seen) |x| if (std.mem.indexOfScalar(linux.pid_t, &sids, x.p.session) != null and !x.p.dead and groups.add(x.p.group)) {
+            pid = pid orelse x.p.pid;
         };
-        if (pid != null) _ = groups.add(if (j.grp != 0) j.grp else j.pid);
         for (seen) |x| if (j.pipe != 0 and std.mem.indexOfScalar(u64, &x.pipes, j.pipe) != null and groups.add(x.p.group)) {
             pid = pid orelse x.p.pid;
         };
+        if (pid != null and groups.all().len == 0) _ = groups.add(sids[0]);
         for (groups.all()) |g| stop.print(" -{d}", .{g});
         if (pid) |p| {
             ui.note("background job {d} ({s}) goes on without awl: pid {d}, output in {s}. Stop it with: kill --{s}", .{ j.id, j.cmd[0..j.cmd_n], p, j.log[0..j.log_n], stop.items() });
@@ -3967,27 +4794,35 @@ pub fn leaveJobs() void {
 
 pub const Stop = enum { stopped, ended, left };
 
-/// The user stops shell job `id`: SIGTERM to its process group, SIGKILL to what is left of it after half a second.
-/// ended: it had ended by itself. left: something it started runs on in a group of its own.
 pub fn stopJob(id: usize) Stop {
     seeEnds();
     const j = for (jobs) |*j| {
         if (j.pid != 0 and j.id == id) break j;
     } else return .ended;
     if (j.end != 0) return .ended;
-    // In the sandbox `pid` only waits for the command; stopping that alone would leave what the command started.
-    const g = if (j.grp != 0) j.grp else if (j.inner) (findProc(.parent, j.pid) orelse j.pid) else j.pid;
-    // No other process can have this group's number: `pid` is not reaped yet, and a held job's group is looked at.
-    if (j.grp != 0 and !ownGroup(g)) return .left;
-    _ = linux.kill(-g, .TERM);
+    if (!ownSession(j)) return .left;
+    const which: *const [1]Job = j;
+    const sids = j.sids();
+    var apart = Apart{};
+    defer apart.sessions.b.free();
+    apart.seek(j.pid, &sids, no_end);
+    defer {
+        apart.seekOrphans(&sids, j.alone_until);
+        for (apart.sessions.all()) |sid| left_by.add(std.mem.asBytes(&LeftBy{ .job = id, .session = sid, .start = Apart.leaderStart(sid) }));
+    }
+    var sent = Groups.ready(.sent);
     const nap = linux.timespec{ .sec = 0, .nsec = 20 * std.time.ns_per_ms };
+    var left = true;
     for (0..25) |_| {
-        if (findProc(.group, g) == null) break;
+        left = signalSessions(&sids, which, .TERM, &sent);
+        if (!left) break;
         sys.nap(&nap);
-    } else _ = linux.kill(-g, .KILL);
+    }
     for (0..25) |_| { // its waiter, or what copies its output, ends right after it
+        sent.b.reset();
+        if (left) left = signalSessions(&sids, which, .KILL, &sent);
         seeEnds();
-        if (j.end != 0) break;
+        if (j.end != 0 and !left) break;
         sys.nap(&nap);
     }
     // slow to go after SIGKILL is still the user's doing; what a held job's other groups do is not
@@ -3995,8 +4830,8 @@ pub fn stopJob(id: usize) Stop {
     return if (j.end != 0) .stopped else .left;
 }
 
-fn groupAlive(g: linux.pid_t) bool {
-    return findProc(.group, g) != null;
+fn sessionAlive(sid: linux.pid_t) bool {
+    return findProc(.session, sid) != null;
 }
 
 fn goneSoon(comptime alive: fn (linux.pid_t) bool, pid: linux.pid_t) bool {
@@ -4008,12 +4843,94 @@ fn goneSoon(comptime alive: fn (linux.pid_t) bool, pid: linux.pid_t) bool {
     return true;
 }
 
+test "stopJob: each session of its own that runs on is named, in the view and to the model, until it ends" {
+    ui.quiet = true;
+    var out = Buf.init(1 << 20);
+    defer out.free();
+    _ = try run("bash", "{\"command\":\"setsid sleep 36 >/dev/null 2>&1 & setsid sleep 37 >/dev/null 2>&1 & sleep 38\",\"background\":true}", &out);
+    const j = for (jobs) |*j| {
+        if (j.pid != 0) break j;
+    } else unreachable;
+    const limit = sys.nowNs() + 5 * std.time.ns_per_s;
+    const both = while (true) {
+        try t.expect(sys.nowNs() < limit);
+        var a = Apart{};
+        defer a.sessions.b.free();
+        a.seek(j.pid, &j.sids(), no_end);
+        if (a.left().n == 2) break a.left().named[0..2].*;
+        sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+    };
+    const id = j.id;
+    try t.expectEqual(Stop.stopped, stopJob(id));
+    var vb: [40]JobView = undefined;
+    var v = jobViews(&vb);
+    try t.expectEqual(2, v[v.len - 1].left.n);
+    try t.expectEqualSlices(linux.pid_t, &both, v[v.len - 1].left.named[0..2]);
+    out.reset();
+    reapJobs(&out, true);
+    var wb: [200]u8 = undefined;
+    try t.expect(std.mem.indexOf(u8, out.items(), try std.fmt.bufPrint(&wb, " was stopped by the user, but pids {d} and {d}, each in a session of its own, still run; output in ", .{ both[0], both[1] })) != null);
+    var lb: [160]u8 = undefined;
+    const x: *LeftBy = @ptrCast(@alignCast(left_by.items().ptr + left_by.len - @sizeOf(LeftBy)));
+    const was = x.*;
+    x.start -= 1;
+    const another_program_has_that_pid_now = try std.fmt.bufPrint(&wb, ", but pid {d}, in a session of its own, still runs", .{if (was.session == both[0]) both[1] else both[0]});
+    try t.expectEqualStrings(another_program_has_that_pid_now, jobViews(&vb)[0].left.but(&lb));
+    x.* = was;
+    _ = linux.kill(both[0], .KILL);
+    try t.expect(goneSoon(procAlive, both[0]));
+    v = jobViews(&vb);
+    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, ", but pid {d}, in a session of its own, still runs", .{both[1]}), v[0].left.but(&lb));
+    _ = linux.kill(both[1], .KILL);
+    try t.expect(goneSoon(procAlive, both[1]));
+    try t.expectEqualStrings("", jobViews(&vb)[0].left.but(&lb));
+    var zb: [64]u8 = undefined;
+    _ = linux.unlink(sys.z(&zb, try std.fmt.bufPrint(&wb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), id })));
+}
+
+test "Left: the first three pids by name, and how many more" {
+    var b: [160]u8 = undefined;
+    var l = Left{};
+    try t.expectEqualStrings("", l.but(&b));
+    l.add(5);
+    try t.expectEqualStrings(", but pid 5, in a session of its own, still runs", l.but(&b));
+    l.add(6);
+    l.add(7);
+    try t.expectEqualStrings(", but pids 5, 6 and 7, each in a session of its own, still run", l.but(&b));
+    l.add(8);
+    try t.expectEqualStrings(", but pids 5, 6, 7 and 1 more, each in a session of its own, still run", l.but(&b));
+    @memset(&l.named, std.math.maxInt(linux.pid_t));
+    l.n = std.math.maxInt(usize);
+    try t.expect(std.mem.endsWith(u8, l.but(&b), " still run"));
+}
+
+test "a process that a stop left is certain to be the command's only until the next command starts beside it" {
+    const was = .{ sandbox.on, spawn_alone_until };
+    defer sandbox.on, spawn_alone_until = was;
+    var ab: [96]u8 = undefined;
+    const argv = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "true" };
+    sandbox.on = false;
+    try t.expectEqual(0, startsAlone());
+    sandbox.on = true;
+    spawn_alone_until = startsAlone();
+    try t.expectEqual(no_end, spawn_alone_until);
+    const j = freeSlot().?;
+    defer j.pid = 0;
+    addJob(j, linux.getpid(), 0, try std.fmt.bufPrint(&ab, "/tmp/none", .{}), &argv);
+    const before = bootTicks();
+    try t.expectEqual(0, startsAlone());
+    try t.expect(j.alone_until >= before and j.alone_until <= bootTicks());
+    j.alone_until = 7;
+    _ = startsAlone();
+    try t.expectEqual(7, j.alone_until);
+}
+
 test "stopJob: the whole group of the job, nothing else; the model is told once, and not woken for it" {
     ui.quiet = true;
     var out = Buf.init(1 << 20);
     defer out.free();
     // a child that ignores SIGTERM, one that does not, and a second job beside it
-    _ = try run("bash", "{\"command\":\"(trap '' TERM; echo ready; sleep 31; sleep 31) & sleep 32; :\",\"background\":true}", &out);
+    _ = try run("bash", "{\"command\":\"(trap '' TERM; echo ready; sleep 31)& timeout 60 sleep 32; :\",\"background\":true}", &out);
     _ = try run("bash", "{\"command\":\"sleep 33.5\",\"background\":true}", &out);
     defer killJobs();
     var vb: [40]JobView = undefined;
@@ -4023,20 +4940,20 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     var g: linux.pid_t = 0;
     var other: linux.pid_t = 0;
     for (jobs) |j| if (j.pid != 0 and j.id == a) {
-        g = j.pid;
+        g = j.lead;
     } else if (j.pid != 0 and j.id == b) {
-        other = j.pid;
+        other = j.lead;
     };
     const limit = sys.nowNs() + 5 * std.time.ns_per_s;
     var rb: [64]u8 = undefined;
-    while (!std.mem.eql(u8, try sys.readFile(v[v.len - 2].log, &rb), "ready\n") or !groupAlive(other)) {
+    while (!std.mem.eql(u8, try sys.readFile(v[v.len - 2].log, &rb), "ready\n") or !sessionAlive(other)) {
         try t.expect(sys.nowNs() < limit);
         sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
     }
     try t.expectEqual(@as(usize, 2), shellJobs());
     try t.expectEqual(Stop.stopped, stopJob(a));
-    try t.expect(goneSoon(groupAlive, g));
-    try t.expect(findProc(.group, other) != null);
+    try t.expect(goneSoon(sessionAlive, g));
+    try t.expect(sessionAlive(other));
     try t.expectEqual(Stop.ended, stopJob(a)); // again: nothing to stop
     try t.expectEqual(@as(usize, 1), shellJobs());
     try t.expectEqual(@as(usize, 1), jobsRunning()); // not waited for at the end of a reply
@@ -4045,39 +4962,91 @@ test "stopJob: the whole group of the job, nothing else; the model is told once,
     try t.expectEqualStrings("", out.items()); // no turn for it alone
     reapJobs(&out, true);
     var wb: [200]u8 = undefined;
-    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "[background job {d} ((trap '' TERM; echo ready; sleep 31; sleep 31) & sleep 32; :) was stopped by the user; output in /tmp/awl-{d}-job{d}.log]\n", .{ a, linux.getpid(), a }), out.items());
+    try t.expectEqualStrings(try std.fmt.bufPrint(&wb, "[background job {d} ((trap '' TERM; echo ready; sleep 31)& timeout 60 sleep 32; :) was stopped by the user; output in /tmp/awl-{d}-job{d}.log]\n", .{ a, linux.getpid(), a }), out.items());
     out.reset();
     reapJobs(&out, true);
     try t.expectEqualStrings("", out.items());
+    var ready: [2]i32 = undefined;
+    var hold: [2]i32 = undefined;
+    for ([_]*[2]i32{ &ready, &hold }) |x| _ = try sys.check(linux.pipe2(x, .{ .CLOEXEC = true }));
+    const first: linux.pid_t = @intCast(try sys.check(linux.fork()));
+    if (first == 0) {
+        _ = linux.setpgid(0, 0);
+        if (linux.fork() == 0) {
+            sys.close(hold[1]);
+            const me = linux.getpid();
+            sys.writeAll(ready[1], std.mem.asBytes(&me)) catch linux.exit_group(1);
+            _ = sys.read(hold[0], &rb) catch 0;
+        }
+        linux.exit_group(0);
+    }
+    var stranger: linux.pid_t = 0;
+    try t.expectEqual(@sizeOf(linux.pid_t), try sys.read(ready[0], std.mem.asBytes(&stranger)));
+    var st: u32 = 0;
+    _ = try sys.check(linux.wait4(first, &st, 0, null));
+    const reused = for (jobs) |*j| {
+        if (j.pid != 0 and j.id == b) break j;
+    } else unreachable;
+    reused.grp = first;
+    try t.expectEqual(Stop.left, stopJob(b));
+    try t.expect(procAlive(stranger) and sessionAlive(other));
+    reused.grp = 0;
+    for (ready ++ hold) |f| sys.close(f);
     v = jobViews(&vb); // still in the list, as stopped
     try t.expect(v[v.len - 2].id == a and v[v.len - 2].stopped and v[v.len - 1].end == 0);
     var zb: [64]u8 = undefined;
     for ([_]usize{ a, b }) |id| _ = linux.unlink(sys.z(&zb, std.fmt.bufPrint(&wb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), id }) catch unreachable));
+    _ = try run("bash", "{\"command\":\"setsid sleep 3.7 & echo x\"}", &out);
+    const out_of_reach = for (jobs) |*j| {
+        if (j.pid != 0 and j.grp != 0) break j;
+    } else unreachable;
+    var pb: [100]u8 = undefined;
+    const held_log = sys.z(&pb, out_of_reach.log[0..out_of_reach.log_n]);
+    defer _ = linux.unlink(held_log);
+    var before: linux.rusage = undefined;
+    var after: linux.rusage = undefined;
+    _ = linux.getrusage(linux.rusage.SELF, &before);
+    killJobs();
+    _ = linux.getrusage(linux.rusage.SELF, &after);
+    const naps = after.nvcsw - before.nvcsw;
+    try t.expect(!tracked() and naps < 60);
+    try t.expectEqual(@as(usize, 0), shellJobs());
 }
 
-fn signalJobs(sig: linux.SIG, sent: *Groups) bool {
-    var left = false;
-    for (jobs) |*j| {
-        while (j.pid != 0 and hasEnded(j.pid)) holdRest(j);
-        if (j.pid == 0) continue;
-        left = true;
-        const g = if (j.grp != 0) j.grp else j.pid;
-        if ((j.grp == 0 or ownGroup(g)) and sent.add(g)) _ = linux.kill(-g, sig);
-    }
-    if (!left or !tracked()) return left;
-    var procs = Procs.open() orelse return left;
+fn signalSessions(sids: []align(1) const linux.pid_t, which: []const Job, sig: linux.SIG, sent: *Groups) bool {
+    const probe: linux.SIG = @enumFromInt(0);
+    var unreaped = false;
+    for (which) |*j| if (j.pid != 0 and j.grp == 0 and (j.lead == 0 or !sandbox.on) and j.status == null) {
+        const group = j.sids()[0];
+        if (linux.errno(linux.kill(-group, if (sent.add(group)) sig else probe)) == .SUCCESS) unreaped = true;
+    };
+    var procs = Procs.open() orelse return unreaped;
     defer sys.close(procs.d);
+    const by_output = tracked() and which.len > 0;
+    const own = linux.getpgid(0);
+    var left = false;
     while (procs.next()) |p| {
-        if (p.group <= 1 or p.group == linux.getpgid(0)) continue;
-        const pipes = pipesOf(p.pid);
-        if (pipes[0] == 0 and pipes[1] == 0) continue;
-        for (jobs) |*j| {
-            if (j.pid == 0 or j.pipe == 0 or std.mem.indexOfScalar(u64, &pipes, j.pipe) == null) continue;
-            if (sent.add(p.group)) _ = linux.kill(-p.group, sig);
-            break;
-        }
+        if (p.dead or p.group <= 1 or p.group == own) continue;
+        const ours = std.mem.indexOfScalar(linux.pid_t, @alignCast(sids), p.session) != null or by_output and blk: {
+            const pipes = pipesOf(p.pid);
+            if (pipes[0] == 0 and pipes[1] == 0) break :blk false;
+            break :blk for (which) |*j| {
+                if (j.pid != 0 and j.pipe != 0 and std.mem.indexOfScalar(u64, &pipes, j.pipe) != null) break true;
+            } else false;
+        };
+        if (!ours or linux.errno(linux.kill(-p.group, if (sent.add(p.group)) sig else probe)) == .PERM) continue;
+        left = true;
     }
     return left;
+}
+
+fn endedJobs() bool {
+    var all = true;
+    for (jobs) |*j| {
+        while (j.pid != 0 and j.reap() != null) holdRest(j);
+        all = all and j.pid == 0;
+    }
+    return all;
 }
 
 /// Stop every background job still running (on exit): SIGTERM, then SIGKILL after ~0.5 s.
@@ -4088,20 +5057,27 @@ pub fn killJobs() void {
         sandbox.sweepOps(opMoved);
     }
     stopBgAll();
-    var sent = Groups{};
-    defer sent.b.free();
+    if (endedJobs()) return;
+    var sids = Groups.ready(.sids);
+    for (jobs) |*j| if (j.pid != 0 and ownSession(j)) {
+        for (j.sids()) |sid| _ = sids.add(sid);
+    };
+    var sent = Groups.ready(.sent);
     for (0..10) |_| {
-        if (!signalJobs(.TERM, &sent)) return;
+        const left = signalSessions(sids.all(), jobs, .TERM, &sent);
+        if (endedJobs() and !left) return;
         sys.nap(&.{ .sec = 0, .nsec = 50 * std.time.ns_per_ms });
     }
-    if (tracked()) for (0..100) |_| {
+    for (0..100) |_| {
         sent.b.reset();
-        if (!signalJobs(.KILL, &sent)) return;
+        const left = signalSessions(sids.all(), jobs, .KILL, &sent);
+        if (endedJobs() and !left) return;
+        if (!left and !tracked()) break;
         sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
-    };
+    }
     for (jobs) |*j| while (j.pid != 0) {
-        if (j.grp != 0 and ownGroup(j.grp)) _ = linux.kill(-j.grp, .KILL);
         _ = linux.kill(-j.pid, .KILL);
+        _ = linux.kill(j.pid, .KILL);
         var status: u32 = 0;
         _ = linux.wait4(j.pid, &status, 0, null);
         holdRest(j);
@@ -4282,6 +5258,58 @@ const Tail = struct {
 };
 var log_seq: usize = 0;
 
+const InFront = struct {
+    pid: linux.pid_t = 0,
+    inner: i32 = -1,
+    said: Said = .{},
+    kind: Kind,
+    direct: bool,
+
+    fn hear(c: *InFront) void {
+        if (c.inner >= 0) c.said = saidPids(c.inner);
+    }
+
+    fn reap(c: *const InFront, status: *u32) void {
+        while (linux.errno(linux.wait4(c.pid, status, 0, null)) == .INTR) {}
+    }
+
+    fn stop(c: *const InFront, status: *u32, apart: ?*Apart) void {
+        const pid = c.pid;
+        const by_itself = (c.kind == .agent or c.kind == .agy) and interrupt(pid, status);
+        if (!by_itself) {
+            const lead = c.said.lead orelse if (c.inner >= 0 and !c.direct) findProc(.parent, pid) else null;
+            const sids = sessionsOf(pid, lead orelse 0, !c.direct) ++ .{pid};
+            if (apart) |a| a.seek(pid, &sids, no_end);
+            // The group, and the process itself: a Ctrl-C that was already pending when the child
+            // was forked gets here before the child has made its own session, and a kill of a
+            // group that does not exist yet reaches nothing (awl then waited, frozen, for the
+            // command to end by itself).
+            _ = linux.kill(-sids[0], .KILL);
+            _ = linux.kill(pid, .KILL);
+            var sent = Groups.ready(.sent);
+            for (0..20) |_| {
+                sent.b.reset();
+                if (!signalSessions(&sids, &.{}, .KILL, &sent)) break;
+                sys.nap(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms });
+            }
+            c.reap(status);
+            if (apart) |a| a.seekOrphans(&sids, spawn_alone_until);
+        }
+        const group = c.said.lead orelse pid;
+        if (noProcess(group)) _ = linux.kill(-group, .KILL); // whatever joined the group in between
+    }
+};
+var in_front: ?*InFront = null;
+
+pub fn stopForeground() void {
+    const c = in_front orelse return;
+    in_front = null;
+    if (c.pid == 0) return;
+    if (!c.direct) c.hear();
+    var status: u32 = 0;
+    c.stop(&status, null);
+}
+
 /// fork+execve `argv` in its own process group with stdout+stderr on one pipe.
 /// Keeps the first and last 32 KB (bash: 8 KB + 12 KB, with the full output saved to a log
 /// file whose path is reported when anything was cut). Timeout or Ctrl-C kills the whole group.
@@ -4295,12 +5323,15 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     sub_now = sub;
     defer sub_now = null;
     const own_sandbox = model and sandbox.on and (net_once or ro_once);
+    const direct = kind == .bash and !(model and sandbox.on);
     if (kind == .agy) sandbox.acting() else if (model and !ro_once) sandbox.begin();
+    spawn_alone_until = if (model and kind == .bash and !own_sandbox) startsAlone() else 0;
     const host_net = model and (net_once or (sandbox.net and !(ro_once and net_by_user)));
     const Command = struct {
         argv: [*:null]const ?[*:0]const u8,
         out: i32,
         inner_pid: i32,
+        direct: bool,
         kind: Kind,
         model: bool,
         own_sandbox: bool,
@@ -4312,12 +5343,12 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             _ = linux.dup2(c.out, 1);
             _ = linux.dup2(if (c.kind == .agy and agy_err_fd >= 0) agy_err_fd else c.out, 2); // agy: stdout is its JSON result
             sys.unblockAll();
+            if (c.direct) passOn(c.inner_pid, c.argv[2].?);
             var env: [1024]?[*:0]const u8 = undefined; // this desktop already has ~220 vars
             if (c.model) {
-                const e = sandbox.envp(sys.envp, &env);
+                const e = gitlogin.env(sandbox.envp(sys.envp, &env), &env);
                 if (c.own_sandbox) sandbox.execOnce(c.argv, e, @ptrCast(workdir().ptr), c.host_net, ro_once);
-                if (jobs_outlive) dropInherited();
-                if (sandbox.on) sandbox.execIn(c.argv, e, @ptrCast(workdir().ptr), c.inner_pid, false);
+                if (sandbox.on) sandbox.execIn(c.argv, e, @ptrCast(workdir().ptr), c.inner_pid);
                 _ = linux.execve(c.argv[0].?, c.argv, e);
             } else _ = linux.execve(c.argv[0].?, c.argv, sys.childEnvp(sys.envp, &env));
             linux.exit_group(127);
@@ -4325,24 +5356,33 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     };
     sandbox.foreground(model);
     defer sandbox.foreground(false);
+    var command = InFront{ .kind = kind, .direct = direct };
+    in_front = &command;
+    defer in_front = null;
     // A subagent was forked by startSub; here awl only reads its answer and waits.
-    const pid: linux.pid_t = if (sub) |x| x.pid else blk: {
+    const forked: linux.pid_t = if (sub) |x| x.pid else blk: {
         if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return errMsg(out, "spawn", "pipe", error.Sys);
-        if (adoptable and sandbox.on) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = true });
-        const pid_rc = sandbox.forkCommand(host_net, &Command{ .argv = argv, .out = p[1], .inner_pid = pp[1], .kind = kind, .model = model, .own_sandbox = own_sandbox, .host_net = host_net });
+        if (direct or adoptable) _ = linux.pipe2(&pp, .{ .CLOEXEC = true, .NONBLOCK = !direct });
+        const pid_rc = sandbox.forkCommand(host_net, &Command{ .argv = argv, .out = p[1], .inner_pid = pp[1], .direct = direct, .kind = kind, .model = model, .own_sandbox = own_sandbox, .host_net = host_net });
         _ = sys.check(pid_rc) catch |e| {
             for ([_]i32{ p[0], p[1], pp[0], pp[1] }) |f| if (f >= 0) sys.close(f);
             return errMsg(out, "spawn", "fork", e);
         };
         break :blk @intCast(pid_rc);
     };
+    command.pid = forked;
     if (sub) |x| p[0] = x.fd;
     if (p[1] >= 0) sys.close(p[1]);
     defer sys.close(p[0]);
     if (pp[1] >= 0) sys.close(pp[1]);
     defer if (pp[0] >= 0) sys.close(pp[0]);
+    command.inner = pp[0];
+    if (direct) command.hear();
+    const said = &command.said;
+    const pid = if (direct) said.command(forked) else forked;
+    command.pid = pid;
 
-    const head_cap: usize = if (kind == .bash) 8 * 1024 else if (kind == .agy) out.cap - out.len else out_cap / 2;
+    const head_cap: usize = if (kind == .bash) 8 * 1024 else if (kind == .agy or kind == .find) out.cap - out.len else out_cap / 2;
     const tail_cap: usize = if (kind == .bash) 12 * 1024 else tail_ring.len;
     const base = out.len;
     // bash: tee everything into a log file; kept only if the output gets cut.
@@ -4350,14 +5390,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var log_path: []const u8 = "";
     var log = Log{};
     if (kind == .bash) {
-        var tries: usize = 0;
-        while (log.fd < 0 and tries < 8) : (tries += 1) { // a planted name (a link into $HOME) is skipped, never followed
-            log_seq += 1;
-            log_path = std.fmt.bufPrint(&log_b, "/tmp/awl-{d}-{d}.log", .{ linux.getpid(), log_seq }) catch "";
-            if (log_path.len == 0) break;
-            log.fd = sys.open(log_path, tee_flags, 0o600) catch -1;
-        }
-        if (log.fd < 0) log_path = "";
+        log.fd, log_path = newLog(&log_b, "{d}.log", &log_seq, tee_flags) catch .{ -1, "" };
     }
     var total: usize = 0;
     var end = Tail{ .cap = tail_cap, .line0 = base };
@@ -4378,6 +5411,9 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var ev_off = false; // copy on select waits for the keys (see http.waitFor)
     if (kind == .bash) running.start();
     defer running.on = false;
+    const job_ns = 200 * std.time.ns_per_ms;
+    var jobs_run = true;
+    var jobs_at: u64 = 0;
     while (!exited or !eof) {
         const now = sys.nowNs();
         if (now >= deadline) {
@@ -4386,6 +5422,11 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         }
         var wait_ms: i32 = @intCast(@min((deadline - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
+        if (jobs_run and now >= jobs_at) {
+            jobs_run = reapEnded();
+            jobs_at = now + job_ns;
+        }
+        if (jobs_run) wait_ms = @min(wait_ms, job_ns / std.time.ns_per_ms);
         if (exited) wait_ms = 100; // after exit, drain what is already buffered, then stop
         if (pfd < 0 and !exited) {
             wait_ms = @min(wait_ms, @as(i32, if (eof) 5 else 50));
@@ -4470,23 +5511,16 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     end.flush(); // a last line with no \n
     const tn = end.n;
     var dropped = end.dropped;
-    const adopted = timed_out and adoptable and adoptJob(pid, if (eof) null else p[0], log, log_path, argv);
+    if (!direct and (timed_out or cancelled or held)) command.hear();
+    const adopted = timed_out and adoptable and adoptJob(pid, said.lead orelse 0, if (eof) null else p[0], log, log_path, argv);
     const kill_it = (timed_out and !adopted) or cancelled;
     var status: u32 = 0;
-    var reaped = false;
-    if (kill_it and (kind == .agent or kind == .agy)) reaped = interrupt(pid, &status);
-    if (kill_it and !reaped) {
-        // The group, and the process itself: a Ctrl-C that was already pending when the child
-        // was forked gets here before the child has made its own session, and a kill of a
-        // group that does not exist yet reaches nothing (awl then waited, frozen, for the
-        // command to end by itself).
-        _ = linux.kill(-pid, .KILL);
-        _ = linux.kill(pid, .KILL);
-    }
-    if (!adopted and !reaped) while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {};
-    if (kill_it) _ = linux.kill(-pid, .KILL); // whatever joined the group in between
+    var apart = Apart{};
+    defer apart.sessions.b.free();
+    if (kill_it) command.stop(&status, if (kind == .bash and !own_sandbox) &apart else null) else if (!adopted) command.reap(&status);
+    in_front = null;
     const escaped = kill_it and kind == .bash and tracked() and findProc(.output, inode(p[0])) != null;
-    const kept = (held or escaped) and holdOutput(pid, p[0], log, log_path, argv);
+    const kept = (held or escaped) and holdOutput(said.lead orelse pid, p[0], log, log_path, argv);
     if (eof or (!adopted and !kept)) log.finish();
     if (log.fd >= 0) sys.close(log.fd);
     if (kind == .bash and log.fd >= 0) {
@@ -4509,13 +5543,9 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     }
     if (kind == .bash) said_to = out.len;
     if (adopted) {
-        var shown: linux.pid_t = pid;
-        if (pp[0] >= 0) {
-            var nb: [16]u8 = undefined;
-            const n = sys.read(pp[0], &nb) catch 0;
-            shown = std.fmt.parseInt(linux.pid_t, nb[0..n], 10) catch pid;
-        }
-        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: kill {s}{d}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", if (sandbox.on) "" else "-- -", shown });
+        const shown = said.shown orelse pid;
+        var stop_b: [192]u8 = undefined;
+        tell(out, "\n[still running after {d} s: it continues as background job {d} (pid {d}); {s}{s}{s}; stop it with: {s}{s}]", .{ timeout_ms / 1000, job_seq, shown, if (eof) "it closed this output or sent it elsewhere, so " else "its output goes on in ", log_path, if (eof) " gets no more of it" else ". Read or tail that file when you need the rest", said.stopWith(&stop_b, "kill ", shown), missedByIt(std.mem.span(argv[2].?)) });
         if (kind == .bash) summary.ran = .{ .background = job_seq };
         if (kind == .bash) verdict.status = .timeout; // timed out, and goes on as a job
         return true;
@@ -4524,6 +5554,13 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     if (log.fd >= 0 and dropped == 0 and !kept) {
         var zb: [96]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log_path), 0);
+    }
+    const left = apart.left();
+    if (left.n > 0) {
+        var lb: [160]u8 = undefined;
+        out.print("\n[{s}]", .{left.asCommandsSeeIt().but(&lb)[", but ".len..]});
+        const ends_with_awl_now = cancelled and ui.oneshot and sandbox.on;
+        if (!ends_with_awl_now) ui.note("the command was stopped{s}", .{left.but(&lb)});
     }
     if (cancelled) {
         if (kind == .bash) summary.ran = .interrupted;
@@ -4647,6 +5684,7 @@ fn utf8Floor(s: []const u8) usize {
 }
 
 // ---- tests ----
+
 const t = std.testing;
 
 // Put together at comptime, never written whole (secret scanners flag them).
@@ -5033,15 +6071,20 @@ test "undo gives back owner, group and setuid of a written file, and without the
     defer out.free();
     var pb: [200]u8 = undefined;
     const f = try std.fmt.bufPrintZ(&pb, "{s}/theirs", .{d});
+    try t.expect(write(f, &.{"one"}, &out));
+    const may_give = linux.errno(linux.chown(f, 1234, 1235)) == .SUCCESS;
+    _ = linux.unlink(f);
+    const said = if (may_give) "" else "its owner and group are 0:0 now, not 1234:1235; its permissions are 755 now, not 6755";
+    const left = if (may_give) [3]u32{ 0o6755, 1234, 1235 } else [3]u32{ 0o755, 0, 0 };
     for ([_]bool{ true, false }) |there| {
         try t.expect(write(f, &.{"one"}, &out));
         if (!there) _ = linux.unlink(f);
         out.reset();
         try t.expect(writeAs(f, &.{"x"}, .{ .file = 0o6755, .folders = 0o755, .uid = 1234, .gid = 1235 }, &out));
-        try t.expectEqualStrings("", out.items());
+        try t.expectEqualStrings(said, out.items());
         var st: linux.Statx = undefined;
         _ = linux.statx(linux.AT.FDCWD, f, 0, .{ .MODE = true, .UID = true, .GID = true }, &st);
-        try t.expectEqual([3]u32{ 0o6755, 1234, 1235 }, [3]u32{ st.mode & 0o7777, st.uid, st.gid });
+        try t.expectEqual(left, [3]u32{ st.mode & 0o7777, st.uid, st.gid });
     }
 }
 
@@ -5094,6 +6137,35 @@ test "a write or an edit that is refused or fails leaves nothing to undo" {
     try t.expectEqual(was, undo.newest());
     try t.expect((try run("write", try std.fmt.bufPrint(&cb, "{{\"path\":\"{s}/no/text\",\"content\":\"x\"}}", .{d}), &out)).ok);
     try t.expectEqual(undo.current(), undo.newest());
+}
+
+test "under -p the text that a write replaces is not kept in memory, and a write that fails takes the folders it made away" {
+    const was = ui.oneshot;
+    defer ui.oneshot = was;
+    var db: [64]u8 = undefined;
+    const d = tmpdir(&db);
+    var pb: [200]u8 = undefined;
+    const old = try std.fmt.bufPrint(&pb, "{s}/big", .{d});
+    var out = Buf.init(4 << 20);
+    defer out.free();
+    @memset(out.extend(1 << 20), 'x');
+    try t.expect(write(old, &.{out.items()}, &out));
+    undo.newTurn();
+    const start = undo.mark();
+    ui.oneshot = false;
+    undo.forget(save(old).from);
+    try t.expectEqual(start, undo.mark());
+    try t.expect(save(old).whole and undo.mark() > start + (1 << 20));
+    undo.forget(start);
+    ui.oneshot = true;
+    try t.expect(save(old).whole);
+    try t.expectEqual(start, undo.mark());
+    var nb: [200]u8 = undefined;
+    const new = try std.fmt.bufPrint(&nb, "{s}/made/in/x", .{d});
+    const saved = save(new);
+    try t.expect(mkdirs(new, 0o755));
+    try t.expect(!saved.done(new, false));
+    try t.expect(!sys.exists(try std.fmt.bufPrint(&nb, "{s}/made", .{d})));
 }
 
 test "edit and read on a CRLF file" {
@@ -5277,7 +6349,7 @@ test "read: no line of a private key, wherever it starts or stops; the numbers s
     try t.expect(std.mem.startsWith(u8, out.items(), "200→" ++ line));
 }
 
-test "write: the file keeps its mode whatever the umask, a pipe is replaced, and a socket and what is no path are not" {
+test "write: the file keeps its mode whatever the umask, and a pipe, a socket and what is no path are not written" {
     var b: [64]u8 = undefined;
     const p = try std.fmt.bufPrintZ(&b, "/tmp/awl-keeps-{d}", .{linux.getpid()});
     defer _ = linux.unlink(p);
@@ -5293,21 +6365,12 @@ test "write: the file keeps its mode whatever the umask, a pipe is replaced, and
         _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .MODE = true }, &st);
         try t.expectEqual(perm, st.mode & 0o7777);
     }
-    _ = linux.unlink(p);
-    _ = linux.mknodat(linux.AT.FDCWD, p, linux.S.IFIFO | 0o600, 0);
-    try t.expect(write(p, &.{"three"}, &out));
-    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
-    try t.expect(linux.S.ISREG(st.mode));
-    _ = linux.unlink(p);
-    _ = linux.mknodat(linux.AT.FDCWD, p, linux.S.IFSOCK | 0o600, 0);
-    out.reset();
-    try t.expect(!write(p, &.{"three"}, &out));
-    try t.expect(std.mem.indexOf(u8, out.items(), "is not a regular file") != null);
-    _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true }, &st);
-    try t.expect(linux.S.ISSOCK(st.mode));
     for ([_]u32{ linux.S.IFSOCK, linux.S.IFIFO }) |kind| {
         _ = linux.unlink(p);
         _ = linux.mknodat(linux.AT.FDCWD, p, kind | 0o600, 0);
+        out.reset();
+        try t.expect(!write(p, &.{"three"}, &out));
+        try t.expect(std.mem.indexOf(u8, out.items(), "is not a regular file") != null);
         try t.expect(!writeAs(p, &.{"as it was"}, .{ .file = 0o640, .folders = 0o755 }, &out));
         _ = linux.statx(linux.AT.FDCWD, p, 0, .{ .TYPE = true, .MODE = true }, &st);
         try t.expectEqual(kind, st.mode & linux.S.IFMT);
@@ -5398,7 +6461,8 @@ test "edit: several changes in one call, all or nothing" {
     // ambiguous old_string names the edit
     out.reset();
     try t.expect(!editFile(f, &.{ .{ .old = "c = 3", .new = "C" }, .{ .old = " = ", .new = "=" } }, &out));
-    try t.expect(std.mem.startsWith(u8, out.items(), "edit 2 of 2: old_string matches 5 places"));
+    var want: [400]u8 = undefined;
+    try t.expectEqualStrings(try std.fmt.bufPrint(&want, "edit 2 of 2: old_string matches 5 places in {s}, on lines 1, 2, 3, 4, 5. Add surrounding lines to make it unique, or change them all with replace_all: true in a call of its own. No changes were made.", .{f}), out.items());
     try t.expectEqualStrings("a = 10\na2 = 11\nb = 2\nc = 3\nd = 40\n", try sys.readFile(f, &fb));
 }
 
@@ -5480,6 +6544,20 @@ test "bad tool arguments say what is wrong" {
     try t.expectEqualStrings("invalid arguments for write: missing path, content. write takes path (required), content (required)", out.items());
 }
 
+test "argOf: awl's own name for an argument first, then every other name in the table" {
+    var jb: [128]u8 = undefined;
+    var out: [16]u8 = undefined;
+    for (arg_aliases) |al| {
+        const other = try std.fmt.bufPrint(&jb, "{{\"{s}\":\"x\"}}", .{al[0]});
+        try std.testing.expectEqualStrings("x", argOf(other, al[1], &out));
+        try std.testing.expectEqualStrings("x", argByAlias(other, al[1], &out));
+        const both = try std.fmt.bufPrint(&jb, "{{\"{s}\":\"x\",\"{s}\":\"own\"}}", .{ al[0], al[1] });
+        try std.testing.expectEqualStrings("own", argOf(both, al[1], &out));
+    }
+    try std.testing.expectEqualStrings("", argOf("{\"other\":\"x\"}", "path", &out));
+    for ([_][]const u8{ "file_path", "filePath", "absolute_path", "filename", "file" }) |k| try std.testing.expectEqualStrings("path", awlName(k).?);
+}
+
 test "other harnesses' argument names work as awl's own" {
     ui.quiet = true;
     var db: [64]u8 = undefined;
@@ -5526,8 +6604,7 @@ test "a grep or find call (no longer tools) is pointed at bash" {
     try t.expectEqualStrings("unknown tool: find. Search with bash instead: grep -rn, rg or find.", out.items());
     out.reset();
     _ = try run("nope", "{}", &out);
-    var eb: [128]u8 = undefined;
-    try t.expectEqualStrings(try std.fmt.bufPrint(&eb, "unknown tool: nope{s}", .{toolList(subagent)}), out.items());
+    try t.expectEqualStrings("unknown tool: nope. The tools are read, write, edit, bash, fetch" ++ (if (with_todo) ", todo" else "") ++ " and agent.", out.items());
 }
 
 test "the tools sent to the model are read, write, edit, bash, fetch, todo, agent; a subagent gets no agent" {
@@ -5549,9 +6626,99 @@ test "the tools sent to the model are read, write, edit, bash, fetch, todo, agen
         if (as_sub) {
             out.reset();
             _ = try run("agent", "{\"prompt\":\"x\"}", &out);
-            var eb: [128]u8 = undefined;
-            try t.expectEqualStrings(try std.fmt.bufPrint(&eb, "unknown tool: agent{s}", .{toolList(true)}), out.items());
+            try t.expectEqualStrings("unknown tool: agent. The tools are read, write, edit, bash" ++ (if (with_todo) ", fetch and todo." else " and fetch."), out.items());
         }
+    }
+}
+
+test "the agent tool says what a subagent may do: commands in the sandbox, reading alone without it" {
+    const was = sandbox.on;
+    defer sandbox.on = was;
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    for ([_]bool{ true, false }) |on| {
+        sandbox.on = on;
+        out.reset();
+        addSchema(.agent, &out);
+        try t.expectEqual(on, std.mem.indexOf(u8, out.items(), "reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files.") != null);
+        try t.expectEqual(!on, std.mem.indexOf(u8, out.items(), "can only read files (commands run only in the OS sandbox, and there is none here), and returns only its final answer, so its reading costs your context nothing. For reading many files: it cannot search, so name them.") != null);
+        const v = try std.json.parseFromSlice(std.json.Value, t.allocator, out.items(), .{});
+        v.deinit();
+    }
+}
+
+test "question and propose_plan: what cannot be put to the user is said to the model, and nobody is asked" {
+    ui.quiet = true;
+    interactive = true;
+    defer {
+        interactive = false;
+        mode = .auto;
+    }
+    var out = Buf.init(256 << 10);
+    defer out.free();
+    for ([_][]const u8{
+        "{\"question\":\"which?\",\"options\":[\"a\"]}",
+        "{\"question\":\"which?\",\"options\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}",
+        "{\"question\":\"which?\",\"options\":[\"a\",\" \"]}",
+        "{\"question\":\"\",\"options\":[\"a\",\"b\"]}",
+    }) |args| {
+        out.reset();
+        verdict = .{};
+        try t.expect(!(try run("question", args, &out)).ok);
+        try t.expect(verdict.status == .invalid and std.mem.startsWith(u8, out.items(), "not asked: a question takes"));
+    }
+    out.reset();
+    verdict = .{};
+    try t.expect(!(try run("question", "{\"question\":\"which?\",\"options\":[\"a\",\"b\"]}", &out)).ok);
+    try t.expect(verdict.by == .no_terminal and std.mem.startsWith(u8, out.items(), "not asked: there is no terminal"));
+    mode = .plan;
+    var long = Buf.init(64 << 10);
+    defer long.free();
+    long.add("{\"plan\":\"");
+    for (0..propose.max_bytes + 1) |_| long.byte('x');
+    long.add("\"}");
+    for ([_][]const u8{ "{\"plan\":\" \\n\"}", long.items() }, [_][]const u8{ "is empty", "is over 32 KB" }) |args, says| {
+        out.reset();
+        verdict = .{};
+        try t.expect(!(try run("propose_plan", args, &out)).ok);
+        try t.expect(verdict.status == .invalid and std.mem.indexOf(u8, out.items(), says) != null);
+    }
+}
+
+test "every tool on offer is one isTool knows, the unknown tool's text lists and refused arguments describe" {
+    const model, const path, const gcp = .{ advisor.model, agy.path, quota.gcp };
+    defer {
+        advisor.model, agy.path, quota.gcp = .{ model, path, gcp };
+        subagent, interactive = .{ false, false };
+    }
+    interactive = true;
+    advisor.model, agy.path, quota.gcp = .{ "m", "/bin/agy", .{ .project = "p" } };
+    for ([_]bool{ false, true }) |as_sub| {
+        subagent = as_sub;
+        var out = Buf.init(1 << 16);
+        defer out.free();
+        schema(&out);
+        var list = Buf.init(1 << 10);
+        defer list.free();
+        _ = try run("nope", "{}", &list);
+        var it = std.mem.splitSequence(u8, out.items(), "{\"name\":\"");
+        _ = it.next();
+        var n: usize = 0;
+        while (it.next()) |x| : (n += 1) {
+            const name = x[0..std.mem.indexOfScalar(u8, x, '"').?];
+            errdefer std.debug.print("tool {s}, subagent {}: {s}\n", .{ name, as_sub, list.items() });
+            try t.expect(isTool(name));
+            var words = std.mem.tokenizeAny(u8, list.items(), " ,.");
+            while (words.next()) |w| {
+                if (std.mem.eql(u8, w, name)) break;
+            } else return error.NotListed;
+            var bad = Buf.init(1 << 12);
+            defer bad.free();
+            _ = try run(name, "[]", &bad);
+            var tb: [32]u8 = undefined;
+            try t.expect(std.mem.indexOf(u8, bad.items(), try std.fmt.bufPrint(&tb, ". {s} takes ", .{name})) != null);
+        }
+        try t.expectEqual(@as(usize, if (as_sub) 5 else 11) + @intFromBool(with_todo), n);
     }
 }
 
@@ -5588,6 +6755,55 @@ test "edit replace_all" {
     out.reset();
     try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"q\",\"new_string\":\"Q\",\"replace_all\":true}}", .{f}), &out)).ok);
     try t.expect(std.mem.indexOf(u8, out.items(), "replaced 5 occurrences in ") != null and std.mem.indexOf(u8, out.items(), " (the first 3 shown):\n1→Q\n\n3→\nQ\n\n6→\nQ\n\n") != null);
+    var want: [400]u8 = undefined;
+    for ([_][3][]const u8{
+        .{ "x\nq q\nq\n", "3 places", "lines 2, 3" },
+        .{ "x\nq q\n", "2 places", "line 2" },
+        .{ "q\n" ** 8, "8 places", "lines 1, 2, 3, 4, 5 and 3 more" },
+    }) |c| {
+        out.reset();
+        try t.expect(write(f, &.{c[0]}, &out));
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"old_string\":\"q\",\"new_string\":\"Q\"}}", .{f}), &out)).ok);
+        try t.expectEqualStrings(try std.fmt.bufPrint(&want, "old_string matches {s} in {s}, on {s}. Add surrounding lines to make it unique, or change them all with replace_all: true.", .{ c[1], f, c[2] }), out.items());
+    }
+    for ([_][3][]const u8{
+        .{ "a\n\n\n\n\nb\n\nc", "\n\n", "3 places in f, on lines 1, 3, 6" },
+        .{ "x\n        y\n", "    ", "2 places in f, on line 2" },
+        .{ "x\naaa", "aa", "2 places in f, on line 2" },
+    }) |c| {
+        out.reset();
+        sayPlaces(c[0], c[1], "f", &out);
+        try t.expectEqualStrings(c[2], out.items()["old_string matches ".len..]);
+    }
+    out.reset();
+    try t.expect(write(f, &.{"q\nq\nz\n"}, &out));
+    const q = "{\"old_string\":\"q\",\"new_string\":\"Q\"";
+    const z = "{\"old_string\":\"z\",\"new_string\":\"Z\"}";
+    for ([_][2][]const u8{ .{ "\"replace_all\":true,", q ++ "}," ++ z }, .{ "", q ++ ",\"replace_all\":true}," ++ z }, .{ "\"replaceAll\":true,", z ++ "," ++ z } }) |c| {
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",{s}\"edits\":[{s}]}}", .{ f, c[0], c[1] }), &out)).ok);
+        try t.expectEqualStrings("replace_all takes one old_string per call, and this call has 2. No changes were made. Send each old_string to replace everywhere in a call of its own.", out.items());
+        try t.expectEqualStrings("q\nq\nz\n", try sys.readFile(f, &fb));
+    }
+    for ([_][]const u8{ "null", "false", "\"false\"" }) |no| {
+        out.reset();
+        try t.expect(write(f, &.{"q\nz\n"}, &out));
+        try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":{s}}},{s}]}}", .{ f, q, no, z }), &out)).ok);
+        try t.expectEqualStrings("Q\nZ\n", try sys.readFile(f, &fb));
+    }
+    for ([_][]const u8{ "0", "\"False\"", "[]" }) |odd| {
+        out.reset();
+        try t.expect(write(f, &.{"q\nq\n"}, &out));
+        out.reset();
+        try t.expect(!(try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":{s}}}]}}", .{ f, q, odd }), &out)).ok);
+        try t.expect(std.mem.startsWith(u8, out.items(), "invalid arguments for edit: a field has the wrong type"));
+        try t.expectEqualStrings("q\nq\n", try sys.readFile(f, &fb));
+    }
+    out.reset();
+    try t.expect(write(f, &.{"q\nq\nz\n"}, &out));
+    try t.expect((try run("edit", try std.fmt.bufPrint(&ab, "{{\"path\":\"{s}\",\"edits\":[{s},\"replace_all\":true}}]}}", .{ f, q }), &out)).ok);
+    try t.expectEqualStrings("Q\nQ\nz\n", try sys.readFile(f, &fb));
 }
 
 test "an edit's result shows the changed lines as the file now reads" {
@@ -5623,6 +6839,7 @@ test "an edit's result shows the changed lines as the file now reads" {
 }
 
 test "todo renders the checklist and rejects unknown statuses" {
+    if (!with_todo) return;
     ui.quiet = true;
     var out = Buf.init(1 << 20);
     const r = try run("todo", "{\"items\":[{\"text\":\"read code\",\"status\":\"done\"},{\"text\":\"fix bug\",\"status\":\"doing\"},{\"text\":\"add test\",\"status\":\"pending\"},{\"text\":\"docs (skip: no public API change)\",\"status\":\"skip\"}]}", &out);
@@ -5709,6 +6926,13 @@ test "background jobs: waitJobs returns the exit notice, or nothing at its limit
     killJobs();
     try t.expectEqual(@as(usize, 0), jobsRunning());
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, log), 0);
+}
+
+test "inPath: a file that can run, in any folder of the list" {
+    try t.expect(inPath("sh", "/nonexistent::/bin") != .none);
+    try t.expect(inPath("passwd", "/etc") == .none);
+    try t.expect(inPath("sh", "/nonexistent") == .none);
+    try t.expect(inPath("sh", "") == .none);
 }
 
 test "agent stop: an id that is not running" {
@@ -5920,6 +7144,46 @@ test "Tail: lines and frames of any length give the same bytes as a copy of one 
     }
 }
 
+test "stopForeground ends whatever spawn runs, the model's command or the user's or another program" {
+    const Forked = struct {
+        var to: i32 = 0;
+        fn stops() void {
+            const pid = findProc(.parent, linux.getpid()) orelse return;
+            sys.writeAll(to, std.mem.asBytes(&pid)) catch linux.exit_group(1);
+            stopForeground();
+            linux.exit_group(0);
+        }
+    };
+    const was_on = sandbox.on;
+    defer sandbox.on = was_on;
+    sandbox.on = false;
+    const a = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "exec sleep 71.5" };
+    for ([_]Kind{ .bash, .bash, .agy, .find }, 0..) |kind, i| {
+        var p: [2]i32 = undefined;
+        _ = try sys.check(linux.pipe2(&p, .{ .CLOEXEC = true }));
+        const child: linux.pid_t = @intCast(try sys.check(linux.fork()));
+        if (child == 0) {
+            Forked.to = p[1];
+            sys.tick = &Forked.stops;
+            var out = Buf.init(1 << 20);
+            const ended = spawn(&a, 5000, &out, kind, i == 0, null) catch false;
+            linux.exit_group(if (ended) 2 else 3);
+        }
+        sys.close(p[1]);
+        var pid: linux.pid_t = 0;
+        const n = try sys.read(p[0], std.mem.asBytes(&pid));
+        sys.close(p[0]);
+        var status: u32 = 0;
+        _ = try sys.check(linux.wait4(child, &status, 0, null));
+        defer if (pid > 1) {
+            _ = linux.kill(-pid, .KILL);
+        };
+        try t.expectEqual(@sizeOf(linux.pid_t), n);
+        try t.expectEqual(0, status);
+        try t.expect(noProcess(pid));
+    }
+}
+
 test "spawn: progress frames collapse in the tail too, so they do not push real lines out of it" {
     var out = Buf.init(1 << 20);
     const a = [_:null]?[*:0]const u8{ "/bin/bash", "-c", "seq 1 6000; for i in $(seq 1 2000); do printf 'p %d\\r' $i; done; echo; echo end" };
@@ -6053,6 +7317,23 @@ fn noForks() !linux.rlimit {
     return error.SkipZigTest;
 }
 
+test "a subagent's command without a sandbox is refused, with the reason that holds" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    const was = .{ subagent, sandbox.on, sandbox.missing, mode };
+    defer subagent, sandbox.on, sandbox.missing, mode = was;
+    subagent, sandbox.on, mode = .{ true, false, .full };
+    for ([_]bool{ true, false }, [_][]const u8{ "/usr/bin/bwrap is missing", "which is off (AWL_SANDBOX=off)" }) |missing, why| {
+        for ([_][]const u8{ "{\"command\":\"echo ran\"}", "{\"command\":\"echo ran\",\"background\":true}" }) |args| {
+            sandbox.missing = missing;
+            out.reset();
+            const r = try run("bash", args, &out);
+            try t.expect(!r.ok and std.mem.startsWith(u8, out.items(), "not run: "));
+            try t.expect(std.mem.indexOf(u8, out.items(), why) != null);
+        }
+    }
+}
+
 test "fork fails: a command and a background job leave no pipe open" {
     var out = Buf.init(1 << 16);
     defer out.free();
@@ -6075,6 +7356,41 @@ test "fork fails: a command and a background job leave no pipe open" {
     var pb: [64]u8 = undefined;
     _ = linux.unlink(try std.fmt.bufPrintZ(&pb, "/tmp/awl-{d}-job{d}.log", .{ linux.getpid(), seq + 1 }));
     try t.expectEqual(before, try openFds());
+    _ = linux.setrlimit(.NPROC, &old);
+    const rc = linux.fork();
+    if (rc == 0) {
+        _ = linux.unshare(linux.CLONE.NEWUSER);
+        _ = linux.setrlimit(.NPROC, &.{ .cur = 2, .max = 2 });
+        const goes_on = adoptJob(linux.getpid(), 0, 0, .{ .fd = 1 }, "/tmp/awl-no-copier.log", &a);
+        linux.exit_group(@intFromBool(goes_on));
+    }
+    var st: u32 = 0;
+    try t.expect(linux.errno(linux.wait4(@intCast(rc), &st, 0, null)) == .SUCCESS);
+    try t.expectEqual(@as(u32, 0), st);
+}
+test "bash: a command longer than Linux takes is refused with its size, whether it goes to the background or not" {
+    const most = 32 * std.heap.pageSize() - 1;
+    var args = Buf.init(1 << 22);
+    defer args.free();
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    for ([_][]const u8{ "", ",\"background\":true" }) |more| {
+        args.reset();
+        out.reset();
+        args.add("{\"command\":\"");
+        @memset(args.extend(most + 1), 'x');
+        args.print("\"{s}}}", .{more});
+        try t.expect(!(try run("bash", args.items(), &out)).ok);
+        var want: [200]u8 = undefined;
+        try t.expectEqualStrings(try std.fmt.bufPrint(&want, "not run: this command is {d} bytes long, and Linux starts none over {d}. Put it in a script file and run that file.", .{ most + 1, most }), out.items());
+    }
+    try t.expect(!tooLong(args.items()[0..most], &out));
+}
+test "read: a file in /proc whose size says 0 shows its text" {
+    var out = Buf.init(1 << 16);
+    defer out.free();
+    try t.expect(try read("/proc/self/status", 1, 1, &out, true));
+    try t.expect(std.mem.startsWith(u8, out.items(), "1→Name:\t"));
 }
 test "fork fails: a subagent that did not start leaves no session file" {
     var out = Buf.init(1 << 16);
@@ -6088,6 +7404,10 @@ test "fork fails: a subagent that did not start leaves no session file" {
     const meta = session.start_meta;
     defer session.start_meta = meta;
     session.start_meta = "{\"v\":1,\"cwd\":\"/\"}";
+    const cfg = &@import("agent.zig").cfg;
+    const model = cfg.model;
+    defer cfg.model = model;
+    cfg.model = "m";
     var fb: [4096]u8 = undefined;
     const made = session.newChild(&fb, "x") orelse return error.TestUnexpectedResult;
     var pb: [600]u8 = undefined;
@@ -6253,6 +7573,8 @@ test "number arguments: plain, quoted and 1.0" {
     try t.expect(std.mem.indexOf(u8, out.items(), "[still running after 1 s: it continues as background job ") != null);
     for (jobs) |*j| if (j.pid != 0) {
         _ = linux.kill(-j.pid, .KILL);
+        var status: u32 = 0;
+        _ = linux.wait4(j.pid, &status, 0, null);
         j.pid = 0;
     };
     out.reset();
@@ -6369,6 +7691,43 @@ test "AWL_SANDBOX_HIDE: read, write and edit refuse the hidden paths and links t
         const bad = sandbox.findHidden(&hwb) orelse return error.TestExpectedRefusal;
         try t.expect(std.mem.indexOf(u8, bad, "/dl, which leads on through another link or a \"..\"") != null);
     }
+}
+
+test "fetch: where a redirect leads, from a page with a query too" {
+    for ([_][3][]const u8{
+        .{ "http://h:1/login?next=/a/b", "home", "http://h:1/home" },
+        .{ "http://h/dir/list", "?page=2", "http://h/dir/list?page=2" },
+        .{ "http://h/dir/list?page=1/2", "?page=2", "http://h/dir/list?page=2" },
+        .{ "http://h/dir/list?x=/y", "next/z", "http://h/dir/next/z" },
+        .{ "http://h", "a", "http://h/a" },
+        .{ "http://h", "?q", "http://h/?q" },
+        .{ "http://h?x=/1", "a", "http://h/a" },
+        .{ "http://h?x=/1", "/a?b", "http://h/a?b" },
+        .{ "https://h/a?b", "//other/c", "https://other/c" },
+        .{ "https://h/a", "HTTP://other/c", "HTTP://other/c" },
+        .{ "http://h/a", "/login?next=https://x", "http://h/login?next=https://x" },
+        .{ "http://h/a/b/c", "../g", "http://h/a/g" },
+        .{ "http://h/a/b/c?q=/../x", "./g?y=/a/../b", "http://h/a/b/g?y=/a/../b" },
+        .{ "http://h/a/b/c", "..", "http://h/a/" },
+        .{ "http://h/a/b/c", ".", "http://h/a/b/" },
+        .{ "http://h/a/b/c", "../../../../g/", "http://h/g/" },
+        .{ "http://h/a/b/c", "/x/./y/../z", "http://h/x/z" },
+        .{ "http://h/a/b/c", "//o/x/../y", "http://o/y" },
+        .{ "http://h/a/b/c", "https://o/x/../..#s", "https://o/#s" },
+        .{ "http://h/a/b/c", "..g/.h", "http://h/a/b/..g/.h" },
+        .{ "http://h/a/b/c?q", "#s", "http://h/a/b/c?q#s" },
+        .{ "http://h", "#s", "http://h#s" },
+        .{ "http://h/a/b/c", "g#s/../t", "http://h/a/b/g#s/../t" },
+        .{ "http://h/a/b/c", "https://o", "https://o" },
+    }) |c| {
+        var b: [64]u8 = undefined;
+        try t.expectEqualStrings(c[2], try redirectUrl(&b, c[0], c[1]));
+    }
+}
+
+test "fetch: a redirect whose URL does not fit is an error, not a cut URL" {
+    var small: [8]u8 = undefined;
+    try t.expectError(error.NoSpaceLeft, redirectUrl(&small, "http://h/", "a"));
 }
 
 test "fetch: a redirect to another site is not followed unless the network runs without asking" {

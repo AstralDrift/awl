@@ -15,6 +15,7 @@ const tools = @import("tools.zig");
 const Buf = @import("buf.zig").Buf;
 const fit = @import("fit.zig");
 const marked = @import("marked.zig");
+const glance = @import("glance.zig");
 const bufm = @import("buf.zig");
 
 const LOCK_SH = 1;
@@ -63,6 +64,8 @@ fn lockOwn(f: sys.fd_t) bool {
 pub fn begin() void {
     if (!enabled or session.path.len == 0) return;
     end();
+    var was: Info = .{};
+    glance.begin(if (readLive(session.path, &was) and was.facts.known) was.facts else keptOf(session.path).facts);
     live_path = sidecar(session.path, ".live", &live_path_b);
     const f = sys.open(live_path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600) catch return;
     if (!lockOwn(f)) { // another awl has it
@@ -84,6 +87,12 @@ pub fn begin() void {
     set(if (kind == .tui) .idle else .running);
 }
 
+pub fn linesCopied() void {
+    if (!enabled) return;
+    glance.begin(keptOf(session.path).facts);
+    write();
+}
+
 /// The session file is being closed. A TUI's or a subagent's status file goes away; a background
 /// agent's stays with its final state, for the dashboard.
 pub fn end() void {
@@ -100,6 +109,7 @@ pub fn set(s: State) void {
     if (s == .running and state != .running and state != .waiting) {
         run_t0 = sys.wallSec();
         cur_step = 0;
+        glance.newRun();
     }
     if (s != .waiting) now_ask = "";
     if (s != .running and s != .waiting) now_doing = "";
@@ -145,15 +155,17 @@ fn writeSoon() void {
     write(); // one small pwrite per step or tool call
 }
 
-fn write() void {
+pub fn write() void {
     if (live_fd < 0) return;
     wrote = sys.nowNs();
     var b = Buf.init(8192 + now_ask.len * 6); // an escaped byte is at most 6
     defer b.free();
-    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"at\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"doing\":", .{
+    b.print("{{\"pid\":{d},\"kind\":\"{s}\",\"state\":\"{s}\",\"step\":{d},\"since\":{d},\"at\":{d},\"secs\":{d},\"changed\":{d},\"tin\":{d},\"tout\":{d},\"focused\":{d},\"explains\":1", .{
         linux.getpid(),                                         @tagName(kind),        @tagName(state), cur_step, since,                                       sys.wallSec(),
         if (run_t0 > 0) @max(sys.wallSec() - run_t0, 0) else 0, tools.files_changed.n, tok_in,          tok_out,  @intFromBool(focus == .in and kind == .tui),
     });
+    glance.now().add(&b, .running);
+    b.add(",\"doing\":");
     bufm.str(&b, now_doing);
     b.add(",\"ask\":");
     bufm.str(&b, now_ask);
@@ -168,7 +180,24 @@ fn write() void {
 /// the current model and `mode`, the advisor's server and key when `srv` names them, and
 /// --effort, since the child starts as plain `awl`, and AWL_AGY_MODEL when /agy model set one;
 /// a subagent (`sub`) also gets AWL_NETWORK=off. The strings live in `c`.
-pub const ChildEnv = struct { env: [1024]?[*:0]const u8 = undefined, mb: [300]u8 = undefined, ob: [32]u8 = undefined, eb: [272]u8 = undefined, db: [40]u8 = undefined, tb: [48]u8 = undefined, ub: [4200]u8 = undefined, kb: [8200]u8 = undefined, cb: [4200]u8 = undefined, gb: [230]u8 = undefined };
+pub const ChildEnv = struct {
+    own: [1024]?[*:0]const u8 = undefined,
+    env: []?[*:0]const u8 = &.{},
+    mb: [300]u8 = undefined,
+    ob: [32]u8 = undefined,
+    eb: [272]u8 = undefined,
+    db: [40]u8 = undefined,
+    tb: [48]u8 = undefined,
+    ub: [4200]u8 = undefined,
+    kb: [8200]u8 = undefined,
+    cb: [4200]u8 = undefined,
+    gb: [230]u8 = undefined,
+
+    pub fn free(c: *ChildEnv) void {
+        if (c.env.len > c.own.len) std.heap.page_allocator.free(c.env);
+        c.env = &.{};
+    }
+};
 /// The advisor's server and key (AWL_ADVISOR_URL, AWL_ADVISOR_KEY, AWL_ADVISOR_KEY_CMD), for childEnv.
 /// With a url of its own, none of this awl's server settings or keys reach the child: a key goes
 /// only to the server it was given for. --effort was for this awl's model, so the child gets none.
@@ -177,6 +206,7 @@ pub fn childEnv(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool) ?[
     return childEnvAt(c, model, mode, sub, null);
 }
 pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, srv: ?Server) ?[*:null]const ?[*:0]const u8 {
+    c.env = sys.envRoom(&c.own, sys.envp.len + 32) orelse return null;
     const model_e = std.fmt.bufPrintZ(&c.mb, "AWL_MODEL={s}", .{model}) catch return null;
     const mode_e = std.fmt.bufPrintZ(&c.ob, "AWL_MODE={s}", .{mode}) catch return null;
     const own_url = if (srv) |x| x.url != null else false;
@@ -190,10 +220,11 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
     const dl_e: ?[:0]const u8 = if (!sub) null else if (@import("agent.zig").stopWall()) |t| std.fmt.bufPrintZ(&c.db, "AWL_DEADLINE=@{d}", .{t}) catch null else null;
     // AWL_BUDGET_TOKENS: a subagent has a share of this run's (tools.startSub), or none, never the whole of it
     const bt_e: ?[:0]const u8 = if (sub and @import("agent.zig").budget_tokens > 0) std.fmt.bufPrintZ(&c.tb, "AWL_BUDGET_TOKENS={d}", .{@import("agent.zig").budget_tokens}) catch null else null;
+    const safe_e: ?[:0]const u8 = if (tools.approve_safe) "AWL_APPROVE=safe" else null;
     var n: usize = 0;
     for (sys.envp) |e| {
         const s = std.mem.span(e);
-        if (std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
+        if (std.mem.startsWith(u8, s, "AWL_SETTINGS=") or std.mem.startsWith(u8, s, "AWL_MODEL=") or std.mem.startsWith(u8, s, "AWL_MODE=") or std.mem.startsWith(u8, s, "AWL_APPROVE=") or std.mem.startsWith(u8, s, "AWL_FULL=")) continue;
         if (url_e != null and std.mem.startsWith(u8, s, "AWL_URL=")) continue;
         if (effort_e != null and std.mem.startsWith(u8, s, "AWL_REASONING=")) continue;
         if (agy_e != null and std.mem.startsWith(u8, s, "AWL_AGY_MODEL=")) continue;
@@ -204,17 +235,17 @@ pub fn childEnvAt(c: *ChildEnv, model: []const u8, mode: []const u8, sub: bool, 
         if (cmd_e != null and std.mem.startsWith(u8, s, "AWL_KEY_CMD=")) continue;
         if (dl_e != null and std.mem.startsWith(u8, s, "AWL_DEADLINE=")) continue;
         if (sub and std.mem.startsWith(u8, s, "AWL_BUDGET_TOKENS=")) continue;
-        if (n + 11 >= c.env.len) break;
+        if (n + 12 >= c.env.len) break;
         c.env[n] = e;
         n += 1;
     }
     const net_e: ?[:0]const u8 = if (sub) "AWL_NETWORK=off" else null;
-    for ([_]?[:0]const u8{ model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e, dl_e, bt_e }) |e| if (e) |v| {
+    for ([_]?[:0]const u8{ "AWL_SETTINGS=off", model_e, mode_e, url_e, effort_e, net_e, key_e, cmd_e, agy_e, dl_e, bt_e, safe_e }) |e| if (e) |v| {
         c.env[n] = v.ptr;
         n += 1;
     };
     c.env[n] = null;
-    return @ptrCast(&c.env);
+    return @ptrCast(c.env.ptr);
 }
 
 /// Start a detached background agent in this folder on `prompt`; it continues the session
@@ -228,6 +259,7 @@ pub fn spawn(prompt: marked.Text, resume_path: ?[]const u8, model: []const u8, m
     _ = linux.lseek(pf, 0, linux.SEEK.SET);
     var rb: [600]u8 = undefined;
     var ce: ChildEnv = .{};
+    defer ce.free();
     const env = childEnv(&ce, model, mode, false) orelse return false;
     var argv: [8:null]?[*:0]const u8 = .{ "awl", "--bg", "--typed", null, null, null, null, null };
     var an: usize = 3;
@@ -253,6 +285,51 @@ pub fn spawn(prompt: marked.Text, resume_path: ?[]const u8, model: []const u8, m
     sys.unblockAll();
     _ = linux.execve("/proc/self/exe", &argv, env);
     linux.exit(127);
+}
+
+pub const Child = struct { pid: linux.pid_t, to: sys.fd_t, from: sys.fd_t };
+
+pub fn startSession(folder: sys.fd_t, options: []const [*:0]const u8) ?Child {
+    var argv: [66:null]?[*:0]const u8 = @splat(null);
+    if (options.len + 2 > argv.len) return null;
+    argv[0] = "awl";
+    argv[1] = "--acp-session";
+    for (options, 2..) |o, i| argv[i] = o;
+    var env = Buf.init((sys.envp.len + 1) * @sizeOf(?[*:0]const u8));
+    defer env.free();
+    const vars = std.mem.bytesAsSlice(?[*:0]const u8, env.extend((sys.envp.len + 1) * @sizeOf(?[*:0]const u8)));
+    for (sys.envp, vars[0..sys.envp.len]) |e, *v| v.* = e;
+    vars[sys.envp.len] = null;
+    var down: [2]i32 = undefined;
+    var up: [2]i32 = undefined;
+    if (linux.errno(linux.pipe2(&down, .{ .CLOEXEC = true })) != .SUCCESS) return null;
+    if (linux.errno(linux.pipe2(&up, .{ .CLOEXEC = true })) != .SUCCESS) {
+        for (down) |fd| sys.close(fd);
+        return null;
+    }
+    const parent = linux.getpid();
+    const pid = linux.fork();
+    if (linux.errno(pid) == .SUCCESS and pid == 0) {
+        _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.TERM), 0, 0, 0);
+        if (linux.getppid() != parent) linux.exit(1);
+        if (linux.errno(linux.fchdir(folder)) != .SUCCESS) linux.exit(1);
+        _ = linux.dup2(down[0], 0);
+        _ = linux.dup2(up[1], 1);
+        sys.unblockAll();
+        _ = linux.execve("/proc/self/exe", &argv, @ptrCast(@alignCast(vars.ptr)));
+        linux.exit(127);
+    }
+    sys.close(down[0]);
+    sys.close(up[1]);
+    if (linux.errno(pid) == .SUCCESS) return .{ .pid = @intCast(pid), .to = down[1], .from = up[0] };
+    sys.close(down[1]);
+    sys.close(up[0]);
+    return null;
+}
+
+pub fn reap(pid: linux.pid_t) void {
+    var status: u32 = 0;
+    _ = linux.wait4(pid, &status, 0, null);
 }
 
 /// Watch `dir` for `mask`. -1 when inotify is not available (then the caller polls).
@@ -291,18 +368,91 @@ pub fn drainWatch(fd: sys.fd_t) bool {
     }
 }
 
-fn takeBgAnswer(ap: []const u8) ?tools.Answer {
-    var fb: [16]u8 = undefined;
-    const a = sys.readFile(ap, &fb) catch return null;
+const Reply = union(enum) { answer: tools.Answer, question: []const u8 };
+
+fn takeBgAnswer(ap: []const u8) ?Reply {
+    const S = struct {
+        var fb: [32 << 10]u8 = undefined;
+    };
+    const a = sys.readFile(ap, &S.fb) catch return null;
     var zb: [600]u8 = undefined;
     _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, ap), 0);
     const c = if (a.len > 0) a[0] else 'n';
+    if (c == 'e') return .{ .question = a[1..] };
     set(.running);
-    return switch (c) {
+    return .{ .answer = switch (c) {
         'y' => .yes,
         'a' => if (tools.asking_once) .yes else .always,
         else => .no,
-    };
+    } };
+}
+
+pub const Exchange = struct {
+    asked: []const u8,
+    said: []const u8 = "",
+    by: enum { nobody_yet, model, awl } = .nobody_yet,
+};
+
+fn writeExchange(x: Exchange) void {
+    var b = Buf.init((x.asked.len + x.said.len) * 6 + 256);
+    defer b.free();
+    b.print("{{\"by\":\"{s}\",\"asked\":", .{@tagName(x.by)});
+    for ([_][]const u8{ x.asked, x.said }, 0..) |s, i| {
+        if (i == 1) b.add(",\"said\":");
+        var m = Buf.init(s.len * 2 + 64);
+        defer m.free();
+        m.add(s);
+        if (redact.on) m.truncate(redact.scan(m.items()).len);
+        bufm.str(&b, m.items());
+    }
+    b.add("}\n");
+    if (!putSidecar(session.path, ".why", b.items())) _ = putSidecar(session.path, ".why", "");
+}
+
+pub fn readExchange(jsonl: []const u8, mem: *Buf) ?Exchange {
+    mem.reset();
+    var pb: [600]u8 = undefined;
+    const f = sys.open(sidecar(jsonl, ".why", &pb), .{ .CLOEXEC = true }, 0) catch return null;
+    defer sys.close(f);
+    var b = Buf.init(mem.cap / 2);
+    defer b.free();
+    while (true) {
+        const dst = b.extend(1 << 16);
+        const n = sys.read(f, dst) catch return null;
+        b.truncate(b.len - (dst.len - n));
+        if (n == 0) break;
+    }
+    var kb: [16]u8 = undefined;
+    const by = std.meta.stringToEnum(@FieldType(Exchange, "by"), field(b.items(), "by", &kb)) orelse return null;
+    const asked = field(b.items(), "asked", mem.extend(b.len));
+    return .{ .asked = asked, .said = field(b.items(), "said", mem.extend(b.len)), .by = by };
+}
+
+var answer_came = false;
+
+fn endExplanation() void {
+    var ab: [600]u8 = undefined;
+    if (answer_came or !sys.exists(sidecar(session.path, ".answer", &ab))) return;
+    answer_came = true;
+    _ = linux.kill(linux.getpid(), .INT);
+}
+
+fn bgExplain(question: []const u8) bool {
+    const agent = @import("agent.zig");
+    const q = if (question.len > 0) question else agent.standard_question;
+    var o = Buf.init(4 << 20);
+    defer o.free();
+    writeExchange(.{ .asked = q });
+    tools.questions_asked += 1;
+    answer_came = false;
+    const tick_was = sys.tick;
+    sys.tick = &endExplanation;
+    const got = agent.explain(q, &o);
+    sys.tick = tick_was;
+    if (answer_came and got != .cancelled) sys.drainSignals();
+    if (got == .cancelled) return answer_came;
+    writeExchange(.{ .asked = q, .said = o.items(), .by = if (got == .answered) .model else .awl });
+    return true;
 }
 
 /// --bg: an approval question. Waits for `<session>.answer` (written by the dashboard), or a stop.
@@ -311,6 +461,8 @@ fn takeBgAnswer(ap: []const u8) ?tools.Answer {
 /// the file every 5 s.
 pub fn bgAsk() tools.Answer {
     _ = putSidecar(session.path, ".answer", ""); // a second y to the last question is no answer to this one
+    _ = putSidecar(session.path, ".why", "");
+    defer _ = putSidecar(session.path, ".why", "");
     ask_mem.reset();
     ask_mem.print("{s}: {s} {s}", .{ tools.ask_reason, tools.ask_tool, tools.ask_text });
     now_ask = ask_mem.items();
@@ -323,8 +475,15 @@ pub fn bgAsk() tools.Answer {
     var db: [400]u8 = undefined;
     const ino = if (session.dirPath(&db)) |d| watchDir(d, linux.IN.CLOSE_WRITE | linux.IN.MOVED_TO | linux.IN.ONLYDIR | linux.IN.DONT_FOLLOW) else -1;
     defer if (ino >= 0) sys.close(ino);
-    if (takeBgAnswer(ap)) |ans| return ans; // written between the unlink and the watch
     while (true) {
+        if (takeBgAnswer(ap)) |r| switch (r) {
+            .answer => |a| return a,
+            .question => |q| {
+                if (bgExplain(q)) continue;
+                set(.running);
+                return .cancel;
+            },
+        };
         var p = [2]linux.pollfd{
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = ino, .events = linux.POLL.IN, .revents = 0 },
@@ -336,7 +495,6 @@ pub fn bgAsk() tools.Answer {
             return .cancel;
         }
         if (ino >= 0 and p[1].revents != 0) _ = drainWatch(ino);
-        if (takeBgAnswer(ap)) |ans| return ans;
     }
 }
 
@@ -532,6 +690,8 @@ pub const Info = struct {
     tin: u64 = 0, // tokens in and out so far
     tout: u64 = 0,
     focused: bool = false, // a TUI whose terminal has the focus
+    explains: bool = false,
+    facts: glance.Facts = .{},
     doing_b: [160]u8 = undefined,
     doing_n: usize = 0,
     ask_b: [400]u8 = undefined,
@@ -566,7 +726,7 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     const p = sidecar(jsonl, ".live", &pb);
     const f = sys.open(p, .{ .CLOEXEC = true }, 0) catch return false;
     defer sys.close(f);
-    var b: [2048]u8 = undefined;
+    var b: [6144]u8 = undefined;
     const n = sys.read(f, &b) catch return false;
     const j = b[0..n];
     if (n < 10 or j[0] != '{') return false;
@@ -574,15 +734,17 @@ pub fn readLive(jsonl: []const u8, out: *Info) bool {
     out.alive = linux.errno(linux.flock(f, LOCK_SH | LOCK_NB)) != .SUCCESS; // held: its owner runs
     out.kind = std.meta.stringToEnum(Kind, field(j, "kind", &out.doing_b)) orelse .tui;
     out.state = std.meta.stringToEnum(State, field(j, "state", &out.doing_b)) orelse .idle;
-    out.pid = @intCast(num(j, "pid"));
-    out.step = @intCast(@max(num(j, "step"), 0));
+    out.pid = std.math.lossyCast(i32, num(j, "pid"));
+    out.step = std.math.lossyCast(u32, num(j, "step"));
     out.since = num(j, "since");
     out.at = num(j, "at");
-    out.secs = @intCast(@max(num(j, "secs"), 0));
-    out.changed = @intCast(@max(num(j, "changed"), 0));
+    out.secs = std.math.lossyCast(u32, num(j, "secs"));
+    out.changed = std.math.lossyCast(u32, num(j, "changed"));
     out.tin = @intCast(@max(num(j, "tin"), 0));
     out.tout = @intCast(@max(num(j, "tout"), 0));
     out.focused = num(j, "focused") == 1;
+    out.explains = num(j, "explains") == 1;
+    out.facts = glance.Facts.read(j);
     out.ask_n = field(j, "ask", &out.ask_b).len;
     out.doing_n = field(j, "doing", &out.doing_b).len;
     return true;
@@ -615,7 +777,7 @@ pub fn num(j: []const u8, key: []const u8) i64 {
     var e: usize = 0;
     if (e < v.len and v[e] == '-') e += 1;
     while (e < v.len and std.ascii.isDigit(v[e])) e += 1;
-    return std.fmt.parseInt(i64, v[0..e], 10) catch 0;
+    return std.math.clamp(std.fmt.parseInt(i64, v[0..e], 10) catch 0, -(1 << 40), 1 << 40);
 }
 
 /// What follows `"key":` (and any spaces) in `j`.
@@ -928,6 +1090,11 @@ pub fn finalOf(jsonl: []const u8, started: bool) Final {
         if (started) out.state = .failed;
         return out;
     }
+    return endOf(line, tools.sub_ms);
+}
+
+fn endOf(line: []const u8, parent_stops_at_ms: u64) Final {
+    var out: Final = .{};
     out.ms = @intCast(@max(num(line, "ms"), 0));
     var eb: [1200]u8 = undefined;
     const err = cutUtf8(withheld(&eb, field(line, "error", &eb)), out.why_b.len);
@@ -938,7 +1105,7 @@ pub fn finalOf(jsonl: []const u8, started: bool) Final {
     const eq = std.mem.eql;
     out.state = if (eq(u8, o, "done")) .done else if (eq(u8, o, "deadline")) .timed_out else if (eq(u8, o, "cancelled"))
         // its parent stops a subagent at its time limit as a user would, with SIGINT: only the time tells
-        (if (out.ms + 2000 >= tools.sub_ms) .timed_out else .stopped)
+        (if (out.ms + 2000 >= parent_stops_at_ms) .timed_out else .stopped)
     else if (std.mem.indexOf(u8, out.why(), "(AWL_TIMEOUT)") != null) .timed_out else .failed;
     if (eq(u8, o, "max_steps") and out.why_n == 0) {
         const m = "it reached its step limit (AWL_MAX_STEPS)";
@@ -946,6 +1113,59 @@ pub fn finalOf(jsonl: []const u8, started: bool) Final {
         out.why_n = m.len;
     }
     return out;
+}
+
+pub const Kept = struct { facts: glance.Facts = .{}, last: Final = .{} };
+
+pub fn keptOf(jsonl: []const u8) Kept {
+    var kept: Kept = .{};
+    const f = sys.open(jsonl, .{ .CLOEXEC = true }, 0) catch return kept;
+    defer sys.close(f);
+    const size = linux.lseek(f, 0, linux.SEEK.END);
+    if (linux.errno(size) != .SUCCESS) return kept;
+    var b: [64 << 10]u8 = undefined;
+    const n = sys.check(linux.pread(f, &b, b.len, @intCast(size -| b.len))) catch return kept;
+    var last_known = false;
+    var lines = std.mem.splitBackwardsScalar(u8, b[0..n], '\n');
+    while (lines.next()) |line| {
+        const ended = std.mem.startsWith(u8, line, "{\"awl\":\"end\"");
+        if (!last_known) {
+            last_known = ended or std.mem.startsWith(u8, line, "{\"awl\":\"prompt\"");
+            if (ended) kept.last = endOf(line, std.math.maxInt(u64));
+        }
+        if (!kept.facts.known and (ended or std.mem.startsWith(u8, line, "{\"awl\":\"undo\""))) kept.facts = glance.Facts.read(line);
+        if (last_known and kept.facts.known) return kept;
+    }
+    return kept;
+}
+
+test "keptOf: the newest counts a session's file has, and how its last turn ended" {
+    const t = std.testing;
+    var pb: [64]u8 = undefined;
+    const p = try std.fmt.bufPrint(&pb, "/tmp/awl-kept-{d}.jsonl", .{linux.getpid()});
+    var zb: [80]u8 = undefined;
+    defer _ = linux.unlink(sys.z(&zb, p));
+    const first = "{\"awl\":\"end\",\"outcome\":\"done\",\"ms\":5000,\"plus\":9,\"minus\":1,\"plan_done\":1,\"plan_of\":2,\"branch\":\"b\"}\n";
+    const prompt = "{\"awl\":\"prompt\"}\n{\"role\":\"user\",\"content\":\"{\\\"awl\\\":\\\"end\\\",\\\"plus\\\":7\"}\n";
+    for ([_]struct { []const u8, ?u32, State, u64 }{
+        .{ first, 9, .done, 5000 },
+        .{ first ++ "{\"awl\":\"undo\",\"files\":1,\"plus\":0,\"minus\":0}\n", 0, .done, 5000 },
+        .{ first ++ prompt, 9, .idle, 0 },
+        .{ first ++ prompt ++ "{\"awl\":\"end\",\"outcome\":\"cancelled\",\"ms\":1900000}\n", 9, .stopped, 1_900_000 },
+        .{ "{\"awl\":\"end\",\"outcome\":\"done\",\"ms\":7}\n", null, .done, 7 },
+        .{ prompt, null, .idle, 0 },
+    }) |c| {
+        const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o600);
+        try sys.writeAll(f, "{\"awl\":\"0.1.0\"}\n");
+        try sys.writeAll(f, c[0]);
+        sys.close(f);
+        const got = keptOf(p);
+        errdefer std.debug.print("{s}\n", .{c[0]});
+        try t.expectEqual(c[1] != null, got.facts.known);
+        try t.expectEqual(c[1] orelse 0, got.facts.plus);
+        try t.expectEqual(c[2], got.last.state);
+        try t.expectEqual(c[3], got.last.ms);
+    }
 }
 
 test "finalOf: a key in a run's error is withheld, also where the shown part ends" {
@@ -1207,7 +1427,10 @@ pub fn putSidecar(jsonl: []const u8, ext: []const u8, text: []const u8) bool {
     var pb: [600]u8 = undefined;
     const p = sidecar(jsonl, ext, &pb);
     var zb: [600]u8 = undefined;
-    if (text.len == 0) return linux.errno(linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), 0)) == .SUCCESS;
+    if (text.len == 0) return switch (linux.errno(linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, p), 0))) {
+        .SUCCESS, .NOENT => true,
+        else => false,
+    };
     // Written whole, then renamed into place: the agent wakes on IN_MOVED_TO and reads an
     // empty file as "no", so an O_TRUNC write could turn a y into a decline.
     var tb: [608]u8 = undefined;
@@ -1331,7 +1554,7 @@ test "inbox: what a take left behind is read first, and a held lock is waited fo
 /// Remove a session and its sidecars.
 pub fn remove(jsonl: []const u8) void {
     var zb: [600]u8 = undefined;
-    for ([_][]const u8{ ".title", ".live", ".log", ".inbox", ".inbox.taking", ".answer" }) |ext| {
+    for ([_][]const u8{ ".title", ".live", ".log", ".inbox", ".inbox.taking", ".answer", ".why", @import("propose.zig").extension }) |ext| {
         var pb: [600]u8 = undefined;
         _ = linux.unlinkat(linux.AT.FDCWD, sys.z(&zb, sidecar(jsonl, ext, &pb)), 0);
     }
@@ -1364,9 +1587,9 @@ test "childEnv: a background agent runs agy on the /agy model one, over AWL_AGY_
     var got = Buf.init(1 << 16);
     defer got.free();
     for ([_]?[]const u8{ null, "gemini-4-flash", "" }, [_][]const u8{
-        "AWL_AGY_MODEL=gemini-4-neon-medium\nHOME=/h\nAWL_MODEL=m\nAWL_MODE=auto\n",
-        "HOME=/h\nAWL_MODEL=m\nAWL_MODE=auto\nAWL_AGY_MODEL=gemini-4-flash\n",
-        "HOME=/h\nAWL_MODEL=m\nAWL_MODE=auto\nAWL_AGY_MODEL=\n",
+        "AWL_AGY_MODEL=gemini-4-neon-medium\nHOME=/h\nAWL_SETTINGS=off\nAWL_MODEL=m\nAWL_MODE=auto\n",
+        "HOME=/h\nAWL_SETTINGS=off\nAWL_MODEL=m\nAWL_MODE=auto\nAWL_AGY_MODEL=gemini-4-flash\n",
+        "HOME=/h\nAWL_SETTINGS=off\nAWL_MODEL=m\nAWL_MODE=auto\nAWL_AGY_MODEL=\n",
     }) |m, want| {
         try std.testing.expect(agy.setModel(m));
         const env = childEnv(&c, "m", "auto", false).?;
@@ -1380,10 +1603,25 @@ test "childEnv: a background agent runs agy on the /agy model one, over AWL_AGY_
     }
 }
 
+test "childEnv: AWL_URL reaches a subagent behind any number of variables" {
+    const was = sys.envp;
+    defer sys.envp = was;
+    var src: [1200][*:0]const u8 = @splat("X=1");
+    src[src.len - 1] = "AWL_URL=http://h:1";
+    sys.envp = &src;
+    var c: ChildEnv = .{};
+    defer c.free();
+    const got = std.mem.span(childEnv(&c, "m", "plan", true).?);
+    for (got) |e| {
+        if (std.mem.eql(u8, std.mem.span(e.?), "AWL_URL=http://h:1")) break;
+    } else return error.NoUrl;
+    try std.testing.expect(got.len > src.len);
+}
+
 test "childEnvAt: an advisor on another server gets its own key, never this awl's" {
     const saved = sys.envp;
     defer sys.envp = saved;
-    const e = [_][*:0]const u8{ "AWL_URL=http://small:1", "AWL_KEY=parent-key", "AWL_KEY_CMD=echo p", "AWL_AUTH=google", "AWL_CTX=32768", "HOME=/h", "AWL_REASONING=high" };
+    const e = [_][*:0]const u8{ "AWL_URL=http://small:1", "AWL_KEY=parent-key", "AWL_KEY_CMD=echo p", "AWL_AUTH=google", "AWL_CTX=32768", "AWL_SETTINGS=", "HOME=/h", "AWL_REASONING=high" };
     sys.envp = &e;
     var c: ChildEnv = .{};
     const env = childEnvAt(&c, "big", "plan", true, .{ .url = "https://big.example/v1", .key_cmd = "echo a" }).?;
@@ -1394,7 +1632,7 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.add(std.mem.span(v));
         got.byte('\n');
     }
-    try std.testing.expectEqualStrings("HOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_URL=https://big.example/v1\nAWL_NETWORK=off\nAWL_KEY_CMD=echo a\n", got.items());
+    try std.testing.expectEqualStrings("HOME=/h\nAWL_REASONING=high\nAWL_SETTINGS=off\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_URL=https://big.example/v1\nAWL_NETWORK=off\nAWL_KEY_CMD=echo a\n", got.items());
     // the same server: its key stays, an advisor key replaces it
     got.reset();
     const env2 = childEnvAt(&c, "big", "plan", true, .{ .key = "adv" }).?;
@@ -1403,7 +1641,23 @@ test "childEnvAt: an advisor on another server gets its own key, never this awl'
         got.add(std.mem.span(v));
         got.byte('\n');
     }
-    try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
+    try std.testing.expectEqualStrings("AWL_URL=http://small:1\nAWL_KEY_CMD=echo p\nAWL_AUTH=google\nAWL_CTX=32768\nHOME=/h\nAWL_REASONING=high\nAWL_SETTINGS=off\nAWL_MODEL=big\nAWL_MODE=plan\nAWL_NETWORK=off\nAWL_KEY=adv\n", got.items());
+}
+
+test "childEnv: /approve as it is now reaches the child, not as this awl was started" {
+    const saved = .{ sys.envp, tools.approve_safe };
+    defer sys.envp, tools.approve_safe = saved;
+    const e = [_][*:0]const u8{ "HOME=/h", "AWL_APPROVE=safe" };
+    var c: ChildEnv = .{};
+    for ([_]bool{ false, true }) |on| {
+        sys.envp = if (on) e[0..1] else &e;
+        tools.approve_safe = on;
+        const env = childEnvAt(&c, "m", "auto", false, null).?;
+        var n: usize = 0;
+        var i: usize = 0;
+        while (env[i]) |v| : (i += 1) n += @intFromBool(std.mem.eql(u8, std.mem.span(v), "AWL_APPROVE=safe"));
+        try std.testing.expectEqual(@as(usize, @intFromBool(on)), n);
+    }
 }
 
 test "childEnv: an effort named for this awl reaches the child as AWL_REASONING, over the inherited one" {
@@ -1441,7 +1695,7 @@ test "childEnv: an effort named for this awl reaches the child as AWL_REASONING,
         defer want.free();
         want.add("HOME=/h\n");
         if (x.child.len == 0) want.add("AWL_REASONING=low\n");
-        want.add("AWL_MODEL=m\nAWL_MODE=auto\n");
+        want.add("AWL_SETTINGS=off\nAWL_MODEL=m\nAWL_MODE=auto\n");
         if (x.child.len > 0) want.print("AWL_REASONING={s}\n", .{x.child});
         try std.testing.expectEqualStrings(want.items(), got.items());
     }
@@ -1515,6 +1769,26 @@ test "a status file read while its owner writes it is whole" {
         if (!readLive(session.path, &info) or info.pid == 0) missed += 1;
     }
     try t.expectEqual(@as(usize, 0), missed);
+}
+
+test "a status file with numbers of any size is read, and its times can be told" {
+    const t = std.testing;
+    var d = StatusDir{};
+    try d.open();
+    defer d.close();
+    var pb: [600]u8 = undefined;
+    const p = sidecar(session.path, ".live", &pb);
+    for ([_][]const u8{ "-9223372036854775808", "9223372036854775807", "4294967296", "-1", "99999999999999999999" }) |n| {
+        var b: [600]u8 = undefined;
+        const f = try sys.open(p, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
+        try sys.writeAll(f, try std.fmt.bufPrint(&b, "{{\"kind\":\"bg\",\"state\":\"running\",\"pid\":{s},\"step\":{s},\"since\":{s},\"at\":{s},\"secs\":{s},\"changed\":{s},\"tin\":{s},\"tout\":{s}}}", .{ n, n, n, n, n, n, n, n }));
+        sys.close(f);
+        var info: Info = .{};
+        try t.expect(readLive(session.path, &info));
+        try t.expectEqual(.bg, info.kind);
+        try t.expect(info.tin + info.tout <= 2 << 40);
+        try t.expect(info.elapsed() >= info.quiet());
+    }
 }
 
 test "a reader's look at a new status file does not keep its owner from it" {
@@ -1754,6 +2028,7 @@ test "a session is found by its folder however long the path is" {
     session.setMeta("m", cwd);
     var zb: [600]u8 = undefined;
     _ = linux.unlink(sys.z(&zb, session.path));
+    session.close();
     session.create(session.start_meta);
     session.append("{\"role\":\"user\",\"content\":\"deep\"}");
     var rows: [2]Row = undefined;

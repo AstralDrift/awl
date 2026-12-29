@@ -6,6 +6,280 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+## v0.12.0
+
+- **A run waits for a model server that starts again.** Once a run has had a reply, awl keeps asking a server that takes no
+  connection or answers HTTP 502, 503 or 504 for as long as `AWL_TIMEOUT` says (10 minutes by default). It gave up after 31 s,
+  less than many models take to load. A set `AWL_RETRIES` is still the exact number of retries, and a server that never
+  answered is still given up after 31 s ([docs/settings.md](docs/settings.md#all-settings)).
+- In `awl --full` the `compact` view folds finished steps into one row, `+ 2 commands, 2 thoughts`. A click opens them in place, and a click on a step
+  opens its window. What fails never folds ([docs/using.md](docs/using.md#steps-that-fold)).
+- A thought opens in a window, whole, as a tool call does: with a click on its row in `awl --full`, or with Ctrl-X and then ←
+  ([docs/using.md](docs/using.md#a-tool-call-in-a-window)).
+- `awl -p` sends its first request about 5 ms sooner, which was more than half of its start. It tried on every run whether the sandbox can start;
+  now it tries again only after a restart of the machine, or when bubblewrap or the kernel's settings for it have changed. Where the sandbox
+  does not start after all, commands are refused as before, and the next run tries it again
+  ([docs/safety.md](docs/safety.md#running-awl-in-a-benchmark-or-ci-container)).
+- The row that ends a turn names the model and the mode and says how fast the model was: `done · 3 calls · qwen3.6 · Auto · 278 tok/s`. The speed counts
+  the time the model generated, not the tools or the wait for the first token ([docs/using.md](docs/using.md#the-screen)).
+- The speed in the `behind` view no longer runs to absurd numbers when a reply arrives in one burst, and is left out when the token count is an estimate.
+- `/approve safe`: where awl would ask (Supervised, Auto-accept edits, and Auto for a command that asks for the network), every git command
+  with the network asks (`git fetch`, `pull`, `push`, `clone`, and `git status` too), as does every `gh` command, which can start git, since a
+  repository's settings can name programs that git starts. The question says so, and how a git
+  command that needs no network runs unasked. `git push` asks without the network as well. With `awl -p` they are refused: fetch before you
+  start it. A background agent waits for your answer in the agents view. In Auto with `/network on`, and in Full access, git runs without
+  this question, as before ([docs/safety.md](docs/safety.md#safe-commands-without-a-question)).
+- `/approve safe`: an install with the network asks (npm, pnpm, yarn, bun, pip, uv, poetry, gem, composer, mise,
+  `go install`), since the project's files can say what it runs. So does what else these tools read the project for, such as
+  `npm view`, `npm audit`, `uv lock`, `go build` and `go list`, and `cargo search` and `--version` of yarn, pnpm, cargo and
+  rustc. With `awl -p` they are refused where awl would ask; a background agent waits for your answer. Without the network they run as
+  before ([docs/safety.md](docs/safety.md#safe-commands-without-a-question)).
+- `/approve safe`: every `go` command with the network asks (`go get`, `go vet`, `go mod download` and `go mod tidy` too), since `go.mod`
+  can name another version of Go, which `go` then fetches and runs.
+- `/approve safe`: with the network a program runs unasked only where awl is sure that `PATH` leads to it: a script, what a version
+  manager chooses, and a name that commands could give to another program ask. All programs ask where commands can write the settings
+  that they read, or awl is not sure that they cannot, for example when the project is the home folder.
+- `/approve safe`: `curl` and `zig fetch` run without a question only when every address of the host's name is known and
+  public, IPv4 and IPv6, in `/etc/hosts` and from each of the first three nameservers in `/etc/resolv.conf`. An answer that is cut
+  off, damaged, missing or without an IPv4 address asks, and so do `ndots` above the number of dots in the name and `curl -6`.
+  Before, the first IPv4 address decided ([docs/safety.md](docs/safety.md#safe-commands-without-a-question)).
+- **A project's `AGENTS.md` that leads to a file hidden from the model is no longer sent.** The same goes for a skill or prompt file of the
+  project. A command could make such a link in a subfolder, and awl sent the file's text at its next start or to a subagent. awl names the file it left
+  out. If your project's `AGENTS.md` is a link into your home folder, `AWL_SANDBOX_HOME` with that folder brings it back
+  ([docs/safety.md](docs/safety.md)).
+- **A file system mounted while awl runs is read-only to commands**, like those that were there before, unless it is in a folder they may write. On hosts
+  that share their mounts (systemd's default) commands could write to it, also to a private one ([docs/safety.md](docs/safety.md)).
+- Where `/run/user` is there when the sandbox starts (systemd makes it at boot), all of it is hidden from commands, not only `/run/user/UID`. A login
+  while awl ran could put a new folder there that commands saw, with its sockets ([docs/safety.md](docs/safety.md)).
+- Two awls with the same pid, in containers that share one state folder, no longer use one session view: each model could read the other's
+  conversation there. An awl also no longer removes the view of one that runs in another container.
+- The binary is built with runtime checks: when a number overflows or an index is wrong, awl stops with `awl: panic: …` and exit code
+  134 instead of going on with bad memory. It is larger for that, 3.6 MB on x86_64, and takes about 1 MB more memory
+  ([docs/releasing.md](docs/releasing.md#runtime-checks)).
+- **After a failure of its own (`awl: panic: …`, exit 134) awl cleans up.** It stops the command that runs, also one of yours
+  (`!`), and the background jobs, and writes the part of the conversation that a full disk had held back, if there is room
+  again. The terminal is put back also when awl fails a second time on the way. The cause stands on a row of its own, and only
+  plain lines follow it. With `AWL_SANDBOX=off` some of what ran can go on, for example when the host process of `awl acp` fails
+  ([docs/embedding.md](docs/embedding.md)).
+- A damaged certificate or record from an https server ends only that connection, not awl: a damaged certificate is a TLS error, after
+  the handshake awl tries again as after a lost connection. fetch fails and the session goes on.
+- **`/undo` no longer passes over a turn whose commands awl did not record.** After a background job, a command in your home folder or a
+  snapshot that failed, it undid an earlier turn that you may have wanted to keep. Now the first `/undo` changes nothing and says why, and
+  the next one goes on to the turn before; `/rewind` names such commands too ([docs/safety.md](docs/safety.md)). The same holds after a
+  write over a file too big to keep, and after a command that made, changed or removed a file over 16 MB: awl names the file. When git fails at `/undo` twice, awl gives that turn up and no longer undoes an earlier one in its place.
+  It still cannot see a change to an ignored file. So when the turn that `/undo` undid was not the last one, it says so and shows you the start of its prompt.
+- `/undo` says "nothing to undo" only when that is so, no longer when git failed or no copy could be made.
+- **One git error no longer ends the recording of commands for the rest of the session**, as next to a build that makes and removes files. awl tries again
+  with the next command, stops after three failures in a row, and says when it stops and why. With `AWL_CHANGES=on` the command's result says when awl could not see what changed.
+- awl takes no more snapshots for `/undo` when the disk is almost full or a folder's store is over 2 GB, and says so. Before, they went on until
+  the disk was full.
+- `/new`, `/resume` and opening or forking another session in the agents view stop and say so when a full disk holds back the end of the
+  conversation, which they dropped before; the same again at once leaves without it.
+- **`awl -p` to a pipe or a file asks again for a reply that was cut off**, as `--output-format json` did; the run failed. So it
+  writes each reply once it is whole, not piece by piece ([docs/embedding.md](docs/embedding.md)). At a terminal nothing changes.
+- One damaged HTTP answer in the middle of a run is asked for again; the run ended with `stream failed: Http`.
+- `AWL_KEY_CMD` that fails once during a run no longer ends it, and Ctrl-C while the command runs ends the run (exit 130), which
+  went on.
+- A name server that cannot answer for a moment (SERVFAIL) is asked again after a second; awl did not start.
+- Without `AWL_MODEL`, a server that is still loading is told from one that has no model: awl says which HTTP error it answered.
+- Once the reply has begun, `AWL_TIMEOUT` also ends a request whose server sends keep-alives or empty pieces without a pause between them.
+  Before that they still count as data, since a long prompt can take longer; `AWL_DEADLINE` then ends the request, `AWL_TIMEOUT` seconds after
+  it, now also when they come without a pause ([docs/settings.md](docs/settings.md)).
+- TLS records without content no longer count as data, and a TLS handshake, the reply's headers and what follows its last piece each get
+  `AWL_TIMEOUT` as a whole. A server that sent one of these without end held awl for as long.
+- SIGINT and `AWL_DEADLINE` end an `awl -p` whose stdout or stderr is a full pipe that nobody reads. awl waited for good
+  ([docs/embedding.md](docs/embedding.md)).
+- `awl -p` started with stdin and stdout closed ends with exit 1, as nobody gets the answer. It could end with exit 0, and
+  text for stdout or stderr could go into the session file or the connection to the model server.
+- When `x` or Ctrl-C stops a command and something it started runs on in a session of its own (`setsid PROG >log`), awl says so to you and to the
+  model, with the pid of each (of more than three, the first three and how many more). It said only that the command was stopped. A process whose
+  parent has already ended (`(setsid PROG &)`) is named only in the default sandbox, and only when nothing else can have started it; with
+  `AWL_SANDBOX=off` awl cannot tell ([docs/using.md](docs/using.md)). For a command with `setsid` in it, the line that says how to stop it names this limit too.
+- Where there is no `pkill` (an image without procps), the command awl names to stop a background job now reaches everything in the job's
+  session, also what `timeout` runs there, and signals each process once. It was a `kill` that missed them.
+- A command that could not start because the sandbox got no process for it (a limit on processes) says so. The result was only `[exit 126]`.
+- awl no longer refuses to start now and then, saying that one of its settings files has a second name where commands can write, because
+  another program removed a folder in `/tmp` just as awl looked through it. Only a settings file with more than one name was affected.
+- An `AGENTS.md` that is a named pipe no longer holds up the start.
+- `write` refuses a named pipe instead of putting an ordinary file in its place, and `awl -p` keeps no old text of the files it
+  writes in memory.
+- In `awl --full` the view goes on following the newest output when finished steps fold, or when you fold a row at the end while
+  output arrives. It could stop there and show `rows · PgDn` ([docs/using.md](docs/using.md#steps-that-fold)).
+- In `awl --full` a view scrolled up keeps its place when finished steps fold, also when they took up more rows than you had scrolled.
+  It went to the newest output and followed it ([docs/using.md](docs/using.md#steps-that-fold)).
+
+## v0.11.1
+
+- **awl works inside Zed, JetBrains IDEs and other editors that speak the Agent Client Protocol.** The editor starts `awl acp`, and
+  awl's answers, commands, diffs, plans and questions show in its agent panel; modes, cancel, images, saved sessions and the
+  editor's own stdio MCP servers work too ([docs/acp.md](docs/acp.md)).
+- **Commands cannot change a project's `.zed/settings.json` and `.zed/tasks.json`**, which name programs Zed starts, and `write` and
+  `edit` ask first, as with the same files of other editors.
+- With `/approve safe`, a web or git address asks when programs could read another host in it than awl does: a `?`, `#` or
+  second `@` before the first `/`, and in an ssh address also a `[` or `%`. The host awl looked up could be another than the
+  one the program connects to. `https://a.com?q=1` asks too now; `https://a.com/?q=1` runs as before.
+  A Go path with a `\` or with `..` after its host asks as well, and a package name that no registry has, such as `@a.com/b/c`
+  ([docs/safety.md](docs/safety.md#safe-commands-without-a-question)).
+- A descriptor that whoever starts awl left open (`awl 9<~`) no longer reaches the model's commands: through a folder's they
+  could open files outside the sandbox. Subagents, MCP servers, `AWL_KEY_CMD`, `AWL_ADVISOR_CMD` and the other programs awl
+  starts do not get it either: `AWL_CA_FILE=/dev/fd/9` no longer works for a subagent, a path does. awl itself keeps it
+  ([docs/embedding.md](docs/embedding.md)).
+- When awl itself fails (`awl: panic: …`, exit code 134), it puts the terminal back once, and the line says the first cause.
+- A security problem can be reported in private: [SECURITY.md](SECURITY.md) says how.
+
+## v0.11.0
+
+- **`/plan TASK`: the model plans first, and asks before it changes a file.** It hands in its plan with a new tool,
+  `propose_plan`. awl shows the plan and asks: `y` carries it out in Auto, `m` in Supervised, `n` takes your words on what to
+  change, `e` opens it in your editor. The plan is kept beside the session as `.plan.md`; `/plan` shows it. The tool is only in the
+  terminal UI: `awl -p`, background agents and subagents send the requests they sent before. A saved prompt or a skill of your own named `plan` now
+  needs another name (a skill also runs as `/skill:plan`).
+- **The approved plan survives a context reset.** The fresh context has it next to the checklist, up to an eighth of the window, and says
+  when Plan mode is still on.
+- **The model can ask you a question with 2 to 4 options.** A number picks one, `t` takes an answer of your own. It does so with a
+  new tool, `question`, in every mode of the terminal UI.
+- **Plan mode looks around without asking.** A command, and a subagent, run without a question in Plan mode while the
+  sandbox lets them change nothing of yours and gives them no network. With `AWL_SANDBOX=off`, `AWL_SANDBOX_NET=on` or
+  an `AWL_SANDBOX_WRITE` folder they ask as before; `network: true`, `fetch`, MCP calls and agy always ask.
+- `e` at an approval question asks the model about the request before you answer it: `⏎` alone asks why it is needed, what it does and what
+  could go wrong, or type your own question. The answer stands above the question as the model's words, which awl does not check, and
+  the request waits unchanged. The exchange is not part of the conversation; its tokens count. At a plan `e` opens your editor instead, and a
+  question of the model's own has no `e` ([docs/using.md](docs/using.md#the-screen)).
+- `e` in the agents view (←) asks the same of a background agent that waits for your yes: its model's answer comes under the question, and
+  the agent goes on waiting. `y`, `d` and `x` count at once, also meanwhile ([docs/using.md](docs/using.md#background-agents-)).
+- A tool call opens in a window: the whole command, its output or its diff, and a copy button for each. Ctrl-X opens the
+  running or last call, also while the model works; in `awl --full` a click on a call's row opens it. ← and → go to
+  older and newer calls ([docs/using.md](docs/using.md#a-tool-call-in-a-window)).
+- While the model works through a checklist, a bar shows how far it is, with a part for each item, and the item in progress shows
+  the time since it became the current one. The row that ends the turn says how much is done (`plan 3 of 5`).
+- The mark of a call, a thought or a subagent that runs turns while it does. `AWL_ANIMATE=off` keeps it still
+  ([docs/settings.md](docs/settings.md)).
+- A prompt that takes more than 8 rows, typed or pasted, shows its first 6 rows in the conversation once it is sent, and
+  how many more there are. `/expand N` prints it whole; in full-screen mode a click on `Show more` opens it in place and
+  `Show less` folds it again. The model gets the whole prompt as before. The views `detailed` and `behind` show all of it.
+- `arena/run.py`, `arena/tb.sh` and `arena/overnight.sh` do not start when `AWL_CTX_MODE` is set and the awl they would run does not know
+  it, and record the context strategy of each run ([docs/benchmarks.md](docs/benchmarks.md)). `arena/ctx_ab.py` names its rows by that record.
+- With `AWL_SANDBOX=docker`, a program that gets its input from awl (`read`'s PDF tools) could lose what came after about
+  256 MB and end as if all had arrived. All of it now arrives, and one that leaves more than 256 MB unread is ended, so that `read`
+  says that it could not read the file.
+- The warning about hidden files that git tracks ends a shortened list with `, ...` after a whole name.
+- The doubts are gone: `AWL_DOUBTS` (`on` and `ask`), the status `doubt` of `todo`, the `Not settled:` part of an answer and
+  `awl log SESSION --doubts`. They were off by default and led to no more solved tasks: of 21 benchmark tasks 11 were solved without
+  them, and 11 with them, for 41% more tokens ([docs/benchmarks.md](docs/benchmarks.md#gaps-passed-over-in-silence-arenagaps)).
+  **Remove a line with `AWL_DOUBTS` from `~/.config/awl/settings`: awl does not start with it.** In the environment it is ignored.
+  The JSON output no longer has `doubts_asked` and `doubts_unseen`, nor a session's `end` record its `doubts_*` keys. A session file that
+  has records of doubts opens as before.
+- `arena/tb_report.py` and `arena/report.py` say that GitHub and Hugging Face were mapped to `127.0.0.1` only for runs with
+  a record of it. They printed it for every result, imported ones too. Each run now records what `/etc/hosts` held as the
+  agent started; the reports count verified, failed and unknown runs apart ([docs/benchmarks.md](docs/benchmarks.md)).
+- `fetch` asks a second time when a host name leads to this computer, the local network or another address that is not public, and
+  names it: `docs.example.com is 127.0.0.1: this computer`. The name is looked up only after your first yes, and awl connects to the
+  address it named. Where `fetch` runs without asking (Full access, or Auto with `/network on` or without the sandbox) there is no second
+  question either ([docs/safety.md](docs/safety.md)).
+- `awl -p`: when the run added a Go test file (`_test.go`), the model is asked once, before the run ends, to give its tests and helpers names that
+  another change is unlikely to add too (`TestSubject_Case`, `subjectHelper`). Two such names in one package break the build of all its tests
+  ([docs/using.md](docs/using.md#names-in-new-go-tests)).
+- More files in which other tools name programs to start are guarded: Gemini CLI's `.gemini/settings.json`, Codex's
+  `.codex/config.toml` and `.codex/hooks.json`, and Dev Containers' `.devcontainer/devcontainer.json` and
+  `.devcontainer.json`. The model's commands cannot create or change them, and `write` or `edit` asks you first, in Full
+  access too. The files of pre-commit, lefthook and husky and `.vscode/settings.json` are not guarded; [docs/safety.md](docs/safety.md)
+  says what they can do.
+- An `AWL_MCP` that names the project's own `.mcp.json` is hidden from the model's commands, as the documentation says of every
+  `AWL_MCP` file. They could read it, tokens included.
+- Full-screen mode: a click while a reply comes in is no longer taken for a drag that copies the lines which moved under it.
+- A yes to a network command holds for the files it names as they were when awl asked. If a background job or anything else changed
+  `fetch.sh` after the question about `sh fetch.sh` was asked, nothing runs: awl names the file and asks again. It compares what is in the
+  file too, not only size and times, and looks once more right before it starts the command's sandbox. A change after that look is not
+  seen, and a background job can time one. While a background job that awl knows of runs, the question says that it can change that file
+  ([docs/safety.md](docs/safety.md)).
+- A server that refuses a request because prompt and `max_tokens` together pass the window no longer costs the context: awl
+  asks once more with a lower limit, and starts a fresh context only when the prompt itself is too long. Dense text
+  (base64, columns of digits) could bring a fresh context at nearly every step.
+- A window that becomes smaller during a run is learned at the first prompt it refuses.
+- A result that is cut a second time to fit keeps its last line, with the time and the context, whole.
+- After a context reset or a summary awl's note goes in one message with the task, no longer as a second user message in a
+  row. Some chat templates refuse that, such as those of Mistral-Nemo, and a run ended at its first reset.
+- The log of a sandboxed background job takes 64 MB at most, like every other log: its first and last 32 MB. The job wrote
+  the file itself, so a chatty server could fill `/tmp`. What a full disk did not take is now marked there too. The same
+  holds for a background job in the terminal without the sandbox.
+- A command that ends with `setsid PROG`: awl waits for PROG, gives its exit code, and stops it like any other program (the
+  command awl names, `x`, Ctrl-C, the end of a run). It returned at once with exit code 0, and nothing stopped PROG.
+  `setsid PROG &` still detaches. A stop misses PROG when it has a redirection, comes after a `&`, stands in an `if`, a
+  loop, a function or brackets, or when the command has a `trap ... EXIT`. Not with `AWL_SANDBOX=docker`, nor in a command
+  with `-$$` in it (`kill -- -$$`). A script or program that calls `setsid` itself, as a command's only program, gets
+  "Operation not permitted" unless `setsid` is in the command's text; `PROG; exit $?` runs it.
+- With `AWL_SANDBOX=docker` where awl cannot see the container's processes (awl in a dev container with the host's Docker
+  socket, Docker Desktop): when a settings file of awl's, like `mcp.json`, is replaced while the container starts, awl starts another
+  one before any command runs. Commands could write to the new file for the rest of the session. The container for
+  `/undo` no longer makes awl forget such a change either.
+- On a file system that does not report file types, awl finds a second name (hard link) in a subfolder for a settings
+  file that it protects, and does not start. A command could write the settings through that name.
+- `awl setup` turns off the terminal's echo before it asks for the key, not just after: a key pasted the moment the question showed could appear on the screen.
+- Ctrl-Z while `awl setup` asks for the key: the shell shows what you type again, and after `fg` the key still does not show.
+- In a container restarted with its `/tmp`, the names of awl's logs could all be taken: a background job then did not
+  start, a command past its timeout was killed instead of kept as a job, and `fetch` saved no page. awl now goes on to
+  the next free name.
+- If the process that copies a timed-out command's output cannot start, awl says that it stopped the command; it said that
+  the command goes on, and the command died at its next output.
+- A bash command over 128 KB is refused with its size and the advice to put it in a script file, not told as `command not
+  found`.
+- `read` shows the text of files in `/proc`, whose size says 0; it said `(empty file)`.
+- A command is no longer refused with "the sandbox did not start: … Can't create file at …" when a socket goes away twice in a row
+  while the sandbox starts: awl looks again and starts it anew, up to six times.
+- Stopping a background job, or a command past its timeout, now reaches everything in it, also what a `timeout` in the
+  command runs: the command awl gives the model (now `pkill -s PID`; `kill` where there is no `pkill`), `x`
+  in the ← view, Ctrl-C and the end of a run. The work went on while the model was told that the job had ended. A sandboxed job now
+  gets SIGTERM and half a second to stop at the end of a run, as one without the sandbox does.
+- `AWL_SUMMARY` counts every tool under its own name; past 16 names the calls of all others were counted under the latest one.
+- ↑ and Ctrl-R no longer lose the text you were writing: ↓ past the newest prompt, or right after Ctrl-R, brings it back, and an earlier prompt you
+  changed is still changed when you come back to it. ↑ pressed while the model works leaves your text alone when the turn ends.
+- Ctrl-Z while the model works: awl turns off the terminal's focus, paste and mouse reports before it stops, so moving the mouse or changing the
+  window no longer types into the shell. `fg` turns them on again.
+- Enter while the model works queues the message also when the terminal reports its focus or cursor at that moment; it became a new line in the text.
+- `edit`: when `old_string` is in several places, the error names their lines (the first five, then how many more) and says that `replace_all: true` changes them all.
+- `edit`: `replace_all` in a call with several changes is refused with a clear error. Before, awl ignored it without a word. In an entry of `edits` it counts too.
+- The agent tool's description says that a subagent can only read files when the sandbox is off. Before, it promised commands there too, and each was refused.
+- The note that a command was repeated with the same result comes for a long output that was cut, too. Before, the new name of the log file in each result hid the repeat.
+
+## v0.10.0
+
+- `AWL_DOUBTS` is off by default; it was on in v0.9.0. On 21 benchmark tasks, one try each, awl solved as many without it (11)
+  as with it (11), and it took 41% more tokens. The answer no longer gets a `Not settled:` part by itself:
+  `AWL_DOUBTS=on` brings it back, and all that goes with it ([docs/using.md](docs/using.md#doubts)).
+- Full access pushes without asking, within limits: to branches of the project's own repository, and `gh pr create` there. The default branch, force
+  pushes, deleting a branch, tags, other repositories and changes of `.github/workflows` are refused. awl judges the push itself, so a hook or a
+  script gets no further ([docs/safety.md](docs/safety.md)). One line names each branch that was pushed, or
+  may have been when the host's answer did not arrive. With `/approve safe` on, what needs the login asks in Full access too.
+- The session record and `awl log` say whether a yes or Full access lent the git login.
+- `/approve safe`: a push names `HEAD` or a branch that is there or that the line makes; anything else asks (`git push origin pull/7/head` ran
+  unasked, a branch called `notes/today` asked). Started below the project's top folder, a push also asks while another part of the same pipe
+  or a background job can change files. `go build main.go` with the network no longer asks.
+- When a model had answered and only awl's notice about a job or agent came after that, the answer now also stands when the
+  deadline, the token budget or a server error comes right after the notice, and when a later reply was thinking alone and was cut
+  or, with `AWL_KEEP_REASONING=0`, quoted a tool call. The run failed (#328).
+- `awl --sub` prints an answer that stands. It printed nothing, or the error that came after it (#328).
+- Ctrl-C while awl summarizes a session that is not saved, other than for the final report, ends the run at once (exit 130). It
+  sent one more request, and could end with exit 0 or 1. After Ctrl-C in `/compact` the next prompt is no longer stopped (#328).
+- The summary of a session that is not saved is no longer the `response` of `--output-format json` when the next request fails, nor
+  what `/copy` takes after `/compact` (#328).
+- Where bubblewrap is not installed, a subagent's refused command says so and how to go on. It said that the sandbox was
+  switched off with `AWL_SANDBOX=off`, also when it was not.
+- While the model settles its doubts, finished work is to stay as it is unless words of the task or the project's own
+  code show that it is wrong, or it crashes or fails a test that was there before. awl tells the model once which
+  finished files are different, and keeps them in the session's `end` record (`changed_late`).
+- A doubt that the model closed with a command that failed or had not ended is told: in a note, in the session's `end` record
+  (`evidence`) and in `awl log SESSION --doubts`. It stays closed, as a test of a refusal fails as it should.
+  A command with a pipe (`make test | tail`) is `unknown` in the last two, whatever its exit code.
+- Doubts of a killed run are still there when the run that goes on from it is killed too, before awl gave them back.
+- `arena/atif.py` keeps every tool result of a reply. When a mode, job or other record stood between two results, it dropped the
+  later ones and listed them as missing.
+- `arena/tb_report.py` accounts for every trial of a Harbor job: below each score it says how all attempts ended, passes over all
+  of them, and how many planned trials are missing. Unfinished trials were left out without a word, and a cut-off
+  `result.json` stopped the report. The score itself is counted as before
+  ([docs/benchmarks.md](docs/benchmarks.md#reading-a-result)).
+
+## v0.9.0
+
 - In a pane of Herdr (0.9.2 or later) awl shows as *working*, *blocked* (a question waits for you) or *idle*, with nothing to
   install. Herdr did not know awl and showed no agent there. awl sends its state and nothing of the conversation, and never waits for
   Herdr ([docs/using.md](docs/using.md), [docs/safety.md](docs/safety.md)).
@@ -23,6 +297,157 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   one in, Esc closes. Enter runs a name typed in full, as before; on `/` alone, on part of a name, or after ↑↓
   to another name, it fills in the highlighted one. Tab on `/` alone, on a name that nothing matches, or with
   the menu closed opens the picker. A paste opens nothing that Enter could fill in: it stays text.
+- `fetch` resolves `.` and `..` in a redirect's address, and a redirect that is only `#part` stays on the page (#358).
+- A subagent or advisor whose prompt could not be written whole is not started; it got the first part as if it were all. An advisor
+  whose model name is too long is not started and uses up none of the prompt's calls (#358).
+- Tab after `@` completes to what every matching name in a folder starts with. In a folder with many names it looked at the first few
+  only, and could type a letter that led away from the others (#358).
+- MCP servers and the model's commands get every variable meant for them, also where there are over 1,000 (#358).
+- `AWL_APPROVE=safe`, or `/approve safe` in a session: a command that awl knows to destroy nothing runs without a question, with the
+  network too: `git fetch`, `pull` and `clone`, installs, reads with `gh` and `curl`, an ordinary `git push` that needs no login. A forced push, a deletion,
+  publishing a package, a request that writes to an API, the project's own code with the network (`make`, `npm test`), what needs your git login and whatever awl does not know still ask, and the question says why. Off by default
+  ([docs/safety.md](docs/safety.md#safe-commands-without-a-question)).
+- A command that prints a lot is read up to four times as fast: awl copied its output a byte at a time. What the model gets is the same.
+- Text typed ahead while a reply streams costs much less CPU in a wide terminal: each frame measured the end of the draft again
+  from every byte, now once.
+- A key in a long draft in Cyrillic, Greek or accented Latin letters costs far less: every letter was looked up in the
+  table of wide characters, some twice, at each key. Chinese, Japanese and Korean drafts gain too, but less.
+- The agents view reads only the session that was written to. While agents ran, every write of theirs made it read the start of
+  every session file again, so with thousands of sessions it kept a processor busy and keys could wait. The text beside the list is
+  laid out again when it changes, not at every step of the spinner.
+- `/diff` with many new files no longer starts one git for each: 500 new files show in 0.12 s instead of 0.8 s, 2000 in 0.5 s
+  instead of 3.1 s. A new link to a folder shows as the link it is, where git had an error. With more than ten new files, one that git
+  cannot show, such as a repository inside the project, comes after the others.
+- `--full` keeps every letter of a long word (a path, a URL, code) that wraps in an indented line, and, in xterm, the last
+  character of a row that is exactly as wide as the window (#358).
+- A table's row whose cells are all `-` is shown, and a `-` in a cell no longer moves its right-aligned column to the left (#358).
+- A tool line keeps a path that holds the project's path in its middle, where it showed a file that does not exist, and `~`
+  stands for the home folder only, not for `/home/alice` when home is `/home/al` (#358).
+- A lost DNS packet is sent again after a second; with one name server, awl ended with "cannot resolve".
+- When a command fails because the sandbox hides Docker's socket, the result says so, not only Docker's own "is the daemon running?",
+  and names the two ways to run it: you, with `!` at awl's prompt or in your own terminal. The socket stays hidden: it is root on the machine.
+- `awl log SESSION --doubts` shows the place that each doubt had among those that awl gives back, five at a time
+  ([docs/log.md](docs/log.md#what-the-model-doubted)).
+- A run no longer ends on a question the model saw and did not settle. awl reads the model's reasoning for guesses ("I'll
+  assume", "unlikely") and open questions, gives them back when the model says it is done, and takes "done" only with a command that
+  ran, a file that was opened or words of the task that answer it. A guess about what tests check closes nothing. What stays
+  a guess is added to the answer under `Not settled:`, and `awl -p` prints the answer that stands, not one that was given back. The doubts outlive a context reset, a summary and a killed run
+  ([docs/using.md](docs/using.md#doubts)). It is on, and not measured on a live model yet: `AWL_DOUBTS=off` turns it off.
+- `AWL_DOUBTS=ask`, an experiment without a result yet, does something else in its place: before an `awl -p` run that changed
+  files ends, awl asks the model once for the cases it noticed and left and the questions it settled by a guess
+  ([docs/settings.md](docs/settings.md)).
+- `todo` has a status `doubt`, shown with a `?`, for a question that decides whether the work is right.
+- `awl log SESSION --doubts` lists the questions the model wrote down in a saved session, and whether its answer names them.
+- WSL is no longer supported, WSL2 included: awl refuses the model's commands there and says so, and `awl -p` stops before its first
+  request. The code that hid the Windows drives and `/run/WSL` is gone.
+- `AWL_CTX_MODE` is gone. A full context always becomes a fresh one that points at the session view, as by default before; a session
+  that is not saved has no view and still gets a summary the model writes.
+- Without the sandbox, a background job that ends while a command runs is gone for that command: a loop on `kill -0 PID` ends with the
+  job. It went on until the command's own time limit, because awl collected ended jobs only between two calls.
+- Without the sandbox, the system prompt says "host network" instead of "network on", which is also true where there is no DNS.
+- The aarch64 build and Ubuntu 26.04 are called experimental; Omarchy, Arch and Ubuntu 24.04 on x86_64 come first. The aarch64
+  tests run nightly and before a release, no longer on every change. Releases have both builds, as before.
+- `fetch` follows a relative redirect from a page whose address has a `/` after its `?`, and one that is only `?page=2`, to the
+  right page, and takes an address with a `?` right after the host (#358).
+- `fetch` says that a page did not fit in `/tmp`, where it named an empty or cut file with the page's full size, and that a
+  page over 8 MB was cut (#358).
+- `fetch` keeps the text of a web page after a bare `<`, as in `a < b` (#358).
+- The `@` file picker lists every file, up to 20,000, and says when there are more; it left files out of the middle of a list over
+  64 KB (#358).
+- An advisor call that ran is no longer recorded as refused when a file attached to it is hidden, and one that could not start does
+  not use up one of the prompt's calls (#358).
+- Subagents and background agents get every environment variable, `AWL_URL` too, where there are over 1,000 of them (#358).
+- A subagent's prompt that breaks off on stdin is an error, not sent as if it were whole (#358).
+- After Ctrl-Z and `fg` in a turn, Esc stops the turn again and a paste has its marks: awl sets the terminal as it needs it
+  as soon as it has it back, in a turn, at a question, during a `!command`, in the agents view and at the prompt. Before, that
+  waited for the end of the turn. With `bg` awl goes on without the terminal and draws nothing on the shell; `fg` shows what
+  came meanwhile. It used to stop when the turn ended there (#322).
+- `/` alone is never sent to the model, with the `/` menu closed or during a turn either; a line says so (#327).
+- The owl's start animation ends when the `/` menu leaves no room for it, where its later frames landed on the wrong rows (#327).
+- Full-screen mode (`awl --full`) sends only the rows that changed, after a scroll of the terminal's own when the text moved. It sent
+  the whole window for every key and every piece of a reply, which a slow line (ssh from a phone, a busy uplink) showed seconds late.
+  All rows are sent again when the terminal may have lost some: a new size or the signal of one (dtach, screen), Ctrl-Z and `fg`,
+  output that Ctrl-C dropped, anything else that wrote there, and every 10 s while something changes.
+- `gh pr create` and `gh pr view` work after one yes, as `git push` does, and `git push && gh pr create` is one question. No command
+  can read the login, and it opens and reads pull requests of the repository in the question only ([docs/safety.md](docs/safety.md)).
+- `git push` works after one yes. When you are logged in with `gh auth login`, or git has a saved login, the question names the
+  repository and the account, and awl adds the login outside the sandbox: no command, and no hook of the project, can read it.
+  It serves that repository and that command only. Private fetches, pulls and clones too, and SSH remotes
+  ([docs/safety.md](docs/safety.md)).
+- When a login is missing, the question, the result and the screen say what to run, in place of git's "could not read Username".
+- After `git push -u` the model is told that the push went through and only the upstream was not saved. It was told to ask you to run the push again.
+- git that awl runs outside the sandbox no longer writes a log where a git config says (`trace2`): when yours includes a file that commands can
+  write, a command could have text added to a file of yours.
+- Herdr is no longer told *idle* for a moment when a background subagent has just finished and awl is about to go on.
+- `pkill sleep` or `kill -9 -1` in a command no longer ends the sandbox, with every job and server in it (with `AWL_SANDBOX=docker`
+  too; bubblewrap's sandbox needs `/usr/bin/setpriv` for it, which util-linux brings). When something else ends the sandbox, the next command says so.
+- When a command puts a link in the place of a guarded file's folder, awl moves the link aside. It renamed
+  the file the link leads to, which can be your own, in your home folder.
+- With `AWL_SANDBOX=docker`, a command can no longer keep the container running after awl is killed, by opening the pipe that ends it.
+- `awl log -g TEXT` passes over the session files that cannot hold the text before it redacts and parses them. A text that is in
+  none of 4800 sessions (1.1 GB) took 30 s, now 0.5 s. One that most sessions have takes as long as before.
+- A `bash` call stuck repeating a short piece (`0000…`, `10,20,…,270,10,20,…`) is stopped after 16 KB of it, not at the
+  reply's token limit, which took 60 to 98 KB and over a minute on a local model. Other tools, and equal
+  rows, keep their limits. When the token limit cuts a looping call, the model is now told that it repeated itself, not to write less text.
+- A repository with about 200 linked git worktrees or more no longer makes the sandbox refuse every command ("too many
+  paths to hide or pin").
+- A `quota` call that a model writes as text runs like the other tools' calls, and one with wrong arguments is told what
+  `quota` takes. The answer to a call of an unknown tool names `quota` and `agy` too when they are on offer.
+- With `--full`, a window resized just as awl had drawn kept the old picture until the next key; it is drawn at its new size.
+- `AWL_SUMMARY`: a command that was refused right after a background job ended has its refusal as `not_run`; it had
+  the job's notice there.
+- `awl -c` opens a long session about twice as fast, with the same context: 10 MB in 0.2 s, not 0.4 s.
+- Full screen, scrolled up: a frame no longer wraps all the text below the view again, so paging, the wheel and a reply that streams
+  meanwhile cost about the same CPU far up as near the end.
+- awl starts faster when there are many saved sessions, and so do `awl -c` and `/resume`: they open the newest session files first
+  and stop when they have enough, where they read the start of every file. With 3000 sessions a start took 36 ms, now 6, or 13 in a
+  folder that has none of them.
+- `awl setup` checks what awl needs on your machine: the sandbox, your model's server, awl on your PATH, git and GitHub. Each thing
+  that is missing comes with the command for it. In a terminal it then asks for your server, key, model and mode, and keeps them.
+- Settings can be kept in `~/.config/awl/settings`, one `NAME=value` on a line, instead of in your shell's startup file
+  ([docs/settings.md](docs/settings.md#the-settings-file)). The environment wins over the file.
+- When awl has no model server or its sandbox cannot start, it names `awl setup`. In a terminal it now says at the start that the
+  sandbox cannot start; before, you learned that at the model's first command.
+- A connection to the model server that died without a word (a lost NAT entry, a changed Wi-Fi network or VPN) is
+  noticed in about 45 s and the request goes again; it held the run for `AWL_TIMEOUT`, 600 s. After 30 s without
+  even an ACK from the server, awl opens a second connection to it, and only when that one works does it give up the first:
+  while the network is down it waits as before.
+- Plan mode refuses a change to a guarded file (`AGENTS.md`, git config) at once; it asked first and then refused after a yes (#358).
+- The agents view says when an answer or a new name could not be saved; it said "allowed" while the agent went on waiting (#358).
+- `awl log --approvals` takes `--json`, one object per line, and `-g TEXT` (#358).
+- A saved prompt with Windows line endings no longer sends its front matter to the model, and a description over several lines
+  (`description: >`) shows its text in `/help` and the picker (#358).
+- A line piped into `awl` that starts with `/` is what it is at the prompt: a command, a saved prompt or skill, or, like
+  `/etc/hosts has a bug`, text for the model. A name that nothing has is said to be unknown. It did nothing before (#358).
+- A named pipe at `.git/HEAD` no longer keeps the prompt from showing (#358).
+- When the 16 command prefixes a conversation can allow are used up, `p` says that the command is allowed this once; it said that
+  the prefix runs without asking from then on, and went on asking (#358).
+- `AWL_ELIDE=on` works with a server whose tool call ids hold a double quote (#358).
+- `AWL_KEEP_REASONING=N` takes the right amount from the count of the reasoning still held (#358).
+- `awl log --here` lists a session whose first line is over 8 KB, as after hundreds of rewinds (#358).
+- An `AWL_MCP` that names a missing file is said to be missing, and the error for a bad `AWL_CA_FILE` names the file (#358).
+- `awl quota` waits longer than the 30 seconds it gives BigQuery, so a slow query gets the advice to use a shorter `--window` (#358).
+- With `AWL_MODEL` (or `--model`) set, the prompt opens at once: awl asks the server for its model list meanwhile, where the prompt waited for
+  the answer (three round trips to a server far away, 15 s for one out of reach, up to `AWL_TIMEOUT` for one that never answers). The first
+  message still goes with the model's context length and on the same connection; it waits at most 3 s for a list that has not come. The
+  session's `start` record then has `window` 0.
+- In tmux, a window that changes width while awl draws no longer costs printed text when tmux reads half of a frame at
+  the old width and half at the new one, and an extra copy of a reply's first rows no longer stays in the window
+  ([#272](https://github.com/AstralDrift/awl/issues/272)). A copy that tmux has already moved into its history can stay there.
+- The first command in a folder waits less for the record that `/undo` keeps: awl copies what the project's git packs hold already and does not
+  compress it again (20,000 files: about 1.1 s, it was 3 s). With 100,000 files, and sometimes with 20,000 not read lately, that record
+  went over its 5 s, and `/undo` of commands was off for a day; now it is more often in time.
+- `/undo` of a turn whose command changed a `.gitignore` no longer takes seconds in a project with thousands of ignored files that lie
+  beside tracked ones (`*.o`, `data/*`): with 40,000 of them the screen stood still for about 10 seconds.
+- `/undo` holds a file that is edited in many turns once in memory, with what each turn changed, not as a whole copy for each
+  turn: sixteen turns on a 4 MB file took 69 MB and take 6 MB, forty turns on ten files of 50 KB 6.2 MB and 2.7 MB.
+- The agents view shows a session file that another program replaced while the view is open, also when the file before
+  it was of another folder. It was passed over until the view was opened again.
+- In full screen a picker (`/resume`, `/model`) that is open at a stop and `fg` is drawn again in its place, not further
+  down over the prompt.
+- Over HTTPS, a request of more than 16 KB could lose its last bytes, up to 44 of them, and awl then waited for an answer that never came: about
+  one such request in 380. Zig's TLS client drops what does not fit when it is flushed; awl no longer gives it more than one record holds.
+  This held for model requests, and for a `git push` with awl's login.
 
 ## v0.8.0
 
@@ -375,9 +800,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   live rows may stay.
 - A key pressed before you can have read a question does not answer it. For half a second after a question is drawn, a
   key is ignored and the question says so; typing on into one answers nothing. Esc and Ctrl-C stop at once, as before.
-- Files in which other tools name programs to start are guarded as git hooks are: `.claude/settings.json`,
-  `.claude/settings.local.json`, `.mcp.json`, `.vscode/tasks.json`, `.envrc`, `.cursor/mcp.json` and
-  `.cursor/hooks.json`. The model's commands cannot create or change them, and `write` or `edit` asks you first, in every
+- Files in which other tools name programs to start are guarded as git hooks are: `.mcp.json`, `.vscode/tasks.json`, `.envrc`,
+  `.cursor/mcp.json`, `.cursor/hooks.json` and the settings of another coding agent. The model's commands cannot create or change them, and `write` or `edit` asks you first, in every
   mode ([docs/safety.md](docs/safety.md)).
 
 ## v0.6.0 (2026-12-23)
@@ -710,7 +1134,7 @@ the limit only stops a run that never ends; awl's loop detector notes a repeated
 note now comes a twentieth of the limit before the end when that is more than ten steps (500 steps before the
 default), so a long run has room to finish. `arena/board.sh` no longer sets `AWL_MAX_STEPS`. For embedders who relied
 on the old cap: set `AWL_MAX_STEPS=200`. Other harnesses checked: mini-swe-agent (no limit by default, 250 in its
-SWE-bench config), OpenHands (500 per run), pi and Claude Code (no limit).
+SWE-bench config), OpenHands (500 per run), pi (no limit).
 
 **A reply stuck repeating itself is stopped, and the model told to go on** ([#133](https://github.com/AstralDrift/awl/issues/133)).
 A model in a loop (local models such as Qwen and DeepSeek loop most in their reasoning) said the same passage
@@ -911,8 +1335,7 @@ backslash is not sent.
 told the model only with your next prompt. Now its notice starts a turn of its own, as awl's message, and
 the model goes on, as under `-p`. While you are typing a draft it still waits for that prompt.
 
-**Background work tells the model when it is done** ([docs/using.md](docs/using.md#subagents)), as in Claude
-Code. A background bash job's exit reaches the model with no polling: when the model's reply has ended,
+**Background work tells the model when it is done** ([docs/using.md](docs/using.md#subagents)). A background bash job's exit reaches the model with no polling: when the model's reply has ended,
 the exit comes as a message and the model goes on (before, it heard only if it called another tool, and
 `-p` killed the job as it exited). `-p` waits for one still running when the reply ends (up to 10 minutes for a background agent, 30 s for bash jobs alone: a server never exits). The agent tool takes `background: true` (an id at once, the answer later as a message, several
 at a time) and `stop: N`.
@@ -937,7 +1360,7 @@ the screen in `$EDITOR`.
 
 **MCP servers.** awl uses the tools of Model Context Protocol servers over stdio (JSON-RPC 2.0, one message a
 line: initialize, initialized, tools/list with its pages, tools/call; a ping from the server is answered). The
-config is the `mcpServers` shape Claude Desktop and Cursor use (`command`, `args`, `env`, `disabled`), in
+config is the `mcpServers` shape Cursor uses (`command`, `args`, `env`, `disabled`), in
 `~/.config/awl/mcp.json` (a project's `.agents/mcp.json` is not read: its servers would run the project's
 code); `AWL_MCP=FILE` reads another file, `AWL_MCP=off` none, and `AWL_MCP_TIMEOUT` (60 s) bounds a start and a
 call, a server that writes forever included. Servers start with awl and the first request waits for them; their

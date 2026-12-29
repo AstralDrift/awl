@@ -83,6 +83,13 @@ pub const Turn = struct {
     last_ns: u64 = 0, // when the last one arrived: the end of generating, before the usage event and the body's end
     reasoning_tokens: u64 = 0, // of completion_tokens, the server's count of reasoning (0 when it does not say)
 
+    pub fn free(self: *Turn) void {
+        self.content.free();
+        self.reasoning.free();
+        for (&self.calls) |*c| for ([_]*Buf{ &c.args, &c.sig, &c.id.m, &c.name.m }) |b| b.free();
+        self.* = .{};
+    }
+
     pub fn reset(self: *Turn) void {
         self.content.reset();
         self.reasoning.reset();
@@ -170,7 +177,7 @@ pub var err_event = false;
 /// The last error.Server comes again on the same request (a tool call id or name over 1 MB): not retried.
 pub var lasting = false;
 /// What to do about a 401 when no key was sent: the gateway key goes to this machine only (auth.zig).
-pub const need_key = "the server wants a key: export AWL_KEY=YOUR_KEY";
+pub const need_key = "the server wants a key: `awl setup` asks for it and keeps it (or export AWL_KEY=YOUR_KEY)";
 
 const fit = @import("fit.zig");
 
@@ -274,7 +281,7 @@ var kept_host: []const u8 = "";
 
 /// A socket to the model server and whether it was kept from an earlier request.
 fn open(u: http.Url) Error!struct { fd: sys.fd_t, reused: bool } {
-    @import("listing.zig").waitForAnswer();
+    @import("listing.zig").waitOrCancel() catch |e| if (e == error.Cancel) return e;
     if (kept_fd >= 0) {
         if (kept_tls == u.tls and kept_port == u.port and std.mem.eql(u8, kept_host, u.host) and
             (!u.tls or tls.epoch == kept_epoch) and bootNs() -| kept_at < max_idle_ns and idle(kept_fd)) return .{ .fd = kept_fd, .reused = true };
@@ -362,6 +369,7 @@ fn sendHead(cfg: Cfg, r: *http.Response, method: []const u8, path: []const u8, b
 }
 
 pub var late_by: u64 = 0;
+pub var no_later: u64 = 0;
 
 pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     last_status = 0;
@@ -373,7 +381,9 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
     key = cfg.key orelse "";
     const was = http.Limits.now();
     defer was.restore();
-    http.until = late_by;
+    http.at_most = no_later;
+    defer http.at_most = 0;
+    http.until = if (no_later != 0) no_later else late_by;
     var r = try request(cfg, "POST", "/chat/completions", body);
     defer release(&r);
     if (r.status != 200) {
@@ -424,6 +434,7 @@ pub fn stream(cfg: Cfg, body: []const []const u8, t: *Turn) Error!void {
         const heard = t.last_ns;
         try event(data, t);
         if (t.last_ns != heard) http.giveUpAfter(sys.nowNs());
+        if (http.at_most != 0 and !t.whole and !t.finished and http.tooLate()) return error.Timeout;
         if (t.overflow or t.think_cut or t.repeat != .none) return; // closing the connection makes the server stop generating
     }
     if (events == 0) { // a 200 that is not an event stream (stream: true ignored, a proxy's page): not an empty reply
@@ -588,13 +599,22 @@ fn stuckCall(t: *Turn, call: *Call) bool {
     const argv_max = 32 * std.heap.pageSize();
     const bash = std.mem.eql(u8, call.name.get(), "bash");
     const b = call.args.items();
-    const floor: usize = if (bash) @min(argv_max, rep_args) else rep_args;
+    const floor: usize = if (bash) rep_span_short else rep_args;
     if (!repeat_on or b.len < @max(floor, call.rep_next)) return false;
     call.rep_next = b.len + rep_span;
     const l = looping(b) orelse return false;
-    t.repeat = if (bash and tooLarge(b, argv_max)) .bash else if (b.len - l.start >= rep_args) .args else return false;
+    const rows = std.mem.indexOf(u8, b[l.start..][0 .. l.block + 1], "\\n") != null;
+    const most: usize = if (bash and !rows) rep_span_short else rep_args;
+    t.repeat = if (bash and tooLarge(b, argv_max)) .bash else if (b.len - l.start >= most) .args else return false;
     t.repeat_block = l.block;
     return true;
+}
+
+pub fn cutLoop(t: *Turn) void {
+    if (!repeat_on or !t.length_cut or t.n == 0 or t.repeat != .none) return;
+    const l = looping(t.calls[t.n - 1].args.items()) orelse return;
+    t.repeat = .args;
+    t.repeat_block = l.block;
 }
 
 /// Bash receives the command as one argv entry. Linux limits it to 32 pages
@@ -1434,11 +1454,13 @@ test "a looping stream stops: reasoning or text cut after the first copy; not wi
     // a block cut mid-character keeps the whole character
     {
         var t = Turn{};
-        const blk = "é" ** 150; // 300 bytes
-        try event("{\"choices\":[{\"delta\":{\"content\":\"x\"}}]}", &t);
+        comptime var blk: []const u8 = "";
+        inline for (0..150) |i| blk = blk ++ [_]u8{ 0xC4 + i / 64, 0x80 + i % 64 };
+        blk = blk ++ "é";
+        try event("{\"choices\":[{\"delta\":{\"content\":\"ĩ\"}}]}", &t);
         while (t.repeat == .none and t.content.len < 64 * 1024) try event("{\"choices\":[{\"delta\":{\"content\":\"" ++ blk ++ "\"}}]}", &t);
         try std.testing.expectEqual(Where.content, t.repeat);
-        try std.testing.expect(std.unicode.utf8ValidateSlice(t.content.items()));
+        try std.testing.expectEqualStrings("ĩ" ++ blk, t.content.items());
     }
     // text after a call has started is not looked at; nor anything with AWL_REPEAT=off
     for ([_]bool{ true, false }) |call| {
@@ -1620,16 +1642,16 @@ test "streamed bash loop requires an oversized argument, respects off and resets
     defer t.calls[0].args.free();
     const prefix = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{";
     const suffix = "}}]}}]}";
-    const chunk = "abcXYZ_1234|" ** 512;
+    const chunk = "abcXYZ_1234\\\\n" ** 512;
     const limit = 32 * std.heap.pageSize();
     for ([_]bool{ false, true, true }) |enabled| {
         repeat_on = enabled;
         try event(prefix ++ "\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"\"" ++ suffix, &t);
-        while (t.calls[0].args.len < limit) {
-            try std.testing.expectEqual(Where.none, t.repeat);
+        while (t.repeat == .none and t.calls[0].args.len < limit + limit / 4) {
             try event(prefix ++ "\"arguments\":\"" ++ chunk ++ "\"" ++ suffix, &t);
         }
         try std.testing.expectEqual(if (enabled) Where.bash else Where.none, t.repeat);
+        try std.testing.expect(t.calls[0].args.len >= limit);
         t.reset();
         try std.testing.expectEqual(@as(usize, 0), t.calls[0].rep_next);
     }
@@ -1666,7 +1688,40 @@ test "a streamed call whose arguments repeat for rep_args bytes stops the reply,
         try std.testing.expectEqual(Where.args, t.repeat);
         try std.testing.expect(t.repeat_block % unit.len == 0);
         const run = t.calls[1].args.len - from;
-        try std.testing.expect(run >= rep_args and run < rep_args + 2 * rep_span);
+        const most: usize = if (comptime std.mem.eql(u8, name, "bash")) rep_span_short else rep_args;
+        try std.testing.expect(run >= most and run < most + 2 * rep_span);
+    }
+    const list = "10,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160,170,180,190,200,210,220,230,240,250,260,270,";
+    inline for (.{ "0", "9", list, "\n  " }) |u| {
+        try H.open(&t, "bash");
+        try H.args(&t, 1, "x = [");
+        const from = t.calls[1].args.len;
+        while (t.repeat == .none and t.calls[1].args.len < rep_args) try H.args(&t, 1, u);
+        try std.testing.expectEqual(Where.args, t.repeat);
+        const run = t.calls[1].args.len - from;
+        try std.testing.expect(run + 1 >= rep_span_short and run < rep_span_short + rep_span + 2 * u.len);
+    }
+    inline for (.{ "0", "=", list, "0.0,0.0,0.0\\n" }) |u| {
+        try H.open(&t, "bash");
+        const rows = comptime std.mem.endsWith(u8, u, "\\n");
+        while (t.calls[1].args.len + 2 * u.len < if (rows) 100_000 else rep_span_short) try H.args(&t, 1, u);
+        try std.testing.expectEqual(Where.none, t.repeat);
+        try H.args(&t, 1, "\"}");
+        try std.testing.expectEqual(Where.none, t.repeat);
+    }
+    try H.open(&t, "bash");
+    try H.args(&t, 1, "python");
+    while (t.calls[1].args.len < 100_000) try H.args(&t, 1, "0.5,1.5,2.5," ** 17 ++ "\\n");
+    try std.testing.expectEqual(Where.none, t.repeat);
+    inline for (.{ "0", "x" }) |u| {
+        try H.open(&t, "write");
+        while (t.calls[1].args.len < 98304) try H.args(&t, 1, u ** 64);
+        cutLoop(&t);
+        try std.testing.expectEqual(Where.none, t.repeat);
+        t.length_cut = true;
+        if (comptime std.mem.eql(u8, u, "x")) try H.args(&t, 1, " and the rest of the text");
+        cutLoop(&t);
+        try std.testing.expectEqual(if (comptime std.mem.eql(u8, u, "0")) Where.args else Where.none, t.repeat);
     }
     // off: never
     repeat_on = false;

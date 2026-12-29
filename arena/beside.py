@@ -2,12 +2,13 @@
 """awl beside the Pi coding agent on one machine: size, start, time between calls, memory, CPU, first request.
 
   python3 arena/beside.py fetch DIR                  download the released programs into DIR (npm and Node needed)
-  python3 arena/beside.py run DIR --out FILE.json    measure (about 45 minutes; --quick: a short check of the script)
+  python3 arena/beside.py run DIR --out FILE.json    measure (about 35 minutes; --quick: a short check of the script)
   python3 arena/beside.py table FILE.json            print the table in docs/comparison.md from a results file
 
 No model runs. A scripted server (this file, `serve`) gives every program the same replies at the same pace, and
 the tool calls in them have the same effect: only the argument names differ (`dialect`). Run it as an ordinary
-user, with nothing else running. `--drop CMD` names a command that empties the file cache (it needs root); without
+user, with nothing else running. `--awl FILE` measures one more awl beside the release, such as a build of main (`zig
+build release`), in a column named after the file. `--drop CMD` names a command that empties the file cache (it needs root); without
 it the files of each program are dropped with posix_fadvise, which leaves folders and shared libraries cached.
 Each Pi has a compile cache folder of its own in its home: Node skips one that belongs to another user without a word.
 Needs Linux, bubblewrap, git, fd and ripgrep (Pi downloads the last two when they are missing).
@@ -39,8 +40,8 @@ import threading
 import time
 import urllib.request
 
-AWL = "0.7.0"
-PIS = ("1.10.0", "1.11.0")
+AWL = "0.11.1"
+PIS = ("1.12.0",)
 TOKENIZER = "gpt-tokenizer@4.1.2"  # o200k_base, from npm: the encoding's own host is not needed
 CTX = 400000  # the window both are told, so that neither shortens the conversation
 THINK, PACE = 0.025, 0.001  # seconds before a reply's first event, and between events (about 1,000 tokens a second)
@@ -277,11 +278,14 @@ class Arm:
         return s
 
 
-def arms(base):
+def arms(base, more=None):
     awl = os.path.join(base, "awl-linux-x86_64")
     node = os.path.realpath(shutil.which("node"))
     out = [Arm("awl", base, [awl], "awl", {}, [awl, shutil.which("bwrap")]),
            Arm("awl, sandbox off", base, [awl], "awl", {"AWL_SANDBOX": "off"}, [awl])]
+    if more:
+        more = os.path.realpath(more)
+        out.append(Arm(os.path.basename(more), base, [more], "awl", {}, [more, shutil.which("bwrap")]))
     for v in PIS:
         npm = os.path.join(base, "npm-" + v)
         out.append(Arm("Pi %s npm" % v, base, [os.path.join(npm, "bin", "pi")], "pi", {"PI_OFFLINE": "1"}, [npm, node]))
@@ -514,7 +518,14 @@ def run(o):
     resource.setrlimit(resource.RLIMIT_DATA, (6 << 30, 6 << 30))
     ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: orphans' CPU time counts too
     base = os.path.realpath(o.dir)
-    todo = arms(base)
+    todo = arms(base, o.awl)
+    keep = {a.name: os.path.join(o.keep, a.name.replace(" ", "-") + ".json") for a in todo} if o.keep else {}
+    try:  # a result that cannot be written is found out now, not after the runs
+        for f in (o.out, *keep.values()):
+            os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
+            open(f, "a").close()
+    except OSError as e:
+        sys.exit("cannot write %s: %s" % (e.filename, e.strerror))
     starts, longs, sessions = (3, 1, 1) if o.quick else (20, 5, 10)
     tmp = tempfile.mkdtemp(prefix="run-", dir=base)
     srv = Server(tmp)
@@ -580,8 +591,8 @@ def run(o):
                     w["last_body"] = r["log"][-1][3]
                     w["body_shrank"] = any(y[3] < x[3] for x, y in zip(r["log"], r["log"][1:]))
                     w["left"] = r["left"]
-                    if o.keep:
-                        with open(os.path.join(o.keep, a.name.replace(" ", "-") + ".json"), "w") as f:
+                    if keep:
+                        with open(keep[a.name], "w") as f:
                             f.write(r["bodies"][1])
     alone = []
     for i in range(longs):
@@ -702,6 +713,7 @@ def main():
     r.add_argument("dir")
     r.add_argument("--out", required=True)
     r.add_argument("--drop")
+    r.add_argument("--awl", help="one more awl program to measure")
     r.add_argument("--keep", help="a folder for the last request of each program's long run")
     r.add_argument("--quick", action="store_true")
     r.set_defaults(go=run)

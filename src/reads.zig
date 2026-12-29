@@ -17,8 +17,15 @@ pub const Sig = struct {
     mtime: i128,
     ctime: i128,
     settled: bool,
+    mode: u16 = 0,
 
-    fn eql(a: Sig, b: Sig) bool {
+    pub fn isFile(s: Sig) bool {
+        return linux.S.ISREG(s.mode);
+    }
+    pub fn isDir(s: Sig) bool {
+        return linux.S.ISDIR(s.mode);
+    }
+    pub fn eql(a: Sig, b: Sig) bool {
         return a.ino == b.ino and a.dev == b.dev and a.size == b.size and a.mtime == b.mtime and a.ctime == b.ctime;
     }
 };
@@ -47,7 +54,7 @@ const File = struct {
 var files: [64]File = [_]File{.{}} ** 64;
 var clock: u64 = 0;
 var cur: ?*File = null; // the file this call read, wrote or edited
-const hash_max = 64 << 20;
+pub const hash_max = 64 << 20;
 const listed_max = 20; // paths in one note; the rest are counted
 
 pub fn clear() void {
@@ -67,7 +74,7 @@ pub fn sign(path: []const u8) ?Sig {
     var now: linux.timespec = undefined;
     _ = linux.clock_gettime(.REALTIME, &now);
     const last = @max(ns(st.mtime), ns(st.ctime));
-    return .{ .ino = st.ino, .dev = @as(u64, st.dev_major) << 32 | st.dev_minor, .size = st.size, .mtime = ns(st.mtime), .ctime = ns(st.ctime), .settled = ns(now) - last > 20 * std.time.ns_per_ms };
+    return .{ .ino = st.ino, .dev = @as(u64, st.dev_major) << 32 | st.dev_minor, .size = st.size, .mtime = ns(st.mtime), .ctime = ns(st.ctime), .settled = ns(now) - last > 20 * std.time.ns_per_ms, .mode = st.mode };
 }
 
 fn hashOf(b: []const u8) ?u64 {
@@ -77,22 +84,33 @@ fn hashOf(b: []const u8) ?u64 {
 /// hashOf a file on disk, read in pieces: another program may cut it short meanwhile, and a mapped page
 /// past its end would be a SIGBUS.
 fn hashFile(path: []const u8) ?u64 {
+    var h = std.hash.Wyhash.init(0);
+    return if (feed(path, &h)) h.final() else null;
+}
+
+const Sha256 = std.crypto.hash.sha2.Sha256;
+pub const Digest = [Sha256.digest_length]u8;
+pub fn digest(path: []const u8) ?Digest {
+    var h = Sha256.init(.{});
+    return if (feed(path, &h)) h.finalResult() else null;
+}
+
+fn feed(path: []const u8, h: anytype) bool {
     const S = struct {
         var b: [64 << 10]u8 = undefined;
     };
-    const fd = sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch return null;
+    const fd = sys.open(path, .{ .CLOEXEC = true, .NONBLOCK = true }, 0) catch return false;
     defer sys.close(fd);
     var st: linux.Statx = undefined;
-    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISREG(st.mode)) return null;
-    var h = std.hash.Wyhash.init(0);
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st)) != .SUCCESS or !linux.S.ISREG(st.mode)) return false;
     var total: usize = 0;
     while (total <= hash_max) {
-        const n = sys.read(fd, &S.b) catch return null;
-        if (n == 0) return h.final();
+        const n = sys.read(fd, &S.b) catch return false;
+        if (n == 0) return true;
         h.update(S.b[0..n]);
         total += n;
     }
-    return null;
+    return false;
 }
 
 fn find(real: []const u8) ?*File {

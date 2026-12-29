@@ -1,6 +1,7 @@
 //! Thin layer over raw Linux syscalls. No libc, no std.Io.
 const std = @import("std");
 const linux = std.os.linux;
+const fake = @import("fake.zig");
 
 // Every call below is a Linux syscall number. For another OS the build went through and
 // produced a binary that could not run (aarch64-macos: 755,680 B, no error).
@@ -42,7 +43,50 @@ pub var screen_lost: std.atomic.Value(bool) = .init(true);
 
 pub fn written(fd: fd_t, bytes: []const u8) usize {
     if (fd == stdout or fd == stderr) screen_lost.store(true, .monotonic);
+    if (fd == stderr and stderr_can_be_given_up) return progress(bytes);
     return putFrame(fd, bytes);
+}
+
+const taken_whole_by_a_pipe_with_room = 4096;
+
+fn aPiece(bytes: []const u8) []const u8 {
+    return bytes[0..@min(bytes.len, taken_whole_by_a_pipe_with_room)];
+}
+
+const Room = enum { yes, late, interrupted };
+pub var interrupt_taken = false;
+
+fn waitForRoom(fd: fd_t) Room {
+    while (true) {
+        var fds = [_]linux.pollfd{
+            .{ .fd = fd, .events = linux.POLL.OUT, .revents = 0 },
+            .{ .fd = sigfd, .events = linux.POLL.IN, .revents = 0 },
+        };
+        const ready = linux.poll(&fds, 2, 1000);
+        if (linux.errno(ready) != .SUCCESS) continue;
+        if (fd == stderr and fds[1].revents != 0 and fds[0].revents == 0) _ = linux.poll(&fds, 1, 1000);
+        if (fds[0].revents != 0) return .yes;
+        if (fds[1].revents != 0 or interrupt_taken) return .interrupted;
+        if (answer_by != 0 and nowNs() >= answer_by) return .late;
+    }
+}
+
+pub var stderr_can_be_given_up = false;
+var stderr_gone = false;
+
+fn progress(bytes: []const u8) usize {
+    var n: usize = 0;
+    while (!stderr_gone and n < bytes.len) {
+        if (waitForRoom(stderr) != .yes) {
+            stderr_gone = true;
+            break;
+        }
+        const piece = aPiece(bytes[n..]);
+        const took = putFrame(stderr, piece);
+        n += took;
+        if (took < piece.len and last_errno != .AGAIN) break;
+    }
+    return n;
 }
 
 pub fn putFrame(fd: fd_t, bytes: []const u8) usize {
@@ -57,21 +101,21 @@ pub fn putFrame(fd: fd_t, bytes: []const u8) usize {
 pub fn answer(bytes: []const u8) usize {
     var n: usize = 0;
     while (!stdout_gone and n < bytes.len) {
-        n += written(stdout, bytes[n..]);
-        if (n == bytes.len) break;
-        if (last_errno != .AGAIN) {
-            unsent = @tagName(last_errno);
-            stdout_gone = last_errno == .PIPE;
-            return n;
+        switch (waitForRoom(stdout)) {
+            .yes => {},
+            .late, .interrupted => |why| {
+                unsent = if (why == .late) "nobody read it before the deadline" else "interrupted";
+                stdout_gone = true;
+                break;
+            },
         }
-        var fds = [_]linux.pollfd{
-            .{ .fd = stdout, .events = linux.POLL.OUT, .revents = 0 },
-            .{ .fd = sigfd, .events = linux.POLL.IN, .revents = 0 },
-        };
-        const taken = linux.poll(&fds, 2, 1000);
-        const late = taken == 0 and answer_by != 0 and nowNs() >= answer_by;
-        stdout_gone = late or fds[1].revents != 0;
-        if (stdout_gone) unsent = if (late) "nobody read it before the deadline" else "interrupted";
+        const piece = aPiece(bytes[n..]);
+        const took = written(stdout, piece);
+        n += took;
+        if (took == piece.len or last_errno == .AGAIN) continue;
+        unsent = @tagName(last_errno);
+        stdout_gone = last_errno == .PIPE;
+        return n;
     }
     if (!stdout_gone) unsent = null;
     return n;
@@ -118,6 +162,59 @@ pub fn close(fd: fd_t) void {
     _ = linux.close(fd);
 }
 
+pub fn fillClosedStandard() void {
+    for ([_]fd_t{ stdin, stdout, stderr }) |f| {
+        if (linux.errno(linux.fcntl(f, linux.F.GETFD, 0)) == .BADF) _ = linux.open("/dev/null", .{}, 0);
+    }
+}
+
+pub fn keepInherited() void {
+    const CLOSE_RANGE_CLOEXEC_that_std_has_one_bit_too_low = 1 << 2;
+    if (linux.errno(linux.syscall3(.close_range, 3, std.math.maxInt(u32), CLOSE_RANGE_CLOEXEC_that_std_has_one_bit_too_low)) != .SUCCESS) keepEach();
+}
+
+fn keepEach() void {
+    const dir = open("/proc/self/fd", .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch {
+        for (3..1024) |f| _ = linux.fcntl(@intCast(f), linux.F.SETFD, linux.FD_CLOEXEC);
+        return;
+    };
+    defer close(dir);
+    var b: [2048]u8 align(8) = undefined;
+    while (true) {
+        const got = check(linux.getdents64(dir, &b, b.len)) catch return;
+        if (got == 0) return;
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
+            off += e.reclen;
+            const f = std.fmt.parseInt(fd_t, name, 10) catch continue;
+            if (f > 2) _ = linux.fcntl(f, linux.F.SETFD, linux.FD_CLOEXEC);
+        }
+    }
+}
+
+test "a descriptor of the caller's is kept and marked, with close_range and without, whatever its number" {
+    const pid = linux.fork();
+    if (pid == 0) {
+        var lim: linux.rlimit = undefined;
+        _ = linux.getrlimit(.NOFILE, &lim);
+        lim.cur = lim.max;
+        _ = linux.setrlimit(.NOFILE, &lim);
+        const high = linux.fcntl(0, linux.F.DUPFD, 1500);
+        if (linux.errno(high) != .SUCCESS) linux.exit_group(2);
+        for ([_]*const fn () void{ keepInherited, keepEach }) |keep| {
+            for ([_]fd_t{ 0, @intCast(high) }) |f| _ = linux.fcntl(f, linux.F.SETFD, 0);
+            keep();
+            if (linux.fcntl(@intCast(high), linux.F.GETFD, 0) != linux.FD_CLOEXEC or linux.fcntl(0, linux.F.GETFD, 0) != 0) linux.exit_group(1);
+        }
+        linux.exit_group(0);
+    }
+    var status: u32 = 0;
+    while (linux.errno(linux.wait4(@intCast(pid), &status, 0, null)) == .INTR) {}
+    try std.testing.expectEqual(0, status);
+}
+
 /// Zero-terminate `s` into `buf` for syscalls that need a C path. `s` may already be in `buf`
 /// (formatted there): then it is terminated in place (@memcpy must not copy onto itself).
 pub fn z(buf: []u8, s: []const u8) [:0]const u8 {
@@ -127,8 +224,13 @@ pub fn z(buf: []u8, s: []const u8) [:0]const u8 {
     return buf[0..n :0];
 }
 
+pub fn unfilled(comptime n: usize) [n]u8 {
+    @setRuntimeSafety(false);
+    return undefined;
+}
+
 pub fn open(path: []const u8, flags: linux.O, mode: linux.mode_t) Error!fd_t {
-    var pb: [4096]u8 = undefined;
+    var pb: [4096]u8 = unfilled(4096);
     return @intCast(try check(linux.openat(linux.AT.FDCWD, z(&pb, path), flags, mode)));
 }
 
@@ -181,12 +283,14 @@ pub fn nap(time: *const linux.timespec) void {
 }
 
 pub fn nowNs() u64 {
+    if (fake.on) if (fake.nowNs()) |t| return t;
     var ts: linux.timespec = undefined;
     _ = linux.clock_gettime(.MONOTONIC, &ts);
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
 pub fn wallSec() i64 {
+    if (fake.on) if (fake.nowNs()) |t| return @intCast(t / std.time.ns_per_s);
     var ts: linux.timespec = undefined;
     _ = linux.clock_gettime(.REALTIME, &ts);
     return ts.sec;
@@ -194,6 +298,7 @@ pub fn wallSec() i64 {
 
 /// Wall-clock time in milliseconds since 1970 (UTC): the session's record times.
 pub fn wallMs() i64 {
+    if (fake.on) if (fake.nowNs()) |t| return @intCast(t / std.time.ns_per_ms);
     var ts: linux.timespec = undefined;
     _ = linux.clock_gettime(.REALTIME, &ts);
     return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);
@@ -282,19 +387,66 @@ test "configPath: a relative or empty XDG_CONFIG_HOME is ignored" {
     try std.testing.expectEqualStrings("", configPath(&b, "awl/a"));
 }
 
-/// Build a child environment in `buf` from `src`: every variable whose name
-/// starts with "AWL_" is dropped, the rest is passed through. Entries that do
-/// not fit `buf` are dropped. No allocation.
-pub fn childEnvp(src: []const [*:0]const u8, buf: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+pub fn childEnvp(src: []const [*:0]const u8, own: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+    const buf = envInChild(own, src.len + 1);
     var n: usize = 0;
     for (src) |e| {
-        if (n + 1 >= buf.len) break;
         if (std.mem.startsWith(u8, std.mem.span(e), "AWL_")) continue;
         buf[n] = e;
         n += 1;
     }
     buf[n] = null;
     return @ptrCast(buf.ptr);
+}
+
+const git_quiet = [_][*:0]const u8{ "GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0" };
+pub const git_quiet_sh = "export GIT_TRACE2=0 GIT_TRACE2_EVENT=0 GIT_TRACE2_PERF=0; ";
+
+pub fn gitEnvp(src: []const [*:0]const u8, own: []?[*:0]const u8) [*:null]const ?[*:0]const u8 {
+    const buf = envRoom(own, src.len + git_quiet.len + 1) orelse own;
+    var n: usize = 0;
+    for (git_quiet) |e| {
+        buf[n] = e;
+        n += 1;
+    }
+    for (src) |e| {
+        const s = std.mem.span(e);
+        if (n + 1 >= buf.len) break;
+        if (std.mem.startsWith(u8, s, "AWL_") or std.mem.startsWith(u8, s, "GIT_TRACE")) continue;
+        buf[n] = e;
+        n += 1;
+    }
+    buf[n] = null;
+    return @ptrCast(buf.ptr);
+}
+
+test "gitEnvp: git logs nowhere, whatever the environment says, and awl's settings stay out" {
+    var b: [16]?[*:0]const u8 = undefined;
+    const got = gitEnvp(&.{ "HOME=/h", "GIT_TRACE2=/x", "GIT_TRACE=1", "AWL_KEY=k", "PATH=/p" }, &b);
+    const want = git_quiet ++ [_][*:0]const u8{ "HOME=/h", "PATH=/p" };
+    for (want, 0..) |w, i| try std.testing.expectEqualStrings(std.mem.span(w), std.mem.span(got[i].?));
+    try std.testing.expect(got[want.len] == null);
+}
+
+pub fn envRoom(own: []?[*:0]const u8, n: usize) ?[]?[*:0]const u8 {
+    return if (n <= own.len) own else std.heap.page_allocator.alloc(?[*:0]const u8, n) catch null;
+}
+
+pub fn envInChild(own: []?[*:0]const u8, n: usize) []?[*:0]const u8 {
+    return envRoom(own, n) orelse {
+        _ = written(stderr, "awl: no memory for the environment: not started\n");
+        linux.exit_group(127);
+    };
+}
+
+test "childEnvp: more variables than the caller has room for all go along" {
+    var src: [1200][*:0]const u8 = @splat("X=1");
+    src[7] = "AWL_KEY=k";
+    src[src.len - 1] = "LAST=1";
+    var buf: [1024]?[*:0]const u8 = undefined;
+    const got = std.mem.span(childEnvp(&src, &buf));
+    try std.testing.expectEqual(src.len - 1, got.len);
+    try std.testing.expectEqualStrings("LAST=1", std.mem.span(got[got.len - 1].?));
 }
 
 /// A desktop helper awl runs itself, outside the sandbox (notify-send, wl-paste, xclip): from
@@ -470,6 +622,7 @@ pub fn drainSignals() void {
             if (on_quit) |f| f();
             exit(@intCast(128 + (i.signo & 63)));
         };
+        interrupt_taken = true;
     }
 }
 /// Unblock everything; called in a forked child before execve.

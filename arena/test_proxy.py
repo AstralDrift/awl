@@ -3,8 +3,10 @@
 
   python3 arena/test_proxy.py [path/to/awl]
 """
+import http.client
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,7 +31,7 @@ def start(cmd):
 
 
 def record(out, run):
-    """The newest proxy record of `run` (written after the reply is sent: wait for it)."""
+    """The newest proxy record of `run` (a client that leaves early is ahead of it: wait for it)."""
     f = os.path.join(out, run + ".jsonl")
     for _ in range(100):
         if os.path.exists(f) and open(f).read().endswith("\n"):
@@ -163,27 +165,35 @@ with tempfile.TemporaryDirectory() as w:
                 check("--budget refuses requests once spent", False, "second request went through")
             except urllib.error.HTTPError as e:
                 check("--budget refuses requests once spent", e.code == 402, e.code)
+            n = len(open(log).readlines())
+            try:
+                code = urllib.request.urlopen(r2).status
+            except urllib.error.HTTPError as e:
+                code = e.code
+            check("--budget refuses a Responses API request too, and nothing goes upstream",
+                  code == 402 and len(open(log).readlines()) == n, (code, len(open(log).readlines()) - n))
         finally:
             p2.kill()
     finally:
         proxy.kill()
         fake.kill()
 
-# report.py: several results files of one tier, model and recipe are pooled; a mix is refused
+# awl-or.sh, in a tree with stand-ins for the proxy and awl: the effort awl sends has to get through the proxy
 with tempfile.TemporaryDirectory() as w:
-    def results(name, recipe, ok):
-        f = os.path.join(w, name)
-        rows = [{"meta": True, "tier": "t1", "model": "m", "recipe": recipe}] + [
-            {"harness": h, "task": "needle", "rep": 0, "success": ok, "why": "wrong", "wall_s": 1.0} for h in ("awl", "opencode-long")]
-        open(f, "w").write("".join(json.dumps(r) + "\n" for r in rows))
-        return f
-    a, b, c = results("a.jsonl", "r1", True), results("b.jsonl", "r1", False), results("c.jsonl", "r2", True)
-    rep = [sys.executable, os.path.join(ROOT, "report.py")]
-    r = subprocess.run(rep + [a, b], capture_output=True, text=True)
-    check("report: two files of one model pooled, long harness names keep their column",
-          r.returncode == 0 and "a.jsonl, b.jsonl" in r.stdout and "needle                  1/2            1/2" in r.stdout, r.stdout + r.stderr)
-    r = subprocess.run(rep + [a, c], capture_output=True, text=True)
-    check("report: files of different recipes refused", r.returncode != 0 and "different tiers or models" in r.stderr, r.stdout + r.stderr)
+    for d in ("arena", "zig-out/bin", ".local/state/awl-arena"):
+        os.makedirs(os.path.join(w, d))
+    shutil.copy(os.path.join(ROOT, "awl-or.sh"), os.path.join(w, "arena"))
+    open(os.path.join(w, ".local/state/awl-arena/openrouter.key"), "w").write("sk-test\n")
+    open(os.path.join(w, "arena/proxy.py"), "w").write(
+        "import sys, time\nopen(sys.argv[0] + '.args', 'w').write('\\n'.join(sys.argv[1:]))\nprint(4321, flush=True)\ntime.sleep(30)\n")
+    open(os.path.join(w, "zig-out/bin/awl"), "w").write('#!/bin/sh\necho "$AWL_REASONING $AWL_URL $*"\n')
+    os.chmod(os.path.join(w, "zig-out/bin/awl"), 0o755)
+    env = {k: v for k, v in os.environ.items() if k != "AWL_REASONING"}
+    said = [subprocess.run(["bash", os.path.join(w, "arena/awl-or.sh"), "-p", "hi"], capture_output=True, text=True, timeout=30,
+                           env=dict(env, HOME=w, **e)).stdout for e in ({}, {"AWL_REASONING": "high"})]
+    args = open(os.path.join(w, "arena/proxy.py.args")).read().split("\n")
+    check("awl-or.sh: awl gets AWL_REASONING (low if unset), and the proxy keeps the effort it sends",
+          said == [f"{e} http://127.0.0.1:4321 -p hi\n" for e in ("low", "high")] and "--keep-reasoning-params" in args, (said, args))
 
 # switch mode (#116): after step k the proxy swaps the model and keeps the transcript
 with tempfile.TemporaryDirectory() as w:
@@ -226,7 +236,7 @@ with tempfile.TemporaryDirectory() as w:
               ub and ub[0].get("model") == "model-b" and any(m.get("reasoning_content") == "old plan" for m in ub[0]["messages"]), ub[0] if ub else None)
         end = time.time() + 5
         while time.time() < end and open(os.path.join(out, "sw.jsonl")).read().count("\n") < 3:
-            time.sleep(0.02)  # a record is written after its reply was sent
+            time.sleep(0.02)  # awl can be ahead of the record: it stops at [DONE] when the end of the reply is late
         recs = [json.loads(l) for l in open(os.path.join(out, "sw.jsonl"))]
         check("switch: records name the model and mark the swap",
               [r.get("switched") for r in recs] == [False, False, True] and recs[2].get("model") == "model-b", recs)
@@ -278,21 +288,62 @@ with tempfile.TemporaryDirectory() as w:
         ua = [json.loads(l) for l in open(loga)][-2:]
         check("switch: a run's .switch file names the turn and the next model",
               [u.get("model") for u in ua] == ["model-a", "model-z"], ua)
+        os.symlink("/dev/full", os.path.join(out, "full.jsonl"))
+        try:
+            got = urllib.request.urlopen(urllib.request.Request(
+                f"http://127.0.0.1:{pport}/run/full/v1/chat/completions", body, {"Content-Type": "application/json"})).read()
+        except http.client.IncompleteRead as e:
+            got = e
+        check("a reply whose record cannot be written reaches the client to its end", isinstance(got, bytes) and b"[DONE]" in got, got)
     finally:
         proxy.kill()
         fa.kill()
 
-# report.py: switch columns appear when a results row carries them
+# an upstream that drops its chunked reply midway: the request is still logged, its tokens estimated, and the next one served
 with tempfile.TemporaryDirectory() as w:
-    f = os.path.join(w, "sw.jsonl")
-    rows = [{"meta": True, "tier": "t4", "model": "m", "switch_to": "n", "switch_after": "2"}] + [
-        {"harness": "awl", "task": "issues", "rep": 0, "success": True, "why": "", "wall_s": 1.0,
-         "switch_to": "n", "tools_before": 3, "tools_after": 4, "prompt_before": 100, "prompt_after": 200,
-         "cache_miss_before": 1, "cache_miss_after": 1, "refused_before": 0, "refused_after": 1}]
-    open(f, "w").write("".join(json.dumps(r) + "\n" for r in rows))
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "report.py"), f], capture_output=True, text=True)
-    check("report: switch columns print before/after tools, prompt tokens, cache misses, refusals",
-          r.returncode == 0 and "switch (before / after" in r.stdout and "3/4" in r.stdout and "100/200" in r.stdout, r.stdout + r.stderr)
+    import socket
+    import threading
+    up = socket.create_server(("127.0.0.1", 0))
+
+    def drop():
+        while True:
+            try:
+                c, _ = up.accept()
+            except OSError:
+                return
+            got = b""
+            while b'"content": "hi"' not in got:
+                got += c.recv(65536)
+            ev = b'data: {"choices": [{"delta": {"content": "' + b"half a reply " * 10 + b'"}}]}\n\n'
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n40\r\nda" % (len(ev), ev))
+            c.close()
+    threading.Thread(target=drop, daemon=True).start()
+    out = os.path.join(w, "proxy")
+    err = open(os.path.join(w, "err"), "w")
+    proxy = subprocess.Popen([sys.executable, os.path.join(ROOT, "proxy.py"), "--upstream", f"http://127.0.0.1:{up.getsockname()[1]}",
+                              "--out", out], stdout=subprocess.PIPE, stderr=err)
+    pport = int(proxy.stdout.readline())
+    try:
+        body = json.dumps({"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode()
+        ended = []
+        for _ in range(2):
+            try:
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{pport}/run/dropped/v1/chat/completions", body,
+                                                              {"Content-Type": "application/json"}), timeout=10).read()
+                ended.append("whole")
+            except Exception as e:  # noqa: BLE001 - http.client raises several kinds for a reply cut short
+                ended.append(type(e).__name__)
+        rec = record(out, "dropped")
+        n = len(open(os.path.join(out, "dropped.jsonl")).readlines()) if rec else 0
+        check("upstream drops its reply midway: a line for each request, cut, with estimated tokens",
+              n == 2 and rec["cut"] is True and rec["status"] == 200 and rec["completion_tokens"] == rec["content_chars"] // 4 > 0
+              and rec["prompt_tokens"] == rec["bytes_sent"] // 4 > 0, rec)
+        check("and the harness does not take the half for a whole reply", "whole" not in ended, ended)
+        check("and the proxy prints no traceback", "Traceback" not in open(os.path.join(w, "err")).read(), open(os.path.join(w, "err")).read()[-300:])
+    finally:
+        proxy.kill()
+        up.close()
+        err.close()
 
 print(f"test_proxy: {'all ok' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

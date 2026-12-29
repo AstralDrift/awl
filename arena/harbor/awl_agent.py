@@ -10,6 +10,7 @@ Env (host side, read when the job starts):
                (awl has no DNS), e.g. http://172.21.0.9:18080/run/awl
   AWL_TB_MODEL model id
   AWL_*        any other awl setting (e.g. AWL_THINK_MAX=4096) is passed through to the container
+  AWL_SYSTEM   a prompt file on the host: it is copied into the container, and the setting names the copy
   AWL_TB_DEADLINE  on: awl gets AWL_DEADLINE = the task's agent timeout (as Harbor resolved it, multiplier
                included) minus 30 s for Harbor's own teardown; a number N: minus N s instead. Unset or off:
                no deadline (an AWL_DEADLINE of your own still passes through as above).
@@ -17,6 +18,7 @@ Env (host side, read when the job starts):
 import asyncio
 import json
 import os
+import re
 import shlex
 import sys
 import tempfile
@@ -66,7 +68,34 @@ def deadline_env(setting: str | None, left: float | None, warn=lambda msg: None)
     return {"AWL_DEADLINE": str(int(left) - margin)}
 
 
-class Awl(BaseInstalledAgent):
+def hosts_seen(text: str) -> dict:
+    """Which of the overlay's names (gateway-net.yaml.in) an /etc/hosts maps to 127.0.0.1 and to nothing else."""
+    names = re.findall(r'"([^":]+):127\.0\.0\.1"', (REPO / "arena/harbor/gateway-net.yaml.in").read_text())
+    at: dict = {}
+    for line in text.splitlines():
+        for name in (words := line.split("#")[0].split())[1:]:
+            at.setdefault(name, set()).add(words[0])
+    mapped = [n for n in names if at.get(n) == {"127.0.0.1"}]
+    return {"mapped": mapped, "not_mapped": [n for n in names if n not in mapped]}
+
+
+class EgressCheck:
+    """Writes what the task container's /etc/hosts maps, as the agent is about to start, to egress.json in the trial's
+    folder: beside the agent's logs, not in them, because the container can write there. It never changes the trial:
+    a check that cannot be done leaves no file, and arena/tb_report.py then says that nothing was observed."""
+
+    async def setup(self, environment: BaseEnvironment) -> None:
+        await super().setup(environment)
+        try:
+            got = await environment.exec("cat /etc/hosts", user="root", timeout_sec=10)
+            if got.return_code:
+                raise RuntimeError(got.stderr or f"exit {got.return_code}")
+            (Path(self.logs_dir).parent / "egress.json").write_text(json.dumps(hosts_seen(got.stdout or "")) + "\n")
+        except Exception as e:
+            self.logger.warning(f"egress check: could not read or record the container's /etc/hosts: {e}")
+
+
+class Awl(EgressCheck, BaseInstalledAgent):
     capabilities = AgentCapabilities(atif=True)
 
     @staticmethod
@@ -150,6 +179,12 @@ class Awl(BaseInstalledAgent):
             file.write_bytes(instruction.encode())
             file.chmod(0o644)  # the agent user reads it
             await environment.upload_file(file, "/installed-agent/instruction")
+            if env.get("AWL_SYSTEM"):
+                system = Path(tmp) / "system"
+                system.write_bytes(Path(env["AWL_SYSTEM"]).read_bytes())
+                system.chmod(0o644)
+                await environment.upload_file(system, "/installed-agent/system")
+                env["AWL_SYSTEM"] = "/installed-agent/system"
         await self.exec_as_agent(
             environment,
             command=(
@@ -165,7 +200,7 @@ class Awl(BaseInstalledAgent):
 from harbor.agents.installed.mini_swe_agent import MiniSweAgent  # noqa: E402
 
 
-class MiniSweAgentFixed(MiniSweAgent):
+class MiniSweAgentFixed(EgressCheck, MiniSweAgent):
     """Harbor's mini-swe-agent, plus the `mcp` package: litellm >= 1.10x imports it at
     startup but the install leaves it out (ModuleNotFoundError: No module named 'mcp')."""
 
@@ -177,7 +212,7 @@ class MiniSweAgentFixed(MiniSweAgent):
 from harbor.agents.installed.hermes import Hermes  # noqa: E402
 
 
-class HermesFixed(Hermes):
+class HermesFixed(EgressCheck, Hermes):
     """Harbor's Hermes adapter, for Hermes builds without the `hermes version` command
     (2026-10: "'version' is not a `hermes` command")."""
 
@@ -201,7 +236,7 @@ def _limits():
 from harbor.agents.installed.pi import Pi  # noqa: E402
 
 
-class PiFixed(Pi):
+class PiFixed(EgressCheck, Pi):
     """Harbor's pi, told the window and the reply cap: Harbor's models.json names only the model, so pi used its
     defaults (16384 per reply, as the proxy log showed)."""
 
@@ -218,7 +253,7 @@ class PiFixed(Pi):
 from harbor.agents.installed.opencode import OpenCode  # noqa: E402
 
 
-class OpenCodeLocal(OpenCode):
+class OpenCodeLocal(EgressCheck, OpenCode):
     """Harbor's opencode on a provider of its own (local) that speaks chat completions, with the window and reply
     cap in its model entry. As provider "openai" it used the Responses API, where llama.cpp returned no reasoning
     text (none in the proxy log, none in opencode's own database), and it knew no limits for the model."""

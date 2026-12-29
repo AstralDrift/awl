@@ -13,7 +13,7 @@ OWN='AstralDrift <190562877+AstralDrift@users.noreply.github.com>'
 AUTHORS=("$OWN" 'dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>')
 COMMITTERS=("${AUTHORS[@]}" 'GitHub <noreply@github.com>') # merges made on github.com
 # Lines no commit message may hold (case ignored): trailers that credit someone, and tool signatures.
-BANNED='^[[:space:]]*(co-authored|assisted|generated|written)-by:|^[[:space:]]*claude-session:|generated with \[|@anthropic\.com'
+BANNED='^[[:space:]]*(co-authored|assisted|generated|written)-by:|^[[:space:]]*[a-z]+-session:|generated with \[|@anthropic\.com'
 
 top=$(git rev-parse --show-toplevel) || exit 2
 cd "$top" || exit 2

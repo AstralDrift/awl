@@ -24,7 +24,7 @@ speaks that one), so every harness runs the model at the same effort. --set k=v,
 request fields (numbers where they parse) on every chat request the same way, e.g.
 --set temperature=1.0,top_p=0.95,top_k=20 for a server that decodes greedily by default. --host ADDR binds there
 instead of 127.0.0.1 (e.g. 0.0.0.0 inside a container on the gateway's network).
---budget USD: once the reported cost of the requests so far reaches it, chat requests get
+--budget USD: once the reported cost of the requests so far reaches it, model requests get
 HTTP 402 instead of going upstream, so a long run cannot overspend.
 
 Switch mode (issue #116): after step k of a run, later chat requests go to another model
@@ -290,7 +290,7 @@ class H(BaseHTTPRequestHandler):
                 return self.models(model, ctx)
             if HOSTED:
                 return self.models()
-        if path.endswith("/chat/completions") and float(opt["--budget"]) and spent >= float(opt["--budget"]):
+        if path.endswith(("/chat/completions", "/responses")) and float(opt["--budget"]) and spent >= float(opt["--budget"]):
             msg = json.dumps({"error": {"message": f"arena budget of ${opt['--budget']} reached (spent ${spent:.4f})"}}).encode()
             self.send_response(402)
             self.send_header("Content-Type", "application/json")
@@ -323,7 +323,7 @@ class H(BaseHTTPRequestHandler):
         retries = 0
         ttfb = None  # first byte of the reply: on a server that does not report cached tokens, a prefix-cache hit shows here
         answered = False
-        cut = False  # the harness closed its side before the reply ended (awl stops a reply past 16 calls, past AWL_THINK_MAX, on Ctrl-C)
+        cut = False  # the reply never ended: the harness closed its side (awl stops one past 16 calls, past AWL_THINK_MAX, on Ctrl-C) or the upstream did
         beat_path = os.path.join(OUT, f"{run}.active")  # heartbeat for the runners' stall watchdogs
         last_beat = 0.0
 
@@ -368,43 +368,52 @@ class H(BaseHTTPRequestHandler):
                 beat()
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                 self.wfile.flush()
-            self.wfile.write(b"0\r\n\r\n")
-        except (BrokenPipeError, ConnectionResetError, OSError):
+        except (OSError, http.client.HTTPException):  # HTTPException: the upstream dropped its reply midway (IncompleteRead)
             answered = status == 200  # the upstream's reply had begun (not a retried 429 or 5xx): its prompt was read
             status = status or 599
             cut = True
         self.close_connection = True
         if path.endswith("/models"):
-            return
-        calls = meter.finish()  # first: a plain JSON reply's usage is read here
-        rec = {"t0": t0, "model_s": round(time.time() - t0, 3), "ttfb_s": round(ttfb, 3) if ttfb is not None else None, "path": path, "status": status,
-               "bytes_sent": len(body), "prompt_tokens": meter.prompt, "completion_tokens": meter.completion,
-               "cached_tokens": meter.cached, "tool_calls": calls, "cost": meter.cost, "retries": retries, "provider": meter.provider,
-               "reasoning_chars": sum(map(len, meter.think)), "content_chars": meter.content_chars, "cut": cut, "sent": sent,
-               "model": asked, "switched": switched}
-        if cut and not meter.completion and (meter.think or meter.content_chars or meter.call_chars):
-            # No usage event arrives for a reply the harness stopped: count what streamed (~4 chars per token) instead of 0.
-            rec["completion_tokens"] = (rec["reasoning_chars"] + meter.content_chars + meter.call_chars) // 4
-            rec["completion_estimated"] = True
-            if meter.call_tail:  # a reply stopped mid tool call: keep what it was writing
-                with open(os.path.join(OUT, f"{run}.cut.txt"), "a") as f:
-                    f.write(f"--- {meter.call_name}, {meter.call_chars} chars of arguments, last 4 KB:\n{meter.call_tail}\n")
-        if cut and answered and not meter.prompt and path.endswith(("/chat/completions", "/responses")):
-            # nor a prompt count for a reply that started: a run's last request (a timeout) is its largest, so
-            # not 0 either (~4 bytes per token). A request the upstream never answered spent nothing.
-            rec["prompt_tokens"] = len(body) // 4
-            rec["prompt_estimated"] = True
-        with lock:
-            spent += meter.cost
-            if path.endswith(("/chat/completions", "/responses")):
-                runs.setdefault(run, {"n": 0, "pre": None, "switched": False})["n"] += 1
-            with open(os.path.join(OUT, f"{run}.jsonl"), "a") as f:
-                f.write(json.dumps(rec) + "\n")
-            # debugging aids: the newest request (whole history) and every turn's reasoning
-            with open(os.path.join(OUT, f"{run}.last.json"), "wb") as f:
-                f.write(body)
-            with open(os.path.join(OUT, f"{run}.think.txt"), "a") as f:
-                f.write(f"=== turn ({meter.completion} tok)\n" + "".join(meter.think) + "\n")
+            return self.end_reply(cut)
+        try:
+            calls = meter.finish()  # first: a plain JSON reply's usage is read here
+            rec = {"t0": t0, "model_s": round(time.time() - t0, 3), "ttfb_s": round(ttfb, 3) if ttfb is not None else None, "path": path, "status": status,
+                   "bytes_sent": len(body), "prompt_tokens": meter.prompt, "completion_tokens": meter.completion,
+                   "cached_tokens": meter.cached, "tool_calls": calls, "cost": meter.cost, "retries": retries, "provider": meter.provider,
+                   "reasoning_chars": sum(map(len, meter.think)), "content_chars": meter.content_chars, "cut": cut, "sent": sent,
+                   "model": asked, "switched": switched}
+            if cut and not meter.completion and (meter.think or meter.content_chars or meter.call_chars):
+                # No usage event arrives for a reply cut short: count what streamed (~4 chars per token) instead of 0.
+                rec["completion_tokens"] = (rec["reasoning_chars"] + meter.content_chars + meter.call_chars) // 4
+                rec["completion_estimated"] = True
+                if meter.call_tail:  # a reply stopped mid tool call: keep what it was writing
+                    with open(os.path.join(OUT, f"{run}.cut.txt"), "a") as f:
+                        f.write(f"--- {meter.call_name}, {meter.call_chars} chars of arguments, last 4 KB:\n{meter.call_tail}\n")
+            if cut and answered and not meter.prompt and path.endswith(("/chat/completions", "/responses")):
+                # nor a prompt count for a reply that started: a run's last request (a timeout) is its largest, so
+                # not 0 either (~4 bytes per token). A request the upstream never answered spent nothing.
+                rec["prompt_tokens"] = len(body) // 4
+                rec["prompt_estimated"] = True
+            with lock:
+                spent += meter.cost
+                if path.endswith(("/chat/completions", "/responses")):
+                    runs.setdefault(run, {"n": 0, "pre": None, "switched": False})["n"] += 1
+                with open(os.path.join(OUT, f"{run}.jsonl"), "a") as f:
+                    f.write(json.dumps(rec) + "\n")
+                # debugging aids: the newest request (whole history) and every turn's reasoning
+                with open(os.path.join(OUT, f"{run}.last.json"), "wb") as f:
+                    f.write(body)
+                with open(os.path.join(OUT, f"{run}.think.txt"), "a") as f:
+                    f.write(f"=== turn ({meter.completion} tok)\n" + "".join(meter.think) + "\n")
+        finally:  # only now: the next request finds this one counted, in the cost and in the run's turns
+            self.end_reply(cut)
+
+    def end_reply(self, cut):
+        if not cut:
+            try:
+                self.wfile.write(b"0\r\n\r\n")
+            except OSError:  # the client has gone
+                pass
 
 
 srv = ThreadingHTTPServer((opt["--host"], int(opt["--port"])), H)

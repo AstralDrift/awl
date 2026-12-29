@@ -46,15 +46,15 @@ plain -m "feat" -m "Co-Authored-By: Helper <helper@example.com>"
 expect fail "a co-author trailer is rejected" "the message credits someone"
 
 repo
-plain -m "feat" -m "co-authored-by: Claude <noreply@anthropic.com>"
+plain -m "feat" -m "co-authored-by: Agent <agent@example.com>"
 expect fail "a lower-case co-author trailer is rejected" "the message credits someone"
 
 repo
-plain -m "feat" -m "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+plain -m "feat" -m "🤖 Generated with [Some Agent](https://example.com/agent)"
 expect fail "a generated-with line is rejected" "the message credits someone"
 
 repo
-plain -m "feat" -m "Claude-Session: https://claude.ai/code/session_x"
+plain -m "feat" -m "Agent-Session: https://example.com/session_x"
 expect fail "a session link is rejected" "the message credits someone"
 
 repo

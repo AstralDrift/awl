@@ -8,7 +8,7 @@ AWL=$(realpath "${1:-zig-out/bin/awl}")
 N=${2:-300}
 CMD=${3:-true}
 HERE=$(cd "$(dirname "$0")" && pwd)
-unset AWL_URL AWL_MODEL AWL_KEY AWL_SYSTEM AWL_MAX_STEPS AWL_AGENTS AWL_REASONING AWL_MODE AWL_SANDBOX
+unset ${!AWL_@}
 export XDG_CONFIG_HOME=/nonexistent
 W=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
