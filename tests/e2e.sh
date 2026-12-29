@@ -86,6 +86,23 @@ dead_connection() {
 }
 beside dead_connection
 
+# 3b4. a server that goes away in the middle of a run (a model loaded again) is waited for past the five retries, which
+# end after 31 s. One that never answered, or a set AWL_RETRIES, keeps the count
+server_away() {
+  local out rc
+  echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"true"}}]},{"status":503,"content":"Loading model","hold":35},{"content":"recovered"}]' >"$W/away.json"
+  serve "$W/away.json"
+  out=$(cd "$W" && "$AWL" -p hi 2>"$W/err")
+  rc=$?
+  [ "$rc $out" = "0 recovered" ] && grep -q "HTTP 503: Loading model); retry 1 in 1.0 s, for 10m00s more" "$W/err" && grep -qE "retry 6 in 16.0 s, for 9m(29|2[0-8])s more" "$W/err" && ok "a server away for 35 s in the middle of a run is waited for" || bad "a server away in mid-run" "rc=$rc out=$out $(cat "$W/err")"
+  serve "$W/away.json"
+  out=$(cd "$W" && AWL_RETRIES=1 "$AWL" -p hi 2>&1)
+  rc=$?
+  [ $rc -eq 1 ] && [ "$(wc -l <"$LOG")" -eq 3 ] && [[ $out == *"retry 1/1 in 1.0 s"* ]] && ok "... but no longer than a set AWL_RETRIES says" || bad "AWL_RETRIES=1, a server away" "rc=$rc $(wc -l <"$LOG") $out"
+  stop
+}
+beside server_away
+
 # 1. streaming in every transfer mode and split size
 echo '[{"content":"héllo ✓ there"}]' >"$W/hi.json"
 for m in "chunked 0" "chunked 1" "chunked 7" "length 3" "close 2"; do
@@ -896,6 +913,31 @@ out=$(cd "$W" && AWL_CTX=49152 AWL_MAX_TOKENS=49152 AWL_KEY_CMD="echo t" "$AWL" 
 got="$out $(wc -l <"$LOG") $(grep -o 'retry [0-9]/5 in [0-9.]* s' "$W/rerr")"
 stop
 [ "$got" = "fine 4 retry 1/5 in 1.0 s" ] && ok "a fresh token or a smaller reply limit spends no retry" || bad "a repaired request's retries" "$got"
+
+# a token command that fails once does not end the run: it is asked again after the backoff. A new token that is refused
+# too ends it at once
+echo '[{"status":401,"content":"expired"},{"status":401,"content":"expired"},{"content":"fine"}]' >"$W/kf.json"
+serve "$W/kf.json"
+count="n=\$(cat kf.n 2>/dev/null || echo 0); n=\$((n+1)); echo \$n >kf.n"
+out=$(cd "$W" && AWL_KEY_CMD="$count; [ \$n != 2 ] || { echo busy >&2; exit 1; }; echo t\$n" "$AWL" -p hi 2>"$W/rerr")
+rc=$?
+got="$rc $out $(cat "$W/kf.n") $(python3 -c 'import json, sys; print(*[json.loads(l)["_auth"] for l in open(sys.argv[1])])' "$LOG")"
+[ "$got" = "0 fine 3 Bearer t1 Bearer t1 Bearer t3" ] && grep -q "could not refresh the model server's token.*busy" "$W/rerr" && grep -q "retry 1/5 in 1.0 s" "$W/rerr" && ok "AWL_KEY_CMD that fails once in a run is run again" || bad "AWL_KEY_CMD that fails once" "$got $(cat "$W/rerr")"
+rm "$W/kf.n"
+serve "$W/kf.json"
+out=$(cd "$W" && AWL_KEY_CMD="$count; echo t\$n" "$AWL" -p hi 2>&1)
+rc=$?
+[ "$rc $(wc -l <"$LOG") $(cat "$W/kf.n")" = "1 2 2" ] && [[ $out != *"retry 1/"* ]] && ok "... but a fresh token that is refused ends the run at once" || bad "a fresh token refused" "rc=$rc $(wc -l <"$LOG") $out"
+rm "$W/kf.n"
+serve "$W/kf.json"
+(cd "$W" && AWL_KEY_CMD="$count; [ \$n = 1 ] || exec tail -f /dev/null; echo t\$n" exec "$AWL" -p hi >"$W/rout" 2>"$W/rerr") &
+apid=$!
+for _ in $(seq 250); do [ "$(cat "$W/kf.n" 2>/dev/null)" = 2 ] && break; sleep 0.02; done
+kill -INT $apid
+wait $apid
+rc=$?
+[ "$rc $(wc -l <"$LOG") $(cat "$W/kf.n")" = "130 1 2" ] && [ ! -s "$W/rout" ] && ok "Ctrl-C while AWL_KEY_CMD runs in a run ends the run" || bad "Ctrl-C in AWL_KEY_CMD" "rc=$rc $(wc -l <"$LOG") $(cat "$W/rout" "$W/rerr")"
+stop
 
 # 2c5. the agy tool: Antigravity's CLI run headless (a fake agy here), its JSON result back to the
 # model, a follow-up by conversation on another model the user listed, a flag-like model refused, plan
@@ -2487,11 +2529,40 @@ out=$(cd "$W" && "$AWL" -p hi --output-format json 2>"$W/rerr")
 rc=$?
 [ $rc -eq 0 ] && [ "$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["response"])')" = "recovered" ] && [ "$(wc -l <"$LOG")" -eq 2 ] && ok "reply cut off mid-stream (json) -> asked for again" || bad "reply cut mid-stream" "rc=$rc out=$out requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
 stop
-# ... but awl -p's text output already holds the text so far: no retry, the run fails with stdout as it was
+# ... and so with text to a file or a pipe, which gets each reply once it is whole
 serve "$W/rcut.json"
 (cd "$W" && "$AWL" -p hi >"$W/rout" 2>"$W/rerr")
 rc=$?
-[ $rc -eq 1 ] && printf 'partial \n' | cmp -s - "$W/rout" && [ "$(wc -l <"$LOG")" -eq 1 ] && ok "reply cut off mid-stream (-p text) -> fails, stdout the text so far" || bad "reply cut mid-stream (text)" "rc=$rc out=$(cat "$W/rout") requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+[ $rc -eq 0 ] && echo recovered | cmp -s - "$W/rout" && [ "$(wc -l <"$LOG")" -eq 2 ] && ok "reply cut off mid-stream (-p text) -> asked for again, stdout the new reply alone" || bad "reply cut mid-stream (text)" "rc=$rc out=$(cat "$W/rout") requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+# ... where no try brings a whole one, the last one's text is printed, once
+echo '[{"content":"first words here","cut":3},{"content":"partial words here","cut":3}]' >"$W/rcut2.json"
+serve "$W/rcut2.json"
+(cd "$W" && AWL_RETRIES=1 "$AWL" -p hi >"$W/rout" 2>"$W/rerr")
+rc=$?
+[ $rc -eq 1 ] && printf 'partial \n' | cmp -s - "$W/rout" && [ "$(wc -l <"$LOG")" -eq 2 ] && ok "every try cut off (-p text) -> fails, stdout the last one's text" || bad "every try cut (text)" "rc=$rc out=$(cat "$W/rout") requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+# ... at a terminal, which has the text already, the run fails
+serve "$W/rcut.json"
+(cd "$W" && script -qec "'$AWL' -p hi 2>'$W/rerr'" /dev/null >"$W/rout" </dev/null)
+rc=$?
+[ $rc -eq 1 ] && [ "$(tr -d '\r' <"$W/rout")" = "partial " ] && [ "$(wc -l <"$LOG")" -eq 1 ] && ok "reply cut off mid-stream (-p at a terminal) -> fails, the text so far stays" || bad "reply cut mid-stream (terminal)" "rc=$rc out=$(cat "$W/rout") requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+# ... the final report is held back the same way, and the text of the step before it is out once it is whole
+echo '[{"content":"step one","tool_calls":[{"name":"bash","arguments":{"command":"cat rout >seen.txt"}}]},{"content":"partial words here","cut":3},{"content":"the report"}]' >"$W/rcutr.json"
+serve "$W/rcutr.json"
+(cd "$W" && AWL_SANDBOX=off AWL_MAX_STEPS=1 "$AWL" -p hi >"$W/rout" 2>"$W/rerr")
+rc=$?
+[ $rc -eq 1 ] && printf 'step one\nthe report\n' | cmp -s - "$W/rout" && [ "$(cat "$W/seen.txt")" = "step one" ] && [ "$(wc -l <"$LOG")" -eq 3 ] && ok "a final report cut off mid-stream is asked for again" || bad "final report cut mid-stream" "rc=$rc out=$(cat "$W/rout") seen=$(cat "$W/seen.txt") requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+stop
+# an answer that is no HTTP: in the middle of a run one damaged answer is asked for again; as the first it says that the
+# address is wrong, and the run ends at once
+echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"true"}}]},{"reasoning":"let me see","cut":2,"end":"damaged"},{"content":"recovered"}]' >"$W/dam.json"
+serve "$W/dam.json"
+out=$(cd "$W" && "$AWL" -p hi 2>"$W/rerr")
+[ "$out" = recovered ] && [ "$(wc -l <"$LOG")" -eq 3 ] && grep -q "(the server's answer is not valid HTTP); retry 1/5 in 1.0 s" "$W/rerr" && ok "a damaged answer in the middle of a run is asked for again" || bad "a damaged answer" "out=$out requests=$(wc -l <"$LOG") $(cat "$W/rerr")"
+echo '[{"reasoning":"let me see","cut":2,"end":"damaged"},{"content":"recovered"}]' >"$W/dam.json"
+serve "$W/dam.json"
+out=$(cd "$W" && "$AWL" -p hi 2>&1)
+rc=$?
+[ "$rc $(wc -l <"$LOG")" = "1 1" ] && [[ $out == *"the answer of the model server at 127.0.0.1:$PORT is not valid HTTP"* ]] && ok "... as the first answer it ends the run at once" || bad "a damaged first answer" "rc=$rc $(wc -l <"$LOG") $out"
 stop
 # ... and one cut off after a whole tool call (before its finish): the call is not run, nor kept
 echo '[{"tool_calls":[{"name":"write","arguments":{"path":"cutrun.txt","content":"x"}}],"cut":-3},{"content":"recovered"}]' >"$W/rcutc.json"
@@ -2535,7 +2606,7 @@ out=$(cd "$W" && "$AWL" -p hi --output-format json 2>/dev/null | python3 -c 'imp
 stop
 [ $n -eq 2 ] && [ "$out" = "recovered" ] && ok "a reply that ends early with no finish_reason and no [DONE] is asked for again" || bad "a reply that ends early" "n=$n $out"
 # ... nor is one whose finish_reason names a failure: half a sentence was the answer, exit 0. It is asked for again as after a lost
-# connection (not once -p has printed text of it), and a call in it does not run, whole or not
+# connection, and a call in it does not run, whole or not
 n=0
 for f in error abort insufficient_system_resource; do
   for t in '"reasoning":"let me see"' '"tool_calls":[{"name":"write","arguments":{"path":"cutrun.txt","content":"x"}}]' '"content":"I will now first"'; do
@@ -2546,8 +2617,7 @@ for f in error abort insufficient_system_resource; do
       out=$(cd "$W" && "$AWL" -p hi --output-format $o 2>"$W/rerr")
       rc=$?
       [ $o = text ] || out=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["response"])' "$out")
-      if [[ $o = text && $t == *'"content":"I will'* ]]; then want="1 I will now first 1" said="model error"; else want="0 recovered 2" said="retry 1/5 in 1.0 s"; fi
-      [ "$rc $out $(wc -l <"$LOG")" = "$want" ] && grep -q "$said" "$W/rerr" && grep -q "the server broke off its reply (finish_reason $f)" "$W/rerr" && [ ! -e "$W/cutrun.txt" ] && n=$((n + 1)) || bad "finish_reason $f ($o, $t)" "rc=$rc out=$out $(cat "$W/rerr")"
+      [ "$rc $out $(wc -l <"$LOG")" = "0 recovered 2" ] && grep -q "retry 1/5 in 1.0 s" "$W/rerr" && grep -q "the server broke off its reply (finish_reason $f)" "$W/rerr" && [ ! -e "$W/cutrun.txt" ] && n=$((n + 1)) || bad "finish_reason $f ($o, $t)" "rc=$rc out=$out $(cat "$W/rerr")"
       rm -f "$W/cutrun.txt"
       stop
     done
@@ -2771,6 +2841,16 @@ for _ in $(seq 250); do [ -s "$W/pnone" ] && break; sleep 0.02; done
 out=$(cd "$W" && env -u AWL_MODEL AWL_URL="http://127.0.0.1:$(cat "$W/pnone")" "$AWL" -p hi 2>&1); rc=$?
 [ $rc -eq 2 ] && [[ $out == *"lists no model."*"export AWL_MODEL=NAME"* ]] && ok "a server that lists no model: says so, and to name one" || bad "server without a model" "rc=$rc $out"
 kill $KNONE 2>/dev/null; wait $KNONE 2>/dev/null
+python3 -c 'import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s): b = b"{\"error\":{\"message\":\"Loading model\"}}"; s.send_response(503); s.send_header("Content-Length", str(len(b))); s.end_headers(); s.wfile.write(b)
+    def log_message(s, *a): pass
+h = http.server.HTTPServer(("127.0.0.1", 0), H); print(h.server_port, flush=True); h.serve_forever()' >"$W/pload" &
+KLOAD=$!
+for _ in $(seq 250); do [ -s "$W/pload" ] && break; sleep 0.02; done
+out=$(cd "$W" && env -u AWL_MODEL AWL_URL="http://127.0.0.1:$(cat "$W/pload")" "$AWL" -p hi 2>&1); rc=$?
+[ $rc -eq 2 ] && [[ $out == *"the server at 127.0.0.1:$(cat "$W/pload") answers HTTP 503 when asked for its models"* ]] && ok "a server that still loads its model: the status is said" || bad "a server that answers 503 for its models" "rc=$rc $out"
+kill $KLOAD 2>/dev/null; wait $KLOAD 2>/dev/null
 
 # 5. max steps
 echo '[{"tool_calls":[{"name":"bash","arguments":{"command":"true"}}]}]' >"$W/inf.json"
@@ -5352,14 +5432,24 @@ EOF2
 )
 [ "$got" = "['stdout did not take the whole answer: PIPE'] 1" ] && ok "a closed pipe stays closed: said once, exit 1" || bad "a pipe closed after the first text" "$got"
 stop
-# ... and one that nobody reads at all does not hold a run past Ctrl-C or its deadline
-serve "$W/long-answer.json"
-got=$(AWL=$AWL python3 - <<'EOF2'
+# ... and one that nobody reads at all does not hold a run past Ctrl-C or its deadline, whether it blocks or not, nor
+# does a stderr that nobody reads
+python3 - "$W/many-steps.json" <<'EOF2'
+import json, sys
+json.dump([{"tool_calls": [{"name": "bash", "arguments": {"command": "true " + "x" * 60}}] * 16}] * 40 + [{"content": "done"}], open(sys.argv[1], "w"))
+EOF2
+for unread in "stdout that does not block" "stdout that blocks" "stderr that blocks"; do
+[[ $unread = stderr* ]] && serve "$W/many-steps.json" || serve "$W/long-answer.json"
+got=$(AWL=$AWL python3 - "$unread" <<'EOF2'
 import fcntl, os, signal, subprocess, sys, termios, time
-for env in ({}, {"AWL_DEADLINE": "2"}):
+for env in ({}, {"AWL_DEADLINE": "3"}):
     r, w = os.pipe()
-    fcntl.fcntl(w, fcntl.F_SETFL, os.O_NONBLOCK)
-    p = subprocess.Popen([os.environ["AWL"], "-p", "go"], stdout=w, stderr=subprocess.DEVNULL, env=dict(os.environ, **env))
+    fcntl.fcntl(w, 1031, 8192)  # F_SETPIPE_SZ
+    if "does not block" in sys.argv[1]:
+        fcntl.fcntl(w, fcntl.F_SETFL, os.O_NONBLOCK)
+    out = {"stdout": w, "stderr": subprocess.DEVNULL} if sys.argv[1].startswith("stdout") else {"stdout": subprocess.DEVNULL, "stderr": w}
+    p = subprocess.Popen([os.environ["AWL"], "-p", "go"], env=dict(os.environ, AWL_SANDBOX="off", **env), **out)
+    os.close(w)
     cap = fcntl.fcntl(r, 1032)  # F_GETPIPE_SZ
     end = time.time() + 5
     while not (full := int.from_bytes(fcntl.ioctl(r, termios.FIONREAD, bytes(4)), sys.byteorder) >= cap - 4096) and time.time() < end:
@@ -5374,7 +5464,116 @@ for env in ({}, {"AWL_DEADLINE": "2"}):
         print("hangs", end=" ")
 EOF2
 )
-[ "$got" = "True True " ] && ok "a pipe that does not block and is never read: Ctrl-C and AWL_DEADLINE end the run" || bad "a stdout nobody reads" "$got"
+[ "$got" = "True True " ] && ok "a $unread and is never read: Ctrl-C and AWL_DEADLINE end the run" || bad "a $unread and is never read" "$got"
+stop
+done
+# ... and one Ctrl-C is enough where awl reads it while it waits for the model, and only then has something to write
+python3 -c 'import json; print(json.dumps([{"tool_calls": [{"name": "bash", "arguments": {"command": "true"}}]}, {"content": "more " * 400, "pace": 0.05}]))' >"$W/one-int.json"
+for unread in "stdout that does not block" "stdout that blocks" "stderr that blocks"; do
+serve "$W/one-int.json"
+got=$(AWL=$AWL LOG=$LOG python3 - "$unread" <<'EOF2'
+import fcntl, os, signal, subprocess, sys, time
+r, w = os.pipe()
+if "does not block" in sys.argv[1]:
+    fcntl.fcntl(w, fcntl.F_SETFL, os.O_NONBLOCK)
+out = {"stdout": w, "stderr": subprocess.DEVNULL} if sys.argv[1].startswith("stdout") else {"stdout": subprocess.DEVNULL, "stderr": w}
+p = subprocess.Popen([os.environ["AWL"], "-p", "go"], env=dict(os.environ, AWL_SANDBOX="off"), **out)
+end = time.time() + 10
+while sum(1 for _ in open(os.environ["LOG"])) < 2 and time.time() < end:
+    time.sleep(0.02)
+time.sleep(1)  # the second reply streams
+full = False
+try:
+    filler = os.open(f"/proc/self/fd/{w}", os.O_WRONLY | os.O_NONBLOCK)
+    while True:
+        os.write(filler, b"x" * 4096)
+except BlockingIOError:
+    full = p.poll() is None
+p.send_signal(signal.SIGINT)
+try:
+    print(full, p.wait(5))
+except subprocess.TimeoutExpired:
+    p.kill()
+    print(full, "hangs")
+EOF2
+)
+[ "$got" = "True 130" ] && ok "a $unread is full while awl waits for the model: one Ctrl-C ends the run" || bad "one Ctrl-C, and a $unread is full" "$got"
+stop
+done
+# ... but not one after which the run goes on (a server that starts is not waited for): a reader that pauses gets the whole answer
+serve "$W/long-answer.json"
+echo '{"mcpServers":{"slow":{"command":"/bin/sleep","args":["1000"]}}}' >"$W/slow-mcp.json"
+chmod 600 "$W/slow-mcp.json"
+got=$(AWL=$AWL LOG=$LOG AWL_MCP=$W/slow-mcp.json timeout 40 python3 - <<'EOF2'
+import os, signal, subprocess, time
+p = subprocess.Popen([os.environ["AWL"], "-p", "go"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, AWL_MODE="full", AWL_SANDBOX="off"))
+said = b""
+while b"goes on without them" not in said and (x := os.read(p.stderr.fileno(), 4096)):
+    said += x
+p.send_signal(signal.SIGINT)
+end = time.time() + 10
+while not os.path.getsize(os.environ["LOG"]) and time.time() < end:
+    time.sleep(0.02)
+time.sleep(2.5)
+out = p.stdout.read()
+print(p.wait(), out.endswith(b" 39999\n"))
+EOF2
+)
+[ "$got" = "0 True" ] && ok "Ctrl-C while an MCP server starts: the run goes on, and a reader that pauses gets the whole answer" || bad "Ctrl-C while an MCP server starts" "$got"
+stop
+# ... a slow reader of both gets all of both
+serve "$W/many-steps.json"
+got=$(AWL=$AWL python3 - <<'EOF2'
+import fcntl, os, subprocess, threading, time
+p = subprocess.Popen([os.environ["AWL"], "-p", "go"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, AWL_SANDBOX="off"))
+got = {}
+def drain(name, f):
+    fcntl.fcntl(f, 1031, 4096)
+    b = b""
+    while x := os.read(f.fileno(), 3000):
+        b += x
+        time.sleep(0.001)
+    got[name] = b
+all_of = [threading.Thread(target=drain, args=x) for x in (("out", p.stdout), ("err", p.stderr))]
+[t.start() for t in all_of]
+[t.join() for t in all_of]
+print(p.wait(), got["out"], got["err"].count(b"true x"))
+EOF2
+)
+[ "$got" = "0 b'done\n' 640" ] && ok "a slow reader of small pipes gets the whole answer and every line of the progress" || bad "a slow reader" "$got"
+stop
+# ... and descriptors closed at the start stay awl's own: nothing meant for stdout or stderr goes into its session file or
+# to the model server, and an answer that nobody got is no success
+echo '[{"content":"REPLY-ONE","tool_calls":[{"name":"bash","arguments":{"command":"echo ran"}}]},{"content":"REPLY-TWO"}]' >"$W/closed.json"
+for format in text json; do
+  for closed in "0 1" "0 1 2" "1"; do
+    rm -rf "$W/closed"
+    mkdir -p "$W/closed"
+    serve "$W/closed.json"
+    rc=$(cd "$W/closed" && AWL=$AWL XDG_STATE_HOME=$W/closed/state python3 - "$closed" $format 2>/dev/null <<'EOF2'
+import os, sys
+pid = os.fork()
+if pid == 0:
+    for fd in map(int, sys.argv[1].split()):
+        os.close(fd)
+    os.execv(os.environ["AWL"], ["awl", "-p", "go", "--output-format", sys.argv[2]])
+print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+EOF2
+    )
+    said=$(python3 - "$W"/closed/state/awl/sessions/*.jsonl "$LOG" <<'EOF2' 2>&1
+import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1])]
+print([m["content"] for m in lines if m.get("role") == "assistant"], len([json.loads(l) for l in open(sys.argv[2])]))
+EOF2
+    )
+    [ "$rc $said" = "1 ['REPLY-ONE', 'REPLY-TWO'] 2" ] && ok "started with $closed closed ($format): exit 1, and the session file is whole" || bad "started with $closed closed ($format)" "rc=$rc $said"
+    stop
+  done
+done
+serve "$W/closed.json"
+AWL=$AWL HOME=/nonexistent XDG_STATE_HOME=/nonexistent python3 -c 'import os; os.close(0); os.close(1); os.execv(os.environ["AWL"], ["awl", "-p", "go"])' 2>/dev/null
+rc=$?
+[ $rc -eq 1 ] && ok "started with 0 1 closed and no session file: exit 1" || bad "started with 0 1 closed and no session file" "rc=$rc"
 stop
 serve "$W/hi.json"
 echo old >"$W/capped.sum"

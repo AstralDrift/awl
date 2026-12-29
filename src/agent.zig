@@ -925,6 +925,7 @@ fn failure(e: anyerror) []const u8 {
         error.Lost => "the connection died, and the server takes new ones",
         error.Timeout => if (llm.no_later != 0) "no whole reply in time" else "no data from the server",
         error.Tls => @import("tls.zig").detail,
+        error.Http => "the server's answer is not valid HTTP",
         else => @errorName(e),
     };
 }
@@ -2031,6 +2032,7 @@ fn runSteps() Outcome {
     var text_calls: u8 = 0; // replies in a row whose tool call came as text (a server's parser missed it)
     var looped: u8 = 0; // replies in a row stopped for repeating themselves (AWL_REPEAT)
     asked_again = false;
+    had_reply = false;
     noAnswerWaits();
     var project = gonames.Project{};
     defer project.free();
@@ -2062,7 +2064,8 @@ fn runSteps() Outcome {
         if (summaryStopped()) return .cancelled;
         if (note_open and !holdsNote()) addNoteAgain();
         if (!asked_names and roomToSettle(step)) project.askAbout(&names_note) else names_note.reset();
-        ui.hold_text = ui.oneshot and (still_stands or names_note.len > 0);
+        const may_come_again = still_stands or names_note.len > 0;
+        ui.hold_text = ui.oneshot and (may_come_again or !ui.stdoutTty());
         ui.liveStart();
         ui.step_no = step + 1;
         @import("agents.zig").progress(step + 1);
@@ -2081,6 +2084,7 @@ fn runSteps() Outcome {
                 const shrank = makeRoom(true);
                 if (summaryStopped()) return .cancelled;
                 if (shrank) {
+                    ui.dropHeld();
                     forced += 1;
                     step -%= 1;
                     continue;
@@ -2089,6 +2093,7 @@ fn runSteps() Outcome {
             if (retry_past_deadline) { // AWL_DEADLINE: no time for the next retry; the reserve is for the report
                 retry_past_deadline = false;
                 if (stood) return answerStands("AWL_DEADLINE");
+                ui.dropHeld();
                 why = .deadline;
                 break :steps;
             }
@@ -2104,11 +2109,13 @@ fn runSteps() Outcome {
                 error.Status, error.Server => ui.err("model error: {s}{s}", .{ llm.said(), ui.asIs(if (llm.last_status == 401 and cfg.key == null) "\n" ++ llm.need_key else "") }),
                 error.Lost => ui.err("the connection to the model server at {s} died before its reply was complete", .{cfg.url.host}),
                 error.Closed => ui.err("the model server at {s} closed the connection before its reply was complete (no finish_reason, no [DONE])", .{cfg.url.host}),
+                error.Http => ui.err("the answer of the model server at {s} is not valid HTTP", .{cfg.url.host}),
                 else => ui.err("stream failed: {s}", .{@errorName(e)}),
             }
             return .failed;
         };
         ui.endMessage();
+        if (!may_come_again) _ = ui.freeText(.stdout);
         const secs = @as(f64, @floatFromInt(sys.nowNs() - t0)) / 1e9;
         countReply();
         forced = 0;
@@ -2824,11 +2831,14 @@ fn finalReport(why: Outcome) void {
     // images the last step read may be all that does not fit
     if (run_budget != 0 and budgetRoom(estBytes(head.len + msgs.len) + 80) == null) _ = stripImages(.all, "[image left out: the run's token budget is nearly used up]", 0);
     var forced: usize = 0;
+    defer _ = ui.freeText(.stdout);
     while (true) {
         req_purpose = "report";
+        ui.hold_text = ui.oneshot and !ui.stdoutTty();
         streamRetrying(true, if (why != .max_steps) "],\"tool_choice\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":false}}" else "],\"tool_choice\":\"none\"}") catch |e| {
             ui.endMessage();
             if (forced < 3 and tooLong(e) and makeRoom(true) and !cancel_pending) {
+                ui.dropHeld();
                 forced += 1;
                 continue;
             }
@@ -3116,6 +3126,8 @@ var text_call_name: [64]u8 = undefined;
 const cut_call_note = "[not run: your reply hit the output token limit while writing this tool call, so its arguments were incomplete. Make the call again with less text in one call (write a long file in several smaller steps).]";
 
 pub var max_retries: u32 = 5;
+pub var retries_set = false;
+var had_reply = false;
 /// The longest Retry-After awl waits out; a longer one (a daily quota) fails the request at once.
 const max_wait_ms: u64 = 600_000;
 var cap_max: u32 = 0;
@@ -3406,6 +3418,81 @@ test "retry wait: the backoff, or the server's longer Retry-After, up to 600 s" 
     for (cases) |c| try std.testing.expectEqual(c.ms, retryWait(c.attempt, c.asked));
 }
 
+const Tries = struct {
+    waits_out: bool,
+    patience_ms: i32,
+    counted: u32 = 0,
+    away: u32 = 0,
+    away_since: u64 = 0,
+    left_ms: ?u64 = null,
+
+    const all_counted_ms = 31_000;
+
+    fn next(t: *Tries, e: llm.Error, status: u16, now_ms: u64) ?u32 {
+        const gone = e == error.Connect or (e == error.Status and status >= 502 and status <= 504);
+        const patient = t.patience_ms < 0 or t.patience_ms > all_counted_ms;
+        t.left_ms = null;
+        if (!gone or !t.waits_out or !patient) {
+            t.away = 0;
+            if (t.counted >= max_retries) return null;
+            t.counted += 1;
+            return t.counted - 1;
+        }
+        if (t.away == 0) t.away_since = now_ms;
+        t.left_ms = if (t.patience_ms < 0) std.math.maxInt(u64) else @as(u64, @intCast(t.patience_ms)) -| (now_ms - t.away_since);
+        if (t.left_ms.? == 0) return null;
+        t.away += 1;
+        return t.away - 1;
+    }
+
+    fn leftText(t: *const Tries, b: []u8) []const u8 {
+        const left = t.left_ms orelse return "";
+        if (left == std.math.maxInt(u64)) return ", until it answers";
+        var sb: [32]u8 = undefined;
+        return std.fmt.bufPrint(b, ", for {s} more", .{@import("ledger.zig").clock(&sb, std.math.divCeil(u64, left, 1000) catch unreachable)}) catch "";
+    }
+};
+
+test "tries: five, but a server that goes away after a good reply is waited for as long as a silent one" {
+    const t = std.testing;
+    const Case = struct { waits_out: bool = true, patience_ms: i32 = 600_000, e: llm.Error = error.Status, status: u16 = 503, tries: u32, over_ms: u64 };
+    for ([_]Case{
+        .{ .tries = 41, .over_ms = 607_000 },
+        .{ .status = 502, .tries = 41, .over_ms = 607_000 },
+        .{ .status = 504, .tries = 41, .over_ms = 607_000 },
+        .{ .e = error.Connect, .status = 0, .tries = 41, .over_ms = 607_000 },
+        .{ .patience_ms = 60_000, .tries = 7, .over_ms = 63_000 },
+        .{ .patience_ms = 30_000, .tries = 5, .over_ms = 31_000 },
+        .{ .waits_out = false, .tries = 5, .over_ms = 31_000 },
+        .{ .waits_out = false, .patience_ms = -1, .tries = 5, .over_ms = 31_000 },
+        .{ .status = 500, .tries = 5, .over_ms = 31_000 },
+        .{ .status = 529, .tries = 5, .over_ms = 31_000 },
+        .{ .e = error.Closed, .status = 0, .tries = 5, .over_ms = 31_000 },
+        .{ .e = error.Http, .status = 0, .tries = 5, .over_ms = 31_000 },
+    }) |c| {
+        var tries = Tries{ .waits_out = c.waits_out, .patience_ms = c.patience_ms };
+        var now: u64 = 0;
+        var n: u32 = 0;
+        while (tries.next(c.e, c.status, now)) |no| : (n += 1) now += retryWait(no, null).?;
+        try t.expectEqual(c.tries, n);
+        try t.expectEqual(c.over_ms, now);
+    }
+    var b: [64]u8 = undefined;
+    var tries = Tries{ .waits_out = true, .patience_ms = -1 };
+    for (0..1000) |i| try t.expectEqual(@as(?u32, @intCast(i)), tries.next(error.Connect, 0, i * 16_000));
+    try t.expectEqualStrings(", until it answers", tries.leftText(&b));
+
+    tries = .{ .waits_out = true, .patience_ms = 600_000 };
+    for (0..5) |i| {
+        try t.expectEqual(0, tries.next(error.Connect, 0, i * 1_000_000));
+        try t.expectEqual(1, tries.next(error.Status, 503, i * 1_000_000 + 590_000));
+        try t.expectEqualStrings(", for 10s more", tries.leftText(&b));
+        try t.expectEqual(@as(?u32, @intCast(i)), tries.next(error.Closed, 0, i * 1_000_000 + 595_000));
+        try t.expectEqualStrings("", tries.leftText(&b));
+    }
+    try t.expectEqual(null, tries.next(error.Closed, 0, 9_000_000));
+}
+
 /// One model request, retried with backoff (1, 2, 4, 8, 16 s, or the server's Retry-After) on failures that are
 /// usually transient: connection loss, 408/425/429/5xx (not 501/505), provider error events. Also once part
 /// of the reply has arrived: nothing of it is kept or run, and a note says the text shown so far is dropped
@@ -3413,7 +3500,8 @@ test "retry wait: the backoff, or the server's longer Retry-After, up to 600 s" 
 /// `with_msgs`: the conversation goes between head and tail. It is read again on each attempt, since a
 /// retry may rebuild it (dropImages).
 fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
-    var attempt: u32 = 0;
+    sys.interrupt_taken = false;
+    var tries = Tries{ .waits_out = had_reply and !retries_set, .patience_ms = http.idle_ms };
     var shrunk = false;
     var img = ImgTry{}; // a request with images failed once: a second failure drops the newest
     if (with_msgs) capImages();
@@ -3432,7 +3520,7 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
         }
         turn.reset();
         // A token about to expire (AWL_KEY_CMD's) is fetched again first.
-        if (!auth.fresh(&cfg.key, false)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
+        if (!auth.fresh(&cfg.key, false)) try noFreshKey();
         const t_wall = sys.wallMs();
         const t0 = sys.nowNs();
         // A no-think request leaves reasoning_effort out once the server's template raised on the pair (no_think_effort)
@@ -3453,10 +3541,11 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             const counted = turn.prompt_tokens > 0 or turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
             requestRecord(t_wall, t0, if (counted) countUsage(sent) else null, e);
             if (req_purpose.len == 0 and brought()) answer.reset();
-            if (e == error.Status and llm.last_status == 401 and !reauth and auth.refreshable()) {
-                reauth = true; // refused: the token expired early or was revoked; one fresh one
-                if (!auth.fresh(&cfg.key, true)) ui.note("could not refresh the model server's token: {s}", .{auth.detail});
-                continue;
+            const wants_fresh_key = e == error.Status and llm.last_status == 401 and !reauth and auth.refreshable();
+            if (wants_fresh_key) {
+                reauth = auth.fresh(&cfg.key, true);
+                if (reauth) continue;
+                try noFreshKey();
             }
             // the Qwen4 template in llama.cpp raises on enable_thinking=false with an effort (HTTP 500): once without it
             if (e == error.Status and llm.template_err and no_think and with_effort and aboutThinking()) {
@@ -3468,10 +3557,12 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 error.Status => switch (llm.last_status) {
                     // any 5xx a server recovers from (529 overloaded, a proxy's 520/524), not 501/505
                     500 => !llm.template_err, // a chat template's exception: the same request raises it again
+                    401 => wants_fresh_key,
                     408, 425, 429, 502...504, 506...599 => true,
                     else => false,
                 },
                 error.Closed, error.Lost, error.Timeout, error.Connect => true,
+                error.Http => had_reply,
                 error.Tls => elsewhere(first_ip) or !looked and try serverMoved(),
                 // a "too long" error event: compaction's, as a 400 that says so
                 error.Server => !llm.lasting and !tooLong(e),
@@ -3493,7 +3584,8 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
                 shrunk = true;
                 continue;
             }
-            if (!transient or attempt >= max_retries) return e;
+            if (!transient) return e;
+            const attempt = tries.next(e, llm.last_status, sys.nowNs() / std.time.ns_per_ms) orelse return e;
             // awl -p wrote the text so far to stdout, which a retry cannot take back: the run fails, as before
             if (ui.started and ui.oneshot and !ui.quiet and !ui.json_out and !ui.hold_text) return e;
             if (llm.spent) {
@@ -3518,22 +3610,30 @@ fn streamRetrying(with_msgs: bool, tail: []const u8) llm.Error!void {
             // A reply cut off mid-stream was never added to the conversation, and none of its calls ran:
             // it is asked for again whole, and the screen says the text above it is dropped.
             const partial = turn.content.len > 0 or turn.reasoning.len > 0 or turn.n > 0;
+            var left_b: [64]u8 = undefined;
             if (ui.oneshot) {
                 ui.endMessage();
                 ui.dropHeld();
-                ui.warn("model request failed ({s}); retry {d}/{d} in {d}.{d} s{s}{s}", .{ failure(e), attempt + 1, max_retries, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", if (partial) "; the reply so far is dropped" else "" });
-            } else ui.retrying(failure(e), attempt + 2, max_retries + 1, ms);
+                var ob: [16]u8 = undefined;
+                const of = if (tries.left_ms == null) std.fmt.bufPrint(&ob, "/{d}", .{max_retries}) catch unreachable else "";
+                ui.warn("model request failed ({s}); retry {d}{s} in {d}.{d} s{s}{s}{s}", .{ failure(e), attempt + 1, of, ms / 1000, ms % 1000 / 100, if ((asked orelse 0) == ms) " (the server's wait)" else "", tries.leftText(&left_b), if (partial) "; the reply so far is dropped" else "" });
+            } else ui.retrying(failure(e), attempt + 2, if (tries.left_ms == null) max_retries + 1 else null, ms, tries.leftText(&left_b));
             if (try http.wait(sys.sigfd, @intCast(ms))) return error.Cancel;
             if (e == error.Tls and looked) cfg.url.ip = first_ip else if (e != error.Status and e != error.Server and e != error.Tls) _ = try serverMoved();
             looked = true;
-            attempt += 1;
             continue;
         };
         ui.retryOver(true);
+        had_reply = true;
         requestRecord(t_wall, t0, countUsage(sent), null);
         if (with_msgs and img_n > 0) images_ok = true;
         return;
     }
+}
+
+fn noFreshKey() error{Cancel}!void {
+    if (auth.stopped) return error.Cancel;
+    ui.note("could not refresh the model server's token: {s}", .{auth.detail});
 }
 
 fn serverMoved() error{Cancel}!bool {

@@ -43,7 +43,50 @@ pub var screen_lost: std.atomic.Value(bool) = .init(true);
 
 pub fn written(fd: fd_t, bytes: []const u8) usize {
     if (fd == stdout or fd == stderr) screen_lost.store(true, .monotonic);
+    if (fd == stderr and stderr_can_be_given_up) return progress(bytes);
     return putFrame(fd, bytes);
+}
+
+const taken_whole_by_a_pipe_with_room = 4096;
+
+fn aPiece(bytes: []const u8) []const u8 {
+    return bytes[0..@min(bytes.len, taken_whole_by_a_pipe_with_room)];
+}
+
+const Room = enum { yes, late, interrupted };
+pub var interrupt_taken = false;
+
+fn waitForRoom(fd: fd_t) Room {
+    while (true) {
+        var fds = [_]linux.pollfd{
+            .{ .fd = fd, .events = linux.POLL.OUT, .revents = 0 },
+            .{ .fd = sigfd, .events = linux.POLL.IN, .revents = 0 },
+        };
+        const ready = linux.poll(&fds, 2, 1000);
+        if (linux.errno(ready) != .SUCCESS) continue;
+        if (fd == stderr and fds[1].revents != 0 and fds[0].revents == 0) _ = linux.poll(&fds, 1, 1000);
+        if (fds[0].revents != 0) return .yes;
+        if (fds[1].revents != 0 or interrupt_taken) return .interrupted;
+        if (answer_by != 0 and nowNs() >= answer_by) return .late;
+    }
+}
+
+pub var stderr_can_be_given_up = false;
+var stderr_gone = false;
+
+fn progress(bytes: []const u8) usize {
+    var n: usize = 0;
+    while (!stderr_gone and n < bytes.len) {
+        if (waitForRoom(stderr) != .yes) {
+            stderr_gone = true;
+            break;
+        }
+        const piece = aPiece(bytes[n..]);
+        const took = putFrame(stderr, piece);
+        n += took;
+        if (took < piece.len and last_errno != .AGAIN) break;
+    }
+    return n;
 }
 
 pub fn putFrame(fd: fd_t, bytes: []const u8) usize {
@@ -58,21 +101,21 @@ pub fn putFrame(fd: fd_t, bytes: []const u8) usize {
 pub fn answer(bytes: []const u8) usize {
     var n: usize = 0;
     while (!stdout_gone and n < bytes.len) {
-        n += written(stdout, bytes[n..]);
-        if (n == bytes.len) break;
-        if (last_errno != .AGAIN) {
-            unsent = @tagName(last_errno);
-            stdout_gone = last_errno == .PIPE;
-            return n;
+        switch (waitForRoom(stdout)) {
+            .yes => {},
+            .late, .interrupted => |why| {
+                unsent = if (why == .late) "nobody read it before the deadline" else "interrupted";
+                stdout_gone = true;
+                break;
+            },
         }
-        var fds = [_]linux.pollfd{
-            .{ .fd = stdout, .events = linux.POLL.OUT, .revents = 0 },
-            .{ .fd = sigfd, .events = linux.POLL.IN, .revents = 0 },
-        };
-        const taken = linux.poll(&fds, 2, 1000);
-        const late = taken == 0 and answer_by != 0 and nowNs() >= answer_by;
-        stdout_gone = late or fds[1].revents != 0;
-        if (stdout_gone) unsent = if (late) "nobody read it before the deadline" else "interrupted";
+        const piece = aPiece(bytes[n..]);
+        const took = written(stdout, piece);
+        n += took;
+        if (took == piece.len or last_errno == .AGAIN) continue;
+        unsent = @tagName(last_errno);
+        stdout_gone = last_errno == .PIPE;
+        return n;
     }
     if (!stdout_gone) unsent = null;
     return n;
@@ -117,6 +160,12 @@ pub fn quickAck(fd: fd_t) void {
 
 pub fn close(fd: fd_t) void {
     _ = linux.close(fd);
+}
+
+pub fn fillClosedStandard() void {
+    for ([_]fd_t{ stdin, stdout, stderr }) |f| {
+        if (linux.errno(linux.fcntl(f, linux.F.GETFD, 0)) == .BADF) _ = linux.open("/dev/null", .{}, 0);
+    }
 }
 
 pub fn keepInherited() void {
@@ -573,6 +622,7 @@ pub fn drainSignals() void {
             if (on_quit) |f| f();
             exit(@intCast(128 + (i.signo & 63)));
         };
+        interrupt_taken = true;
     }
 }
 /// Unblock everything; called in a forked child before execve.

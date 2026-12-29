@@ -10,7 +10,7 @@ SCRIPT is a list of turns, served in order (the last one repeats):
 "error": a 200 stream whose only event is {"error": that object}, as gateways report a failure mid-stream.
 "drop": the connection is closed with no reply. "cut": N, a chunked stream of the first N events (a list
 index: -3 keeps all but the finish, usage and [DONE]), then the connection closes mid-reply. With "end": "reset"
-both end in a TCP reset (a server or proxy that was killed), and a "cut" with "end": "clean" ends the body as a whole one ends.
+both end in a TCP reset (a server or proxy that was killed), and a "cut" with "end": "clean" ends the body as a whole one ends, one with "end": "damaged" with a chunk size that is no number.
 "running": true, a usage chunk with no choices after each piece of the text, as servers that count while they stream send.
 "hold": the turn is served again to every request that arrives within that many seconds of its first
 serving, like a rate limit window that has not reset.
@@ -287,6 +287,8 @@ def handle(conn, cid=0):
                 conn.sendall(b"%x\r\n" % len(part) + part + b"\r\n")
             if turn.get("end") == "clean":
                 conn.sendall(b"0\r\n\r\n")
+            if turn.get("end") == "damaged":
+                conn.sendall(b"zz\r\n")
             if turn.get("end") == "reset":
                 time.sleep(0.2)  # the client reads what was sent before the reset throws it away
             conn.close()
