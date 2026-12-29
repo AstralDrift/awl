@@ -5117,7 +5117,9 @@ test "sandbox: the walk to a settings file: what commands could change on it is 
     }
     var fb: [4200]u8 = undefined;
     try t.expect(secondName(try std.fmt.bufPrint(&fb, "{s}/own/two", .{d}))); // its other name is in the project
-    try t.expect(!secondName(try std.fmt.bufPrint(&fb, "{s}/own/three", .{d}))); // in no place of commands'
+    const no_file_has_it = [2]u64{ 0, 0 };
+    const tmp_too_deep_to_say_no = namedIn(linux.AT.FDCWD, "/tmp", no_file_has_it, "", 0);
+    try t.expectEqual(tmp_too_deep_to_say_no, secondName(try std.fmt.bufPrint(&fb, "{s}/own/three", .{d}))); // in no place of commands'
 }
 
 test "sandbox: a folder removed while awl looks through it holds no second name of a file" {
