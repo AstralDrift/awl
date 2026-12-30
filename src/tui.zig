@@ -764,7 +764,10 @@ fn footer(b: *Buf, w: usize) void {
         b.print("{s}esc again to rewind{s}", .{ ui.sty(.live), ui.plain() });
         return;
     }
-    if (!ui.busy) if (editor) |ed| if (ed.input().itemBeside()) |at| {
+    if (!ui.busy) if (editor) |ed| if (ed.input().canClose()) {
+        b.print("{s}{s}{s}", .{ ui.sty(.live), cutCols("Tab closes the pasted text", w -| indent.len), ui.plain() });
+        return;
+    } else if (ed.input().itemBeside()) |at| {
         const large = agent.ctx_limit > 0 and at[1] - at[0] > agent.ctx_limit;
         const hint = if (large) "Ctrl-F keeps it as a file, read in parts · Tab opens it" else if (at[1] == ed.cur) "Tab opens the pasted text · Backspace removes it" else "Tab opens the pasted text";
         b.print("{s}{s}{s}", .{ ui.sty(.live), cutCols(hint, w -| indent.len), ui.plain() });
@@ -868,7 +871,10 @@ fn bgUsage(o: *Buf) void {
 /// unsent draft in the editor.
 fn runAgent(ed: *Editor) void {
     hist = &ed.hist;
-    if (ed.preset > 0) keepDraft(ed.text[0..ed.preset]);
+    if (ed.preset > 0) {
+        draft_opened = ed.opened;
+        keepDraft(ed.text[0..ed.preset]);
+    }
     ed.preset = 0;
     showDraft();
     ta_paste = ta_paste or ed.pasting;
@@ -920,6 +926,8 @@ fn runAgent(ed: *Editor) void {
     for ([_][]const u8{ if (n > 0 and draft_n > 0) "\n" else "", draft_mem[0..draft_n] }) |part| {
         const k = @min(part.len, ed.text.len - n);
         @memcpy(ed.text[n .. n + k], part[0..k]);
+        ed.opened = draft_opened;
+        ed.opened.at += n;
         n += k;
     }
     ed.preset = n;
@@ -1058,6 +1066,7 @@ const input_cap = 4 << 20;
 var draft_mem: *[input_cap]u8 = undefined; // these three: lazy mmaps, see bigBuffersLazy
 var draft_n: usize = 0;
 var draft_cur: usize = 0;
+var draft_opened: marked.Opened = .{};
 var draft_folded = Buf.init(2 * input_cap);
 var q_mem: *[input_cap]u8 = undefined;
 
@@ -1759,7 +1768,7 @@ fn key(c: u8) void {
             addDraft("\n");
             paste.cr = true;
         } else queueDraft(),
-        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else if (draftLine().openItem()) {
+        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else if (draftLine().toggleItem()) {
             ui.draft_changed = true;
         } else replay.byte('\t'), // completion runs in the editor
         '\n' => if (!after_cr) addDraft("\n"),
@@ -1796,7 +1805,7 @@ fn noteDropped(n: *usize) void {
 
 fn draftLine() marked.Line {
     draft_cur = draft_n;
-    return .{ .text = draft_mem[0 .. draft_mem.len - q_n], .len = &draft_n, .cur = &draft_cur };
+    return .{ .text = draft_mem[0 .. draft_mem.len - q_n], .len = &draft_n, .cur = &draft_cur, .opened = &draft_opened };
 }
 
 fn showDraft() void {
@@ -4003,6 +4012,7 @@ const Editor = struct {
     len: usize = 0,
     cur: usize = 0,
     row: usize = 0, // terminal row of the cursor, relative to the prompt's first row
+    opened: marked.Opened = .{},
     hist: Buf = Buf.init(4 << 20), // entries separated by 0
     hpos: ?usize = null, // byte offset of the history entry being shown
     changed: Buf = Buf.init(4 * input_cap),
@@ -4588,7 +4598,7 @@ const Editor = struct {
     }
 
     fn input(self: *Editor) marked.Line {
-        return .{ .text = self.text, .len = &self.len, .cur = &self.cur };
+        return .{ .text = self.text, .len = &self.len, .cur = &self.cur, .opened = &self.opened };
     }
 
     fn dropChoice(self: *Editor) void {
@@ -4624,7 +4634,7 @@ const Editor = struct {
 
     /// Tab after `@part`: complete a file or directory name; list the choices when several.
     fn complete(self: *Editor) void {
-        if (self.input().openItem()) return;
+        if (self.input().toggleItem()) return;
         const s = marked.wordStart(self.text[0..self.len], self.cur);
         var shown = Buf.init(self.cur - s);
         defer shown.free();

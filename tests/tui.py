@@ -4448,6 +4448,23 @@ def cuts():
 cuts()
 
 
+def narrow_code():
+    """43 columns, a phone: rows of code end between words, further in than their first, none wider than the window."""
+    code = 'gh auth login --insecure-storage   # HTTPS, skip the SSH-key prompt\n  AWL_SANDBOX_HOME="$HOME/.config/gh" awl'
+    for args in ((), ("--full",)):
+        x = Tui([{"content": f"```bash\n{code}\n```\n```\n- a previous session stopped here, and this one goes on\n```\nthe end"}], cols=43, rows=30, args=args)
+        x.send("go\r")
+        x.seen("the end") if args else x.until("the end")
+        rows = [r.rstrip() for r in (x.view() if args else x.plain().replace("\r", "").split("\n"))]
+        at = next((i for i, r in enumerate(rows) if r.startswith("     gh auth login")), 0)
+        got = "\n".join(rows[at:at + 7])
+        check("43 columns%s: code breaks between words" % " ".join(("",) + args), "     gh auth login --insecure-storage\n" in got and re.search(r"^ {5,7}# HTTPS, skip the SSH-key prompt$", got, re.M) and re.search(r"^     - a previous session stopped here,( and)?\n       (and )?this one goes on$", "\n".join(rows), re.M) and all(len(r) <= 43 for r in rows[at:at + 7]), rows)
+        x.close()
+
+
+narrow_code()
+
+
 def job_wake():
     """A background job that finishes while the prompt sits empty wakes the model at once; with a draft
     being typed it waits for that prompt instead. A key in its notice is withheld either way."""
@@ -10961,6 +10978,26 @@ def paste_items():
     check("Tab opens it: its text is in the prompt", "   log line 83 of the build, /tdd" in s and s[[i for i, r in enumerate(s) if r][-2]] == "    two" and "pasted text" not in "".join(s), s)
     u = t.enter()
     check("... and is sent as it was pasted, its /tdd loads nothing", u == "one " + log + " two", u[:200])
+    t.type("one ", pasted(log), "\t")
+    s = t.rows_()[0]
+    check("an opened paste: the line under it says that Tab closes it", s[-1] == "   Tab closes the pasted text", s)
+    t.type(LEFT * 40, "\t")
+    s = t.rows_()[0]
+    check("... Tab in its text makes it an item again", s[0] == " \u203a one " + item and s[1].startswith("   Tab opens the pasted text"), s)
+    t.type("\t", BACK)
+    s = t.rows_()[0]
+    check("... and not once the text is changed", "closes" not in s[-1], s)
+    t.type("\x03", pasted(log), "\t", "\t", " end")
+    u = t.enter()
+    check("... opened and closed, it is sent as it was pasted", u == log + " end", u[:200])
+    w = Prompt([{"delay": 1.5, "content": "SLOW"}])
+    w.type("go", ENTER, wait=0.2)
+    w.type("one ", pasted(log), "\t")
+    w.until("Tab closes the pasted text")
+    s = w.rows_()[0]
+    w.type("\t")
+    check("... one opened while awl works closes at the prompt after it", s[-1] == "   Tab closes the pasted text" and w.line() == " \u203a one " + item, (s, w.line()))
+    w.close()
     for name, text, long_ in (("10 lines", "x\n" * 9 + "x", False), ("10 lines and a line end", "x\n" * 10, False), ("11 lines", "x\n" * 10 + "x", True),
                               ("1,000 characters", "\u4e16" * 1000, False), ("1,001 characters", "\u4e16" * 1001, True)):
         t.type("\x03", pasted(text))
