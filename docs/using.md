@@ -248,6 +248,9 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   tables and tool output use the full width. A click on `Show more` under a long prompt opens it in place, and one on `Show less` folds it
   again. Leaving it prints the conversation on the normal screen, so
   it stays in the scrollback.
+- A resized window, inline: the terminal wraps the printed rows itself, in the middle of a word too. When the size has stood still for a moment,
+  awl lays out the paragraphs on the screen again, so that words are whole. What has scrolled off, code, tables and tool rows stay as
+  the terminal wraps them. Full-screen mode wraps the whole conversation at each size.
 - Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
   scrollback and its selection works as always, and text you highlight in awl's terminal also
   goes on the clipboard; the status line says “copied N lines”. On Wayland a
