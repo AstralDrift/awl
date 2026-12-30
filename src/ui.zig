@@ -1480,7 +1480,6 @@ fn stage(b: *Buf, w: usize) void {
         var r = callRow(&mb);
         r.mark = look.moving("►");
         r.role = .live;
-        r.text_role = .strong;
         const ms = (sys.nowNs() -| tool_t0) / std.time.ns_per_ms;
         const p = &@import("tools.zig").running;
         if (p.on and ms >= 1000) {
@@ -1498,7 +1497,7 @@ fn stage(b: *Buf, w: usize) void {
         var rb: [32]u8 = undefined;
         const kb = (form_bytes + 512) / 1024;
         const name = form_name[0..form_n];
-        ledger.row(b, .{ .mark = look.moving("►"), .role = .live, .verb = if (std.mem.eql(u8, name, "bash")) "run" else name, .text = "…", .text_role = .quiet, .result = if (kb > 0) &.{.{ .s = std.fmt.bufPrint(&rb, "{d} KB", .{kb}) catch "" }} else &.{} }, w + 1);
+        ledger.row(b, .{ .mark = look.moving("►"), .role = .live, .verb = if (std.mem.eql(u8, name, "bash")) "run" else name, .verb_role = .live, .text = "…", .text_role = .quiet, .result = if (kb > 0) &.{.{ .s = std.fmt.bufPrint(&rb, "{d} KB", .{kb}) catch "" }} else &.{} }, w + 1);
         b.byte('\n');
     }
     const h: usize = sys.termRows();
@@ -1624,6 +1623,7 @@ fn settleSaid(as: enum { answer, remark, dropped }) void {
     if (as == .dropped) return;
     sep(.open);
     remark = true;
+    blank_owed = false;
     reply_text = .{};
     plainMd(reply.items());
     if (whole) closeMessage();
@@ -1752,7 +1752,7 @@ fn checklist() void {
     var b: [48]u8 = undefined;
     const whole = plan_asked or (inFull() and !plan_hidden);
     sep(if (whole) .open else .row);
-    printRow(.{ .mark = if (c[0] == c[1]) "✓" else "·", .role = if (c[0] == c[1]) .ok else .quiet, .verb = "plan", .text = doingItem(), .result = &.{.{ .s = std.fmt.bufPrint(&b, "{d} of {d} done{s}", .{ c[0], c[1], if (plan_hidden and !whole) " · Ctrl-T" else "" }) catch "" }} });
+    printRow(.{ .mark = if (c[0] == c[1]) "✓" else "·", .role = if (c[0] == c[1]) .ok else .quiet, .verb = "plan", .verb_role = .live, .text = doingItem(), .text_role = .quiet, .result = &.{.{ .s = std.fmt.bufPrint(&b, "{d} of {d} done{s}", .{ c[0], c[1], if (plan_hidden and !whole) " · Ctrl-T" else "" }) catch "" }} });
     if (!whole) return flush();
     var it = std.mem.splitScalar(u8, plan.items(), '\n');
     while (it.next()) |l| {
@@ -2469,6 +2469,7 @@ fn prose(indent: []const u8) void {
 }
 
 fn lineStart() void {
+    payBlank();
     if (answer) {
         answer = false;
         prose(" ");
@@ -2516,6 +2517,12 @@ fn putLines(s: []const u8, role: look.Role, mark: ?[]const u8) void {
     }
 }
 
+var blank_owed = false;
+fn payBlank() void {
+    if (blank_owed) put("\n");
+    blank_owed = false;
+}
+
 fn md(c: u8) void {
     if (tline) { // collecting a table row
         tbl.byte(c);
@@ -2545,6 +2552,10 @@ fn md(c: u8) void {
             put(sty(.faint));
             for (0..@min(width() -| 3, 60)) |_| put("─");
             put(reset());
+        } else if (lead and !fence and !fence_bare and hp.len == 0) {
+            pend_n = 0;
+            blank_owed = true;
+            return;
         } else if (lead) flushPend();
         endLine();
         if (!fence_bare) put("\n") else if (fence) {
@@ -2563,7 +2574,8 @@ fn md(c: u8) void {
         }
         return;
     }
-    bol = false;
+    if (c != ' ') payBlank();
+    if (c != ' ' or !lead) bol = false;
     if (!lead) return inline_(c);
     pend[pend_n] = c;
     pend_n += 1;
@@ -2881,6 +2893,7 @@ fn closeMessage() void {
     if (said_on) said_end = true;
     started = false;
     form_n = 0;
+    blank_owed = false;
     endThinking();
     if (tline) {
         tbl.byte('\n');
@@ -2893,9 +2906,10 @@ fn closeMessage() void {
     lead = true;
     if (fence) {
         fence = false;
-        fence_bare = false;
         put(reset());
     }
+    if (fence_bare) bol = true;
+    fence_bare = false;
     answer = false;
     reply_text = .{};
     if (!bol) {
@@ -2978,7 +2992,7 @@ fn inBack() bool {
 fn callRow(b: []u8) ledger.Row {
     const name = tool_name[0..tool_name_n];
     const f = ledger.firstLine(tool_text.items());
-    var r = ledger.Row{ .verb = name, .text = f[0] };
+    var r = ledger.Row{ .verb = name, .verb_role = .live, .text = f[0], .text_role = .code };
     if (f[1] > 0) r.more = std.fmt.bufPrint(b, "and {d} more line{s}", .{ f[1], if (f[1] == 1) "" else "s" }) catch "";
     if ((std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit")) and std.mem.endsWith(u8, r.text, ")")) {
         if (std.mem.lastIndexOf(u8, r.text, " (")) |i| r.text = r.text[0..i];
@@ -3404,7 +3418,9 @@ pub fn background(text: []const u8) void {
             .mark = if (e.how == .stopped) "■" else if (bad) "✗" else "✓",
             .role = if (e.how == .stopped) .you else if (bad) .bad else .ok,
             .verb = std.fmt.bufPrint(&vb, "{s} {d}", .{ if (e.agent) "agent" else "job", id }) catch "job",
+            .verb_role = .live,
             .text = ledger.firstLine(e.line[0..e.line_n])[0],
+            .text_role = .code,
             .result = &.{.{ .s = switch (e.how) {
                 .exited => std.fmt.bufPrint(&rb, "exit {d}", .{e.code}) catch "",
                 .stopped => "stopped by you",
@@ -4381,6 +4397,19 @@ test "a reply: its mark, headings, bullets, code without its fences, tables, quo
     try expectMd("   a  long name\n   " ++ "─" ** 12 ++ "\n   x  y\n ● after\n   │ q\n     | raw |\n", "| a | long name |\n|---|:---:|\n| `x` | **y** |\nafter\n> q\n```\n| raw |\n```\n");
     try expectMd(" ● -\n   2 * 3 = 6*\n", "-\n2 * 3 = 6*\n");
     try expectMd(" ● a\n\n     x\n\n       y\n   b\n", "a\n\n```\nx\n\n  y\n```\nb\n");
+}
+
+test "a reply that ends on its closing fence takes nothing from the next one" {
+    try expectMd("     a\n", "```\na\n```");
+    try expectMd("     x\n   end\n", "```\nx\n```\nend");
+    try expectMd("     a\n", "```\na\n```");
+    try expectMd(" ● first\n   second\n", "first\nsecond");
+}
+
+test "a run of blank lines in a reply is one, at its end none; in code each stays" {
+    try expectMd(" ● a\n\n   b\n\n   • c\n\n   x\n   ─\n   1\n\n     p\n\n\n     q\n", "a\n\n\n\nb\n \n\n- c\n\n\n| x |\n|---|\n| 1 |\n\n\n```\np\n\n\nq\n```\n\n\n");
+    try expectMd(" ● a\n", "a\n\n\n\n");
+    try expectMd(" ● b\n", "b\n  \n\n   ");
 }
 
 test "a table's columns line up under wide characters and signs; ---: aligns right" {

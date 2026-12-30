@@ -18,6 +18,7 @@ pub const Row = struct {
     mark: []const u8 = "·",
     role: look.Role = .quiet,
     verb: []const u8 = "",
+    verb_role: look.Role = .quiet,
     text: []const u8 = "",
     text_role: look.Role = .text,
     italic: bool = false,
@@ -41,7 +42,7 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
     const left = object + @as(usize, if (r.verb.len > 8) r.verb.len - 8 else 0);
     const more = fit.cols(r.more);
     const needs = left + fit.cols(r.text) + (if (more > 0) more + 14 else 2) + res + 2 + time_cols;
-    const m = if (needs <= near) @min(measure(w), near) else measure(w);
+    const m = if (needs <= near) @min(measure(w), near) else @min(w -| 1, @max(needs, measure(w)));
     const end = m -| time_cols;
     const show_time = m >= left + 20 + time_cols;
     const res_end = if (show_time) end else m;
@@ -51,7 +52,7 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
     b.byte(' ');
     sgr(b, r, r.role, .{ .bold = r.role == .bad });
     b.add(r.mark);
-    sgr(b, r, .quiet, .{});
+    sgr(b, r, r.verb_role, .{ .bold = r.verb_role == .live });
     b.byte(' ');
     _ = fit.addRow(b, r.verb, std.math.maxInt(usize));
     var col = margin + fit.cols(r.verb);
@@ -157,8 +158,14 @@ test "a row: columns, the measure, what gives way when it is narrow" {
     row(&b, r, 200);
     try tt.expectEqual(@as(usize, 80), fit.cols(b.items()));
     b.truncate(0);
-    row(&b, .{ .verb = "run", .text = "word " ** 30, .ms = 14200, .color = false }, 200);
+    row(&b, .{ .verb = "run", .text = "word " ** 16, .ms = 14200, .color = false }, 200);
     try tt.expectEqual(@as(usize, 103), fit.cols(b.items()));
+    b.truncate(0);
+    row(&b, .{ .verb = "run", .text = "word " ** 30 ++ "end", .ms = 14200, .color = false }, 200);
+    try tt.expectEqualStrings(" · run      " ++ "word " ** 30 ++ "end      14.2s", b.items());
+    b.truncate(0);
+    row(&b, .{ .verb = "run", .text = "word " ** 60, .ms = 14200, .color = false }, 200);
+    try tt.expect(fit.cols(b.items()) == 199 and std.mem.indexOf(u8, b.items(), "…") != null);
     b.truncate(0);
     row(&b, r, 30);
     try tt.expectEqualStrings(" ✓ run      make wheel", b.items());

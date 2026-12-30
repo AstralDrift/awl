@@ -4445,9 +4445,9 @@ def cuts():
         x.until("the end")
         time.sleep(0.4)
         rows = [r.rstrip("\r") for r in x.plain().split("\n")]
-        full = min(w - 1, 103)  # the reading measure
+        full = w - 1
         cmd = next((r for r in rows if r.startswith(" \u2713 run      echo w00")), "")
-        check("%d columns: the command to the measure's edge, the time at it, \u2026 when cut" % w, re.search(r"w\d*\u2026 +\S.*$", cmd) and full - 7 <= len(cmd) <= full, (len(cmd), cmd))
+        check("%d columns: a long command to the window's edge, the time at it, \u2026 when cut" % w, re.search(r"w\d*\u2026 +\S.*$", cmd) and full - 7 <= len(cmd) <= full if w < 320 else "w69 | wc -w" in cmd and "\u2026" not in cmd and len(cmd) < full, (len(cmd), cmd))
         check("%d columns: a tab opened, colour codes gone" % w, "             indented" in rows and "     red text" in rows, [r for r in rows if "indented" in r or "red text" in r])
         zh = next((r for r in rows if r.startswith("     \u0436")), "")
         check("%d columns: Cyrillic fills the row" % w, zh.count("\u0436") == (100 if w > 104 else w - 7), zh)
@@ -5652,7 +5652,7 @@ def wide_window():
             scr.feed(raw)
             text = scr.lines
             line = next((l for l in text if l.startswith(" ✓ run ")), "")
-            check("200 columns: a call's row keeps to the reading measure, the command cut with an ellipsis, the result at its end", 96 <= len(line) <= 103 and re.search(r"long.*…  +long-?( +\d\.\ds)?$", line), (len(line), line))
+            check("200 columns: a call's long row uses the window, the command cut with an ellipsis, the result at its end", 192 <= len(line) <= 199 and re.search(r"long.*…  +long-?( +\d\.\ds)?$", line), (len(line), line))
             outs = [l for l in text if re.match(r"     r\d+ ", l)]
             check("200x60: 20 lines of output, tabs resolved, each cut with an ellipsis", len(outs) == 20 and all(len(l) <= 200 and l.endswith("…") and "\t" not in l for l in outs), (len(outs), outs[:2]))
             check("60 rows: a diff of 15 lines is whole", sum(bool(re.match(r" +\d+ - old", l)) for l in text) == 14 and "      1 + new" in [l.rstrip() for l in text], [l for l in text if " - old" in l])

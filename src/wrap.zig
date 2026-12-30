@@ -150,6 +150,7 @@ pub const Wrap = struct {
             } else if (x.col == 0) x.hang = @min(at, 5);
         }
         x.flush();
+        if (x.long) x.col = x.w;
         x.long = false;
         x.gap += 1;
     }
@@ -227,7 +228,7 @@ test "Wrap: rows end between words, in whatever pieces the line comes" {
         try t.expectEqualStrings("  one two three four\n  five\n", Test.wrapped("  one two three four five", 20, p));
         try t.expectEqualStrings("- one \x1b[1mtwo three four\x1b[0m\n  \x1b[1mfive\x1b[22m six\n", Test.wrapped("- one \x1b[1mtwo three four five\x1b[22m six", 20, p));
         try t.expectEqualStrings(" " ** 12 ++ "one two\n     three\n", Test.wrapped(" " ** 12 ++ "one two three", 20, p));
-        try t.expectEqualStrings("see\nhttps://example.com/a/b/c/d for more\n", Test.wrapped("see https://example.com/a/b/c/d for more", 20, p));
+        try t.expectEqualStrings("see\nhttps://example.com/a/b/c/d\nfor more\n", Test.wrapped("see https://example.com/a/b/c/d for more", 20, p));
         try t.expectEqualStrings("中文段落测试中文段落\n测试 end\n", Test.wrapped("中文段落测试中文段落测试 end", 20, p));
         try t.expectEqualStrings("中文段落测试中文段\n落。测试\n", Test.wrapped("中文段落测试中文段落。测试", 20, p));
     }
