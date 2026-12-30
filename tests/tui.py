@@ -81,7 +81,7 @@ def screen(data, rows, cols, blank=" "):
     while i < len(s):
         c = s[i]
         if c == "\x1b":
-            m = re.match(r"\x1b\[([?>0-9;]*)([A-Za-z])", s[i:]) or re.match(r"\x1b[\]_][^\x07\x1b]*(?:\x07|\x1b\\)()?", s[i:])
+            m = re.match(r"\x1b\[([?>=0-9;]*)([A-Za-z])", s[i:]) or re.match(r"\x1b[\]_][^\x07\x1b]*(?:\x07|\x1b\\)()?", s[i:])
             i += len(m.group(0)) if m else 2
             if not m:
                 if s[i - 1] == "7":
@@ -94,7 +94,7 @@ def screen(data, rows, cols, blank=" "):
                     g.pop(top + (end or rows) - 1)
                     g.insert(top, [blank] * cols)
                 continue
-            if m.group(0)[1] in "]_" or m.group(1)[:1] in ("?", ">"):
+            if m.group(0)[1] in "]_" or m.group(1)[:1] in ("?", ">", "="):
                 continue
             op, n = m.group(2), int(m.group(1).split(";")[0] or 1) if m.group(2) in "ABCDGL" else 0
             if op == "A":
@@ -733,7 +733,7 @@ def mcp_approval():
     os.write(f9, b"go\r")
     asked = until(ASKS)
     q = out[0].split(b"outside the sandbox")[-1]
-    check("mcp: a call asks in Auto mode, y/n only, and shows the tool and its arguments", asked and b"allow every" not in q and b'fx__echo {"x": 7}' in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]), out[0][-300:])
+    check("mcp: a call asks in Auto mode, y/n only, and shows the tool and its arguments", asked and b"allow every" not in q and b'fx__echo {"x": 7}' in re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]), out[0][-300:])
     time.sleep(0.6)
     os.write(f9, b"n")
     check("mcp: declined, the server never got the call", until("mcp declined") and "declined this MCP call" in last_tool() and "tools/call" not in open(calls).read(), last_tool()[:200])
@@ -866,13 +866,13 @@ def permission_modes():
         named = ("   fake-model \u00b7 " + name + "\r").encode()
         # the prompt, then the status line under it: drawn after the prompt, so reading only up to the
         # prompt missed it on a busy runner
-        while not (b"\xe2\x80\xba " in out and named in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)) and time.time() < end:
+        while not (b"\xe2\x80\xba " in out and named in re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out)) and time.time() < end:
             if select.select([f], [], [], 0.05)[0]:
                 try:
                     out += os.read(f, 65536)
                 except OSError:  # awl exited
                     break
-        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)
+        plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out)
         check(f"AWL_MODE={mode}: the status line names {name}", named in plain, plain[-300:])
         try:
             os.write(f, b"go\r")
@@ -998,7 +998,7 @@ def mode_key_and_network():
     out[0] = b""
     os.write(f, b"/network on\r")
     said = until("network on: commands reach the host network")
-    unstyled = lambda: re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
+    unstyled = lambda: re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0])
     end = time.time() + 5
     while "Auto \u00b7 network on".encode() not in unstyled() and time.time() < end:  # the status line is drawn after the note
         until("\x00", 0.05)
@@ -1107,7 +1107,7 @@ def approve_safe():
     env_ = dict(env, HOME=home, PATH="/usr/bin:/bin")
     p, f = start(AWL_MODE="auto")
     out = [b""]
-    seen = lambda: " ".join(re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").replace("\u258c", " ").split())
+    seen = lambda: " ".join(re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").replace("\u258c", " ").split())
 
     def until(pat, t=10.0):
         end = time.time() + t
@@ -1869,7 +1869,7 @@ def screens():
     p5, f5 = start()
     until(f5, "› ")
     until(f5, "of 32k", 2)  # the footer is drawn after the prompt; "Auto" alone matches the welcome line
-    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
+    plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0])
     check("welcome: name, version, model", b"awl " + VERSION + b" \xc2\xb7 coding agent \xc2\xb7 fake-model\r\n" in plain, plain[:300])
     check("welcome: one hint", b"/help for commands \xc2\xb7 Shift-Tab changes mode\r\n" in plain, plain[:400])
     head = out[0][:out[0].find(b"changes mode")].split(b"awl")[-1]
@@ -1901,7 +1901,7 @@ def screens():
     p5, f5 = start({"AWL_STATUS": "off", "AWL_WELCOME": "off", "AWL_MODELS": "fake-model,small-model"})
     until(f5, "› ")
     time.sleep(0.3)
-    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
+    plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0])
     check("AWL_WELCOME=off: one line, AWL_STATUS=off: no status line", plain.count(b"fake-model") == 1 and b"Enter send" not in plain and b"auto" not in plain, plain)
     out[0] = b""
     os.write(f5, b"\x10")
@@ -1911,7 +1911,7 @@ def screens():
     out[0] = b""
     p5, f5 = start()
     until(f5, "› ")
-    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
+    plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0])
     check("welcome offers the last session here", b"/resume 1 continues \xe2\x80\x9chello\xe2\x80\x9d (just now)\r\n" in plain, plain[:400])
     os.kill(p5, signal.SIGKILL)
     os.waitpid(p5, 0)
@@ -2082,6 +2082,23 @@ def welcome_vector():
         g.until(lambda: g.closed, 2)
         check("vector: after exit the terminal has its modes back", g.closed and g.as_found() and g.out.rstrip().endswith(b"\x1b[23;2t") and b"\x1b[?2004l" in g.out[-60:], g.out[-80:])
         os.waitpid(g.pid, 0)
+
+        for name, keys, kw, off in (("Ctrl-C twice in Herdr", (b"\x03", b"\x03"), dict(HERDR_ENV="1", TERM_PROGRAM="herdr", HERDR_PANE_ID="w1:p1"), 1),
+                                    ("Ctrl-L in Herdr", (b"\x0c",), dict(HERDR_ENV="1", TERM_PROGRAM="herdr", HERDR_PANE_ID="w1:p1"), 1),
+                                    ("Ctrl-C twice elsewhere", (b"\x03", b"\x03"), dict(HERDR_ENV="", TERM_PROGRAM="ghostty"), 0)):
+            for frame in (3, 0):  # while it moves, and at rest
+                g = Glass(d, url, **kw)
+                g.until(lambda: g.pics() >= frame) if frame else g.wait(1.5)
+                for k in keys:
+                    g.keys(k)
+                    g.wait(0.2)
+                g.until(lambda: g.closed, 1)
+                shown = re.findall(rb"\x1b_Ga=T[^;]*,i=(\d+)", g.out)
+                gone = re.findall(rb"\x1b_Ga=d,d=I,q=2,i=(\d+)\x1b\\", g.out)
+                last = g.out.rindex(b"\x1b_Ga=d") > g.out.rindex(g.PIC) if gone else not off
+                check("vector: %s, %s: the owl is %s" % (name, "moving" if frame else "at rest", "taken away" if off else "left"),
+                      g.closed == (len(keys) == 2) and gone == shown[:off] and last and g.whole(), (g.closed, shown[:1], gone, g.out[-200:]))
+                g.close() if not g.closed else os.waitpid(g.pid, 0)
 
         for name, kw in (("a terminal without pictures", dict(pictures=False)), ("a terminal that answers nothing", dict(answers=False)),
                          ("an answer after 400 ms", dict(late=0.4)), ("tmux", dict(TMUX="/tmp/x,1,0")), ("TERM=screen-256color", dict(TERM="screen-256color")), ("SSH, auto", dict(SSH_CONNECTION="a b c d")), ("NO_COLOR", dict(NO_COLOR="1")),
@@ -2623,7 +2640,7 @@ def welcome_owl():
         os.waitpid(pid, 0)
 
     def plain(b):
-        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+        return re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", b)
 
     def owls(rows):
         """How many whole owls the rows hold, and how many begun ones."""
@@ -2950,17 +2967,17 @@ def todo_hidden():
     out[0] = b""
     os.write(fx, b"\x14")  # Ctrl-T
     seen = until("☰ 1/3", 2.0)
-    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
+    plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0])
     check("Ctrl-T while working: count on the timer line, no pinned rows", seen and "► fix tokenize".encode() not in plain, plain[-300:])
     out[0] = b""
     until("hidden done")
-    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
+    plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0])
     check("hidden: a todo call prints one line, not the list", re.search(r" · plan +add a test +2 of 3 done · Ctrl-T", plain.decode()) and "► add a test".encode() not in plain, plain[-400:])
     back_at_prompt(fx, out, d, out[0].find(b"hidden done"))
     out[0] = b""
     os.write(fx, b"\x14")
     plain_ok = until("add a test")
-    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0])
+    plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0])
     check("Ctrl-T at the prompt shows the checklist again", plain_ok and "✓ read the parser".encode() in plain, plain[-300:])
     os.kill(px, signal.SIGKILL)
     os.waitpid(px, 0)
@@ -3066,7 +3083,7 @@ def sub_tokens():
     until("parent done")
     until("\u219150.3k \u21935.0k", 2)
     # the lines that name the model: the subagent's own line shows its share alone
-    marks = sorted(set(re.findall(r"fake-model[^\r\n]*(\u2191[0-9.k]+ \u2193[0-9.k]+)", re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf8", "replace"))))
+    marks = sorted(set(re.findall(r"fake-model[^\r\n]*(\u2191[0-9.k]+ \u2193[0-9.k]+)", re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf8", "replace"))))
     check("status line: a subagent's tokens count (100 + 50,000 + 200 in, 1 + 5,000 + 2 out)", marks[-1:] == ["\u219150.3k \u21935.0k"], marks)
     os.kill(px, signal.SIGKILL)
     os.waitpid(px, 0)
@@ -3086,7 +3103,7 @@ def grid(data, rows, cols):
     while i < len(s):
         c = s[i]
         if c == "\x1b":
-            m = re.match(r"\x1b\[([?0-9;]*)([A-Za-z])", s[i:])
+            m = re.match(r"\x1b\[([?<>=0-9;]*)([A-Za-z])", s[i:])
             if s[i:i + 2] == "\x1bM":
                 if y == 0:
                     g.pop(end - 1)
@@ -3193,7 +3210,7 @@ def sub_view():
         out[0] = b""
         end = time.time() + 3
         while True:
-            line = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+            line = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
             counted = re.search(r"WORKING  step \d · ◆ 1 subagent running · ← ─", line) is not None
             if counted or time.time() > end:
                 break
@@ -3306,7 +3323,7 @@ class Tui:
         return False
 
     def plain(self):
-        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", self.out).decode("utf-8", "replace")
+        return re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", self.out).decode("utf-8", "replace")
 
     def reqs(self):
         return [json.loads(x) for x in log_lines(self.log)] if os.path.exists(self.log) else []
@@ -4448,6 +4465,23 @@ def cuts():
 cuts()
 
 
+def narrow_code():
+    """43 columns, a phone: rows of code end between words, further in than their first, none wider than the window."""
+    code = 'gh auth login --insecure-storage   # HTTPS, skip the SSH-key prompt\n  AWL_SANDBOX_HOME="$HOME/.config/gh" awl'
+    for args in ((), ("--full",)):
+        x = Tui([{"content": f"```bash\n{code}\n```\n```\n- a previous session stopped here, and this one goes on\n```\nthe end"}], cols=43, rows=30, args=args)
+        x.send("go\r")
+        x.seen("the end") if args else x.until("the end")
+        rows = [r.rstrip() for r in (x.view() if args else x.plain().replace("\r", "").split("\n"))]
+        at = next((i for i, r in enumerate(rows) if r.startswith("     gh auth login")), 0)
+        got = "\n".join(rows[at:at + 7])
+        check("43 columns%s: code breaks between words" % " ".join(("",) + args), "     gh auth login --insecure-storage\n" in got and re.search(r"^ {5,7}# HTTPS, skip the SSH-key prompt$", got, re.M) and re.search(r"^     - a previous session stopped here,( and)?\n       (and )?this one goes on$", "\n".join(rows), re.M) and all(len(r) <= 43 for r in rows[at:at + 7]), rows)
+        x.close()
+
+
+narrow_code()
+
+
 def job_wake():
     """A background job that finishes while the prompt sits empty wakes the model at once; with a draft
     being typed it waits for that prompt instead. A key in its notice is withheld either way."""
@@ -4494,8 +4528,8 @@ def job_wake():
         until("› ")
         os.write(fx, b"go\r")
         check("background job's exit at an empty prompt: the model hears it and answers, nothing typed",
-              until("started A") and until("job 1 ", 6) and until("heard A", 4), re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
-        said = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+              until("started A") and until("job 1 ", 6) and until("heard A", 4), re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
+        said = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("…on the screen a row when it starts and one when it ends, none of the sentences meant for the model",
               re.search(r" & run      sleep 1\.5; : \[REDACTED\] +job 1 in the background", said) and re.search(r" ✓ job 1    sleep 1\.5; : \[REDACTED\] +exit 0 +[12]\.\ds", said)
               and key not in said and "[background" not in said and "do not sleep or poll" not in said, said[-900:])
@@ -4508,7 +4542,7 @@ def job_wake():
         time.sleep(2.5)  # job B has exited by now
         held = b"heard B" not in out[0]
         os.write(fx, b"\r")
-        check("…with a draft being typed it does not wake: the notice goes with that prompt", held and until("heard B", 5), re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
+        check("…with a draft being typed it does not wake: the notice goes with that prompt", held and until("heard B", 5), re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")[-400:])
         told = [m["content"] for m in json.loads(log_lines(lg)[-1])["messages"] if m["role"] == "user" and "exited with code 0" in m["content"]]
         check("…and a credential in either notice is withheld from the model", len(told) == 2 and all("[REDACTED]) exited" in t and key not in t for t in told), told)
     finally:
@@ -4547,7 +4581,7 @@ class Screen:
                 i += 2
                 continue
             if c == "\x1b":
-                m = re.match(r"\x1b\[([?0-9;]*)([A-Za-z])", s[i:])
+                m = re.match(r"\x1b\[([?<>=0-9;]*)([A-Za-z])", s[i:])
                 if not m:
                     i += 1
                     continue
@@ -4610,7 +4644,7 @@ def narrow_picker():
 
     try:
         until("› ")
-        plain = re.sub(rb"\x1b[\]_][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        plain = re.sub(rb"\x1b[\]_][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("welcome at 50 columns: no row wider than the terminal", max(len(l) for l in plain.split("\r\n")) <= 50, plain)
         time.sleep(0.3)
         out[0] = b""
@@ -4710,7 +4744,7 @@ def think_levels():
     json.dump([{"reasoning": first, "tool_calls": [{"name": "bash", "arguments": {"command": "true"}}], "pace": 0.01},
                {"reasoning": second, "content": "levels done", "pace": 0.01}], open(sp, "w"))
     words = set(first.split()) | set(second.split())
-    strip = lambda b: re.sub(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[A-Za-z]", "", b.decode("utf-8", "replace"))  # titles too
+    strip = lambda b: re.sub(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?<>=]*[A-Za-z]", "", b.decode("utf-8", "replace"))  # titles too
     for view in ("full", "off", "ctrl-o"):
         srv_t = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), sp], stdout=subprocess.PIPE)
         port_t = srv_t.stdout.readline().decode().strip()
@@ -4876,7 +4910,7 @@ class Term:
 
     def feed(self, data):
         data = self.cut + data
-        self.cut = re.search(rb"(?:\x1b(?:\[[?0-9;]*[ -/]*|\][^\x07\x1b]*\x1b?)?|[\xc0-\xf7][\x80-\xbf]{0,2})?$", data).group(0)
+        self.cut = re.search(rb"(?:\x1b(?:\[[?<>=0-9;]*[ -/]*|\][^\x07\x1b]*\x1b?)?|[\xc0-\xf7][\x80-\xbf]{0,2})?$", data).group(0)
         if self.cut[:1] >= b"\xc0" and len(self.cut) >= (2 if self.cut[0] < 0xe0 else 3 if self.cut[0] < 0xf0 else 4):
             self.cut = b""
         s = data[:len(data) - len(self.cut)].decode("utf-8", "replace")
@@ -4884,7 +4918,7 @@ class Term:
         while i < len(s):
             ch = s[i]
             if ch == "\x1b":
-                m = re.match(r"\x1b(\[[?0-9;]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)", s[i:], re.S)
+                m = re.match(r"\x1b(\[[?<>=0-9;]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)", s[i:], re.S)
                 seq = m.group(1)
                 i += 1 + len(seq)
                 self.wraps = seq == "[?7h" or self.wraps and seq != "[?7l"
@@ -5716,7 +5750,7 @@ def forming_view():
     while b"formed ok" not in out and time.time() < end:
         if select.select([f9], [], [], 0.05)[0]:
             out += os.read(f9, 65536)
-    plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out)
+    plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out)
     check("forming tool call: name and size on the live line", re.search(r"► write +… +\d+ KB".encode(), plain) is not None, plain[-300:])
     check("forming tool call: reasoning folded before it", -1 < plain.find(" · thought  ".encode()) < plain.find("► write".encode()), plain[:300])
     check("forming tool call: the call still runs", os.path.exists(os.path.join(d, "big.html")) and b"formed ok" in out, plain[-200:])
@@ -5774,7 +5808,7 @@ def full_screen():
                 break
         return False
 
-    check("--full enters the alternate screen with wheel reports", until("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h"), out[0][:120])
+    check("--full enters the alternate screen with wheel reports", until("\x1b[?1049h\x1b[>4;1m\x1b[=5u\x1b[?1000h\x1b[?1002h\x1b[?1006h"), out[0][:120])
     on_last = lambda: re.search(rb"\x1b\[24;1H\x1b\[0m\x1b\[K   \x1b\[[0-9;]*mfake-model", out[0]) is not None
     end = time.time() + 5
     while not on_last() and time.time() < end:
@@ -5828,7 +5862,7 @@ def full_screen():
     check("copy on select: a drag on the input row copies nothing", b"\x1b]52;" not in out[0], osc52())
     out[0] = b""
     os.write(f7, b"\x07")  # Ctrl-G: the editor ($EDITOR=true) gets the mouse back, awl takes it again after
-    check("Ctrl-G in full screen: drag reports off for the editor and on again after", until("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h") and b"\x1b[?1000l\x1b[?1002l\x1b[?1006l" in out[0], out[0][:200])
+    check("Ctrl-G in full screen: drag reports off for the editor and on again after", until("\x1b[?1049h\x1b[>4;1m\x1b[=5u\x1b[?1000h\x1b[?1002h\x1b[?1006h") and b"\x1b[?1000l\x1b[?1002l\x1b[?1006l" in out[0], out[0][:200])
     out[0] = b""
     os.write(f7, b"/full\r")
     check("/full leaves: transcript printed on the normal screen", after_leave("row 60") and b"short reply" in out[0].split(b"\x1b[?1049l", 1)[1], out[0][-200:])
@@ -6070,7 +6104,7 @@ def tui_part(proj, base, quick_url, slow_url, sess, bg, session_of, live, wait_s
         return pat.encode() in out[0]
 
     def plain():
-        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        return re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
 
     check("status line counts agents that need you", until("? 1 needs you", 10), repr(plain()[-1500:]))
     out[0] = b""
@@ -6545,7 +6579,7 @@ def steps_open():
     check("steps fold: a failure keeps its row", s.sees("turn over", "run      exit 3") and not s.row("+ 1 command"), s.rows())
     at = len(s.out)
     s.end()
-    left = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", s.out[at:].split(b"\x1b[?1049l")[-1]).decode()
+    left = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", s.out[at:].split(b"\x1b[?1049l")[-1]).decode()
     check("steps fold: leaving full screen prints them open", all(x in left for x in ("- 2 commands, 2 thoughts", "echo one", "A quick look.", "echo two", "exit 3")) and "+ 2 commands" not in left, left)
 
 
@@ -8524,7 +8558,7 @@ def prompt_commands():
         n = len(log_lines(lg))
         os.write(f, b"/init\r")
         until("on it", 10)
-        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/init: one line says what it does before the request",
               re.search(r"› /init\r*\n\r*\n   /init \u00b7 write AGENTS\.md \(creates it\) \u00b7 /expand shows the prompt\r*\n", plain) and "Write AGENTS.md" not in plain, plain[-800:])
         check("/init still sends its prompt", len(log_lines(lg)) == n + 1 and last_user().startswith("Write AGENTS.md at the project root") and last_user().endswith("what you wrote or changed."), last_user()[-200:])
@@ -8549,7 +8583,7 @@ def prompt_commands():
         os.write(f, b"/help\r")
         check("/help lists prompt commands", until("/fixit") and until("/review") and until("/init"), out[0][-400:])
         until("session /")
-        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
+        plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace")
         check("/help: a prompt command's description beside its name", re.search(r"^  /fixit +fix one thing\r?$", plain, re.M), plain[-600:])
         check("/help: a skill's folded description beside its name", re.search(r"^  /skill:tdd +Write the failing test first\.\r?$", plain, re.M), plain[-600:])
         check("/help: escapes in a skill's or a project prompt's description reach the terminal as ?",
@@ -8651,7 +8685,7 @@ def skill_anywhere():
         return users()[-1] if count() == n + 1 else f"{count() - n} requests"
 
     def shown():
-        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").replace("\r", "")
+        return re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]).decode("utf-8", "replace").replace("\r", "")
 
     def pasted(s):
         return "\x1b[200~" + s + "\x1b[201~"
@@ -8904,7 +8938,7 @@ skill_anywhere()
 def typed_while_busy():
     """What a person types during a turn is sent or run, in the order it was typed, whatever kind it is; a byte 0xFF
     stays itself (U+FFFD in a request) and the mark of a pasted slash leaves awl nowhere; edited pasted text loads no skill."""
-    csi = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
+    csi = re.compile(rb"\x1b\[[0-9;?<>=]*[A-Za-z]")
     d = tempfile.mkdtemp()
     home = os.path.join(d, "home")
     block = {}
@@ -9297,7 +9331,7 @@ def context_prompt():
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
         os.close(f)
-        plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out).decode("utf-8", "replace")
+        plain = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out).decode("utf-8", "replace")
         m = re.search(r"system prompt: (.*?)\s*\r?\n", plain)
         return m.group(1) if m else plain[-400:]
 
@@ -9363,7 +9397,7 @@ def glimmer_profile():
         return plain(out)
 
     def plain(b):
-        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+        return re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", b)
 
     def seen(r):
         s = r["messages"][0]["content"]
@@ -9447,7 +9481,7 @@ def effort_command():
         return plain(out)
 
     def plain(b):
-        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b)
+        return re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", b)
 
     try:
         run([("/effort", "effort: low (AWL_REASONING=low"), ("one", "reply 0."), ("/effort high", "effort: high (/effort high for this session"),
@@ -9501,7 +9535,7 @@ def effort_refused():
     base = {k: v for k, v in env.items() if k not in ("AWL_SYSTEM", "AWL_PROFILE", "AWL_REASONING", "AWL_MODEL")}
 
     def plain(b):
-        return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", b).decode("utf-8", "replace")
+        return re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", b).decode("utf-8", "replace")
 
     def run(steps, *args, **extra):
         pid, f = pty.fork()
@@ -9608,7 +9642,7 @@ def switched_head():
 
         def until(pat):
             out, end = b"", time.time() + 10
-            while time.time() < end and pat not in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out):
+            while time.time() < end and pat not in re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out):
                 if select.select([f], [], [], 0.05)[0]:
                     out += os.read(f, 65536)
         until("\u203a ".encode())
@@ -9774,7 +9808,7 @@ def settings_not_lockable():
         while "› ".encode() not in out and time.time() < end:
             if select.select([f], [], [], 0.05)[0]:
                 out += os.read(f, 1 << 20)
-        text = " ".join(re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out).decode(errors="replace").split())
+        text = " ".join(re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out).decode(errors="replace").split())
         check("settings that cannot be kept from commands: the TUI says at the start that none runs, and why",
               "write and edit do not run here: " + d + "/.config is a link in a folder commands can write." in text
               and "Start awl in your project's folder instead, for example: cd ~/code/NAME && awl" in text, text[-500:])
@@ -9951,7 +9985,7 @@ def session_prefixes():
         if ASKS.encode() not in out[0]:
             return ""
         until(b"(Auto mode)")
-        q = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out[0].decode(errors="replace"))
+        q = re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", out[0].decode(errors="replace"))
         out[0] = b""
         time.sleep(READ)
         os.write(f, (key or "n").encode())
@@ -9990,7 +10024,7 @@ def diff_without_a_commit():
     s.until("\0", 0.3)
     s.say("/diff", " changed")
     s.until("\0", 0.3)
-    got = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", s.out.decode("utf-8", "replace"))
+    got = re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", s.out.decode("utf-8", "replace"))
     check("/diff before the first commit shows what is staged and what is not", all(x in got for x in ("+staged line", "+then changed", "+not added", "3 files changed")) and "first" not in got, got[-900:])
     s.end("kill")
 
@@ -10018,7 +10052,7 @@ exec {shutil.which("git")} "$@"
             open(b + "/ran", "w").close()
             s.say("/diff", " changed")
             s.until("\0", 0.3)
-            text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", s.out.decode("utf-8", "replace")).replace("\r", "")
+            text = re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", s.out.decode("utf-8", "replace")).replace("\r", "")
             return sorted(text[text.find("diff --git"):text.find(" changed")].split("\n")), len(open(b + "/ran").readlines())
 
         index = open(s.d + "/.git/index", "rb").read()
@@ -10303,8 +10337,11 @@ def pastes():
         at_prompt(tag + "unbracketed 81 KB", [big.replace("\n", "\r").encode()], big, args=args)
         at_prompt(tag + "an end marker inside the pasted text does not send what follows it", [P0 + b"one\r" + P1 + b"two\rthree" + P1], "one\ntwo\nthree", args=args)
         at_prompt(tag + "nor does a newline right before a stray end marker", [P0 + b"one\r" + P1 + b"two\r" + P1], "one\ntwo", args=args)
-        # kitty's keyboard protocol and xterm's modifyOtherKeys are never switched on, and their keys are not text if they come
-        s, screen = at_prompt(tag + "CSI u / modifyOtherKeys keys insert nothing", [b"a\x1b[118;6u\x1b[13;2u\x1b[27;6;86~\x1b[2;5~b"], "ab", args=args)
+        # Shift-Enter, as kitty's keyboard protocol and xterm's modifyOtherKeys name it, is a new line and sends nothing
+        at_prompt(tag + "Shift-Enter is a new line (CSI u, modifyOtherKeys, cut in two)", [b"one\x1b[13;2utwo", b"\x1b[27;2;13~three\x1b[13;", b"2ufour"], "one\ntwo\nthree\nfour", args=args)
+        at_prompt(tag + "the same bytes inside a paste are text", [P0 + b"a\x1b[13;2ub" + P1], "a[13;2ub", args=args)
+        # the other keys of these protocols are not text
+        s, screen = at_prompt(tag + "CSI u / modifyOtherKeys keys insert nothing", [b"a\x1b[118;6u\x1b[27;6;86~\x1b[2;5~b"], "ab", args=args)
     # --full takes the mouse (wheel reports), so the terminal no longer pastes on a middle click: say how
     s.out = b""
     s.send(b"\x1b[<1;10;5M\x1b[<1;10;5m")
@@ -10323,7 +10360,17 @@ def pastes():
     s2 = session()
     s2.until("› ")
     whole = s2.out
-    check("paste: bracketed paste is asked for, no keyboard protocol is", b"\x1b[?2004h" in whole and re.search(rb"\x1b\[[>=][0-9;]*u|\x1b\[>4;[0-9]*m", whole) is None, whole[:200])
+    check("paste: bracketed paste is asked for, and Shift-Enter as a key of its own", b"\x1b[?2004h" in whole and b"\x1b[>4;1m\x1b[=5u" in whole, whole[:200])
+    s2.out = b""
+    s2.send([b"x", b"\x1b[99;5u"], 0.05)  # Ctrl-C as kitty names it: clears the line
+    s2.idle()
+    check("keys: Ctrl-C by its name in kitty's protocol clears the line", s2.enter(0.5) is None and s2.alive(), s2.out[-200:])
+    s2.send(b"\x1b[100;5u")  # Ctrl-D quits
+    s2.until("\x1b[?2004l", 2)
+    check("keys: on exit the terminal has its keys back", s2.out.rfind(b"\x1b[=0u\x1b[>4m") > s2.out.rfind(b"\x1b[=5u"), s2.out[-200:])
+    s2.close()
+    s2 = session()
+    s2.until("› ")
 
     # a picker: pasted text filters, its newline picks nothing
     s2.send(b"/\t")
@@ -10965,6 +11012,26 @@ def paste_items():
     check("Tab opens it: its text is in the prompt", "   log line 83 of the build, /tdd" in s and s[[i for i, r in enumerate(s) if r][-2]] == "    two" and "pasted text" not in "".join(s), s)
     u = t.enter()
     check("... and is sent as it was pasted, its /tdd loads nothing", u == "one " + log + " two", u[:200])
+    t.type("one ", pasted(log), "\t")
+    s = t.rows_()[0]
+    check("an opened paste: the line under it says that Tab closes it", s[-1] == "   Tab closes the pasted text", s)
+    t.type(LEFT * 40, "\t")
+    s = t.rows_()[0]
+    check("... Tab in its text makes it an item again", s[0] == " \u203a one " + item and s[1].startswith("   Tab opens the pasted text"), s)
+    t.type("\t", BACK)
+    s = t.rows_()[0]
+    check("... and not once the text is changed", "closes" not in s[-1], s)
+    t.type("\x03", pasted(log), "\t", "\t", " end")
+    u = t.enter()
+    check("... opened and closed, it is sent as it was pasted", u == log + " end", u[:200])
+    w = Prompt([{"delay": 1.5, "content": "SLOW"}])
+    w.type("go", ENTER, wait=0.2)
+    w.type("one ", pasted(log), "\t")
+    w.until("Tab closes the pasted text")
+    s = w.rows_()[0]
+    w.type("\t")
+    check("... one opened while awl works closes at the prompt after it", s[-1] == "   Tab closes the pasted text" and w.line() == " \u203a one " + item, (s, w.line()))
+    w.close()
     for name, text, long_ in (("10 lines", "x\n" * 9 + "x", False), ("10 lines and a line end", "x\n" * 10, False), ("11 lines", "x\n" * 10 + "x", True),
                               ("1,000 characters", "\u4e16" * 1000, False), ("1,001 characters", "\u4e16" * 1001, True)):
         t.type("\x03", pasted(text))
@@ -11102,7 +11169,7 @@ def prompt_folds():
     t.type(pasted(text(9)))
     n = len(t.out)
     t.enter()
-    s = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", t.out[n:]).decode("utf-8", "replace").replace("\r", "")
+    s = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", t.out[n:]).decode("utf-8", "replace").replace("\r", "")
     check("NO_COLOR: the same rows", "\n".join(bar + x for x in text(6).split("\n") + [more(3, 1)]) + "\n" in s and "line 07" not in s, s[:400])
     t.close()
 
@@ -11156,7 +11223,7 @@ def prompt_folds():
     check("... also after the window became narrower", has(s, "line 07"), s)
     n = len(t.out)
     t.type("/full\r", wait=0.4)
-    left = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", t.out[n:].split(b"\x1b[?1049l", 1)[-1])
+    left = re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", t.out[n:].split(b"\x1b[?1049l", 1)[-1])
     check("leaving full screen prints it folded, with the number for /expand", button.encode() in left and b"Show less" not in left and b"line 07" not in left and b"reply 39" in left, left[:900])
     t.close()
 
@@ -12467,7 +12534,7 @@ def log_on_a_terminal():
 def approvals():
     """Whoever is asked sees all of what they are asked about: at the TUI's question, inline and --full, and for a background agent."""
     bash = lambda c, **more: {"tool_calls": [{"name": "bash", "arguments": dict(command=c, **more)}]}
-    sgr_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+    sgr_re = re.compile(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 
     class Term:
         """awl in a terminal of `rows` x `cols`; a thread reads what it writes."""
@@ -14190,7 +14257,7 @@ def question_texts():
         for l in t.out[t.out.rfind(b"\x1b[?2026h", 0, t.out.find(b"stop the task")):].decode("utf-8", "replace").replace("\x1b[B", "\n").split("\n"):
             if "\u258c" in l:
                 bare = re.sub(r"\x1b\[(\d+)X", lambda m: " " * int(m.group(1)), l)
-                ends[len(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", bare).rstrip("\r"))] = l
+                ends[len(re.sub(r"\x1b\[[0-9;?<>=]*[A-Za-z]", "", bare).rstrip("\r"))] = l
         tinted = {n for n, l in ends.items() if "48;2;" in l}
         check("a question's block and its change's tints end at the same column in %d columns" % cols, tinted == {min(cols - 1, 103)}, ends)
         t.close()
@@ -14997,7 +15064,7 @@ def after_fg():
             got.append(("fg%s: ... Herdr is told each time" % how, h.until(["idle"] + ["working"] * (n + 1), 3), h.states()))
             got.append(("fg%s: ... focus reports and the title are asked for again" % how, b"\x1b[?1004h" in t.out and "\x1b]2;\u22ef ".encode() in t.out, t.out[-300:]))
             if full:
-                got.append(("fg --full: ... the alternate screen and the mouse too, and the screen is drawn", b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h" in t.out and b"WORKING" in t.out, t.out[-300:]))
+                got.append(("fg --full: ... the alternate screen and the mouse too, and the screen is drawn", b"\x1b[?1049h\x1b[>4;1m\x1b[=5u\x1b[?1000h\x1b[?1002h\x1b[?1006h" in t.out and b"WORKING" in t.out, t.out[-300:]))
             else:
                 rows = [r for r in rows_of(t.out, 30, 100) if r]
                 got.append(("fg: ... what the shell wrote stays, and the live rows are under it", rows[0].endswith("fg") and any("WORKING" in r for r in rows[1:]), rows))

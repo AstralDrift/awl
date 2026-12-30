@@ -113,10 +113,23 @@ fn width(high: usize) usize {
     return std.math.clamp((high * cell[1] * 160 + cell[0] * 54) / (cell[0] * 108), high, high * 4);
 }
 
+var painted = false;
+
 pub fn paint(b: *Buf, t: usize, up: usize) void {
+    painted = true;
     b.print("\x1b[?2026h\x1b7\x1b[{d}A\r", .{up});
     send(b, t - 1, palette(), number(), 0, rows);
     b.add("\x1b8\x1b[?2026l");
+}
+
+pub fn takeOff(b: *[48]u8) []const u8 {
+    if (!painted) return "";
+    painted = false;
+    return remove(b, number());
+}
+
+fn remove(b: *[48]u8, name: u32) []const u8 {
+    return std.fmt.bufPrint(b, "\x1b_Ga=d,d=I,q=2,i={d}\x1b\\", .{name}) catch unreachable;
 }
 
 const corner_rows = 3;
@@ -144,7 +157,7 @@ pub fn hide() []const u8 {
     const S = struct {
         var b: [48]u8 = undefined;
     };
-    return std.fmt.bufPrint(&S.b, "\x1b_Ga=d,d=I,q=2,i={d}\x1b\\", .{number() + 1}) catch unreachable;
+    return remove(&S.b, number() + 1);
 }
 
 test "every picture is a whole PNG in one small packet, with dark pupils on any ground" {

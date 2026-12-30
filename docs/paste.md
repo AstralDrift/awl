@@ -43,6 +43,8 @@ answers with the keys that paste text. awl asks for
 - The model gets the whole text where the item stands, byte for byte (but for the control bytes above).
 - The cursor steps over it as one character. One Backspace after it, or Delete before it, removes it.
 - Tab beside it opens it: its text is in the prompt, to read or change. It stays pasted text.
+- Tab again, with the cursor in that text or right after it, closes it: it is an item again. The line under the prompt
+  says so while it can. Text that you changed does not close, and of several opened items only the last one does.
 - Ctrl-G opens the prompt with the whole text in it. An item you leave as it is there is an item again. When the prompt holds pasted text, only its first word
   still counts as typed after a change in the editor.
 - ↑ and Ctrl-R bring it back as an item. So do `/rewind` and Esc Esc.
@@ -92,8 +94,9 @@ every `@file`. To send only the path of a file, delete the `@`.
   and the kernel turns an Enter typed then into a newline.
 - **Esc arriving more than 30 ms before the `[200~` of its own marker** (a stalled connection):
   the Esc is taken as the key. What follows is still a paste.
-- No keyboard protocol is switched on (no `CSI > u`, no modifyOtherKeys), so Ctrl-Shift-V never
-  reaches awl as a key when the terminal binds it to paste.
+- **Ctrl-Shift-V where the terminal does not bind it to paste** does nothing. awl asks the terminal to name such keys
+  (kitty's keyboard protocol and xterm's modifyOtherKeys, for Shift-Enter); a key the terminal binds to paste
+  still pastes and never reaches awl.
 
 ## If pasting does not work: capture what the terminal sends
 

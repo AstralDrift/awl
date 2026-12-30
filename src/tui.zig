@@ -50,6 +50,7 @@ fn setMode(signals: bool) void {
     _ = linux.ioctl(sys.stdin, linux.T.CSETS, @intFromPtr(&t));
     mode_set = t;
     out("\x1b[?2004h"); // bracketed paste, asked for again each time: the shell turns it off around Ctrl-Z and fg
+    out(terminal.keysOn());
 }
 
 fn leave() void {
@@ -61,6 +62,7 @@ fn leave() void {
 pub fn restore() void {
     herdr.release();
     if (!have_orig) return;
+    terminal.asks = false;
     terminal.away = false;
     const front = terminal.inFront();
     if (!front) {
@@ -72,21 +74,21 @@ pub fn restore() void {
     if (callview.on) callview.close();
     leaveFull();
     selcopy.stop();
-    ui.sceneEnd();
+    owlOff();
     settle(false);
     terminal.lend();
     sys.event = null;
     reports = false;
     if (front) {
         _ = linux.ioctl(sys.stdin, linux.T.CSETSW, @intFromPtr(&orig));
-        out("\x1b[?2004l");
+        out(terminal.keys_off ++ "\x1b[?2004l");
     }
     out("\x1b[?1004l\x1b[?25h\x1b[0m");
     if (title_on) out("\x1b[23;2t"); // the title the terminal had before
     title_on = false;
 }
 
-const everything_off = "\x1b\\\x1b[?2026l\x1b7\x1b[r\x1b8\x1b[?1049l" ++ screen.mouse_off ++ "\x1b[?2004l\x1b[?1004l\x1b[?7h\x1b[?25h\x1b]8;;\x1b\\\x1b[0m\r\n\x1b[J";
+const everything_off = "\x1b\\\x1b[?2026l\x1b7\x1b[r\x1b8\x1b[=0u\x1b[>4m\x1b[?1049l" ++ screen.mouse_off ++ "\x1b[?2004l\x1b[?1004l\x1b[?7h\x1b[?25h\x1b]8;;\x1b\\\x1b[0m\r\n\x1b[J";
 
 pub fn everythingOff() void {
     if (!have_orig or !terminal.inFront()) return;
@@ -167,7 +169,7 @@ fn setStop(handler: @FieldType(linux.Sigaction, "handler")) void {
 
 fn stopping(_: linux.SIG) void {
     const ours = reports and linux.getpid() == stop_pid and terminal.inFront();
-    if (ours) tell("\x1b[?1004l\x1b[?2004l", screen.mouse_off);
+    if (ours) tell(terminal.keys_off ++ "\x1b[?1004l\x1b[?2004l", screen.mouse_off);
     const stops = terminal.stops;
     setStop(.{ .handler = linux.SIG.DFL });
     _ = linux.kill(linux.getpid(), .TSTP);
@@ -175,7 +177,7 @@ fn stopping(_: linux.SIG) void {
     linux.sigaddset(&set, .TSTP);
     _ = linux.sigprocmask(linux.SIG.UNBLOCK, &set, null);
     setStop(.{ .handler = &contain.handler(stopping) });
-    if (ours and terminal.stops == stops) tell("\x1b[?1004h\x1b[?2004h", screen.mouse_on);
+    if (ours and terminal.stops == stops) tell(if (terminal.keysOn().len > 0) terminal.keys_on ++ "\x1b[?1004h\x1b[?2004h" else "\x1b[?1004h\x1b[?2004h", screen.mouse_on);
 }
 
 fn tell(s: []const u8, mouse: []const u8) void {
@@ -190,7 +192,8 @@ fn tell(s: []const u8, mouse: []const u8) void {
 fn enterFull() void {
     if (screen.on) return;
     rewrap.forget();
-    out("\x1b[?1049h" ++ screen.mouse_on ++ "\x1b[H\x1b[2J");
+    terminal.enterAlt(out);
+    out(screen.mouse_on ++ "\x1b[H\x1b[2J");
     screen.on = true;
     ui.redraw = &fullDraw;
 }
@@ -203,7 +206,8 @@ fn leaveFull() void {
     screen.on = false;
     ui.redraw = null;
     out(vector.hide());
-    out(screen.mouse_off ++ "\x1b[r\x1b[?25h\x1b[?1049l");
+    out(screen.mouse_off ++ "\x1b[r\x1b[?25h");
+    terminal.leaveAlt(out);
     const t = screen.all();
     out(t);
     if (t.len > 0 and t[t.len - 1] != '\n') out("\r\n");
@@ -674,6 +678,12 @@ fn owlEnd() void {
     play = null;
 }
 
+fn owlOff() void {
+    ui.sceneEnd();
+    var b: [48]u8 = undefined;
+    if (herdr.inPane()) out(vector.takeOff(&b));
+}
+
 fn owlAnswer() void {
     if (!look.graphics_said) return;
     look.graphics_said = false;
@@ -823,7 +833,10 @@ fn footer(b: *Buf, w: usize) void {
         b.print("{s}esc again to rewind{s}", .{ ui.sty(.live), ui.plain() });
         return;
     }
-    if (!ui.busy) if (editor) |ed| if (ed.input().itemBeside()) |at| {
+    if (!ui.busy) if (editor) |ed| if (ed.input().canClose()) {
+        b.print("{s}{s}{s}", .{ ui.sty(.live), cutCols("Tab closes the pasted text", w -| indent.len), ui.plain() });
+        return;
+    } else if (ed.input().itemBeside()) |at| {
         const large = agent.ctx_limit > 0 and at[1] - at[0] > agent.ctx_limit;
         const hint = if (large) "Ctrl-F keeps it as a file, read in parts · Tab opens it" else if (at[1] == ed.cur) "Tab opens the pasted text · Backspace removes it" else "Tab opens the pasted text";
         b.print("{s}{s}{s}", .{ ui.sty(.live), cutCols(hint, w -| indent.len), ui.plain() });
@@ -927,7 +940,10 @@ fn bgUsage(o: *Buf) void {
 /// unsent draft in the editor.
 fn runAgent(ed: *Editor) void {
     hist = &ed.hist;
-    if (ed.preset > 0) keepDraft(ed.text[0..ed.preset]);
+    if (ed.preset > 0) {
+        draft_opened = ed.opened;
+        keepDraft(ed.text[0..ed.preset]);
+    }
     ed.preset = 0;
     showDraft();
     ta_paste = ta_paste or ed.pasting;
@@ -979,6 +995,8 @@ fn runAgent(ed: *Editor) void {
     for ([_][]const u8{ if (n > 0 and draft_n > 0) "\n" else "", draft_mem[0..draft_n] }) |part| {
         const k = @min(part.len, ed.text.len - n);
         @memcpy(ed.text[n .. n + k], part[0..k]);
+        ed.opened = draft_opened;
+        ed.opened.at += n;
         n += k;
     }
     ed.preset = n;
@@ -1015,8 +1033,8 @@ fn runEditor(path: [:0]const u8, what: []const u8, in_turn: bool) bool {
     if (in_turn and !screen.on) ui.takeDown();
     // the editor gets the terminal as we found it
     reports = false;
-    out("\x1b[?2004l\x1b[?1004l");
     rewrap.forget();
+    out(terminal.keys_off ++ "\x1b[?2004l\x1b[?1004l");
     if (screen.on) {
         out(vector.hide());
         out(screen.mouse_off);
@@ -1038,7 +1056,10 @@ fn runEditor(path: [:0]const u8, what: []const u8, in_turn: bool) bool {
     setMode(in_turn);
     terminal.takeBack();
     out("\x1b[?1004h");
-    if (screen.on) out("\x1b[?1049h" ++ screen.mouse_on); // the editor may have left the alternate screen
+    if (screen.on) { // the editor may have left the alternate screen
+        terminal.enterAlt(out);
+        out(screen.mouse_on);
+    }
     reports = true;
     const code = (st >> 8) & 0xff;
     if (linux.errno(pid) != .SUCCESS) {
@@ -1118,6 +1139,7 @@ const input_cap = 4 << 20;
 var draft_mem: *[input_cap]u8 = undefined; // these three: lazy mmaps, see bigBuffersLazy
 var draft_n: usize = 0;
 var draft_cur: usize = 0;
+var draft_opened: marked.Opened = .{};
 var draft_folded = Buf.init(2 * input_cap);
 var q_mem: *[input_cap]u8 = undefined;
 
@@ -1819,7 +1841,7 @@ fn key(c: u8) void {
             addDraft("\n");
             paste.cr = true;
         } else queueDraft(),
-        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else if (draftLine().openItem()) {
+        '\t' => if (inBurst(ta_rest, burst_ms)) addDraft("\t") else if (draftLine().toggleItem()) {
             ui.draft_changed = true;
         } else replay.byte('\t'), // completion runs in the editor
         '\n' => if (!after_cr) addDraft("\n"),
@@ -1856,7 +1878,7 @@ fn noteDropped(n: *usize) void {
 
 fn draftLine() marked.Line {
     draft_cur = draft_n;
-    return .{ .text = draft_mem[0 .. draft_mem.len - q_n], .len = &draft_n, .cur = &draft_cur };
+    return .{ .text = draft_mem[0 .. draft_mem.len - q_n], .len = &draft_n, .cur = &draft_cur, .opened = &draft_opened };
 }
 
 fn showDraft() void {
@@ -3120,7 +3142,7 @@ fn takeUp(lent: bool) void {
     if (lent) takenOver();
     setMode(mode_signals);
     if (editor != null) out("\x1b[?1004h");
-    if (screen.on or dash.on or callview.on) out("\x1b[?1049h");
+    if (screen.on or dash.on or callview.on) terminal.enterAlt(out);
     if (screen.on or callview.on) out(screen.mouse_on);
     out(vector.hide());
     if (lent) out("\x1b[?25h");
@@ -3808,7 +3830,7 @@ test "commandOffers: built-ins, prompt commands and skills, by prefix, a whole n
 /// The keys /help lists: what to press, what it does.
 const help_keys = [_][2][]const u8{
     .{ "Enter", "send; while it works, queue a message for its next step" },
-    .{ "Alt-Enter, Ctrl-J", "new line" },
+    .{ "Shift-Enter, Ctrl-J", "new line" },
     .{ "↑ ↓, Ctrl-R", "earlier prompts; Ctrl-R: those containing what you typed" },
     .{ "Tab", "complete; after / or @, pick one; opens a long paste" },
     .{ "/SKILL", "use a skill anywhere; / lists commands or skills" },
@@ -4063,6 +4085,7 @@ const Editor = struct {
     len: usize = 0,
     cur: usize = 0,
     row: usize = 0, // terminal row of the cursor, relative to the prompt's first row
+    opened: marked.Opened = .{},
     hist: Buf = Buf.init(4 << 20), // entries separated by 0
     hpos: ?usize = null, // byte offset of the history entry being shown
     changed: Buf = Buf.init(4 * input_cap),
@@ -4318,6 +4341,7 @@ const Editor = struct {
                 },
                 12 => { // Ctrl-L
                     out(vector.hide());
+                    owlOff();
                     out("\x1b[H\x1b[2J");
                     rewrap.forget();
                     self.up = false;
@@ -4649,7 +4673,7 @@ const Editor = struct {
     }
 
     fn input(self: *Editor) marked.Line {
-        return .{ .text = self.text, .len = &self.len, .cur = &self.cur };
+        return .{ .text = self.text, .len = &self.len, .cur = &self.cur, .opened = &self.opened };
     }
 
     fn dropChoice(self: *Editor) void {
@@ -4685,7 +4709,7 @@ const Editor = struct {
 
     /// Tab after `@part`: complete a file or directory name; list the choices when several.
     fn complete(self: *Editor) void {
-        if (self.input().openItem()) return;
+        if (self.input().toggleItem()) return;
         const s = marked.wordStart(self.text[0..self.len], self.cur);
         var shown = Buf.init(self.cur - s);
         defer shown.free();
