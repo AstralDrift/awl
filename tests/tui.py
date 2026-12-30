@@ -2083,6 +2083,23 @@ def welcome_vector():
         check("vector: after exit the terminal has its modes back", g.closed and g.as_found() and g.out.rstrip().endswith(b"\x1b[23;2t") and b"\x1b[?2004l" in g.out[-60:], g.out[-80:])
         os.waitpid(g.pid, 0)
 
+        for name, keys, kw, off in (("Ctrl-C twice in Herdr", (b"\x03", b"\x03"), dict(HERDR_ENV="1", TERM_PROGRAM="herdr", HERDR_PANE_ID="w1:p1"), 1),
+                                    ("Ctrl-L in Herdr", (b"\x0c",), dict(HERDR_ENV="1", TERM_PROGRAM="herdr", HERDR_PANE_ID="w1:p1"), 1),
+                                    ("Ctrl-C twice elsewhere", (b"\x03", b"\x03"), dict(HERDR_ENV="", TERM_PROGRAM="ghostty"), 0)):
+            for frame in (3, 0):  # while it moves, and at rest
+                g = Glass(d, url, **kw)
+                g.until(lambda: g.pics() >= frame) if frame else g.wait(1.5)
+                for k in keys:
+                    g.keys(k)
+                    g.wait(0.2)
+                g.until(lambda: g.closed, 1)
+                shown = re.findall(rb"\x1b_Ga=T[^;]*,i=(\d+)", g.out)
+                gone = re.findall(rb"\x1b_Ga=d,d=I,q=2,i=(\d+)\x1b\\", g.out)
+                last = g.out.rindex(b"\x1b_Ga=d") > g.out.rindex(g.PIC) if gone else not off
+                check("vector: %s, %s: the owl is %s" % (name, "moving" if frame else "at rest", "taken away" if off else "left"),
+                      g.closed == (len(keys) == 2) and gone == shown[:off] and last and g.whole(), (g.closed, shown[:1], gone, g.out[-200:]))
+                g.close() if not g.closed else os.waitpid(g.pid, 0)
+
         for name, kw in (("a terminal without pictures", dict(pictures=False)), ("a terminal that answers nothing", dict(answers=False)),
                          ("an answer after 400 ms", dict(late=0.4)), ("tmux", dict(TMUX="/tmp/x,1,0")), ("TERM=screen-256color", dict(TERM="screen-256color")), ("SSH, auto", dict(SSH_CONNECTION="a b c d")), ("NO_COLOR", dict(NO_COLOR="1")),
                          ("AWL_WELCOME=text", dict(AWL_WELCOME="text")), ("16 rows", dict(rows=16))):
