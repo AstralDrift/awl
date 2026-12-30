@@ -1672,6 +1672,17 @@ pub fn cellsOf(s: []const u8) usize {
     while (i < s.len) i += step(s, i, &c);
     return c;
 }
+pub fn hasWideCell(s: []const u8) bool {
+    var i: usize = 0;
+    var c: usize = 0;
+    while (i < s.len) {
+        const before = c;
+        i += step(s, i, &c);
+        if (c > before + 1) return true;
+    }
+    return false;
+}
+
 /// The bytes of `s` that fit in `max` columns, cut between characters and outside escape sequences.
 pub fn clipCells(s: []const u8, max: usize) usize {
     var c: usize = 0;

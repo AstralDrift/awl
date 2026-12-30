@@ -35,7 +35,7 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   that ends at the window's edge stays in its row.
 - **Whole words after a resize.** Inline, a narrower window cut the rows of a reply in the middle of a word. When the window has stood
   still for a moment, awl lays out the paragraphs on the screen again, at the prompt and while the model works, without clearing the
-  screen. What has scrolled off stays as the terminal wraps it; full screen (`/full`) wraps the whole conversation
+  screen. In tmux, awl leaves rows that wrapped with double-width characters to the terminal to avoid printing them twice. What has scrolled off stays as the terminal wraps it; full screen (`/full`) wraps the whole conversation
   ([docs/using.md](docs/using.md#the-screen)).
 - **The owl no longer stays on the screen in Herdr after awl ends.** In a pane of Herdr the startup owl stood over the
   shell's prompt after Ctrl-C until you typed `clear`. awl now takes it away when it ends, and on Ctrl-L. In Ghostty and

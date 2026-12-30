@@ -114,6 +114,7 @@ const Line = struct {
         while (it.next()) |r| {
             if (it.peek() == null) break;
             const k = ui.rowsOf(r, cols);
+            if (k > 1 and ui.inTmux() and ui.hasWideCell(r)) return null;
             if (k != ui.rowsOf(withoutLastSpaces(r), cols)) return null;
             n += k;
         }
