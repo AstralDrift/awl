@@ -43,6 +43,8 @@ answers with the keys that paste text. awl asks for
 - The model gets the whole text where the item stands, byte for byte (but for the control bytes above).
 - The cursor steps over it as one character. One Backspace after it, or Delete before it, removes it.
 - Tab beside it opens it: its text is in the prompt, to read or change. It stays pasted text.
+- Tab again, with the cursor in that text or right after it, closes it: it is an item again. The line under the prompt
+  says so while it can. Text that you changed does not close, and of several opened items only the last one does.
 - Ctrl-G opens the prompt with the whole text in it. An item you leave as it is there is an item again. When the prompt holds pasted text, only its first word
   still counts as typed after a change in the editor.
 - ↑ and Ctrl-R bring it back as an item. So do `/rewind` and Esc Esc.

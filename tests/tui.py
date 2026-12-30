@@ -10978,6 +10978,26 @@ def paste_items():
     check("Tab opens it: its text is in the prompt", "   log line 83 of the build, /tdd" in s and s[[i for i, r in enumerate(s) if r][-2]] == "    two" and "pasted text" not in "".join(s), s)
     u = t.enter()
     check("... and is sent as it was pasted, its /tdd loads nothing", u == "one " + log + " two", u[:200])
+    t.type("one ", pasted(log), "\t")
+    s = t.rows_()[0]
+    check("an opened paste: the line under it says that Tab closes it", s[-1] == "   Tab closes the pasted text", s)
+    t.type(LEFT * 40, "\t")
+    s = t.rows_()[0]
+    check("... Tab in its text makes it an item again", s[0] == " \u203a one " + item and s[1].startswith("   Tab opens the pasted text"), s)
+    t.type("\t", BACK)
+    s = t.rows_()[0]
+    check("... and not once the text is changed", "closes" not in s[-1], s)
+    t.type("\x03", pasted(log), "\t", "\t", " end")
+    u = t.enter()
+    check("... opened and closed, it is sent as it was pasted", u == log + " end", u[:200])
+    w = Prompt([{"delay": 1.5, "content": "SLOW"}])
+    w.type("go", ENTER, wait=0.2)
+    w.type("one ", pasted(log), "\t")
+    w.until("Tab closes the pasted text")
+    s = w.rows_()[0]
+    w.type("\t")
+    check("... one opened while awl works closes at the prompt after it", s[-1] == "   Tab closes the pasted text" and w.line() == " \u203a one " + item, (s, w.line()))
+    w.close()
     for name, text, long_ in (("10 lines", "x\n" * 9 + "x", False), ("10 lines and a line end", "x\n" * 10, False), ("11 lines", "x\n" * 10 + "x", True),
                               ("1,000 characters", "\u4e16" * 1000, False), ("1,001 characters", "\u4e16" * 1001, True)):
         t.type("\x03", pasted(text))

@@ -261,10 +261,17 @@ pub fn wordStart(text: []const u8, cursor: usize) usize {
     return s;
 }
 
+pub const Opened = struct {
+    at: usize = 0,
+    len: usize = 0,
+    hash: u64 = 0,
+};
+
 pub const Line = struct {
     text: []u8,
     len: *usize,
     cur: *usize,
+    opened: *Opened,
 
     fn all(self: Line) []u8 {
         return self.text[0..self.len.*];
@@ -285,6 +292,7 @@ pub const Line = struct {
         @memcpy(self.text[cur..][0..s.len], s);
         self.len.* += s.len;
         self.cur.* += s.len;
+        if (cur <= self.opened.at) self.opened.at += s.len;
         return true;
     }
 
@@ -293,6 +301,7 @@ pub const Line = struct {
         @memmove(self.text[a .. len - (b - a)], self.text[b..len]);
         self.len.* -= b - a;
         self.cur.* = a;
+        if (b <= self.opened.at) self.opened.at -= b - a else if (a < self.opened.at) self.opened.* = .{};
     }
 
     pub fn startPaste(self: Line) bool {
@@ -323,7 +332,33 @@ pub const Line = struct {
         self.cut(at[1] - 1, at[1]);
         self.cut(at[0], at[0] + 1);
         self.cur.* = at[1] - 2;
+        const held = self.text[at[0]..self.cur.*];
+        self.opened.* = .{ .at = at[0], .len = held.len, .hash = std.hash.Wyhash.hash(0, held) };
         return true;
+    }
+
+    pub fn canClose(self: Line) bool {
+        const o = self.opened.*;
+        const cur = self.cur.*;
+        if (o.len == 0 or cur < o.at or cur > o.at + o.len or o.at + o.len > self.len.* or self.text.len - self.len.* < 2) return false;
+        if (cur == o.at and wordStart(self.all(), cur) != cur) return false;
+        return std.hash.Wyhash.hash(0, self.text[o.at..][0..o.len]) == o.hash;
+    }
+
+    pub fn closeItem(self: Line) bool {
+        if (!self.canClose()) return false;
+        const o = self.opened.*;
+        self.cur.* = o.at + o.len;
+        _ = self.splice(&.{item});
+        self.cur.* = o.at;
+        _ = self.splice(&.{item});
+        self.cur.* = o.at + o.len + 2;
+        self.opened.* = .{};
+        return true;
+    }
+
+    pub fn toggleItem(self: Line) bool {
+        return self.closeItem() or self.openItem();
     }
 };
 
@@ -352,9 +387,10 @@ const TestLine = struct {
     mem: [8192]u8 = undefined,
     len: usize = 0,
     cur: usize = 0,
+    opened: Opened = .{},
 
     fn line(self: *TestLine) Line {
-        return .{ .text = &self.mem, .len = &self.len, .cur = &self.cur };
+        return .{ .text = &self.mem, .len = &self.len, .cur = &self.cur, .opened = &self.opened };
     }
 
     fn paste(self: *TestLine, text: []const u8) !void {
@@ -399,6 +435,59 @@ test "a long paste is one item: the cursor steps over it, one cut removes it, an
     try t.expect(a.line().openItem() and !a.line().openItem());
     try a.expect("see " ++ log ++ "| now", "see " ++ log ++ " now");
     for (a.line().all()) |c| try t.expect(c != '/' and c != '!' and c != '@' and c != item);
+}
+
+test "an opened item closes again from anywhere in it, also after changes around it, but not once its text changed" {
+    const t = std.testing;
+    const log = "/bg @x !y\n" ** 11;
+    const label = "[pasted text 1 · 11 lines · 110 characters]";
+    var a: TestLine = .{};
+    try t.expect(a.line().put("see  now", .typed));
+    a.cur = 4;
+    try a.paste(log);
+    const as_pasted = a;
+    try t.expect(!a.line().canClose() and a.line().toggleItem() and a.line().canClose());
+    try t.expect(a.line().toggleItem());
+    try t.expectEqualStrings(as_pasted.mem[0..as_pasted.len], a.line().all());
+    try a.expect("see " ++ label ++ "| now", "see " ++ log ++ " now");
+
+    try t.expect(a.line().toggleItem());
+    a.cur = 0;
+    try t.expect(!a.line().canClose() and a.line().put("Please ", .typed));
+    a.line().cut(0, 2);
+    a.cur = a.opened.at + 50;
+    try t.expect(a.line().toggleItem());
+    try a.expect("ease see " ++ label ++ "| now", "ease see " ++ log ++ " now");
+
+    try t.expect(a.line().toggleItem());
+    try t.expect(a.line().put("x", .typed) and !a.line().canClose());
+    a.line().cut(a.cur - 1, a.cur);
+    try t.expect(a.line().canClose());
+    a.cur = a.opened.at;
+    try t.expect(a.line().canClose() and a.line().put("@src", .typed) and !a.line().canClose());
+
+    a.cur = a.opened.at + 5;
+    try t.expect(a.line().canClose() and a.line().put("z", .typed) and !a.line().canClose());
+    a.line().cut(a.cur - 1, a.cur);
+    try t.expect(a.line().canClose());
+    a.line().cut(a.opened.at - 1, a.opened.at + 1);
+    try t.expect(!a.line().canClose() and !a.line().toggleItem());
+}
+
+test "an opened item does not close where its marks have no room, or in another text" {
+    const t = std.testing;
+    var a: TestLine = .{};
+    try a.paste("x" ** 1001);
+    try t.expect(a.line().toggleItem());
+    const o = a.opened;
+    try t.expect(a.line().put("y" ** (a.mem.len - 1002), .typed));
+    a.cur = 9;
+    try t.expect(!a.line().toggleItem());
+    a.line().cut(a.len - 1, a.len);
+    a.cur = 9;
+    try t.expect(a.line().toggleItem());
+    a = .{ .opened = o };
+    try t.expect(!a.line().canClose() and a.line().put("z" ** 1001, .typed) and !a.line().canClose());
 }
 
 test "a short paste stays text, and one still arriving is an item once it is long" {
