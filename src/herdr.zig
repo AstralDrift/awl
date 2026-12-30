@@ -18,6 +18,10 @@ pub fn start() void {
     socket_path = sys.getenv("HERDR_SOCKET_PATH") orelse "";
 }
 
+pub fn inPane() bool {
+    return pane.len > 0;
+}
+
 pub fn report(state: State) void {
     if (want != state) {
         want = state;
