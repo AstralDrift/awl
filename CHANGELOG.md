@@ -6,6 +6,41 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## Unreleased
 
+## v0.13.0
+
+- **A tool call no longer looks like a reply.** What a call does (`run`, `read`) is bold and in the accent color, and its
+  command or path has the color of code. A long command goes on to the window's edge instead of being cut at 100 columns;
+  replies still wrap there ([docs/using.md](docs/using.md)).
+- **No more empty rows between a reply and the calls after it.** Some models end their text with several line breaks,
+  and awl printed each. A run of blank lines is now one, and none at the end of a reply; code blocks keep theirs.
+- **A pane made wider no longer shows one row of a reply at full width.** Text after a word longer than the row starts a
+  new row, so the terminal has nothing to join to it when the window grows.
+- **A reply after one that ended on a code block keeps its first line.** When the closing fence was the last thing the
+  model sent, awl took the next reply's first line for the rest of that fence.
+- Tab closes a long paste that Tab opened: it is one item in the prompt again. The line under the prompt says so while the
+  cursor is in its text. Before, nothing closed it ([docs/paste.md](docs/paste.md#a-long-paste-is-one-item)).
+- **The owl no longer stays on the screen in Herdr after awl ends.** In a pane of Herdr the startup owl stood over the
+  shell's prompt after Ctrl-C until you typed `clear`. awl now takes it away when it ends, and on Ctrl-L. In Ghostty and
+  Kitty it stays in the scrollback with the text, as before.
+- In a narrow window, such as a phone's, the rows of a long line of code in a reply end between words and go on further in than
+  the line starts, or under a list item's text. They were cut in the middle of a word and went on at the edge.
+- A string or comment that goes on in the next row of code, or of a whole diff, keeps its color there. In shell code the name of each
+  command is colored, and ordinary words among its arguments no longer are; with 16 colors, so are calls in every language.
+- `*text*` in a reply is in italics; its stars showed as typed.
+- With `--full`, a long indented line no longer leaves an empty row above it, the later rows of code start under its first, and a word
+  that ends at the window's edge stays in its row.
+- **The ← view says how far each session is.** A session has a second row: `4 of 7 · add the tests` from the model's
+  checklist, the lines it added and removed, and the pull request it opened (`+104 −4 · #528`). They stay after it ended,
+  and go on counting when it is continued. The preview adds the branch, how full the context is and the pull request's link. awl asks no
+  server for any of it ([docs/using.md](docs/using.md#background-agents-)).
+- **Shift-Enter starts a new line in the prompt,** as Alt-Enter and Ctrl-J do. It sent the message, or did nothing. The terminal has to tell it from
+  Enter: Ghostty, Kitty, foot, Alacritty, WezTerm and xterm do when awl asks; tmux needs `set -s extended-keys on`
+  ([docs/using.md](docs/using.md#keys)).
+- **Whole words after a resize.** Inline, a narrower window cut the rows of a reply in the middle of a word. When the window has stood
+  still for a moment, awl lays out the paragraphs on the screen again, at the prompt and while the model works, without clearing the
+  screen. What has scrolled off stays as the terminal wraps it; full screen (`/full`) wraps the whole conversation
+  ([docs/using.md](docs/using.md#the-screen)).
+
 ## v0.12.0
 
 - **A run waits for a model server that starts again.** Once a run has had a reply, awl keeps asking a server that takes no
