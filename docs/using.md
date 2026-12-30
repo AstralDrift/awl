@@ -24,7 +24,7 @@ model calls and leave the answer and exit status unchanged.
 | Key | What it does |
 |---|---|
 | Enter | send; while the model works, queue a message for its next step |
-| Alt-Enter, Ctrl-J | new line |
+| Shift-Enter, Alt-Enter, Ctrl-J | new line. Shift-Enter needs a terminal that tells it from Enter: Ghostty, Kitty, foot, Alacritty, WezTerm and xterm do when awl asks; tmux with `set -s extended-keys on`. Elsewhere it is Enter |
 | ↑ ↓, Ctrl-R | earlier prompts; Ctrl-R finds those containing what you typed; ↓ past the newest, or after Ctrl-R, brings back what you were writing |
 | Tab | complete; after `/` or `@`, pick a command or a file; beside a [long paste](paste.md#a-long-paste-is-one-item), open it |
 | Shift-Tab | next mode: Supervised → Auto-accept edits → Auto → Plan → Supervised (never Full access: `/mode full`; from it, Supervised); works while the model works too (in a picker: the item above) |

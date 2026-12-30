@@ -12,6 +12,7 @@ const session = @import("session.zig");
 const undo = @import("undo.zig");
 const tools = @import("tools.zig");
 const screen = @import("screen.zig");
+const terminal = @import("terminal.zig");
 const fit = @import("fit.zig");
 const redact = @import("redact.zig");
 const prompts = @import("prompts.zig");
@@ -193,7 +194,7 @@ pub fn open() void {
     on = true;
     this_name = std.fs.path.basename(session.path);
     @import("ui.zig").sceneEnd();
-    if (!screen.on) out("\x1b[?1049h");
+    if (!screen.on) terminal.enterAlt(out);
     out(@import("vector.zig").hide());
     out("\x1b[?25l\x1b[H\x1b[2J");
     mode = .list;
@@ -227,7 +228,7 @@ pub fn close() void {
     on = false;
     stopWatch();
     out("\x1b[0m\x1b[H\x1b[2J\x1b[?25h");
-    if (!screen.on) out("\x1b[?1049l");
+    if (!screen.on) terminal.leaveAlt(out);
     agents.forgetForeign();
     rows_mem.free();
     frame.free();

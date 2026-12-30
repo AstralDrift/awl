@@ -8,6 +8,25 @@ const Buf = @import("buf.zig").Buf;
 pub const paste_start = "\x1b[200~";
 pub const paste_end = "\x1b[201~";
 
+pub const keys_on = "\x1b[>4;1m\x1b[=5u";
+pub const keys_off = "\x1b[=0u\x1b[>4m";
+
+pub var asks = true;
+
+pub fn keysOn() []const u8 {
+    return if (async_input and asks) keys_on else "";
+}
+
+pub fn enterAlt(out: *const fn ([]const u8) void) void {
+    out(keys_off ++ "\x1b[?1049h");
+    out(keysOn());
+}
+
+pub fn leaveAlt(out: *const fn ([]const u8) void) void {
+    out(keys_off ++ "\x1b[?1049l");
+    out(keysOn());
+}
+
 pub var fd: sys.fd_t = -1;
 pub var continued = false;
 pub var away = false;
@@ -254,6 +273,87 @@ pub fn takeBack() void {
     take();
 }
 
+const key_max = 40;
+const Key = union(enum) { none, part, key: struct { len: usize, bytes: []const u8 } };
+
+fn keyOf(s: []const u8, b: *[key_max]u8) Key {
+    if (s.len < 3 or s[0] != 27 or s[1] != '[' or !std.ascii.isDigit(s[2])) return .none;
+    const end = for (s[2..], 2..) |c, i| {
+        if (i == key_max) return .none;
+        if (!std.ascii.isDigit(c) and c != ';' and c != ':') break i;
+    } else {
+        if (s.len >= key_max or std.mem.startsWith(u8, paste_start, s) or std.mem.startsWith(u8, paste_end, s)) return .none;
+        return .part;
+    };
+    var p = [3]u21{ 0, 1, 0 };
+    var base: u21 = 0;
+    var shifted: u21 = 0;
+    var fields = std.mem.splitScalar(u8, s[2..end], ';');
+    var n: usize = 0;
+    while (fields.next()) |field| : (n += 1) {
+        if (n == p.len) return .none;
+        var of = std.mem.splitScalar(u8, field, ':');
+        p[n] = number(of.next().?, p[n]) orelse return .none;
+        if (n > 0) continue;
+        shifted = number(of.next() orelse "", 0) orelse return .none;
+        base = number(of.next() orelse "", 0) orelse return .none;
+    }
+    const other = s[end] == '~' and n == 3 and p[0] == 27;
+    const mods = (p[1] -| 1) & 0x3f;
+    if (s[end] == 'u' or other) return .{ .key = .{ .len = end + 1, .bytes = plain(if (other) p[2] else p[0], shifted, base, mods, b) } };
+    if (n != 2 or mods != 0 or p[1] == 1 or std.mem.indexOfScalar(u8, "ABCDEFHPQS~", s[end]) == null) return .none;
+    const bytes = if (s[end] == '~') std.fmt.bufPrint(b, "\x1b[{d}~", .{p[0]}) else std.fmt.bufPrint(b, "\x1b[{c}", .{s[end]});
+    return .{ .key = .{ .len = end + 1, .bytes = bytes catch return .none } };
+}
+
+fn number(s: []const u8, none: u21) ?u21 {
+    return if (s.len == 0) none else std.fmt.parseInt(u21, s, 10) catch null;
+}
+
+fn plain(code: u21, shifted: u21, base: u21, mods: u21, b: *[key_max]u8) []const u8 {
+    const shift = mods & 1 != 0;
+    const alt = mods & 2 != 0;
+    const ctrl = mods & 4 != 0;
+    if (mods & ~@as(u21, 7) != 0) return "";
+    var c = code;
+    switch (code) {
+        13, 57414 => if (shift) return "\n" else {
+            c = 13;
+        },
+        9 => if (shift) return "\x1b[Z",
+        27, 127 => if (ctrl and code == 127) {
+            c = 8;
+        },
+        57399...57413 => c = "0123456789./*-+"[code - 57399],
+        57415 => c = '=',
+        57416 => c = ',',
+        57417...57426 => return ([_][]const u8{ "\x1b[D", "\x1b[C", "\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[2~", "\x1b[3~" })[code - 57417],
+        57344...57398, 57427...63743 => return "",
+        else => if (ctrl) {
+            if (c > 126 and base > 0) c = base;
+            c = switch (c) {
+                'a'...'z' => if (shift) return "" else c & 0x1f,
+                'A'...'Z' => if (shift) return "" else c & 0x1f,
+                ' ', '@', '2' => 0,
+                '[', '3' => 27,
+                '\\', '4' => 28,
+                ']', '5' => 29,
+                '^', '6' => 30,
+                '_', '-', '/', '7' => 31,
+                '?', '8' => 127,
+                else => return "",
+            };
+        } else if (shift and shifted > 0) {
+            c = shifted;
+        } else if (shift and c >= 'a' and c <= 'z') {
+            c -= 32;
+        },
+    }
+    b[0] = 27;
+    const n = std.unicode.utf8Encode(c, b[1..]) catch return "";
+    return b[@intFromBool(!alt)..][0 .. n + @intFromBool(alt)];
+}
+
 const Sorter = struct {
     const alone_ns = 100 * std.time.ns_per_ms;
     const again = paste_end ++ "\x03";
@@ -267,19 +367,23 @@ const Sorter = struct {
     read_at: u64 = 0,
     stopped: usize = 0,
     stop_at: u64 = 0,
+    cut: [key_max]u8 = undefined,
+    cut_n: usize = 0,
 
     fn read(self: *Sorter, dst: []u8) ?usize {
+        if (self.cut_n > 0) return self.readOn(dst);
         const seen = if (self.open) 0 else self.m;
         const n = sys.read(tty, dst[seen .. dst.len - again.len]) catch if (sys.last_errno == .AGAIN) return null else 0;
         const got = dst[seen..][0..n];
         log(got);
         const before = self.read_at;
         self.read_at = sys.nowNs();
-        if (self.open and n == 1 and got[0] == 3 and self.read_at -| before >= alone_ns and !waiting(tty, 30)) {
+        const stop = isStop(got);
+        if (self.open and stop and self.read_at -| before >= alone_ns and !waiting(tty, 30)) {
             self.leaving = !self.leaving;
-            return self.keys(dst, if (self.leaving) got else again);
+            return self.keys(dst, if (self.leaving) "\x03" else again);
         }
-        self.leaving = self.leaving and n == 1 and got[0] == 3;
+        self.leaving = self.leaving and stop;
         if (seen > 0 and std.mem.startsWith(u8, got, paste_start[seen..])) {
             self.m = 0;
             @memcpy(dst[0..seen], paste_start[0..seen]);
@@ -288,15 +392,59 @@ const Sorter = struct {
         return self.keys(dst, got);
     }
 
+    fn readOn(self: *Sorter, dst: []u8) ?usize {
+        const had = self.cut_n;
+        const n = sys.read(tty, dst[had .. dst.len - again.len]) catch if (sys.last_errno == .AGAIN) return null else 0;
+        if (n == 0) return 0;
+        log(dst[had..][0..n]);
+        self.read_at = sys.nowNs();
+        @memcpy(dst[0..had], self.cut[0..had]);
+        self.cut_n = 0;
+        return self.keys(dst, dst[0 .. had + n]);
+    }
+
+    fn isStop(got: []const u8) bool {
+        if (got.len == 1) return got[0] == 3;
+        var b: [key_max]u8 = undefined;
+        const k = keyOf(got, &b);
+        return k == .key and k.key.len == got.len and std.mem.eql(u8, k.key.bytes, "\x03");
+    }
+
     fn keys(self: *Sorter, dst: []u8, got: []const u8) usize {
         self.stopped = 0;
-        for (dst[0..got.len], got, 1..) |*to, c, next| {
-            to.* = c;
-            if (!self.isSignal(c)) continue;
-            to.* = 0;
-            self.stopped = next;
+        var b: [key_max]u8 = undefined;
+        var n: usize = 0;
+        var i: usize = 0;
+        while (i < got.len) {
+            if (!self.open and got[i] == 27) switch (keyOf(got[i..], &b)) {
+                .none => {},
+                .part => {
+                    self.cut_n = got.len - i;
+                    @memcpy(self.cut[0..self.cut_n], got[i..]);
+                    break;
+                },
+                .key => |k| {
+                    self.m = 0;
+                    for (k.bytes) |c| n = self.put(dst, n, c);
+                    i += k.len;
+                    continue;
+                },
+            };
+            n = self.put(dst, n, got[i]);
+            i += 1;
         }
-        return got.len;
+        if (n > 0 or got.len == 0) return n;
+        dst[0] = 0;
+        return 1;
+    }
+
+    fn put(self: *Sorter, dst: []u8, n: usize, c: u8) usize {
+        dst[n] = c;
+        if (self.isSignal(c)) {
+            dst[n] = 0;
+            self.stopped = n + 1;
+        }
+        return n + 1;
     }
 
     fn isSignal(self: *Sorter, c: u8) bool {
@@ -384,4 +532,27 @@ test "terminal: an ESC held at the end of a full read is given with what comes n
     try sys.writeAll(p[1], "[Cz");
     try t.expectEqualStrings("\x1b_ccccccc", b[0..read(&b)]);
     try t.expectEqualStrings("\x1b[Cz", b[0..read(&b)]);
+}
+
+test "terminal: keys asked for by name come as their own bytes, Shift-Enter as a new line" {
+    const t = std.testing;
+    var b: [64]u8 = undefined;
+    for ([_][2][]const u8{
+        .{ "a\x1b[13;2ub", "a\nb" },                       .{ "\x1b[27;2;13~", "\n" },      .{ "\x1b[13;130u", "\n" },    .{ "\x1b[57414;2u", "\n" },
+        .{ "\x1b[13;3u", "\x1b\r" },                       .{ "\x1b[13;5u", "\r" },         .{ "\x1b[57414u", "\r" },     .{ "\x1b[27u", "\x1b" },
+        .{ "\x1b[99;5u", "\x03" },                         .{ "\x1b[1089::99;5u", "\x03" }, .{ "\x1b[99;133u", "\x03" },  .{ "\x1b[118;6u", "\x00" },
+        .{ "\x1b[118:86;6u", "\x00" },                     .{ "\x1b[27;6;86~", "\x00" },    .{ "\x1b[9;2u", "\x1b[Z" },   .{ "\x1b[102;3u", "\x1bf" },
+        .{ "\x1b[1092:1060:97;4u", "\x1b\u{424}" },        .{ "\x1b[127;5u", "\x08" },      .{ "\x1b[1;129A", "\x1b[A" }, .{ "\x1b[3;129~", "\x1b[3~" },
+        .{ "\x1b[1;5D", "\x1b[1;5D" },                     .{ "\x1b[2;5~", "\x1b[2;5~" },   .{ "\x1b[57417u", "\x1b[D" }, .{ "\x1b[99999999;5u", "\x1b[99999999;5u" },
+        .{ "\x1b[200~\x1b[13;2u", "\x1b[200~\x1b[13;2u" },
+    }) |c| {
+        var in = Sorter{};
+        try t.expectEqualStrings(c[1], b[0..in.keys(&b, c[0])]);
+    }
+    var in = Sorter{};
+    try t.expectEqualStrings("a", b[0..in.keys(&b, "a\x1b[13;")]);
+    try t.expectEqualStrings("\x1b[13;", in.cut[0..in.cut_n]);
+    try t.expectEqual(0, in.keys(&b, ""));
+    try t.expectEqualStrings("\x00", b[0..in.keys(&b, "\x1b[13;")]);
+    try t.expect(Sorter.isStop("\x1b[99;5u") and Sorter.isStop("\x03") and !Sorter.isStop("\x1b[99;5ux"));
 }
