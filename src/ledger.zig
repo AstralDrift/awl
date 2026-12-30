@@ -2,12 +2,14 @@ const std = @import("std");
 const Buf = @import("buf.zig").Buf;
 const fit = @import("fit.zig");
 const look = @import("look.zig");
+const lay = @import("lay.zig");
+const source = @import("source.zig");
 
 pub const margin = 3;
 pub const quote = 5;
 const object = 12;
 pub const time_cols = 7;
-pub const near = 80;
+pub const near = lay.near;
 
 pub fn measure(w: usize) usize {
     return @min(w -| 1, 103);
@@ -28,7 +30,93 @@ pub const Row = struct {
     clock: bool = false,
     keep: bool = false,
     color: bool = true,
+    rows: usize = 1,
+
+    pub fn pack(r: Row) source.Pack {
+        var p = source.Pack.of(.row);
+        for ([_][]const u8{ r.mark, r.verb, r.text, r.more }) |s| p.str(s[0..@min(s.len, longest)]);
+        for ([_]look.Role{ r.role, r.verb_role, r.text_role }) |x| p.num(@intFromEnum(x));
+        for ([_]bool{ r.italic, r.clock, r.keep, r.color, r.rows > 1, r.ms != null }) |x| p.num(@intFromBool(x));
+        p.num(@intCast(r.ms orelse 0));
+        p.num(@min(r.result.len, most_parts));
+        for (r.result[0..@min(r.result.len, most_parts)]) |x| {
+            p.str(x.s);
+            p.num(@intFromEnum(x.role));
+            p.num(@intFromBool(x.bold));
+        }
+        return p;
+    }
+
+    pub fn unpack(u: *source.Unpack, parts: *[most_parts]Part, cols: usize) Row {
+        var r = Row{ .mark = u.str(), .verb = u.str(), .text = u.str(), .more = u.str() };
+        r.role = @enumFromInt(u.num());
+        r.verb_role = @enumFromInt(u.num());
+        r.text_role = @enumFromInt(u.num());
+        r.italic = u.num() == 1;
+        r.clock = u.num() == 1;
+        r.keep = u.num() == 1;
+        r.color = u.num() == 1;
+        r.rows = if (u.num() == 1) lay.rowsOfOne(cols) else 1;
+        const timed = u.num() == 1;
+        const ms = u.num();
+        r.ms = if (timed) ms else null;
+        const n = u.num();
+        for (parts[0..n]) |*x| x.* = .{ .s = u.str(), .role = @enumFromInt(u.num()), .bold = u.num() == 1 };
+        r.result = parts[0..n];
+        return r;
+    }
 };
+pub const most_parts = 6;
+const longest = 4000;
+
+fn tall(b: *Buf, r: Row, w: usize, left: usize, res: usize, time: []const u8) void {
+    var l = Buf.init(64 << 10);
+    defer l.free();
+    head(&l, r, left);
+    sgr(&l, r, r.text_role, .{ .italic = r.italic });
+    _ = fit.addRow(&l, r.text, std.math.maxInt(usize));
+    if (r.color) l.add("\x1b[0m");
+    const m = w -| 1;
+    const in = if (m < 60) quote else left;
+    var col = lay.lay(b, l.items(), .{ .w = m, .lead = (" " ** 40)[0..@min(in, 40)], .head = left, .most = r.rows });
+    const more = fit.cols(r.more);
+    if (more > 0) {
+        b.byte('\n');
+        for (0..in) |_| b.byte(' ');
+        sgr(b, r, .quiet, .{});
+        col = in + fit.addRow(b, r.more, m -| in);
+        if (r.color) b.add("\x1b[0m");
+    }
+    const show_res = res > 0 and in + res <= m;
+    const both = (if (show_res) res else 0) + (if (time.len > 0) @max(time.len + 2, time_cols) else 0);
+    if (both == 0) return;
+    if (col + 2 + both > m) {
+        b.byte('\n');
+        for (0..in) |_| b.byte(' ');
+        col = in;
+    } else while (col < m - both) : (col += 1) b.byte(' ');
+    if (show_res) for (r.result) |p| {
+        sgr(b, r, p.role, .{ .bold = p.bold });
+        col += fit.addRow(b, p.s, std.math.maxInt(usize));
+    };
+    if (time.len > 0 and col + 2 + time.len <= m) {
+        sgr(b, r, .quiet, .{});
+        while (col + time.len < m) : (col += 1) b.byte(' ');
+        b.add(time);
+    }
+    if (r.color) b.add("\x1b[0m");
+}
+
+fn head(b: *Buf, r: Row, left: usize) void {
+    b.byte(' ');
+    sgr(b, r, r.role, .{ .bold = r.role == .bad });
+    b.add(r.mark);
+    sgr(b, r, r.verb_role, .{ .bold = r.verb_role == .live });
+    b.byte(' ');
+    _ = fit.addRow(b, r.verb, std.math.maxInt(usize));
+    var col = margin + fit.cols(r.verb);
+    while (col < left) : (col += 1) b.byte(' ');
+}
 
 fn sgr(b: *Buf, r: Row, role: look.Role, st: look.Style) void {
     if (r.color) b.add(look.on(role, .none, st));
@@ -49,14 +137,9 @@ pub fn row(b: *Buf, r: Row, w: usize) void {
     const show_res = res > 0 and (res_end >= left + res + 2 + @as(usize, if (r.keep) 4 else 12) or res_end >= left + res + 2 + fit.cols(r.text));
     const room = @max((if (show_res) res_end - res - 2 else if (show_time and time.len > 0) end else m) -| left, 1);
 
-    b.byte(' ');
-    sgr(b, r, r.role, .{ .bold = r.role == .bad });
-    b.add(r.mark);
-    sgr(b, r, r.verb_role, .{ .bold = r.verb_role == .live });
-    b.byte(' ');
-    _ = fit.addRow(b, r.verb, std.math.maxInt(usize));
-    var col = margin + fit.cols(r.verb);
-    while (col < left) : (col += 1) b.byte(' ');
+    if (r.rows > 1 and w >= 20 and (fit.cols(r.text) + (if (more > 0) more + 2 else 0) > room or res > 0 and !show_res)) return tall(b, r, w, left, res, time);
+    head(b, r, left);
+    var col = @max(left, margin + fit.cols(r.verb));
     sgr(b, r, r.text_role, .{ .italic = r.italic });
     const text_room = if (more > 0 and room > more + 12) room - more - 2 else room;
     col += fit.addRow(b, r.text, text_room);

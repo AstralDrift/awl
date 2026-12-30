@@ -3,6 +3,8 @@ const Buf = @import("buf.zig").Buf;
 const ledger = @import("ledger.zig");
 const ui = @import("ui.zig");
 const Wrap = @import("wrap.zig").Wrap;
+const source = @import("source.zig");
+const lay = @import("lay.zig");
 
 pub const mark = "\x1b[=";
 
@@ -29,7 +31,7 @@ pub fn breakMark(b: []u8, spaces: usize) []const u8 {
 }
 pub const break_end = mark ++ "e";
 
-const Piece = union(enum) { text: []const u8, prose: Prose, soft: usize, soft_end };
+const Piece = union(enum) { text: []const u8, prose: Prose, soft: usize, soft_end, source: []const u8, more: []const u8, source_end };
 
 const Pieces = struct {
     s: []const u8,
@@ -43,11 +45,17 @@ const Pieces = struct {
             p.i += at;
             return .{ .text = rest[0..at] };
         }
-        const end = std.mem.indexOfNonePos(u8, rest, mark.len, "0123456789;") orelse {
+        const end = std.mem.indexOfNonePos(u8, rest, mark.len, "0123456789:;<=>?") orelse {
             p.i = p.s.len;
             return null;
         };
         p.i += end + 1;
+        switch (rest[end]) {
+            's' => return .{ .source = rest[mark.len..end] },
+            't' => return .{ .more = rest[mark.len..end] },
+            'z' => return .source_end,
+            else => {},
+        }
         var n: [3]usize = @splat(0);
         var it = std.mem.splitScalar(u8, rest[mark.len..end], ';');
         for (&n) |*x| x.* = std.fmt.parseInt(usize, it.next() orelse break, 10) catch 0;
@@ -64,8 +72,8 @@ pub fn shown(o: *Buf, s: []const u8) void {
     while (it.next()) |p| if (p == .text) o.add(p.text);
 }
 
-var tail = Buf.init(1 << 20);
-const kept = 128 << 10;
+var tail = Buf.init(2 << 20);
+const kept = 256 << 10;
 
 pub fn printed(s: []const u8) void {
     if (s.len > kept) {
@@ -86,7 +94,7 @@ fn fromALine(s: []const u8, at: usize) usize {
     var i = at;
     while (std.mem.indexOfPos(u8, s, i, mark)) |a| : (i = a + mark.len) {
         var it = Pieces{ .s = s[a..] };
-        if (it.next()) |p| if (p == .prose) return a;
+        if (it.next()) |p| if (p == .prose or p == .source) return a;
     }
     return s.len;
 }
@@ -99,10 +107,32 @@ const Line = struct {
     s: []const u8,
     prose: ?Prose,
     ended: bool,
+    source: bool = false,
 
     fn stale(l: Line, cols: usize) bool {
+        if (l.source) return l.ended and l.drawnFor() != cols;
         const p = l.prose orelse return false;
         return l.ended and p.w != p.width(cols);
+    }
+
+    fn payload(l: Line, b: *Buf) void {
+        var it = Pieces{ .s = l.s };
+        while (it.next()) |p| switch (p) {
+            .source, .more => |x| source.decode(x, b),
+            else => return,
+        };
+    }
+
+    fn drawnFor(l: Line) usize {
+        const at = std.mem.indexOf(u8, l.s, source.end).? + source.end.len;
+        return std.fmt.parseInt(usize, l.s[at + mark.len .. std.mem.indexOfScalarPos(u8, l.s, at, 'w').?], 10) catch 0;
+    }
+
+    fn drawSource(l: Line, o: *Buf, cols: usize) void {
+        var b = Buf.init(l.s.len);
+        defer b.free();
+        l.payload(&b);
+        source.addPayload(o, b.items(), cols, true);
     }
 
     fn rows(l: Line, cols: usize) ?usize {
@@ -113,15 +143,16 @@ const Line = struct {
         var it = std.mem.splitScalar(u8, b.items(), '\n');
         while (it.next()) |r| {
             if (it.peek() == null) break;
-            const k = ui.rowsOf(r, cols);
-            if (k != ui.rowsOf(withoutLastSpaces(r), cols)) return null;
+            const filled = l.source and std.mem.indexOf(u8, r, "X\x1b[") != null;
+            const k = if (filled) rowsOfFilled(r, cols) else ui.rowsOf(r, cols);
+            if (!filled and k != ui.rowsOf(withoutLastSpaces(r), cols)) return null;
             n += k;
         }
         return n;
     }
 
     fn lastRows(l: Line, cols: usize, room: usize) ?Part {
-        if (!l.stale(cols)) return null;
+        if (l.source or !l.stale(cols)) return null;
         var it = Pieces{ .s = l.s };
         while (true) {
             const at = it.i;
@@ -134,6 +165,7 @@ const Line = struct {
 
     fn layOut(l: Line, o: *Buf, cols: usize) void {
         if (!l.stale(cols)) return o.add(l.s);
+        if (l.source) return l.drawSource(o, cols);
         const S = struct {
             var to: *Buf = undefined;
             fn out(s: []const u8) void {
@@ -162,10 +194,25 @@ const Line = struct {
                 } else o.byte(' ');
             },
             .soft_end => ours = false,
-            .prose => {},
+            else => {},
         };
     }
 };
+
+fn rowsOfFilled(r: []const u8, cols: usize) usize {
+    var b = Buf.init(r.len + 4096);
+    defer b.free();
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, r, i, "X\x1b[")) |x| {
+        const from = x + 3;
+        const c = std.mem.indexOfScalarPos(u8, r, from, 'C') orelse break;
+        b.add(r[i .. x + 1]);
+        for (0..std.fmt.parseInt(usize, r[from..c], 10) catch 0) |_| b.byte(' ');
+        i = c + 1;
+    }
+    b.add(r[i..]);
+    return ui.rowsOf(b.items(), cols);
+}
 
 fn withoutLastSpaces(r: []const u8) []const u8 {
     var i: usize = 0;
@@ -183,12 +230,24 @@ fn lineAt(at: usize) Line {
     var it = Pieces{ .s = s };
     var l = Line{ .s = s, .prose = null, .ended = false };
     var ours = false;
+    if (std.mem.startsWith(u8, s, mark)) if (it.next()) |p| {
+        if (p == .source) {
+            l.source = true;
+            const e = std.mem.indexOf(u8, s, source.end) orelse return l;
+            const n = std.mem.indexOfScalarPos(u8, s, e, '\n') orelse return l;
+            l.s = s[0 .. n + 1];
+            l.ended = true;
+            return l;
+        }
+        it.i = 0;
+    };
     while (true) {
         const from = it.i;
         switch (it.next() orelse return l) {
             .prose => |p| l.prose = l.prose orelse p,
             .soft => ours = true,
             .soft_end => ours = false,
+            .source, .more, .source_end => {},
             .text => |t| if (!ours) if (std.mem.indexOfScalar(u8, t, '\n')) |n| {
                 l.s = s[0 .. from + n + 1];
                 l.ended = true;

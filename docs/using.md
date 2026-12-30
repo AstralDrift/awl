@@ -251,8 +251,11 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   again. Leaving it prints the conversation on the normal screen, so
   it stays in the scrollback.
 - A resized window, inline: the terminal wraps the printed rows itself, in the middle of a word too. When the size has stood still for a moment,
-  awl lays out the paragraphs on the screen again, so that words are whole. What has scrolled off, code, tables and tool rows stay as
-  the terminal wraps them. Full-screen mode wraps the whole conversation at each size.
+  awl lays out what is on the screen again, so that words are whole: paragraphs, code, tables, tool rows, diffs and the row that ends a
+  turn. A command that was cut in a narrow window shows more of itself in a wider one. What has scrolled off, and a row that the
+  window's top cuts, stay as the terminal wraps them. Full-screen mode lays out the whole conversation at each size.
+- A narrow window: under 80 columns a command, a path, a line of a diff and a line of output go on in further rows, broken between
+  words, up to 3 rows (4 under 50 columns), and then end in `…`. From 80 columns on, and always in the `compact` view, each takes one row.
 - Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
   scrollback and its selection works as always, and text you highlight in awl's terminal also
   goes on the clipboard; the status line says “copied N lines”. On Wayland a
