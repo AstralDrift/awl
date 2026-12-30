@@ -72,7 +72,7 @@ pub fn restore() void {
     if (callview.on) callview.close();
     leaveFull();
     selcopy.stop();
-    ui.sceneEnd();
+    owlOff();
     settle(false);
     terminal.lend();
     sys.event = null;
@@ -670,6 +670,12 @@ fn owlPaint(t: usize) void {
 fn owlEnd() void {
     if (play) |p| owlPaint(p.last());
     play = null;
+}
+
+fn owlOff() void {
+    ui.sceneEnd();
+    var b: [48]u8 = undefined;
+    if (herdr.inPane()) out(vector.takeOff(&b));
 }
 
 fn owlAnswer() void {
@@ -4268,6 +4274,7 @@ const Editor = struct {
                 },
                 12 => { // Ctrl-L
                     out(vector.hide());
+                    owlOff();
                     out("\x1b[H\x1b[2J");
                     self.up = false;
                     ui.floor = 0;
