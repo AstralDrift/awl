@@ -118,12 +118,13 @@ pub fn plain() []const u8 {
 var ob: [8192]u8 = undefined;
 var on: usize = 0;
 pub var capture: ?*Buf = null; // tests: collect output here instead
-var prose_line = @import("wrap.zig").Wrap{ .out = &emit };
+var prose_line = @import("wrap.zig").Wrap{ .out = &emit, .marks = true };
 fn put(s: []const u8) void {
     const k = if (prose_line.on) prose_line.feed(s) else 0;
     if (k < s.len) emit(s[k..]);
 }
 fn emit(s: []const u8) void {
+    if (std.mem.startsWith(u8, s, rewrap.mark) and s.len > ob.len - on) stash(if (oneshot) sys.stderr else sys.stdout);
     var rest = s;
     while (rest.len > ob.len - on) {
         const k = ob.len - on;
@@ -203,7 +204,7 @@ fn stash(fd: sys.fd_t) void {
 }
 fn route(fd: sys.fd_t, s: []const u8) void {
     if (s.len == 0) return;
-    if (capture) |c| return c.add(s);
+    if (capture) |c| return rewrap.shown(c, s);
     if (screen.on) {
         screen.feed(s);
         return requestDraw();
@@ -222,7 +223,11 @@ fn route(fd: sys.fd_t, s: []const u8) void {
     sceneEnd();
     if (step_aside) |f| f();
     floor -|= std.mem.count(u8, s, "\n");
-    sys.show(fd, s);
+    var b = Buf.init(s.len);
+    defer b.free();
+    rewrap.shown(&b, s);
+    rewrap.printed(s);
+    sys.show(fd, b.items());
 }
 
 /// The agents view is up while a turn runs: output waits here and is printed when the view
@@ -303,6 +308,7 @@ pub fn hold(on_: bool) void {
 }
 
 pub fn takenOver(away: bool) void {
+    rewrap.forget();
     live = false;
     live_over.truncate(0);
     scrolled_off = 0;
@@ -321,13 +327,17 @@ pub fn takenOver(away: bool) void {
 /// Bytes for the terminal, held while the agents view is up.
 pub fn write(s: []const u8) void {
     sceneEnd();
-    if (holding and !screen.on) held_out.add(s) else if (!quiet) sys.writeAll(sys.stdout, s) catch {};
+    if (holding and !screen.on) return held_out.add(s);
+    if (quiet) return;
+    if (!screen.on) rewrap.printed(s);
+    sys.writeAll(sys.stdout, s) catch {};
 }
 
 const screen = @import("screen.zig");
 const fit = @import("fit.zig");
 const look = @import("look.zig");
 const ledger = @import("ledger.zig");
+const rewrap = @import("rewrap.zig");
 const Buf = @import("buf.zig").Buf;
 
 pub fn sty(r: look.Role) []const u8 {
@@ -999,7 +1009,7 @@ pub fn rowsNow(c: usize, cols: usize) usize {
     return @max(std.math.divCeil(usize, c, @max(cols, 1)) catch 1, 1);
 }
 
-fn rowsOf(l: []const u8, cols: usize) usize {
+pub fn rowsOf(l: []const u8, cols: usize) usize {
     var n: usize = 1;
     var at = rowBytes(l, cols);
     while (at < l.len) : (n += 1) at += rowBytes(l[at..], cols);
@@ -1184,12 +1194,31 @@ pub fn clearUp(b: *Buf, up: usize) void {
 }
 
 fn addPrinted(b: *Buf, text: []const u8) void {
-    if (!inTmux()) return b.add(text);
-    var it = std.mem.splitScalar(u8, text, '\n');
+    rewrap.printed(text);
+    addLines(b, text);
+}
+
+fn addLines(b: *Buf, text: []const u8) void {
+    if (!inTmux()) return rewrap.shown(b, text);
+    var bare = Buf.init(text.len);
+    defer bare.free();
+    rewrap.shown(&bare, text);
+    var it = std.mem.splitScalar(u8, bare.items(), '\n');
     while (it.next()) |l| {
         b.add(l);
         if (it.peek() != null) b.add("\x1bE");
     }
+}
+
+pub fn layOutAgain(b: *Buf, up: usize, room: usize) bool {
+    const cols: usize = sys.termCols();
+    const p = rewrap.part(cols, room) orelse return false;
+    clearUp(b, up + p.rows);
+    var text = Buf.init(4 << 20);
+    defer text.free();
+    rewrap.again(&text, p, cols);
+    addLines(b, text.items());
+    return true;
 }
 
 pub fn takeDownIn(b: *Buf) void {
@@ -1321,6 +1350,7 @@ fn frameNow() void {
     const h: usize = sys.termRows();
     const w: usize = @as(usize, sys.termCols()) -| 1;
     if (said_on and std.mem.count(u8, said.items(), "\n") > std.math.clamp(h / 3, 4, 14)) settleSaid(.answer);
+    proseResized(w + 1);
     const p = pending.items();
     const done = if (std.mem.lastIndexOfScalar(u8, p, '\n')) |i| i + 1 else 0;
     sceneEnd();
@@ -1339,12 +1369,15 @@ fn frameNow() void {
     var cur = [2]usize{ 0, 0 };
     if (busy) {
         for ([_][]const u8{ p[done..], if (said_on) said.items() else "" }) |x| if (cellsOf(x) > 0) {
-            zone.add(x);
+            rewrap.shown(&zone, x);
             zone.add(if (x[x.len - 1] == '\n') "\x1b[0m" else "\x1b[0m\n");
         };
         const open = zone.len > 0;
         cur = region(&zone, w, open, floor);
-    } else if (done < p.len) zone.add(p[done..]);
+    } else if (done < p.len) {
+        rewrap.shown(&zone, p[done..]);
+        rewrap.printed(p[done..]);
+    }
 
     var o = &frame_buf;
     o.truncate(0);
@@ -1363,12 +1396,14 @@ fn frameNow() void {
         for (0..below) |_| o.byte('\n');
         o.print("\x1b[{d}A", .{below});
     }
-    if (done > 0 or !busy) {
+    const over_it = if (live and live_size[1] != w + 1 and !inTmux()) (if (look.cursor_row) |r| r -| up else 0) else 0;
+    const laid = over_it > 0 and layOutAgain(o, up, over_it);
+    if (laid) addPrinted(o, p[0..done]) else if (done > 0 or !busy) {
         liveTop(o, up, w + 1);
         if (live) clearDown(o, up);
         addPrinted(o, p[0..done]);
     } else liveTop(o, up, w + 1);
-    if (live and done == 0) keepScrolledOff(h, w + 1) else {
+    if (live and done == 0 and !laid) keepScrolledOff(h, w + 1) else {
         scrolled_off = 0;
         live_over.truncate(0);
     }
@@ -1574,7 +1609,7 @@ fn ruled(b: *Buf, m: usize, word: []const u8, role: look.Role, chip: bool, about
     b.print(" {s}", .{sty(.faint)});
     while (col + 7 < m) : (col += 1) b.add("─");
     b.add(sty(.quiet));
-    while (col + time.len < m) : (col += 1) b.byte(' ');
+    if (time.len > 0) while (col + time.len < m) : (col += 1) b.byte(' ');
     b.print("{s}{s}", .{ time, reset() });
 }
 
@@ -2464,7 +2499,7 @@ fn rawTable(text: []const u8) void {
 
 fn prose(indent: []const u8) void {
     if (!color) return;
-    if (screen.on) put(screen.prose_mark) else startProse(ledger.measure(sys.termCols()), sys.termCols(), indent);
+    if (screen.on) put(screen.prose_mark) else startProse(.{ .indent = indent.len, .full = false });
     put(indent);
 }
 
@@ -2487,11 +2522,22 @@ fn restyled() []const u8 {
     return if (!color) "" else look.on(if (heading) .live else if (remark) .text else .strong, .none, .{ .bold = heading or bold });
 }
 
-fn startProse(w: usize, term: usize, indent: []const u8) void {
+var prose_as: rewrap.Prose = undefined;
+fn proseResized(cols: usize) void {
+    if (prose_line.on) prose_line.resize(prose_as.width(cols), cols);
+}
+
+fn startProse(as: rewrap.Prose) void {
     const S = struct {
         var bar: [96]u8 = undefined;
     };
-    prose_line.start(w, term, std.fmt.bufPrint(&S.bar, "{s}{s}│{s} ", .{ indent, sty(.quiet), reset() }) catch "");
+    const cols = sys.termCols();
+    var p = as;
+    p.w = p.width(cols);
+    var b: [80]u8 = undefined;
+    emit(rewrap.proseMark(&b, p));
+    prose_as = p;
+    prose_line.start(p.w, cols, p.bar(&S.bar));
 }
 
 fn putLines(s: []const u8, role: look.Role, mark: ?[]const u8) void {
@@ -2500,7 +2546,7 @@ fn putLines(s: []const u8, role: look.Role, mark: ?[]const u8) void {
     while (it.next()) |l| {
         if (!first) put("\n");
         if (color and !oneshot) {
-            if (screen.on) put(screen.prose_mark) else startProse(sys.termCols(), sys.termCols(), "   ");
+            if (screen.on) put(screen.prose_mark) else startProse(.{ .indent = 3, .full = true });
             if (first and mark != null) {
                 put(" ");
                 put(styBold(role));

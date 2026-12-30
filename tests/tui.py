@@ -4859,6 +4859,7 @@ class Term:
         self.back = []  # rows scrolled off the top: (text, wrapped)
         self.r = self.c = 0
         self.pend = False
+        self.wraps = True  # DECAWM: off, what is written past the last column stays in it
         self.saved = (0, 0)
         self.drawing = False  # inside a frame (synchronized output)
         self.cut = b""  # the start of a sequence or a character whose end the next read brings
@@ -4920,6 +4921,7 @@ class Term:
                 m = re.match(r"\x1b(\[[?<>=0-9;]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)", s[i:], re.S)
                 seq = m.group(1)
                 i += 1 + len(seq)
+                self.wraps = seq == "[?7h" or self.wraps and seq != "[?7l"
                 self.drawing = seq == "[?2026h" or self.drawing and seq != "[?2026l"
                 if seq == "[6n" and self.answer:
                     self.answer(b"\x1b[%d;%dR" % (self.r + 1, self.c + 1))
@@ -4932,13 +4934,15 @@ class Term:
                         self.saved = (self.r, self.c)
                     else:
                         self.r, self.c = self.saved
-                elif seq[0] == "[" and seq[-1] in "ABGJK" and "?" not in seq:
+                elif seq[0] == "[" and seq[-1] in "ABCGJK" and "?" not in seq:
                     self.pend = False
-                    n = int(seq[1:-1]) if seq[1:-1].isdigit() else (1 if seq[-1] in "ABG" else 0)
+                    n = int(seq[1:-1]) if seq[1:-1].isdigit() else (1 if seq[-1] in "ABCG" else 0)
                     if seq[-1] == "A":
                         self.r = max(0, self.r - n)
                     elif seq[-1] == "B":
                         self.r = min(self.rows - 1, self.r + n)
+                    elif seq[-1] == "C":
+                        self.c = min(self.cols - 1, self.c + n)
                     elif seq[-1] == "G":
                         self.c = min(self.cols - 1, n - 1)
                     elif seq[-1] == "K":
@@ -4977,7 +4981,7 @@ class Term:
                 self.grid[self.r][self.c] = ch
                 self.used[self.r] = max(self.used[self.r], self.c + 1)
                 if self.c == self.cols - 1:
-                    self.pend = True
+                    self.pend = self.wraps
                 else:
                     self.c += 1
 
@@ -14322,6 +14326,61 @@ def resized_rows():
             check("resized while %s%s, 50 to 120 columns, both ways: no live row is left behind" % (what, " by a drag" if late else ""), not bad, bad)
 
 
+def whole_words():
+    """Inline: a window made narrower or wider, in one step or as by a drag, at the prompt or while the reply is written. Once it
+    stands still no word of a paragraph in sight is cut by the window's edge, nothing is lost or there twice, and neither the
+    screen nor the scrollback is cleared."""
+    para = lambda name: " ".join("%s%03d" % (name, i) + "x" * (i % 7) for i in range(60))
+    said = "\n\n".join(["%s" % para("alpha"), "- %s\n- **%s**" % (para("beta"), para("gamma")), "> " + para("delta"), "```\n" + "code " * 30 + "\n```", para("omega") + " the end"])
+    words = [w for n in ("alpha", "beta", "gamma", "delta", "omega") for w in para(n).split()]
+
+    def turn(at):
+        rows, sizes, gap, busy = at
+        reply = {"content": said, "pace": 0.004} if busy else {"content": said}
+        t = Asked([{"content": "EARLIER " + para("first")}, reply], rows, sizes[0], asks=False, AWL_MODE="auto", AWL_WELCOME="off")
+        t.term.answer = lambda b: os.write(t.f, b)
+        t.until("first059")
+        t.wait(0.4)
+        t.send("again\r")
+        t.until("gamma" if busy else "the end")
+        t.wait(0.0 if busy else 0.5)
+        cleared = len(t.out)
+        for c in sizes[1:]:
+            os.kill(t.pid, signal.SIGSTOP)  # no frame for the old width is still on its way (tmux_resizes has those)
+            t.wait(0.06)
+            t.term.resize(rows, c)
+            fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", rows, c, 0, 0))
+            os.kill(t.pid, signal.SIGCONT)
+            for _ in range(max(1, int(gap / 0.02))):
+                t.wait(0.02)
+        end = time.time() + 12
+        while not re.search(r"omega059(?s:.*)\u2500 done \u00b7", t.plain()) and time.time() < end:
+            t.wait(0.02)
+        ended = time.time() < end
+        for _ in range(60):
+            t.wait(0.02)
+        text, here = t.term.text(), "\n".join(t.rows_())
+        flat = re.sub(r"[\s\u2502]+", "", text)
+        bad = [] if ended else ["no end"]
+        bad += ["%s %d times" % (w, n) for w in words for n in [len(re.findall(re.escape(w) + "(?!x)", flat))] if n != 1]
+        whole = set(re.findall(r"[a-z]+\d{3}x*", here))
+        shown = [r for r, w in zip(t.rows_(), t.term.wrapped) if w and "code" not in r]
+        bad += ["cut at the edge: " + r for r in shown[1:]]
+        bad += ["cut: " + w for w in whole if w not in words and w not in para("first").split()][1:]
+        framed = re.sub(rb"\x1b\[\?2026h.*?\x1b\[\?2026l", b"", t.out[cleared:], flags=re.S)
+        bad += ["laid out again outside a frame"] if not busy and re.search(rb"(?:alpha|beta|gamma|delta|omega)\d", framed) else []
+        bad += ["cleared"] if re.search(rb"\x1b\[[23]J", t.out[cleared:]) else []
+        t.close()
+        return at, bad
+
+    import concurrent.futures
+    runs = [(rows, sizes, gap, busy) for busy in (False, True) for rows in (24, 50)
+            for sizes, gap in (((120, 80), 0.8), ((80, 120), 0.8), ((120, 60, 100), 0.8), ((110, 104, 97, 90, 84, 77, 70), 0.04), ((70, 76, 83, 90, 70, 60), 0.2))]
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for at, bad in pool.map(turn, runs):
+            check("whole words: %d rows, columns %s every %d ms, %s" % (at[0], at[1], at[2] * 1000, "while the reply is written" if at[3] else "at the prompt"), not bad, bad[:8])
+
+
 def one_row():
     """A window of one row: every cursor move stays within what a window can be."""
     t = Tui([{"reasoning": "Look at it first. " * 9, "content": "a b c\n\nd e f\n\n" * 6 + "the end", "pace": 0.005}], rows=1, cols=80)
@@ -15295,6 +15354,7 @@ def after_fg():
 true_rows()
 tmux_resizes()
 resized_rows()
+whole_words()
 one_row()
 names_typed()
 others_text()

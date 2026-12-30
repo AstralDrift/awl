@@ -99,6 +99,7 @@ pub fn everythingOff() void {
 const listing = @import("listing.zig");
 const callview = @import("callview.zig");
 const herdr = @import("herdr.zig");
+const rewrap = @import("rewrap.zig");
 const look = @import("look.zig");
 const vector = @import("vector.zig");
 
@@ -190,6 +191,7 @@ fn tell(s: []const u8, mouse: []const u8) void {
 /// wheel and for copy on select.
 fn enterFull() void {
     if (screen.on) return;
+    rewrap.forget();
     terminal.enterAlt(out);
     out(screen.mouse_on ++ "\x1b[H\x1b[2J");
     screen.on = true;
@@ -736,11 +738,68 @@ var resizes: usize = 0;
 fn resized() void {
     sys.screen_lost.store(true, .monotonic);
     resizes +%= 1;
+    Still.laid_for = 0;
+    Still.asks_left = 5;
     ui.redrawAll();
-    if (screen.on or ui.busy or modal or dash.on or callview.on) return;
+    if (screen.on or ui.busy or modal or dash.on or callview.on) {
+        if (modal and !dash.on and !callview.on) rewrap.forget();
+        return;
+    }
     ui.sceneEnd();
     if (editor) |e| if (e.up) e.render();
 }
+
+const Still = struct {
+    const answer_ns = 500 * std.time.ns_per_ms;
+    var laid_for: usize = 0;
+    var asks_left: usize = 0;
+    var asked: ?struct { size: [2]usize, up: usize } = null;
+
+    fn now() [2]usize {
+        return .{ sys.termRows(), sys.termCols() };
+    }
+
+    fn drawn() void {
+        asked = null;
+        if (laid_for == sys.termCols()) return;
+        sys.settle = &ask;
+        sys.settle_at = sys.nowNs() + @as(u64, if (ui.inTmux()) 300 else 120) * std.time.ns_per_ms;
+    }
+
+    fn ask() void {
+        sys.settle_at = 0;
+        const e = editor orelse return;
+        if (!e.up or screen.on or ui.busy or modal or dash.on or callview.on or terminal.away) return;
+        asks_left -|= 1;
+        if (asks_left == 0 or rewrap.part(sys.termCols(), sys.termRows()) == null) {
+            laid_for = sys.termCols();
+            return;
+        }
+        asked = .{ .size = now(), .up = e.row };
+        sys.settle = &giveUp;
+        sys.settle_at = sys.nowNs() + answer_ns;
+        var b = Buf.init(64);
+        defer b.free();
+        b.print("\r\x1b[{d}C{s}\r", .{ sys.termCols(), look.cursorQuestion() });
+        if (e.at_col > 0) b.print("\x1b[{d}C", .{e.at_col});
+        sys.show(sys.stdout, b.items());
+    }
+
+    fn giveUp() void {
+        sys.settle_at = 0;
+        asked = null;
+        laid_for = sys.termCols();
+    }
+
+    fn room() ?usize {
+        const a = asked orelse return null;
+        const row = look.cursor_row orelse return null;
+        if (!std.meta.eql(a.size, now()) or look.cursor_col + 1 != a.size[1]) return null;
+        sys.settle_at = 0;
+        laid_for = a.size[1];
+        return row -| a.up;
+    }
+};
 
 fn modeColor() []const u8 {
     return switch (tools.mode) {
@@ -974,6 +1033,7 @@ fn runEditor(path: [:0]const u8, what: []const u8, in_turn: bool) bool {
     if (in_turn and !screen.on) ui.takeDown();
     // the editor gets the terminal as we found it
     reports = false;
+    rewrap.forget();
     out(terminal.keys_off ++ "\x1b[?2004l\x1b[?1004l");
     if (screen.on) {
         out(vector.hide());
@@ -4283,6 +4343,7 @@ const Editor = struct {
                     out(vector.hide());
                     owlOff();
                     out("\x1b[H\x1b[2J");
+                    rewrap.forget();
                     self.up = false;
                     ui.floor = 0;
                     ui.above = .blank;
@@ -5082,8 +5143,12 @@ const Editor = struct {
             if (p.t0 != 0 and p.up(self, @max(p.low, drawn + offered_rows)) == null) ui.sceneEnd() else p.low = @max(p.low, drawn + offered_rows);
         }
         const room = @as(usize, sys.termRows()) -| (drawn + @max(offered_rows, 1));
+        var framed = false;
         if (self.up) {
-            ui.clearUp(&b, self.upNow());
+            const over = Still.room() orelse 0;
+            framed = over > 0;
+            if (framed) b.add("\x1b[?2026h");
+            if (!framed or !ui.layOutAgain(&b, self.row, over)) ui.clearUp(&b, self.upNow());
         } else {
             self.pad = @max(@intFromBool(ui.above != .blank), ui.floor -| drawn);
             ui.takeDownIn(&b);
@@ -5115,7 +5180,9 @@ const Editor = struct {
         self.up = true;
         ui.floor = last + 1 - offered_rows;
         self.offered = offered_rows;
+        if (framed) b.add("\x1b[?2026l");
         sys.show(sys.stdout, b.items());
+        Still.drawn();
     }
 
     const Layout = struct { rows: usize, cur_row: usize, cur_col: usize };

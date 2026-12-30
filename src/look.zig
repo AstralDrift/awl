@@ -196,6 +196,7 @@ const ask_colors = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b
 const ask_end = "\x1b[c";
 pub var waiting = false;
 pub var cursor_row: ?usize = null;
+pub var cursor_col: usize = 0;
 pub var cursor_asks: usize = 0;
 var asked = false;
 pub const part_max = 256;
@@ -269,7 +270,10 @@ fn cursorAnswer(s: []const u8) ?usize {
                 climb.at_top += @intFromBool(n[0] == 1);
                 return i + 1;
             }
-            if (cursor_asks == 0) cursor_row = n[0] - 1;
+            if (cursor_asks == 0) {
+                cursor_row = n[0] - 1;
+                cursor_col = n[1] -| 1;
+            }
             return i + 1;
         },
         else => return 0,

@@ -805,6 +805,7 @@ test {
     _ = @import("plan.zig");
     _ = @import("propose_test.zig");
     _ = @import("wrap.zig");
+    _ = @import("rewrap.zig");
     _ = @import("lex.zig");
     _ = @import("look.zig");
     _ = @import("diff.zig");
@@ -865,5 +866,6 @@ test {
     _ = @import("ui_test.zig");
     _ = @import("callview_test.zig");
     _ = @import("screen_test.zig");
+    _ = @import("rewrap_test.zig");
     _ = @import("acp_test.zig");
 }

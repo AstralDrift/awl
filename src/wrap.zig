@@ -1,5 +1,6 @@
 const std = @import("std");
 const cells = @import("screen.zig").cells;
+const rewrap = @import("rewrap.zig");
 
 pub const Mark = enum { none, item, bar };
 
@@ -26,6 +27,7 @@ pub fn marker(word: []const u8) Mark {
 
 pub const Wrap = struct {
     out: *const fn ([]const u8) void,
+    marks: bool = false,
     on: bool = false,
     w: usize = 0,
     term: usize = 0,
@@ -47,7 +49,13 @@ pub const Wrap = struct {
     style_n: usize = 0,
 
     pub fn start(x: *Wrap, w: usize, term: usize, bar: []const u8) void {
-        x.* = .{ .out = x.out, .on = w >= 20, .w = w, .term = term, .bar = bar };
+        x.* = .{ .out = x.out, .marks = x.marks, .on = w >= 20, .w = w, .term = term, .bar = bar };
+    }
+
+    pub fn resize(x: *Wrap, w: usize, term: usize) void {
+        if (w < 20 or x.hang * 2 >= w) return;
+        x.w = w;
+        x.term = term;
     }
 
     pub fn feed(x: *Wrap, s: []const u8) usize {
@@ -156,11 +164,14 @@ pub const Wrap = struct {
     }
 
     fn rowEnd(x: *Wrap) void {
+        var mb: [32]u8 = undefined;
+        if (x.marks) x.out(rewrap.breakMark(&mb, x.gap));
         if (x.style_n > 0) x.out("\x1b[0m");
         x.out("\n");
         const pad = " " ** 64;
         if (x.quote) x.out(x.bar) else x.out(pad[0..@min(x.hang, pad.len)]);
         x.out(x.style[0..x.style_n]);
+        if (x.marks) x.out(rewrap.break_end);
         x.col = x.hang;
         x.gap = 0;
     }
@@ -232,6 +243,20 @@ test "Wrap: rows end between words, in whatever pieces the line comes" {
         try t.expectEqualStrings("中文段落测试中文段落\n测试 end\n", Test.wrapped("中文段落测试中文段落测试 end", 20, p));
         try t.expectEqualStrings("中文段落测试中文段\n落。测试\n", Test.wrapped("中文段落测试中文段落。测试", 20, p));
     }
+}
+
+test "Wrap: a line goes on at another width, whole words, after a row that is already longer too" {
+    const t = std.testing;
+    Test.n = 0;
+    var x = Wrap{ .out = Test.out };
+    x.start(40, 41, "| ");
+    _ = x.feed("- one two three four five six seven ");
+    x.resize(20, 21);
+    _ = x.feed("eight nine ten eleven twelve ");
+    x.resize(30, 31);
+    x.resize(3, 4);
+    _ = x.feed("thirteen fourteen fifteen\n");
+    try t.expectEqualStrings("- one two three four five six seven\n  eight nine ten\n  eleven twelve thirteen\n  fourteen fifteen\n", Test.b[0..Test.n]);
 }
 
 test "Wrap: a color sequence longer than the kept style stays out of it" {
