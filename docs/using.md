@@ -181,7 +181,9 @@ with light markdown (headings, **bold**, `code`, bullets, task lists, quotes, ru
 links, code blocks without fence lines and in color, tables with aligned columns that wrap to fit). Rows
 break between words, at 100 columns in a wider window; a list item's later rows start under its text, and a long line of code goes on under its first column. These are real
 line breaks, so prose copied with the mouse has them too: `/copy` copies the reply as the model wrote it. A long table
-appears when it is whole; until then the state line counts its rows. Each call is one row: a mark, what it did, to what, what came of it and how long it took.
+appears when it is whole; until then the state line counts its rows. A run of blank lines in a reply shows as one, but in a code block all of them stay.
+Each call is one row: a mark, what it did in bold and the accent color, to what in the color of code, what came of it and how long it took.
+A row that needs more than 100 columns goes on to the window's edge.
 
 | Mark | |
 |---|---|
@@ -245,7 +247,7 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   far up you are, what you read stays in place while output arrives, and End returns to the newest). A click on a tool
   call or a thought opens it [in a window](#a-tool-call-in-a-window). A drag selects text and copies it on release (OSC 52, like `/copy`); Shift-drag
   is the terminal's own selection. In a wide window replies and thinking wrap at 100 columns, while code,
-  tables and tool output use the full width. A click on `Show more` under a long prompt opens it in place, and one on `Show less` folds it
+  tables, long commands and tool output use the full width. A click on `Show more` under a long prompt opens it in place, and one on `Show less` folds it
   again. Leaving it prints the conversation on the normal screen, so
   it stays in the scrollback.
 - Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
