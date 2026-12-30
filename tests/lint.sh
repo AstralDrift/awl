@@ -63,7 +63,7 @@ src = {f: open(f, encoding="utf-8").read() for f in glob.glob("src/*.zig")}
 off = re.search(r"^const everything_off = (.*);$", src["src/tui.zig"], re.M)[1]
 off += re.search(r"^pub const mouse_off = (.*);$", src["src/screen.zig"], re.M)[1] * ("screen.mouse_off" in off)
 back = dict(re.findall(r"\\x1b\[\?(\d+)([hl])", off))
-KEYS = {r"\\x1b\[[>=]\d+(?:;\d+)*u": r"\x1b[<u", r"\\x1b\[>4;": r"\x1b[>4m", r"\\x1b\[\d q": r"\x1b[0 q", r"\\x1b=": r"\x1b>"}  # keyboard modes, the cursor's shape
+KEYS = {r"\\x1b\[>\d+(?:;\d+)*u": r"\x1b[<u", r"\\x1b\[=\d+(?:;\d+)*u": r"\x1b[=0u", r"\\x1b\[>4;": r"\x1b[>4m", r"\\x1b\[\d q": r"\x1b[0 q", r"\\x1b=": r"\x1b>"}  # keyboard modes, the cursor's shape
 bad = set()
 for t in src.values():
     bad |= {"?" + m for many in re.findall(r"\\x1b\[\?([\d;]+)[hl]", t) for m in many.split(";") if m not in back}

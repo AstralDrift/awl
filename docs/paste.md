@@ -94,8 +94,9 @@ every `@file`. To send only the path of a file, delete the `@`.
   and the kernel turns an Enter typed then into a newline.
 - **Esc arriving more than 30 ms before the `[200~` of its own marker** (a stalled connection):
   the Esc is taken as the key. What follows is still a paste.
-- No keyboard protocol is switched on (no `CSI > u`, no modifyOtherKeys), so Ctrl-Shift-V never
-  reaches awl as a key when the terminal binds it to paste.
+- **Ctrl-Shift-V where the terminal does not bind it to paste** does nothing. awl asks the terminal to name such keys
+  (kitty's keyboard protocol and xterm's modifyOtherKeys, for Shift-Enter); a key the terminal binds to paste
+  still pastes and never reaches awl.
 
 ## If pasting does not work: capture what the terminal sends
 

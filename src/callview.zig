@@ -6,6 +6,7 @@ const look = @import("look.zig");
 const calls = @import("calls.zig");
 const ledger = @import("ledger.zig");
 const screen = @import("screen.zig");
+const terminal = @import("terminal.zig");
 const vector = @import("vector.zig");
 const Buf = @import("buf.zig").Buf;
 const dash = @import("dash.zig");
@@ -68,7 +69,10 @@ pub fn show(id: u32) bool {
 pub fn open() void {
     on = true;
     ui.sceneEnd();
-    if (!screen.on) out("\x1b[?1049h" ++ screen.mouse_on);
+    if (!screen.on) {
+        terminal.enterAlt(out);
+        out(screen.mouse_on);
+    }
     out(vector.hide());
     again();
 }
@@ -82,7 +86,10 @@ pub fn again() void {
 pub fn close() void {
     on = false;
     out("\x1b[0m\x1b[H\x1b[2J\x1b[?25h");
-    if (!screen.on) out(screen.mouse_off ++ "\x1b[?1049l");
+    if (!screen.on) {
+        out(screen.mouse_off);
+        terminal.leaveAlt(out);
+    }
     forget();
 }
 
