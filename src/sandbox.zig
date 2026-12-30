@@ -5439,11 +5439,47 @@ test "sandbox: AWL_SANDBOX_HIDE: relative to the project, nested entries once; ~
     }
 }
 
-fn childCount() !usize {
+fn testChildren(pid: linux.pid_t, out: []u8) ![]const u8 {
     var pb: [64]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pb, "/proc/{d}/task/{d}/children", .{ pid, pid });
+    if (sys.readFile(path, out)) |children| return children else |err| if (err != error.NotFound) return err;
+
+    return childrenByParent(pid, out);
+}
+
+fn childrenByParent(pid: linux.pid_t, out: []u8) ![]const u8 {
+    var pb: [64]u8 = undefined;
+    const dir = try sys.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
+    defer sys.close(dir);
+    var b: [4096]u8 align(8) = undefined;
+    var used: usize = 0;
+    while (true) {
+        const got = try sys.check(linux.getdents64(dir, &b, b.len));
+        if (got == 0) return out[0..used];
+        var off: usize = 0;
+        while (off < got) {
+            const e: *align(1) linux.dirent64 = @ptrCast(&b[off]);
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&b[off + @offsetOf(linux.dirent64, "name")])), 0);
+            off += e.reclen;
+            if (!std.ascii.isDigit(name[0])) continue;
+            var stat: [4096]u8 = undefined;
+            const s = sys.readFile(try std.fmt.bufPrint(&pb, "/proc/{s}/stat", .{name}), &stat) catch |err| switch (err) {
+                error.NotFound => continue,
+                else => return err,
+            };
+            const end = std.mem.lastIndexOfScalar(u8, s, ')') orelse return error.InvalidStat;
+            var fields = std.mem.tokenizeScalar(u8, s[end + 1 ..], ' ');
+            _ = fields.next();
+            const parent = try std.fmt.parseInt(linux.pid_t, fields.next() orelse return error.InvalidStat, 10);
+            if (parent == pid) used += (try std.fmt.bufPrint(out[used..], "{s} ", .{name})).len;
+        }
+    }
+}
+
+fn childCount() !usize {
     var b: [4096]u8 = undefined;
     const pid = linux.getpid();
-    var it = std.mem.tokenizeScalar(u8, try sys.readFile(try std.fmt.bufPrint(&pb, "/proc/{d}/task/{d}/children", .{ pid, pid }), &b), ' ');
+    var it = std.mem.tokenizeScalar(u8, try testChildren(pid, &b), ' ');
     var n: usize = 0;
     while (it.next()) |_| n += 1;
     return n;
@@ -5493,7 +5529,7 @@ test "sandbox: a guarded file replaced while it starts: started again with one w
             _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
             var hb: [64]u8 = undefined;
             var kb: [4096]u8 = undefined;
-            var it = std.mem.tokenizeScalar(u8, sys.readFile(std.fmt.bufPrint(&hb, "/proc/{d}/task/{d}/children", .{ parent, parent }) catch unreachable, &kb) catch "", ' ');
+            var it = std.mem.tokenizeScalar(u8, testChildren(parent, &kb) catch "", ' ');
             while (it.next()) |p| {
                 var nb: [32]u8 = undefined;
                 if (!std.mem.eql(u8, sys.readFile(std.fmt.bufPrint(&hb, "/proc/{s}/comm", .{p}) catch unreachable, &nb) catch "", "bwrap\n")) continue;
@@ -5513,6 +5549,9 @@ test "sandbox: a guarded file replaced while it starts: started again with one w
         if (twice) {
             try t.expect(why == null);
             try t.expectEqual(kids_before + 2, try childCount());
+            var child_buf: [4096]u8 = undefined;
+            const by_parent = try childrenByParent(parent, &child_buf);
+            try t.expectEqual(kids_before + 2, std.mem.count(u8, by_parent, " "));
         }
         stop();
         try t.expectEqual(kids_before, try childCount());
