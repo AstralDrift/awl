@@ -575,6 +575,9 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   (without a checklist the step and what runs), what it wants to do when it needs you, how it ended, or how long
   its last turn took. On the right stand the lines it added and removed, and its pull request. On a narrow list the
   lines go first, then the pull request. A session with nothing to say has no second row.
+- **The conversation in the preview** looks as it does at the prompt: headings, bold text, colored code and tables, each call as a row with
+  how it ended, and under an `edit` or `write` what it changed. Everything is laid out for the width of the preview, between words.
+  A change has no line numbers there: the conversation does not hold them.
 - **The preview** adds the step beside a checklist item, the branch, how full the context is, and the pull request's link.
 - **What is counted:** lines, by awl's own `write` and `edit`; what a shell command changed is not in them, and what
   `/undo` puts back goes from them. The pull request is the last one that a command with `pr create` or `mr create`

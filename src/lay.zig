@@ -48,11 +48,11 @@ pub fn colsOf(s: []const u8) usize {
     return n;
 }
 
-const Style = struct {
+pub const Style = struct {
     b: [192]u8 = undefined,
     n: usize = 0,
 
-    fn set(x: *Style, seq: []const u8) void {
+    pub fn set(x: *Style, seq: []const u8) void {
         if (seq[seq.len - 1] != 'm') return;
         if (std.mem.startsWith(u8, seq, "\x1b[0") or seq.len == 3) x.n = 0;
         if (std.mem.eql(u8, seq, "\x1b[0m") or seq.len == 3) return;
