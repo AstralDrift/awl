@@ -1006,6 +1006,7 @@ test "thoughtRows: two rows a sentence at most, never wider than asked, under th
 var live = false;
 var live_cur: usize = 0;
 var live_col: usize = 0;
+var live_below: usize = 0;
 var live_size = [2]usize{ 0, 0 };
 var live_over = Buf.init(1 << 20);
 var scrolled_off: usize = 0;
@@ -1244,6 +1245,46 @@ test "dropDoubtful: in tmux only rows that a step up proved to be above the wind
     }
 }
 
+test "in tmux a window too short for the live rows leaves what is above them as it is; any other size lays it out again" {
+    const was = sys.envp;
+    defer {
+        sys.envp = was;
+        live_over.truncate(0);
+        live_below = 0;
+        live_col = 0;
+        rewrap.forget();
+    }
+    const h: usize = sys.termRows();
+    const cols: usize = sys.termCols();
+    const narrower = cols / 2;
+    live_col = 0;
+    for ([_]struct { env: [*:0]const u8, over: usize, below: usize, again: bool }{
+        .{ .env = "TERM=tmux-256color", .over = h - 3, .below = 2, .again = true },
+        .{ .env = "TERM=tmux-256color", .over = h - 2, .below = 2, .again = false },
+        .{ .env = "TERM=tmux-256color", .over = h, .below = 0, .again = false },
+        .{ .env = "TERM=xterm-256color", .over = h, .below = 2, .again = true },
+    }) |c| {
+        sys.envp = &.{c.env};
+        var row = source.Pack.of(.prompt);
+        defer row.free();
+        row.num(0);
+        row.str("go on");
+        var b = Buf.init(4096);
+        defer b.free();
+        source.add(&b, &row, cols, true);
+        rewrap.forget();
+        rewrap.printed(b.items());
+        try tt.expect(rewrap.part(narrower, h) != null);
+        live_over.truncate(0);
+        for (0..c.over) |_| live_over.add("row\n");
+        live_below = c.below;
+        forgetAbovePushedOff();
+        try tt.expectEqual(c.again, rewrap.part(narrower, h) != null);
+        rewrap.printed(b.items());
+        try tt.expect(rewrap.part(narrower, h) != null);
+    }
+}
+
 test "addPrinted: in tmux a line end is one sequence, so no resize can come between its two halves" {
     const was = sys.envp;
     defer sys.envp = was;
@@ -1367,8 +1408,12 @@ fn later() void {
     sys.settle_at = @max(last_frame + frame_ms * std.time.ns_per_ms, sys.nowNs() + 1);
 }
 
+fn forgetAbovePushedOff() void {
+    if (inTmux() and rowsOver(live_over.items(), sys.termCols()) + live_below >= sys.termRows()) rewrap.forget();
+}
 pub fn redrawAll() void {
     if (!live or !zoned()) return;
+    forgetAbovePushedOff();
     zone_size = .{ 0, 0 };
     zone_was.truncate(0);
     later();
@@ -1504,6 +1549,7 @@ fn frameNow() void {
             rows += 1;
         }
         live_cur = @min(cur[0] -| skip, rows - 1);
+        live_below = rows - 1 - live_cur;
         live_col = @min(cur[1], w);
         live_size = .{ h, w + 1 };
         cursor_at = null;
