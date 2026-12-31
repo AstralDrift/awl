@@ -6361,13 +6361,15 @@ def bg_answer_latency():
                 break
             time.sleep(0.03)  # land away from the moment the question appeared
             how = "rename" if i % 2 == 0 else "write"
+            asked = live(b).get("step")
             t0 = time.monotonic()
             answer(b, how)
             end = time.time() + 2
             got = None
             while time.time() < end:
-                st = live(b).get("state")
-                if st and st != "waiting":
+                now = live(b)
+                # A pause of this process can hide the time it ran: then the next step's question is there.
+                if now and (now.get("state") != "waiting" or now.get("step") != asked):
                     got = (time.monotonic() - t0) * 1000
                     break
                 time.sleep(0.001)
