@@ -201,6 +201,20 @@ pub fn argv(a: std.mem.Allocator, prompt: []const u8, conversation: ?[]const u8,
     return v.ptr;
 }
 
+pub fn acpArgv(a: std.mem.Allocator) ![*:null]const ?[*:0]const u8 {
+    const v = try a.allocSentinel(?[*:0]const u8, 3, null);
+    v[0..3].* = .{ path.ptr, "acp", "--sandbox" };
+    return v.ptr;
+}
+
+pub fn modeId(mode: @import("tools.zig").Mode) []const u8 {
+    return switch (mode) {
+        .plan => "plan",
+        .ask => "default",
+        .edits, .auto, .full => "accept-edits",
+    };
+}
+
 const Usage = struct { input_tokens: ?Int(u64) = null, output_tokens: ?Int(u64) = null, thinking_tokens: ?Int(u64) = null };
 pub const Result = struct {
     conversation_id: ?Str = null,
@@ -209,6 +223,7 @@ pub const Result = struct {
     @"error": ?Str = null,
     num_turns: ?Int(u64) = null,
     usage: ?Usage = null,
+    denied_actions: ?[]const struct { action: ?Str = null } = null,
 };
 
 /// agy's JSON result in `stdout`: from the first line that starts with "{" to the last "}".
@@ -227,10 +242,12 @@ fn sv(x: ?Str) []const u8 {
     return if (x) |s| s.v else "";
 }
 
+const only_the_user = "). Only the user can allow that, in agy's own settings: tell them what agy needed, and do not change those settings. Or say in agy's conversation what to do instead, or do that step yourself as far as your own tools allow.";
+
 /// What the model gets back: agy's answer and how to follow up, or why there is none. `code` is
 /// agy's exit status; `stderr` the start of what it wrote there; `model` the one the call ran on
 /// ("" for agy's own default).
-pub fn report(r: ?Result, model: []const u8, stdout: []const u8, stderr: []const u8, code: u32, out: *Buf) bool {
+pub fn report(r: ?Result, model: []const u8, stdout: []const u8, stderr: []const u8, code: u32, denied: []const u8, out: *Buf) bool {
     const errs = std.mem.trim(u8, stderr, " \r\n\t");
     const res = r orelse {
         const said = if (errs.len > 0) errs else std.mem.trim(u8, stdout, " \r\n\t");
@@ -253,9 +270,8 @@ pub fn report(r: ?Result, model: []const u8, stdout: []const u8, stderr: []const
     const status = sv(res.status);
     const answer = std.mem.trim(u8, sv(res.response), " \r\n\t");
     const success = std.mem.eql(u8, status, "SUCCESS");
-    // Headless agy cannot ask, so it cancels a tool call its permissions do not allow, and may then end
-    // with SUCCESS and no answer: that is not work done.
-    const ok = success and answer.len > 0;
+    const declined = res.denied_actions orelse &.{};
+    const ok = success and answer.len > 0 and declined.len == 0 and denied.len == 0;
     if (!success) {
         out.print("agy ended with {s}", .{if (status.len > 0) status else "no status"});
         if (sv(res.@"error").len > 0) out.print(": {s}", .{sv(res.@"error")});
@@ -263,9 +279,16 @@ pub fn report(r: ?Result, model: []const u8, stdout: []const u8, stderr: []const
         if (std.mem.eql(u8, status, "WAITING")) out.add("\nagy stopped at a question it could not ask here; say in the follow-up what to do, or do that step yourself.");
         out.add("\n");
     }
-    if (success and answer.len == 0) {
-        out.add("agy ended without an answer. Headless agy declines a tool call its permissions do not allow (permissions.allow in ~/.gemini/antigravity-cli/settings.json) and can end that way: follow up in its conversation saying what to do instead, or do that step yourself.");
-    } else out.add(sv(res.response));
+    if (answer.len > 0) out.add(sv(res.response));
+    const gap: []const u8 = if (answer.len > 0) "\n\n" else "";
+    if (denied.len > 0) {
+        out.print("{s}agy is not done: it asked for this and did not get it, and it stops at a no:{s}\n", .{ gap, denied });
+        out.add("Do not get it done another way, and do not change agy's settings. Ask the user what they want, or say in agy's conversation how to go on without it.");
+    } else if (declined.len > 0) {
+        out.print("{s}agy is not done: it runs headless here, cannot ask the user, and declined a step its settings do not allow (", .{gap});
+        for (declined, 0..) |d, i| out.print("{s}{s}", .{ if (i > 0) ", " else "", sv(d.action) });
+        out.add(only_the_user);
+    } else if (success and answer.len == 0) out.add("agy ended without an answer. It may have declined a step its settings do not allow" ++ only_the_user[1..]);
     out.add("\n[agy");
     if (model.len > 0) {
         out.add(" on ");
@@ -302,35 +325,51 @@ test "parse: agy's JSON result, after any line before it" {
     try t.expect(parse(fba.allocator(), "Error: authentication required") == null);
     var o = Buf.init(4096);
     defer o.free();
-    try t.expect(report(r, "", "", "", 0, &o));
+    try t.expect(report(r, "", "", "", 0, "", &o));
     try t.expectEqualStrings("done: 3 files\n[agy: 2 turns, 120 tokens in, 35 out; conversation (pass it as conversation for a follow-up): c-1]", o.items());
     o.reset();
     const many = std.math.maxInt(u64);
-    try t.expect(report(.{ .status = .{ .v = "SUCCESS" }, .response = .{ .v = "ok" }, .usage = .{ .output_tokens = .{ .v = many }, .thinking_tokens = .{ .v = many } } }, "", "", "", 0, &o));
+    try t.expect(report(.{ .status = .{ .v = "SUCCESS" }, .response = .{ .v = "ok" }, .usage = .{ .output_tokens = .{ .v = many }, .thinking_tokens = .{ .v = many } } }, "", "", "", 0, "", &o));
     try t.expectEqualStrings("ok\n[agy: 0 tokens in, 18446744073709551615 out]", o.items());
 }
 
 test "report: signed out, quota, and a failed run say what to do" {
     var o = Buf.init(4096);
     defer o.free();
-    try t.expect(!report(null, "", "", "Error: authentication required\n", 1, &o));
+    try t.expect(!report(null, "", "", "Error: authentication required\n", 1, "", &o));
     try t.expect(std.mem.indexOf(u8, o.items(), "signs in") != null);
     o.reset();
-    try t.expect(!report(null, "", "", "", 3, &o));
+    try t.expect(!report(null, "", "", "", 3, "", &o));
     try t.expect(std.mem.indexOf(u8, o.items(), "quota") != null);
     o.reset();
     const r = Result{ .status = .{ .v = "ERROR" }, .@"error" = .{ .v = "tool failed" }, .conversation_id = .{ .v = "c-2" } };
-    try t.expect(!report(r, "", "", "", 1, &o));
+    try t.expect(!report(r, "", "", "", 1, "", &o));
     try t.expect(std.mem.startsWith(u8, o.items(), "agy ended with ERROR: tool failed"));
     try t.expect(std.mem.indexOf(u8, o.items(), "c-2") != null);
 }
 
-test "report: SUCCESS with no answer (headless agy declined a tool call) is not a success" {
+test "report: a step agy did not get is no success, whatever agy says, and its settings are not the model's to change" {
+    var b: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&b);
     var o = Buf.init(4096);
     defer o.free();
-    const r = Result{ .status = .{ .v = "SUCCESS" }, .response = .{ .v = " \n" }, .conversation_id = .{ .v = "c-3" }, .num_turns = .{ .v = 2 } };
-    try t.expect(!report(r, "", "", "", 0, &o));
-    try t.expectEqualStrings("agy ended without an answer. Headless agy declines a tool call its permissions do not allow (permissions.allow in ~/.gemini/antigravity-cli/settings.json) and can end that way: follow up in its conversation saying what to do instead, or do that step yourself.\n[agy: 2 turns; conversation (pass it as conversation for a follow-up): c-3]", o.items());
+    const r = parse(fba.allocator(), "{\"conversation_id\":\"c-3\",\"status\":\"SUCCESS\",\"response\":\"\",\"num_turns\":2,\"denied_actions\":[{\"action\":\"write_file\",\"display_name\":\"Edit\"}]}");
+    try t.expect(!report(r, "", "", "", 0, "", &o));
+    const rest = "). Only the user can allow that, in agy's own settings: tell them what agy needed, and do not change those settings. Or say in agy's conversation what to do instead, or do that step yourself as far as your own tools allow.\n[agy: 2 turns; conversation (pass it as conversation for a follow-up): c-3]";
+    try t.expectEqualStrings("agy is not done: it runs headless here, cannot ask the user, and declined a step its settings do not allow (write_file" ++ rest, o.items());
+    o.reset();
+    var some = r.?;
+    some.response = .{ .v = "All done." };
+    try t.expect(!report(some, "", "", "", 0, "", &o));
+    try t.expect(std.mem.startsWith(u8, o.items(), "All done.\n\nagy is not done: "));
+    o.reset();
+    some.denied_actions = null;
+    some.response = .{ .v = " \n" };
+    try t.expect(!report(some, "", "", "", 0, "", &o));
+    try t.expectEqualStrings("agy ended without an answer. It may have declined a step its settings do not allow" ++ rest[1..], o.items());
+    o.reset();
+    try t.expect(!report(.{ .status = .{ .v = "SUCCESS" }, .response = .{ .v = "ok" } }, "", "", "", 0, "\n- run_command: make (the user said no)", &o));
+    try t.expect(std.mem.startsWith(u8, o.items(), "ok\n\nagy is not done: it asked for this and did not get it, and it stops at a no:\n- run_command: make (the user said no)\nDo not get it done another way"));
 }
 
 test "argv: headless JSON, sandboxed, plan only in plan mode, follow-up and model" {
@@ -454,7 +493,7 @@ test "report: names the model a call ran on" {
     var o = Buf.init(4096);
     defer o.free();
     const r = Result{ .status = .{ .v = "SUCCESS" }, .response = .{ .v = "ok" }, .num_turns = .{ .v = 1 } };
-    try t.expect(report(r, "gemini-4-flash", "", "", 0, &o));
+    try t.expect(report(r, "gemini-4-flash", "", "", 0, "", &o));
     try t.expectEqualStrings("ok\n[agy on gemini-4-flash: 1 turns]", o.items());
 }
 
@@ -522,7 +561,7 @@ test "a long error of agy's is cut without leaving a part of a key" {
     defer o.free();
     const gh = "gh" ++ "p_" ++ "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
     const said = "x" ** 1980 ++ " " ++ gh ++ " " ++ "y" ** 200;
-    try std.testing.expect(!report(null, "", "", said, 1, &o));
+    try std.testing.expect(!report(null, "", "", said, 1, "", &o));
     try std.testing.expect(std.mem.indexOf(u8, o.items(), gh[0..8]) == null);
     try std.testing.expect(std.mem.endsWith(u8, o.items(), "\n[exit 1]"));
 }

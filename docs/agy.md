@@ -6,9 +6,10 @@ Gemini Enterprise seat's weekly credits, instead of being billed by awl's model 
 awl's own model still plans and decides; agy is one more tool it can call, like the agent tool.
 
 awl never reads agy's credentials and never calls Google in agy's name: it runs the real `agy`
-binary, unmodified, through its documented headless mode. Antigravity's terms allow calling agy
-as a tool or subagent from another harness this way. They do not allow other software to use
-agy's sign-in or entitlement directly, so awl's own requests cannot run on the seat.
+binary, unmodified, over the Agent Client Protocol (`agy acp`) or its headless mode. [Antigravity's
+terms](https://antigravity.google/terms) allow calling agy as a tool or subagent from another harness
+this way. They do not allow other software to use agy's sign-in or entitlement directly, so awl's own
+requests cannot run on the seat.
 
 ## Set up
 
@@ -40,11 +41,17 @@ model's commands could write or replace (inside the project, under `/tmp`, or in
 
 awl runs, in the folder it started in:
 
+    agy acp --sandbox
+
+and talks to it over the [Agent Client Protocol](https://agentclientprotocol.com): the conversation, the model, the
+mode, then the prompt. That way agy can ask before it does something ([What agy asks for](#what-agy-asks-for)). An
+agy that has no `acp` runs headless instead, and awl says so once:
+
     agy -p PROMPT --output-format json --sandbox --mode accept-edits [--conversation ID] [--model M]
 
-- **Modes.** In awl's plan mode agy gets `--mode plan` and only reads. In every other mode agy may
-  edit files (`accept-edits`). agy's `auto` mode is never asked for: it is not offered to business
-  and enterprise accounts. `--sandbox` turns on agy's own terminal sandbox where the machine has one.
+- **Modes.** In awl's plan mode agy gets its mode `plan` and only reads. In Supervised it gets `default`, and asks
+  before each edit and command. In every other mode it may edit files in the project (`accept-edits`). agy's
+  `auto` mode is never asked for: it is not offered to business and enterprise accounts. `--sandbox` turns on agy's own terminal sandbox where the machine has one.
 - **Model.** A call can name its own agy model (`model`), so the model can hand a review to a stronger
   one and a quick search to a faster one mid-session when you say, for example, "have agy use
   gemini-4-carbon-high for this". Once you set a model (`/agy model`, `AWL_AGY_MODEL`) or a list
@@ -60,17 +67,38 @@ awl runs, in the folder it started in:
   call's `model` can still be either). Background agents (`/bg`) get the session's model.
 - **Approval.** The call is gated like a command: Supervised and Auto-accept edits ask first, Auto and
   Full access run it. With no terminal (`awl -p`), Supervised and Auto-accept edits refuse it.
-- **agy's own permissions.** Headless agy cannot ask you, so it declines what its settings
-  (`~/.gemini/antigravity-cli/settings.json`, `permissions.allow`) do not allow. awl does not change them.
 - **The result** is agy's answer, then `[agy: N turns, X tokens in, Y out; conversation …: ID]`.
   The model passes that ID as `conversation` to follow up in the same agy conversation.
 - **Limits.** The prompt goes as one argument, so over 100 KB is refused (the model can write details
   to a file and name it). A call runs up to 30 minutes; Esc or Ctrl-C stops agy with SIGINT.
 - **Errors.** Not signed in: the model is told you need to run `agy` and sign in. A quota error
   (exit 3): it is told to check `agy usage`. Anything else: agy's status, error and what it printed.
-  `SUCCESS` with an empty answer, which headless agy can give after declining a tool call its
-  permissions do not allow, is a failed call: the model is told to follow up in agy's conversation
-  saying what to do instead, or to do that step itself.
+  A call in which agy did not get something it needed is a failed one, whatever else agy says: the model is
+  told what that was, and not to change agy's settings.
+
+## What agy asks for
+
+agy decides by its own settings (`permissions` in `~/.gemini/antigravity-cli/settings.json`) and its mode what it
+does without asking: awl never hears of that, and does not change those settings. What agy would ask you about in
+its own window, it asks in awl:
+
+    ? Let agy do this?
+      agy asks: it runs as you, outside awl's sandbox (this once).
+      write_file: /home/me/agy-hello.txt
+      + Hello from agy
+
+| awl's mode | What agy asks for |
+|---|---|
+| Supervised, Auto-accept edits, Auto | asks you, each time; a background agent's question waits in the agents view |
+| Full access | runs, and is listed in the call's result |
+| Plan | is refused |
+| any but Full access, with no terminal (`awl -p`) | is refused |
+
+- Auto asks too, since agy runs as you outside awl's sandbox. A yes is for that one step: awl never picks an answer
+  that agy would keep. To let agy do something every time, add a rule to its settings yourself.
+- After a no, agy ends its turn. The model is told what you refused, and can go on in agy's conversation.
+- The time you take to answer does not count towards agy's 30 minutes.
+- A headless agy (one with no `acp`) cannot ask. It declines the step, and the model is told which kind it was.
 
 ## What to know
 
