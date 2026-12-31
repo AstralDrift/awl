@@ -127,8 +127,8 @@ The sandbox has limits:
 awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. Pi's first request is
 shorter: 1,143 tokens, awl's 1,439. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
 
-The next release checks itself while it runs, which makes it larger ([why](docs/releasing.md#runtime-checks)). A build of it, measured in the
-same run: 3.7 MB, 2.6 MB while it waits for you, 14 MB at its peak, the rest about the same. It has since become
+Since v0.12.0 awl checks itself while it runs, which makes it larger ([why](docs/releasing.md#runtime-checks)). A build with those checks, measured in
+the same run: 3.7 MB, 2.6 MB while it waits for you, 14 MB at its peak, the rest about the same. It has since become
 faster to start: `awl -p` no longer tries the sandbox before every run.
 
 [docs/comparison.md](docs/comparison.md) has how each number was measured, and older, smaller tests beside Oppi, goose

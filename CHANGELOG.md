@@ -8,15 +8,37 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## v0.13.0
 
+- **agy asks you.** When Antigravity's agy needs a permission its settings do not give (a file outside the project, a
+  command), the question now shows in awl, with the command or the change, and a yes lets agy go on. Before, agy
+  declined the step by itself. Auto asks too; Plan mode refuses, and so does `awl -p` in every mode but Full access
+  ([docs/agy.md](docs/agy.md#what-agy-asks-for)). In Supervised, agy now asks before each of its edits. This needs an agy
+  with `agy acp`; an older one runs as before.
+- An agy call in which agy was refused a step is a failed call, also when agy ends with an answer, and the model is told
+  what agy was missing and not to change agy's settings.
 - **The ← view says how far each session is.** A session has a second row: `4 of 7 · add the tests` from the model's
   checklist, the lines it added and removed, and the pull request it opened (`+104 −4 · #528`). They stay after it ended,
   and go on counting when it is continued. The preview adds the branch, how full the context is and the pull request's link. awl asks no
   server for any of it ([docs/using.md](docs/using.md#background-agents-)).
+- **The agents view (←) shows a conversation as the prompt does.** Its preview had one color, dropped the formatting of a reply and
+  cut every call to one row. Now it has headings, bold text, colored code and tables, each call with how it ended and how long
+  it took, and the lines an `edit` or `write` changed, all laid out between words for the width of the preview
+  ([docs/using.md](docs/using.md#background-agents-)).
+- The output of a background job, expanded in that view, breaks between words too.
 - **Shift-Enter starts a new line in the prompt,** as Alt-Enter and Ctrl-J do. It sent the message, or did nothing. The terminal has to tell it from
   Enter: Ghostty, Kitty, foot, Alacritty, WezTerm and xterm do when awl asks; tmux needs `set -s extended-keys on`
   ([docs/using.md](docs/using.md#keys)).
 - Tab closes a long paste that Tab opened: it is one item in the prompt again. The line under the prompt says so while the
   cursor is in its text. Before, nothing closed it ([docs/paste.md](docs/paste.md#a-long-paste-is-one-item)).
+- **Words stay whole after a resize.** Inline, a narrower window cut the rows of a reply, a command, a diff, code or a table in the middle of a
+  word, and a wider one left commands cut with `…` where there was room. When the window has stood still for a moment, awl lays all of it out
+  again for the new width, at the prompt and while the model works, without clearing the screen. What has scrolled off stays as the terminal
+  wraps it; full screen (`/full`) wraps the whole conversation. In tmux two things stay as the terminal wraps them, so that nothing is printed
+  twice: text above and including a row that wrapped with double-width characters, and text printed before the window became too short for
+  what awl shows while it works ([docs/using.md](docs/using.md#the-screen)).
+- **A narrow window shows more of a command.** Under 80 columns a command, a path, a line of a diff and a line of output go on in
+  further rows, broken between words, up to 3 (4 under 50 columns), instead of ending after a few letters.
+- In a narrow window, such as a phone's, the rows of a long line of code in a reply end between words and go on further in than
+  the line starts, or under a list item's text. They were cut in the middle of a word and went on at the edge.
 - **A tool call no longer looks like a reply.** What a call does (`run`, `read`) is bold and in the accent color, and its
   command or path has the color of code. A long command goes on to the window's edge instead of being cut at 100 columns;
   replies still wrap there ([docs/using.md](docs/using.md)).
@@ -26,20 +48,15 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   new row, so the terminal has nothing to join to it when the window grows.
 - **A reply after one that ended on a code block keeps its first line.** When the closing fence was the last thing the
   model sent, awl took the next reply's first line for the rest of that fence.
-- In a narrow window, such as a phone's, the rows of a long line of code in a reply end between words and go on further in than
-  the line starts, or under a list item's text. They were cut in the middle of a word and went on at the edge.
+- **The owl no longer stays on the screen in Herdr after awl ends.** In a pane of Herdr the startup owl stood over the
+  shell's prompt after Ctrl-C until you typed `clear`. awl now takes it away when it ends, and on Ctrl-L. In Ghostty and
+  Kitty it stays in the scrollback with the text, as before.
 - A string or comment that goes on in the next row of code, or of a whole diff, keeps its color there. In shell code the name of each
   command is colored, and ordinary words among its arguments no longer are; with 16 colors, so are calls in every language.
 - `*text*` in a reply is in italics; its stars showed as typed.
 - With `--full`, a long indented line no longer leaves an empty row above it, the later rows of code start under its first, and a word
   that ends at the window's edge stays in its row.
-- **Whole words after a resize.** Inline, a narrower window cut the rows of a reply in the middle of a word. When the window has stood
-  still for a moment, awl lays out the paragraphs on the screen again, at the prompt and while the model works, without clearing the
-  screen. In tmux, awl leaves rows that wrapped with double-width characters to the terminal to avoid printing them twice. What has scrolled off stays as the terminal wraps it; full screen (`/full`) wraps the whole conversation
-  ([docs/using.md](docs/using.md#the-screen)).
-- **The owl no longer stays on the screen in Herdr after awl ends.** In a pane of Herdr the startup owl stood over the
-  shell's prompt after Ctrl-C until you typed `clear`. awl now takes it away when it ends, and on Ctrl-L. In Ghostty and
-  Kitty it stays in the scrollback with the text, as before.
+- The row that ends a turn leaves out what does not fit, whole, and no longer stops in the middle of a word.
 
 ## v0.12.0
 
