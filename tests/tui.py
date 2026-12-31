@@ -4952,6 +4952,7 @@ class Term:
                         if self.tmux and self.c == 0 and self.r > 0:
                             self.wrapped[self.r - 1] = False
                     else:  # J: to the end of the screen
+                        self.used[self.r] = 0 if self.c == 0 else self.used[self.r]
                         if self.r == self.c == 0:  # the whole screen: tmux keeps what was on it
                             self.back += [("".join(g), w) for g, w in zip(self.grid, self.wrapped) if "".join(g).strip()]
                         self.grid[self.r][self.c:] = [" "] * (self.cols - self.c)
@@ -5520,6 +5521,8 @@ def colors():
                 bg = tuple(map(int, k.groups())) if k else None
             elif m.group(2) == "X":
                 rows[-1] += [(" ", bg)] * int(m.group(1))
+            elif m.group(2) == "C" and rows[-1][-1:] == [(" ", bg)]:  # back over what was erased, but for its last column
+                rows[-1].pop()
             elif c == "\n":
                 rows.append([])
             elif len(c) == 1 and c != "\r":
@@ -14400,6 +14403,39 @@ def resized_rows():
             check("resized while %s%s, 50 to 120 columns, both ways: no live row is left behind" % (what, " by a drag" if late else ""), not bad, bad)
 
 
+def whole_steps():
+    """Tool rows, a diff, code, a table and the row that ends a turn, inline and in full screen: after each resize no word is cut by
+    the window's edge, a command in a wide window is as long as if it was printed there, and nothing is there twice."""
+    command = "true tests/integration/checkout.py --maxfail=one --disable-warnings --durations=slowest"
+    text = "TIMEOUT = 30  # how long each integration check waits for the connection before giving up"
+    said = "The end:\n\n```python\ndef connect(host, port, timeout=TIMEOUT, retries=RETRIES, reason=None):  # everything uses this\n```\n\n| Name | Meaning |\n|---|---|\n| timeout | how long anything waits for the connection |\n\nfinished"
+    words = set(re.findall(r"[A-Za-z]{4,}", " ".join([command, text, said]))) | {"done", "calls", "file", "fake", "model", "Auto", "awl"}
+    turns = [bash(command), {"tool_calls": [{"name": "write", "arguments": {"path": "a.py", "content": text + "\n"}}]}, {"content": said}]
+    for args in ((), ("--full",)):
+        for colors in ({}, {"COLORTERM": "truecolor"}):
+            t = Asked(turns, 50, 130, args=args, asks=False, AWL_MODE="auto", AWL_WELCOME="off", **colors)
+            t.term.answer = lambda b, t=t: os.write(t.f, b)
+            t.until("done \u00b7")
+            t.wait(0.5)
+            for cols in (64, 44, 130):
+                if args:
+                    before = len(t.out)
+                    fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 50, cols, 0, 0))
+                    t.wait(0.8)
+                    here = "\n".join(screen(t.out[before:], 50, cols)[0][-50:])
+                else:
+                    t.size(50, cols)
+                    t.wait(0.8)
+                    here = "\n".join(t.rows_())
+                tag = "whole steps%s%s, %d columns: " % (" --full" if args else "", ", tinted" if colors else "", cols)
+                cut = [w for w in re.findall(r"[A-Za-z]{4,}", here) if w not in words and any(x.startswith(w) or x.endswith(w) for x in words)]
+                check(tag + "no word is cut by the edge", not cut and "finished" in here, (cut, here))
+                check(tag + "each thing is there once", here.count("def connect") == here.count("TIMEOUT = 30") == here.count("run   ") == 1, here)
+                if cols == 130:
+                    check(tag + "the command is whole", command in here, here)
+            t.close()
+
+
 def whole_words():
     """Inline: a window made narrower or wider, in one step or as by a drag, at the prompt or while the reply is written. Once it
     stands still no word of a paragraph in sight is cut by the window's edge, nothing is lost or there twice, and neither the
@@ -14586,7 +14622,7 @@ def others_text():
     t.send("go\r")
     t.until("went on", 12)
     rows = rows_of(t.out, 300, 40)
-    check("in 40 columns a command that goes on, one started in the background and its end each name their job", any(re.search(r"now as job 1 in the", l) for l in rows) and any(re.match(r" & run .* job 2\b", l) for l in rows) and any(re.match(r" \u2717 job 2 .* exit 3", l) for l in rows), rows)
+    check("in 40 columns a command that goes on, one started in the background and its end each name their job", re.search(r"now as job 1 in the.*\n & run [^&]* job 2\b.*\n \u2717 job 2 [^&]*\n     exit 3 ", "\n".join(rows), re.S), rows)
     t.close()
 
 
@@ -15429,6 +15465,7 @@ true_rows()
 tmux_resizes()
 resized_rows()
 whole_words()
+whole_steps()
 one_row()
 names_typed()
 others_text()
