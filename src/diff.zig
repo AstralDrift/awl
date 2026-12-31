@@ -19,6 +19,7 @@ pub const Opts = struct {
     masked_new: ?[]const u8 = null,
     edge: bool = false,
     sources: bool = false,
+    numbers: bool = true,
 };
 pub const Facts = struct { plus: usize = 0, minus: usize = 0, places: usize = 0, hidden: usize = 0, cut: usize = 0 };
 
@@ -307,7 +308,7 @@ fn number(b: *Buf, n: ?usize, w: usize) void {
 
 const longest_line = 3000;
 
-fn addGutter(b: *Buf, kind: Kind, fresh: bool, no: usize, nw: usize, tint: look.Tint, color: bool) void {
+fn addGutter(b: *Buf, kind: Kind, fresh: bool, no: ?usize, nw: usize, tint: look.Tint, color: bool) void {
     for (0..margin) |_| b.byte(' ');
     if (color) b.add(look.on(if (kind == .del) .bad else if (kind == .add and !fresh) .ok else .quiet, tint, .{}));
     number(b, no, nw);
@@ -499,9 +500,11 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
     const fresh = old.len == 0;
     const drop = crlf(old) and crlf(new);
     const last_end = !fresh and new.len > 0 and (old[old.len - 1] == '\n') != (new[new.len - 1] == '\n');
-    var nw: usize = 4;
+    var nw: usize = if (o.numbers) 4 else 0;
     var top = o.first + @max(x.n(), y.n());
-    while (top >= 10000) : (top /= 10) nw += 1;
+    if (o.numbers) while (top >= 10000) : (top /= 10) {
+        nw += 1;
+    };
     const at = margin + nw + 3;
     const room = @max(o.cols -| at, 10);
     var widest: usize = 60;
@@ -562,7 +565,7 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
         if (gap > 0 and rows > 0) {
             b.byte(' ');
             if (o.color) b.add(look.on(.quiet, .none, .{}));
-            for (0..margin + nw - 2) |_| b.byte(' ');
+            for (0..(margin + nw) -| 2) |_| b.byte(' ');
             b.print("⋯   {d} unchanged line{s}{s}\n", .{ gap, if (gap == 1) "" else "s", if (o.color) "\x1b[0m" else "" });
         }
         gap = 0;
@@ -598,7 +601,7 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
         var paint = Paint{ .st = if (op.kind == .del) sx else sy };
         if (o.sources) {
             row_text.truncate(0);
-            addGutter(&row_text, op.kind, fresh, if (op.kind == .del) o.first + op.a else o.first + op.b, nw, tint, o.color);
+            addGutter(&row_text, op.kind, fresh, if (!o.numbers) null else o.first + @as(usize, if (op.kind == .del) op.a else op.b), nw, tint, o.color);
             _ = code(&row_text, shown, 0, shown.len, longest_line, lang, &paint, .text, tint, mark, true, o.color);
             var lb: [128]u8 = undefined;
             const back = if (o.color) look.on(.text, tint, .{}) else "";
@@ -610,7 +613,7 @@ pub fn draw(b: *Buf, old: []const u8, new: []const u8, o: Opts) Facts {
         } else while (first or done < shown.len) {
             for (0..margin) |_| b.byte(' ');
             if (o.color) b.add(look.on(if (op.kind == .del) .bad else if (op.kind == .add and !fresh) .ok else .quiet, tint, .{}));
-            number(b, if (!first) null else o.first + @as(usize, if (op.kind == .del) op.a else op.b), nw);
+            number(b, if (!first or !o.numbers) null else o.first + @as(usize, if (op.kind == .del) op.a else op.b), nw);
             b.add(if (!first or op.kind == .same or fresh) "   " else if (op.kind == .del) " - " else " + ");
             const got = code(b, shown, done, shown.len, room, lang, &paint, .text, tint, mark, !o.whole, o.color);
             if (look.tinted(tint) and o.color) {

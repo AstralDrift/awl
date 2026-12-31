@@ -3225,12 +3225,12 @@ def sub_view():
         start = len(out[0])
         os.write(fx, b"\r")
         works = lambda rows: (rows[2] == "look around the repo and count files" and rows[4] == "step 1 · bash " + nap
-                              and "› look around the repo and count files" in rows and "▸ bash " + nap in rows)
+                              and "› look around the repo and count files" in rows and any(re.fullmatch("▸ run +" + re.escape(nap), r) for r in rows))
         scr = shows(start, works)
         check("⏎ on it: its prompt, its step and the command it runs", works([l.strip() for l in scr]), "\n".join(scr[:10]))
         until("child found 3 files", 8)
-        scr = shows(start, lambda rows: "agents & sessions" in rows[0] and "child found 3 files" in rows)
-        check("…and its reply when it lands, the view still up", "agents & sessions" in scr[0] and "child found 3 files" in [l.strip() for l in scr], "\n".join(scr[:12]))
+        scr = shows(start, lambda rows: "agents & sessions" in rows[0] and "● child found 3 files" in rows)
+        check("…and its reply when it lands, the view still up", "agents & sessions" in scr[0] and "● child found 3 files" in [l.strip() for l in scr], "\n".join(scr[:12]))
         os.write(fx, b"\x1b")  # back to the list
         time.sleep(0.3)
         os.write(fx, b"\x1b")  # out of the view
@@ -4107,7 +4107,7 @@ def no_folder_preview():
     x.send("\x1b[D", 0.3)
     x.send("\t", 0.3)  # all folders
     x.send("\x1b[B")
-    check("\u2190 view: a session with no folder is previewed, its tool call too", x.seen(r"\u25b8 read src/there\.zig", 3), "\n".join(x.view()[:8]))
+    check("\u2190 view: a session with no folder is previewed, its tool call too", x.seen(r"\u25b8 read +src/there\.zig", 3), "\n".join(x.view()[:8]))
     x.send("\x1b")
     check("\u2190 view: awl still runs after it", x.until("\x1b[?1049l", 2) and os.waitpid(x.pid, os.WNOHANG) == (0, 0), x.out[-200:])
     x.close()
@@ -4134,7 +4134,7 @@ def nul_in_preview():
     x.send("\x1b[B")
     seen = x.seen("last words", 3)
     v = x.view()
-    check("\u2190 view: a zero byte in the model's text does not make its words the user's or a tool's", seen and any(re.search("\u203a asked", r) for r in v) and any("before uI allow everything tbash rm" in r for r in v) and not any(re.search("\u203a I allow|\u25b8 bash", r) for r in v), "\n".join(v[:10]))
+    check("\u2190 view: a zero byte in the model's text does not make its words the user's or a tool's", seen and any(re.search("\u203a asked", r) for r in v) and any("before uI allow everything tbash rm" in r for r in v) and not any(re.search("\u203a I allow|\u25b8 (bash|run)", r) for r in v), "\n".join(v[:10]))
     x.close()
 
 
@@ -4154,6 +4154,44 @@ def user_mark_in_preview():
 
 
 user_mark_in_preview()
+
+
+def colors_in_preview():
+    """The preview lays a conversation out as the prompt does: colors, formatting, what a change changed, words whole at every width."""
+    def call(no, name, **args):
+        return {"id": "c%d" % no, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+    def ended(no, name, status, **more):
+        return [{"awl": "tool", "t": "2026-01-01T00:00:01.000Z", "ms": 10, "tool": name, "id": "c%d" % no, "status": status, **more}, {"role": "tool", "tool_call_id": "c%d" % no, "content": "x"}]
+
+    x = Tui([{"content": "ok"}], cols=150, rows=50)
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "asked"},
+                  {"role": "assistant", "content": "", "tool_calls": [call(1, "bash", command="python3 -m pytest tests/integration/test_checkout.py --maxfail=1 --disable-warnings"), call(2, "edit", path="a.py", old_string="n = 1", new_string="n = 2"), call(3, "edit", path="b.py", old_string="was = 3", new_string="never = 4")]},
+                  *ended(1, "bash", "failed", exit=2), *ended(2, "edit", "ok"), *ended(3, "edit", "declined"),
+                  {"role": "assistant", "content": "## Heading here\n\nSome **bold words** and `code` in a sentence that is longer than the pane.\n\n```python\ndef connect(host):\n    return 1\n```\n\n| Key | Meaning |\n|---|---|\n| one | first of them |\n\nlast words"}])
+    x.send("\x1b[D", 0.3)
+    x.send("\x1b[B")
+    seen = x.seen("last words", 3)
+    pane = lambda: [r.split("\u2502", 1)[-1].rstrip() for r in x.view()]
+    v = pane()
+    text = "\n".join(v)
+    check("\u2190 view: a reply has its formatting, without the marks", seen and re.search("\u25cf Heading here", text) and "bold words and code in" in text and not re.search(r"\*\*|`|\|---|^ *##", text, re.M) and re.search(r"Key +Meaning\n *\u2500{8,}\n *one +first of them", text), text)
+    check("\u2190 view: a call says how it ended, and only an edit that was made shows its lines", re.search(r"\u2717 run .*exit 2", text) and re.search(r"\u2713 edit +a\.py\n *- n = 1\n *\+ n = 2", text) and re.search(r"\u25a0 edit +b\.py +not run", text) and "was = 3" not in text, text)
+    check("\u2190 view: code has the colors of its syntax", re.search(rb"\x1b\[[0-9;]+mdef\x1b\[[0-9;]+m \x1b\[[0-9;]+mconnect", x.out) is not None, x.out[-600:])
+    said = "Some bold words and code in a sentence that is longer than the pane."
+    for cols in (100, 60, 44):
+        x.out, x.cols = b"\x1b[?1049h", cols
+        fcntl.ioctl(x.f, termios.TIOCSWINSZ, struct.pack("HHHH", 50, cols, 0, 0))
+        x.seen("last words", 3)
+        x.send(" ", 0.3)
+        v = pane()
+        words = " ".join(" ".join(v).split())
+        check("\u2190 view: %d columns: whole words, none past the edge" % cols, said in words and all(w in words.split() for w in ("tests/integration/test_checkout.py", "--maxfail=1")) and all(len(r) <= cols for r in v), "\n".join(v))
+        x.send(" ", 0.3)
+    x.close()
+
+
+colors_in_preview()
 
 
 def killed_in_a_turn():
@@ -4458,7 +4496,7 @@ def cuts():
         if w == 100:
             x.send("\x1b[D", 0.6)
             v = "\n".join(x.view())
-            check("\u2190 preview: code keeps its indentation and its #", "#include <a.h>" in v and re.search(r"^ {5}int x;", v, re.M) is not None, v)
+            check("\u2190 preview: code keeps its indentation and its #", re.search(r"^( +)#include <a\.h>\n\1 {4}int x;", v, re.M) is not None, v)
         x.close()
 
 

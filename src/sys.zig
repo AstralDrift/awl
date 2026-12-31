@@ -332,8 +332,10 @@ pub fn termRows() u16 {
     return termSize()[0];
 }
 
+pub var cols_as: ?u16 = null;
+
 pub fn termCols() u16 {
-    return termSize()[1];
+    return cols_as orelse termSize()[1];
 }
 
 /// Environment, set once from main.

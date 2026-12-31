@@ -474,7 +474,7 @@ pub fn drawSource(payload: []const u8, cols: usize, b: *Buf) void {
                 .spaces = spacesFill(),
             });
         },
-        .table => aside_(b, &tableRows, u.str()),
+        .table => aside_(b, true, &tableRows, u.str()),
         .rule => {
             b.print("   {s}", .{sty(.faint)});
             for (0..@min(cols -| 4, 60)) |_| b.add("─");
@@ -488,22 +488,20 @@ pub fn drawSource(payload: []const u8, cols: usize, b: *Buf) void {
     }
 }
 
-fn aside_(b: *Buf, f: *const fn ([]const u8) void, text: []const u8) void {
-    const S = struct {
-        var held: [ob.len]u8 = undefined;
-    };
+fn aside_(b: *Buf, marks: bool, f: *const fn ([]const u8) void, text: []const u8) void {
+    var staged: [ob.len]u8 = undefined;
     const n = on;
-    @memcpy(S.held[0..n], ob[0..n]);
+    @memcpy(staged[0..n], ob[0..n]);
     const was = .{ capture, out_col, out_esc, out_cp_n, row_log, prose_line, keeps_marks };
     on = 0;
     capture = b;
-    keeps_marks = true;
+    keeps_marks = marks;
     row_log = null;
     prose_line.on = false;
     f(text);
     stash(sys.stdout);
     capture, out_col, out_esc, out_cp_n, row_log, prose_line, keeps_marks = was;
-    @memcpy(ob[0..n], S.held[0..n]);
+    @memcpy(ob[0..n], staged[0..n]);
     on = n;
 }
 var row_buf = Buf.init(64 << 10);
@@ -3031,6 +3029,17 @@ fn closeMessage() void {
     form_n = 0;
     blank_owed = false;
     endThinking();
+    closeText();
+    if (!bol) {
+        if (oneshot) {
+            if (!quiet and !json_out) if (hold_text) held_text.byte('\n') else answerPart("\n");
+        } else put("\n");
+        bol = true;
+    }
+    if (unsent_text.len > 0) answerPart("");
+    stash(if (oneshot) sys.stderr else sys.stdout);
+}
+fn closeText() void {
     if (tline) {
         tbl.byte('\n');
         tline = false;
@@ -3048,14 +3057,6 @@ fn closeMessage() void {
     fence_bare = false;
     answer = false;
     reply_text = .{};
-    if (!bol) {
-        if (oneshot) {
-            if (!quiet and !json_out) if (hold_text) held_text.byte('\n') else answerPart("\n");
-        } else put("\n");
-        bol = true;
-    }
-    if (unsent_text.len > 0) answerPart("");
-    stash(if (oneshot) sys.stderr else sys.stdout);
 }
 
 var tool_name: [48]u8 = undefined;
@@ -3127,18 +3128,27 @@ fn inBack() bool {
 
 fn callRow(b: []u8) ledger.Row {
     const name = tool_name[0..tool_name_n];
-    const f = ledger.firstLine(tool_text.items());
-    var r = ledger.Row{ .verb = name, .verb_role = .live, .text = f[0], .text_role = .code };
-    if (f[1] > 0) r.more = std.fmt.bufPrint(b, "and {d} more line{s}", .{ f[1], if (f[1] == 1) "" else "s" }) catch "";
-    if ((std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit")) and std.mem.endsWith(u8, r.text, ")")) {
-        if (std.mem.lastIndexOf(u8, r.text, " (")) |i| r.text = r.text[0..i];
-    } else if (std.mem.eql(u8, name, "bash")) {
-        r.verb = if (ledger.isSearch(r.text) and f[1] == 0) "search" else "run";
-    } else if (tool_mine) {
+    var r = rowOf(name, tool_text.items(), b);
+    if (tool_mine) {
         r.verb = "you ran";
     } else if (@import("tools.zig").verdict.status == .unknown) {
         r.verb = "call";
         r.text = name;
+    }
+    if (inBack()) r.text = r.text[1..];
+    return r;
+}
+
+fn rowOf(name: []const u8, text: []const u8, b: []u8) ledger.Row {
+    const f = ledger.firstLine(text);
+    var r = ledger.Row{ .verb = name, .verb_role = .live, .text = f[0], .text_role = .code };
+    if (f[1] > 0) r.more = std.fmt.bufPrint(b, "and {d} more line{s}", .{ f[1], if (f[1] == 1) "" else "s" }) catch "";
+    if (std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit")) {
+        if (std.mem.endsWith(u8, r.text, ")")) if (std.mem.lastIndexOf(u8, r.text, " (")) |i| {
+            r.text = r.text[0..i];
+        };
+    } else if (std.mem.eql(u8, name, "bash")) {
+        r.verb = if (ledger.isSearch(r.text) and f[1] == 0) "search" else "run";
     } else if (std.mem.eql(u8, name, "todo")) {
         r.verb = "plan";
     } else if (std.mem.eql(u8, name, "propose_plan")) {
@@ -3146,8 +3156,104 @@ fn callRow(b: []u8) ledger.Row {
     } else if (std.mem.eql(u8, name, "question")) {
         r.verb = "ask";
     } else if (std.mem.indexOf(u8, name, "__")) |i| r.verb = name[0..i];
-    if (inBack()) r.text = r.text[1..];
     return r;
+}
+
+pub const Past = struct {
+    name: []const u8,
+    text: []const u8,
+    state: enum { open, ok, bad, no } = .open,
+    exit: usize = 0,
+    ms: ?u64 = null,
+    times: usize = 1,
+};
+
+pub fn pastCall(b: *Buf, p: Past, cols: usize) void {
+    var mb: [32]u8 = undefined;
+    var eb: [32]u8 = undefined;
+    var tb: [32]u8 = undefined;
+    var r = rowOf(p.name, p.text, &mb);
+    var res: [2]ledger.Part = undefined;
+    var n: usize = 0;
+    const none = p.state == .bad and p.exit == 1 and std.mem.eql(u8, r.verb, "search");
+    r.mark, r.role = switch (p.state) {
+        .open => .{ "▸", .quiet },
+        .ok => .{ "✓", .ok },
+        .bad => if (none) .{ "✓", .ok } else .{ "✗", .bad },
+        .no => .{ "■", .you },
+    };
+    if (p.state == .no) {
+        res[n] = .{ .s = "not run", .role = .you };
+        n += 1;
+    } else if (p.exit != 0) {
+        res[n] = .{ .s = if (none) "no matches" else std.fmt.bufPrint(&eb, "exit {d}", .{p.exit}) catch "", .role = if (none) .quiet else .bad };
+        n += 1;
+    }
+    if (p.times > 1) {
+        res[n] = .{ .s = std.fmt.bufPrint(&tb, "{s}×{d}", .{ if (n > 0) " · " else "", p.times }) catch "" };
+        n += 1;
+    }
+    r.result = res[0..n];
+    r.ms = p.ms;
+    r.color = color;
+    r.rows = lay.rowsOfOne(cols);
+    ledger.row(b, r, cols);
+    b.byte('\n');
+}
+
+pub fn pastChange(b: *Buf, path: []const u8, old: []const u8, new: []const u8, cols: usize) void {
+    var rows = Buf.init(64 << 20);
+    defer rows.free();
+    const f = difft.draw(&rows, old, new, .{ .path = path, .rows = if (old.len == 0) 8 else 14, .cols = cols -| 1, .fill = spacesFill(), .color = color, .sources = true, .numbers = false });
+    rewrap.shown(b, rows.items());
+    if (f.hidden > 0) b.print("     {s}… {d} more row{s}{s}\n", .{ sty(.quiet), f.hidden, if (f.hidden == 1) "" else "s", reset() });
+}
+
+const text_state = .{ &bol, &fence, &lead, &pend, &pend_n, &star, &bold, &code, &heading, &fence_bare, &tline, &answer, &remark, &cline, &code_lang, &code_state, &info, &info_n, &link, &link_n, &link_mid, &em, &em_n, &em_ends, &last_c, &star_in_word, &blank_owed, &reply_text, &prose_as, &tbl, &cbuf };
+
+fn Values(comptime of: anytype) type {
+    var types: [of.len]type = undefined;
+    inline for (of, 0..) |p, i| types[i] = @TypeOf(p.*);
+    return @Tuple(&types);
+}
+
+pub fn pastReply(b: *Buf, text: []const u8, cols: usize) void {
+    const S = struct {
+        var tbl_ = Buf.init(1 << 20);
+        var cbuf_ = Buf.init(64 << 10);
+    };
+    const was_screen = screen.on;
+    const was_cols = sys.cols_as;
+    screen.on = false;
+    sys.cols_as = @intCast(@min(cols, std.math.maxInt(u16)));
+    defer {
+        screen.on = was_screen;
+        sys.cols_as = was_cols;
+    }
+    var was: Values(text_state) = undefined;
+    inline for (text_state, 0..) |p, i| was[i] = p.*;
+    defer inline for (text_state, 0..) |p, i| {
+        p.* = was[i];
+    };
+    bol, lead, last_c, answer = .{ true, true, ' ', true };
+    inline for (.{ &fence, &star, &bold, &code, &heading, &fence_bare, &tline, &remark, &cline, &em_ends, &star_in_word, &blank_owed }) |p| p.* = false;
+    inline for (.{ &pend_n, &info_n, &link_n, &link_mid, &em_n }) |p| p.* = 0;
+    code_lang = .{};
+    code_state = .{};
+    reply_text = .{};
+    S.tbl_.truncate(0);
+    S.cbuf_.truncate(0);
+    tbl = S.tbl_;
+    cbuf = S.cbuf_;
+    aside_(b, false, &wholeReply, text);
+    S.tbl_ = tbl;
+    S.cbuf_ = cbuf;
+}
+
+fn wholeReply(text: []const u8) void {
+    plainMd(std.mem.trim(u8, text, " \t\r\n"));
+    closeText();
+    if (!bol) put("\n");
 }
 
 const Change = struct {
@@ -4563,6 +4669,30 @@ fn expectMd(want: []const u8, text: []const u8) !void {
     above = .blank;
     defer above = .blank;
     try tt.expectEqualStrings(want, try stripSgr(try render(mdAll, .{text})));
+}
+
+fn withAPastReply(s: []const u8) void {
+    for (s) |c| {
+        content(&.{c});
+        var b = Buf.init(1 << 16);
+        defer b.free();
+        pastReply(&b, "# T\n```c\nint x;\n```\n| a | b |\n|---|---|\n| 1 | 2 |\n[open](http", 40);
+        tt.expect(std.mem.endsWith(u8, b.items(), "[open](http\x1b[0m\n")) catch unreachable;
+    }
+    endMessage();
+}
+
+test "a saved reply drawn in the middle of a streamed one changes nothing in it" {
+    const text = "# One **two**\n- [x] a `b` *c*\n```zig\nconst a = \"b\";\n```\n| k | v |\n|---|---|\n| 1 | 2 |\n[l](http://x) end";
+    color = true;
+    defer color = false;
+    above = .blank;
+    var want = Buf.init(1 << 16);
+    defer want.free();
+    want.add(try render(mdAll, .{text}));
+    above = .blank;
+    defer above = .blank;
+    try tt.expectEqualStrings(want.items(), try render(withAPastReply, .{text}));
 }
 
 test "a reply: its mark, headings, bullets, code without its fences, tables, quotes" {
