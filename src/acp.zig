@@ -59,6 +59,7 @@ pub const Message = struct {
     method: []const u8 = "",
     params: ?[]const u8 = null,
     result: ?[]const u8 = null,
+    failed: ?[]const u8 = null,
 
     pub fn read(a: Allocator, line: []const u8) ?Message {
         var j = mcp.J.open(a, line, false) orelse return null;
@@ -72,6 +73,8 @@ pub const Message = struct {
                 m.params = e.v;
             } else if (eql(u8, e.k, "result")) {
                 m.result = e.v;
+            } else if (eql(u8, e.k, "error")) {
+                m.failed = e.v;
             }
         }
         return m;

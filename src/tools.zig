@@ -12,6 +12,7 @@ const reads = @import("reads.zig");
 const Int = @import("jint.zig").Int;
 const Str = @import("jint.zig").Str;
 const agy = @import("agy.zig");
+const agytalk = @import("agytalk.zig");
 const quota = @import("quota.zig");
 const image = @import("image.zig");
 const mcp = @import("mcp.zig");
@@ -675,7 +676,7 @@ const schema_agent =
     \\{"type":"function","function":{"name":"agent","description":"Ask a subagent: a fresh awl that sees none of this conversation, reads and runs commands with the project read-only, and returns only its final answer, so its searching costs your context nothing. For broad searches across many files. Put everything it needs in prompt, and what the answer must contain. For a follow-up, pass the session its result named.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"session":{"type":"string"},"background":{"type":"boolean","description":"return an id at once; the answer comes later as a message"},"stop":{"type":"integer","description":"id of a background agent to stop"}}}}}
 ;
 const schema_agy =
-    \\{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
+    \\{"type":"function","function":{"name":"agy","description":"Hand a task to agy, Google's Antigravity agent, which runs on the user's own Antigravity sign-in (a Gemini Enterprise seat, for example) instead of this model server. It works in this folder with its own tools, outside awl's sandbox, sees none of this conversation, and returns its final answer. What its own settings do not allow it asks the user, who sees the request here; never change agy's settings for it. Use it when the user asks for agy, Antigravity or Gemini, or wants work done on their seat. Put everything it needs in prompt. In plan mode it only reads. For a follow-up, pass the conversation its result named. To run this one call on another agy model than the session's default, pass model: only a name the user gave (when the user set agy's models, any other is refused); otherwise leave it out.","parameters":{"type":"object","properties":{"prompt":{"type":"string"},"conversation":{"type":"string"},"model":{"type":"string"}},"required":["prompt"]}}}
 ;
 const schema_quota =
     \\{"type":"function","function":{"name":"quota","description":"Read-only: what the user's model accounts have used and how much is left (their own Google Cloud project: the user's tokens by day and model, the project's per-minute quota limits against the busiest minute of the last 24h, and how often it was throttled). Use it when the user asks about usage, quota, limits or cost, and before handing a large job to agy or another account when running out matters. window: 24h, 7d (default) or 30d.","parameters":{"type":"object","properties":{"window":{"type":"string","enum":["24h","7d","30d"]}}}}}
@@ -1182,7 +1183,8 @@ fn runTool(name: []const u8, args_in: []const u8, out: *Buf) error{Cancel}!Resul
         const shown = if (model.len > 0) (std.mem.concat(a, u8, &.{ model, ": ", p.prompt.v }) catch p.prompt.v) else p.prompt.v;
         if (!try gate(name, false, shown, out)) return r;
         const av = agy.argv(a, p.prompt.v, conv, own, mode == .plan) catch return badArgs(out, name, args, &r);
-        r.ok = try runAgy(a, av, model, out);
+        const asks = try talkAgy(a, .{ .prompt = p.prompt.v, .conversation = conv, .model = model, .mode = agy.modeId(mode), .folder = workdir() }, out);
+        r.ok = asks orelse try runAgy(a, av, model, out);
     } else if (tool == .propose_plan) {
         const p = std.json.parseFromSliceLeaky(struct { plan: Str }, a, args, opts) catch return badArgs(out, name, args, &r);
         const text = std.mem.trim(u8, p.plan.v, " \t\r\n");
@@ -1268,34 +1270,115 @@ var agy_err_fd: i32 = -1;
 var last_exit: u32 = 0;
 var agy_out = Buf.init(16 << 20);
 
-/// Run agy (`av`) in this folder as the user, up to sub_ms; its result, or why none, into `out`.
-fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, model: []const u8, out: *Buf) error{Cancel}!bool {
+var agy_talk: ?*agytalk.Talk = null;
+var agy_in: i32 = -1;
+var agy_reads_from: i32 = -1;
+var agy_headless = false;
+const agy_hello_ns = 30 * std.time.ns_per_s;
+const agy_leave_ns = 3 * std.time.ns_per_s;
+
+fn closeAgyIn() void {
+    for ([_]*i32{ &agy_in, &agy_reads_from }) |fd| if (fd.* >= 0) {
+        sys.close(fd.*);
+        fd.* = -1;
+    };
+}
+
+fn agySaid(b: []u8) []const u8 {
+    if (agy_err_fd < 0) return "";
+    const n = linux.pread(agy_err_fd, b.ptr, b.len, 0);
+    return if (linux.errno(n) == .SUCCESS) b[0..n] else "";
+}
+
+fn spawnAgy(av: [*:null]const ?[*:0]const u8, out: *Buf) error{Cancel}!void {
     const m_rc = linux.memfd_create("awl-agy-stderr", linux.MFD.CLOEXEC);
     agy_err_fd = if (linux.errno(m_rc) == .SUCCESS) @intCast(m_rc) else -1;
-    defer {
-        if (agy_err_fd >= 0) sys.close(agy_err_fd);
-        agy_err_fd = -1;
-    }
-    defer agy_out.reset();
     last_exit = 0;
     _ = spawn(av, sub_ms, &agy_out, .agy, false, null) catch |e| {
         out.add("[interrupted by user]");
         return e;
     };
-    var eb: [4096]u8 = undefined;
-    var en: usize = 0;
-    if (agy_err_fd >= 0) {
-        _ = linux.lseek(agy_err_fd, 0, linux.SEEK.SET);
-        en = sys.read(agy_err_fd, &eb) catch 0;
+}
+
+fn agyDone() void {
+    if (agy_err_fd >= 0) sys.close(agy_err_fd);
+    agy_err_fd = -1;
+    agy_out.reset();
+}
+
+fn mayAgy(q: agytalk.Request) agytalk.Verdict {
+    switch (mode) {
+        .full => return .yes_unasked,
+        .plan => return .{ .no = "Plan mode: agy only reads" },
+        else => {},
     }
+    const f = ask orelse return .{ .no = "nobody to ask here: the user can run awl in a terminal, or with AWL_MODE=full" };
+    ask_why = if (q.outside_agys_sandbox) "agy asks to run this outside its own sandbox too, as you (this once)." else "agy asks: it runs as you, outside awl's sandbox (this once).";
+    ask_reason = "let agy go on";
+    ask_command = "";
+    asking_once = true;
+    defer {
+        asking_once = false;
+        ask_why = "";
+    }
+    const was = verdict;
+    defer verdict = was;
+    return switch (askFor(f, "agy", "agy asks", q.text)) {
+        .yes, .always => .yes,
+        .no => .{ .no = "the user said no" },
+        .cancel => .stop,
+    };
+}
+
+fn talkAgy(a: std.mem.Allocator, want: agytalk.Want, out: *Buf) error{Cancel}!?bool {
+    if (agy_headless) return null;
+    const av = agy.acpArgv(a) catch return null;
+    var p: [2]i32 = undefined;
+    if (linux.errno(linux.pipe2(&p, .{ .CLOEXEC = true })) != .SUCCESS) return null;
+    _ = linux.fcntl(p[1], linux.F.SETFL, @as(u32, @bitCast(linux.O{ .ACCMODE = .WRONLY, .NONBLOCK = true })));
+    agy_reads_from, agy_in = p;
+    var talk = agytalk.Talk{ .want = want, .mayAgy = &mayAgy };
+    defer talk.free();
+    talk.begin();
+    agy_talk = &talk;
+    defer {
+        agy_talk = null;
+        closeAgyIn();
+        agyDone();
+    }
+    try spawnAgy(av, out);
+    if (talk.at == .hello) {
+        agy_headless = true;
+        ui.note("this agy cannot ask you ({s} acp did not answer): it declines what its settings do not allow. A newer Antigravity CLI asks here", .{agy.path});
+        return null;
+    }
+    talk.ended(if (last_exit == agy.timed_out) "it ran past awl's 30 minutes for a subagent and was stopped; ask for a smaller step" else "agy stopped before it was done");
+    var eb: [4096]u8 = undefined;
+    const base = out.len;
+    const failed = talk.failed.len > 0;
+    const ok = agy.report(talk.result(), want.model, "", agySaid(&eb), 0, talk.denied.items(), out);
+    if (talk.allowed_unasked.len > 0) out.print("\n[agy asked for this, and Full access allowed it:{s}]", .{talk.allowed_unasked.items()});
+    endAgyReport(out, base, failed and std.ascii.indexOfIgnoreCase(talk.failed.items(), "quota") != null);
+    return ok;
+}
+
+fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, model: []const u8, out: *Buf) error{Cancel}!bool {
+    defer agyDone();
+    try spawnAgy(av, out);
+    var eb: [4096]u8 = undefined;
     var fb: [1 << 16]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&fb);
     const stdout = agy_out.items();
     // A long answer: parsed again with room for it (the arg region is reserved, not committed).
     const parsed = agy.parse(fba.allocator(), stdout) orelse agy.parse(a, stdout);
     const base = out.len;
-    const ok = agy.report(parsed, model, stdout, eb[0..en], last_exit, out);
-    if (last_exit == 3 and quota.gcp != null and !sandbox.no_net) { // a quota error: how close to the limit
+    const ok = agy.report(parsed, model, stdout, agySaid(&eb), last_exit, "", out);
+    endAgyReport(out, base, last_exit == 3);
+    return ok;
+}
+
+fn endAgyReport(out: *Buf, base: usize, over_quota: bool) void {
+    if (over_quota and quota.gcp != null and !sandbox.no_net) {
         out.add("\n[quota] ");
         quota.brief(out) catch {};
     }
@@ -1304,7 +1387,6 @@ fn runAgy(a: std.mem.Allocator, av: [*:null]const ?[*:0]const u8, model: []const
         out.len -= redact.edge(out.items()[base..]); // a key cut in two goes with the cut
         out.add("\n[… agy's answer was cut here; ask it for the rest in a follow-up (its conversation) …]");
     }
-    return ok;
 }
 
 /// /agy: which agy, its model, whether it is signed in, and its quota.
@@ -5339,7 +5421,7 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         pub fn run(c: *const @This()) noreturn {
             _ = linux.setsid(); // own session and process group: no terminal, one kill stops it all
             const devnull = linux.open("/dev/null", .{}, 0);
-            _ = linux.dup2(@intCast(devnull), 0);
+            _ = linux.dup2(if (c.kind == .agy and agy_reads_from >= 0) agy_reads_from else @intCast(devnull), 0);
             _ = linux.dup2(c.out, 1);
             _ = linux.dup2(if (c.kind == .agy and agy_err_fd >= 0) agy_err_fd else c.out, 2); // agy: stdout is its JSON result
             sys.unblockAll();
@@ -5371,6 +5453,10 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
         break :blk @intCast(pid_rc);
     };
     command.pid = forked;
+    if (kind == .agy and agy_reads_from >= 0) {
+        sys.close(agy_reads_from);
+        agy_reads_from = -1;
+    }
     if (sub) |x| p[0] = x.fd;
     if (p[1] >= 0) sys.close(p[1]);
     defer sys.close(p[0]);
@@ -5394,7 +5480,9 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     }
     var total: usize = 0;
     var end = Tail{ .cap = tail_cap, .line0 = base };
-    const deadline = if (sub) |x| x.t0 + sub_ms * std.time.ns_per_ms else sys.nowNs() + timeout_ms * std.time.ns_per_ms;
+    var deadline = if (sub) |x| x.t0 + sub_ms * std.time.ns_per_ms else sys.nowNs() + timeout_ms * std.time.ns_per_ms;
+    const talk = if (kind == .agy) agy_talk else null;
+    const hello_until = sys.nowNs() + agy_hello_ns;
     var timed_out = false;
     var cancelled = false;
     var chunk: [16384]u8 = undefined;
@@ -5416,11 +5504,12 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
     var jobs_at: u64 = 0;
     while (!exited or !eof) {
         const now = sys.nowNs();
-        if (now >= deadline) {
+        const until = if (talk != null and talk.?.at == .hello) @min(deadline, hello_until) else deadline;
+        if (now >= until) {
             timed_out = true;
             break;
         }
-        var wait_ms: i32 = @intCast(@min((deadline - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
+        var wait_ms: i32 = @intCast(@min((until - now) / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
         if (sys.tick != null) wait_ms = @min(wait_ms, sys.tick_ms);
         if (jobs_run and now >= jobs_at) {
             jobs_run = reapEnded();
@@ -5440,14 +5529,16 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             held = !own_sandbox;
             break;
         }
-        var fds = [5]linux.pollfd{
+        const to_say = if (talk) |k| k.unsent() else "";
+        var fds = [6]linux.pollfd{
             .{ .fd = if (eof) -1 else p[0], .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = sys.sigfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (exited) -1 else pfd, .events = linux.POLL.IN, .revents = 0 },
             .{ .fd = if (sys.tick != null) sys.key_fd else -1, .events = linux.POLL.IN, .revents = 0 }, // a key: echo it now
             if (ev_off) .{ .fd = -1, .events = 0, .revents = 0 } else sys.eventPoll(), // copy on select
+            .{ .fd = if (to_say.len > 0) agy_in else -1, .events = linux.POLL.OUT, .revents = 0 },
         };
-        const n_ready = sys.check(sys.poll(&fds, 5, wait_ms)) catch |e| {
+        const n_ready = sys.check(sys.poll(&fds, fds.len, wait_ms)) catch |e| {
             if (e == error.Interrupted) continue;
             break;
         };
@@ -5470,6 +5561,14 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             exited = true;
             exit_t = sys.nowNs();
         }
+        if (fds[5].revents != 0) {
+            const rc = linux.write(agy_in, to_say.ptr, to_say.len);
+            switch (linux.errno(rc)) {
+                .SUCCESS => talk.?.took(rc),
+                .INTR, .AGAIN => {},
+                else => closeAgyIn(),
+            }
+        }
         if (fds[0].revents == 0) continue;
         const n = sys.read(p[0], &chunk) catch 0;
         if (n == 0) {
@@ -5477,6 +5576,22 @@ fn spawn(argv: [*:null]const ?[*:0]const u8, timeout_ms: u64, out: *Buf, kind: K
             continue;
         }
         agents.beat();
+        if (talk) |k| {
+            if (k.at == .over) continue;
+            const t0 = sys.nowNs();
+            k.feed(chunk[0..n]);
+            const now_over = sys.nowNs();
+            if (k.stopped) {
+                cancelled = true;
+                break;
+            }
+            deadline += now_over - t0;
+            if (k.at == .over) {
+                closeAgyIn();
+                deadline = @min(deadline, now_over + agy_leave_ns);
+            }
+            continue;
+        }
         var c = chunk[0..n];
         total += n;
         nl += std.mem.count(u8, c, "\n");

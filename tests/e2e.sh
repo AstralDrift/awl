@@ -970,6 +970,7 @@ stop
 mkdir -p "$W/agybin"
 cat >"$W/agybin/agy" <<EOF2
 #!/bin/sh
+[ "\$1" != acp ] || exit 2 # an agy too old to ask: awl runs it headless
 printf '%s\n' "\$@" >>"$W/agy.args"; echo --- >>"$W/agy.args"
 echo "agy progress on stderr" >&2
 printf '{"conversation_id":"conv-7","status":"SUCCESS","response":"agy did it","num_turns":3,"usage":{"input_tokens":50,"output_tokens":9}}\n'
@@ -1051,6 +1052,7 @@ EOF2
 # headless agy that declined a tool call can end with SUCCESS and an empty response: a failed call, not a success
 cat >"$W/agybin/agy" <<'EOF2'
 #!/bin/sh
+[ "$1" != acp ] || exit 2
 printf '{"conversation_id":"conv-8","status":"SUCCESS","response":"","num_turns":2}\n'
 EOF2
 cat >"$W/agy1.json" <<'EOF2'
@@ -1062,10 +1064,42 @@ python3 - "$LOG" "$W/agystate" <<'EOF2' && ok "agy tool: SUCCESS with no answer 
 import glob, json, sys
 chat = [json.loads(l) for l in open(sys.argv[1])]
 res = [m for m in chat[1]["messages"] if m["role"] == "tool"][-1]["content"]
-assert res.startswith("agy ended without an answer. Headless agy declines a tool call") and "conv-8" in res, res
+assert res.startswith("agy ended without an answer.") and "do not change those settings" in res and "conv-8" in res, res
 recs = [json.loads(l) for f in glob.glob(sys.argv[2] + "/awl/sessions/*.jsonl") for l in open(f)]
 st = [r["status"] for r in recs if r.get("awl") == "tool" and r.get("tool") == "agy"]
 assert st == ["failed"], st
+EOF2
+# agy over `agy acp`, where it can ask (tests/tui.py answers it at a terminal): with nobody to ask, Auto says no and the
+# model learns what agy wanted; Full access says yes; a model agy does not have never gets the prompt
+mkdir -p "$W/agyacp"
+cat >"$W/agy3.json" <<EOF2
+[{"tool_calls":[{"name":"agy","arguments":{"prompt":"write $W/agyacp/made"}}]},
+ {"tool_calls":[{"name":"agy","arguments":{"prompt":"hi","model":"gem-gone"}}]}, {"content":"noted"}]
+EOF2
+for m in ask auto full plan; do
+  serve "$W/agy3.json"
+  rm -f "$W/agyacp/made"
+  out=$(cd "$W" && FAKE_AGY_LOG=$W/agyacp/$m.log XDG_STATE_HOME=$W/agyacp/state AWL_SANDBOX=off AWL_MODE=$m AWL_AGY=$HERE/fake_agy.py "$AWL" -p hi 2>&1)
+  cp "$LOG" "$W/agyacp/$m.req"
+  [ ! -e "$W/agyacp/made" ] || touch "$W/agyacp/$m.made"
+done
+python3 - "$W/agyacp" <<'EOF2' && ok "agy tool: with nobody to ask, what agy asks for is refused in every mode but Full access" || bad "agy asks under -p" "$out"
+import json, os, sys
+d = sys.argv[1]
+def told(mode, step):
+    return [m["content"] for m in json.loads(open(f"{d}/{mode}.req").read().splitlines()[step])["messages"] if m["role"] == "tool"][-1]
+assert [m for m in ("ask", "auto", "full", "plan") if os.path.exists(f"{d}/{m}.made")] == ["full"], os.listdir(d)
+assert told("full", 1).startswith("agy did it\n[agy: 50 tokens in, 10 out; conversation"), told("full", 1)
+assert "[agy asked for this, and Full access allowed it:\n- write_file: " + d + "/made …]" in told("full", 1), told("full", 1)
+assert "- write_file: " + d + "/made … (nobody to ask here" in told("auto", 1) and "do not change agy's settings" in told("auto", 1), told("auto", 1)
+assert "(Plan mode: agy only reads)" in told("plan", 1), told("plan", 1)
+assert told("ask", 1).startswith("not run: ask mode needs the user's yes for this agy call"), told("ask", 1)
+sent = [json.loads(l) for l in open(f"{d}/full.log")]
+assert [m["argv"] for m in sent if "argv" in m] == [["acp", "--sandbox"]] * 2, sent
+assert [m["params"]["modeId"] for m in sent if m.get("method") == "session/set_mode"] == ["accept-edits"], sent
+assert told("full", 2).startswith("agy ended with ERROR: Unknown model ID: gem-gone"), told("full", 2)
+assert [m["params"]["prompt"][0]["text"][:5] for m in sent if m.get("method") == "session/prompt"] == ["write"], sent
+assert [m["params"]["modeId"] for m in map(json.loads, open(f"{d}/plan.log")) if m.get("method") == "session/set_mode"] == ["plan"]
 EOF2
 stop
 out=$(cd "$W" && "$AWL" -p hi --output-format stream-json 2>&1)

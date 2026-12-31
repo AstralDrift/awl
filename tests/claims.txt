@@ -338,6 +338,9 @@ tests/tui.py | a cut diff says how much is missing before the question | a quest
 tests/tui.py | opens it instead, pressed twice too | agents view: a y within half a second of opening a question is no answer
 src/agy.zig | test "find: an agy the model's commands can write (under /tmp, the project) is skipped" | the agy tool never runs an agy the model's commands could write or plant (the project, /tmp, AWL_SANDBOX_WRITE), and never searches PATH
 tests/e2e.sh | agy tool: a model the user did not set is refused, agy not run | once the user set agy's model (/agy model, AWL_AGY_MODEL, AWL_AGY_MODELS), a call naming any other is refused before agy starts, in every mode
+tests/tui.py | agy asks: Auto shows agy's request, with the file and what goes in it | what agy asks for is asked of the user in Auto too, with all of what it is about to do
+tests/tui.py | agy asks: only a yes to that one call, never one for later calls too, and only then agy does it | a yes to agy holds for that one step and is never one that agy keeps
+tests/e2e.sh | agy tool: with nobody to ask, what agy asks for is refused in every mode but Full access | with nobody to ask, what agy asks for is refused in every mode but Full access
 src/agy.zig | test "setModel: /agy model is the session's default until reset | /agy model replaces AWL_AGY_MODEL in that rule too, and /agy model none holds agy's own default
 tests/sandbox.sh | ESCAPED-undorepo | commands can neither read nor change /undo's shadow repository
 tests/tui.py | shell undo: edited, deleted and created file are as before the turn | /undo puts back what the turn's commands changed in the working directory

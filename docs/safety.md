@@ -403,7 +403,8 @@
   read another's session or answer its questions. What agents do share is the project and `/tmp`: a command
   in one can read and change another's `/tmp/awl-<pid>-*.log`, the full output of its long commands and jobs.
 - **The agy tool** runs Google's Antigravity CLI as you, outside the sandbox, with agy's own permissions
-  and sandbox ([docs/agy.md](agy.md)). It is gated like a command, and awl finds agy only in fixed places
+  and sandbox ([docs/agy.md](agy.md)). It is gated like a command. What agy itself then asks for is asked of you, in Auto too,
+  each time, and refused in Plan mode; with nobody to ask it is refused in every mode but Full access. What agy's settings allow it does without asking. awl finds agy only in fixed places
   (`AWL_AGY`, `~/.local/bin`, `/usr/local/bin`, `/usr/bin`), never on `PATH`, and skips one the model's
   commands could write (the project, `/tmp`, `AWL_SANDBOX_WRITE`), so a command cannot plant a program
   that then runs unsandboxed. Once you set agy's model (`/agy model`, `AWL_AGY_MODEL`, `AWL_AGY_MODELS`), a

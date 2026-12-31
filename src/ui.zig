@@ -4012,7 +4012,7 @@ fn askMake(q: *Question, w: usize) bool {
     if (q.head.len > 0) hb.add(q.head) else if (in_title) hb.print("{s} {s}?", .{ if (new) "Make" else "Change", q.text }) else if (std.mem.eql(u8, name, "bash")) {
         const lines = std.mem.count(u8, std.mem.trim(u8, q.text, "\n"), "\n") + 1;
         if (lines == 1) hb.add("Run this command line?") else hb.print("Run this script of {d} lines?", .{lines});
-    } else hb.add(if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?");
+    } else if (std.mem.eql(u8, name, "agy asks")) hb.add("Let agy do this?") else hb.add(if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?");
     const named = hb.len;
     if (change) |c| {
         hb.print("  {s}+{d}", .{ look.on(.ok, .ask_head, .{}), c.facts.plus });

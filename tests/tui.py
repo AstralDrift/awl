@@ -12531,6 +12531,79 @@ def log_on_a_terminal():
               b"PWNED" in out and not rest and (own == 0 if js else own >= 2) and not re.search(rb"^FORGED", out, re.M), (own, rest[:6], out[:200]))
 
 
+def agy_asks():
+    """What agy asks for, over `agy acp`, is the user's to answer in awl; a no is not worked around, and Auto asks too."""
+    d = tempfile.mkdtemp()
+    log = os.path.join(d, "agy.log")
+    agy = lambda prompt, **more: {"tool_calls": [{"name": "agy", "arguments": dict(prompt=prompt, **more)}]}
+    made, no = os.path.join(d, "made.txt"), os.path.join(d, "no.txt")
+    json.dump([agy("write " + made, conversation="conv-old", model="gem-9"), {"content": "FIRST"}, agy("write " + no), {"content": "SECOND"},
+               agy("outside touch /etc/x"), {"content": "THIRD"}, agy("hang"), {"content": "NEVER"}], open(os.path.join(d, "s.json"), "w"))
+    reqs = os.path.join(d, "reqs")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), os.path.join(d, "s.json"), "--log", reqs], stdout=subprocess.PIPE)
+    e = dict(env, AWL_URL="http://127.0.0.1:" + srv.stdout.readline().decode().strip(), AWL_MODE="auto", AWL_SANDBOX="off",
+             AWL_AGY=os.path.join(HERE, "fake_agy.py"), FAKE_AGY_LOG=log, XDG_STATE_HOME=os.path.join(d, "state"))
+    pid, f = pty.fork()
+    if pid == 0:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        os.chdir(d)
+        os.execve(AWL, [AWL], e)
+    out = b""
+
+    def until(pat, t=10.0):
+        nonlocal out
+        end = time.time() + t
+        while pat.encode() not in out and time.time() < end:
+            if select.select([f], [], [], 0.02)[0]:
+                try:
+                    out += os.read(f, 1 << 20)
+                except OSError:
+                    break
+        return pat.encode() in out
+
+    def go(key, over):
+        nonlocal out
+        out = b""
+        os.write(f, b"go\r")
+        asked = until(ASKS)
+        until("\0never\0", READ)
+        shown, out = re.sub(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]", "", out.decode("utf-8", "replace")), b""
+        before = os.path.exists(made), os.path.exists(no)
+        os.write(f, key)
+        return asked and until(over), shown, before
+
+    last = lambda: [m["content"] for m in json.loads(open(reqs).read().splitlines()[-1])["messages"] if m["role"] == "tool"][-1]
+    got = lambda: [json.loads(l) for l in open(log)]
+    until("\u203a ")
+    fine, shown, before = go(b"y", "FIRST")
+    check("agy asks: Auto shows agy's request, with the file and what goes in it", fine and "Let agy do this?" in shown and made in shown.replace("\n", "") and "+ Hello from agy" in shown, shown[-1500:])
+    check("agy asks: only a yes to that one call, never one for later calls too, and only then agy does it", before == (False, False) and os.path.exists(made) and [m["result"]["outcome"] for m in got() if "result" in m] == [{"outcome": "selected", "optionId": "allow"}], got())
+    sent = [(m.get("method"), m["params"]) for m in got() if m.get("method")]
+    check("agy over acp: sandboxed, in its conversation, on the call's model and in the mode of awl's, all before the prompt",
+          got()[0]["argv"] == ["acp", "--sandbox"] and [m for m, _ in sent] == ["initialize", "session/resume", "session/set_model", "session/set_mode", "session/prompt"]
+          and sent[1][1]["sessionId"] == "conv-old" and sent[1][1]["cwd"] == os.path.realpath(d) and sent[2][1]["modelId"] == "gem-9" and sent[3][1]["modeId"] == "accept-edits", sent)
+    check("agy over acp: its answer, tokens and conversation go to the model", last().startswith("agy did it\n[agy on gem-9: 50 tokens in, 10 out; conversation (pass it as conversation for a follow-up): conv-old]"), last())
+    fine, shown, _ = go(b"n", "SECOND")
+    check("agy asks: after a no agy does not do it, and the model is told so and not to change agy's settings",
+          fine and not os.path.exists(no) and last().startswith("agy is not done") and "- write_file: " + no + " … (the user said no)" in last() and "do not change agy's settings" in last(), last())
+    fine, shown, _ = go(b"y", "THIRD")
+    check("agy asks: a command outside agy's own sandbox says so", fine and "run_command: touch /etc/x" in shown and "outside its own sandbox too" in shown, shown[-1500:])
+    out = b""
+    os.write(f, b"go\r")
+    end = time.time() + 10
+    while got()[-1].get("method") != "session/prompt" and time.time() < end:
+        until("\0never\0", 0.05)
+    agy_pid = [m["pid"] for m in got() if "pid" in m][-1]
+    os.kill(agy_pid, 0)  # it runs
+    os.write(f, b"\x03")
+    check("agy over acp: Ctrl-C stops agy", until("STOPPED", 5.0) and not os.path.exists("/proc/%d" % agy_pid), out[-600:])
+    for p in (pid, srv.pid):
+        os.kill(p, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    recs = [json.loads(l) for p in glob.glob(d + "/state/awl/sessions/*.jsonl") for l in open(p)]
+    check("agy asks: each answer is in the session's log", [(r["answer"], r["by"]) for r in recs if r.get("awl") == "approval" and r["for"] == "agy"] == [("yes", "user"), ("no", "user"), ("yes", "user")], [r for r in recs if r.get("awl") == "approval"])
+
+
 def approvals():
     """Whoever is asked sees all of what they are asked about: at the TUI's question, inline and --full, and for a background agent."""
     bash = lambda c, **more: {"tool_calls": [{"name": "bash", "arguments": dict(command=c, **more)}]}
@@ -13626,6 +13699,7 @@ def quit_signals():
     srv.stdout.close()
 
 
+agy_asks()
 approvals()
 
 

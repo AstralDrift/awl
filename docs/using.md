@@ -550,8 +550,8 @@ still runs; only `awl -p` with `AWL_SANDBOX=off` leaves bash jobs running after 
 ([embedding.md](embedding.md)). Ctrl-C ends the wait and stops them. A job you stop yourself in the ← view (below) starts no turn: the next
 tool result or your next prompt says `[background job N (CMD) was stopped by the user; output in LOG]`.
 
-The agy tool is the other kind of subagent: Google's Antigravity CLI, run headless on your
-Antigravity sign-in, outside awl's sandbox and with its own permissions ([agy.md](agy.md)).
+The agy tool is the other kind of subagent: Google's Antigravity CLI, run on your Antigravity
+sign-in, outside awl's sandbox and with its own permissions. What those do not allow it asks you, in awl ([agy.md](agy.md)).
 
 ## Background agents (←)
 
