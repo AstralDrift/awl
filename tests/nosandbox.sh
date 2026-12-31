@@ -109,6 +109,8 @@ for mode in "$@"; do
       refused "sandbox cannot start, AWL_SANDBOX=on" 'not run: the sandbox did not start'
       grep -q 'AWL_SANDBOX=off' <<<"$got" && ok "sandbox cannot start: awl names AWL_SANDBOX=off and does not switch to it" || bad "sandbox cannot start: hint" "$got"
       [ "$(grep -c 'the model.s commands are refused' "$W/out")" = 1 ] && ok "sandbox cannot start, AWL_SANDBOX=on: the person is told once, on stderr" || bad "sandbox cannot start: note" "$(cat "$W/out")"
+    elif [ "$AWL" = /usr/local/bin/awl ] && [ -e /etc/apparmor.d/awl ]; then
+      echo "n/a  blocked: the profile of docs/ubuntu.md lets this awl start its sandbox; the CI job runs this before and after it"
     elif [ -x /usr/bin/bwrap ] && ! /usr/bin/bwrap --ro-bind / / true 2>/dev/null; then
       stopped "sandbox cannot start (this host)" 'which cannot start here' # bubblewrap is already blocked on this host: the real thing
       # in a container it is the container that forbids namespaces, and the page would not help
@@ -116,7 +118,7 @@ for mode in "$@"; do
         grep -q 'docs/ubuntu.md' "$W/err" && ok "blocked by Ubuntu's AppArmor: awl names the set-up page" || bad "Ubuntu hint" "$(cat "$W/err")"
         (cd "$W/proj" && "$AWL" setup </dev/null >"$W/out" 2>&1)
         rc=$?
-        [ $rc = 1 ] && grep -q "^fix  sandbox   Ubuntu's AppArmor keeps bubblewrap from starting (" "$W/out" && if grep -q '^VERSION_ID="24.04"' /etc/os-release; then grep -qx ' *sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict' "$W/out"; else grep -q 'docs/ubuntu.md$' "$W/out"; fi && ok "blocked by Ubuntu's AppArmor: awl setup prints the commands that load the profile" || bad "awl setup, Ubuntu's AppArmor" "rc=$rc $(cat "$W/out")"
+        [ $rc = 1 ] && grep -q "^fix  sandbox   Ubuntu's AppArmor keeps bubblewrap from starting (" "$W/out" && if grep -q '^VERSION_ID="24.04"' /etc/os-release; then grep -qx ' *sudo apparmor_parser -r /etc/apparmor.d/awl' "$W/out"; else grep -q 'docs/ubuntu.md$' "$W/out"; fi && ok "blocked by Ubuntu's AppArmor: awl setup prints the commands that load the profile" || bad "awl setup, Ubuntu's AppArmor" "rc=$rc $(cat "$W/out")"
       fi
       got=$(tool_run AWL_SANDBOX=on)
       refused "sandbox cannot start (this host), AWL_SANDBOX=on" 'not run: the sandbox did not start'

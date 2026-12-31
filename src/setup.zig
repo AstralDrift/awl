@@ -32,13 +32,11 @@ const docs = "https://github.com/AstralDrift/awl/blob/main/docs/";
 const default_url = settings.default_url;
 const answer_ms = 10_000;
 
-const flatpak_note = "Flatpak apps use bubblewrap too, and some stop working with this profile. Read this first:";
-const other_profile = "First look for a profile that is there already. If this prints a file, read " ++ docs ++ "ubuntu.md instead:";
+const profiled = "/usr/local/bin/awl";
 const ubuntu_steps =
-    \\sudo apt update && sudo apt install bubblewrap
-    \\cd "$(mktemp -d)" && apt download apparmor-profiles && dpkg-deb -x apparmor-profiles_*.deb .
-    \\sudo install -m 644 usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
-    \\sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+    \\printf '%s\n' 'abi <abi/4.0>,' 'profile awl /usr/local/bin/awl flags=(unconfined) { userns, }' |
+    \\  sudo tee /etc/apparmor.d/awl
+    \\sudo apparmor_parser -r /etc/apparmor.d/awl
 ;
 
 const Mark = enum { ok, fix, tip };
@@ -156,15 +154,16 @@ pub fn checkSandbox() bool {
 }
 
 fn profileSteps() void {
-    if (sys.exists("/usr/bin/flatpak")) {
-        step(flatpak_note);
-        step(docs ++ "ubuntu.md");
-    }
-    step(other_profile);
-    step("  sudo grep -Rln '/usr/bin/bwrap' /etc/apparmor.d/");
-    step("If it prints nothing, once:");
+    var self_b: [4096]u8 = undefined;
+    const rc = linux.readlink("/proc/self/exe", &self_b, self_b.len);
+    const self = if (linux.errno(rc) == .SUCCESS) self_b[0..rc] else "";
+    const elsewhere = self.len > 0 and !std.mem.eql(u8, self, profiled);
+    step("Once, a profile that lets " ++ profiled ++ " make its sandbox, and no other program (" ++ docs ++ "ubuntu.md):");
+    say("         sudo apt update && sudo apt install bubblewrap\n", .{});
+    if (elsewhere) say("         sudo install -m 755 {f} " ++ profiled ++ "\n", .{sandbox.Typed{ .s = self }});
     var lines = std.mem.splitScalar(u8, ubuntu_steps, '\n');
     while (lines.next()) |l| say("         {s}\n", .{l});
+    if (elsewhere) say("       Then start " ++ profiled ++ ". This one, {f}, stays blocked: remove it if your shell finds it first.\n", .{sandbox.Typed{ .s = self }});
 }
 
 fn osRelease(b: []u8) []const u8 {

@@ -529,7 +529,8 @@ src/sandbox.zig | ".config/mise/conf.d/a.toml", ".config/mise.toml" | write/edit
 tests/sandbox.sh | ~/.config/gh stays hidden past the pinned .config | a project that is the home folder: pinning the folder around .config/mise.toml uncovers no secret
 tests/e2e.sh | an untrusted folder's AGENTS.md is not loaded | a repository's AGENTS.md and GEMINI.md reach the model only in a trusted folder (--trust, the trust file, the TUI's yes); the user's own AGENTS.md always does
 tests/e2e.sh | its command line shows no prompt, so pkill -f with a word of the task leaves it running | awl blanks the prompt on its own command line, so a pkill -f with a word of the task does not match awl
-.github/workflows/ci.yml | awl's sandbox suites, the protection still on | awl's sandbox works on Ubuntu 24.04 with its AppArmor protection on and Ubuntu's own bubblewrap profile
+.github/workflows/ci.yml | awl's sandbox suites, the protection still on | awl's sandbox works on Ubuntu 24.04 with its AppArmor protection on and the profile of docs/ubuntu.md, which is for awl alone
+.github/workflows/ci.yml | the profile is not for awl alone | on Ubuntu 24.04 the profile of docs/ubuntu.md leaves bubblewrap blocked for every other program
 tests/parts_test.sh | a pull request without Ubuntu's protection | awl is tested on every change on Ubuntu 24.04 with its protection on, without the profile (no command runs) and with it (the sandbox suite)
 tests/nosandbox.sh | blocked by Ubuntu's AppArmor: awl names the set-up page | where Ubuntu blocks bubblewrap, the refusal names docs/ubuntu.md
 tests/e2e.sh | no command changes the prompt files or your AGENTS.md for a later run | ~/.config/awl/SYSTEM.md and APPEND_SYSTEM.md cannot be planted or changed by a command for a later run: with the project the home or ~/.config, by moving folders aside, or through a link on the way
@@ -591,3 +592,7 @@ tests/sandbox.sh | a file system mounted while awl runs is read-only to commands
 tests/sandbox.sh | a logout and a login while awl runs: commands keep their own /run/user, and do not see the new one | /run/user stays hidden and writable to commands, and no job ends, when a logout removes the user's folder there and a login makes it again
 tests/sandbox.sh | one in a folder commands could not enter is read-only to the next command after that folder is opened | a file system mounted in a folder that commands cannot enter is looked at again before each command
 src/sandbox.zig | test "lateMount: a mount awl did not ask for is to be read-only outside the folders commands write, whatever its propagation or number" | a mount that was not in the sandbox's table when it started is read-only whatever its propagation, also with the number of one that is gone
+tests/update.py | ... it asks once a day, and downloads nothing | awl asks GitHub once a day at most which release is the latest, and downloads nothing until the user says so
+tests/update.py | AWL_UPDATES=off: awl asks nobody | AWL_UPDATES=off: no request to GitHub
+tests/update.py | awl update: a download with another checksum is thrown away | awl update and /update replace awl only with a file that has the release's SHA-256 and starts
+tests/update.py | awl update: an awl that is not the user's to replace | awl update never runs sudo: where awl's file is not the user's, it says the command

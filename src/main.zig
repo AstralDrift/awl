@@ -9,6 +9,7 @@ const agent = @import("agent.zig");
 const Buf = @import("buf.zig").Buf;
 const session = @import("session.zig");
 const tui = @import("tui.zig");
+const update = @import("update.zig");
 const bufm = @import("buf.zig");
 const agents = @import("agents.zig");
 const summary = @import("summary.zig");
@@ -70,6 +71,7 @@ const about =
 const usage =
     \\usage: awl [-p PROMPT] [-c | -r FILE] [--model M] [--deadline S] [--budget-tokens N] [--full]
     \\       awl setup                   what awl needs here, what is missing and the step for it (awl setup -h)
+    \\       awl update                  replace this awl with the latest release (/update in awl also starts it again)
     \\       awl acp [OPTION] …          work for an editor (Zed, JetBrains) over the Agent Client Protocol (docs/acp.md)
     \\       awl log [DAY | SESSION] …   what awl did: every session, or one as a timeline (awl log -h)
     \\  -p PROMPT   run once and print the reply (no TUI); also --print, --prompt
@@ -138,6 +140,7 @@ const usage =
     \\     AWL_NOTIFY (off: no desktop notifications; N: seconds a turn must run first, default 15)
     \\     AWL_TOOL_DIR (desktop helpers like notify-send: looked for here, then /usr/local/bin, /usr/bin, /bin; never PATH)
     \\     AWL_COPY_SELECT (off: a selection in awl's terminal does not go on the clipboard)
+    \\     AWL_UPDATES (off: do not ask GitHub once a day whether there is a newer awl)
     \\     AWL_TITLE (off: leave the terminal title alone) NO_COLOR (any value: no colors)
     \\
 ;
@@ -189,7 +192,9 @@ fn takeArg(arg: [*:0]const u8) []const u8 {
 }
 
 pub fn main(init: std.process.Init.Minimal) u8 {
-    sys.exit(run(init));
+    const rc = run(init);
+    update.restartIfAsked();
+    sys.exit(rc);
 }
 
 fn run(init: std.process.Init.Minimal) u8 {
@@ -201,6 +206,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     sys.argv = argv;
 
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "setup")) return @import("setup.zig").main(argv[2..]);
+    if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "update")) return update.main(argv[2..]);
     // `awl log …` reads session files and needs nothing else: no model, no sandbox, no terminal setup.
     if (argv.len > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "log")) return if (settings.stopsCommand(agent.projectRoot(tools.workdir()))) 2 else @import("log.zig").main(argv[2..]);
     // Inside a Docker sandbox (AWL_SANDBOX=docker), awl is the container's first process and each command's runner.
@@ -824,6 +830,7 @@ test {
     _ = @import("skills.zig");
     _ = @import("tools.zig");
     _ = @import("undo.zig");
+    _ = @import("update.zig");
     _ = @import("unixsock.zig");
     _ = @import("herdr.zig");
     _ = @import("reads.zig");

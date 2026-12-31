@@ -30,11 +30,11 @@ bad() {
 }
 skips=0
 skip() { echo "skip $1"; skips=$((skips + 1)); } # a skipped check fails the run under CI=true
-# A check that puts awl inside a bubblewrap of its own: Ubuntu's AppArmor profile forbids nesting, so
+# A check that puts awl inside a bubblewrap of its own: Ubuntu's AppArmor forbids nesting, so
 # there it is left to the CI jobs without that profile. Anywhere else it is a skip.
 nest=1
 bwrap --dev-bind / / bwrap --unshare-user --unshare-net --dev-bind / / true 2>/dev/null || nest=0
-unnested() { if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then echo "n/a  $1: Ubuntu's profile forbids nesting"; else skip "$1"; fi; }
+unnested() { if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then echo "n/a  $1: Ubuntu's AppArmor forbids nesting"; else skip "$1"; fi; }
 
 # A fake home with a secret, and a git project with instruction files.
 REAL_HOME=$HOME # where rustup finds its toolchains when RUSTUP_HOME is unset (the toolchain checks)

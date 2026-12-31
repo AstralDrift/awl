@@ -7472,6 +7472,7 @@ fi
 stop
 python3 "$HERE/setup_tty.py" "$AWL" "$SU" >"$W/setup.out" 2>&1 && ok "setup in a terminal ($(grep -c '^ok' "$W/setup.out") checks)" || bad "setup in a terminal" "$(grep FAIL "$W/setup.out" || tail -n 15 "$W/setup.out")"
 rm -rf "$SU/.config"
+python3 "$HERE/update.py" "$AWL" >"$W/update.out" 2>&1 && ok "a newer release: the line at the start, awl update, /update ($(grep -c '^ok' "$W/update.out") checks)" || bad "a newer release" "$(grep FAIL "$W/update.out" || tail -n 15 "$W/update.out")"
 
 # the settings file: st [VAR=VALUE...]: awl -p with the settings file of $SU; $out, $rc, and the request in $LOG
 mkdir -p "$SU/.config/awl"
