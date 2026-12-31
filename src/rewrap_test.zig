@@ -77,7 +77,7 @@ test "a line without its end stays as it is, and so does what stands over a row 
 
 test "what is kept has a bound, and starts at a line" {
     rewrap.forget();
-    for (0..4000) |_| rewrap.printed(prose("one two three four five six seven eight nine ten eleven twelve thirteen", 30));
+    for (0..9000) |_| rewrap.printed(prose("one two three four five six seven eight nine ten eleven twelve thirteen", 30));
     const p = rewrap.part(20, 1 << 20).?;
     try t.expectEqual(0, p.from);
     var o = Buf.init(4 << 20);

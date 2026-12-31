@@ -18,6 +18,7 @@ const redact = @import("redact.zig");
 const prompts = @import("prompts.zig");
 const marked = @import("marked.zig");
 const Buf = @import("buf.zig").Buf;
+const lay = @import("lay.zig");
 const Row = agents.Row;
 
 pub const Mouse = struct { button: u8, x: usize, y: usize, up: bool };
@@ -1402,15 +1403,11 @@ fn previewJob(j: *const JobView, x: usize, y: usize, w: usize, h: usize) void {
     var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, tail.items(), "\n"), '\n');
     while (it.next()) |l| {
         if (zoom) {
-            var r: []const u8 = l;
-            while (true) { // whole lines, on as many rows as they need
-                const k = fit.prefix(r, w);
-                cv.byte('t');
-                cv.add(r[0..k]);
-                cv.byte('\n');
-                r = r[k..];
-                if (r.len == 0 or k == 0) break;
-            }
+            var one = Buf.init(1 << 20);
+            defer one.free();
+            _ = lay.lay(&one, l, .{ .w = w });
+            var laid = std.mem.splitScalar(u8, one.items(), '\n');
+            while (laid.next()) |row| cv.print("t{s}\n", .{row});
         } else {
             cv.byte('t');
             _ = fit.add(&cv, l, w);
@@ -1626,8 +1623,11 @@ fn kidRow(o: *Out, k: *const Kid, w: usize, title_w: usize) void {
 
 // ---- the preview: state, the pending question, the conversation's end ----
 
-var pv_rows = Buf.init(4 << 20);
+var pv_rows = Buf.init(64 << 20);
 var pv_rows_width: ?usize = null;
+var pv_rows_whole = false;
+const shown_entries = 120;
+const shown_bytes = 48 << 10;
 var pv = Buf.init(8 << 20); // entries: a style byte ('u' you, 'a' the model, 't' a tool), text, 0
 var pv_name_b: [72]u8 = undefined;
 var pv_name_n: usize = 0;
@@ -1647,7 +1647,8 @@ fn loadPreview(r: *Row) void {
     pv.reset();
     pv_rows_width = null;
     last_tool_at = 0;
-    last_tool_n = 0;
+    past_n = 0;
+    past_open = false;
     const keep: u64 = 512 << 10;
     const from = size -| keep;
     var raw = Buf.init(keep + 4096);
@@ -1674,6 +1675,7 @@ fn loadPreview(r: *Row) void {
             (marked.Text{ .bytes = cb[0..typed.len] }).addPlain(&said);
             entry('u', said.items());
         }
+        if (std.mem.startsWith(u8, line, "{\"awl\":\"tool\",")) callEnded(line);
         if (line.len < 10 or std.mem.startsWith(u8, line, "{\"awl\"")) continue;
         var rb: [16]u8 = undefined;
         const role = agents.field(line, "role", &rb);
@@ -1688,10 +1690,12 @@ fn loadPreview(r: *Row) void {
             while (std.mem.indexOf(u8, rest, "\"name\":\"")) |ni| {
                 var nb: [40]u8 = undefined;
                 const name = agents.unquote(rest[ni + 8 ..], &nb);
+                const id = if (std.mem.lastIndexOf(u8, rest[0..ni], "\"id\":\"")) |i| idHash(rest[i..]) else 0;
                 rest = rest[ni + 8 ..];
-                var ab: [4096]u8 = undefined;
-                const args = if (std.mem.indexOf(u8, rest, "\"arguments\":\"")) |ai| agents.unquote(rest[ai + 13 ..], &ab) else "";
-                var sb: [600]u8 = undefined;
+                var ab = Buf.init(rest.len + 1);
+                defer ab.free();
+                const args = if (std.mem.indexOf(u8, rest, "\"arguments\":\"")) |ai| agents.unquote(rest[ai + 13 ..], ab.extend(rest.len)) else "";
+                var sb: [4096]u8 = undefined;
                 var s: []const u8 = "";
                 for ([_][]const u8{ "command", "path", "pattern" }) |k| {
                     s = agents.field(args, k, &sb);
@@ -1700,45 +1704,110 @@ fn loadPreview(r: *Row) void {
                     s = tools.argByAlias(args, k, &sb);
                     if (s.len > 0) break;
                 }
-                var eb: [700]u8 = undefined;
-                var rel: [600]u8 = undefined; // paths under the session's folder read as relative
-                const whole = s[0..@min(s.len, 300)];
-                const n_rel = if (r.cwd_n > 0) std.mem.replace(u8, whole, r.cwd(), ".", &rel) else 0;
+                var rel: [sb.len * 2]u8 = undefined; // paths under the session's folder read as relative
+                const whole = s;
+                const n_rel = if (r.cwd_n > 1) std.mem.replace(u8, whole, r.cwd(), ".", &rel) else 0;
                 const shown = if (n_rel > 0) rel[0 .. whole.len - n_rel * r.cwd_n + n_rel] else whole;
                 const tidy = if (std.mem.startsWith(u8, shown, "./")) shown[2..] else shown;
-                toolEntry(std.fmt.bufPrint(&eb, "{s} {s}", .{ name, tidy }) catch name);
+                toolEntry(name, tidy, id);
+                if (std.mem.eql(u8, name, "edit") or std.mem.eql(u8, name, "write")) changeEntry(tidy, args);
             }
         }
     }
 }
 
-var last_tool_at: usize = 0; // where the last tool entry starts in pv
-var last_tool_n: usize = 0; // how many times it repeated
+var last_tool_at: usize = 0;
+const PastCall = struct { id: u64, state: @FieldType(ui.Past, "state") = .open, exit: usize = 0, ms: ?u64 = null, times: usize = 1 };
+var past: [2048]PastCall = undefined;
+var past_n: usize = 0;
+var past_open = false;
+const field_end = "\x1f";
 
-/// A tool line; the same call again right after shows as "×N" on the first one.
-fn toolEntry(text: []const u8) void {
-    if (last_tool_n > 0) { // the entry before this one was a tool line
-        const prev = pv.items()[last_tool_at..];
-        const end = std.mem.indexOfScalar(u8, prev, 0) orelse prev.len;
-        const body = prev[1..end];
-        const plain_end = std.mem.indexOf(u8, body, "  ×") orelse body.len;
-        if (last_tool_at + end == pv.len - 1 and std.mem.eql(u8, body[0..plain_end], text)) {
-            last_tool_n += 1;
-            pv.truncate(last_tool_at);
-            pv.byte('t');
-            pv.add(text);
-            pv.print("  ×{d}", .{last_tool_n});
-            pv.byte(0);
+fn pastAt(k: usize) *PastCall {
+    return &past[k % past.len];
+}
+
+fn idHash(s: []const u8) u64 {
+    var b: [128]u8 = undefined;
+    const id = agents.field(s, "id", &b);
+    return if (id.len == 0) 0 else std.hash.Wyhash.hash(1, id);
+}
+
+fn callEnded(line: []const u8) void {
+    const id = idHash(line);
+    if (id == 0) return;
+    var i = past_n;
+    while (i > past_n -| 64) {
+        i -= 1;
+        const c = pastAt(i);
+        if (c.id != id) continue;
+        var b: [16]u8 = undefined;
+        const z = agents.field(line, "status", &b);
+        const is = std.mem.eql;
+        c.exit = @intCast(@max(agents.num(line, "exit"), 0));
+        c.ms = @intCast(@max(agents.num(line, "ms"), 0));
+        c.state = if (is(u8, z, "ok") or is(u8, z, "background")) (if (c.exit == 0) .ok else .bad) else if (is(u8, z, "refused") or is(u8, z, "declined") or is(u8, z, "skipped") or is(u8, z, "cut")) .no else .bad;
+        return;
+    }
+}
+
+fn toolEntry(name: []const u8, text: []const u8, id: u64) void {
+    if (past_open) {
+        const prev = pv.items()[last_tool_at + 1 ..];
+        if (prev.len == name.len + 1 + text.len + 1 and std.mem.startsWith(u8, prev, name) and std.mem.eql(u8, prev[name.len + 1 .. prev.len - 1], text)) {
+            const c = pastAt(past_n - 1);
+            c.* = .{ .id = id, .times = c.times + 1 };
             return;
         }
     }
     last_tool_at = pv.len;
-    last_tool_n = 1;
-    entry('t', text);
+    pv.byte('t');
+    addField(name);
+    pv.add(field_end);
+    addField(text);
+    pv.byte(0);
+    pastAt(past_n).* = .{ .id = id };
+    past_n += 1;
+    past_open = true;
+}
+
+fn addField(s: []const u8) void {
+    const from = pv.len;
+    pv.add(s);
+    for (pv.items()[from..]) |*c| if (c.* == 0 or c.* == field_end[0]) {
+        c.* = ' ';
+    };
+}
+
+fn changeEntry(path: []const u8, args: []const u8) void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Edit = struct { old_string: []const u8 = "", new_string: []const u8 = "", old: []const u8 = "", new: []const u8 = "" };
+    const opts = std.json.ParseOptions{ .ignore_unknown_fields = true };
+    const p = std.json.parseFromSliceLeaky(struct { content: ?[]const u8 = null, old_string: []const u8 = "", new_string: []const u8 = "", old: []const u8 = "", new: []const u8 = "", edits: []const Edit = &.{} }, a, tools.aliased(args, a), opts) catch return;
+    if (p.content) |c| oneChange(path, "", c);
+    if (p.old_string.len + p.old.len > 0) oneChange(path, if (p.old_string.len > 0) p.old_string else p.old, if (p.new_string.len > 0) p.new_string else p.new);
+    for (p.edits) |x| if (x.old_string.len + x.old.len > 0) oneChange(path, if (x.old_string.len > 0) x.old_string else x.old, if (x.new_string.len > 0) x.new_string else x.new);
+}
+
+fn oneChange(path: []const u8, old: []const u8, new: []const u8) void {
+    past_open = false;
+    pv.byte('d');
+    addField(path);
+    for ([_][]const u8{ old, new }) |s| {
+        pv.add(field_end);
+        var b = Buf.init(s.len + 64);
+        defer b.free();
+        b.add(s);
+        if (redact.on) b.truncate(redact.scan(b.items()).len);
+        addField(b.items());
+    }
+    pv.byte(0);
 }
 
 fn entry(style: u8, text: []const u8) void {
-    if (style != 't') last_tool_n = 0;
+    past_open = false;
     pv.byte(style);
     const from = pv.len;
     pv.add(text);
@@ -1941,29 +2010,99 @@ fn exchangeRows(b: *Buf, x: agents.Exchange, w: usize) void {
 
 fn previewRows(w: usize) []const u8 {
     const cv = &pv_rows;
-    if (pv_rows_width == w) return cv.items();
+    if (pv_rows_width == w and (pv_rows_whole or !zoom)) return cv.items();
     pv_rows_width = w;
+    pv_rows_whole = true;
     cv.reset();
+    const plain = !ui.color or w < 24;
+    var one = Buf.init(64 << 20);
+    defer one.free();
     var it = std.mem.splitScalar(u8, pv.items(), 0);
     var prev: u8 = 0;
+    var no: usize = 0;
+    var left = std.mem.count(u8, pv.items(), "\x00");
     while (it.next()) |e| {
         if (e.len == 0) continue;
         const st = e[0];
+        left -= 1;
+        if (!zoom and left >= shown_entries and it.rest().len > shown_bytes) {
+            no += @intFromBool(st == 't');
+            pv_rows_whole = false;
+            continue;
+        }
         const t = e[1..];
-        if (st == 'u' and prev != 0) cv.add("_\n");
+        const apart = if (plain) st == 'u' else st == 'u' or st == 'a' or st == 't' and prev != 't';
+        if (apart and prev != 0) cv.add("_\n");
+        one.truncate(0);
         switch (st) {
             'u' => wrap(cv, 'u', cutLines(t, 8), w, user_mark ++ " ", "  "),
-            'a' => wrap(cv, 'a', t, w, "", ""),
-            else => { // one row: the tool and what it worked on
-                cv.add("t  ▸ ");
-                cv.add(short(t, w -| 4));
-                cv.byte('\n');
+            'a' => if (plain) wrap(cv, 'a', t, w, "", "") else {
+                ui.pastReply(&one, t, w + 1);
+                styledRows(cv, one.items());
+            },
+            'd' => {
+                if (plain or no + past.len <= past_n or pastAt(no - 1).state != .ok) continue;
+                var parts = std.mem.splitScalar(u8, t, field_end[0]);
+                const path = parts.next() orelse continue;
+                const old = parts.next() orelse continue;
+                ui.pastChange(&one, path, old, parts.next() orelse continue, w + 1);
+                styledRows(cv, one.items());
+            },
+            else => {
+                const c = if (no + past.len < past_n) PastCall{ .id = 0 } else pastAt(no).*;
+                no += 1;
+                const cut = std.mem.indexOfScalar(u8, t, field_end[0]) orelse t.len;
+                const text = t[@min(cut + 1, t.len)..];
+                if (plain) {
+                    one.print("{s} {s}", .{ t[0..cut], text });
+                    if (c.times > 1) one.print("  ×{d}", .{c.times});
+                    cv.add("t  ▸ ");
+                    cv.add(short(one.items(), w -| 4));
+                    cv.byte('\n');
+                } else {
+                    ui.pastCall(&one, .{ .name = t[0..cut], .text = text, .state = c.state, .exit = c.exit, .ms = c.ms, .times = c.times }, w + 1);
+                    styledRows(cv, one.items());
+                }
             },
         }
         prev = st;
     }
     if (pv.len == 0) wrap(cv, 't', "(nothing yet)", w, "", "");
     return cv.items();
+}
+
+fn styledRows(b: *Buf, s: []const u8) void {
+    const link_at = "\x1b]8;;";
+    var style = lay.Style{};
+    var link: []const u8 = "";
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, s, "\n"), '\n');
+    while (it.next()) |l| {
+        b.byte('r');
+        b.add(link);
+        b.add(style.b[0..style.n]);
+        var lead = true;
+        var i: usize = 0;
+        while (i < l.len) {
+            var n: usize = 1;
+            if (l[i] == 0x1b) {
+                n = @max(fit.escape(l, i), 1);
+                const seq = l[i..][0..n];
+                if (std.mem.startsWith(u8, seq, link_at)) link = if (seq.len > link_at.len + 2) seq else "";
+                if (std.mem.startsWith(u8, seq, "\x1b[")) style.set(seq);
+            } else if (l[i] != ' ' and lead) {
+                lead = false;
+                if (std.mem.startsWith(u8, l[i..], user_mark)) {
+                    b.byte('>');
+                    i += user_mark.len;
+                    continue;
+                }
+            }
+            b.add(l[i..][0..n]);
+            i += n;
+        }
+        if (link.len > 0) b.add(link_at ++ "\x1b\\");
+        b.add("\x1b[0m\n");
+    }
 }
 
 /// Show the rows of `head`, then as much of the end of `body` as fits (`scroll` rows further up).
@@ -2020,6 +2159,7 @@ fn pvRow(b: *Buf, x: usize, y: usize, w: usize, l: []const u8) void {
             o.sgr(bold());
         },
         '_' => return,
+        'r' => return b.add(t),
         else => o.sgr(ui.fg()),
     }
     o.text(t, w);
@@ -2500,6 +2640,52 @@ test "y deletes the session the question was about, or nothing" {
     _ = inputKey(.{ .char = 'y' });
     try t.expect(sys.exists(kept));
     try t.expectEqualStrings("in use: stop it first", flash_b[0..flash_n]);
+}
+
+fn expectPreview(want: []const u8, w: usize) !void {
+    pv_rows_width = null;
+    var b = Buf.init(1 << 20);
+    defer b.free();
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, previewRows(w), "\n"), '\n');
+    while (it.next()) |l| {
+        try std.testing.expect(l[0] != 'r' or lay.colsOf(l) <= w + 1);
+        var i: usize = 1;
+        while (i < l.len) {
+            const n = fit.escape(l, i);
+            if (n == 0) b.byte(l[i]);
+            i += @max(n, 1);
+        }
+        b.byte('\n');
+    }
+    try std.testing.expectEqualStrings(want, b.items());
+}
+
+test "the preview shows calls, changes and replies as the normal window does, each row within the pane" {
+    ui.color = true;
+    defer {
+        ui.color = false;
+        pv.reset();
+        pv_rows.reset();
+        pv_rows_width = null;
+        past_n = 0;
+        past_open = false;
+    }
+    pv.reset();
+    past_n = 0;
+    entry('u', "fix it");
+    toolEntry("bash", "make test", 1);
+    toolEntry("bash", "make test", idHash("\"id\":\"c2\""));
+    toolEntry("edit", "a.zig", 3);
+    changeEntry("a.zig", "{\"path\":\"a.zig\",\"old_string\":\"const a = 1;\",\"new_string\":\"const a = 2;\"}");
+    toolEntry("edit", "b.zig", 4);
+    changeEntry("b.zig", "{\"path\":\"b.zig\",\"edits\":[{\"old_string\":\"x\",\"new_string\":\"y\"}]}");
+    entry('a', "## Done\n\nThe **tests** pass, `a` is 2:\n```zig\nconst a = 2;\n```\n› not yours");
+    callEnded("{\"awl\":\"tool\",\"ms\":20,\"tool\":\"bash\",\"id\":\"c2\",\"status\":\"failed\",\"exit\":2}");
+    pastAt(1).state = .ok;
+    pastAt(2).state = .no;
+    try expectPreview("› fix it\n\n ✗ run      make test      exit 2 · ×2\n ✓ edit     a.zig\n    - const a = 1;\n    + const a = 2;\n\n ■ edit     b.zig              not run\n\n ● Done\n\n   The tests pass, a is 2:\n     const a = 2;\n   > not yours\n", 38);
+    try std.testing.expect(std.mem.indexOf(u8, pv_rows.items(), @import("look.zig").on(.keyword, .none, .{})) != null);
+    try expectPreview("› fix it\n\n ✗ run      make test\n     exit 2 · ×2\n ✓ edit     a.zig\n    - const a = 1;\n    + const a = 2;\n\n ■ edit     b.zig  not run\n\n ● Done\n\n   The tests pass, a is 2:\n     const a = 2;\n   > not yours\n", 26);
 }
 
 test "wrap breaks at spaces and keeps prefixes" {

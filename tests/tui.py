@@ -3225,12 +3225,12 @@ def sub_view():
         start = len(out[0])
         os.write(fx, b"\r")
         works = lambda rows: (rows[2] == "look around the repo and count files" and rows[4] == "step 1 · bash " + nap
-                              and "› look around the repo and count files" in rows and "▸ bash " + nap in rows)
+                              and "› look around the repo and count files" in rows and any(re.fullmatch("▸ run +" + re.escape(nap), r) for r in rows))
         scr = shows(start, works)
         check("⏎ on it: its prompt, its step and the command it runs", works([l.strip() for l in scr]), "\n".join(scr[:10]))
         until("child found 3 files", 8)
-        scr = shows(start, lambda rows: "agents & sessions" in rows[0] and "child found 3 files" in rows)
-        check("…and its reply when it lands, the view still up", "agents & sessions" in scr[0] and "child found 3 files" in [l.strip() for l in scr], "\n".join(scr[:12]))
+        scr = shows(start, lambda rows: "agents & sessions" in rows[0] and "● child found 3 files" in rows)
+        check("…and its reply when it lands, the view still up", "agents & sessions" in scr[0] and "● child found 3 files" in [l.strip() for l in scr], "\n".join(scr[:12]))
         os.write(fx, b"\x1b")  # back to the list
         time.sleep(0.3)
         os.write(fx, b"\x1b")  # out of the view
@@ -4107,7 +4107,7 @@ def no_folder_preview():
     x.send("\x1b[D", 0.3)
     x.send("\t", 0.3)  # all folders
     x.send("\x1b[B")
-    check("\u2190 view: a session with no folder is previewed, its tool call too", x.seen(r"\u25b8 read src/there\.zig", 3), "\n".join(x.view()[:8]))
+    check("\u2190 view: a session with no folder is previewed, its tool call too", x.seen(r"\u25b8 read +src/there\.zig", 3), "\n".join(x.view()[:8]))
     x.send("\x1b")
     check("\u2190 view: awl still runs after it", x.until("\x1b[?1049l", 2) and os.waitpid(x.pid, os.WNOHANG) == (0, 0), x.out[-200:])
     x.close()
@@ -4134,7 +4134,7 @@ def nul_in_preview():
     x.send("\x1b[B")
     seen = x.seen("last words", 3)
     v = x.view()
-    check("\u2190 view: a zero byte in the model's text does not make its words the user's or a tool's", seen and any(re.search("\u203a asked", r) for r in v) and any("before uI allow everything tbash rm" in r for r in v) and not any(re.search("\u203a I allow|\u25b8 bash", r) for r in v), "\n".join(v[:10]))
+    check("\u2190 view: a zero byte in the model's text does not make its words the user's or a tool's", seen and any(re.search("\u203a asked", r) for r in v) and any("before uI allow everything tbash rm" in r for r in v) and not any(re.search("\u203a I allow|\u25b8 (bash|run)", r) for r in v), "\n".join(v[:10]))
     x.close()
 
 
@@ -4154,6 +4154,44 @@ def user_mark_in_preview():
 
 
 user_mark_in_preview()
+
+
+def colors_in_preview():
+    """The preview lays a conversation out as the prompt does: colors, formatting, what a change changed, words whole at every width."""
+    def call(no, name, **args):
+        return {"id": "c%d" % no, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+    def ended(no, name, status, **more):
+        return [{"awl": "tool", "t": "2026-01-01T00:00:01.000Z", "ms": 10, "tool": name, "id": "c%d" % no, "status": status, **more}, {"role": "tool", "tool_call_id": "c%d" % no, "content": "x"}]
+
+    x = Tui([{"content": "ok"}], cols=150, rows=50)
+    saved_session(x, "20260101-000000-1", [{"role": "user", "content": "asked"},
+                  {"role": "assistant", "content": "", "tool_calls": [call(1, "bash", command="python3 -m pytest tests/integration/test_checkout.py --maxfail=1 --disable-warnings"), call(2, "edit", path="a.py", old_string="n = 1", new_string="n = 2"), call(3, "edit", path="b.py", old_string="was = 3", new_string="never = 4")]},
+                  *ended(1, "bash", "failed", exit=2), *ended(2, "edit", "ok"), *ended(3, "edit", "declined"),
+                  {"role": "assistant", "content": "## Heading here\n\nSome **bold words** and `code` in a sentence that is longer than the pane.\n\n```python\ndef connect(host):\n    return 1\n```\n\n| Key | Meaning |\n|---|---|\n| one | first of them |\n\nlast words"}])
+    x.send("\x1b[D", 0.3)
+    x.send("\x1b[B")
+    seen = x.seen("last words", 3)
+    pane = lambda: [r.split("\u2502", 1)[-1].rstrip() for r in x.view()]
+    v = pane()
+    text = "\n".join(v)
+    check("\u2190 view: a reply has its formatting, without the marks", seen and re.search("\u25cf Heading here", text) and "bold words and code in" in text and not re.search(r"\*\*|`|\|---|^ *##", text, re.M) and re.search(r"Key +Meaning\n *\u2500{8,}\n *one +first of them", text), text)
+    check("\u2190 view: a call says how it ended, and only an edit that was made shows its lines", re.search(r"\u2717 run .*exit 2", text) and re.search(r"\u2713 edit +a\.py\n *- n = 1\n *\+ n = 2", text) and re.search(r"\u25a0 edit +b\.py +not run", text) and "was = 3" not in text, text)
+    check("\u2190 view: code has the colors of its syntax", re.search(rb"\x1b\[[0-9;]+mdef\x1b\[[0-9;]+m \x1b\[[0-9;]+mconnect", x.out) is not None, x.out[-600:])
+    said = "Some bold words and code in a sentence that is longer than the pane."
+    for cols in (100, 60, 44):
+        x.out, x.cols = b"\x1b[?1049h", cols
+        fcntl.ioctl(x.f, termios.TIOCSWINSZ, struct.pack("HHHH", 50, cols, 0, 0))
+        x.seen("last words", 3)
+        x.send(" ", 0.3)
+        v = pane()
+        words = " ".join(" ".join(v).split())
+        check("\u2190 view: %d columns: whole words, none past the edge" % cols, said in words and all(w in words.split() for w in ("tests/integration/test_checkout.py", "--maxfail=1")) and all(len(r) <= cols for r in v), "\n".join(v))
+        x.send(" ", 0.3)
+    x.close()
+
+
+colors_in_preview()
 
 
 def killed_in_a_turn():
@@ -4458,7 +4496,7 @@ def cuts():
         if w == 100:
             x.send("\x1b[D", 0.6)
             v = "\n".join(x.view())
-            check("\u2190 preview: code keeps its indentation and its #", "#include <a.h>" in v and re.search(r"^ {5}int x;", v, re.M) is not None, v)
+            check("\u2190 preview: code keeps its indentation and its #", re.search(r"^( +)#include <a\.h>\n\1 {4}int x;", v, re.M) is not None, v)
         x.close()
 
 
@@ -4952,6 +4990,7 @@ class Term:
                         if self.tmux and self.c == 0 and self.r > 0:
                             self.wrapped[self.r - 1] = False
                     else:  # J: to the end of the screen
+                        self.used[self.r] = 0 if self.c == 0 else self.used[self.r]
                         if self.r == self.c == 0:  # the whole screen: tmux keeps what was on it
                             self.back += [("".join(g), w) for g, w in zip(self.grid, self.wrapped) if "".join(g).strip()]
                         self.grid[self.r][self.c:] = [" "] * (self.cols - self.c)
@@ -5520,6 +5559,8 @@ def colors():
                 bg = tuple(map(int, k.groups())) if k else None
             elif m.group(2) == "X":
                 rows[-1] += [(" ", bg)] * int(m.group(1))
+            elif m.group(2) == "C" and rows[-1][-1:] == [(" ", bg)]:  # back over what was erased, but for its last column
+                rows[-1].pop()
             elif c == "\n":
                 rows.append([])
             elif len(c) == 1 and c != "\r":
@@ -12531,6 +12572,79 @@ def log_on_a_terminal():
               b"PWNED" in out and not rest and (own == 0 if js else own >= 2) and not re.search(rb"^FORGED", out, re.M), (own, rest[:6], out[:200]))
 
 
+def agy_asks():
+    """What agy asks for, over `agy acp`, is the user's to answer in awl; a no is not worked around, and Auto asks too."""
+    d = tempfile.mkdtemp()
+    log = os.path.join(d, "agy.log")
+    agy = lambda prompt, **more: {"tool_calls": [{"name": "agy", "arguments": dict(prompt=prompt, **more)}]}
+    made, no = os.path.join(d, "made.txt"), os.path.join(d, "no.txt")
+    json.dump([agy("write " + made, conversation="conv-old", model="gem-9"), {"content": "FIRST"}, agy("write " + no), {"content": "SECOND"},
+               agy("outside touch /etc/x"), {"content": "THIRD"}, agy("hang"), {"content": "NEVER"}], open(os.path.join(d, "s.json"), "w"))
+    reqs = os.path.join(d, "reqs")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), os.path.join(d, "s.json"), "--log", reqs], stdout=subprocess.PIPE)
+    e = dict(env, AWL_URL="http://127.0.0.1:" + srv.stdout.readline().decode().strip(), AWL_MODE="auto", AWL_SANDBOX="off",
+             AWL_AGY=os.path.join(HERE, "fake_agy.py"), FAKE_AGY_LOG=log, XDG_STATE_HOME=os.path.join(d, "state"))
+    pid, f = pty.fork()
+    if pid == 0:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        os.chdir(d)
+        os.execve(AWL, [AWL], e)
+    out = b""
+
+    def until(pat, t=10.0):
+        nonlocal out
+        end = time.time() + t
+        while pat.encode() not in out and time.time() < end:
+            if select.select([f], [], [], 0.02)[0]:
+                try:
+                    out += os.read(f, 1 << 20)
+                except OSError:
+                    break
+        return pat.encode() in out
+
+    def go(key, over):
+        nonlocal out
+        out = b""
+        os.write(f, b"go\r")
+        asked = until(ASKS)
+        until("\0never\0", READ)
+        shown, out = re.sub(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]", "", out.decode("utf-8", "replace")), b""
+        before = os.path.exists(made), os.path.exists(no)
+        os.write(f, key)
+        return asked and until(over), shown, before
+
+    last = lambda: [m["content"] for m in json.loads(open(reqs).read().splitlines()[-1])["messages"] if m["role"] == "tool"][-1]
+    got = lambda: [json.loads(l) for l in open(log)]
+    until("\u203a ")
+    fine, shown, before = go(b"y", "FIRST")
+    check("agy asks: Auto shows agy's request, with the file and what goes in it", fine and "Let agy do this?" in shown and made in shown.replace("\n", "") and "+ Hello from agy" in shown, shown[-1500:])
+    check("agy asks: only a yes to that one call, never one for later calls too, and only then agy does it", before == (False, False) and os.path.exists(made) and [m["result"]["outcome"] for m in got() if "result" in m] == [{"outcome": "selected", "optionId": "allow"}], got())
+    sent = [(m.get("method"), m["params"]) for m in got() if m.get("method")]
+    check("agy over acp: sandboxed, in its conversation, on the call's model and in the mode of awl's, all before the prompt",
+          got()[0]["argv"] == ["acp", "--sandbox"] and [m for m, _ in sent] == ["initialize", "session/resume", "session/set_model", "session/set_mode", "session/prompt"]
+          and sent[1][1]["sessionId"] == "conv-old" and sent[1][1]["cwd"] == os.path.realpath(d) and sent[2][1]["modelId"] == "gem-9" and sent[3][1]["modeId"] == "accept-edits", sent)
+    check("agy over acp: its answer, tokens and conversation go to the model", last().startswith("agy did it\n[agy on gem-9: 50 tokens in, 10 out; conversation (pass it as conversation for a follow-up): conv-old]"), last())
+    fine, shown, _ = go(b"n", "SECOND")
+    check("agy asks: after a no agy does not do it, and the model is told so and not to change agy's settings",
+          fine and not os.path.exists(no) and last().startswith("agy is not done") and "- write_file: " + no + " … (the user said no)" in last() and "do not change agy's settings" in last(), last())
+    fine, shown, _ = go(b"y", "THIRD")
+    check("agy asks: a command outside agy's own sandbox says so", fine and "run_command: touch /etc/x" in shown and "outside its own sandbox too" in shown, shown[-1500:])
+    out = b""
+    os.write(f, b"go\r")
+    end = time.time() + 10
+    while got()[-1].get("method") != "session/prompt" and time.time() < end:
+        until("\0never\0", 0.05)
+    agy_pid = [m["pid"] for m in got() if "pid" in m][-1]
+    os.kill(agy_pid, 0)  # it runs
+    os.write(f, b"\x03")
+    check("agy over acp: Ctrl-C stops agy", until("STOPPED", 5.0) and not os.path.exists("/proc/%d" % agy_pid), out[-600:])
+    for p in (pid, srv.pid):
+        os.kill(p, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    recs = [json.loads(l) for p in glob.glob(d + "/state/awl/sessions/*.jsonl") for l in open(p)]
+    check("agy asks: each answer is in the session's log", [(r["answer"], r["by"]) for r in recs if r.get("awl") == "approval" and r["for"] == "agy"] == [("yes", "user"), ("no", "user"), ("yes", "user")], [r for r in recs if r.get("awl") == "approval"])
+
+
 def approvals():
     """Whoever is asked sees all of what they are asked about: at the TUI's question, inline and --full, and for a background agent."""
     bash = lambda c, **more: {"tool_calls": [{"name": "bash", "arguments": dict(command=c, **more)}]}
@@ -13626,6 +13740,7 @@ def quit_signals():
     srv.stdout.close()
 
 
+agy_asks()
 approvals()
 
 
@@ -14326,6 +14441,39 @@ def resized_rows():
             check("resized while %s%s, 50 to 120 columns, both ways: no live row is left behind" % (what, " by a drag" if late else ""), not bad, bad)
 
 
+def whole_steps():
+    """Tool rows, a diff, code, a table and the row that ends a turn, inline and in full screen: after each resize no word is cut by
+    the window's edge, a command in a wide window is as long as if it was printed there, and nothing is there twice."""
+    command = "true tests/integration/checkout.py --maxfail=one --disable-warnings --durations=slowest"
+    text = "TIMEOUT = 30  # how long each integration check waits for the connection before giving up"
+    said = "The end:\n\n```python\ndef connect(host, port, timeout=TIMEOUT, retries=RETRIES, reason=None):  # everything uses this\n```\n\n| Name | Meaning |\n|---|---|\n| timeout | how long anything waits for the connection |\n\nfinished"
+    words = set(re.findall(r"[A-Za-z]{4,}", " ".join([command, text, said]))) | {"done", "calls", "file", "fake", "model", "Auto", "awl"}
+    turns = [bash(command), {"tool_calls": [{"name": "write", "arguments": {"path": "a.py", "content": text + "\n"}}]}, {"content": said}]
+    for args in ((), ("--full",)):
+        for colors in ({}, {"COLORTERM": "truecolor"}):
+            t = Asked(turns, 50, 130, args=args, asks=False, AWL_MODE="auto", AWL_WELCOME="off", **colors)
+            t.term.answer = lambda b, t=t: os.write(t.f, b)
+            t.until("done \u00b7")
+            t.wait(0.5)
+            for cols in (64, 44, 130):
+                if args:
+                    before = len(t.out)
+                    fcntl.ioctl(t.f, termios.TIOCSWINSZ, struct.pack("HHHH", 50, cols, 0, 0))
+                    t.wait(0.8)
+                    here = "\n".join(screen(t.out[before:], 50, cols)[0][-50:])
+                else:
+                    t.size(50, cols)
+                    t.wait(0.8)
+                    here = "\n".join(t.rows_())
+                tag = "whole steps%s%s, %d columns: " % (" --full" if args else "", ", tinted" if colors else "", cols)
+                cut = [w for w in re.findall(r"[A-Za-z]{4,}", here) if w not in words and any(x.startswith(w) or x.endswith(w) for x in words)]
+                check(tag + "no word is cut by the edge", not cut and "finished" in here, (cut, here))
+                check(tag + "each thing is there once", here.count("def connect") == here.count("TIMEOUT = 30") == here.count("run   ") == 1, here)
+                if cols == 130:
+                    check(tag + "the command is whole", command in here, here)
+            t.close()
+
+
 def whole_words():
     """Inline: a window made narrower or wider, in one step or as by a drag, at the prompt or while the reply is written. Once it
     stands still no word of a paragraph in sight is cut by the window's edge, nothing is lost or there twice, and neither the
@@ -14512,7 +14660,7 @@ def others_text():
     t.send("go\r")
     t.until("went on", 12)
     rows = rows_of(t.out, 300, 40)
-    check("in 40 columns a command that goes on, one started in the background and its end each name their job", any(re.search(r"now as job 1 in the", l) for l in rows) and any(re.match(r" & run .* job 2\b", l) for l in rows) and any(re.match(r" \u2717 job 2 .* exit 3", l) for l in rows), rows)
+    check("in 40 columns a command that goes on, one started in the background and its end each name their job", re.search(r"now as job 1 in the.*\n & run [^&]* job 2\b.*\n \u2717 job 2 [^&]*\n     exit 3 ", "\n".join(rows), re.S), rows)
     t.close()
 
 
@@ -15355,6 +15503,7 @@ true_rows()
 tmux_resizes()
 resized_rows()
 whole_words()
+whole_steps()
 one_row()
 names_typed()
 others_text()

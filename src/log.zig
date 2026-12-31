@@ -1100,7 +1100,7 @@ pub fn timeline(o: *Buf, e: *const Event, st: *const Stats, opts: Opts, day: *i6
             clock(o, opts, e.t, day);
             const what = r.str("for");
             const ans = r.str("answer");
-            o.print("asked the user: {s}? ", .{if (eq(u8, what, "command")) "run this command" else if (eq(u8, what, "file")) "change this file" else if (eq(u8, what, "guarded")) "change this guarded file" else if (eq(u8, what, "network")) "give this command the network" else if (eq(u8, what, "mcp")) "run this MCP tool, outside the sandbox" else if (eq(u8, what, "plan")) "carry out this plan" else if (eq(u8, what, "question")) "the model's question" else what});
+            o.print("asked the user: {s}? ", .{if (eq(u8, what, "command")) "run this command" else if (eq(u8, what, "file")) "change this file" else if (eq(u8, what, "guarded")) "change this guarded file" else if (eq(u8, what, "network")) "give this command the network" else if (eq(u8, what, "mcp")) "run this MCP tool, outside the sandbox" else if (eq(u8, what, "agy")) "let agy do what it asks" else if (eq(u8, what, "plan")) "carry out this plan" else if (eq(u8, what, "question")) "the model's question" else what});
             paint(o, opts, if (eq(u8, ans, "no")) red else "", if (eq(u8, ans, "no")) "NO" else if (eq(u8, ans, "stop")) "stopped the run" else if (eq(u8, ans, "always")) "yes, and all from now on" else if (eq(u8, ans, "prefix")) "yes, and always for" else ans);
             if (r.opt("prefix")) |p| o.print(" `{s}`", .{p});
             if (r.num("ms")) |m| o.print(" · after {s}", .{fmtDur(m, &db)});
@@ -1725,6 +1725,7 @@ fn groupKey(p: *const Pending, tool: ?*const Event, scratch: std.mem.Allocator, 
     }
     if (eq(u8, what, "plan")) return .{ "plan", "propose_plan" };
     if (eq(u8, what, "mcp")) return .{ "mcp", if (tool) |t| t.name else "mcp" };
+    if (eq(u8, what, "agy")) return .{ "agy", "what agy asks for" };
     return .{ if (what.len > 0) what else "other", "?" };
 }
 

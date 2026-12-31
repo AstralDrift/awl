@@ -117,6 +117,7 @@ pub fn plain() []const u8 {
 // Output is staged in a small buffer and flushed once per call.
 var ob: [8192]u8 = undefined;
 var on: usize = 0;
+var keeps_marks = false;
 pub var capture: ?*Buf = null; // tests: collect output here instead
 var prose_line = @import("wrap.zig").Wrap{ .out = &emit, .marks = true };
 fn put(s: []const u8) void {
@@ -204,7 +205,7 @@ fn stash(fd: sys.fd_t) void {
 }
 fn route(fd: sys.fd_t, s: []const u8) void {
     if (s.len == 0) return;
-    if (capture) |c| return rewrap.shown(c, s);
+    if (capture) |c| return if (keeps_marks) c.add(s) else rewrap.shown(c, s);
     if (screen.on) {
         screen.feed(s);
         return requestDraw();
@@ -338,6 +339,8 @@ const fit = @import("fit.zig");
 const look = @import("look.zig");
 const ledger = @import("ledger.zig");
 const rewrap = @import("rewrap.zig");
+const lay = @import("lay.zig");
+const source = @import("source.zig");
 const Buf = @import("buf.zig").Buf;
 
 pub fn sty(r: look.Role) []const u8 {
@@ -426,9 +429,80 @@ fn printRow(r: ledger.Row) void {
     row_buf.truncate(0);
     var x = r;
     x.color = color;
-    ledger.row(&row_buf, x, sys.termCols());
-    put(row_buf.items());
-    put("\n");
+    const cols = sys.termCols();
+    x.rows = if (view == .compact) 1 else lay.rowsOfOne(cols);
+    ledger.row(&row_buf, x, cols);
+    x.rows = if (view == .compact) 1 else 2;
+    var p = x.pack();
+    defer p.free();
+    putSource(&p);
+}
+
+fn putSource(p: *const source.Pack) void {
+    var b = Buf.init(1 << 20);
+    defer b.free();
+    source.add(&b, p, sys.termCols(), color and !oneshot);
+    putMarked(b.items());
+}
+
+fn putMarked(s: []const u8) void {
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, s, i, source.mark)) |a| {
+        put(s[i..a]);
+        i = std.mem.indexOfNonePos(u8, s, a + source.mark.len, "0123456789:;<=>?").? + 1;
+        emit(s[a..i]);
+    }
+    put(s[i..]);
+}
+
+pub fn drawSource(payload: []const u8, cols: usize, b: *Buf) void {
+    var u = source.Unpack{ .s = payload };
+    switch (u.kind()) {
+        .row => {
+            var parts: [ledger.most_parts]ledger.Part = undefined;
+            ledger.row(b, ledger.Row.unpack(&u, &parts, cols), cols);
+        },
+        .line => {
+            const l = source.Line.unpack(&u);
+            _ = lay.lay(b, l.text, .{
+                .w = cols -| 1,
+                .lead = l.lead,
+                .head = l.head,
+                .tint = l.tint,
+                .fill = l.fill,
+                .most = if (l.few) lay.rowsOfOne(cols) else std.math.maxInt(usize),
+                .spaces = spacesFill(),
+            });
+        },
+        .table => aside_(b, true, &tableRows, u.str()),
+        .rule => {
+            b.print("   {s}", .{sty(.faint)});
+            for (0..@min(cols -| 4, 60)) |_| b.add("─");
+            b.add(reset());
+        },
+        .done => ruledAgain(b, &u, cols),
+        .prompt => {
+            const no = u.num();
+            promptRows(b, u.str(), no, no > 0);
+        },
+    }
+}
+
+fn aside_(b: *Buf, marks: bool, f: *const fn ([]const u8) void, text: []const u8) void {
+    var staged: [ob.len]u8 = undefined;
+    const n = on;
+    @memcpy(staged[0..n], ob[0..n]);
+    const was = .{ capture, out_col, out_esc, out_cp_n, row_log, prose_line, keeps_marks };
+    on = 0;
+    capture = b;
+    keeps_marks = marks;
+    row_log = null;
+    prose_line.on = false;
+    f(text);
+    stash(sys.stdout);
+    capture, out_col, out_esc, out_cp_n, row_log, prose_line, keeps_marks = was;
+    @memcpy(ob[0..n], staged[0..n]);
+    on = n;
 }
 var row_buf = Buf.init(64 << 10);
 /// Full-screen mode: draws the whole screen (set by tui).
@@ -2366,7 +2440,14 @@ fn isRuleRow(line: []const u8, no: usize) bool {
 fn flushTable() void {
     if (tbl.len == 0) return;
     defer tbl.reset();
-    const text = tbl.items();
+    if (tbl.len > source.most - 64 or !color or oneshot) return tableRows(tbl.items());
+    var p = source.Pack.of(.table);
+    defer p.free();
+    p.str(tbl.items());
+    putSource(&p);
+}
+
+fn tableRows(text: []const u8) void {
     var widths: [16]usize = .{0} ** 16;
     var right: [16]bool = .{false} ** 16;
     var ncols: usize = 0;
@@ -2605,10 +2686,14 @@ fn md(c: u8) void {
         const hp = std.mem.trimStart(u8, pend[0..pend_n], " ");
         if (lead and hp.len >= 3 and (hp[0] == '-' or hp[0] == '*' or hp[0] == '_') and std.mem.allEqual(u8, hp, hp[0])) {
             pend_n = 0; // a rule: ---, ***, ___
-            put("   ");
-            put(sty(.faint));
-            for (0..@min(width() -| 3, 60)) |_| put("─");
-            put(reset());
+            payBlank();
+            var p = source.Pack.of(.rule);
+            defer p.free();
+            putSource(&p);
+            endLine();
+            bol = true;
+            lead = true;
+            return;
         } else if (lead and !fence and !fence_bare and hp.len == 0) {
             pend_n = 0;
             blank_owed = true;
@@ -2729,17 +2814,20 @@ fn flushCode() void {
     const room = @max(@as(usize, sys.termCols()) -| 6, 8);
     const hang = codeHang(line, room);
     var colors = difft.Paint{ .st = code_state };
-    var at: usize = 0;
-    while (true) {
-        const in = if (at > 0) hang else 0;
-        const end = if (terminal_wraps) line.len else difft.rowEnd(line, at, room - in);
-        row_buf.truncate(0);
-        for (0..5 + in) |_| row_buf.byte(' ');
-        _ = difft.code(&row_buf, line, at, end, std.math.maxInt(usize), code_lang, &colors, .text, .none, null, false, color);
+    row_buf.truncate(0);
+    row_buf.add(" " ** ledger.quote);
+    _ = difft.code(&row_buf, line, 0, line.len, std.math.maxInt(usize), code_lang, &colors, .text, .none, null, false, color);
+    row_buf.add(reset());
+    if (terminal_wraps) {
         put(row_buf.items());
-        put(reset());
         put("\n");
-        at = std.mem.indexOfNonePos(u8, line, end, " ") orelse break;
+    } else {
+        var pad = Buf.init(ledger.quote + hang);
+        defer pad.free();
+        for (0..ledger.quote + hang) |_| pad.byte(' ');
+        var p = (source.Line{ .text = row_buf.items(), .lead = pad.items(), .head = ledger.quote, .few = false }).pack();
+        defer p.free();
+        putSource(&p);
     }
     lex.skip(line, code_lang, &code_state);
 }
@@ -2952,6 +3040,17 @@ fn closeMessage() void {
     form_n = 0;
     blank_owed = false;
     endThinking();
+    closeText();
+    if (!bol) {
+        if (oneshot) {
+            if (!quiet and !json_out) if (hold_text) held_text.byte('\n') else answerPart("\n");
+        } else put("\n");
+        bol = true;
+    }
+    if (unsent_text.len > 0) answerPart("");
+    stash(if (oneshot) sys.stderr else sys.stdout);
+}
+fn closeText() void {
     if (tline) {
         tbl.byte('\n');
         tline = false;
@@ -2969,14 +3068,6 @@ fn closeMessage() void {
     fence_bare = false;
     answer = false;
     reply_text = .{};
-    if (!bol) {
-        if (oneshot) {
-            if (!quiet and !json_out) if (hold_text) held_text.byte('\n') else answerPart("\n");
-        } else put("\n");
-        bol = true;
-    }
-    if (unsent_text.len > 0) answerPart("");
-    stash(if (oneshot) sys.stderr else sys.stdout);
 }
 
 var tool_name: [48]u8 = undefined;
@@ -3048,18 +3139,27 @@ fn inBack() bool {
 
 fn callRow(b: []u8) ledger.Row {
     const name = tool_name[0..tool_name_n];
-    const f = ledger.firstLine(tool_text.items());
-    var r = ledger.Row{ .verb = name, .verb_role = .live, .text = f[0], .text_role = .code };
-    if (f[1] > 0) r.more = std.fmt.bufPrint(b, "and {d} more line{s}", .{ f[1], if (f[1] == 1) "" else "s" }) catch "";
-    if ((std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit")) and std.mem.endsWith(u8, r.text, ")")) {
-        if (std.mem.lastIndexOf(u8, r.text, " (")) |i| r.text = r.text[0..i];
-    } else if (std.mem.eql(u8, name, "bash")) {
-        r.verb = if (ledger.isSearch(r.text) and f[1] == 0) "search" else "run";
-    } else if (tool_mine) {
+    var r = rowOf(name, tool_text.items(), b);
+    if (tool_mine) {
         r.verb = "you ran";
     } else if (@import("tools.zig").verdict.status == .unknown) {
         r.verb = "call";
         r.text = name;
+    }
+    if (inBack()) r.text = r.text[1..];
+    return r;
+}
+
+fn rowOf(name: []const u8, text: []const u8, b: []u8) ledger.Row {
+    const f = ledger.firstLine(text);
+    var r = ledger.Row{ .verb = name, .verb_role = .live, .text = f[0], .text_role = .code };
+    if (f[1] > 0) r.more = std.fmt.bufPrint(b, "and {d} more line{s}", .{ f[1], if (f[1] == 1) "" else "s" }) catch "";
+    if (std.mem.eql(u8, name, "write") or std.mem.eql(u8, name, "edit")) {
+        if (std.mem.endsWith(u8, r.text, ")")) if (std.mem.lastIndexOf(u8, r.text, " (")) |i| {
+            r.text = r.text[0..i];
+        };
+    } else if (std.mem.eql(u8, name, "bash")) {
+        r.verb = if (ledger.isSearch(r.text) and f[1] == 0) "search" else "run";
     } else if (std.mem.eql(u8, name, "todo")) {
         r.verb = "plan";
     } else if (std.mem.eql(u8, name, "propose_plan")) {
@@ -3067,8 +3167,104 @@ fn callRow(b: []u8) ledger.Row {
     } else if (std.mem.eql(u8, name, "question")) {
         r.verb = "ask";
     } else if (std.mem.indexOf(u8, name, "__")) |i| r.verb = name[0..i];
-    if (inBack()) r.text = r.text[1..];
     return r;
+}
+
+pub const Past = struct {
+    name: []const u8,
+    text: []const u8,
+    state: enum { open, ok, bad, no } = .open,
+    exit: usize = 0,
+    ms: ?u64 = null,
+    times: usize = 1,
+};
+
+pub fn pastCall(b: *Buf, p: Past, cols: usize) void {
+    var mb: [32]u8 = undefined;
+    var eb: [32]u8 = undefined;
+    var tb: [32]u8 = undefined;
+    var r = rowOf(p.name, p.text, &mb);
+    var res: [2]ledger.Part = undefined;
+    var n: usize = 0;
+    const none = p.state == .bad and p.exit == 1 and std.mem.eql(u8, r.verb, "search");
+    r.mark, r.role = switch (p.state) {
+        .open => .{ "▸", .quiet },
+        .ok => .{ "✓", .ok },
+        .bad => if (none) .{ "✓", .ok } else .{ "✗", .bad },
+        .no => .{ "■", .you },
+    };
+    if (p.state == .no) {
+        res[n] = .{ .s = "not run", .role = .you };
+        n += 1;
+    } else if (p.exit != 0) {
+        res[n] = .{ .s = if (none) "no matches" else std.fmt.bufPrint(&eb, "exit {d}", .{p.exit}) catch "", .role = if (none) .quiet else .bad };
+        n += 1;
+    }
+    if (p.times > 1) {
+        res[n] = .{ .s = std.fmt.bufPrint(&tb, "{s}×{d}", .{ if (n > 0) " · " else "", p.times }) catch "" };
+        n += 1;
+    }
+    r.result = res[0..n];
+    r.ms = p.ms;
+    r.color = color;
+    r.rows = lay.rowsOfOne(cols);
+    ledger.row(b, r, cols);
+    b.byte('\n');
+}
+
+pub fn pastChange(b: *Buf, path: []const u8, old: []const u8, new: []const u8, cols: usize) void {
+    var rows = Buf.init(64 << 20);
+    defer rows.free();
+    const f = difft.draw(&rows, old, new, .{ .path = path, .rows = if (old.len == 0) 8 else 14, .cols = cols -| 1, .fill = spacesFill(), .color = color, .sources = true, .numbers = false });
+    rewrap.shown(b, rows.items());
+    if (f.hidden > 0) b.print("     {s}… {d} more row{s}{s}\n", .{ sty(.quiet), f.hidden, if (f.hidden == 1) "" else "s", reset() });
+}
+
+const text_state = .{ &bol, &fence, &lead, &pend, &pend_n, &star, &bold, &code, &heading, &fence_bare, &tline, &answer, &remark, &cline, &code_lang, &code_state, &info, &info_n, &link, &link_n, &link_mid, &em, &em_n, &em_ends, &last_c, &star_in_word, &blank_owed, &reply_text, &prose_as, &tbl, &cbuf };
+
+fn Values(comptime of: anytype) type {
+    var types: [of.len]type = undefined;
+    inline for (of, 0..) |p, i| types[i] = @TypeOf(p.*);
+    return @Tuple(&types);
+}
+
+pub fn pastReply(b: *Buf, text: []const u8, cols: usize) void {
+    const S = struct {
+        var tbl_ = Buf.init(1 << 20);
+        var cbuf_ = Buf.init(64 << 10);
+    };
+    const was_screen = screen.on;
+    const was_cols = sys.cols_as;
+    screen.on = false;
+    sys.cols_as = @intCast(@min(cols, std.math.maxInt(u16)));
+    defer {
+        screen.on = was_screen;
+        sys.cols_as = was_cols;
+    }
+    var was: Values(text_state) = undefined;
+    inline for (text_state, 0..) |p, i| was[i] = p.*;
+    defer inline for (text_state, 0..) |p, i| {
+        p.* = was[i];
+    };
+    bol, lead, last_c, answer = .{ true, true, ' ', true };
+    inline for (.{ &fence, &star, &bold, &code, &heading, &fence_bare, &tline, &remark, &cline, &em_ends, &star_in_word, &blank_owed }) |p| p.* = false;
+    inline for (.{ &pend_n, &info_n, &link_n, &link_mid, &em_n }) |p| p.* = 0;
+    code_lang = .{};
+    code_state = .{};
+    reply_text = .{};
+    S.tbl_.truncate(0);
+    S.cbuf_.truncate(0);
+    tbl = S.tbl_;
+    cbuf = S.cbuf_;
+    aside_(b, false, &wholeReply, text);
+    S.tbl_ = tbl;
+    S.cbuf_ = cbuf;
+}
+
+fn wholeReply(text: []const u8) void {
+    plainMd(std.mem.trim(u8, text, " \t\r\n"));
+    closeText();
+    if (!bol) put("\n");
 }
 
 const Change = struct {
@@ -3089,6 +3285,10 @@ const Change = struct {
     no: usize = 0,
 
     fn draw(c: *const Change, to: *Buf, cols: usize, rows: usize, whole: bool, fill: bool) difft.Facts {
+        return c.drawAs(to, cols, rows, whole, fill, false);
+    }
+
+    fn drawAs(c: *const Change, to: *Buf, cols: usize, rows: usize, whole: bool, fill: bool, sources: bool) difft.Facts {
         to.truncate(0);
         return difft.draw(to, c.old.items(), c.new_text.items(), .{
             .path = c.path,
@@ -3102,6 +3302,7 @@ const Change = struct {
             .masked_file = if (redact.on) c.masked.items() else null,
             .masked_new = if (redact.on and !c.for_approval) c.masked_new.items() else null,
             .edge = c.for_approval,
+            .sources = sources,
         });
     }
 };
@@ -3151,14 +3352,14 @@ pub fn diff(path: []const u8, old: ?[]const u8, new: []const u8, asked: bool) vo
         m.truncate(redact.scan(m.items()).len);
     };
     if (for_approval) return;
-    c.facts = c.draw(&change_rows, width(), maxDiff(c.new, asked), inFull(), spacesFill());
+    c.facts = c.drawAs(&change_rows, width(), maxDiff(c.new, asked), inFull(), spacesFill(), true);
     if (c.facts.hidden > 0) _ = c.draw(&cut_diff, width(), wide, inFull(), spacesFill());
     _ = c.draw(&whole_diff, one_row, wide, true, false);
 }
 
 fn printChange(c: *Change) void {
     if (c.for_approval or change_rows.len == 0) return;
-    put(change_rows.items());
+    putMarked(change_rows.items());
     if (c.facts.hidden > 0) print("     {s}… {d} more row{s} · /expand {d}{s}\n", .{ sty(.quiet), c.facts.hidden, if (c.facts.hidden == 1) "" else "s", c.no, reset() });
 }
 
@@ -3376,12 +3577,15 @@ fn more(shown: usize, total: usize, no: usize) void {
 }
 
 fn outLine(l: []const u8, role: look.Role, command: bool) void {
-    const w = if (inFull()) wide else width() -| ledger.quote;
-    put("     ");
-    put(sty(role));
-    put(if (command) fit.row(l, w) else outRow(l, w));
-    put(reset());
-    put("\n");
+    const w: usize = if (inFull()) wide else 3000;
+    const s = if (command) fit.row(l, w) else outRow(l, w);
+    if (inFull() and screen.on) return print("     {s}{s}{s}\n", .{ sty(role), s, reset() });
+    var b = Buf.init(s.len + 256);
+    defer b.free();
+    b.print("     {s}{s}{s}", .{ sty(role), s, reset() });
+    var p = (source.Line{ .text = b.items(), .lead = " " ** ledger.quote, .head = ledger.quote, .few = !inFull() }).pack();
+    defer p.free();
+    putSource(&p);
 }
 
 fn notice(l: []const u8) bool {
@@ -3588,28 +3792,51 @@ pub fn status(end: End, secs: f64, files: usize, by: By) void {
         .deadline => "OUT OF TIME",
         .budget => "OUT OF TOKENS",
     };
-    const m = ledger.measure(sys.termCols());
-    var shown = by;
-    if (view != .behind) {
-        shown.context = "";
-        shown.tokens = "";
-    }
-    shown.add(&b, ruledRoom(m) -| ruledHead(word, !good));
     var tb: [16]u8 = undefined;
     const time = if (secs < 9.95) ledger.secs(&tb, @intFromFloat(secs * 1000)) else ledger.clock(&tb, @intFromFloat(secs + 0.5));
-    var o = Buf.init(8192);
-    defer o.free();
-    ruled(&o, m, word, if (good) .ok else if (end == .failed) .bad else .you, !good, b.items(), time);
+    var p = source.Pack.of(.done);
+    defer p.free();
+    p.str(word);
+    p.num(@intFromEnum(@as(look.Role, if (good) .ok else if (end == .failed) .bad else .you)));
+    p.num(@intFromBool(!good));
+    p.str(b.items());
+    p.str(time);
+    p.str(by.model);
+    p.str(by.mode);
+    p.num(@intFromBool(by.rate != null));
+    p.num(@intCast(by.rate orelse 0));
+    p.str(if (view == .behind) by.context else "");
+    p.str(if (view == .behind) by.tokens else "");
     retryOver(null);
     over = true;
     sep(.open);
-    put(o.items());
-    put("\n");
+    putSource(&p);
     if (end == .failed) print("   {s}↑ and Enter send it again · /model picks another model{s}\n", .{ sty(.quiet), reset() });
     calls = 0;
     turn_plus = 0;
     turn_minus = 0;
     flush();
+}
+
+fn ruledAgain(o: *Buf, u: *source.Unpack, cols: usize) void {
+    const m = ledger.measure(cols);
+    const word = u.str();
+    const role: look.Role = @enumFromInt(u.num());
+    const chip = u.num() == 1;
+    var b = Buf.init(4096);
+    defer b.free();
+    b.add(u.str());
+    const time = u.str();
+    var by = By{ .model = u.str(), .mode = u.str() };
+    const rated = u.num() == 1;
+    const rate = u.num();
+    if (rated) by.rate = rate;
+    by.context = u.str();
+    by.tokens = u.str();
+    const room = ruledRoom(m) -| ruledHead(word, chip);
+    by.add(&b, room);
+    while (cellsOf(b.items()) > room) b.truncate(std.mem.lastIndexOf(u8, b.items(), " · ") orelse 0);
+    ruled(o, m, word, role, chip, b.items(), time);
 }
 
 pub fn interrupted() void {
@@ -4023,7 +4250,7 @@ fn askMake(q: *Question, w: usize) bool {
     if (q.head.len > 0) hb.add(q.head) else if (in_title) hb.print("{s} {s}?", .{ if (new) "Make" else "Change", q.text }) else if (std.mem.eql(u8, name, "bash")) {
         const lines = std.mem.count(u8, std.mem.trim(u8, q.text, "\n"), "\n") + 1;
         if (lines == 1) hb.add("Run this command line?") else hb.print("Run this script of {d} lines?", .{lines});
-    } else hb.add(if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?");
+    } else if (std.mem.eql(u8, name, "agy asks")) hb.add("Let agy do this?") else hb.add(if (!file) "Use this tool?" else if (new) "Make this file?" else "Change this file?");
     const named = hb.len;
     if (change) |c| {
         hb.print("  {s}+{d}", .{ look.on(.ok, .ask_head, .{}), c.facts.plus });
@@ -4197,7 +4424,13 @@ fn openPrompt() void {
 fn printPrompt(text: []const u8, fold: usize) void {
     begin();
     openPrompt();
-    promptRows(null, text, fold, fold > 0);
+    if (text.len > source.most - 64 or !color or (screen.on and fold > 0)) promptRows(null, text, fold, fold > 0) else {
+        var p = source.Pack.of(.prompt);
+        defer p.free();
+        p.num(fold);
+        p.str(text);
+        putSource(&p);
+    }
     flush();
 }
 
@@ -4293,7 +4526,7 @@ fn promptRows(to: ?*Buf, text: []const u8, no: usize, folded: bool) void {
 }
 
 fn endPromptRow(b: *Buf, n: usize) void {
-    if (look.tinted(.user)) tintRest(b, n);
+    if (look.tinted(.user)) lay.fill(b, n, spacesFill());
     b.print("{s}\n", .{reset()});
 }
 
@@ -4449,6 +4682,30 @@ fn expectMd(want: []const u8, text: []const u8) !void {
     try tt.expectEqualStrings(want, try stripSgr(try render(mdAll, .{text})));
 }
 
+fn withAPastReply(s: []const u8) void {
+    for (s) |c| {
+        content(&.{c});
+        var b = Buf.init(1 << 16);
+        defer b.free();
+        pastReply(&b, "# T\n```c\nint x;\n```\n| a | b |\n|---|---|\n| 1 | 2 |\n[open](http", 40);
+        tt.expect(std.mem.endsWith(u8, b.items(), "[open](http\x1b[0m\n")) catch unreachable;
+    }
+    endMessage();
+}
+
+test "a saved reply drawn in the middle of a streamed one changes nothing in it" {
+    const text = "# One **two**\n- [x] a `b` *c*\n```zig\nconst a = \"b\";\n```\n| k | v |\n|---|---|\n| 1 | 2 |\n[l](http://x) end";
+    color = true;
+    defer color = false;
+    above = .blank;
+    var want = Buf.init(1 << 16);
+    defer want.free();
+    want.add(try render(mdAll, .{text}));
+    above = .blank;
+    defer above = .blank;
+    try tt.expectEqualStrings(want.items(), try render(withAPastReply, .{text}));
+}
+
 test "a reply: its mark, headings, bullets, code without its fences, tables, quotes" {
     try expectMd(" ● Title\n   • item bold and x\n     const a = 1; // **no**\n   plain * star\n   #include\n", "# Title\n- item **bold** and `x`\n```zig\nconst a = 1; // **no**\n```\nplain * star\n#include\n");
     try expectMd("   a  long name\n   " ++ "─" ** 12 ++ "\n   x  y\n ● after\n   │ q\n     | raw |\n", "| a | long name |\n|---|:---:|\n| `x` | **y** |\nafter\n> q\n```\n| raw |\n```\n");
@@ -4482,12 +4739,12 @@ test "a table's row of dashes is a row, and a dash in a cell changes no column's
 }
 
 test "a reply's rows end between words, a list item's later rows under its text; a long line of code never starts at the edge" {
-    try expectMd(" ● • " ++ "alpha beta " ** 6 ++ "alpha\n     beta " ++ "alpha beta " ** 3 ++ "end\n     " ++ "x = 1; " ** 10 ++ "x = \n     1; " ++ "x = 1; " ** 3 ++ "\n", "- " ++ "alpha beta " ** 10 ++ "end\n```\n" ++ "x = 1; " ** 14 ++ "\n```\n");
+    try expectMd(" ● • " ++ "alpha beta " ** 6 ++ "alpha\n     beta " ++ "alpha beta " ** 3 ++ "end\n     " ++ "x = 1; " ** 10 ++ "x =\n     1; " ++ "x = 1; " ** 2 ++ "x = 1;\n", "- " ++ "alpha beta " ** 10 ++ "end\n```\n" ++ "x = 1; " ** 14 ++ "\n```\n");
 }
 
 test "a long line of code: its rows end between words, further in than its first, and a string or comment keeps its color" {
-    try expectMd("     - " ++ "word " ** 14 ++ "\n       more\n", "```\n- " ++ "word " ** 14 ++ "more\n```\n");
-    try expectMd("       gh " ++ "word " ** 13 ++ "\n         moreover\n", "```sh\n  gh " ++ "word " ** 13 ++ "moreover\n```\n");
+    try expectMd("     - " ++ "word " ** 13 ++ "word\n       more\n", "```\n- " ++ "word " ** 14 ++ "more\n```\n");
+    try expectMd("       gh " ++ "word " ** 12 ++ "word\n         moreover\n", "```sh\n  gh " ++ "word " ** 13 ++ "moreover\n```\n");
     color = true;
     defer color = false;
     const got = try render(mdAll, .{"```sh\ngh x # " ++ "word " ** 14 ++ "more\n```\n"});

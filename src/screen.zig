@@ -7,6 +7,7 @@
 const std = @import("std");
 const sys = @import("sys.zig");
 const Buf = @import("buf.zig").Buf;
+const source = @import("source.zig");
 
 pub var on = false;
 
@@ -22,6 +23,130 @@ var owner: u32 = 0;
 var esc: enum { none, esc, csi, osc } = .none;
 var seq: [96]u8 = undefined;
 var seq_n: usize = 0;
+var long = Buf.init(4096);
+const Drawn = struct { line: u32, lines: u32, from: u32, to: u32 };
+var drawn = Buf.init(32 << 20);
+var payloads = Buf.init(1 << 30);
+var drawn_open: ?Drawn = null;
+var drawn_w: usize = 0;
+
+fn drawnItems() []align(1) Drawn {
+    return std.mem.bytesAsSlice(Drawn, drawn.items());
+}
+
+fn startDrawn(nibbles: []const u8) void {
+    const from: u32 = @intCast(payloads.len);
+    drawn_open = .{ .line = @intCast(lineCount() - 1), .lines = 0, .from = from, .to = from };
+    source.decode(nibbles, &payloads);
+}
+
+fn endDrawn() void {
+    var d = drawn_open orelse return;
+    drawn_open = null;
+    if (drawn.len + @sizeOf(Drawn) > drawn.cap or payloads.len == payloads.cap) return;
+    d.lines = @intCast(lineCount() - d.line);
+    d.to = @intCast(payloads.len);
+    drawn.add(std.mem.asBytes(&d));
+}
+
+fn cutDrawn(first: usize, after: usize, more_lines: usize) void {
+    const all_ = drawnItems();
+    var n: usize = 0;
+    for (all_) |d| {
+        if (d.line < after and d.line + d.lines > first) continue;
+        all_[n] = d;
+        if (d.line >= after) all_[n].line = @truncate(d.line +% more_lines);
+        n += 1;
+    }
+    drawn.truncate(n * @sizeOf(Drawn));
+}
+
+fn isDrawn(l: usize) bool {
+    for (drawnItems()) |d| if (d.line <= l and l < d.line + d.lines) return true;
+    return false;
+}
+
+fn drawAgain(w: usize) void {
+    if (drawn_w == w) return;
+    const first_time = drawn_w == 0;
+    drawn_w = w;
+    if (first_time or drawn.len == 0 or drawn_open != null) return;
+    const count = lineCount();
+    var t = Buf.init(text.cap);
+    defer t.free();
+    var s = Buf.init(starts.cap);
+    defer s.free();
+    var o = Buf.init(owners.cap);
+    defer o.free();
+    var now_at = Buf.init(4 * count + 4);
+    defer now_at.free();
+    var rows = Buf.init(1 << 20);
+    defer rows.free();
+    const all_ = drawnItems();
+    var k: usize = 0;
+    var i: usize = 0;
+    while (i < count) {
+        const place: u32 = @intCast(s.len / 4);
+        if (k < all_.len and all_[k].line == i) {
+            const d = &all_[k];
+            k += 1;
+            rows.truncate(0);
+            source.addPayload(&rows, payloads.items()[d.from..d.to], w, false);
+            const id = ownerOf(i);
+            var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, rows.items(), "\n"), '\n');
+            var n: u32 = 0;
+            while (it.next()) |l| : (n += 1) {
+                const is_prose = std.mem.startsWith(u8, l, prose_mark);
+                s.add(std.mem.asBytes(&(@as(u32, @intCast(t.len)) | @as(u32, if (is_prose) prose_bit else 0))));
+                o.add(std.mem.asBytes(&id));
+                t.add(if (is_prose) l[prose_mark.len..] else l);
+                t.byte('\n');
+            }
+            for (0..d.lines) |j| now_at.add(std.mem.asBytes(&(place + @min(@as(u32, @intCast(j)), n - 1))));
+            i += d.lines;
+            d.line = place;
+            d.lines = n;
+            continue;
+        }
+        const raw = std.mem.readInt(u32, starts.items()[i * 4 ..][0..4], .little);
+        s.add(std.mem.asBytes(&(@as(u32, @intCast(t.len)) | (raw & prose_bit))));
+        o.add(std.mem.asBytes(&ownerOf(i)));
+        now_at.add(std.mem.asBytes(&place));
+        t.add(line(i));
+        t.byte('\n');
+        i += 1;
+    }
+    t.truncate(t.len - 1);
+    if (t.len + 1 >= t.cap or s.len >= s.cap) return;
+    const to = struct {
+        fn f(m: *const Buf, l: usize) usize {
+            return std.mem.bytesToValue(u32, m.items()[4 * @min(l, m.len / 4 - 1) ..][0..4]);
+        }
+    }.f;
+    if (hold) |*h| {
+        h[0] = to(&now_at, h[0]);
+        if (isDrawn(h[0])) h[1] = 0;
+    }
+    if (anchor) |*p| {
+        p.l = to(&now_at, p.l);
+        head.l = to(&now_at, head.l);
+        if (isDrawn(p.l) or isDrawn(head.l)) anchor = null;
+    }
+    for (folds[0..folds_n]) |*f| {
+        const first = to(&now_at, f.line - f.above);
+        const last = to(&now_at, f.line + f.below);
+        f.line = to(&now_at, f.line);
+        f.above = f.line - first;
+        f.below = last - f.line;
+    }
+    line_that_moves_with_the_text = to(&now_at, line_that_moves_with_the_text);
+    for ([_]*Buf{ &text, &starts, &owners }, [_]*const Buf{ &t, &s, &o }) |x, y| {
+        x.truncate(0);
+        x.add(y.items());
+    }
+    row_counts.truncate(0);
+}
+
 var cr = false; // a bare '\r': what follows rewrites the line
 
 var scroll: usize = 0; // rows the view is moved up from the bottom
@@ -131,6 +256,7 @@ fn replace(first: usize, after: usize, rows: []const u8, of: []const u8) bool {
     keepTopRow(after, first + n, more_lines);
     if (line_that_moves_with_the_text >= after) line_that_moves_with_the_text +%= more_lines;
     anchor = null;
+    cutDrawn(first, after, more_lines);
     splice(&text, from, to, rows);
     var new = Buf.init(n * 4);
     defer new.free();
@@ -335,6 +461,8 @@ pub fn feed(s: []const u8) void {
         },
         .csi => {
             if (seq_n < seq.len) seq[seq_n] = c;
+            if (seq_n == 0) long.truncate(0);
+            if (seq[0] == '=') long.byte(c);
             seq_n += 1;
             if (c < 0x40 or c > 0x7e) continue;
             esc = .none;
@@ -348,6 +476,9 @@ pub fn feed(s: []const u8) void {
                 },
                 'p' => if (seq_n == 2 and seq[0] == '=') markProse(),
                 'o' => if (seq_n > 2 and seq_n <= seq.len and seq[0] == '=') markOwner(std.fmt.parseInt(u32, seq[1 .. seq_n - 1], 10) catch 0),
+                's' => if (seq[0] == '=') startDrawn(long.items()[1 .. long.len - 1]),
+                't' => if (seq[0] == '=' and drawn_open != null) source.decode(long.items()[1 .. long.len - 1], &payloads),
+                'z' => if (seq[0] == '=') endDrawn(),
                 'f' => if (seq_n <= seq.len and seq[0] == '=') markFold(seq[1 .. seq_n - 1]),
                 'K', 'J' => if (cr) {
                     clearLine();
@@ -373,6 +504,10 @@ pub fn cutTo(n: usize) void {
     starts.truncate(n * 4);
     owners.truncate(n * 4);
     row_counts.truncate(@min(row_counts.len, n * 2));
+    if (drawn_open) |d| if (d.line >= n) {
+        drawn_open = null;
+    };
+    while (drawn.len > 0 and drawnItems()[drawn.len / @sizeOf(Drawn) - 1].line + drawnItems()[drawn.len / @sizeOf(Drawn) - 1].lines > n) drawn.truncate(drawn.len - @sizeOf(Drawn));
     while (folds_n > 0 and folds[folds_n - 1].line >= n) folds_n -= 1;
     cr = false;
     if (n > 0) {
@@ -411,6 +546,10 @@ pub fn reset() void {
     shown_fill = 0;
     row_counts.reset();
     folds_n = 0;
+    drawn.reset();
+    payloads.reset();
+    drawn_open = null;
+    drawn_w = 0;
 }
 
 /// The whole transcript, for printing on the normal screen.
@@ -763,6 +902,7 @@ pub fn draw(bottom: []const []const u8, cursor: ?[2]usize) void {
     f.n = 0;
     f.w = w;
     const b = &f.bytes;
+    drawAgain(w);
     const fill = collect(view, w, &shown);
     shown_fill = fill;
     shown_view = view;

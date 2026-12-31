@@ -806,6 +806,9 @@ test {
     _ = @import("propose_test.zig");
     _ = @import("wrap.zig");
     _ = @import("rewrap.zig");
+    _ = @import("lay.zig");
+    _ = @import("source.zig");
+    _ = @import("lay_test.zig");
     _ = @import("lex.zig");
     _ = @import("look.zig");
     _ = @import("diff.zig");
@@ -861,6 +864,7 @@ test {
     _ = @import("approve_test.zig");
     _ = @import("named_test.zig");
     _ = @import("tools_test.zig");
+    _ = @import("agytalk_test.zig");
     _ = @import("gonames_test.zig");
     _ = @import("calls_test.zig");
     _ = @import("ui_test.zig");

@@ -251,8 +251,11 @@ does not show live, nor do lines that hold only a hash until another kind of lin
   again. Leaving it prints the conversation on the normal screen, so
   it stays in the scrollback.
 - A resized window, inline: the terminal wraps the printed rows itself, in the middle of a word too. When the size has stood still for a moment,
-  awl lays out the paragraphs on the screen again, so that words are whole. What has scrolled off, code, tables and tool rows stay as
-  the terminal wraps them. Full-screen mode wraps the whole conversation at each size.
+  awl lays out what is on the screen again, so that words are whole: paragraphs, code, tables, tool rows, diffs and the row that ends a
+  turn. A command that was cut in a narrow window shows more of itself in a wider one. What has scrolled off, and a row that the
+  window's top cuts, stay as the terminal wraps them. Full-screen mode lays out the whole conversation at each size.
+- A narrow window: under 80 columns a command, a path, a line of a diff and a line of output go on in further rows, broken between
+  words, up to 3 rows (4 under 50 columns), and then end in `…`. From 80 columns on, and always in the `compact` view, each takes one row.
 - Copy on select, inline: awl leaves the mouse to the terminal, so the wheel scrolls its
   scrollback and its selection works as always, and text you highlight in awl's terminal also
   goes on the clipboard; the status line says “copied N lines”. On Wayland a
@@ -550,8 +553,8 @@ still runs; only `awl -p` with `AWL_SANDBOX=off` leaves bash jobs running after 
 ([embedding.md](embedding.md)). Ctrl-C ends the wait and stops them. A job you stop yourself in the ← view (below) starts no turn: the next
 tool result or your next prompt says `[background job N (CMD) was stopped by the user; output in LOG]`.
 
-The agy tool is the other kind of subagent: Google's Antigravity CLI, run headless on your
-Antigravity sign-in, outside awl's sandbox and with its own permissions ([agy.md](agy.md)).
+The agy tool is the other kind of subagent: Google's Antigravity CLI, run on your Antigravity
+sign-in, outside awl's sandbox and with its own permissions. What those do not allow it asks you, in awl ([agy.md](agy.md)).
 
 ## Background agents (←)
 
@@ -572,6 +575,9 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   (without a checklist the step and what runs), what it wants to do when it needs you, how it ended, or how long
   its last turn took. On the right stand the lines it added and removed, and its pull request. On a narrow list the
   lines go first, then the pull request. A session with nothing to say has no second row.
+- **The conversation in the preview** looks as it does at the prompt: headings, bold text, colored code and tables, each call as a row with
+  how it ended, and under an `edit` or `write` what it changed. Everything is laid out for the width of the preview, between words.
+  A change has no line numbers there: the conversation does not hold them.
 - **The preview** adds the step beside a checklist item, the branch, how full the context is, and the pull request's link.
 - **What is counted:** lines, by awl's own `write` and `edit`; what a shell command changed is not in them, and what
   `/undo` puts back goes from them. The pull request is the last one that a command with `pr create` or `mr create`
