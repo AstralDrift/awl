@@ -2913,9 +2913,12 @@ def todo_panel():
 
 
 def prompts(x, n, t=6.0):
-    """Until x is back at the prompt for the n-th time."""
+    """Until x is back at the prompt for the n-th time, and has drawn it: the title comes first, then the live rows go."""
     end = time.time() + t
-    while x.out.count(title(x.d).encode()) < n and time.time() < end:
+    while time.time() < end:
+        parts = x.out.split(title(x.d).encode(), n)
+        if len(parts) > n and "\u203a ".encode() in parts[n]:
+            return
         time.sleep(0.03)
 
 
