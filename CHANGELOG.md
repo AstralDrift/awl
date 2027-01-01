@@ -64,6 +64,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 - With `--full`, a long indented line no longer leaves an empty row above it, the later rows of code start under its first, and a word
   that ends at the window's edge stays in its row.
 - The row that ends a turn leaves out what does not fit, whole, and no longer stops in the middle of a word.
+- **The README shows both Terminal-Bench 2.1 results, and how each was made.** v0.12.0 solved 64 of 88 tasks (72.7%), where a build from before v0.7.0 had solved 76 (86.4%). More than awl differed
+  between the two runs, so the difference cannot be put down to any one change ([docs/terminal-bench.md](docs/terminal-bench.md)). The README no longer ranks awl on the leaderboard.
 
 ## v0.12.0
 
