@@ -3042,9 +3042,12 @@ fn cycleMode() void {
         .auto => .plan,
         .plan, .full => .ask,
     });
-    if (statusNamesMode()) return;
+    const named = statusNamesMode();
+    const warns = @import("personal.zig").place != null and (tools.mode == .edits or tools.mode == .auto);
+    if (named and !warns) return;
     if (!ui.busy) if (editor) |ed| ed.aside();
-    ui.note("mode: {s}", .{tools.modeName(tools.mode)});
+    if (!named) ui.note("mode: {s}", .{tools.modeName(tools.mode)});
+    if (warns) personalNote();
 }
 
 fn statusNamesMode() bool {

@@ -15641,6 +15641,13 @@ def personal_warning():
     t.until("bring them back")
     check("Plan mode in the home folder: no warning until the user leaves it", "is the project here" not in first and "commands run without asking. What runs can change any of your files there" in flat(t.out), (first[-200:], flat(t.out)[-400:]))
     t.close()
+    t = Tui([{"content": "r"}], run=lay(home, "ask"), AWL_SANDBOX="off")
+    shows(t, "\u00b7 Supervised")
+    t.out = b""
+    t.send("\x1b[Z")
+    t.until("bring them back")
+    check("Shift-Tab out of Supervised in the home folder: the same warning, and no mode note", "file changes run without asking, commands need your yes" in flat(t.out) and "mode: " not in flat(t.out), flat(t.out)[-500:])
+    t.close()
     t = Tui([{"content": "r"}], run=lay(home, "ask"), AWL_APPROVE="safe")
     shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
     check("Supervised with AWL_APPROVE=safe in the home folder: awl says what still runs without asking", "but approve safe is on: builds, installs and other commands on its list run without asking" in flat(t.out), flat(t.out)[-600:])
