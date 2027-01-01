@@ -127,7 +127,7 @@ def ci():
     # and Ubuntu's protection stays on: first blocked, then with the profile of docs/ubuntu.md, never turned off
     at, on_ = 0, '[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]\n'
     for w in ("    runs-on: ubuntu-24.04\n", on_, "if bwrap --ro-bind / / true; then", "bash tests/nosandbox.sh zig-out/bin/awl blocked\n",
-              "docs/ubuntu.md | tee /dev/stderr | bash -e\n", "bash tests/sandbox.sh zig-out/bin/awl\n", "bash tests/nosandbox.sh zig-out/bin/awl\n", on_):
+              "docs/ubuntu.md | tee /dev/stderr | bash -e\n", "if bwrap --ro-bind / / true; then", "bash tests/sandbox.sh /usr/local/bin/awl\n", "bash tests/nosandbox.sh /usr/local/bin/awl\n", on_):
         found = code("ubuntu").find(w, at)
         if found < 0:
             bad.append("ci.yml: the ubuntu job does not run, in its place: " + w.strip())
