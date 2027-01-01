@@ -338,6 +338,7 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (settings.unused.len > 0) ui.note("{s}", .{settings.unused});
 
     @import("sandbox.zig").setup(agent.projectRoot(cwd));
+    @import("personal.zig").find(agent.projectRoot(cwd));
     @import("gitlogin.zig").remember();
     const mcp = @import("mcp.zig");
     mcp.hide(); // awl's settings are locked, or known not to be, before any of them is read
@@ -405,6 +406,16 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (sys.getenv("AWL_FULL")) |s| tui.start_full = tui.start_full or std.mem.eql(u8, s, "1");
     if (sys.getenv("AWL_MODE")) |s| tools.mode = tools.parseMode(s) orelse die("AWL_MODE must be ask (supervised), edits, auto, full or plan", .{});
     if (skip_perms) tools.mode = .auto;
+    const can_answer = bg or prompt == null and !acp.on and !tools.subagent and sys.isatty(sys.stdin) and sys.isatty(sys.stdout);
+    const personal = @import("personal.zig");
+    const answers_itself = tools.subagent or idle;
+    if (!skip_perms and !answers_itself and sys.getenv("AWL_MODE") == null) if (personal.place) |place| {
+        if (!can_answer and !acp.on) stopPersonal(place, prompt != null, json);
+        tools.mode = .ask;
+        personal.defaulted = true;
+    };
+    const has_a_screen = prompt == null and can_answer;
+    if (!has_a_screen and !acp.on and !answers_itself and !@import("sandbox.zig").enforce) sys.show(sys.stderr, "awl: no sandbox (AWL_SANDBOX=off): commands run unconfined\n");
     if (sys.getenv("AWL_APPROVE")) |s| if (s.len > 0) {
         tools.approve_safe = tools.parseApprove(s) orelse die("AWL_APPROVE must be safe or off, not \"{s}\"", .{s});
     };
@@ -494,6 +505,7 @@ fn run(init: std.process.Init.Minimal) u8 {
         if (skills.untrusted + skills.untrusted_prompts + skills.untrusted_agents > 0) sys.writeAll(sys.stderr, std.fmt.bufPrint(&nb, "awl: {s} of this repository not loaded: the folder is not trusted (--trust loads them)\n", .{skills.offText(&ob, skills.untrusted, skills.untrusted_prompts, skills.untrusted_agents)}) catch "") catch {};
         if (skills.notes().len > 0) sys.writeAll(sys.stderr, skills.notes()) catch {};
     }
+    if (!tools.interactive and !tools.subagent and !acp.on and (bg or tools.mode != .ask or tools.approve_safe)) sayPersonal(bg);
     var ex = bufm.Buf.init(8 << 20);
     var desc = bufm.Buf.init(4096);
     const p = prompt orelse "";
@@ -637,6 +649,27 @@ fn askTrust(root: []const u8, n: usize, np: usize, na: usize, trust_path: []cons
         sys.writeAll(fd, std.fmt.bufPrint(&lb, "{s}{s}\n", .{ if (last[0] == '\n') "" else "\n", root }) catch return true) catch {};
     }
     return true;
+}
+
+noinline fn stopPersonal(place: @import("personal.zig").Place, one_run: bool, json: bool) noreturn {
+    var b = bufm.Buf.init(2048);
+    @import("personal.zig").refusal(&b, place, if (one_run) "awl -p" else "awl");
+    ui.err("{s}", .{b.items()});
+    if (json) jsonResult(.failed, sys.nowNs());
+    summary.write(.error_, 2, session.path, &tools.files_changed, version_line);
+    sys.exit(2);
+}
+
+fn sayPersonal(bg: bool) void {
+    var b = bufm.Buf.init(2048);
+    defer b.free();
+    b.add("awl: ");
+    @import("personal.zig").warning(&b);
+    if (b.len > 5) {
+        b.byte('\n');
+        if (bg) agents.tellStarter(b.items()) else sys.show(sys.stderr, b.items());
+    }
+    if (bg and tools.mode != .ask and tools.mode != .edits) agents.leaveStarter();
 }
 
 /// --bg: a background agent. Messages sent to it meanwhile (its inbox) run as follow-ups;
@@ -833,6 +866,7 @@ test {
     _ = @import("update.zig");
     _ = @import("unixsock.zig");
     _ = @import("herdr.zig");
+    _ = @import("personal.zig");
     _ = @import("reads.zig");
     _ = @import("jint.zig");
     _ = @import("session.zig");

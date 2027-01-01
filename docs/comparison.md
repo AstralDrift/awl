@@ -1,9 +1,9 @@
 # awl beside other harnesses
 
-- [All of Terminal-Bench 2.1](#all-of-terminal-bench-21-beside-pis-published-result): awl solved 76 of 88 tasks (86.4%),
-  Pi 74.6% as the average of its three published runs.
-- [Beside every model on the leaderboard](#terminal-bench-21-beside-every-model-on-the-leaderboard): one entry of 99 is above
-  awl's 86.4%, and one is equal.
+- [All of Terminal-Bench 2.1](#all-of-terminal-bench-21-beside-pis-published-result): awl at commit 868bbf3 solved 76 of 88 tasks (86.4%),
+  Pi 74.6% as the average of its three published runs. In a [later run](terminal-bench.md) awl v0.12.0 solved 64 of 88 (72.7%).
+- [Beside every model on the leaderboard](#terminal-bench-21-beside-every-model-on-the-leaderboard): the board as it stood on 2026-12-27.
+  It has changed since.
 - [All of DeepSWE](#all-of-deepswe-beside-pis-published-result): awl v0.8.0 solved 72 of 113 tasks (63.7%), Pi 67.8% as the average
   of its three published runs.
 - Two smaller and older tests: awl solved no more tasks than the best of the others in either. In the
@@ -11,7 +11,7 @@
   [second](#awl-pi-and-opencode-on-terminal-bench-20) OpenCode solved 29 of 40, Pi 27 and awl 26.
 - [Size, start, memory and CPU time beside Pi](#awl-beside-pi-size-start-memory-and-cpu-time), measured without a model.
 
-The Terminal-Bench numbers here are from before awl's [report script](https://github.com/AstralDrift/awl/blob/e405d31c2a71f22c435c35c8620d01e827c4ee41/arena/tb_report.py) counted unfinished trials, and have not been recomputed
+The Terminal-Bench numbers here, except those of awl v0.12.0, are from before awl's [report script](https://github.com/AstralDrift/awl/blob/e405d31c2a71f22c435c35c8620d01e827c4ee41/arena/tb_report.py) counted unfinished trials, and have not been recomputed
 from the raw jobs.
 
 ## All of Terminal-Bench 2.1 beside Pi's published result
@@ -24,6 +24,10 @@ RTX 4090.
 | Solved | 76 of 88 (86.4%), one run | 74.6%: 65 of 87 (74.7%), 66 of 88 (75.0%), 65 of 88 (73.9%) |
 | Solved, of the 23 tasks with no earlier awl run | 18 (78.3%) | not compared |
 
+**This is not awl's latest result.** On 2026-12-30 and 31 the released v0.12.0 solved 64 of 88 (72.7%), or 64 of 86 (74.4%) counted the board's way, which is no lead
+over Pi's result. Other things differed between awl's two runs too, so the change cannot be put down to any one of them:
+[both runs, and how they were made](terminal-bench.md). The rest of this section is about the run of 2026-12-24.
+
 - **Pi's result** is the one on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard),
   as it stood on 2026-12-26 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/5ba5f2ff49fd97343f4ad7b36425d7ae4fde623b/index.json),
   row `muse15-q4`). The board averages each task over its runs first, which gives 74.6%, with a 95%
@@ -32,13 +36,13 @@ RTX 4090.
   run. awl had two, qemu-startup and qemu-alpine-ssh. We count them as not solved. Counted the board's way, awl has 76 of 86
   (88.4%).
 - **What is the same,** as that board's page and [its runner](https://github.com/NielsRogge/harbor-hf-jobs) (read on
-  2026-12-25) describe it: Muse Glimmer 1.5 30B as UD-Q4_K_XL, 262,144 tokens of context, replies of up to 32,768 tokens,
+  2026-12-25) describe it: Muse Glimmer 1.5 30B as UD-Q4_K_XL, 262,144 tokens of context as the harness knew it, replies of up to 32,768 tokens,
   and 2.5 times each task's time limits. No request named a reasoning effort or sampling, and the server's own defaults
   were temperature 1.0 and top-p 0.95 [on the board](https://github.com/NielsRogge/harbor-hf-jobs/blob/20ac2ff/harbor_hf/models.yaml#L201) and here.
   The task's container was the sandbox, so awl's own was off.
 - **What differs:**
   - **Machine.** The board's runner names an H200 for this model; awl's model ran on an RTX 4090. awl's server also
-    used top-k 64 and a 4-bit key-value cache; the board's settings name neither.
+    used top-k 64 and a 4-bit key-value cache; the board's settings name neither. It had room for 524,288 tokens, of which awl was told 262,144.
   - **Tasks at once.** Pi worked on 4 tasks at once, awl on one.
   - **Draft model.** A small draft model (DFlash) sped up awl's server. The board's runner names none for this model.
   - **Repeated tasks.** In each run one attempt per task counts, but not every task was run only once. The board's checker
@@ -69,12 +73,12 @@ RTX 4090.
 
 The best entry of each model that scores above 70% on the [Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), as it
 stood on 2026-12-27 ([index.json](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard/blob/c4dcd788832a580a214bebef3902e951cc1c67ff/index.json)),
-Pi's entry with the file awl used, and awl's run from the section above. The leaderboard ran all of its models with Pi 1.10.0. With more than one run, the score is the average.
+Pi's entry with the file awl used, and both of [awl's own runs](terminal-bench.md), which the leaderboard did not check. The leaderboard ran all of its models with Pi 1.10.0. With more than one run, the score is the average.
 
 | Model | Harness | Solved | Runs, each |
 |---|---|---:|---|
 | DeepSeek-V4.1-Flash FP8, through an API | Pi | 86.7% | 89.8, 84.1, 86.4 |
-| Muse Glimmer 1.5 30B, UD-Q4_K_XL | awl | 86.4% | 86.4 |
+| Muse Glimmer 1.5 30B, UD-Q4_K_XL | awl 868bbf3, 2026-12-24 | 86.4% | 86.4 |
 | NemoChonk-Nano-95B-A7B, GSQ-RCO IQ3_S | Pi | 86.4% | 86.4 |
 | Muse Glimmer 1.5 30B, Q8_0 | Pi | 81.4% | 80.7, 81.4, 82.8 |
 | GLM-5.4 MXFP8, through an API | Pi | 78.8% | 78.4, 78.4, 79.5 |
@@ -82,8 +86,10 @@ Pi's entry with the file awl used, and awl's run from the section above. The lea
 | Muse Glimmer 1.5 30B, UD-Q4_K_XL, the file awl used | Pi | 74.6% | 74.7, 75.0, 73.9 |
 | Qwen4 ThinkingCap NVFP4, xhigh | Pi | 73.9% | 73.9 |
 | Hy4.1-flash INT4 | Pi | 73.6% | 73.6 |
+| Muse Glimmer 1.5 30B, UD-Q4_K_XL | awl v0.12.0, 2026-12-30 | 72.7% | 72.7 |
 
-The models differ in size and in the machine they ran on. What differs between awl's run and Pi's is listed in the section above.
+The models differ in size and in the machine they ran on. awl's scores are strict: its two tasks without a verdict count as
+not solved, where the board leaves such a task out. What differs between awl's first run and Pi's is listed in the section above.
 
 ## All of DeepSWE beside Pi's published result
 

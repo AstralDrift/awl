@@ -590,7 +590,7 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   model and mode ([what it inherits](safety.md)). It keeps running if you close awl. It sends a desktop notification when it asks a question,
   or ends a run of 15 s or more, unless an awl TUI's terminal reported it has the focus (that TUI
   shows a note instead);
-  never when you stop it.
+  never when you stop it. One that you start yourself with `awl --bg -p TASK` in your home folder is [in Supervised](safety.md), and says in that terminal when it waits for you.
 - `m` messages the selected one: a running agent reads it before its next step (steering); a finished or
   saved session continues in the background with it.
 - `y` / `d` answer an agent's question (a command in Supervised mode, the network, a guarded file). The preview
