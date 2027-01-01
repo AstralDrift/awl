@@ -170,6 +170,107 @@ def first_contact():
         check("a relative cwd is refused", r["error"]["code"] == -32602, r)
 
 
+HOME_SAID = "your home folder is the project here"
+SUPERVISED = HOME_SAID + ": awl starts in Supervised, so each file change and command needs your yes"
+UNASKED = HOME_SAID + ": file changes and commands run without asking"
+NO_SANDBOX = "awl has no sandbox here (AWL_SANDBOX=off): commands run unconfined."
+STEPS = [call("bash", command="touch ran"), call("write", path="made", content="x\n"), {"content": "ok"}]
+
+
+def mode_of(r):
+    return r["result"]["modes"]["currentModeId"]
+
+
+def done(folder):
+    return [(folder / f).exists() for f in ("ran", "made")]
+
+
+def in_the_home_folder():
+    with Editor(STEPS) as e:
+        r = e.ask("session/new", cwd=str(e.home), mcpServers=[])
+        s = r["result"]["sessionId"]
+        e.pick = lambda ask: "yes" if len(e.asked) == 1 else "no"
+        e.prompt(s, "go")
+        check("a session in the home folder starts in Supervised, and the editor hears so", mode_of(r) == "ask", r)
+        check("... it asks before each step: a yes runs it, a no does not", len(e.asked) == 2 and done(e.home) == [True, False], (e.asked, done(e.home)))
+        check("... the first answer says why, and what an editor that approves by itself does", e.text().startswith(SUPERVISED) and "set to approve by itself" in e.text(), e.text())
+        check("... stderr has nothing", (e.top / "stderr").read_text() == "", (e.top / "stderr").read_text())
+        e.prompt(s, "more")
+        check("... and it is said once", e.text().count(HOME_SAID) == 1, e.text())
+        e.ask("session/set_mode", sessionId=s, modeId="auto")
+        e.prompt(s, "more")
+        check("the editor chooses Auto: awl asks no more, and says what that allows", len(e.asked) == 2 and e.text().count(UNASKED) == 1, (e.asked, e.text()))
+        for how in ("session/load", "session/resume"):
+            e.ask("session/set_mode", sessionId=s, modeId="auto")
+            e.ask("session/close", sessionId=s)
+            e.updates.clear()
+            r = e.ask(how, sessionId=s, cwd=str(e.home), mcpServers=[])
+            e.prompt(s, "again")
+            check("%s starts in Supervised again there, and says so" % how, mode_of(r) == "ask" and e.text().count(SUPERVISED) == 1, (r, e.text()))
+    for name, lay in (("a folder that holds the home folder", lambda e: e.top), ("a subfolder of a home folder with a .git", lambda e: e.home / "sub"), ("awl's state folder", lambda e: e.home / ".local/state/awl")):
+        with Editor([{"content": "ok"}]) as e:
+            folder = lay(e)
+            folder.mkdir(parents=True, exist_ok=True)
+            if folder.name == "sub":
+                subprocess.run(["git", "init", "-q", str(e.home)], check=True)
+            check("%s: Supervised" % name, mode_of(e.ask("session/new", cwd=str(folder), mcpServers=[])) == "ask")
+    cache = HERE.parent / ".zig-cache"
+    cache.mkdir(exist_ok=True)
+    home = pathlib.Path(tempfile.mkdtemp(prefix="acp.", dir=cache))
+    with Editor([{"content": "ok"}], home=home, AWL_SANDBOX_WRITE=str(home)) as e:
+        check("a project elsewhere while AWL_SANDBOX_WRITE names the home folder: Supervised", mode_of(e.ask("session/new", cwd=str(e.project), mcpServers=[])) == "ask")
+    shutil.rmtree(home)
+
+
+def nobody_says_yes_in_the_home_folder():
+    for name, reply in (("an error", {"error": {"code": -32601, "message": "no such method"}}), ("an empty result", {"result": {}}), ("an option awl did not offer", {"result": {"outcome": {"outcome": "selected", "optionId": "sure"}}}),
+                        ("cancelled", {"result": {"outcome": {"outcome": "cancelled"}}})):
+        with Editor(STEPS) as e:
+            s = e.open(e.home)
+            e.pick = lambda ask: e.write({"id": e.ids[-1], **reply})
+            r = e.prompt(s, "go")
+            check("a question answered with %s runs nothing" % name, "result" in r and e.asked and done(e.home) == [False, False], (r, e.asked, done(e.home)))
+    with Editor(STEPS) as e:
+        s = e.open(e.home)
+        e.pick = lambda ask: None
+        n = e.send("session/prompt", sessionId=s, prompt=[{"type": "text", "text": "go"}])
+        e.until(lambda: e.asked)
+        e.cancel(s)
+        check("a question nobody answers runs nothing, and cancel ends it", e.wait(n)["result"] == {"stopReason": "cancelled"} and done(e.home) == [False, False], (e.answers[n], done(e.home)))
+
+
+def a_chosen_mode_in_the_home_folder():
+    cache = HERE.parent / ".zig-cache"  # a settings file that commands can write, as in /tmp, is not used
+    cache.mkdir(exist_ok=True)
+    settings = pathlib.Path(tempfile.mkdtemp(prefix="acp.", dir=cache))
+    (settings / "awl").mkdir()
+    (settings / "awl/settings").write_text("AWL_MODE=auto\n")
+    chosen = [("AWL_MODE=" + m, m, (), {"AWL_MODE": m}) for m in ("ask", "edits", "auto", "full", "plan")]
+    chosen += [("the settings file", "auto", (), {"XDG_CONFIG_HOME": str(settings)}), ("--dangerously-skip-permissions", "auto", ("--dangerously-skip-permissions",), {})]
+    for name, mode, options, env in chosen:
+        with Editor([{"content": "ok"}], *options, **env) as e:
+            r = e.ask("session/new", cwd=str(e.home), mcpServers=[])
+            e.prompt(r["result"]["sessionId"], "go")
+            said = {"auto": UNASKED, "full": UNASKED, "plan": "ok"}.get(mode, HOME_SAID + ": ")
+            check("a mode chosen with %s stays in the home folder" % name, mode_of(r) == mode and e.text().startswith(said) and "starts in Supervised" not in e.text(), (r, e.text()))
+    shutil.rmtree(settings)
+
+
+def outside_the_home_folder():
+    with Editor(STEPS) as e:
+        r = e.ask("session/new", cwd=str(e.project), mcpServers=[])
+        e.prompt(r["result"]["sessionId"], "go")
+        check("an ordinary project: Auto, no question and no word of it", mode_of(r) == "auto" and not e.asked and done(e.project) == [True, True] and e.text() == "ok", (r, e.asked, e.text()))
+    for where, mode in (("project", "auto"), ("home", "ask")):
+        with Editor([{"content": "ok"}], AWL_SANDBOX="off") as e:
+            r = e.ask("session/new", cwd=str(getattr(e, where)), mcpServers=[])
+            e.prompt(r["result"]["sessionId"], "go")
+            e.prompt(r["result"]["sessionId"], "more")
+            check("AWL_SANDBOX=off in the %s: the first answer says once that there is no sandbox, and the mode is %s" % (where, mode),
+                  mode_of(r) == mode and e.text().startswith(NO_SANDBOX) and e.text().count("no sandbox") == 1 and (HOME_SAID in e.text()) == (where == "home"), (r, e.text()))
+            check("... the model is not told", "no sandbox" not in json.dumps(e.requests()[-1]["messages"][1:]) and e.last_user() == "more", e.requests()[-1]["messages"][1:])
+
+
 def tools_and_diffs():
     turns = [
         {"content": "Looking.", **call("read", path="a.txt")},
@@ -191,7 +292,7 @@ def tools_and_diffs():
         shown = ended[begun[2]["toolCallId"]]["content"][0]["content"]["text"]
         check("output with a fence in it is fenced by a longer one, and ran in cwd", shown.startswith("````\n```\n" + str(e.project)) and shown.endswith("````"), shown)
         check("the checklist comes as the plan", e.of("plan")[-1]["entries"] == [{"content": "first", "priority": "medium", "status": "completed"}, {"content": "second", "priority": "medium", "status": "in_progress"}], e.of("plan"))
-        check("text after a call is a message of its own", e.text() == "Looking.Done.", e.text())
+        check("text after a call is a message of its own", e.text() == NO_SANDBOX + "\n\nLooking.Done.", e.text())
 
 
 def approvals():
@@ -261,7 +362,7 @@ def two_sessions():
         a, b = e.open(), e.open(other)
         n = e.send("session/prompt", sessionId=a, prompt=[{"type": "text", "text": "slow"}])
         r = e.prompt(b, "quick")
-        check("two sessions work side by side, each with its own text", a != b and r["result"]["stopReason"] == "end_turn" and n not in e.answers and e.text(session=b) == "quick answer" and e.text(session=a) == "", e.updates)
+        check("two sessions work side by side, each with its own text", a != b and r["result"]["stopReason"] == "end_turn" and n not in e.answers and e.text(session=b) == NO_SANDBOX + "\n\nquick answer" and e.text(session=a) == NO_SANDBOX, e.updates)
         (e.project / "go").touch()
         e.wait(n)
         shown = [u for u in e.of("tool_call_update") if u["session"] == a]
@@ -495,7 +596,7 @@ def the_end():
             check("no session outlives an editor that " + how, not alive(child))
 
 
-for scenario in (first_contact, tools_and_diffs, approvals, plans_and_questions, cancels, two_sessions, sessions_again, closed_and_loaded_at_once, what_a_prompt_holds, trouble, questions_show_all, guarded_and_network, answers_that_do_not_fit, the_editors_servers, the_end):
+for scenario in (first_contact, in_the_home_folder, nobody_says_yes_in_the_home_folder, a_chosen_mode_in_the_home_folder, outside_the_home_folder, tools_and_diffs, approvals, plans_and_questions, cancels, two_sessions, sessions_again, closed_and_loaded_at_once, what_a_prompt_holds, trouble, questions_show_all, guarded_and_network, answers_that_do_not_fit, the_editors_servers, the_end):
     if ONLY in scenario.__name__:
         try:
             scenario()

@@ -417,6 +417,7 @@ pub fn repl() u8 {
     ui.askColors();
     if (start_full) enterFull();
     welcome();
+    personalNote();
     // what loading the skills found wrong (a bad name, a hidden duplicate); control bytes already shown as ?
     var nit = std.mem.splitScalar(u8, @import("skills.zig").notes(), '\n');
     while (nit.next()) |l| if (l.len > 0) ui.note("{s}", .{l});
@@ -1276,7 +1277,10 @@ fn askUser() tools.Answer {
             return .yes;
         },
         else => {
-            if (tools.mode == .ask or tools.mode == .edits) ui.note("mode is now Auto: nothing in the project asks from here on", .{});
+            if (tools.mode == .ask or tools.mode == .edits) {
+                ui.note("mode is now Auto: nothing in the project asks from here on", .{});
+                if (@import("personal.zig").place) |p| ui.warn("{s}: what runs can change any of your files there", .{p.said()});
+            }
             return .always;
         },
     }
@@ -1307,7 +1311,10 @@ fn askPlan(plan: *Buf, words: *Buf) tools.PlanAnswer {
                 _ = editedPlan(plan);
             },
             'n' => return if (ownWords("say what to change in the plan, then Enter · Enter alone gives no reason", words)) .again else .cancel,
-            else => |pressed| if (path == null or !editedPlan(plan)) return if (pressed == 'y') .yes_in_auto else .yes_in_supervised,
+            else => |pressed| if (path == null or !editedPlan(plan)) {
+                if (pressed == 'y') if (@import("personal.zig").place) |p| ui.warn("{s}: in Auto, what runs can change any of your files there", .{p.said()});
+                return if (pressed == 'y') .yes_in_auto else .yes_in_supervised;
+            },
         }
     }
 }
@@ -2968,6 +2975,14 @@ pub fn changeMode(m: tools.Mode) void {
 fn userMode(m: tools.Mode) void {
     changeMode(m);
     ui.note("mode: {s}", .{tools.modeName(tools.mode)});
+    if (m != .ask) personalNote();
+}
+
+fn personalNote() void {
+    var b = Buf.init(2048);
+    defer b.free();
+    @import("personal.zig").warning(&b);
+    if (b.len > 0) ui.warn("{s}", .{b.items()});
 }
 
 /// /mode's list: the name, the AWL_MODE value, and what each mode allows.
@@ -3010,6 +3025,7 @@ fn approveCommand(arg: []const u8) void {
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
     agent.pending_note.add(if (on) "[The user turned on /approve safe. " ++ tools.approve_hint ++ "]" else "[The user turned /approve safe off: the mode alone decides again which commands ask.]");
     ui.note("approve {s}{s}", .{ if (on) "safe: reads, builds and commits run without asking, reads with curl with the network too · where the mode asks, every git, gh and go command and every install with the network still does, and so does what can destroy or publish · /approve off ends it" else "off: the mode alone decides what asks", if (on) idle else "" });
+    if (on) personalNote();
 }
 
 /// Shift-Tab (ESC [ Z): Supervised → Auto-accept edits → Auto → Plan → Supervised. It never enters

@@ -31,6 +31,11 @@ pub fn check(rc: usize) Error!usize {
     };
 }
 
+pub fn dupHigh(fd: fd_t) fd_t {
+    const rc = linux.fcntl(fd, linux.F.DUPFD_CLOEXEC, 3);
+    return if (linux.errno(rc) == .SUCCESS) @intCast(rc) else -1;
+}
+
 pub fn show(terminal: fd_t, bytes: []const u8) void {
     writeAll(terminal, bytes) catch {};
 }

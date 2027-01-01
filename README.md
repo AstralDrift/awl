@@ -15,23 +15,20 @@ model. Say it "owl".*
   needs the network.
 - **Little to install.** One program of under 4 MB, plus bubblewrap for the sandbox. No telemetry.
 
-## 86.4% on Terminal-Bench 2.1, with a 30B model on one graphics card
+## Terminal-Bench 2.1, with a 30B model on one graphics card
 
-On this test, awl solves more tasks with Muse Glimmer 1.5 than any entry for that model on the
-[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard), and is level with the best score
-there. The leaderboard runs its models with Pi. Some of its entries:
+Our own runs of all 88 tasks with Muse Glimmer 1.5 30B (4-bit) on one RTX 4090, one run each:
 
-| Model | Harness | Tasks solved | Runs |
+| awl | When | Solved | Counted the leaderboard's way |
 |---|---|---:|---:|
-| DeepSeek-V4.1-Flash, 8-bit, through an API | Pi | 86.7% | 3 |
-| **Muse Glimmer 1.5 30B, 4-bit, on one RTX 4090** | **awl** | **86.4%** | 1 |
-| NemoChonk-Nano-95B, 3-bit | Pi | 86.4% | 1 |
-| Muse Glimmer 1.5 30B, 8-bit | Pi | 81.4% | 3 |
-| GLM-5.4, 8-bit, through an API | Pi | 78.8% | 3 |
-| Muse Glimmer 1.5 30B, the same 4-bit file | Pi | 74.6% | 3 |
+| Commit 868bbf3, before the v0.7.0 release | December 24, 2026 | **76 of 88 (86.4%)** | 76 of 86 (88.4%) |
+| v0.12.0, as released | December 30 to 31, 2026 | **64 of 88 (72.7%)** | 64 of 86 (74.4%) |
 
-All 88 tasks, reasoning effort xhigh for Glimmer, the leaderboard as of 2026-12-27.
-[How it was measured, and more results](docs/comparison.md).
+Two tasks got no verdict in either run. We count them as not solved; the
+[Local LLM Leaderboard](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard) leaves such tasks out. It did not check these runs.
+
+Not only awl changed between them: the build mode, the web filter and the model server's cache and context did too. So the
+difference cannot be put down to any one change. [How both runs were made](docs/terminal-bench.md).
 
 ## Install
 
@@ -127,8 +124,8 @@ The sandbox has limits:
 awl ran with its sandbox on; Pi has none. Each Pi number is the better one of its two builds. Pi's first request is
 shorter: 1,143 tokens, awl's 1,439. awl's peak leaves out one sandbox process of about 0.7 MB. 1 MB is 1,048,576 bytes.
 
-The next release checks itself while it runs, which makes it larger ([why](docs/releasing.md#runtime-checks)). A build of it, measured in the
-same run: 3.7 MB, 2.6 MB while it waits for you, 14 MB at its peak, the rest about the same. It has since become
+Since v0.12.0 awl checks itself while it runs, which makes it larger ([why](docs/releasing.md#runtime-checks)). A build with those checks, measured in
+the same run: 3.7 MB, 2.6 MB while it waits for you, 14 MB at its peak, the rest about the same. It has since become
 faster to start: `awl -p` no longer tries the sandbox before every run.
 
 [docs/comparison.md](docs/comparison.md) has how each number was measured, and older, smaller tests beside Oppi, goose

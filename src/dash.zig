@@ -2038,7 +2038,7 @@ fn previewRows(w: usize) []const u8 {
             'u' => wrap(cv, 'u', cutLines(t, 8), w, user_mark ++ " ", "  "),
             'a' => if (plain) wrap(cv, 'a', t, w, "", "") else {
                 ui.pastReply(&one, t, w + 1);
-                styledRows(cv, one.items());
+                styledRows(cv, one.items(), w);
             },
             'd' => {
                 if (plain or no + past.len <= past_n or pastAt(no - 1).state != .ok) continue;
@@ -2046,7 +2046,7 @@ fn previewRows(w: usize) []const u8 {
                 const path = parts.next() orelse continue;
                 const old = parts.next() orelse continue;
                 ui.pastChange(&one, path, old, parts.next() orelse continue, w + 1);
-                styledRows(cv, one.items());
+                styledRows(cv, one.items(), w);
             },
             else => {
                 const c = if (no + past.len < past_n) PastCall{ .id = 0 } else pastAt(no).*;
@@ -2061,7 +2061,7 @@ fn previewRows(w: usize) []const u8 {
                     cv.byte('\n');
                 } else {
                     ui.pastCall(&one, .{ .name = t[0..cut], .text = text, .state = c.state, .exit = c.exit, .ms = c.ms, .times = c.times }, w + 1);
-                    styledRows(cv, one.items());
+                    styledRows(cv, one.items(), w);
                 }
             },
         }
@@ -2071,11 +2071,18 @@ fn previewRows(w: usize) []const u8 {
     return cv.items();
 }
 
-fn styledRows(b: *Buf, s: []const u8) void {
+fn styledRows(b: *Buf, s: []const u8, w: usize) void {
+    var laid = Buf.init(64 << 20);
+    defer laid.free();
+    var whole = std.mem.splitScalar(u8, std.mem.trimEnd(u8, s, "\n"), '\n');
+    while (whole.next()) |l| {
+        if (lay.colsOf(l) > w) _ = lay.lay(&laid, l, .{ .w = w }) else laid.add(l);
+        laid.byte('\n');
+    }
     const link_at = "\x1b]8;;";
     var style = lay.Style{};
     var link: []const u8 = "";
-    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, s, "\n"), '\n');
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, laid.items(), "\n"), '\n');
     while (it.next()) |l| {
         b.byte('r');
         b.add(link);
@@ -2686,6 +2693,38 @@ test "the preview shows calls, changes and replies as the normal window does, ea
     try expectPreview("› fix it\n\n ✗ run      make test      exit 2 · ×2\n ✓ edit     a.zig\n    - const a = 1;\n    + const a = 2;\n\n ■ edit     b.zig              not run\n\n ● Done\n\n   The tests pass, a is 2:\n     const a = 2;\n   > not yours\n", 38);
     try std.testing.expect(std.mem.indexOf(u8, pv_rows.items(), @import("look.zig").on(.keyword, .none, .{})) != null);
     try expectPreview("› fix it\n\n ✗ run      make test\n     exit 2 · ×2\n ✓ edit     a.zig\n    - const a = 1;\n    + const a = 2;\n\n ■ edit     b.zig  not run\n\n ● Done\n\n   The tests pass, a is 2:\n     const a = 2;\n   > not yours\n", 26);
+}
+
+test "the preview shows all of a word that is longer than the pane" {
+    ui.color = true;
+    defer {
+        ui.color = false;
+        pv.reset();
+        pv_rows.reset();
+        pv_rows_width = null;
+    }
+    pv.reset();
+    const link = "https://example.org/" ++ "part/" ** 20 ++ "end";
+    entry('a', "See " ++ link ++ " for it.");
+    for ([_]usize{ 24, 44, 90 }) |w| {
+        pv_rows_width = null;
+        var b = Buf.init(1 << 16);
+        defer b.free();
+        var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, previewRows(w), "\n"), '\n');
+        while (it.next()) |l| {
+            try std.testing.expect(lay.colsOf(l[1..]) <= w);
+            var i: usize = 1;
+            while (i < l.len) {
+                const n = fit.escape(l, i);
+                if (n == 0 and l[i] != ' ') b.byte(l[i]);
+                i += @max(n, 1);
+            }
+        }
+        try std.testing.expect(std.mem.endsWith(u8, b.items(), "See" ++ link ++ "forit."));
+    }
+    pv.reset();
+    entry('a', "See [the page](" ++ link ++ ") for it.");
+    try expectPreview(" ● See the page for it.\n", 44);
 }
 
 test "wrap breaks at spaces and keeps prefixes" {
