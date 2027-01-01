@@ -371,6 +371,8 @@
   - `awl acp` keeps the mode it had, and the editor chooses another. A subagent is read-only everywhere.
   - `awl --bg` started by hand is Supervised there too, since its questions wait in the agents view. It says so on the stderr it was started with, and again each time it waits for you. A script that starts it there sets `AWL_MODE=auto`.
   - Everywhere else nothing changes, and awl says nothing. **`AWL_SANDBOX` has no part in this:** `off` makes no other project count, and does not stop this in your home folder. awl says at its start when it is `off`, `awl -p` in one line on stderr.
+  - **Two limits.** A home folder that is itself under `/tmp` counts only when the project is it or holds it: commands can write all of `/tmp` from any project, so such a home is open to them everywhere.
+    And a settings file that commands can write is not used while the sandbox is on, so an `AWL_MODE` in it is no choice: awl names the file on stderr. This can happen where the project holds the file, as in `/`. Set `AWL_MODE` in the environment there.
   - With `/approve safe` on, builds and the other commands it covers run without asking there too, and a build file can say to delete anything in the project.
 - **Plan** (`plan`) stands outside the ladder: files are read-only, guarded ones too, with no question; commands run with the project
   mounted read-only, so the model investigates and proposes. A command, and a subagent, run without asking while
