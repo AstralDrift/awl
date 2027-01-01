@@ -360,6 +360,18 @@
   (`awl -p`) nobody can approve, so what a mode would ask about is refused: Supervised refuses every
   command and file change, Auto-accept edits every command, Supervised, Auto-accept edits and Auto
   every command with `network: true` and every `fetch`, and each of the four, like Plan, a guarded file.
+- **When the project is your home folder**, what runs can change any of your files there, also the ones your shell starts from, such as `~/.bashrc`. `/undo` covers little or
+  nothing of it. So awl starts in Supervised there. A mode you chose stays: with `AWL_MODE`, in the
+  environment or the settings file, or with `--dangerously-skip-permissions`. awl says at the start what the mode allows there, and again when you choose one that asks less or turn `/approve safe` on.
+  - It does so in your home folder, in a folder that holds it, in `/`, and in awl's own state folder. What counts is the project, which commands can write, and not the folder you start in: with a `.git` in your home,
+    a subfolder without one of its own is part of that project.
+  - The same holds in any project while `AWL_SANDBOX_WRITE` names your home folder or a folder that holds it, because commands can then write there.
+  - `awl -p` and awl without a terminal **do not start there** unless you chose a mode, since nobody could answer: they stop before their first request with exit status 2 and the reason on stderr, in `--output-format json`'s `error` and in
+    `AWL_SUMMARY`. `AWL_MODE=auto` runs as before, with one line on stderr that says what that allows. `AWL_APPROVE=safe` is no choice of a mode.
+  - `awl acp` keeps the mode it had, and the editor chooses another. A subagent is read-only everywhere.
+  - `awl --bg` started by hand is Supervised there too, since its questions wait in the agents view. It says so on the stderr it was started with, and again each time it waits for you. A script that starts it there sets `AWL_MODE=auto`.
+  - Everywhere else nothing changes, and awl says nothing. **`AWL_SANDBOX` has no part in this:** `off` makes no other project count, and does not stop this in your home folder. awl says at its start when it is `off`, `awl -p` in one line on stderr.
+  - With `/approve safe` on, builds and the other commands it covers run without asking there too, and a build file can say to delete anything in the project.
 - **Plan** (`plan`) stands outside the ladder: files are read-only, guarded ones too, with no question; commands run with the project
   mounted read-only, so the model investigates and proposes. A command, and a subagent, run without asking while
   that sandbox is all they get: no network, nothing of yours to write but `/tmp` and the build caches. With
@@ -891,6 +903,10 @@ request. The note never lets a command run without the sandbox. The session sand
 first command, and what stops it there for this project alone (too many sockets to hide, a problem with
 `AWL_SANDBOX_HIDE`) is still said in each refusal. Supervised and Auto-accept edits refuse every command
 under `-p` anyway, so they do not stop.
+
+Where the task's folder is the container's home folder (`/root`) or `/`, name the mode too: `awl -p` stops there without one (see
+"When the project is your home folder" above), with `AWL_SANDBOX=off` as well. `AWL_MODE=auto` runs as awl does elsewhere, and the model is
+sent the same.
 
 The ways on, for the person who runs the benchmark:
 

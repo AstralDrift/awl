@@ -8,6 +8,13 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
 
 ## v0.13.0
 
+- **In your home folder awl now starts in Supervised:** it asks before each command and file change. Before, it started in Auto there, commands could change
+  any of your files, and `/undo` did not bring them back. The same holds for a folder that contains your home folder, for `/`, for awl's own state folder, and for a
+  subfolder of a home folder that is itself a git repository. A mode you set (`AWL_MODE`, `--dangerously-skip-permissions`) stays, and awl says what
+  it allows there. `awl --bg` started there by hand waits for your answers too, and says so on stderr: a script sets `AWL_MODE=auto`.
+- **`awl -p` in your home folder needs a mode now.** Without one it stops before its first request, with exit status 2 and the reason on stderr and in the JSON result. It ran in Auto there before. **A script or a benchmark that
+  starts awl in a home folder, in `/`, or in a container's `/root` sets `AWL_MODE=auto`** and runs as before. The same holds for awl without a terminal, and in any project whose `AWL_SANDBOX_WRITE` names your home folder
+  ([docs/safety.md](docs/safety.md)). In every other project nothing changes, with `AWL_SANDBOX=off` neither: `awl -p` only says in one line on stderr that there is no sandbox.
 - **agy asks you.** When Antigravity's agy needs a permission its settings do not give (a file outside the project, a
   command), the question now shows in awl, with the command or the change, and a yes lets agy go on. Before, agy
   declined the step by itself. Auto asks too; Plan mode refuses, and so does `awl -p` in every mode but Full access

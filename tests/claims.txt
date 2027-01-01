@@ -591,3 +591,12 @@ tests/sandbox.sh | a file system mounted while awl runs is read-only to commands
 tests/sandbox.sh | a logout and a login while awl runs: commands keep their own /run/user, and do not see the new one | /run/user stays hidden and writable to commands, and no job ends, when a logout removes the user's folder there and a login makes it again
 tests/sandbox.sh | one in a folder commands could not enter is read-only to the next command after that folder is opened | a file system mounted in a folder that commands cannot enter is looked at again before each command
 src/sandbox.zig | test "lateMount: a mount awl did not ask for is to be read-only outside the folders commands write, whatever its propagation or number" | a mount that was not in the sandbox's table when it started is read-only whatever its propagation, also with the number of one that is gone
+src/personal.zig | test "personal: the project is or holds the home folder, or is awl's state folder; ordinary projects are not" | what counts as your home folder: the project is it, holds it, is / or is awl's state folder; an ordinary project does not
+tests/tui.py | a warning at the start, and the mode stays | where the project is or holds the home folder, awl says at the start what the mode allows there
+tests/tui.py | no warning, and Auto as ever | an ordinary project, also in the home folder, starts as before and without a warning
+tests/tui.py | with AWL_MODE=auto in the home folder: runs as before, with the warning on stderr | awl -p with a mode chosen runs there as before, with one line more on stderr
+tests/tui.py | no mode chosen: Supervised, awl says why, and a command asks | where the project is or holds the home folder, awl starts in Supervised unless a mode was chosen
+tests/tui.py | waits for a yes, and says on stderr that it does and how to answer | awl --bg started by hand there waits for a yes and says so on the stderr it was started with
+tests/tui.py | exit 2 before anything is asked, and stderr says why and what to do | where the project is or holds the home folder, awl -p with no mode chosen stops before its first request, exit 2
+tests/tui.py | runs as before, and stderr says once that there is no sandbox | AWL_SANDBOX=off makes no ordinary project a sensitive one, and awl -p says that there is no sandbox
+tests/sandbox.sh | and no mode chosen: awl -p stops before its first request | a project whose AWL_SANDBOX_WRITE is or holds the home folder counts as the home folder

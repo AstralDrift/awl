@@ -4558,7 +4558,7 @@ fn anyInReach(folders: []const u8) bool {
     return false;
 }
 
-fn accountHome(users: []const u8, uid: u32) []const u8 {
+pub fn accountHome(users: []const u8, uid: u32) []const u8 {
     var lines = std.mem.splitScalar(u8, users, '\n');
     while (lines.next()) |l| {
         var f = std.mem.splitScalar(u8, l, ':');
@@ -4696,7 +4696,7 @@ fn inHome(buf: []u8, sub: []const u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}{s}", .{ if (home.len == 1) "" else home, sub }) catch null;
 }
 
-fn under(p: []const u8, dir: []const u8) bool {
+pub fn under(p: []const u8, dir: []const u8) bool {
     if (dir.len == 0 or !std.mem.startsWith(u8, p, dir)) return false;
     return p.len == dir.len or p[dir.len] == '/' or std.mem.endsWith(u8, dir, "/");
 }

@@ -170,6 +170,13 @@ def first_contact():
         check("a relative cwd is refused", r["error"]["code"] == -32602, r)
 
 
+def in_the_home_folder():
+    with Editor([call("bash", command="echo here"), {"content": "done"}]) as e:
+        s = e.ask("session/new", cwd=str(e.home), mcpServers=[])["result"]
+        r = e.prompt(s["sessionId"], "go")
+        check("a session in the home folder starts in the mode it always did, and the editor chooses another", s["modes"]["currentModeId"] == "auto" and r["result"] == {"stopReason": "end_turn"} and "here" in e.results(), (s, r))
+
+
 def tools_and_diffs():
     turns = [
         {"content": "Looking.", **call("read", path="a.txt")},
@@ -495,7 +502,7 @@ def the_end():
             check("no session outlives an editor that " + how, not alive(child))
 
 
-for scenario in (first_contact, tools_and_diffs, approvals, plans_and_questions, cancels, two_sessions, sessions_again, closed_and_loaded_at_once, what_a_prompt_holds, trouble, questions_show_all, guarded_and_network, answers_that_do_not_fit, the_editors_servers, the_end):
+for scenario in (first_contact, in_the_home_folder, tools_and_diffs, approvals, plans_and_questions, cancels, two_sessions, sessions_again, closed_and_loaded_at_once, what_a_prompt_holds, trouble, questions_show_all, guarded_and_network, answers_that_do_not_fit, the_editors_servers, the_end):
     if ONLY in scenario.__name__:
         try:
             scenario()

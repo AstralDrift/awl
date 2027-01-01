@@ -2950,10 +2950,10 @@ kill $K401 2>/dev/null; wait $K401 2>/dev/null
 
 # 3za. no server, and a server without a model, are told apart; Omarchy Local AI is named only on Omarchy
 mkdir -p "$W/hu" "$W/ho/.local/share/omarchy"
-out=$(cd "$W" && env -u AWL_MODEL HOME="$W/ho" AWL_URL=http://127.0.0.1:1 "$AWL" -p hi 2>&1); rc=$?
+out=$(cd "$W" && env -u AWL_MODEL HOME="$W/ho" AWL_MODE=auto AWL_URL=http://127.0.0.1:1 "$AWL" -p hi 2>&1); rc=$?
 [ $rc -eq 2 ] && [[ $out == *"no model server at 127.0.0.1"*"Omarchy Local AI"*"export AWL_URL=http"* ]] && ok "no server, on Omarchy: names Local AI and AWL_URL" || bad "no server on Omarchy" "rc=$rc $out"
 if [ ! -d /usr/share/omarchy ]; then
-  out=$(cd "$W" && env -u AWL_MODEL HOME="$W/hu" AWL_URL=http://127.0.0.1:1 "$AWL" -p hi 2>&1); rc=$?
+  out=$(cd "$W" && env -u AWL_MODEL HOME="$W/hu" AWL_MODE=auto AWL_URL=http://127.0.0.1:1 "$AWL" -p hi 2>&1); rc=$?
   [ $rc -eq 2 ] && [[ $out == *"export AWL_URL=http"* && $out != *Omarchy* ]] && ok "no server, elsewhere: no word of Omarchy" || bad "no server elsewhere" "rc=$rc $out"
 fi
 python3 -c 'import http.server
@@ -5779,7 +5779,7 @@ for k in aa bb; do
 done
 echo '[{"content":"one"},{"content":"two"},{"content":"three"}]' >"$W/piped.json"
 serve "$W/piped.json"
-out=$(cd "$W/piped" && printf '/look lib.c\n/etc/hosts has a bug\n/comand\n/\n/aa then /bb\n' | HOME=$W/piped/home XDG_CONFIG_HOME=$W/piped/conf "$AWL" 2>&1)
+out=$(cd "$W/piped" && printf '/look lib.c\n/etc/hosts has a bug\n/comand\n/\n/aa then /bb\n' | HOME=$W/piped/home AWL_MODE=auto XDG_CONFIG_HOME=$W/piped/conf "$AWL" 2>&1)
 python3 - "$LOG" 2>"$W/pe" <<'EOF' && grep -q 'unknown command /comand (/help lists them)' <<<"$out" && grep -q '/ alone is not sent' <<<"$out" && grep -q 'skills used: /aa, /bb' <<<"$out" && ok "piped lines that start with /: a saved prompt, a path, and a name that nothing has" || bad "piped / lines" "$(tail -2 "$W/pe") $out"
 import json, sys
 said = [[m["content"] for m in json.loads(l)["messages"] if m["role"] == "user"][-1] for l in open(sys.argv[1])]
