@@ -960,16 +960,17 @@ def mode_key_and_network():
         m = [json.loads(l) for l in log_lines(lg)][-1]["messages"]
         return [x for x in m if x["role"] == "tool"][-1]["content"]
     until("› ")
-    names = rb"mode: (Supervised|Auto-accept edits|Auto|Full access|Plan)"
+    names = rb"fake-model \xc2\xb7 (Supervised|Auto-accept edits|Auto|Full access|Plan)(?= *(?:\xc2\xb7|context|\r|\n))"
 
-    def shift_tab(want, n=1):  # n presses; the last note names `want`
+    def shift_tab(want, n=1):  # n presses; the status line names `want`, and no note is printed
         out[0] = b""
         os.write(f, b"\x1b[Z" * n)
         end = time.time() + 5
-        while len(re.findall(names, out[0])) < n and time.time() < end:
+        got = []
+        while got[-1:] != [want.encode()] and time.time() < end:
             until("\x00", 0.1)
-        got = re.findall(names, out[0])
-        return len(got) == n and got[-1] == want.encode()
+            got = re.findall(names, re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]))
+        return got[-1:] == [want.encode()] and b"mode: " not in out[0]
     check("Shift-Tab at the prompt: Auto -> Plan (never Full access)", shift_tab("Plan"), out[0][-200:])
     check("Shift-Tab: Plan -> Supervised", shift_tab("Supervised"), out[0][-200:])
     out[0] = b""
@@ -985,10 +986,11 @@ def mode_key_and_network():
     os.write(f, b"mid\r")
     until("mid.go")
     os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: Plan, then Supervised
-    until("mode: Supervised")
+    until("Supervised")
     open(os.path.join(d, "mid.go"), "w").close()
     asked_mid = until(ASKS, 15)
-    check("Shift-Tab mid-turn: the following call asks", asked_mid and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
+    check("Shift-Tab mid-turn: the following call asks", asked_mid and b"echo two" in out[0] and b"Supervised" in out[0], out[0][-300:])
+    check("Shift-Tab mid-turn: the status line names the mode, no note does", b"mode: " not in out[0], out[0][-300:])
     if asked_mid:
         time.sleep(READ)
         os.write(f, b"y")
@@ -3332,6 +3334,39 @@ class Tui:
         os.kill(self.pid, signal.SIGKILL)
         os.waitpid(self.pid, 0)
         self.srv.kill()
+
+
+def mode_in_the_status_line():
+    """Shift-Tab shows the new mode in the status line and prints nothing above the prompt; a note says it where that line cannot."""
+    said = lambda t: t.plain().count("mode: ")
+    for how, args in (("", ()), (", --full", ("--full",))):
+        t = Tui([{"content": "ok"}], args=args)
+        t.send("half a draft", 0.2)
+        t.out = b""
+        for want in ("Plan", "Supervised", "Auto-accept edits", "Auto"):
+            t.send("\x1b[Z")
+            check("Shift-Tab%s: the status line says %s" % (how, want), t.until(want), t.plain()[-300:])
+        t.send("\r")
+        t.until("ok")
+        check("Shift-Tab%s: nothing is printed" % how, said(t) == 0, t.plain()[-400:])
+        check("Shift-Tab%s: the draft stays" % how, any("half a draft" in str(r["messages"][-1]["content"]) for r in t.reqs()), t.reqs()[-1:])
+        t.close()
+    t = Tui([{"content": "ok"}])
+    t.send("\x1b", 0.3)
+    check("Esc at an empty prompt: its hint is in the status line", t.until("esc again to rewind"), t.plain()[-300:])
+    t.out = b""
+    t.send("\x1b[Z")
+    check("Shift-Tab after Esc: the mode takes the place of the hint", t.until("Plan") and said(t) == 0, t.plain()[-300:])
+    t.close()
+    for how, more in (("AWL_STATUS=off", {"AWL_STATUS": "off"}), ("AWL_STATUS without mode", {"AWL_STATUS": "model,branch"}), ("a window too narrow for it", {"cols": 16})):
+        t = Tui([{"content": "ok"}], **more)
+        t.out = b""
+        t.send("\x1b[Z")
+        check("Shift-Tab, %s: a note says the mode" % how, t.until("mode: Plan"), t.plain()[-300:])
+        t.close()
+
+
+mode_in_the_status_line()
 
 
 def plan_commands():
@@ -11729,7 +11764,7 @@ def slash_menu():
         """A closed menu leaves no blank rows above the prompt."""
         got = []
         for name, keys, said in (("/new", (*"/new", ENTER), "mnew conversation\x1b"), ("a prompt command", (*"/new-a", ENTER), "ANSWER"), ("/help", ("/", ENTER, ENTER), "your own: ~/.config"),
-                                 ("Shift-Tab at an open menu", ("/", "\x1b[Z"), "mode: "), ("Tab and Esc at an open menu", ("/", "\t", "\x1b"), "commands \u00b7 ")):
+                                 ("Shift-Tab at an open menu, then Esc", ("/", "\x1b[Z", "\x1b"), "Plan"), ("Tab and Esc at an open menu", ("/", "\t", "\x1b"), "commands \u00b7 ")):
             t = Prompt([{"content": "ANSWER"}] * 2, rows=n, cols=80, XDG_CONFIG_HOME=at("cfg6"))
             t.type(*keys, wait=0.2)
             seen = t.until(said, 3)

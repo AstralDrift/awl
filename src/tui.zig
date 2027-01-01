@@ -823,7 +823,10 @@ fn statusOn() bool {
     return status_items.len > 0 and !std.mem.eql(u8, status_items, "off");
 }
 
+var foot_names_mode = false;
+
 fn footer(b: *Buf, w: usize) void {
+    foot_names_mode = false;
     const m = ui.sty(.quiet);
     const right = @min(w, @as(usize, if (sys.termRows() > 8) 103 else 40));
     b.add(indent);
@@ -902,6 +905,7 @@ fn footer(b: *Buf, w: usize) void {
         if (!first) b.print("{s} · ", .{m});
         b.add(color);
         cols += sep + fit.addRow(b, text, tw);
+        if (eq(u8, name, "mode")) foot_names_mode = true;
         first = false;
     }
     if (b.len > start) b.add(ui.plain());
@@ -3016,12 +3020,23 @@ fn approveCommand(arg: []const u8) void {
 /// Full access (only /mode full or AWL_MODE=full do); from Full access it goes to Supervised.
 /// Each tool call reads the mode, so it works mid-turn too.
 fn cycleMode() void {
-    userMode(switch (tools.mode) {
+    changeMode(switch (tools.mode) {
         .ask => .edits,
         .edits => .auto,
         .auto => .plan,
         .plan, .full => .ask,
     });
+    if (statusNamesMode()) return;
+    if (!ui.busy) if (editor) |ed| ed.aside();
+    ui.note("mode: {s}", .{tools.modeName(tools.mode)});
+}
+
+fn statusNamesMode() bool {
+    if (!statusOn() or (ui.busy and !(ui.color and ui.has_prompt))) return false;
+    var b = Buf.init(4096);
+    defer b.free();
+    footer(&b, @as(usize, sys.termCols()) -| 1);
+    return foot_names_mode;
 }
 
 var esc_armed: u64 = 0; // when Esc was pressed at an empty prompt (a second one rewinds)
@@ -4414,7 +4429,7 @@ const Editor = struct {
         else if (eq(u8, s, "I")) agents.setFocused(true) //
         else if (eq(u8, s, "O")) agents.setFocused(false) //
         else if (eq(u8, s, "Z")) {
-            self.aside();
+            esc_armed = 0;
             cycleMode();
         } //
         else if (eq(u8, s, "A")) (if (self.offers() > 0) {
