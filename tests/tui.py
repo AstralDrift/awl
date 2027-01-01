@@ -5387,7 +5387,11 @@ def resizes(moment, sizes, above=0, way="", **says_it_is):
         n = sum(bool(STATE.match(l)) for l in term.text().split("\n"))
         check(f"resize to {c}x{r}{f' by way of {between[0]} rows' if between else ''} while thinking{how}: one state line, {'one old one at most' if stay else 'none left behind'}", 1 <= n <= 1 + stay, term.text()[-1500:])
     pump("resized ok", 25)
-    pump("", 0.3)
+    # until awl is done, not for a fixed time: 0.3 s after its last row it asks for the cursor, waits 0.5 s at most for the
+    # answer, and lays what it printed for another width out again. A look before that sees none of it.
+    end = time.time() + 10
+    while time.time() < end and select.select([f], [], [], 1)[0]:
+        term.feed(os.read(f, 65536))
     # the 6-row window pushed the rows over it into the scrollback, where nothing can take them back: once, no more.
     # And once for a frame that awl had finished for the old width when a narrower terminal had wrapped its rows again: awl
     # cannot know on which side of that the terminal read it, and one row too many to erase would be a printed one.
