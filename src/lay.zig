@@ -1,4 +1,5 @@
 const std = @import("std");
+const fit = @import("fit.zig");
 const screen = @import("screen.zig");
 const Buf = @import("buf.zig").Buf;
 
@@ -19,12 +20,7 @@ pub const How = struct {
 };
 
 fn skipEscape(s: []const u8, i: usize) usize {
-    var j = i + 1;
-    if (j < s.len and s[j] == '[') {
-        j += 1;
-        while (j < s.len and !(s[j] >= 0x40 and s[j] <= 0x7e)) j += 1;
-    }
-    return @min(j + 1, s.len);
+    return i + @max(fit.escape(s, i), 1);
 }
 
 const Char = struct { len: usize, cols: usize };

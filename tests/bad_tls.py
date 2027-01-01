@@ -663,7 +663,7 @@ class Server:
 
 
 def run(awl, folder, keys, url, limit=60, **settings):
-    env = dict(PATH=os.environ["PATH"], HOME=folder, AWL_URL=url, AWL_CA_FILE=keys.ca, AWL_RETRIES="0", AWL_SANDBOX="off", AWL_TIMEOUT="2", AWL_MODEL="m", **settings)
+    env = dict(PATH=os.environ["PATH"], HOME=folder, AWL_URL=url, AWL_CA_FILE=keys.ca, AWL_RETRIES="0", AWL_SANDBOX="off", AWL_TIMEOUT="2", AWL_MODEL="m", **{"AWL_MODE": "auto", **settings})
     p = subprocess.run([awl, "-p", "hi"], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit)
     return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
 

@@ -54,7 +54,7 @@ class Run:
         srv = subprocess.Popen([sys.executable, f"{HERE}/fake_sse.py", f"{self.d}/script.json", "--log", self.log, *server], stdout=subprocess.PIPE, text=True)
         e = {x: v for x, v in os.environ.items() if not x.startswith("AWL_")}
         e.update(AWL_URL=f"http://127.0.0.1:{srv.stdout.readline().strip()}", XDG_CONFIG_HOME="/nonexistent", HOME=self.d, AWL_AGY="off",
-                 XDG_STATE_HOME=f"{self.d}/state", AWL_SANDBOX="off")
+                 XDG_STATE_HOME=f"{self.d}/state", AWL_SANDBOX="off", AWL_MODE="auto")
         e = {k: v for k, v in {**e, **(env or {})}.items() if v is not None}
         try:
             if start:

@@ -157,6 +157,7 @@ class Awl(EgressCheck, BaseInstalledAgent):
             "AWL_MODEL": os.environ["AWL_TB_MODEL"],
             "AWL_KEY": "local",  # the proxy swaps in the real key
             "XDG_STATE_HOME": "/logs/agent/state",  # the session file comes back with the logs
+            "AWL_MODE": "auto",  # named: some tasks start in the home folder or in /, where awl -p does not start by itself
         }
         # Any other AWL_* setting on the host (AWL_THINK_MAX, AWL_REASONING, ...) goes into the container too.
         # AWL_TB_DEADLINE: the time Harbor gives this run, less a margin for its teardown, so awl writes its final

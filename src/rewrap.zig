@@ -145,6 +145,7 @@ const Line = struct {
             if (it.peek() == null) break;
             const filled = l.source and std.mem.indexOf(u8, r, "X\x1b[") != null;
             const k = if (filled) rowsOfFilled(r, cols) else ui.rowsOf(r, cols);
+            if (k > 1 and ui.inTmux() and ui.hasWideCell(r)) return null;
             if (!filled and k != ui.rowsOf(withoutLastSpaces(r), cols)) return null;
             n += k;
         }
