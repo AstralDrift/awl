@@ -948,7 +948,7 @@ the rest of aarch64 and the other rows run nightly and by hand (Actions > CI > R
 | Where | What is checked |
 |---|---|
 | Ubuntu 24.04, x86_64 (every change) and aarch64 (the sandbox suites on every change, the others nightly and before a release) | every suite, for the host build; on `main` (x86_64) and nightly (both), the end-to-end, embedding and sandbox suites on the release binary |
-| Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with Ubuntu's own bubblewrap profile, but for the checks that put awl inside a second bubblewrap, which that profile forbids |
+| Ubuntu 24.04 with its protection on (`kernel.apparmor_restrict_unprivileged_userns=1`) | the sandbox suite with a profile for awl alone, but for the checks that put awl inside a second bubblewrap, which stays blocked |
 | Ubuntu 26.04, x86_64 | every suite; and the sandbox suite with its protection on and no set-up |
 | Arch Linux, x86_64 | every suite, for the host build |
 | root in a container | the sandbox suite: no capability survives into a command |
@@ -958,8 +958,8 @@ the rest of aarch64 and the other rows run nightly and by hand (Actions > CI > R
 | `AWL_SANDBOX=docker` (Ubuntu 24.04, Docker's `ubuntu:24.04`) | `tests/docker.sh`: the mounts, limits, settings, network, the container ending with awl, refusals |
 | WSL | not supported: commands are refused before the sandbox starts, and the reason names WSL |
 
-Ubuntu 24.04 blocks bubblewrap through AppArmor until its own profile for it is loaded, once, with sudo;
-Ubuntu 26.04 comes with that profile loaded. [ubuntu.md](ubuntu.md) has the commands and the choices
+Ubuntu 24.04 blocks bubblewrap through AppArmor until a profile for awl is loaded, once, with sudo;
+Ubuntu 26.04 comes with a profile for bubblewrap loaded. [ubuntu.md](ubuntu.md) has the commands and the choices
 without sudo. Until then awl refuses the model's commands rather than run them unsandboxed (and `awl -p`
 stops before it starts, as above), and the message names that page.
 
