@@ -196,16 +196,18 @@ jobs:
           if bwrap --ro-bind / / true; then echo 'bubblewrap is not blocked here'; exit 1; fi
           bash tests/nosandbox.sh zig-out/bin/awl blocked
           # the page's own commands, so that they cannot go stale
-          grep -E '^    (cd |sudo (install -m 644|apparmor_parser -r) )' docs/ubuntu.md | tee /dev/stderr | bash -e
+          install -D zig-out/bin/awl ~/.local/bin/awl
+          sed -n '/^    sudo install -m 755 /,/^    sudo apparmor_parser -r /p' docs/ubuntu.md | tee /dev/stderr | bash -e
+          if bwrap --ro-bind / / true; then echo 'the profile is not for awl alone'; exit 1; fi
       - name: awl's sandbox suites, the protection still on
         run: |
-          bash tests/sandbox.sh zig-out/bin/awl
-          bash tests/nosandbox.sh zig-out/bin/awl
+          bash tests/sandbox.sh /usr/local/bin/awl
+          bash tests/nosandbox.sh /usr/local/bin/awl
           [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
       - name: The page's steps to undo it
         run: |
-          grep -E '^    sudo (apparmor_parser -R|rm) /' docs/ubuntu.md | tee /dev/stderr | bash -e
-          if bwrap --ro-bind / / true; then echo 'the profile is still loaded'; exit 1; fi
+          grep -E '^    sudo (apparmor_parser -R|rm) /etc/apparmor.d/awl$' docs/ubuntu.md | tee /dev/stderr | bash -e
+          bash tests/nosandbox.sh /usr/local/bin/awl blocked
 
   # The bytes a release ships (baseline CPU, zig build release). On a pull request this job
   # builds those bytes and runs check.sh (static, startup, RSS, .debug). The same suites as

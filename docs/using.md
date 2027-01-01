@@ -78,6 +78,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/compact` | free up context now |
 | `/full` | full-screen mode on or off |
 | `/theme` | reload the theme colors |
+| `/update` | install the latest awl and restart it in this conversation ([Updating awl](#updating-awl)) |
 | `/quit` | leave awl (also `/exit`, Ctrl-D) |
 
 ### Pushing to GitHub
@@ -637,10 +638,46 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   deleted, or a `.live` file is written. Without inotify both fall back to a timed poll (5 s for an
   answer, the old 250 ms / 2 s intervals in the view).
 
+## Updating awl
+
+When a newer release is out, awl says so in a line under its name when you open it. Nothing changes until you say so:
+
+- `/update` in awl installs it and starts it again in the same conversation, with the same model and mode. While background work runs, it asks you to wait.
+- `awl update` in a shell installs it. An awl that is running goes on as it was until you start it again.
+
+Both download the release for your machine from GitHub with `curl`, and replace awl only when the file has the SHA-256 in
+the release's `SHA256SUMS` and starts. That guards against a broken download, not against someone who can change the
+release itself: [Verifying a download](releasing.md#verifying-a-download) has the check for that. If any step fails, awl stays as it was.
+
+awl never runs sudo. Where its file is not yours to replace, as in `/usr/local/bin`, both say what whoever looks after the
+machine runs: `sudo /usr/local/bin/awl update` ([more on that](#updates-where-root-owns-awl)). An awl that you built yourself (in `zig-out`) neither asks nor updates.
+
+To know of a release, awl's terminal interface asks `github.com` once a day, in the background, which one is the latest; the
+line shows from the next start on. The request says nothing about you beyond what any visit to that page does. `AWL_UPDATES=off` stops it. `awl -p` never asks.
+
+### Updates where root owns awl
+
+When IT installs awl in `/usr/local/bin`, no program that runs as you can replace it, and so awl cannot either. Whoever looks after the
+machine picks one, once:
+
+- They run `sudo /usr/local/bin/awl update` themselves when they want a newer one.
+- They let you run that one command, and nothing else, as root. With `sudo visudo -f /etc/sudoers.d/awl` (a `\` goes before an
+  `@` in the name):
+
+      NAME ALL=(root) NOPASSWD: /usr/local/bin/awl update
+
+- The machine does it each day, with this in `/etc/cron.daily/awl-update`, a file of root's with mode 755:
+
+      #!/bin/sh
+      exec /usr/local/bin/awl update
+
+The last two put what this project releases on the machine, and run it as root, with nobody looking at it first. The update takes no
+address, file or version from who starts it, reads no `curl` settings file, and never goes back to an older release.
+
 ## What awl saves
 
-Your conversation goes to the server in `AWL_URL`; there is no telemetry and no update check. Three
-things you can set up get what the model sends them, not the conversation: an advisor
+Your conversation goes to the server in `AWL_URL`; there is no telemetry. Once a day awl asks GitHub
+which release is the latest ([Updating awl](#updating-awl); `AWL_UPDATES=off` stops that). Three things you can set up get what the model sends them, not the conversation: an advisor
 ([advisor.md](advisor.md)), MCP servers ([settings.md](settings.md#mcp-servers)) and the agy tool, which
 talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 
@@ -651,6 +688,7 @@ talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit (`view-<pid>-2.txt` when an awl in another container that shares the folder has the first) |
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
 | `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days (of a link: its target as text, in `<name>.link-target`). What you put there yourself stays |
+| `~/.local/state/awl/sessions/.latest-release` | the latest release that GitHub named |
 | `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |
 | `/tmp/awl-<pid>-*.log` | the full output of a background job, or of a command whose output was too long to send whole |
 | `/tmp/awl-<pid>-<n>.txt` | a page the model fetched, or a long paste you kept with Ctrl-F |

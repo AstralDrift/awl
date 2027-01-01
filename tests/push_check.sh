@@ -108,7 +108,9 @@ stop() {
 
 refs=$(cat)
 # git's open connection to the remote and whatever else the caller left open: not for the commit's code
-for f in /proc/$$/fd/*; do
+fds=/proc/$$/fd
+[ -d "$fds" ] || fds=/dev/fd # macOS
+for f in "$fds"/*; do
   f=${f##*/}
   case $f in [012] | 255) ;; *) eval "exec $f>&-" ;; esac # 255: bash reads this script there
 done
@@ -120,8 +122,8 @@ all=$(printf '%s\n' "$refs" | awk '$2 !~ /^0*$/ {print $2}') # all zeros: the re
 known=(--remotes)
 if [ -n "${1:-}" ] && git config --get "remote.$1.url" >/dev/null; then known=("--remotes=$1"); fi
 commits=$(printf '%s\n' "$refs" | while read -r _ sha ref _; do
-  case $sha in '' | *[!0]*) ;; *) continue ;; esac
-  case $ref in refs/heads/*) ;; *) continue ;; esac # a tag: the release gate asks CI about its commit
+  case $sha in ('' | *[!0]*) ;; (*) continue ;; esac
+  case $ref in (refs/heads/*) ;; (*) continue ;; esac # a tag: the release gate asks CI about its commit
   [ -z "$(git rev-list -n 1 "$sha" --not "${known[@]}")" ] || echo "$sha"
 done | sort -u)
 [ -n "$commits" ] || exit 0

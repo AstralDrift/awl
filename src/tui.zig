@@ -102,6 +102,7 @@ const herdr = @import("herdr.zig");
 const rewrap = @import("rewrap.zig");
 const look = @import("look.zig");
 const vector = @import("vector.zig");
+const update = @import("update.zig");
 
 fn settle(keep: bool) void {
     const end = sys.nowNs() + 300 * std.time.ns_per_ms;
@@ -561,7 +562,8 @@ fn welcome() void {
     const art = vector.mode();
     if (art == .off) {
         b.print("awl · {s} · /help", .{fit.row(agent.cfg.model, 512)});
-        return ui.raw(b.items());
+        ui.raw(b.items());
+        return updateRow("");
     }
     const fresh = !agent.resumed and agent.n_msgs <= 1;
     const owl = @import("owl.zig");
@@ -579,6 +581,7 @@ fn welcome() void {
     }
     b.print("{s}{s}\x1b[1mawl{s} " ++ @import("main.zig").version ++ " · {s}{s}", .{ ind, ui.accent(), ui.plain(), if (sys.termCols() >= 32 + colsOf(agent.cfg.model)) "coding agent · " else "", fit.row(agent.cfg.model, 512) });
     ui.raw(b.items());
+    updateRow(ind);
     b.reset();
     var one: [1]session.Entry = undefined;
     const l = if (fresh) session.list(session.start_cwd, &one) else one[0..0];
@@ -626,6 +629,15 @@ fn welcome() void {
     if (sandbox.hideLinks().len > 0) ui.note("{s}", .{sandbox.hideLinks()});
     if (sandbox.hiddenInGit().len > 0) ui.note("{s}", .{sandbox.hiddenInGit()});
     if (sandbox.on) if (sandbox.hideProblem()) |why| ui.note("{s}", .{why});
+}
+
+fn updateRow(ind: []const u8) void {
+    const v = update.atStart() orelse return;
+    var b = Buf.init(4096);
+    defer b.free();
+    b.print("{s}awl {f} is out · /update", .{ ind, v });
+    if (sys.termCols() > 60) b.add(" installs it and restarts");
+    ui.raw(b.items());
 }
 
 const owl_ = @import("owl.zig");
@@ -2940,6 +2952,31 @@ fn cmdHelp(_: []const u8, _: marked.Text) bool {
     return false;
 }
 
+fn cmdUpdate(_: []const u8, _: marked.Text) bool {
+    if (tools.jobsRunning() > 0) {
+        ui.note("background work is still running, and a restart would end it: /update again once it is done", .{});
+        return false;
+    }
+    ui.note("looking for a newer awl… (Ctrl-C stops it)", .{});
+    var said = Buf.init(16 << 10);
+    defer said.free();
+    const outcome = update.install(&said);
+    ui.note("{s}", .{said.items()});
+    if (outcome != .updated) return false;
+    const again = update.restartAs(.{
+        .file = if (agent.n_msgs > 1 and session.path.len > 0) session.path else null,
+        .model = agent.cfg.model,
+        .effort = agent.sessionEffort(),
+        .mode = @tagName(tools.mode),
+        .approve_safe = tools.approve_safe,
+        .net = sandbox.net,
+        .full = screen.on,
+        .trusted = @import("skills.zig").project_trusted,
+    });
+    if (!again) ui.note("start awl again to use it", .{});
+    return again;
+}
+
 fn cmdQuit(_: []const u8, _: marked.Text) bool {
     return true;
 }
@@ -3684,6 +3721,7 @@ const commands = [_]Cmd{
     .{ .name = "/compact", .desc = "summarize to free up context", .run = cmdCompact },
     .{ .name = "/full", .desc = "full-screen mode on or off", .run = cmdFull },
     .{ .name = "/theme", .desc = "reload the theme colors", .run = cmdTheme },
+    .{ .name = "/update", .desc = "install the latest awl, restart", .run = cmdUpdate },
     .{ .name = "/quit", .also = &.{"/exit"}, .desc = "leave awl (also /exit, Ctrl-D)", .run = cmdQuit },
 };
 
@@ -3999,7 +4037,7 @@ test "/help: every command described, nothing wider than the terminal" {
         const two_up = std.mem.indexOf(u8, help_row[0..std.mem.indexOfScalar(u8, help_row, '\n').?], "this list   ") != null;
         try std.testing.expectEqual(w >= 100, two_up); // a second column of commands from 100 columns
         if (w == 80) try std.testing.expect(std.mem.indexOf(u8, b.items(), "  /resume [N]     open a saved conversation\n") != null);
-        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 41) else 58);
+        if (w >= 80) try std.testing.expect(rows - help_marks.len - 2 <= if (w >= 100) @as(usize, 42) else 59);
     }
 }
 

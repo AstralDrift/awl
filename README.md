@@ -46,6 +46,9 @@ put it in `~/.local/bin` and let it look at your machine:
 most often finds missing is [bubblewrap](https://github.com/containers/bubblewrap), which makes the sandbox; Ubuntu 24.04
 needs [one more step](docs/ubuntu.md) for it, once. Ubuntu 26.04 is experimental.
 
+`awl update` replaces it with the latest release; awl says when there is one
+([Updating awl](docs/using.md#updating-awl)).
+
 Releases are signed too: [verify a download](docs/releasing.md#verifying-a-download).
 
 To build awl yourself, with [mise](https://mise.jdx.dev):

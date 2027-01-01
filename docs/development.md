@@ -7,8 +7,8 @@
     zig build                        # zig-out/bin/awl, ReleaseSafe
 
 The tests also need `python3`, `git`, `curl`, `ip`, `openssl`, `file`, `tmux`, `npx`, poppler (`pdftotext`,
-`pdftoppm`), `/usr/bin/rg`, `/usr/bin/fd` and `/usr/bin/bwrap` (bubblewrap; on Ubuntu 24.04 it cannot start
-until you allow it: [ubuntu.md](ubuntu.md)).
+`pdftoppm`), `/usr/bin/rg`, `/usr/bin/fd` and `/usr/bin/bwrap` (bubblewrap; on Ubuntu 24.04 awl can start it
+only as `/usr/local/bin/awl`, with the profile of [ubuntu.md](ubuntu.md): install your build there and give the suites that path).
 None of them needs a model or a GPU: every suite talks to `tests/fake_sse.py`, a scripted
 OpenAI-compatible server on a local port.
 
