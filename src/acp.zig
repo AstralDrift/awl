@@ -9,6 +9,7 @@ const tools = @import("tools.zig");
 const agent = @import("agent.zig");
 const session = @import("session.zig");
 const sandbox = @import("sandbox.zig");
+const personal = @import("personal.zig");
 const redact = @import("redact.zig");
 const image = @import("image.zig");
 const marked = @import("marked.zig");
@@ -310,7 +311,7 @@ fn turn(a: Allocator, m: Message) void {
     cancelled = false;
     stopped_at_question = false;
     text_open = false;
-    warnOnce();
+    warnFirst();
     if (!begin(text)) {
         said(prompts.skill_refusal.items(), true);
         prompts.skill_refusal.reset();
@@ -359,16 +360,35 @@ fn begin(text: marked.Text) bool {
 }
 
 var warned = false;
-fn warnOnce() void {
-    if (warned) return;
-    warned = true;
+var warned_mode: ?tools.Mode = null;
+
+fn warnFirst() void {
     var o = Buf.init(16 << 10);
     defer o.free();
+    if (!warned) warnOnce(&o);
+    warned = true;
+    warnPersonal(&o);
+    if (o.len > 0) said(std.mem.trimEnd(u8, o.items(), "\n"), true);
+}
+
+fn warnPersonal(o: *Buf) void {
+    if (warned_mode == tools.mode) return;
+    const asks_more = warned_mode != null and tools.mode == .ask;
+    warned_mode = tools.mode;
+    if (asks_more) return;
+    const from = o.len;
+    personal.warning(o);
+    if (o.len == from) return;
+    if (tools.mode == .ask or tools.mode == .edits) o.add(". awl puts its questions to the editor: one that is set to approve by itself answers them without you");
+    o.add(".\n\n");
+}
+
+fn warnOnce(o: *Buf) void {
     var b: [96]u8 = undefined;
     if (skills.untrusted + skills.untrusted_prompts + skills.untrusted_agents > 0)
         o.print("awl did not load {s} of this repository: the folder is not trusted. To load them, run `awl` here once in a terminal and answer `a`, or start it with `awl acp --trust`.\n\n", .{skills.offText(&b, skills.untrusted, skills.untrusted_prompts, skills.untrusted_agents)});
     if (sandbox.unlockable() orelse sandbox.unusable()) |why| o.print("awl cannot run commands here: {s}. `awl setup` shows what to do.\n\n", .{why});
-    if (o.len > 0) said(o.items(), true);
+    if (!sandbox.enforce) o.add("awl has no sandbox here (AWL_SANDBOX=off): commands run unconfined.\n\n");
 }
 
 pub fn addPrompt(a: Allocator, blocks: []const u8, o: *Buf) void {

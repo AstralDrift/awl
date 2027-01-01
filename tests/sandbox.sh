@@ -16,6 +16,7 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$W"' EXIT
 unset ${!AWL_@}
 unset HERDR_SOCKET_PATH HERDR_CLIENT_SOCKET_PATH TMUX TMUX_TMPDIR # the terminal this runs in
 export XDG_STATE_HOME=$W/state XDG_CONFIG_HOME=/nonexistent
+export AWL_MODE=auto # the default, named: awl -p stops where the project is or holds the home folder, which many checks here need
 export XDG_RUNTIME_DIR=$W/run # awl writes nothing to the real /run/user/UID
 mkdir -p "$XDG_RUNTIME_DIR"
 export PROBE_SECRET_TOKEN=hunter2
@@ -1634,6 +1635,19 @@ got=$(home_run "$(bash_call 'cat ~/.config/gh/hosts.yml'),$(read_call "$H3/.conf
 [ "$(grep -c GHTOKEN <<<"$got")" = 2 ] && ok "AWL_SANDBOX_HOME shows a secret folder that is named itself" || bad "AWL_SANDBOX_HOME names a secret folder" "$got"
 got=$(home_run "$look,$(bash_call 'cat ~/.config/app.conf ~/.config/gh/hosts.yml ~/.cargo/credentials.toml')" AWL_SANDBOX_HOME="$H3")
 [ "$(grep -c OTHERPROJECT <<<"$got")" = 2 ] && grep -q APPCONF <<<"$got" && ! grep -q 'GHTOKEN\|CARGOTOKEN' <<<"$got" && ok "AWL_SANDBOX_HOME=\$HOME shows the whole home but the known secrets" || bad "AWL_SANDBOX_HOME=\$HOME" "$got"
+echo MINE >"$H3/mine"
+no_mode() { tool_run "$P20" "$1" -u AWL_MODE HOME="$H3" XDG_STATE_HOME="$W/state2" "${@:2}"; }
+for open in "$H3" "${H3%/*}"; do
+  got=$(no_mode "$(bash_call "rm $H3/mine; echo INSIDE-ran")" AWL_SANDBOX_WRITE="$open")
+  [ -e "$H3/mine" ] && ! grep -q INSIDE-ran <<<"$got" && grep -q "awl -p stopped before its first request: AWL_SANDBOX_WRITE opens your home folder here" "$W/terr" &&
+    ok "AWL_SANDBOX_WRITE is ${open/#$H3/the home folder} and no mode chosen: awl -p stops before its first request" || bad "AWL_SANDBOX_WRITE opens the home" "$got; $(head -c 600 "$W/terr")"
+done
+mkdir -p "$H3/code/open"
+got=$(no_mode "$(bash_call "echo x >$H3/code/open/new; echo INSIDE-ran")" AWL_SANDBOX_WRITE="$H3/code/open")
+[ -e "$H3/code/open/new" ] && grep -q INSIDE-ran <<<"$got" && ! grep -q "opens your home" "$W/terr" && ok "AWL_SANDBOX_WRITE is another folder in the home: awl -p runs as before" || bad "AWL_SANDBOX_WRITE beside the project" "$got; $(head -c 600 "$W/terr")"
+got=$(home_run "$(bash_call "rm $H3/mine; echo INSIDE-ran")" AWL_SANDBOX_WRITE="$H3" AWL_MODE=auto)
+[ ! -e "$H3/mine" ] && grep -q INSIDE-ran <<<"$got" && grep -q "awl: AWL_SANDBOX_WRITE opens your home folder here: file changes and commands run without asking" "$W/terr" &&
+  ok "AWL_SANDBOX_WRITE is the home folder and AWL_MODE=auto: it runs, with the warning" || bad "AWL_SANDBOX_WRITE with a mode" "$got; $(head -c 600 "$W/terr")"
 # The hint names a link in the home as the model gave it, not the hidden folder it leads to.
 mkdir -p "$H3/code/secretstuff/deep/name-of-target" && echo LINKED >"$H3/code/secretstuff/deep/name-of-target/x"
 ln -s "$H3/code/secretstuff/deep/name-of-target" "$H3/innocent"

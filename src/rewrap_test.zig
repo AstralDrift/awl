@@ -86,3 +86,16 @@ test "what is kept has a bound, and starts at a line" {
     try t.expect(o.len > 100 << 10 and o.len < 1 << 20);
     try t.expect(std.mem.startsWith(u8, o.items(), rewrap.mark));
 }
+
+test "tmux keeps a wrapped wide row and only the paragraphs below it are redrawn" {
+    const sys = @import("sys.zig");
+    const saved = sys.envp;
+    defer sys.envp = saved;
+    sys.envp = &.{"TERM=tmux-256color"};
+    rewrap.forget();
+    defer rewrap.forget();
+    rewrap.printed(prose("汉" ** 14, 30));
+    try expectAgain(null, 0, 20, 24);
+    rewrap.printed(prose("one two three four five", 30));
+    try expectAgain("one two three four\nfive\n", 2, 20, 24);
+}

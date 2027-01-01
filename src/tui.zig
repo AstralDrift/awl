@@ -417,6 +417,7 @@ pub fn repl() u8 {
     ui.askColors();
     if (start_full) enterFull();
     welcome();
+    personalNote();
     // what loading the skills found wrong (a bad name, a hidden duplicate); control bytes already shown as ?
     var nit = std.mem.splitScalar(u8, @import("skills.zig").notes(), '\n');
     while (nit.next()) |l| if (l.len > 0) ui.note("{s}", .{l});
@@ -823,7 +824,10 @@ fn statusOn() bool {
     return status_items.len > 0 and !std.mem.eql(u8, status_items, "off");
 }
 
+var foot_names_mode = false;
+
 fn footer(b: *Buf, w: usize) void {
+    foot_names_mode = false;
     const m = ui.sty(.quiet);
     const right = @min(w, @as(usize, if (sys.termRows() > 8) 103 else 40));
     b.add(indent);
@@ -902,6 +906,7 @@ fn footer(b: *Buf, w: usize) void {
         if (!first) b.print("{s} · ", .{m});
         b.add(color);
         cols += sep + fit.addRow(b, text, tw);
+        if (eq(u8, name, "mode")) foot_names_mode = true;
         first = false;
     }
     if (b.len > start) b.add(ui.plain());
@@ -1276,7 +1281,10 @@ fn askUser() tools.Answer {
             return .yes;
         },
         else => {
-            if (tools.mode == .ask or tools.mode == .edits) ui.note("mode is now Auto: nothing in the project asks from here on", .{});
+            if (tools.mode == .ask or tools.mode == .edits) {
+                ui.note("mode is now Auto: nothing in the project asks from here on", .{});
+                if (@import("personal.zig").place) |p| ui.warn("{s}: what runs can change any of your files there", .{p.said()});
+            }
             return .always;
         },
     }
@@ -1307,7 +1315,10 @@ fn askPlan(plan: *Buf, words: *Buf) tools.PlanAnswer {
                 _ = editedPlan(plan);
             },
             'n' => return if (ownWords("say what to change in the plan, then Enter · Enter alone gives no reason", words)) .again else .cancel,
-            else => |pressed| if (path == null or !editedPlan(plan)) return if (pressed == 'y') .yes_in_auto else .yes_in_supervised,
+            else => |pressed| if (path == null or !editedPlan(plan)) {
+                if (pressed == 'y') if (@import("personal.zig").place) |p| ui.warn("{s}: in Auto, what runs can change any of your files there", .{p.said()});
+                return if (pressed == 'y') .yes_in_auto else .yes_in_supervised;
+            },
         }
     }
 }
@@ -2968,6 +2979,14 @@ pub fn changeMode(m: tools.Mode) void {
 fn userMode(m: tools.Mode) void {
     changeMode(m);
     ui.note("mode: {s}", .{tools.modeName(tools.mode)});
+    if (m != .ask) personalNote();
+}
+
+fn personalNote() void {
+    var b = Buf.init(2048);
+    defer b.free();
+    @import("personal.zig").warning(&b);
+    if (b.len > 0) ui.warn("{s}", .{b.items()});
 }
 
 /// /mode's list: the name, the AWL_MODE value, and what each mode allows.
@@ -3010,18 +3029,33 @@ fn approveCommand(arg: []const u8) void {
     if (agent.pending_note.len > 0) agent.pending_note.add("\n");
     agent.pending_note.add(if (on) "[The user turned on /approve safe. " ++ tools.approve_hint ++ "]" else "[The user turned /approve safe off: the mode alone decides again which commands ask.]");
     ui.note("approve {s}{s}", .{ if (on) "safe: reads, builds and commits run without asking, reads with curl with the network too · where the mode asks, every git, gh and go command and every install with the network still does, and so does what can destroy or publish · /approve off ends it" else "off: the mode alone decides what asks", if (on) idle else "" });
+    if (on) personalNote();
 }
 
 /// Shift-Tab (ESC [ Z): Supervised → Auto-accept edits → Auto → Plan → Supervised. It never enters
 /// Full access (only /mode full or AWL_MODE=full do); from Full access it goes to Supervised.
 /// Each tool call reads the mode, so it works mid-turn too.
 fn cycleMode() void {
-    userMode(switch (tools.mode) {
+    changeMode(switch (tools.mode) {
         .ask => .edits,
         .edits => .auto,
         .auto => .plan,
         .plan, .full => .ask,
     });
+    const named = statusNamesMode();
+    const warns = @import("personal.zig").place != null and (tools.mode == .edits or tools.mode == .auto);
+    if (named and !warns) return;
+    if (!ui.busy) if (editor) |ed| ed.aside();
+    if (!named) ui.note("mode: {s}", .{tools.modeName(tools.mode)});
+    if (warns) personalNote();
+}
+
+fn statusNamesMode() bool {
+    if (!statusOn() or (ui.busy and !(ui.color and ui.has_prompt))) return false;
+    var b = Buf.init(4096);
+    defer b.free();
+    footer(&b, @as(usize, sys.termCols()) -| 1);
+    return foot_names_mode;
 }
 
 var esc_armed: u64 = 0; // when Esc was pressed at an empty prompt (a second one rewinds)
@@ -4414,7 +4448,7 @@ const Editor = struct {
         else if (eq(u8, s, "I")) agents.setFocused(true) //
         else if (eq(u8, s, "O")) agents.setFocused(false) //
         else if (eq(u8, s, "Z")) {
-            self.aside();
+            esc_armed = 0;
             cycleMode();
         } //
         else if (eq(u8, s, "A")) (if (self.offers() > 0) {

@@ -38,8 +38,9 @@ os.environ["XDG_RUNTIME_DIR"] = W  # awl writes nothing to the real /run/user/UI
 # (e2e.sh's fake notify-send stays), and none of Herdr's, whose pane these awls would report to
 for k in [k for k in os.environ if k.startswith("AWL_") and k != "AWL_TOOL_DIR" or k.startswith("HERDR_")]:
     del os.environ[k]
-os.environ.update(HOME=os.path.join(W, "home"), XDG_CONFIG_HOME="/nonexistent", XDG_STATE_HOME=os.path.join(W, "state"), AWL_AGY="off")
-THEME = os.path.join(W, "home/.local/state/omarchy/current/theme")
+HOME = tempfile.mkdtemp()  # not inside W: a project that holds the home folder starts in Supervised
+os.environ.update(HOME=HOME, XDG_CONFIG_HOME="/nonexistent", XDG_STATE_HOME=os.path.join(W, "state"), AWL_AGY="off")
+THEME = os.path.join(HOME, ".local/state/omarchy/current/theme")
 os.makedirs(THEME)
 open(os.path.join(THEME, "colors.toml"), "w").write('accent = "#7aa2f7"\n')
 
@@ -210,7 +211,8 @@ port = srv.stdout.readline().decode().strip()
 # No check reads the user's real clipboard (Ctrl-V would find a screenshot there): no display at all;
 # images() sets WAYLAND_DISPLAY with its own fake wl-paste.
 env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "WAYLAND_DISPLAY", "DISPLAY")}
-env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ANIMATE="off", AWL_ACCOUNTS="off")  # marks stand still, no quota tool, no calls to a real account
+env.update(AWL_URL=f"http://127.0.0.1:{port}", XDG_STATE_HOME=os.path.join(W, "state"), TERM="xterm-256color", AWL_ANIMATE="off", AWL_ACCOUNTS="off", AWL_MODE="auto")  # marks stand still, no quota tool, no calls to a real account
+# The mode is named: many tests put a home folder in their project, where awl starts in Supervised by itself (personal_default).
 # No check sends a real desktop notification: awl looks in AWL_TOOL_DIR first, and the notify-send
 # there is a fake that logs each call, its arguments joined by "|", one line per call (e2e.sh's
 # lib.sh has made one already).
@@ -960,16 +962,17 @@ def mode_key_and_network():
         m = [json.loads(l) for l in log_lines(lg)][-1]["messages"]
         return [x for x in m if x["role"] == "tool"][-1]["content"]
     until("› ")
-    names = rb"mode: (Supervised|Auto-accept edits|Auto|Full access|Plan)"
+    names = rb"fake-model \xc2\xb7 (Supervised|Auto-accept edits|Auto|Full access|Plan)(?= *(?:\xc2\xb7|context|\r|\n))"
 
-    def shift_tab(want, n=1):  # n presses; the last note names `want`
+    def shift_tab(want, n=1):  # n presses; the status line names `want`, and no note is printed
         out[0] = b""
         os.write(f, b"\x1b[Z" * n)
         end = time.time() + 5
-        while len(re.findall(names, out[0])) < n and time.time() < end:
+        got = []
+        while got[-1:] != [want.encode()] and time.time() < end:
             until("\x00", 0.1)
-        got = re.findall(names, out[0])
-        return len(got) == n and got[-1] == want.encode()
+            got = re.findall(names, re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", out[0]))
+        return got[-1:] == [want.encode()] and b"mode: " not in out[0]
     check("Shift-Tab at the prompt: Auto -> Plan (never Full access)", shift_tab("Plan"), out[0][-200:])
     check("Shift-Tab: Plan -> Supervised", shift_tab("Supervised"), out[0][-200:])
     out[0] = b""
@@ -985,10 +988,11 @@ def mode_key_and_network():
     os.write(f, b"mid\r")
     until("mid.go")
     os.write(f, b"\x1b[Z\x1b[Z")  # while the agent works: Plan, then Supervised
-    until("mode: Supervised")
+    until("Supervised")
     open(os.path.join(d, "mid.go"), "w").close()
     asked_mid = until(ASKS, 15)
-    check("Shift-Tab mid-turn: the following call asks", asked_mid and b"echo two" in out[0] and b"mode: Supervised" in out[0], out[0][-300:])
+    check("Shift-Tab mid-turn: the following call asks", asked_mid and b"echo two" in out[0] and b"Supervised" in out[0], out[0][-300:])
+    check("Shift-Tab mid-turn: the status line names the mode, no note does", b"mode: " not in out[0], out[0][-300:])
     if asked_mid:
         time.sleep(READ)
         os.write(f, b"y")
@@ -1941,7 +1945,7 @@ class Glass:
         if self.pid == 0:
             os.chdir(d)
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * 10, rows * 20))
-            e = dict(env, HOME=os.path.join(d, "home"), XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, TERM="xterm-ghostty", COLORTERM="truecolor")
+            e = dict(env, HOME=d + "-home", XDG_STATE_HOME=os.path.join(d, "state"), AWL_URL=url, TERM="xterm-ghostty", COLORTERM="truecolor")
             for k in ("TMUX", "STY", "SSH_CONNECTION", "NO_COLOR"):
                 e.pop(k, None)
             os.execvpe((run or (AWL,))[0], run or [AWL, *args], dict(e, **extra))
@@ -2358,7 +2362,7 @@ open(sys.argv[1], "a").write(" edited" + repr(got))
             wrong += not g.until(lambda: (corner(g) is None) == (i % 2 == 0), 1)
         check("corner: a window resized just after a key is drawn at its new size", wrong == 0, wrong)
         Glass.COLORS = dark
-        theme = os.path.join(d, "home/.local/state/omarchy/current/theme")
+        theme = d + "-home/.local/state/omarchy/current/theme"
         os.makedirs(theme)
         open(os.path.join(theme, "colors.toml"), "w").write('accent = "#7aa2f7"\n')
         g.keys(b"\x15hi\r")
@@ -2913,9 +2917,12 @@ def todo_panel():
 
 
 def prompts(x, n, t=6.0):
-    """Until x is back at the prompt for the n-th time."""
+    """Until x is back at the prompt for the n-th time, and has drawn it: the title comes first, then the live rows go."""
     end = time.time() + t
-    while x.out.count(title(x.d).encode()) < n and time.time() < end:
+    while time.time() < end:
+        parts = x.out.split(title(x.d).encode(), n)
+        if len(parts) > n and "\u203a ".encode() in parts[n]:
+            return
         time.sleep(0.03)
 
 
@@ -3332,6 +3339,39 @@ class Tui:
         os.kill(self.pid, signal.SIGKILL)
         os.waitpid(self.pid, 0)
         self.srv.kill()
+
+
+def mode_in_the_status_line():
+    """Shift-Tab shows the new mode in the status line and prints nothing above the prompt; a note says it where that line cannot."""
+    said = lambda t: t.plain().count("mode: ")
+    for how, args in (("", ()), (", --full", ("--full",))):
+        t = Tui([{"content": "ok"}], args=args)
+        t.send("half a draft", 0.2)
+        t.out = b""
+        for want in ("Plan", "Supervised", "Auto-accept edits", "Auto"):
+            t.send("\x1b[Z")
+            check("Shift-Tab%s: the status line says %s" % (how, want), t.until(want), t.plain()[-300:])
+        t.send("\r")
+        t.until("ok")
+        check("Shift-Tab%s: nothing is printed" % how, said(t) == 0, t.plain()[-400:])
+        check("Shift-Tab%s: the draft stays" % how, any("half a draft" in str(r["messages"][-1]["content"]) for r in t.reqs()), t.reqs()[-1:])
+        t.close()
+    t = Tui([{"content": "ok"}])
+    t.send("\x1b", 0.3)
+    check("Esc at an empty prompt: its hint is in the status line", t.until("esc again to rewind"), t.plain()[-300:])
+    t.out = b""
+    t.send("\x1b[Z")
+    check("Shift-Tab after Esc: the mode takes the place of the hint", t.until("Plan") and said(t) == 0, t.plain()[-300:])
+    t.close()
+    for how, more in (("AWL_STATUS=off", {"AWL_STATUS": "off"}), ("AWL_STATUS without mode", {"AWL_STATUS": "model,branch"}), ("a window too narrow for it", {"cols": 16})):
+        t = Tui([{"content": "ok"}], **more)
+        t.out = b""
+        t.send("\x1b[Z")
+        check("Shift-Tab, %s: a note says the mode" % how, t.until("mode: Plan"), t.plain()[-300:])
+        t.close()
+
+
+mode_in_the_status_line()
 
 
 def plan_commands():
@@ -6361,13 +6401,15 @@ def bg_answer_latency():
                 break
             time.sleep(0.03)  # land away from the moment the question appeared
             how = "rename" if i % 2 == 0 else "write"
+            asked = live(b).get("step")
             t0 = time.monotonic()
             answer(b, how)
             end = time.time() + 2
             got = None
             while time.time() < end:
-                st = live(b).get("state")
-                if st and st != "waiting":
+                now = live(b)
+                # A pause of this process can hide the time it ran: then the next step's question is there.
+                if now and (now.get("state") != "waiting" or now.get("step") != asked):
                     got = (time.monotonic() - t0) * 1000
                     break
                 time.sleep(0.001)
@@ -11729,7 +11771,7 @@ def slash_menu():
         """A closed menu leaves no blank rows above the prompt."""
         got = []
         for name, keys, said in (("/new", (*"/new", ENTER), "mnew conversation\x1b"), ("a prompt command", (*"/new-a", ENTER), "ANSWER"), ("/help", ("/", ENTER, ENTER), "your own: ~/.config"),
-                                 ("Shift-Tab at an open menu", ("/", "\x1b[Z"), "mode: "), ("Tab and Esc at an open menu", ("/", "\t", "\x1b"), "commands \u00b7 ")):
+                                 ("Shift-Tab at an open menu, then Esc", ("/", "\x1b[Z", "\x1b"), "Plan"), ("Tab and Esc at an open menu", ("/", "\t", "\x1b"), "commands \u00b7 ")):
             t = Prompt([{"content": "ANSWER"}] * 2, rows=n, cols=80, XDG_CONFIG_HOME=at("cfg6"))
             t.type(*keys, wait=0.2)
             seen = t.until(said, 3)
@@ -15529,5 +15571,191 @@ notifications()
 herdr_state()
 after_fg()
 copy_on_select()
+
+PERSONAL = {  # a folder where the project is or holds the home folder, laid out by sh: what awl calls it
+    "home": ("HOME=$PWD", "your home folder is the project here: "),
+    "home through a link": ("ln -s \"$PWD\" me; HOME=$PWD/me", "your home folder is the project here: "),
+    "above the home": ("mkdir u; HOME=$PWD/u", "a folder that holds your home folder is the project here: "),
+    "a subfolder of a home with a .git": ("git init -q; mkdir sub; HOME=$PWD; cd sub", "your home folder is the project here (it has a .git): ")}
+ORDINARY = {
+    "a project in the home": "mkdir -p h/p; HOME=$PWD/h; cd h/p",
+    "a repository in the home": "mkdir -p h/p; git init -q h/p; HOME=$PWD/h; cd h/p",
+    "a repository in a home with a .git": "mkdir -p h/p; git init -q h; git init -q h/p; HOME=$PWD/h; cd h/p",
+    "a project that holds awl's state": "HOME=/nonexistent"}
+
+
+def lay(how, mode=None):
+    return ("sh", "-c", "%s; export HOME; unset AWL_MODE; %s exec \"$0\" \"$@\"" % (how, "AWL_MODE=" + mode if mode else ""), AWL)
+
+
+def flat(b):
+    return " ".join(re.sub(rb"\x1b\[[0-9;?<>=]*[A-Za-z]", b"", b).decode("utf-8", "replace").replace("\u258c", " ").split())
+
+
+def shows(t, *texts):
+    """Until the screen has one of `texts`, with no color or line break between; all that it had."""
+    end = time.time() + 6
+    while not any(x in flat(t.out) for x in texts) and time.time() < end:
+        time.sleep(0.03)
+    return flat(t.out)
+
+
+def headless(how, *args, turns=None, mode=None, wait=30, **extra):
+    """awl with no terminal in a folder laid out by `how`: (exit code or None when it still ran, stdout, stderr, its folder)."""
+    d = tempfile.mkdtemp()
+    json.dump(turns or [bash_calls("touch made"), {"content": "the end"}], open(os.path.join(d, "s.json"), "w"))
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_sse.py"), os.path.join(d, "s.json")], stdout=subprocess.PIPE)
+    work = os.path.join(d, "w")
+    os.mkdir(work)
+    e = dict(env, **{"AWL_URL": "http://127.0.0.1:" + srv.stdout.readline().decode().strip(), "XDG_STATE_HOME": os.path.join(d, "state"), "AWL_SANDBOX": "off", "AWL_NOTIFY": "off", **extra})
+    run = lay(how, mode)
+    p = subprocess.Popen([*run, *args], cwd=work, env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = p.communicate(timeout=wait)
+        code = p.returncode
+    except subprocess.TimeoutExpired:
+        p.send_signal(signal.SIGINT)
+        out, err = p.communicate()
+        code = None
+    srv.kill()
+    return code, out, err, work
+
+
+def personal_warning():
+    """Where the project is or holds the home folder, awl says what a chosen mode allows there; elsewhere it says nothing."""
+    for name, (how, called) in PERSONAL.items():
+        t = Tui([{"content": "r"}], run=lay(how, "auto"), AWL_SANDBOX="off")
+        said = shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
+        check("%s, AWL_MODE=auto: a warning at the start, and the mode stays" % name, called + "file changes and commands run without asking." in said and "/undo may not bring them back" in said and "\u00b7 Auto" in said, said[-500:])
+        t.close()
+    for name, how in ORDINARY.items():
+        t = Tui([{"content": "r"}], run=lay(how), AWL_SANDBOX="off")
+        shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
+        check("%s: no warning, and Auto as ever" % name, "is the project here" not in flat(t.out) and "\u00b7 Auto" in flat(t.out), flat(t.out)[-500:])
+        t.close()
+    home = PERSONAL["home"][0]
+    t = Tui([{"content": "r"}], run=lay(home, "plan"), AWL_SANDBOX="off")
+    first = shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
+    t.out = b""
+    t.send("/mode auto\r")
+    t.until("bring them back")
+    check("Plan mode in the home folder: no warning until the user leaves it", "is the project here" not in first and "commands run without asking. What runs can change any of your files there" in flat(t.out), (first[-200:], flat(t.out)[-400:]))
+    t.close()
+    t = Tui([{"content": "r"}], run=lay(home, "ask"), AWL_SANDBOX="off")
+    shows(t, "\u00b7 Supervised")
+    t.out = b""
+    t.send("\x1b[Z")
+    t.until("bring them back")
+    check("Shift-Tab out of Supervised in the home folder: the same warning, and no mode note", "file changes run without asking, commands need your yes" in flat(t.out) and "mode: " not in flat(t.out), flat(t.out)[-500:])
+    t.close()
+    t = Tui([{"content": "r"}], run=lay(home, "ask"), AWL_APPROVE="safe")
+    shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
+    check("Supervised with AWL_APPROVE=safe in the home folder: awl says what still runs without asking", "but approve safe is on: builds, installs and other commands on its list run without asking" in flat(t.out), flat(t.out)[-600:])
+    t.out = b""
+    t.send("/approve off\r")
+    shows(t, "the mode alone decides what asks")
+    t.send("/approve safe\r")
+    t.until("bring them back")
+    check("/approve safe typed there: the same", "but approve safe is on" in flat(t.out), flat(t.out)[-600:])
+    t.close()
+    for how, mode, call, key in (("a, for everything from now on", "ask", bash_calls("true"), "a"), ("a plan approved in Auto", "plan", {"tool_calls": [{"name": "propose_plan", "arguments": {"plan": "1. do it"}}]}, "y")):
+        t = Tui([call, {"content": "the end"}], run=lay(home, mode), AWL_SANDBOX="off")
+        t.send("go\r")
+        asked = t.until(ASKS)
+        t.out = b""
+        time.sleep(READ)
+        t.send(key)
+        check("%s in the home folder: a warning" % how, asked and "what runs can change any of your files there" in shows(t, "what runs can change any of your files there"), flat(t.out)[-500:])
+        t.close()
+    said = "awl: your home folder is the project here: "
+    for args in ((), ("--output-format", "json")):
+        code, out, err, work = headless(home, *args, "-p", "go", mode="auto")
+        same = out == "the end\n" if not args else json.loads(out)["response"] == "the end"
+        check("awl -p %s with AWL_MODE=auto in the home folder: runs as before, with the warning on stderr" % " ".join(args), code == 0 and same and os.path.exists(os.path.join(work, "made")) and err.count(said) == 1, (code, out, err))
+    code, out, err, work = headless(ORDINARY["a repository in the home"], "-p", "go")
+    check("awl -p in a project: nothing new on stderr", code == 0 and out == "the end\n" and "is the project here" not in err, (code, out, err))
+
+
+personal_warning()
+
+def personal_default():
+    """With no mode chosen, awl starts in Supervised where the project is or holds the home folder; a chosen mode, awl -p and other folders are as before."""
+    for name, (how, called) in PERSONAL.items():
+        t = Tui([bash_calls("touch made"), {"content": "r"}], run=lay(how), AWL_SANDBOX="off")
+        said = shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
+        t.send("go\r")
+        asks = t.until(ASKS)
+        check("%s, no mode chosen: Supervised, awl says why, and a command asks" % name, called + "awl starts in Supervised, so each file change and command needs your yes." in said and "\u00b7 Supervised" in said and asks and not glob.glob(os.path.join(t.d, "**", "made"), recursive=True), (said[-500:], asks))
+        t.close()
+    home = PERSONAL["home"][0]
+    settings = tempfile.mkdtemp()
+    os.mkdir(os.path.join(settings, "awl"))
+    open(os.path.join(settings, "awl", "settings"), "w").write("AWL_MODE=auto\n")
+    for how, run, args, extra in (("AWL_MODE=auto", lay(home, "auto"), (), {}), ("AWL_MODE=auto in the settings file", lay(home), (), {"XDG_CONFIG_HOME": settings}), ("--dangerously-skip-permissions", lay(home), ("--dangerously-skip-permissions",), {})):
+        t = Tui([{"content": "r"}], run=run, args=args, AWL_SANDBOX="off", **extra)
+        shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
+        check("%s in the home folder: the mode chosen stays, with a warning" % how, "\u00b7 Auto" in flat(t.out) and "starts in Supervised" not in flat(t.out) and "commands run without asking" in flat(t.out), flat(t.out)[-500:])
+        t.close()
+    t = Tui([{"content": "r"}], run=lay(home), AWL_APPROVE="safe")
+    shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
+    check("no mode chosen, AWL_APPROVE=safe in the home folder: Supervised is not said without what runs unasked", "awl starts in Supervised, so each file change and command needs your yes, but approve safe is on" in flat(t.out), flat(t.out)[-600:])
+    t.close()
+    code, out, err, work = headless(home, "--bg", "-p", "go", wait=4)
+    check("--bg in the home folder: waits for a yes, and says on stderr that it does and how to answer", code is None and not os.path.exists(os.path.join(work, "made")) and "awl starts in Supervised" in err
+          and "awl: waiting for your approval to run a command: bash touch made\n" in err and "open awl in a terminal and press \u2190" in err, (code, err))
+    code, out, err, work = headless(home, "--bg", "-p", "go", mode="auto")
+    check("--bg with AWL_MODE=auto there: runs as before, with the warning", code == 0 and os.path.exists(os.path.join(work, "made")) and "commands run without asking" in err and "waiting" not in err, (code, err))
+    code, out, err, work = headless(home, "--bg", "-p", "go", wait=4, turns=[bash_calls("echo '\x1b[31mred'\ntouch made"), {"content": "r"}])
+    check("a command with control characters: none of them reach the terminal", code is None and "waiting for your approval" in err and "\x1b[31m" not in err, (code, err))
+    code, out, err, work = headless(ORDINARY["a repository in the home"], "--bg", "-p", "go")
+    check("--bg in a project: Auto, and nothing new on stderr", code == 0 and os.path.exists(os.path.join(work, "h", "p", "made")) and err.count("awl: ") == 1 and "awl: no sandbox (AWL_SANDBOX=off)" in err, (code, err))
+    t = Tui([bash_calls("touch made"), {"content": "r"}], run=lay(home), AWL_SANDBOX="off")
+    shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
+    t.send("/bg go\r")
+    check("a background agent started from an awl that is in Supervised by itself: it asks too", t.until("needs your approval") and not glob.glob(os.path.join(t.d, "**", "made"), recursive=True), flat(t.out)[-600:])
+    t.close()
+
+
+personal_default()
+
+def personal_alone():
+    """Where the project is or holds the home folder and no mode was chosen, an awl that nobody can answer stops before it asks the model. The sandbox's
+    setting changes none of this: it is no choice of a mode, and AWL_SANDBOX=off makes no ordinary project a sensitive one."""
+    nobody = {"AWL_URL": "http://127.0.0.1:9"}  # nothing answers there: awl that asked for the model says so
+    begins = "awl -p stopped before its first request: "
+    for name, (how, called) in PERSONAL.items():
+        code, out, err, work = headless(how, "-p", "go", **nobody)
+        check("awl -p, no mode chosen, %s: exit 2 before anything is asked, and stderr says why and what to do" % name,
+              code == 2 and out == "" and begins + called.removesuffix(": ") + ", so awl starts in Supervised" in err and "AWL_MODE=auto" in err and "AWL_MODE=plan" in err, (code, out, err))
+    home = PERSONAL["home"][0]
+    summary = os.path.join(tempfile.mkdtemp(), "summary")
+    code, out, err, work = headless(home, "--output-format", "json", "-p", "go", AWL_SUMMARY=summary, **nobody)
+    j, s = json.loads(out), json.load(open(summary))
+    check("... the JSON result and AWL_SUMMARY carry the same error", code == 2 and j["status"] == "ERROR" and j["response"] == "" and j["error"].startswith(begins) and s["error"].startswith(begins) and (s["status"], s["exit"], s["steps"]) == ("error", 2, 0), (code, j, s))
+    code, out, err, work = headless(home, "-p", "go", AWL_APPROVE="safe", AWL_SANDBOX="on", **nobody)
+    check("... AWL_APPROVE=safe is no choice of a mode", code == 2 and begins in err, (code, err))
+    code, out, err, work = headless(home, **nobody)
+    check("... nor does awl without -p start where there is no terminal", code == 2 and "awl stopped before its first request: " in err, (code, err))
+    settings = tempfile.mkdtemp()
+    os.mkdir(os.path.join(settings, "awl"))
+    open(os.path.join(settings, "awl", "settings"), "w").write("AWL_MODE=auto\n")
+    for what, args, more in (("AWL_MODE=auto", (), {"mode": "auto"}), ("AWL_MODE=auto in the settings file", (), {"XDG_CONFIG_HOME": settings}), ("--dangerously-skip-permissions", ("--dangerously-skip-permissions",), {})):
+        code, out, err, work = headless(home, "--trust", "--output-format", "json", *args, "-p", "go", **more)
+        check("a benchmark in the home folder with %s: the task runs, stdout has only the result" % what, code == 0 and json.loads(out)["status"] == "SUCCESS" and os.path.exists(os.path.join(work, "made"))
+              and "commands run without asking" in err, (code, out, err))
+    for mode in ("plan", "ask"):
+        code, out, err, work = headless(home, "-p", "go", mode=mode)
+        check("AWL_MODE=%s with awl -p in the home folder: runs as before, without the warning" % mode, code == 0 and out == "the end\n" and "is the project here" not in err, (code, out, err))
+    for name, how in ORDINARY.items():
+        code, out, err, work = headless(how, "-p", "go")
+        check("awl -p with AWL_SANDBOX=off, %s: runs as before, and stderr says once that there is no sandbox" % name, code == 0 and out == "the end\n" and err.count("awl: ") == 1
+              and "awl: no sandbox (AWL_SANDBOX=off): commands run unconfined\n" in err and glob.glob(os.path.join(work, "**", "made"), recursive=True), (code, out, err))
+        t = Tui([{"content": "r"}], run=lay(how), AWL_SANDBOX="off")
+        said = shows(t, "\u00b7 Auto", "\u00b7 Supervised", "\u00b7 Plan")
+        check("awl with AWL_SANDBOX=off, %s: Auto, and the screen says that there is no sandbox" % name, "\u00b7 Auto" in said and "no sandbox: commands run unconfined" in said, said[-500:])
+        t.close()
+
+
+personal_alone()
 print(f"tui: {'all passed' if not fails else f'{fails} failed'}")
 sys.exit(1 if fails else 0)

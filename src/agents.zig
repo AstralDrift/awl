@@ -60,6 +60,17 @@ fn lockOwn(f: sys.fd_t) bool {
     return true;
 }
 
+var starter: sys.fd_t = -1;
+
+pub fn tellStarter(text: []const u8) void {
+    if (starter >= 0) sys.show(starter, text);
+}
+
+pub fn leaveStarter() void {
+    if (starter >= 0) sys.close(starter);
+    starter = -1;
+}
+
 /// The session file was opened (created or resumed): take its status file.
 pub fn begin() void {
     if (!enabled or session.path.len == 0) return;
@@ -79,6 +90,7 @@ pub fn begin() void {
     if (kind == .bg) { // a background agent's output goes to <session>.log
         var lb: [600]u8 = undefined;
         if (sys.open(sidecar(session.path, ".log", &lb), .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600)) |l| {
+            if (starter < 0 and @import("personal.zig").place != null) starter = sys.dupHigh(2);
             _ = linux.dup2(l, 1);
             _ = linux.dup2(l, 2);
             sys.close(l);
@@ -469,6 +481,8 @@ pub fn bgAsk() tools.Answer {
     set(.waiting);
     var lb: [300]u8 = undefined;
     var qb: [400]u8 = undefined;
+    var tb: [900]u8 = undefined;
+    tellStarter(std.fmt.bufPrint(&tb, "awl: waiting for your approval to {s}\nawl: to answer, open awl in a terminal and press \u{2190}; this agent goes on only then\n", .{fit.row(askLine(&lb), 400)}) catch "awl: waiting for your approval: open awl in a terminal and press \u{2190}\n");
     bgNotify("awl agent asks", std.fmt.bufPrint(&qb, "wants to {s} · answer with ← in awl", .{askLine(&lb)}) catch "");
     var ab: [600]u8 = undefined;
     const ap = sidecar(session.path, ".answer", &ab);
