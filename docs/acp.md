@@ -55,7 +55,12 @@ In `~/.jetbrains/acp.json` (AI Chat's menu opens it with "Add Custom Agent"):
   They are saved like any other: `awl -r` finds them, and the editor can load or resume a session begun
   in a terminal. One session is open in one place at a time.
 - **Modes.** Supervised, Auto-accept edits, Auto, Full access and Plan are the editor's session modes.
-  A session starts in `AWL_MODE`. A mode picked while the model works counts from its next step.
+  A session starts in `AWL_MODE`, and without it in Auto. A mode picked while the model works counts from its next step.
+  A session that is loaded or resumed starts there again: awl does not keep the mode you picked.
+- **In your home folder a session starts in Supervised**, unless you chose a mode, and its first answer says why
+  ([safety.md](safety.md) has which folders count). To start in another mode there, set `AWL_MODE` in the entry's `env`, or pick
+  one in the editor: awl then says what that allows. In an editor that cannot ask you, no command and no file change runs there until you do one of these.
+  **An editor that is set to approve by itself answers awl's questions without you**, and awl cannot tell: check its tool permissions.
 - **Questions.** What awl asks in a terminal, it asks in the editor: a command, a file change with its
   diff, a plan, a question of the model's. Cancel ends the turn. To answer a question in your own
   words, pick "Stop: I will answer in a message" and write it as the next prompt. A question has the whole
@@ -73,7 +78,8 @@ In `~/.jetbrains/acp.json` (AI Chat's menu opens it with "Add Custom Agent"):
 
 The sandbox is the same as in a terminal ([safety.md](safety.md)), and so is trust: the editor cannot
 answer for a folder's AGENTS.md and skills. awl says so in a session's first answer when it left some
-out. Run `awl` there once and answer `a`, or add `--trust` to `args`.
+out. Run `awl` there once and answer `a`, or add `--trust` to `args`. With `AWL_SANDBOX=off` the first answer says
+that there is no sandbox.
 
 ## What does not
 

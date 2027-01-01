@@ -368,7 +368,8 @@
   - The same holds in any project while `AWL_SANDBOX_WRITE` names your home folder or a folder that holds it, because commands can then write there.
   - `awl -p` and awl without a terminal **do not start there** unless you chose a mode, since nobody could answer: they stop before their first request with exit status 2 and the reason on stderr, in `--output-format json`'s `error` and in
     `AWL_SUMMARY`. `AWL_MODE=auto` runs as before, with one line on stderr that says what that allows. `AWL_APPROVE=safe` is no choice of a mode.
-  - `awl acp` keeps the mode it had, and the editor chooses another. A subagent is read-only everywhere.
+  - `awl acp` is Supervised there too: its questions go to the editor, and a session's first answer says why. The editor can choose another mode, and one that is set to approve
+    by itself answers for you ([acp.md](acp.md)). A subagent is read-only everywhere.
   - `awl --bg` started by hand is Supervised there too, since its questions wait in the agents view. It says so on the stderr it was started with, and again each time it waits for you. A script that starts it there sets `AWL_MODE=auto`.
   - Everywhere else nothing changes, and awl says nothing. **`AWL_SANDBOX` has no part in this:** `off` makes no other project count, and does not stop this in your home folder. awl says at its start when it is `off`, `awl -p` in one line on stderr.
   - **Two limits.** A home folder that is itself under `/tmp` counts only when the project is it or holds it: commands can write all of `/tmp` from any project, so such a home is open to them everywhere.

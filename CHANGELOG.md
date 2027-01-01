@@ -12,6 +12,8 @@ Releases are tags `vX.Y.Z` on `main`; each attaches `awl-linux-x86_64`, `awl-lin
   any of your files, and `/undo` did not bring them back. The same holds for a folder that contains your home folder, for `/`, for awl's own state folder, and for a
   subfolder of a home folder that is itself a git repository. A mode you set (`AWL_MODE`, `--dangerously-skip-permissions`) stays, and awl says what
   it allows there. `awl --bg` started there by hand waits for your answers too, and says so on stderr: a script sets `AWL_MODE=auto`.
+- **In an editor (`awl acp`) a session in your home folder starts in Supervised too,** and its first answer says why. Before, it started in Auto. To keep that, set `AWL_MODE=auto`
+  in the editor's entry for awl, or pick Auto in the editor. With `AWL_SANDBOX=off` the first answer now says, in every project, that there is no sandbox ([docs/acp.md](docs/acp.md)).
 - **`awl -p` in your home folder needs a mode now.** Without one it stops before its first request, with exit status 2 and the reason on stderr and in the JSON result. It ran in Auto there before. **A script or a benchmark that
   starts awl in a home folder, in `/`, or in a container's `/root` sets `AWL_MODE=auto`** and runs as before. The same holds for awl without a terminal, and in any project whose `AWL_SANDBOX_WRITE` names your home folder
   ([docs/safety.md](docs/safety.md)). In every other project nothing changes, with `AWL_SANDBOX=off` neither: `awl -p` only says in one line on stderr that there is no sandbox.

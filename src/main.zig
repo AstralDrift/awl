@@ -402,14 +402,14 @@ fn run(init: std.process.Init.Minimal) u8 {
     if (skip_perms) tools.mode = .auto;
     const can_answer = bg or prompt == null and !acp.on and !tools.subagent and sys.isatty(sys.stdin) and sys.isatty(sys.stdout);
     const personal = @import("personal.zig");
-    const answers_itself = acp.on or tools.subagent or idle;
+    const answers_itself = tools.subagent or idle;
     if (!skip_perms and !answers_itself and sys.getenv("AWL_MODE") == null) if (personal.place) |place| {
-        if (!can_answer) stopPersonal(place, prompt != null, json);
+        if (!can_answer and !acp.on) stopPersonal(place, prompt != null, json);
         tools.mode = .ask;
         personal.defaulted = true;
     };
     const has_a_screen = prompt == null and can_answer;
-    if (!has_a_screen and !answers_itself and !@import("sandbox.zig").enforce) sys.show(sys.stderr, "awl: no sandbox (AWL_SANDBOX=off): commands run unconfined\n");
+    if (!has_a_screen and !acp.on and !answers_itself and !@import("sandbox.zig").enforce) sys.show(sys.stderr, "awl: no sandbox (AWL_SANDBOX=off): commands run unconfined\n");
     if (sys.getenv("AWL_APPROVE")) |s| if (s.len > 0) {
         tools.approve_safe = tools.parseApprove(s) orelse die("AWL_APPROVE must be safe or off, not \"{s}\"", .{s});
     };
