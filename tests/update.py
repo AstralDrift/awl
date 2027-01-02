@@ -151,10 +151,10 @@ class Term:
         self.until("\0", 0.2)
         os.write(self.fd, b"/quit\r")
         self.until("\0", 1.0)
+        os.close(self.fd)
         self.reap()
 
     def reap(self):
-        os.close(self.fd)
         for _ in range(100):
             done, status = os.waitpid(self.pid, os.WNOHANG)
             if done:
@@ -361,9 +361,10 @@ if [ "$0" = "{p.awl}" ]; then chmod -x "$0"; fi
 echo 'awl {NEW} (test)'
 """.encode())
     t = Term(p, url)
-    ok = t.say("/update", "Restored the previous awl")
+    ok = t.say("/update", "could not restart. Restored the previous awl")
     status = t.reap()
-    check("/update restores awl if the restart fails", ok and status is not None and os.waitstatus_to_exitcode(status) == 1 and p.same(), t.text())
+    os.close(t.fd)
+    check("/update restores awl if the restart fails", ok and status is not None and os.waitstatus_to_exitcode(status) == 1 and p.same(), (status, t.text()))
 
     p = Place()
     p.release(AWL, sums="0" * 64)
