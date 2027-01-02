@@ -140,7 +140,7 @@ var effort_files = Buf.init(1 << 16);
 var effort_files_told = false;
 
 const base_prompt =
-    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act.
     \\
     \\## Rules
     \\1. Before a step that could damage something that cannot be made again (deleting or overwriting it, or opening it with a program that may change it), copy it and work on the copy; change the original only where the task asks for it. An ordinary edit and what git has committed need no copy. Remove your copies once the result is checked.
@@ -162,7 +162,7 @@ const unattended_rule =
 ;
 
 const subagent_prompt =
-    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools.
+    \\You are awl, a coding agent in a terminal. You complete tasks in the working directory by calling tools. Be concise: keep your reasoning short and act.
     \\
     \\## Rules
     \\1. Before you answer, check your answer against every point of the task. For transformations and optimizations, test a boundary case and compare the output that must be preserved directly with the original in the same command.

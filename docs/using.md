@@ -715,7 +715,7 @@ projects fit better in `AGENTS.md` (above), which leaves the built-in prompt as 
 
 `/context` shows which prompt is in use: `built-in`, or each file with its size.
 
-awl's built-in prompt is one paragraph and a short list of rules: copy what cannot be made again before a risky step,
+awl's built-in prompt is one paragraph, which asks for short reasoning, and a short list of rules: copy what cannot be made again before a risky step,
 check the result the way the task says it will be used, clean up only what the model made, check again after the last
 change, and say in the answer what was guessed or not verified. It depends on who runs:
 
@@ -739,7 +739,7 @@ other effort names.
 - **System prompt: the shared one.** Meta advises an outline: a role, an objective, priority rules, the output format and
   when to stop. On 7 coding tasks run twice each, a prompt of awl's with that outline solved as many as the shared prompt
   (10 of 14 each) and took 37% more time and 36% more output tokens, so awl keeps the shared one. The shared prompt then
-  still asked for short reasoning and had no rules; the one with rules has not been measured against it.
+  asked for short reasoning and had no rules; the one with rules has not been measured against it.
 - **Effort `xhigh`.** Glimmer's own default and its highest level, for problems where depth
   matters more than time; other models get `medium`. `/effort` wins, then `--effort`, then `AWL_REASONING`, then the profile. Glimmer knows `low`, `medium`, `high` and `xhigh`. With another value
   (`minimal`, `none`) awl uses `xhigh` and says so once; nothing stops, and a model you switch to gets your value as
