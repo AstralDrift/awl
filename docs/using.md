@@ -78,6 +78,7 @@ The input line also takes Ctrl-A, Ctrl-E, Ctrl-U, Ctrl-K and Ctrl-W, as a shell 
 | `/compact` | free up context now |
 | `/full` | full-screen mode on or off |
 | `/theme` | reload the theme colors |
+| `/update` | install the latest awl and restart it in this conversation ([Updating awl](#updating-awl)) |
 | `/quit` | leave awl (also `/exit`, Ctrl-D) |
 
 ### Pushing to GitHub
@@ -637,10 +638,59 @@ end of its conversation. Wide terminals show the preview beside the list, narrow
   deleted, or a `.live` file is written. Without inotify both fall back to a timed poll (5 s for an
   answer, the old 250 ms / 2 s intervals in the view).
 
+## Updating awl
+
+When a newer release is out, awl shows a line under its name. You choose when to install it.
+
+- `/update` installs the release and restarts awl in this conversation with the same model and mode.
+  If a job is running, awl asks you to wait until it finishes.
+- `awl update` in a shell installs the release. A running awl uses the new version the next time you start it.
+- `awl update --rollback` restores the previous program in one rename. It works offline and uses up the backup.
+
+awl uses `curl` for HTTPS downloads, including on machines with a proxy or IPv6. It ignores `.curlrc`.
+Before downloading a program it checks the Ed25519 signature on `SHA256SUMS` with one of two built-in
+public keys. It checks the program's SHA-256 against that signed list before running it. If the signature
+is missing, wait for the maintainer to [sign the release](releasing.md#signing-updates) and try again.
+
+awl checks that the new program starts and reports the right version before and after putting it in place.
+It keeps the old program beside it as `awl.previous`. If the second check fails or `/update` cannot launch
+the new program, awl restores the old one. For a problem you notice later, use `awl update --rollback`.
+If awl cannot run at all, replace it from the same folder, for example with
+`mv -fT ~/.local/bin/awl.previous ~/.local/bin/awl`. Each successful update keeps just one previous version.
+
+awl never runs sudo. For a system installation it shows the command for the administrator
+([Updates where root owns awl](#updates-where-root-owns-awl)). For the first install, including
+an upgrade from v0.13.0 or earlier, follow [Install](../README.md#install) and
+[Verifying a download](releasing.md#verifying-a-download).
+
+To show the notice, the terminal interface asks `github.com` for the latest version once a day in the
+background. The next start shows the result. Set `AWL_UPDATES=off` to stop these requests and hide the
+notice. You can still update by hand. `awl -p` skips the check. A build in `zig-out` skips both the
+check and the update.
+
+### Updates where root owns awl
+
+For an installation in a root-owned folder such as `/usr/local/bin`, the administrator has three choices.
+
+- They run `sudo /usr/local/bin/awl update` themselves when they want a newer one.
+- They allow just that command as root. Use `sudo visudo -f /etc/sudoers.d/awl` to add this line.
+  Replace `NAME` with the login name, putting a `\` before any `@`.
+
+      NAME ALL=(root) NOPASSWD: /usr/local/bin/awl update
+
+- The machine does it each day, with this in `/etc/cron.daily/awl-update`, owned by root with mode 755.
+
+      #!/bin/sh
+      exec /usr/local/bin/awl update
+
+The last two allow a new signed program to run as root without a separate review. Keep the folder and
+the copy of `curl` under root's control. Use sudo's default environment filtering. Only the administrator
+can undo the installation with `sudo /usr/local/bin/awl update --rollback`. Pause any daily job first.
+
 ## What awl saves
 
-Your conversation goes to the server in `AWL_URL`; there is no telemetry and no update check. Three
-things you can set up get what the model sends them, not the conversation: an advisor
+Your conversation goes to the server in `AWL_URL`. There is no telemetry. The daily [update check](#updating-awl)
+asks GitHub only for the latest release. Three things you can set up get what the model sends them, not the conversation: an advisor
 ([advisor.md](advisor.md)), MCP servers ([settings.md](settings.md#mcp-servers)) and the agy tool, which
 talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 
@@ -651,6 +701,7 @@ talks to Google itself ([agy.md](agy.md)). On disk awl writes:
 | `~/.local/state/awl/sessions/view-<pid>.txt` | the running conversation as plain text for the model to search; removed on exit (`view-<pid>-2.txt` when an awl in another container that shares the folder has the first) |
 | `~/.local/state/awl/sessions/undo/<hash>/` | a git repository per working directory: its files as they were around the model's commands, for `/undo` and rewind. Kept between sessions, deleted after 30 days unused; what an undo wrote back stays 7 days (`refs/undo/*`). Delete it whenever awl is not running |
 | `~/.local/state/awl/sessions/undo/kept/` | copies of the texts that `/undo` and `/rewind` overwrote or removed, for at least 7 days (of a link: its target as text, in `<name>.link-target`). What you put there yourself stays |
+| `~/.local/state/awl/sessions/.latest-release` | the latest release that GitHub named |
 | `~/.local/state/awl/history` | the prompts you typed, for ↑ and Ctrl-R |
 | `/tmp/awl-<pid>-*.log` | the full output of a background job, or of a command whose output was too long to send whole |
 | `/tmp/awl-<pid>-<n>.txt` | a page the model fetched, or a long paste you kept with Ctrl-F |
