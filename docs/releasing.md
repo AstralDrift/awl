@@ -118,6 +118,8 @@ workflow artifact, kept 14 days. A nightly scheduled run adds the rest of the su
    and the attestation it just made for both binaries verifies.
    Release notes are the tag's section of `CHANGELOG.md` (the version PR makes it), the
    checksums, and GitHub's generated list of merged PRs.
+5. [Sign the checksums](#signing-updates) and attach `SHA256SUMS.sig` to the release. Until then,
+   awl refuses to install it through the updater.
 
 If the gate fails because CI was still running, re-run the workflow from the Actions tab
 once CI is green. CI runs on the last commit of each push to `main`, and a queued run is
@@ -129,6 +131,43 @@ move a published tag.
 
 To check reproducibility without publishing, run the Release workflow by hand
 (workflow_dispatch) on a branch. Run by hand on a tag, it publishes.
+
+## Signing updates
+
+`release_keys` in `src/update.zig` holds two public keys. The first is the primary key and the
+second is the reserve. Generate each Ed25519 key independently and offline. Keep both private keys
+off GitHub, including Actions, its secrets and artifacts. To make a key with OpenSSL 3, run these
+commands on the offline machine with a new file name. Copy only the 64 hex digits for the public
+key into the source.
+
+    umask 077
+    openssl genpkey -algorithm Ed25519 -aes-256-cbc -out release.pem
+    openssl pkey -in release.pem -pubout -out release.pub
+    openssl pkey -pubin -in release.pub -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'
+    echo
+
+For each release, [rebuild the reviewed tag](#rebuilding-a-release) on a trusted machine. From
+the checkout, compare the published checksums byte for byte with the ones you built. Replace
+`vX.Y.Z` with the tag. Stop if the files differ.
+
+    gh release download vX.Y.Z -R AstralDrift/awl -p SHA256SUMS
+    cmp zig-out/release/SHA256SUMS SHA256SUMS
+
+Take the matching `SHA256SUMS` to the offline machine. Sign the file exactly as it is, including
+the last newline. The detached signature is 64 raw bytes. Verify it with the public key you
+checked against the one in awl.
+
+    openssl pkeyutl -sign -rawin -inkey release.pem -in SHA256SUMS -out SHA256SUMS.sig
+    openssl pkeyutl -verify -rawin -pubin -inkey release.pub -in SHA256SUMS -sigfile SHA256SUMS.sig
+
+Bring only the signature back. Upload it to the same tag.
+
+    gh release upload vX.Y.Z SHA256SUMS.sig -R AstralDrift/awl
+
+To rotate keys, sign with the reserve key that installed copies already trust. In the next build
+keep that public key and replace the retired one with a new reserve. Older builds still trust the
+retired key. If a key leaks, tell users to [verify](#verifying-a-download) and install a build
+without that key by hand.
 
 ## Changing the Zig version
 
