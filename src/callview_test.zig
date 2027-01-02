@@ -12,6 +12,7 @@ var said = Buf.init(4 << 20);
 
 fn start() void {
     tools.said_to = null;
+    tools.verdict = .{};
     tools.notes.truncate(0);
     ui.capture = &said;
     ui.tool("bash", "");
