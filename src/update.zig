@@ -10,8 +10,8 @@ const Buf = @import("buf.zig").Buf;
 
 const Ed25519 = std.crypto.sign.Ed25519;
 const release_keys = [_][]const u8{
-    "e84ed9c5dc91bb10cf7e850846c0c9c6e41a922d04b88ccc4564cca88978ac17",
-    "e33d36f335f8ca194e8e41083f073f34af72f7f3b2f0f00e61dc1e2d857e8ccd",
+    "6edda9765e38993b932e51d84f262961b58e5bfc0c997ca3c02c573c06723439",
+    "13fe0d24e0c67aa258f3400bfe0970f1e5b1e9f016bbe03738119b544c3db56f",
 };
 const releases = "https://github.com/AstralDrift/awl/releases";
 const asset = "awl-linux-" ++ @tagName(@import("builtin").cpu.arch);

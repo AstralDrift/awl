@@ -134,11 +134,11 @@ To check reproducibility without publishing, run the Release workflow by hand
 
 ## Signing updates
 
-**Before the first release, replace both temporary public keys in `release_keys` in
-`src/update.zig`.** The temporary private keys were discarded. Generate two independent Ed25519
-keys offline and keep the second in reserve. Keep both private keys off GitHub, including Actions,
-its secrets and artifacts. With OpenSSL 3, run these commands on the offline machine, once for
-each key with a different file name. Copy only the 64 hex digits for each public key into the source.
+`release_keys` in `src/update.zig` holds two public keys. The first is the primary key and the
+second is the reserve. Generate each Ed25519 key independently and offline. Keep both private keys
+off GitHub, including Actions, its secrets and artifacts. To make a key with OpenSSL 3, run these
+commands on the offline machine with a new file name. Copy only the 64 hex digits for the public
+key into the source.
 
     umask 077
     openssl genpkey -algorithm Ed25519 -aes-256-cbc -out release.pem
